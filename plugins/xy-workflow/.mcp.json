@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "model-settings": {
+      "command": "bash",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/plugins/maintenance/launcher.sh", "mcp", "--host", "claude"]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+#!/bin/bash -p
+# 本入口不解释业务参数。物理源包选择当前生效实体，宿主仍决定沙箱和授权。
+set -eu
+case "$0" in
+  /*/plugins/xy-harness) ;;
+  *) printf '%s\n' 'Use the absolute xy-harness path from SessionStart.' >&2; exit 2 ;;
+esac
+root=${0%/plugins/xy-harness}
+[[ ! -L "$0" && ! -L "$root/plugins" && ! -L "$root/lib" &&
+   ! -L "$root/lib/python_runtime.sh" && ! -L "$root/plugins/source_pack.py" ]] || exit 2
+exec /bin/bash -p "$root/lib/python_runtime.sh" -ISB -X utf8 -X pycache_prefix=/dev/null \
+  "$root/plugins/source_pack.py" harness "$@"
