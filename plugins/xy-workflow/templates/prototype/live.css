@@ -15,6 +15,10 @@ html.prototype-live-shell { overscroll-behavior-y:none; }
 .live-navigation a { display:flex; align-items:center; min-block-size:38px; padding:8px 10px; color:var(--sg-muted); border-radius:var(--sg-control-radius); text-decoration:none; overflow-wrap:anywhere; }
 .live-navigation a:is([aria-current],:hover) { color:var(--sg-ink); background:var(--sg-state); }
 .live-review-link { white-space:nowrap; }
+.live-delivery .review-toolbar-end [hidden] { display:none; }
+#review-recovery { max-inline-size:min(460px, 92vw); padding:22px; }
+#review-recovery p { color:var(--sg-muted); line-height:1.6; }
+#recovery-request { box-sizing:border-box; inline-size:100%; padding:10px; margin-block-end:16px; font:inherit; line-height:1.5; color:inherit; background:var(--sg-state); border:0; border-radius:var(--sg-control-radius); }
 .live-review-link[aria-disabled="true"] { color:var(--sg-muted); background:var(--sg-card); cursor:default; }
 .live-keyboard-help { color:var(--sg-muted); font-size:12px; }
 .live-overlays { position:absolute; inset:0; pointer-events:none; z-index:4; overflow:hidden; }

@@ -20,7 +20,6 @@ import zipfile
 
 HOSTS = ("codex", "claude")
 MANIFEST = "candidate-manifest.json"
-CONTRACT = "lib/harness/dispatch/state_contract.py"
 SHA = re.compile("[0-9a-f]{64}")
 
 
@@ -267,74 +266,44 @@ def _check_shared_guards(folder):
         os.close(fd)
 
 
+def _check_workflows(data):
+    """Consult only current private plans, including joint jobs. Never infer exit from age."""
+    parent = data / "workflows"
+    if not _exists(parent):
+        return
+    _physical(parent, directory=True, private=True)
+    for folder in parent.iterdir():
+        if not SHA.fullmatch(folder.name):
+            continue
+        _physical(folder, directory=True, private=True)
+        path = folder / "plan.json"
+        if not _exists(path):
+            continue
+        plan = _object(_read(path))
+        _require(not plan.get("recover_guard") and isinstance(plan.get("tasks"), dict),
+                 "会话保护未恢复或计划无法核实")
+        for task in plan["tasks"].values():
+            for job in (task, task.get("integration")):
+                if job is None:
+                    continue
+                _require(isinstance(job.get("status"), str) and not job.get("guard")
+                         and job["status"] not in {"starting", "writing", "consulting", "stopping",
+                                                   "reviewing", "documenting", "awaiting_qa"},
+                         "存在在途派发、写入或审核，请在原会话核实停写后再切换或清理")
+
+
 @contextmanager
 def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, origins=None, cleanup=False):
-    import pwd
     root = directory / host
-    _require((root / CONTRACT).is_file(), "候选缺少支持的历史记录状态协议")
-    contract = runpy.run_path(str(root / CONTRACT))
+    _require((root / "lib/harness/dispatch/session_flow.py").is_file(), "候选缺少支持的 C+ 会话运行时")
+    # A first preview must not create the data root. Activation repeats the check.
     with ExitStack() as stack:
-        if not cleanup and contract.get("SESSION_GUARDS") != 1:
-            folder = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".xy-workflow-guards"
-            stack.enter_context(_check_shared_guards(folder))
-        yield stack.enter_context(_legacy_upgrade_guard(store, root, old, entries, host, contract,
-                                                      candidate, origins, cleanup))
-
-
-@contextmanager
-def _legacy_upgrade_guard(store, root, old, entries, host, contract, candidate, origins, cleanup):
-    # 此入口可能是单独分发的脚本，禁止从当前工程、调用者的 PYTHONPATH 或旧安装导入。
-    # 只执行按本宿主摘要核验后的候选协议。旧共享运行时不能作为本端回滚目标。
-    if cleanup or any(key.startswith("origin:") for key in entries):
-        _require(contract.get("DETACHED_ORIGINS") is True, "候选不支持独立来源证明，保留当前指针")
-    if cleanup:
-        _require(contract.get("CLEANUP_INVENTORY") is True, "当前包无法核对隔离保护，保留历史实体")
-    _require(type(contract["STATE_VERSION"]) is int and contract["STATE_VERSION"] == 1
-             and contract.get("HOST_SCOPED") is True, "不支持的历史记录状态协议")
-    pool = store.parent / "task-pools"
-    if not _exists(pool):
-        yield {"state_version": contract["STATE_VERSION"], "registrations": 0}
-        return
-    reader = runpy.run_path(str(root / "plugins/source_pack.py"))["_AnchoredWorkerImports"]
-    _require(not reader.namespaces.intersection(sys.modules), "历史记录预检须使用独立的运行时入口")
-    loader = reader(_object(_read(root / "sources.json")))
-    prior = {key: os.environ.get(key) for key in
-             ("AWF_TASK_POOL_STATE_HOME", "AGENT_WORKFLOW_PLUGIN_ROOT", "AGENT_WORKFLOW_PROJECT_ROOT")}
-    state = {**(old or {"retained": []}), "entries": entries}
-
-    @cache
-    def verify_source(package, source_host, sha):
-        _require(source_host == host, "任务原始宿主与当前宿主不符")
-        if origins is not None:
-            origins.add((str(package), sha))
-        # 首次接入前可能已从本端固定入口领取。池中自报的路径和摘要不足以建立信任，
-        # 未登记入口须逐文件匹配本次显式固定的候选；后续切换只允许已登记实体。
-        if old is None and str(package) not in entries:
-            _require(candidate and package.is_absolute() and not package.is_relative_to(store)
-                     and candidate["runtime_sources_sha256"][host] == sha,
-                     "原固定入口未经登记且不匹配首次接入的受信清单")
-            _verify(package, candidate, host)
-            entries[str(package)] = {"host": host, "sha256": sha}
-        _require(contract.get("DETACHED_ORIGINS") is True, "在办来源要求候选支持独立来源证明")
-        proof = _verify_reference(store, state, package, host, sha)
-        # 与切换指针同次发布。路径可能被官方安装器复用，不能用新摘要覆盖同路径的旧证明。
-        entries[_proof_key(package, sha)] = _seal(host, proof)
-        return proof
-
-    sys.meta_path.insert(0, loader)
-    try:
-        os.environ.pop("AWF_TASK_POOL_STATE_HOME", None)
-        os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(root)
-        os.environ.pop("AGENT_WORKFLOW_PROJECT_ROOT", None)
-        with contract["upgrade_guard"](verify_source, expected_home=pool) as summary:
-            yield summary
-    finally:
-        sys.meta_path.remove(loader)
-        for key, value in prior.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        if _exists(store.parent):
+            fd = os.open(store.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _check_workflows(store.parent)
+        yield {"state_version": 1, "registrations": 0}
 
 
 def _entry_identity(requested):
@@ -487,7 +456,7 @@ def _verify_reference(store, state, root, host, sha256):
     _require(state and host in HOSTS and root.is_absolute() and SHA.fullmatch(sha256),
              "原任务运行时引用无效")
     key = _proof_key(root, sha256)
-    resources = ("workflow-sources.json", "plugins/source_pack.py", "plugins/codex_worker.py",
+    resources = ("workflow-sources.json", "plugins/source_pack.py",
                  "lib/python_runtime.sh") if host == "codex" else ()
     if key in state["entries"]:
         row = state["entries"][key]

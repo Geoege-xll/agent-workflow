@@ -7,7 +7,15 @@ The current `schema_version: 2` task and handoff contract accepts `Light | Full`
 
 ## C+ session scope on Codex and Claude Code
 
-Follow [the current session protocol](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol). Preserve the approved scope, decisions, shared file protection, named roles, independent QA and PM document synchronization. Reuse only a verified idle Writer for eligible same-task rework. Only the PM may integrate verified changes under destination protection.
+Follow [the current session protocol](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol). Preserve the approved scope, decisions, file baselines and exclusive non-file resources, named roles, independent QA and PM document synchronization. Reuse only a verified idle Writer for eligible same-task rework. Only the PM may integrate verified changes after rechecking the destination.
+
+Use the physical project root by default, including prototype work. Inherit host
+permissions. The bound Writer makes [direct edits](../platforms/shared/skills/xy-workflow/references/dispatch.md#shared-writer-changes)
+after re-reading current files and runs the approved checks. Harness verifies original
+evidence and frozen inputs. Retain explicit isolation for Claude worktrees,
+legacy Codex resume and checks requiring a writable copy. Preserve the original mode of
+in-flight work. If the host cannot prove the applicable protections, block the affected task.
+Never copy a workspace over the project or clean the project as a temporary workspace.
 
 ## 1. Instruction Priority
 
@@ -32,18 +40,23 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 
 The wrapper verifies the packaged source and payload digests, fixes the actual project working directory and executes only its helper allowlist. Project documents, task records and production code remain in that physical project; a packaged example is never its adapter. Do not infer project, adapter and plugin roots from one another or depend on shell environment surviving across tool calls.
 
+For C+ PM calls retain the SessionStart locator immediately after `source_pack.py` and
+use the verified host-specific invocation. This channel permits source and project inspection,
+document checks and approved same-package template preparation. Use the Harness to perform
+authorized project changes. Project initialization, maintenance and Git operations need their
+own authority and supported entry. Never omit the locator to work around a denial.
+
 The plugin uses the unpinned source-pack `schema_version: 2` graph and single-task contract. Do not add or rewrite a central `runtime_binding`, manufacture a pin, or migrate an old task to the current plugin. Plugin execution rejects old binding records, central project markers and bridge context; retain historical records and unique evidence without using them as new-task authority or falling back to an older core.
 
 Native resource parsing, ownership checks, model catalogs and successful configuration saves do not verify native role selection or actual model/effort execution. Where a host tool has no native role selector, `task_name` is a label and cannot prove role/model selection. Keep `runtime_verified: false` until an actual native session proves the corresponding behavior. Plugin cache definitions are read-only; an optional explicit `xy-config` maintenance action does not create new host capabilities or business approval.
 
-Before each business native dispatch, PM reads optional logical preferences through the fixed
-`plugins/source_pack.py dispatch-preferences` entry and maps them only to the current native
-tool's observed schema, following [dispatch preferences](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff).
-This same-source standard-library reader requires no configuration service, web console,
-component preparation or MCP. Missing preferences retain native defaults; corrupt preferences
-or configured fields that cannot be mapped block that dispatch with a clear reason. Explicit
-maintenance Skill routing never enters this business step. No read or argument projection
-proves effective native model/effort execution or overrides a higher-priority native definition.
+On Codex and Claude Code, `session-start` resolves optional role preferences once for the launch.
+Use the returned native arguments and report optional fallbacks in `profile.host_defaults`.
+A missing, corrupt or unsupported optional setting inherits the host default in automatic mode.
+Respect mandatory values with `strict_preferences: true`. Follow the
+[dispatch preferences](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff)
+for explicit modes and the actual native schema. The standalone `plugins/source_pack.py dispatch-preferences`
+reader needs no configuration service. Maintenance stays separate from business dispatch.
 
 See [helper execution boundaries](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) and [runtime record tools](../platforms/shared/skills/xy-workflow/references/runtime-records.md) for the original helper arguments and task-record consumers, applying the plugin wrapper above. Obtain built-in text, rule IDs, severity and fingerprints from this verified plugin's packaged sources; continue reading project-specific leaves and indexes from actual project files. Keep an absent project index null; do not create GENERAL or an empty index.
 
@@ -87,14 +100,14 @@ identify the requested deliverable and authorization -> xy-task-assessment -> cl
   -> deterministic graph validation -> path/semantic conflict check -> implementation
   -> each implementer provides verifiable build evidence -> PM dispatches xy-qa
   -> PASS: controlled-document projection -> PM commit assessment -> memory closeout -> report to the user
-  -> FAIL: QA reports to PM -> PM dispatches bounded rework -> same reviewer checks affected delta
+  -> FAIL: QA reports to PM -> PM dispatches bounded rework -> fresh independent review of corrected work
 ```
 
 For Light, assess the current scope and risk first, dispatch the corresponding native implementer by default, and hand off to the PM after minimum sufficient verification. The PM assesses actual independent-audit, documentation, and memory needs; Full planning, DAGs, saved plans, or duplicate confirmation are not mandatory. Without independent QA, report only actual verification results and never fabricate QA PASS.
 
 ### Request delivery scope
 
-On Codex and Claude Code apply [task admission](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol) to new managed work and scope changes, including audits. Use one project inception decision (`立项确认`) for the goal, scope, solution, prototype route and acceptance. Preview the whole project read-only. Reuse confirmed decisions. An explicit current instruction to implement or add the matching scope authorizes registration directly. After discussion without a commission, summarize the proposal and ask once whether to proceed. Ask only about unresolved material decisions. For a UI change let the user choose prototype with acceptance before development, direct development, or prototype only. Skip that question for non-UI work. A route choice grants no visual acceptance. Recheck at publication. Preserve unaffected decisions and results. Discussion, refusal or unclear replies create no task or reservation. Scheduling existing members and same-scope rework need no new admission.
+On Codex and Claude Code apply [task admission](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol) to new managed work and scope changes, including audits. Use one project inception decision (`立项确认`) for the goal, scope, solution, prototype route and acceptance. Preview the whole project read-only. Reuse confirmed decisions. An explicit unconditional instruction to implement or add the matching scope authorizes registration directly. Explain any difference from a prior proposal and require approval of that change. Use the user’s chat reply by default. Do not offer an asynchronous confirmation button without verifiable answer attribution. After discussion without a commission, summarize the proposal and ask once whether to proceed. Ask only about unresolved material decisions. For a UI change let the user choose prototype with acceptance before development, direct development, or prototype only. Skip that question for non-UI work. A route choice grants no visual acceptance. Recheck at publication. Preserve unaffected decisions and results. Discussion, refusal or unclear replies create no task or reservation. Scheduling existing members and same-scope rework need no new admission.
 
 Before implementation classification, a concrete plan, project initialization or dispatch, the PM establishes delivery scope from the original explicit commission for the current request. Talking about a project, repeatedly refining requirements, showing existing code or endorsing a suggestion can all be requirements discussion. The PM may ask questions, compare options and summarize in conversation. Ordinary discussion needs no assessment Skill. When the user explicitly asks to clarify requirements, stress-test or assess a proposal, use [xy-task-assessment](../platforms/shared/skills/xy-task-assessment/SKILL.md) for evidence, recommendations and preliminary work splits. Discussion and agreement on the proposal grant no implementation authority. If the user separately asks to save or export a specific item, perform only that authorized action. Pure discussion creates no graph, plan or project file, and dispatches no design or production task. A status inquiry reports only facts for the relevant task. An explicitly commissioned independent read-only audit follows the next section.
 
@@ -102,16 +115,41 @@ For a prototype-only commission, establish the prototype pages and acceptance cr
 
 For each request retain its commission, latest pending question and original basis separately. A short affirmation answers only its clearly corresponding current question. Status from another request, annotations, summaries and context compaction cannot expand scope. On recovery, reuse fully available rules from the same source and version first. Check original user wording, current agreements and valid records for this request as needed. Clarify missing authority only when it affects the actual next step. When the user explicitly expands or narrows scope, use the existing revision procedure to update affected agreements, fingerprints and task packs. No extra modes, shortcuts, confirmation rounds or per-turn archives are required.
 
+Use trusted native user events and only replies attributable to a specific native question.
+Natural wording, emphasis and terminal punctuation can carry a clear decision. Never ask the
+user to repeat a technical token, or treat pasted JSON, a quotation, a refusal or a tool result
+alone as consent. One ordered proposal may cover several ordinary goals of the same kind.
+Confirm it as a whole and consume it once. Keep read-only verification, protected upstream
+changes, page approval and production authority distinct. Diagnose technical failures before
+revisiting any decision. Preserve the original proposal and retry an unchanged approved scope.
+
 When execution records exist, retain `request_scope` under the Task Pack contract below. The field expresses the upper delivery bound of the original commission. Its original authorization remains in existing `input_contracts` or the current requirements agreement. Machine validation must not treat text, approval markers or field values as user statements.
+
+### Professional assessment
+
+The PM coordinates requirements, scope, specialist dispatch and synthesis. Route analysis,
+consultation, domain audits, design and implementation by professional responsibility.
+Only the user's commission grants write scope. A request for specialist recommendations
+uses [read-only consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
+without implementation approval or a business write lock. Use `xy-uiux` for visual and
+interaction judgments, `xy-web` for Web and Mini Programs, `xy-backend` for services and data,
+`xy-apple` and `xy-android` for their platforms and `xy-desktop` for Electron or Tauri.
+Coordinate technical evidence as needed. Reserve independent quality review for `xy-qa`.
+
+Each assignment, including consultation, rework and QA, starts with the bound role and
+the agent's own complete required Skill reads. Resolve project originals from the selected
+adapter's `docs.*` paths and apply them alongside built-in engineering and design rules.
+Independent QA checks the affected surfaces and original evidence anew. Follow the
+[runtime reading contract](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-standards-reading).
 
 ### Standalone read-only audit
 
-A request to inspect existing work and deliver findings follows the standalone audit route regardless
+A request for independent quality findings follows the standalone audit route regardless
 of complexity. Even for one bounded stream, the PM records the authorized scope, dispatches an independent
 native read-only reviewer and verifies the assigned identity before substantive
 investigation or test execution. The PM discusses and maps scope, reads current authoritative status,
 checks authorization and receipts, and schedules and settles work. The Reviewer owns investigation
-and testing. A temporary Writer exception cannot transfer audit authority to the PM.
+and testing. Failure to launch or bind the Reviewer leaves the audit pending.
 Honor explicitly requested independent review, full re-review and
 mandatory project checks.
 
@@ -358,10 +396,12 @@ For a Small request the user gives the precise instruction and work starts, then
 
 <a id="implementation-ownership"></a>
 
-### Implementation Ownership and the PM Exception
+### Implementation Ownership and PM Boundaries
 
 - Determine Small, Light or Full from actual impact before assessing risk and the implementer. Judge workflow instructions, Skills, generation templates and configuration by their actual contracts and consumers.
-- The PM owns requirements, plans, dispatch, progress, evidence checks, project documentation, accepted controlled-document projection and delivery. Delegate substantive investigation, implementation, self-review and necessary integration checks to the corresponding native roles. The PM must not run a comprehensive test pass or initiate takeover. For a gap, identify the affected evidence and route it to its owner.
+- The PM owns requirements, plans, dispatch, progress, evidence checks, authorized project documentation, accepted controlled-document projection and delivery. Delegate substantive investigation, implementation, self-review and necessary integration checks to the corresponding native roles. The PM must not edit business files, run tests, drive a browser to verify work or take over a failed assignment. On failure diagnose, retry the authorized step or report the blocker. Historical records cannot authorize a new C+ assignment.
+- Claude and Codex decide ordinary native tool access, Shell, approvals and sandbox permissions. The Harness verifies managed launch identity, authorized business scope, active binding, original evidence and current delivery. Claude observes shared managed launches and checks claimed worker identity; Codex uses its native session entry and silent Stop. A successful native tool call grants no workflow authorization.
+- Before each approved PM projection use `read session-pm-check document TASK PATH` after `session-documents`. For page preparation use only the approved `session-visual` operation. Check `read session-pm-check report TASK` before reporting a final task result. Distinguish consultation, read-only verification, accepted pages, production review and completed documentation. Account for every requested outcome and pending item.
 - Preserve protection when normal dispatch is blocked. The PM must not impersonate a Writer or Reviewer.
 - Preserve requirements, solution and prototype decisions, applicable standards, permissions, locks and all delivery gates. The native Writer still checks the resulting files and supplies build, runnable and self-review evidence. Final Full acceptance belongs to exactly one independent read-only QA Reviewer. Neither PM edits nor PM checks can supply either receipt. A document suffix or a mechanical edit does not broaden write authority.
 - During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. For rework verify eligibility before reusing the same Writer. Independent tasks require separate authorization under the managed dispatch contract. Summaries cannot create authority, lower the original level, or restart valid results.
@@ -370,12 +410,16 @@ For a Small request the user gives the precise instruction and work starts, then
 
 ### Responsibility Aliases, Independent Contexts, and Native Instance Lifecycle
 
-Each active responsibility requires distinct authorization and an isolated execution scope.
+Each active responsibility requires distinct authorization and a verified execution scope.
 Use `session-start` with the actual available capacity and supported native fields. Use the
 returned named selector, model and effort from `profile.native_arguments`. Bind a direct
 child only after its tool-free READY. Supply the verified role and Skill files.
 An eligible idle Writer may resume serially under a new marker and binding for the same
 authorization and dependencies. Create a new independent Reviewer on every review.
+Codex and Claude manage sandbox and approval policies. Reviewers must leave the
+delivery and its inputs unchanged, read the original evidence and independently
+run the approved checks. Verify the bound workspace and delivery before acceptance. A production UI Writer and each
+Reviewer independently read xy-ui-design and the applicable accepted HTML and styles.
 Unknown stop state preserves protection. Reconcile actual execution before redispatch.
 
 ### Light delivery
@@ -461,10 +505,8 @@ With no project leaves and a missing index, create no empty index. Every Writer 
 `standards-conformance`. A decision of `skip` means do not open the body.
 In C+ pass selected read-only files through inputs and retain the access decision in the approved handoff.
 
-For existing schema 2 graph handoffs, use `lib/task_graph_cli.py validate`,
-`lib/task_graph_cli.py ready` and `lib/task_graph_cli.py qa-ready` on the same graph before
-the corresponding decisions. For C+ use session-propose and session-view for live readiness,
-then session-start and session-bind. A historical graph never authorizes a session.
+For C+ dispatch and QA readiness, use `session-propose` and `session-view` for live readiness,
+then `session-start`, `session-bind`, and `session-review` / `session-integrate`. A historical graph never authorizes a session.
 
 
 
@@ -501,6 +543,10 @@ then session-start and session-bind. A historical graph never authorizes a sessi
 
 Built-in `xy-code-standards` supplies code implementation and read-only review methods; `xy-ui-design` supplies conditional branches for high-fidelity prototypes, `standards_only`, and production/QA consumption of existing design authority. The five implementation roles are statically bound to the code method and `xy-build-verify`.
 `xy-uiux` is bound to `xy-ui-design`. For concrete HTML prototype delivery, load and execute `xy-prototype-verify`. For design standards maintenance alone, verify the documents.
+
+For each concrete delivery and correction, the designer must supply native execution
+evidence for the approved page-specific validator. The delivery check independently
+verifies the staged files and cannot credit that execution to the designer.
 QA remains statically bound only to `xy-qa-review`, reading the relevant method for actual code or UI review surfaces. Production UI implementation reads design rules under `surface_kind: production_ui`; backend work does not preload UI. Common engineering rule text lives in `xy-code-standards/references/rules.md`; common design rule text lives in `xy-ui-design/references/foundations-rules.md` and `components-rules.md`. Projects add only specific standards; source, stable rule IDs, and current fingerprints together establish applicable authority, without copying common text into projects. The code method also applies to Light and explicitly authorized PM code implementation; reading creates no write authority, extra confirmation, or QA stage, and uses the current level's task-pack, verification, and stop conditions.
 
 ```yaml
@@ -735,9 +781,9 @@ draft
   -> ready_for_implementation
 ```
 
-- The UI task advances automatically to `visual_review_ready` from deterministic static validation
-  only after the PM's evidence review; this is an automatic readiness gate, not visual approval or
-  another user confirmation.
+- Advance to `visual_review_ready` after static validation and the PM's evidence review.
+  Codex and Claude Code additionally require the verified managed canvas and review binding
+  described below. Readiness does not grant visual approval or introduce another user decision.
 - The `xy-uiux` task owns static prototype-verification coverage for workspace structure, local
   dependencies, in-page contracts, stable controls, and page fingerprints. The design Agent also self-checks requirements coverage, standards conformance, and delivery consistency using existing prototype_verify static_checks/blocking_findings/result; do not add independent prototype QA, reports, approvals, or default browser/screenshot steps. The user provides final confirmation, and production functional QA remains. The PM reviews current
   scope, evidence freshness and consistency, fingerprints, and the visual-approval handoff. Before
@@ -825,8 +871,8 @@ complete procedure or require a browser, and its machine output stays internal.
 
 For retained legacy workspaces, page registration comes from ordinary relative page links inside the unique `nav#prototype-pages` in `index.html`; native `details/summary` may group modules or business logic, without a separate Manifest or script registration copy. The first direct summary in a native disclosure may record interaction results with a stable ID and `data-contract-for`.
 The workspace index may directly display one registered local concrete page through the unique `iframe#prototype-preview`, preserving an accessible name and using the exact canonical page name as static src; reject srcdoc, external/out-of-boundary/unregistered paths, self-nesting, and extra frames. The iframe is a real rendering resource, so still verify the concrete page and local dependency closure; this capability belongs only to the index, and product pages must not embed frames.
-Concrete pages bind the canonical Markdown path under configured `docs.plans` through `body[data-prototype-plan-source]`. The unique `nav.prototype-requirement-links` must contain one `data-prototype-document="markdown"` anchor to that source; it may additionally contain one `data-prototype-document="html"` anchor to an existing same-name historical HTML file. Every document anchor uses `target="_blank"` and `rel` containing `noopener` to open independently while preserving the workspace; related duplicate attributes are rejected. The source template may leave the binding empty until configured.
-This grants document-navigation permission only in explicit slots; other resources, embeds and ordinary links remain subject to the prototype-root boundary. Verification checks safe actual regular files, canonical source/target paths and concurrent replacement without scanning reverse prototype references or adding document-render dependency edges. Historical HTML source hashes, records and renderer identities are not freshness requirements and cannot block Markdown revisions; an unlinked old HTML is not read. Requirements/plan Markdown-to-HTML generation remains retired. Static checks never create approval.
+Concrete pages bind the canonical Markdown path under configured `docs.plans` through `body[data-prototype-plan-source]`. The unique `nav.prototype-requirement-links` must contain one `data-prototype-document="markdown"` anchor to that source; it may additionally contain one `data-prototype-document="html"` anchor to an existing same-name historical HTML file. Additional typed Markdown links are reading material only and must be directly cited by the declared plan. Only the link to that plan determines the review and its section. Review binds the full plan even when it has no REQ identifiers. Explicit current-requirements sections still require valid entries. Never invent identifiers or infer source bindings from runtime-only elements. Every navigation anchor uses `target="_blank"` and `rel` containing `noopener` to open independently while preserving the workspace; related duplicate attributes are rejected. The source template may leave the binding empty until configured.
+Developer notes inside `details.prototype-contract` may cite local Markdown under the configured plans directory. The delivery shell displays the note text. Supplementary documents never grant approval or enter the review payload. Resources, embeds and links outside the explicit document slots remain subject to the prototype-root boundary. Verification checks safe actual regular files, canonical source/target paths and concurrent replacement without scanning reverse prototype references or adding document-render dependency edges. Historical HTML source hashes, records and renderer identities are not freshness requirements and cannot block Markdown revisions; an unlinked old HTML is not read. Requirements/plan Markdown-to-HTML generation remains retired. Static checks never create approval.
 
 A fingerprint change first requires a scoped evidence refresh, not automatically another user
 confirmation. To carry an existing visual approval forward after a non-material edit, the PM must
@@ -880,14 +926,15 @@ The project retains concrete prototypes and business assets. The plugin owns sha
 docs/standards/prototype/
 ├── prototype.css          # Project-owned business/presentation styles as needed
 ├── <stable-page>.html     # Stable concrete page with optional developer notes
-├── .xy-prototype-entry    # Link managed by prepare-delivery, without copying tools
+├── xy-viewer/             # Shared offline viewer for every prepared page
+├── .xy-prototype-entry    # Local review link excluded from sharing
 └── .gitignore             # Maintain only exact managed ignores and preserve existing contents
 ```
 
 One product page has one stable HTML path: update an existing page in place and create a file only
 for a genuinely new product page. Every page must load directly through `file://` without package
 installation, a build, framework, router, external CDN, live API, database, account, credential, or real user data.
-Project scaffolding does not install a generic index, workspace.css/js, feedback.css/js or page-shell.js. Preserve existing `docs/standards/prototype/index.html`, `docs/standards/prototype/prototype.css`, concrete pages, business components and grouping semantics. Do not overwrite or delete based on filename. For new pages resolve the page.html template through `resource` in the physical plugin. The bare template includes only commented examples of managed tags and does not activate missing dependencies. Create only authorized concrete pages and business styles.
+Project scaffolding does not install a generic index, workspace.css/js, feedback.css/js or page-shell.js. Preserve existing `docs/standards/prototype/index.html`, `docs/standards/prototype/prototype.css`, concrete pages, business components and grouping semantics. Do not overwrite or delete based on filename. For new pages the PM runs `prototype-templates provision` in the physical plugin. The designer runs `prototype-templates locate` and uses the verified `page.html` and matching `prototype.css` from that result. Preserve compatible existing styles. The bare template includes only commented examples of managed tags and does not activate missing dependencies. Create only authorized concrete pages and business styles.
 
 The Antigravity design role creates concrete HTML under the original task and verifies the original and its dependencies through the static verification entry above. The PM provides the absolute HTML path or file URI of each page that passed static verification and asks the user to confirm the concrete page, changed scope and operational steps under the existing process. Approval remains bound to the same dependency fingerprint. This delivery does not use `prepare-delivery` or local HTTP review.
 
@@ -895,16 +942,33 @@ The Antigravity design role creates concrete HTML under the original task and ve
 
 ### Managed prototype delivery and review on Codex and Claude Code
 
-Codex and Claude Code must prepare the managed entry before delivery. For feedback review, use [prototype-feedback](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md) as needed. First use the physical plugin root's allowlisted `prototype_feedback_cli.py prepare-delivery --root --adapter --pages` to prepare the managed entry and public directory idempotently, without starting services or business requests. Then use `open` with the same explicit project root, adapter, sole requirements Markdown, request_id and current `--pages`. open verifies preparation first and returns `preparation_required` when missing. It does not silently modify business HTML. Once ready, `delivery_url` is the first concrete HTML file URI, `delivery_urls` lists each page and `review_url` is a secret-free HTTP navigation entry. Any diagnostic HTTP delivery link must be separately named `http_delivery_url` with no secret in the fragment. Official file and review URLs are secret-free.
+For `prototype_only` and `prototype_first`, assign 1–16 concrete HTML pages of one requirement.
+Only when creating a new page may the Writer also create an explicitly authorized missing
+sibling `prototype.css` from the same template pair. Include existing dependencies and the
+selected requirements Markdown in `inputs`. The isolated Writer verifies the business sources.
+The PM follows the [session visual protocol](../platforms/shared/skills/xy-workflow/references/closeout.md#prototype-visual-acceptance)
+from `awaiting_preparation` in the original project. On validated landing, the PM automatically
+synchronizes the shared canvas, verified entry, managed mount and precise ignore rules for the
+approved pages. This step does not start a service or authorize acceptance. Explicit preparation
+rechecks the same publication and can retry a failed sync. It must verify review
+readiness before freezing the final originals and dependency fingerprints. Preview and
+confirmation recheck the matching service and pages. Reopen a stopped review under the same
+scope and preview again. Retain the human decision after acceptance even when the review is
+offline, subject to the existing scope and fingerprint checks.
+
+Codex and Claude Code must prepare the managed entry before delivery. The PM phase wraps the
+following procedure. For feedback review, use [prototype-feedback](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md) as needed. First use the physical plugin root's allowlisted `lib/prototype/feedback_cli.py prepare-delivery --root --adapter --pages` to prepare the managed entry and public directory idempotently, without starting services or business requests. Then use `open` with the same explicit project root, adapter, sole requirements Markdown, request_id and current `--pages`. open verifies preparation first and returns `preparation_required` when missing. It does not silently modify business HTML. Once ready, `delivery_url` is the first concrete HTML file URI, `delivery_urls` lists each page and `review_url` is a secret-free HTTP navigation entry. Any diagnostic HTTP delivery link must be separately named `http_delivery_url` with no secret in the fragment. Official file and review URLs are secret-free.
 The full project delivery catalog allows up to 256 pages, separate from the 16-page per-review limit. Each open binds only this invocation's 1–16 approved, safety-verified pages for the same requirement. For multiple pages use `--pages <project-relative-HTML-1> <project-relative-HTML-2>`. Do not scan the project or derive pages from an old index. Merge the public project catalog under a project lock. Different concrete pages can bind different requests. Select the current page by its actual filename and do not overwrite other pages using one active_request.
 
 The concrete file HTML is the full tool entry. Provide shared canvas zoom/pan/reset, platform sizes and an initially collapsed directory while preserving actual business interactions. Float the collapsed directory and canvas controls without reducing canvas space, and remove the old large-title backdrop. Store developer notes in the concrete HTML and show them in a large modal in the full delivery shell, outside the main canvas. “进入评审” uses only the current page's public binding and opens `/_entry-review/<instance>/<review_id>/<registered-name>` in a new noopener tab, preserving the original delivery page. The file shell does not create a control connection or acquire a token. Public binding identifies only the last registered entry and does not establish service readiness. Do not add probes or background connections. After stop the file still displays the design. An Agent must explicitly reopen the service to restore review. If unprepared, stale or unavailable, accurately prompt the deliverer to rerun prepare-delivery/open with the same explicit arguments. Do not guess ports, cold start or claim readiness. status/stop manages the exact request instance without system autostart or system URL protocol configuration.
 
-The project keeps only the fixed relative classic tag `<script src=".xy-prototype-entry/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>`, inserted idempotently by prepare-delivery before any business script. Managed `.xy-prototype-entry` points to this project’s user-level publication directory. Directory-level `.gitignore` maintains only exact managed entries and preserves user content. Do not write machine paths, random ports, authentication or dynamic review_id into source HTML. Continue rejecting ordinary symlinks/hardlinks. Allow the narrow managed entry exception only after verifying exact tag, path, trusted link, owner, version and digest. Cache one copy of common tools per identical payload. Generate the central classic shell from the sole `delivery.html` template. Do not maintain duplicate markup or copy business HTML.
+The PM runs `prepare-delivery` for the explicit page list. It inserts `<script src="xy-viewer/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>` before business scripts and verifies a single physical `xy-viewer/` per directory. Generate its shell from the sole `delivery.html` template. Preserve business originals, existing homepages and user edits. Never generate a navigation index. Keep the managed `.xy-prototype-entry` link for local review and legacy pages, with exact ignore entries and ownership, version and digest checks. Reject other links. Upgrade only selected legacy pages. Frozen in-flight deliveries retain their original tag.
+
+Share the concrete HTML files, relative business assets and `xy-viewer/` together. Omit hidden files and never follow the local review link when archiving. Extract the complete directory and open any prepared HTML in a desktop browser. Every page offers the left navigation, interactive design, camera and developer notes. The portable catalog has no active bindings. A moved directory uses only this local page list and never connects to the original review service.
 
 The top-level classic file bootstrap uses neither file fetch nor ES modules. Stop top-level parsing before business scripts and execute business code exactly once inside a single separate file design iframe. Only this file branch may use allow-scripts allow-same-origin for relative CSS and classic JS. HTTP review content still uses only allow-scripts. Never add allow-same-origin there. Parent and child both check the exact window, current page, random nonce and null origin. Never trust the null string alone. Preserve original stage/frame and declared or bounded measured artboard dimensions in the shared camera. Do not force 1120×860 or clear frame constraints. For HTTP source keys, locate injections using original HTML bytes before removing the exact file tag to avoid incorrect anonymous-source offsets. Do not persist copies of active business HTML.
 
-Public catalog schema 1 contains only project_id, directory_sha256, tool and pages with name/path/label/groups/platform/display/viewport/plan_source/binding. A binding contains only request_id, review_id, instance and the exact 127.0.0.1 origin. Exclude token, management cap, root and argv. Compute directory_sha256 as SHA256 over the UTF-8 canonical file URI of the actual prototype directory with a trailing `/`. The file entry trusts bindings only after equivalent verification with `new URL('.',originalFileURL).href` and WebCrypto. On absence, mismatch or unavailable crypto, keep the design visible, reject the old binding and prompt the Agent to prepare again, preventing a copied directory from using an incorrect binding. Limit label to 1024 characters and each viewport axis to a finite positive value in 1..16384. Exclude the dynamic catalog and tool references from business render digests and bind the tool separately. The HTTP bootstrap verifies the current instance, revision, registered page and exact Host. Accept only verifiable browser top-level document/navigate requests. Reject Origin:null and attempts by iframe/script/object/fetch to acquire secrets. Only the separate `script#prototype-browser-connection` in a valid response supplies safely escaped schema1/review_id/token. Set no-store, no-referrer, nosniff, frame-ancestors none, X-Frame-Options DENY and COOP. Public IDs and Fetch Metadata are not secret authentication. Do not put secrets in navigation URLs or use cookies, credentialed CORS or JSONP. The trusted HTTP parent tool checks the same review_id before consuming the connection. Keep Bearer/exact Origin controls and the private management cap. Never send a token to a business frame.
+The local review catalog may additionally list legacy_pages during migration. Public catalog schema 1 contains project_id, directory_sha256, tool and pages with name/path/label/groups/platform/display/viewport/plan_source/binding. A binding contains only request_id, review_id, instance and the exact 127.0.0.1 origin. Exclude token, management cap, root and argv. Compute directory_sha256 as SHA256 over the UTF-8 canonical file URI of the actual prototype directory with a trailing `/`. The file entry trusts bindings only after equivalent verification with `new URL('.',originalFileURL).href` and WebCrypto. On absence, mismatch or unavailable crypto, keep the design visible, reject the old binding and retain portable navigation where available, preventing a copied directory from using an incorrect binding. Limit label to 1024 characters and each viewport axis to a finite positive value in 1..16384. Exclude the dynamic catalog and tool references from business render digests and bind the tool separately. The HTTP bootstrap verifies the current instance, revision, registered page and exact Host. Accept only verifiable browser top-level document/navigate requests. Reject Origin:null and attempts by iframe/script/object/fetch to acquire secrets. Only the separate `script#prototype-browser-connection` in a valid response supplies safely escaped schema1/review_id/token. Set no-store, no-referrer, nosniff, frame-ancestors none, X-Frame-Options DENY and COOP. Public IDs and Fetch Metadata are not secret authentication. Do not put secrets in navigation URLs or use cookies, credentialed CORS or JSONP. The trusted HTTP parent tool checks the same review_id before consuming the connection. Keep Bearer/exact Origin controls and the private management cap. Never send a token to a business frame.
 
 Standalone review opens directly in annotation mode, without a directory, persistent browse-mode toggle or developer notes. Hold the indicated modifier for temporary interaction and release to resume annotation. Both pages read the same physical original and reuse components, while each keeps its own camera and interaction state. The backend's LIVE_TOOL_ASSETS is the sole declaration of live assets, adding file-entry.js, file-delivery.js, file-page.js and canvas-presentation.js. Packaging consumes only its ordered union with the nine historical V4 assets. Keep the previous TOOL_ASSETS alias.
 
@@ -925,7 +989,7 @@ Use `archive-inspect` with an explicit private archive directory and exact proje
 `prototype.js` is not part of the standard tree. Create it only when two or more pages genuinely
 share the same native interaction; otherwise keep trivial behavior page-local.
 
-Keep one initially collapsed `details.prototype-contract` on each concrete page with “开发说明” in its first `summary`. The UI Agent adds only confirmed behavior a developer still cannot determine from operating the prototype. Do not restate ordinary navigable interactions. For example, add confirmed rules for inputs retained after a submit timeout or conditions for a retry. Link existing requirements rules to the actual Markdown section through that page's requirements navigation. Leave notes empty if the whole page is already clear. Return undecided behavior to the PM. Historical `Page design and interaction contract` and its sections remain readable. Important controls still require stable IDs and demonstrable interaction. Optional `data-contract-for` refers only to an actual unique control and does not require per-control documentation. Implementers use the approved page, developer notes and original requirements section together. Update the current stable HTML without creating companion documents.
+Keep one initially collapsed `details.prototype-contract` on each concrete page with “开发说明” in its first `summary`. The UI Agent adds only confirmed behavior a developer still cannot determine from operating the prototype. Do not restate ordinary navigable interactions. For example, add confirmed rules for inputs retained after a submit timeout or conditions for a retry. Link existing requirements rules to the actual Markdown section through that page's requirements navigation. Leave notes empty if the whole page is already clear. Return undecided behavior to the PM. Historical `Page design and interaction contract` and its sections remain readable. Important controls still require stable IDs and demonstrable interaction. Static verification checks local script dependencies and fingerprints. For external controllers the existing interaction review must cover opening and closing dialogs. A script reference alone cannot prove that a dialog works. Optional `data-contract-for` refers only to an actual unique control and does not require per-control documentation. Implementers use the approved page, developer notes and original requirements section together. Update the current stable HTML without creating companion documents.
 
 Directory grouping uses the original page body’s explicit `data-prototype-group="客户服务/订单"` (outermost to innermost). The UI Agent preserves confirmed group membership. When preparing older pages for multiple groups in Codex or Claude Code, you may run `prepare-delivery --group "客户服务/订单" --pages …` separately for each verified list of pages. Grouping does not require rewriting original page bytes. Without a new group, retain existing registrations. Pages without a source remain in “未分组”. Generate managed delivery and review from the same registration. Do not infer groups from page names, file numbers or platforms.
 
@@ -975,7 +1039,7 @@ appears a second time; extraction is mandatory on the third occurrence or QA fai
 
 ## 7. Concurrency and Ownership
 
-Track requests separately in the current PM session. Use [session handoff](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) for live capacity, isolated workspaces, named roles and serial Writer reuse. Keep shared writes exclusive, including generated files, integration and PM document updates. A discussion, a full host or a blocked dependency grants no write authority. Recheck affected approvals and dependents when the user changes scope. Wait for confirmed stop before releasing protection.
+Track requests separately in the current PM session. Use [session handoff](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) for live capacity, workspace selection, named roles and serial Writer reuse. Keep shared writes exclusive, including generated files, integration and PM document updates. A discussion, a full host or a blocked dependency grants no write authority. Recheck affected approvals and dependents when the user changes scope. Wait for confirmed stop before releasing protection.
 
 ## 8. Task Packs
 
@@ -1319,4 +1383,4 @@ approval evidence; there is no screenshot artifact on disk.
    configuration or installations to make a check pass. Use the official host's plugin lifecycle
    and only explicitly authorized adapter operations when resolving an installation conflict.
 
-For an existing full QA handoff bundle, use `lib/delivery/qa_handoff_cli.py validate` to check its structure. C+ requires current native session-review evidence even if an older bundle validates.
+C+ requires current native session-review evidence (`write session-review` / `write session-integrate`) and verified command originals before acceptance.

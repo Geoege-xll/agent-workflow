@@ -101,6 +101,8 @@ def _read_live_metadata(identity, data_dir):
 
 def resolve_live(root, reference, *, data_dir=None):
     reference = check_review_reference(reference)
+    data_dir = review.request_data_dir(root, reference["request_id"], data_dir,
+                                      review_id=reference["review_id"], live=True)
     review.require_external_data_dir(root, data_dir)
     identity = {"project_id": review.project_id(Path(root)), **reference}
     # 当前短回执只从所选数据根读取精确修订元数据，不访问历史连接或草稿。

@@ -25,7 +25,7 @@
       <button id="navigation-toggle" type="button" class="sg-quiet review-quiet" aria-controls="delivery-navigation" aria-expanded="false">☰ 页面目录</button>
       <strong id="current-page-title">正在载入</strong>
     </div>
-    <div class="review-toolbar-end"><button id="open-developer" type="button" class="sg-quiet review-quiet">开发说明</button><a id="open-review" class="sg-button sg-primary live-review-link" target="_blank" rel="noopener">进入评审 ↗</a></div>
+    <div class="review-toolbar-end"><button id="open-developer" type="button" class="sg-quiet review-quiet">开发说明</button><button id="review-help" class="sg-quiet review-quiet" type="button" hidden>恢复评审</button><a id="open-review" hidden class="sg-button sg-primary live-review-link" target="_blank" rel="noopener">进入评审 ↗</a></div>
   </header>
   <div class="live-delivery-body">
     <!-- 目录仅在交付页存在，初始收起；内容始终从登记原稿加载，不复制业务页。 -->
@@ -40,6 +40,13 @@
       <p id="review-status" class="canvas-status" role="status">正在连接本轮原稿……</p>
     </section>
   </div>
+  <dialog id="review-recovery" class="sg-dialog" aria-labelledby="recovery-title">
+    <header class="modal-heading"><h2 id="recovery-title">恢复本页评审</h2><button id="recovery-close" type="button" class="sg-quiet review-quiet" aria-label="关闭恢复评审">×</button></header>
+    <p>把下面的请求发给本项目的 Codex 或 Claude Code。收到就绪提示后，刷新原稿即可进入评审。</p>
+    <textarea id="recovery-request" aria-label="本页评审请求" readonly rows="4"></textarea>
+    <button type="button" class="sg-button sg-primary" id="copy-recovery">复制请求</button>
+    <button type="button" class="sg-quiet" id="reload-delivery">刷新原稿</button>
+  </dialog>
   <dialog id="developer-dialog" class="sg-dialog developer-dialog" aria-labelledby="developer-title">
     <header class="modal-heading"><h2 id="developer-title" tabindex="-1">开发说明</h2><button id="developer-close" type="button" class="sg-quiet review-quiet" aria-label="关闭开发说明">×</button></header>
     <div id="page-contract-content" class="developer-scroll"></div>

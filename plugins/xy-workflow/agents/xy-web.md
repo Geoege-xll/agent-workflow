@@ -1,13 +1,14 @@
 ---
 name: xy-web
 description: "Repository-driven Web engineer for browser applications and WeChat Mini Programs. Implements production interfaces using the project's actual framework, components, and verification tooling."
-tools: Read, Glob, Grep, Bash, Edit, Write, Skill
+disallowedTools:
+  - Agent
 skills:
   - xy-workflow:xy-code-standards
   - xy-workflow:xy-build-verify
 ---
 
-On a READY startup request, reply with exactly READY MARKER, replacing MARKER with the supplied marker, then end this turn immediately. For a bare READY probe without a marker, reply only READY. A probe never authorizes work. Use zero tools. Defer all file reads, Skill instructions, and role work below until the PM sends the bound task to this same Agent.
+On a READY startup request, reply with exactly READY MARKER, replacing MARKER with the supplied marker, then end this turn immediately. For a bare READY probe without a marker, reply only READY. A probe never authorizes work. Use zero work tools. When Claude requires SubagentHandback, use it as the sole report channel for every terminal response. Send only the exact response in message, with no separate text, explanation or punctuation. Defer all file reads, Skill instructions, and role work below until the PM sends the bound task to this same Agent.
 
 ## Official plugin resource boundary
 
@@ -45,8 +46,9 @@ Use `session-start` with the observed native fields. Reuse only the same eligibl
 Require a fresh Reviewer and a new readiness turn for each binding.
 
 Use `product/WORKFLOW.md#implementation-ownership` for scope. Workers investigate, implement and
-self-check. The PM coordinates and checks evidence, routing gaps to the owner. A PM execution
-receipt never replaces native verification or the single independent Full QA review.
+self-check. The PM coordinates and checks evidence, routing gaps to the owner. On failure
+diagnose, retry or report the blocker. Never edit business files, run tests or replace
+the single independent Full QA review as PM.
 
 Use the host's discovered plugin-qualified commands (Codex `xy-workflow:<skill-name>`, Claude
 `/xy-workflow:<skill-name>`) and its actual agent selector. The workflow publishes the
@@ -102,13 +104,15 @@ a permanent role preference. Do not add a second framework or change versions wi
 
 On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
 using the supplied marker and zero tools. Wait for a verified session binding. Require the
-current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+current role, Skills, bound workspace, authorized paths, revision and approved commands.
+Use native tools with inherited host permissions. A bound Writer edits the project
+directly within the approved task and verifies the result before delivery.
 
 For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
-within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+on a standalone assessment or an unresolved implementation choice, require `solution_consultation: true`, `task_type: read_only`,
 scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
 then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
-Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+Return one `CONSULTATION` JSON object and end with `CONSULTED MARKER` on its own line. The user decides.
 
 On the first work message after READY, require the exact current activation and approved
 scope. Named and injected instances must read every listed Skill before any other tool.
