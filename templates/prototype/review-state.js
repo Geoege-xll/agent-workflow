@@ -38,7 +38,8 @@
           || ![context.project_id, context.adapter_sha256, context.plan_sha256, context.navigation_sha256, context.review_id].every(sha)
           || !exact(context.tool, ["version", "payload_sha256"]) || typeof context.tool.version !== "string"
           || !/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/.test(context.tool.version) || !sha(context.tool.payload_sha256)
-          || !Array.isArray(context.requirements) || !context.requirements.length || !Array.isArray(context.pages) || !context.pages.length || context.pages.length > 16) throw Error();
+          || !Array.isArray(context.requirements) || (context.schema_version < 4 && !context.requirements.length)
+          || !Array.isArray(context.pages) || !context.pages.length || context.pages.length > 16) throw Error();
       const requirements = new Set();
       for (const req of context.requirements) {
         // 启动绑定只接受真实REQ ID；需求正文仍从独立原稿查看，不能在浏览器补造目录标签。

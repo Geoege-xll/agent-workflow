@@ -31,7 +31,8 @@ unavailable; retirement neither proves destruction/history erasure nor releases 
 The pack is the only workflow orchestrator. Determine the authorized deliverable first under
 [request delivery scope](WORKFLOW.md#request-delivery-scope). Ordinary discussion stays in the
 conversation. The PM uses `xy-task-assessment` for explicit requests to clarify requirements, stress-test
-or assess a proposal, and before classifying authorized implementation as Small, Light or Full. Reuse
+or assess a proposal, and before classifying authorized implementation as Small, Light or Full. Delegate professional evaluations to the domain role under
+the user's read-only scope. Reserve independent acceptance for `xy-qa`. Reuse
 valid decisions and acceptance for the same request. Discussion or agreement on preliminary work
 does not commission implementation. Full planning uses `xy-plan`. Superpowers is disabled by default
 except that the assigned `xy-qa` reviewer for each task may use the installed

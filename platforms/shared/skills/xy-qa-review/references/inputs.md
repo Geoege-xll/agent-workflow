@@ -1,7 +1,8 @@
 ## Inputs
 
 For C+ on Codex or Claude use the [session handoff](../../xy-workflow/references/dispatch.md#session-handoff).
-Require a fresh isolated read-only copy, the approved revision and complete acceptance criteria,
+Require a fresh independent read-only binding to the frozen inputs in the assigned copy
+or verified read-only project root, the approved revision and complete acceptance criteria,
 current standards and prototype references, dependency revisions, actual changes and Writer evidence.
 Run the approved checks independently and follow [session closeout](../../xy-workflow/references/closeout.md#session-closeout).
 
@@ -76,19 +77,13 @@ Read the current delivery and compare actual changed paths, inputs, revisions an
 the review target. Include uncommitted files and prior user edits when establishing scope.
 Verify the native tool is bound to this exact target.
 
-For ordinary Full work with `freeze_qa_scope` complete, the PM or Reviewer may compare the candidate directly with `task.qa_scope_ref` and `task.qa_scope_fingerprint` and reuse the result in the original handoff. In the example, `plugin` is the current plugin root, `project` the project root, `qa_task_pack` the original QA pack and `candidate` a candidate JSON file outside the project. Replace commit-range placeholders with full commit IDs.
+For ordinary Full work, the PM or Reviewer compares the candidate directly against the frozen review scope (`review_context`, changed paths, inputs and revisions) from the current C+ session. Replace commit-range placeholders with full commit IDs when inspecting Git ranges.
 
 ```json
 {"kind":"commit-range","repository":".","base_revision":"<base>","head_revision":"<head>"}
 ```
 
-```sh
-bash "$plugin/lib/python_runtime.sh" -B -X utf8 "$plugin/plugins/source_pack.py" \
-  helper --project "$project" lib/delivery/qa_handoff_cli.py compare-target \
-  --task-pack "$qa_task_pack" --input "$candidate"
-```
-
-If the entry reads all uncommitted changes in the current repository, the candidate is `{"kind":"uncommitted","repository":"."}`. The comparison checks whether a single Git target covers the entire frozen scope. For checkpoints using another scope contract, check the original contract, actual diff and host input directly.
+If the entry reads all uncommitted changes in the current repository, the candidate is `{"kind":"uncommitted","repository":"."}`. Verify whether a single Git target covers the entire frozen scope. For checkpoints using another scope contract, check the original contract, actual diff and host input directly.
 
 | Diagnostic result | Reviewer action |
 | --- | --- |
@@ -163,10 +158,17 @@ potential Skill match for applicable design authority, current source, and real 
 
 ## Bound Reviewer decisions
 
-Review independently in the exact isolated directory. Compare the approved intent, actual
+Review independently in the exact bound directory. Compare the approved intent, actual
 output and all relevant dependencies. Check applicable rules and acceptance targets against
 actual evidence. Keep findings and any uncovered checks visible, with severity and ownership.
-Never modify the reviewed copy, fabricate a missing check or accept a different revision.
+Never modify the reviewed workspace, fabricate a missing check or accept a different revision.
+Every new production scope has a nonempty version 2 checklist. Preserve the task ID
+and order of the frozen `acceptance_items`, even when intake generated just one item.
+For older tasks, follow the checklist contract frozen at intake. Include `acceptance_results`
+in the native Skill evidence for both individual and joint reviews of those checklists.
+Tie each finding to the corresponding command in
+your own verified runs. Identify every uncovered item and its reason. Never claim
+PASS based on command success alone.
 
 ## Fixed receipt construction
 
@@ -200,21 +202,12 @@ log. It does not authorize a verdict or accept bound `verification_runs`. For th
 
 - Preserve current receipt fields `review_method`, `skill_evidence` and `review_details`. If the pack contains `task.qa_scope_ref`, `review_method.scope_ref` may be omitted. Otherwise the Reviewer supplies the complete actual review scope.
 - Every frozen path appears explicitly once in `path_groups` and every rule under review once in `rule_groups`. Group paths only when applicable rules and rationale match. Group rules only when findings and direct evidence match. For a path with no applicable rules, give empty `rule_ids` and explain. For `not_applicable`, supply `not_applicable_reason`. Use the original rule’s `severity` for project rules and `source_anchor` for locations without rule IDs. For an applicable omitted rule, supply actual `source_path`, `source_fingerprint` and applicability evidence and return FAIL to the PM with a blocking finding.
-- The PM saves the complete expanded receipt directly to a new internal candidate file. Send the digest, evidence locations, command exit status and result path in the conversation. In the authorized handoff directory, use unused filenames for the commands below. `set -C` prevents overwriting an existing regular file.
-
-```bash
-(
-  set -C
-  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/qa_handoff_cli.py compose \
-    --task-pack "${qa_task_pack:?set current complete QA task pack}" --input "${qa_decisions:?set original Reviewer final decisions}" > "${qa_candidate:?set unused candidate receipt path}"
-)
-```
-
-Without `--input`, an authorized carrier can supply the same judgment via stdin. Exit 0 means the receipt can be checked with existing `validate`. Read the actual decision from `audit_result`. Failures, drafts, host errors or text unattributable to the original Reviewer cannot replace a valid receipt. If evidence cannot support PASS, the original Reviewer returns an evidence-backed blocking finding. While judgment is incomplete or the command rejects input, the PM keeps QA pending. If native structured invocation was attempted but failed, was canceled or returned incomplete output, follow original host rules without repackaging it as an ordinary judgment.
+- The PM settles the verified Reviewer output directly through `write session-review` (or `write session-integrate` for joint review) using the original bound Reviewer transcript and `auto_evidence: true` (or explicit verified `runs`). Failures, drafts, host errors or text unattributable to the original Reviewer cannot replace a valid receipt. If evidence cannot support PASS, the original Reviewer returns an evidence-backed blocking finding. While judgment is incomplete or verification rejects input, the PM keeps QA pending. If native structured invocation was attempted but failed, was canceled or returned incomplete output, follow original host rules without repackaging it as an ordinary judgment.
 
 ## Native structured handoff
 
-For a C+ review, send findings before the final acknowledgment. On success return the
-required `SKILL_EVIDENCE` JSON line followed by `PASS MARKER`. On failure return
+For a successful C+ review, begin the response with `SKILL_EVIDENCE ` followed by one
+JSON object containing the required findings, then a final `PASS MARKER` line.
+Keep the standalone audit template out of this response. On failure give the findings followed by
 `FAIL MARKER`. Use the current supplied marker. The PM verifies the binding, immutable
 scope and native results. All post-review documentation remains PM-owned.

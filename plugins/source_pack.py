@@ -30,7 +30,8 @@ CENTRAL_ENV = (
     "AGENT_WORKFLOW_CONFIG_PATH", "AGENT_WORKFLOW_CORE_ROOT",
 )
 HELPERS = frozenset({
-    "lib/task_graph_cli.py", "lib/documents/context_read.py",
+    "lib/documents/context_read.py",
+    "lib/documents/knowledge.py",
     "lib/documents/validate_prototype_workspace.py",
     # 同一个反馈 CLI 提供显式项目的 prepare-delivery/open/status/stop 与离线 prepare/validate。
     # prepare-delivery 仅准备受管文件入口；open 验证准备后登记已允许源并启动本机受限服务，
@@ -39,7 +40,6 @@ HELPERS = frozenset({
     "lib/prototype/feedback_cli.py",
     "lib/validate_project_docs.py",
     "lib/project/validate_project_config.py", "lib/project/ensure_project_id.py",
-    "lib/delivery/qa_handoff_cli.py", "lib/delivery/worktree_cli.py",
     "lib/delivery/native_usage.py", "lib/hosts/capabilities.py", "lib/project/project_profile_cli.py",
     "plugins/project_context.py",
 })
@@ -177,22 +177,6 @@ def verify(*, anchored_metadata: dict | None = None) -> dict:
     return metadata
 
 
-def codex_worker_source(root: Path = ROOT) -> dict | None:
-    """Freeze the exact verified physical source, independently of the public version label."""
-    manifest = _package_bootstrap_bytes("sources.json", root)
-    metadata = json.loads(manifest)
-    if metadata.get("host") != "codex":
-        return None
-    helper = "plugins/source_pack.py"
-    runtime = "lib/python_runtime.sh"
-    checks = {relative: hashlib.sha256(_package_bootstrap_bytes(relative, root)).hexdigest()
-              for relative in ("workflow-sources.json", helper, "plugins/codex_worker.py", runtime)}
-    if any(metadata.get("payload_sha256", {}).get(relative) != expected for relative, expected in checks.items()):
-        raise ValueError("Codex worker source does not match the package manifest")
-    return {"root": str(root), "version": metadata["plugin_version"],
-            "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "resources": checks}
-
-
 class _AnchoredWorkerImports:
     """Load package modules from verified source bytes, without Python cache or path fallback."""
 
@@ -226,11 +210,6 @@ class _AnchoredWorkerImports:
         if hashlib.sha256(body).hexdigest() != self.digests[relative]:
             raise ImportError("Codex worker package import digest mismatch: " + relative)
         exec(compile(body, module.__file__, "exec", dont_inherit=True), module.__dict__)
-
-
-def _codex_worker(args, source, project_node, reject) -> int:
-    """Old pinned entry points may reach this runtime, but cannot issue new work."""
-    return reject(command=True)
 
 
 def _execution_context(project: Path | None) -> Path | None:
@@ -377,18 +356,45 @@ def _runtime_store(manifest: dict) -> dict:
 
 
 def _session_binding(entry: Path, host: str, pm_id: str, project: Path, data: Path) -> tuple[Path, bytes]:
-    # 只绑定宿主实际加载的固定入口。活动运行时可经正式升级变化，不应导致原 PM 换池。
-    # 路径与节点一起校验，拒绝同名替换或整目录换位。摘要仅用于定位和一致性核对，
-    # 不作为原生身份证明、凭据或授权。各业务动作仍由原 CLI 独立核验。
+    # 只绑定宿主实际加载的固定入口物理路径以及项目/数据目录节点。插件原地更新会改变
+    # entry 目录 inode 与 sources.json 摘要，代码完整性由每次执行的 verify() 独立核验，
+    # 不再因原地升级打断进行中的会话。摘要仅用于定位和一致性核对，不作为授权凭据。
     identities = []
-    for path in (entry, project, data):
+    for index, path in enumerate((entry, project, data)):
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
             raise ValueError("SessionStart requires physical directories")
-        identities.append([str(path), info.st_dev, info.st_ino])
-    manifest = hashlib.sha256(_package_bootstrap_bytes("sources.json", entry)).hexdigest()
-    body = json.dumps([1, host, pm_id, manifest, identities], separators=(",", ":")).encode()
+        identities.append([str(path)] if index == 0 else [str(path), info.st_dev, info.st_ino])
+    _package_bootstrap_bytes("sources.json", entry)
+    body = json.dumps([1, host, pm_id, "plugin", identities], separators=(",", ":")).encode()
     return data / "sessions" / (hashlib.sha256(body).hexdigest() + ".json"), body
+
+
+def _publish_session_record(path: Path, expected: bytes) -> None:
+    """Atomically write an owner-only SessionStart locator without external imports."""
+    import secrets
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(expected)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+    if _read_session(path) != expected:
+        raise ValueError("SessionStart record changed")
 
 
 def _session_directory(data: Path, project: Path, entry: Path, *, create: bool) -> None:
@@ -427,7 +433,8 @@ def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: 
         # A sandbox grant can create the exact session leaf only if its parent exists.
         # The trusted hook prepares no PM plan, guard or project file.
         parent = data / "workflows"
-        parent.mkdir(mode=0o700, exist_ok=True)
+        if not os.path.lexists(parent):
+            parent.mkdir(mode=0o700, exist_ok=True)
         info = parent.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("unsafe workflow directory")
@@ -473,24 +480,130 @@ def _restore_session(argv: list[str]) -> list[str]:
     resolver = _runtime_store(metadata)
     data = path.parent.parent
     _bound_data(host, str(data), resolver)
-    cwd = Path.cwd()
-    project = _execution_context(Path(os.environ.get("CLAUDE_PROJECT_DIR", cwd)) if host == "claude" else cwd)
-    if not cwd.is_relative_to(project):
-        raise ValueError("SessionStart project mismatch")
-    _session_directory(data, project, ROOT, create=False)
-    body = _read_session(path)
-    payload = json.loads(body)
-    if not isinstance(payload, list) or len(payload) != 5:
-        raise ValueError("invalid SessionStart record")
-    pm_id = payload[2]
-    if not isinstance(pm_id, str) or _session_binding(ROOT, host, pm_id, project, data) != (path, body):
-        raise ValueError("SessionStart source, record or project mismatch")
-    # 核验原生会话后才能按传入数据根选择运行时，避免错误身份先加载可执行代码。
+    cwd = _execution_context(Path.cwd())
     from types import ModuleType
     harness = ModuleType("harness_cli")
     harness.__file__ = str(ROOT / "lib/harness/dispatch/harness_cli.py")
     _AnchoredWorkerImports(metadata).exec_module(harness)
-    harness._identity(host, pm_id)
+
+    def _tail_pm_id() -> str | None:
+        for i, item in enumerate(tail):
+            if item == "--pm-id" and i + 1 < len(tail):
+                return tail[i + 1]
+            if item.startswith("--pm-id="):
+                return item.partition("=")[2]
+        return None
+
+    def _ensure_codex_workflows() -> None:
+        if host != "codex":
+            return
+        parent = data / "workflows"
+        if not os.path.lexists(parent):
+            parent.mkdir(mode=0o700, exist_ok=True)
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("unsafe workflow directory")
+
+    is_read_only = argv[:2] == ["harness", "read"] or argv[:1] != ["harness"]
+
+    def _try_rebind_record(project_dir: Path, target_pm: str, failure: str) -> Path | None:
+        # Only a missing locator needs the native PM reader. Load it after package verification.
+        verify()
+        from lib.harness.dispatch.native_evidence import verify_pm_session
+        if not verify_pm_session(host, target_pm.partition(":")[2], project_dir):
+            raise ValueError(failure) from None
+        # Read-only commands in Codex's default sandbox cannot write outside the workspace.
+        # Allow verified in-memory continuation on read-only commands when disk write hits EPERM/EACCES/EROFS.
+        import errno
+        try:
+            _session_directory(data, project_dir, ROOT, create=True)
+            _ensure_codex_workflows()
+            target_path, target_body = _session_binding(ROOT, host, target_pm, project_dir, data)
+            _publish_session_record(target_path, target_body)
+            return target_path
+        except OSError as exc:
+            if is_read_only and exc.errno in {errno.EPERM, errno.EACCES, errno.EROFS}:
+                return None
+            raise
+
+    missing_record = False
+    try:
+        body = _read_session(path)
+    except FileNotFoundError:
+        missing_record = True
+        body = b""
+
+    restored_claude_project = False
+    if missing_record:
+        if host == "codex":
+            native_tid = os.environ.get("CODEX_THREAD_ID")
+            pm_id = ("codex:" + native_tid) if native_tid else ""
+        else:
+            native_sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+            pm_id = ("claude:" + native_sid) if native_sid else (_tail_pm_id() or "")
+        if not pm_id:
+            raise ValueError("SessionStart record missing; resume the original PM with SessionStart enabled.")
+        project = (_execution_context(Path(os.environ["CLAUDE_PROJECT_DIR"]))
+                   if host == "claude" and "CLAUDE_PROJECT_DIR" in os.environ else cwd)
+        if not cwd.is_relative_to(project):
+            raise ValueError("SessionStart project mismatch")
+        pm_id = harness._identity(host, pm_id)
+        current = _try_rebind_record(project, pm_id,
+                                     "SessionStart record missing; resume the original PM with SessionStart enabled.")
+        stale = current is not None
+    else:
+        payload = json.loads(body)
+        if not isinstance(payload, list) or len(payload) != 5:
+            raise ValueError("invalid SessionStart record")
+        pm_id = payload[2]
+        if not isinstance(pm_id, str):
+            raise ValueError("invalid SessionStart PM")
+        if host == "claude" and "CLAUDE_PROJECT_DIR" in os.environ:
+            project = _execution_context(Path(os.environ["CLAUDE_PROJECT_DIR"]))
+        elif (host == "claude" and isinstance(payload[4], list) and len(payload[4]) == 3
+              and isinstance(payload[4][1], list) and payload[4][1] and isinstance(payload[4][1][0], str)):
+            # Claude's persistent Bash may have cd'd into a project subdirectory without
+            # propagating CLAUDE_PROJECT_DIR; allow resolving back to the bound project root
+            # only when the physical cwd stays strictly inside it.
+            candidate = _execution_context(Path(payload[4][1][0]))
+            if cwd.is_relative_to(candidate):
+                project = candidate
+                restored_claude_project = True
+            else:
+                project = cwd
+        else:
+            project = cwd
+        if not cwd.is_relative_to(project):
+            raise ValueError("SessionStart project mismatch")
+        _session_directory(data, project, ROOT, create=False)
+        current, expected = _session_binding(ROOT, host, pm_id, project, data)
+        stale = (path, body) != (current, expected)
+        if stale:
+            identities = payload[4]
+            now = json.loads(expected)
+            same_binding = (
+                hashlib.sha256(body).hexdigest() == path.stem and payload[:3] == now[:3]
+                and isinstance(identities, list) and identities[1:] == now[4][1:]
+                and isinstance(identities[0], list) and bool(identities[0]) and isinstance(identities[0][0], str)
+            )
+            if not same_binding:
+                raise ValueError("SessionStart source, record or project mismatch")
+            # Legacy binding (pre-decoupled manifest/inode) or cross-version plugin upgrade:
+            # verify current native PM identity + transcript, then seamlessly refresh locator.
+            harness._identity(host, pm_id)
+            try:
+                if _read_session(current) != expected:
+                    raise ValueError("SessionStart record changed")
+            except FileNotFoundError:
+                current = _try_rebind_record(
+                    project, pm_id, "SessionStart source changed. Resume the original PM with SessionStart enabled.")
+                stale = current is not None
+        else:
+            harness._identity(host, pm_id)
+    if restored_claude_project:
+        os.environ.setdefault("CLAUDE_PROJECT_DIR", str(project))
+    if stale:
+        print(f"Use the current SessionStart locator for subsequent commands: {current}", file=sys.stderr)
     # PM 工具还有独立参数解析器。拒绝它们的范围缩写和重复覆盖，防止二次解析越界。
     for i, item in enumerate(tail):
         name, equal, value = item.partition("=")
@@ -593,7 +706,7 @@ def _run_command(argv: list[str]) -> int:
     except (ValueError, OSError, KeyError) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     resource = commands.add_parser("resource", help="locate a verified packaged resource")
     resource.add_argument("path")
@@ -607,7 +720,7 @@ def _run_command(argv: list[str]) -> int:
     web.add_argument("arguments", nargs=argparse.REMAINDER)
     apple = commands.add_parser("apple-skills", help="check/read local Xcode original SwiftUI guidance without launching Xcode")
     apple.add_argument("arguments", nargs=argparse.REMAINDER)
-    helper = commands.add_parser("helper", help="execute an original packaged workflow helper")
+    helper = commands.add_parser("helper", allow_abbrev=False, help="execute an original packaged workflow helper")
     helper.add_argument("--project", required=True, type=Path)
     helper.add_argument("path", choices=sorted(HELPERS))
     helper.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -623,10 +736,6 @@ def _run_command(argv: list[str]) -> int:
     try:
         if args.command == "dispatch-preferences":
             return _dispatch_preferences(args)
-        if args.command == "selected-skills":
-            verify()
-            from lib.skills.selected_skills import main as selected_main
-            return selected_main(args.arguments, root=ROOT)
         if args.command == "harness":
             # 短入口也必须核对模块来源。拒绝额外同名包、字节码和搜索路径覆盖；
             # 仍只由上面的固定入口选择一次活动运行时。
@@ -644,6 +753,20 @@ def _run_command(argv: list[str]) -> int:
             verify(anchored_metadata=metadata)
         else:
             metadata = verify()
+        # Native workers inherit host permissions. A thread variable or another PM's
+        # locator cannot identify the current process as the dedicated coordinator.
+        if (metadata["host"] == "antigravity" and args.command in
+                {PLAYWRIGHT_COMMAND, "helper", "selected-skills", "apple-skills", "xy-web-guidance"}):
+            from lib.harness.dispatch import harness_cli
+            if harness_cli.managed_invocation(getattr(args, "project", None)):
+                cwd = Path.cwd()
+                project = Path(os.environ.get("CLAUDE_PROJECT_DIR", cwd))
+                if (not cwd.is_relative_to(project) or getattr(args, "project", project) != project
+                        or not harness_cli.pm_source_command(project, argv)):
+                    raise ValueError("managed session cannot execute this command. Use an approved inspection command.")
+        if args.command == "selected-skills":
+            from lib.skills.selected_skills import main as selected_main
+            return selected_main(args.arguments, root=ROOT)
         if args.command == "xy-web-guidance":
             from lib.skills.modern_web_runtime import run as web_run
             return web_run(args.arguments, root=ROOT)

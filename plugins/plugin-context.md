@@ -34,8 +34,9 @@ Use `session-start` with the observed native fields. Reuse only the same eligibl
 Require a fresh Reviewer and a new readiness turn for each binding.
 
 Use `product/WORKFLOW.md#implementation-ownership` for scope. Workers investigate, implement and
-self-check. The PM coordinates and checks evidence, routing gaps to the owner. A PM execution
-receipt never replaces native verification or the single independent Full QA review.
+self-check. The PM coordinates and checks evidence, routing gaps to the owner. On failure
+diagnose, retry or report the blocker. Never edit business files, run tests or replace
+the single independent Full QA review as PM.
 
 Use the host's discovered plugin-qualified commands (Codex `xy-workflow:<skill-name>`, Claude
 `/xy-workflow:<skill-name>`) and its actual agent selector. The workflow publishes the

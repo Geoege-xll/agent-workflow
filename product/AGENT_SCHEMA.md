@@ -282,7 +282,8 @@ classification/clarification with on-demand auxiliary retrieval -> task graph RE
 - `xy-qa` independently audits each checkpoint after its Writers reach `BUILD_VERIFIED`.
   Final review covers the current request closure. Unrelated Writers may continue. QA neither dispatches
   implementers nor modifies production business code.
-- Codex enforces `max_depth: 1` and a read-only QA sandbox. Claude Code disables the `Agent` tool for
+- Codex enforces `max_depth: 1`. Both hosts control permissions. QA must leave reviewed files unchanged.
+  Claude Code disables the `Agent` tool for
   non-dispatch roles. Antigravity static roles receive no nested-dispatch tool, and QA receives no
   write tool.
 

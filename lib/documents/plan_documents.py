@@ -24,7 +24,7 @@ from urllib.parse import unquote, urlsplit
 
 # 保留既有计划消费者导入的标题常量与正文屏蔽入口；扫描和锚点规则由文档层共用。
 from lib.documents.markdown_headings import (
-    ATX_HEADING, atx_section_bounds, iter_visible_lines, markdown_anchors, visible_markdown_lines,
+    ATX_HEADING, iter_visible_lines, markdown_anchors, visible_markdown_lines,
     without_fenced_code,
 )
 from lib.documents.markdown_links import line_links, prose_lines

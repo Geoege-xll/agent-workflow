@@ -1,10 +1,10 @@
 """Request-level QA in the PM's private plan, with no additional write authority."""
 from pathlib import Path
+from copy import deepcopy
 
 from lib.harness.dispatch import document_projection, session_native, session_protected, session_workspace, task_admission
-from lib.harness.dispatch.session_native import require
-from lib.harness.qa import session_delivery
-from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.qa import session_acceptance, session_delivery
+from lib.harness.task_graph.model import TaskGraphError, require
 
 
 def jobs(tasks):
@@ -37,7 +37,7 @@ def validate_membership(root, tasks, spec):
     """Reject competing PM projections before the first document edit can invalidate a sibling."""
     if spec.get("solution_consultation") or spec.get("reverify"):
         return
-    from lib.harness.task_graph.solution_confirmation import decision_gates
+    from lib.harness.dispatch.session_inception import decision_gates
     request = spec.get("request_id", spec["id"])
     gates = decision_gates(dict(spec, task_type="writer", request_id=request))
 
@@ -55,9 +55,11 @@ def validate_membership(root, tasks, spec):
             require(not reserved(spec) & reserved(other), "assign each PM document to a single batch")
 
 
-def _aggregate(root, pm, tasks, group):
+def _aggregate(root, pm, tasks, group, checked=None):
     from lib.harness.dispatch.session_flow import _valid
-    require(len(group) > 1 and all(_valid(root, pm, tasks, t) for t in group),
+    if checked is None:
+        checked = {}
+    require(len(group) > 1 and all(_valid(root, pm, tasks, t, checked) for t in group),
             "all current batch reviews required")
     lead = group[0]
     scope = dict(id=lead["id"], request_id=lead.get("request_id", lead["id"]), goal="联合验收", role=lead["role"],
@@ -85,21 +87,35 @@ def _aggregate(root, pm, tasks, group):
     return dict(scope, approval=dict(scope=scope, digest=digest), delivery=frozen)
 
 
-def verify(root, pm, tasks, job):
-    expected = _aggregate(root, pm, tasks, _members(tasks, job))
+def verify(root, pm, tasks, job, checked=None):
+    expected = _aggregate(root, pm, tasks, _members(tasks, job), checked)
     require(all(job.get(k) == v for k, v in expected.items()), "integration scope changed")
 
 
-def require_current(root, pm, tasks, task):
+def require_current(root, pm, tasks, task, checked=None):
     group = _members(tasks, task)
     if len(group) < 2:
         return
     job = group[0].get("integration", {})
     require(job.get("status") == "accepted", "joint independent review required")
-    verify(root, pm, tasks, job)
+    verify(root, pm, tasks, job, checked)
     session_delivery.validate_runs(root, job, job["receipt"], "reviewer")
     require(job["sha256"] == task_admission._digest([job["approval"]["digest"], job["receipt"]]),
             "invalid integration receipt")
+
+
+def can_retry_review(tasks, task):
+    """The same structural gates serve status hints and actual retry."""
+    binding = task.get("binding", {})
+    return bool(task["status"] == "failed" and _production(task)
+                and binding.get("kind") == "reviewer"
+                and binding.get("agent") == task.get("reviewer") != task.get("writer")
+                and task.get("writer") and task.get("delivery")
+                and task.get("writer_runtime", {}).get("role_verified") is True
+                and not task.get("guard") and not task.get("prototype_evidence")
+                and not task.get("prototype_stage") and not task.get("members") and not task.get("integration")
+                and not any(t.get("integration") or t["status"] in {"documenting", "closed"}
+                            or t.get("pending_projection") or t.get("projection") for t in _members(tasks, task)))
 
 
 def failed(tasks, task):
@@ -107,29 +123,42 @@ def failed(tasks, task):
     return len(group) > 1 and group[0].get("integration", {}).get("status") == "failed"
 
 
-def describe(root, pm, tasks, task, row, summaries):
+def _summary(root, pm, tasks, task, checked=None):
     group = _members(tasks, task)
     if len(group) < 2:
         return
     job = group[0].get("integration", {})
     phase = job.get("status", "required")
     info = dict(lead=group[0]["id"], members=[t["id"] for t in group], status=phase)
-    if info["lead"] in summaries:
-        info = summaries[info["lead"]]
-    elif phase in {"starting", "reviewing"}:
+    if phase in {"starting", "reviewing"}:
         info["binding"] = job["binding"]
     elif phase == "accepted":
         try:
-            require_current(root, pm, tasks, task)
+            require_current(root, pm, tasks, task, checked)
             info["sha256"] = job["sha256"]
         except (TaskGraphError, KeyError, OSError):
             info["status"] = "recheck_required"
-    if row["status"] == "closed" and "sha256" not in info:
-        row["status"] = "recheck_required"
-    summaries[info["lead"]] = row["integration"] = info
+    if phase == "failed" and job.get("review_issue"):
+        info["review_issue"] = job["review_issue"]
+    elif phase in {"failed", "abandoned"}:
+        info["next_action"] = dict(action="integrate", data=dict(id=group[0]["id"], phase="start"))
+    return info
+
+
+def describe(root, pm, tasks, task, row, summaries, checked=None):
+    if not _production(task):
+        return
+    request = task.get("request_id", task["id"])
+    if request not in summaries:
+        summaries[request] = _summary(root, pm, tasks, task, checked)
+    if info := summaries[request]:
+        row["integration"] = info
+        if row["status"] == "closed" and "sha256" not in info:
+            row["status"] = "recheck_required"
 
 
 def transition(root, pm, state, lead, data, save):
+    data = deepcopy(data)
     from lib.harness.dispatch import session_flow as flow
     tasks = state["tasks"]
     group = _members(tasks, lead)
@@ -146,9 +175,10 @@ def transition(root, pm, state, lead, data, save):
                 pass  # Missing or stale independent evidence must be obtainable again.
             else:
                 raise TaskGraphError("current integration already passed")
-            state["history"].append(dict(integration=prior))
         job.update(status="awaiting_qa")
-        launch = flow._start(root, pm, state, job, data)
+        launch = flow._start(root, pm, state, job, data, save)
+        if prior:
+            state["history"].append(dict(integration=prior))
         lead["integration"] = job
         return launch
     job = lead.get("integration", {})
@@ -156,21 +186,26 @@ def transition(root, pm, state, lead, data, save):
     require(binding and job["status"] in {"starting", "reviewing"}, "no active joint review")
     if phase == "abandon":
         require(job["status"] == "starting" and data.get("marker") == binding["marker"], "wrong reservation")
+        if binding.get("shared_workspace") and (job.get("guard") or "agent" in data or "thread" in data):
+            session_native.unbound_stop(root, pm, binding, data)
         job["status"] = "abandoned"
     elif phase == "stop":
         require(job["status"] == "reviewing", "no bound reviewer")
-        session_native.observe(root, pm, binding, "STOPPED")
-        job["status"] = "failed"
+        flow._finish_stop(root, pm, state, job)
+        return dict(id=lead["id"], status=job["status"])
     else:
         verify(root, pm, tasks, job)
         if phase == "bind":
             return flow._bind(root, pm, state, job, data, save)
-        require(phase == "review" and job["status"] == "reviewing" and data["verdict"] in {"PASS", "FAIL"},
-                "invalid joint review")
-        passed = data["verdict"] == "PASS"
-        runtime = session_native.observe(root, pm, binding, data["verdict"], data if passed else None)
+        require(phase == "review" and job["status"] == "reviewing", "invalid joint review")
+        verdict = flow._review_verdict(data)
+        if binding.get("shared_workspace"):
+            flow._check_resources(root, job)
+        passed = verdict == "PASS"
+        runtime = session_native.observe(root, pm, binding, verdict, data if passed else None,
+            **(dict(approved_commands=job["commands"]) if passed else {}))
         if passed:
-            flow._audit_skills(binding["profile"], runtime)
+            flow._audit_skills(binding["profile"], runtime, job, data.get("runs"))
             session_workspace.verify(Path(binding["workspace"]), job, job["isolation"], readonly=True)
             session_workspace.unchanged(root, job, job["isolation"])
             session_delivery.validate_runs(root, job, data, "reviewer")
@@ -179,6 +214,13 @@ def transition(root, pm, state, lead, data, save):
             receipt = dict(runs=data["runs"], reviewer=job["reviewer"], runtime=runtime)
             job.update(status="accepted", receipt=receipt,
                        sha256=task_admission._digest([job["approval"]["digest"], receipt]))
+            flow._release(state, job)
             return dict(id=lead["id"], status="accepted", review=job["sha256"], runtime=runtime)
         job["status"] = "failed"
-    return dict(id=lead["id"], status=job["status"])
+        if issue := session_acceptance.rejection(job, runtime):
+            job["review_issue"] = issue
+    flow._release(state, job)
+    result = dict(id=lead["id"], status=job["status"])
+    if job.get("review_issue"):
+        result["review_issue"] = job["review_issue"]
+    return result

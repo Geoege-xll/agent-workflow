@@ -7,14 +7,16 @@ private session and shared guard location. The PM may also write to the exact
 `optional_feedback_directory` returned by the Harness for Native diagnostics when permitted.
 Never grant a child access to that directory or grant broad access to the host configuration root.
 If `feedback` is `unavailable`, report that the last displayed record may be stale. Continue using
-the session and native receipts for decisions. Never authorize a general interpreter. For each
-`write session-*` action supply one JSON object on stdin (at most 1 MiB), with no trailing flags.
-Codex `read session-parallel` takes the phase (`probe` or `dispatch`) and one or more
-distinct current Writer IDs as positional arguments. Its result is a read-only parent
+the session and native receipts for decisions. Keep the original native context. Use the private locator only for PM coordination.
+Native workers use development helpers under host permissions. For each
+`write session-*` action supply one JSON object (parser limit 1 MiB, host argument limits can be smaller), on stdin for Codex or as the last single-quoted argument for Claude.
+Codex `read session-parallel` takes the phase (`dispatch` or optional isolated `probe`) and one or more
+distinct current Writer IDs as positional arguments. Its result is a native parent
 turn request for the same live app-server. It creates no task or persistent queue.
 Use the returned state and native events. Never edit the private plan or lock data directly.
-For a scheduling refresh after a change, use `--compact session-view` after the identity options.
-This omits binding detail. Use full `session-view` on recovery, conflict or missing context.
+For a scheduling refresh or a known closed-task status check, use `--compact session-view` after the identity options.
+In that response follow `integration.lead` to the row with the complete member list and Reviewer identity.
+Keep each member's own status and receipt. This view omits binding detail. Use full `session-view` on recovery, conflict or missing context.
 Do not poll unchanged state or infer completion from a notification alone.
 Match the outstanding instance, revision and turn before consuming an event.
 Retain a single verified scope and original evidence locations for that revision.
@@ -22,11 +24,27 @@ Forward only the current task, applicable constraints, evidence and missing item
 Never replay unrelated history, full logs or an unchanged activation. Recover the
 original scope and evidence on a gap, changed input, conflict or context loss.
 
+Use `read session-pm-check document TASK PATH` in `documenting` before each
+authorized update. For a correction in the dedicated Claude PM session preserve
+the successful preflight, absolute-path Write and native result under the same
+document generation. Stop on a missing receipt or an intervening edit.
+Use `read --compact session-view` for progress. Run `read session-pm-check report TASK`
+only before claiming an individual final result. Report `closed`, `consulted` and `reverified`
+separately. An individual result cannot settle missing work for the request.
+On the dedicated Claude PM path use the exact verified launcher and arguments.
+For a Claude session write change read to write and replace session-view with the action
+and one single-quoted JSON argument, e.g. `session-authorize '{"id":"TASK"}'`. Keep
+secrets out of arguments and encode apostrophes as JSON Unicode escapes. No heredoc or pipe.
+Preserve each real command and result pair in a new
+`.awf/evidence/<marker>-<zero-based-command-index>.jsonl` when authorized.
+Never edit a prior receipt or run a verification command on behalf of an agent.
+
 ## Role choice and launch settings
 
 Specify `task.role` when authorizing a specific engineering Writer or when automatic module discovery cannot resolve a single stack. Split independent stacks by ownership. Prototype work uses `xy-uiux`. Each review uses a new `xy-qa`. The selected role determines the required Skills. Model and effort come from the applicable native preferences. Do not add model or effort overrides to the task.
 
-For `session-start` pass `isolated_workspace: true` only after confirming host confinement. Include the observed `native_fields` of the creation tool, including the required `fork_turns` on Codex, `agent_type` on Codex when exposed and the required `subagent_type` on Claude. Report `model` and `reasoning_effort` on Codex or `model` and `effort` on Claude only when actually exposed. Claude effort also requires an observed `claude_version` of at least `2.1.292`. An unsupported setting blocks launch. Choose `mode` from `auto`, `named` and `injected`. Injected mode requires the full bound activation on a verified generic child. Always preserve the same professional role and settings. See [session handoff](dispatch.md#session-handoff).
+For `session-start` pass `isolated_workspace: true` only after confirming host confinement. Include the observed `native_fields` of the creation tool, including the required `fork_turns` on Codex, `agent_type` on Codex when exposed and the required `subagent_type` on Claude. Report `model` and `reasoning_effort` on Codex or `model` and `effort` on Claude only when actually exposed. Claude effort also requires an observed `claude_version` of at least `2.1.292`. In auto mode use the reported host defaults for unsupported optional preferences.
+Use `strict_preferences: true` for mandatory preferences. Never infer a requested setting ran. Choose `mode` from `auto`, `named` and `injected`. Injected mode requires the full bound activation on a verified generic child. Always preserve the same professional role and settings. See [session handoff](dispatch.md#session-handoff).
 
 ## Task Skill scope
 
@@ -64,7 +82,17 @@ block work. A command binding requires a selected Skill and an exact approved ve
 command, executed in the final native result turn. Reading an entry is not command execution.
 C+ adds standards-conformance to all reviews and UI and accessibility for UI work.
 Use `design_mode: standards_only` for exact DESIGN_*.md leaves without prototype work.
-Concrete prototype delivery automatically selects the static validator and checks page dependencies.
+For each concrete HTML delivery and correction, include the exact workspace-specific
+[static validator command](../../xy-prototype-verify/SKILL.md) for every assigned page
+in the approved command list. The designer executes it after Skill reads. Only the
+current successful native command proves execution. Delivery also rechecks page dependencies.
+
+Every fresh assignment, consultation, rework and reverification starts with the bound
+role and the agent's own complete Skill reads. C+ engineering assignments require
+`xy-code-standards` again for QA. Reviewer surfaces `code` and `engineering-conformance`
+require that entry, while `ui`, `accessibility` and `design-standards` require
+`xy-ui-design`. Declare any other essential specialist entries in `qa_required_skills`,
+including on standalone reverification. Report omissions even if a prior review passed.
 
 For a host-exposed external Skill use a `skill_sources` object keyed by the Skill name. Each value
 has exactly `path` (absolute physical path ending in /name/SKILL.md) and `sha256` of that file.
@@ -91,79 +119,209 @@ checks in the new final turn. Never reuse earlier command receipts.
 ## Inception and dispatch
 
 1. Only prepare a proposal for a concrete request. Discussion, quotations and rejection authorize
-   no launch. `write session-propose` takes `{"task": SPEC}`. Use a unique ASCII task ID,
+   no launch. Omit revision to select the next revision, and omit adapter only with a single project layout.
+   For shared prototype work omit commands to bind the packaged static check to the selected pages.
+   Keep the five document decisions explicit on first intake. For standard Writer tasks without
+   protected-path exceptions, omit `standards_contract` and `controlled_document_access` to let
+   `session-propose` auto-derive and freeze them from the configured project adapter, `STANDARDS.md`,
+   applicable rule leaves and built-in baselines; pass explicit contracts and `standards_exceptions`
+   whenever declaring `protected_paths` or overriding document access. An unchanged revision scope can reuse
+   its verified standards contract, access and projection. Exceptions still require current approval.
+   Use `session-visual` preparation to refresh xy-viewer/ for an existing page. Do not list viewer scripts as Writer outputs.
+   `write session-propose` takes `{"task": SPEC}`. Use a unique ASCII task ID,
    revision 1 initially, a specific goal, solution, acceptance, concrete project-relative Writer
-   paths, approved verification commands and the PM's five-field document decision. An example
-   SPEC for an already scoped change follows. Substitute the real commands and inputs.
+   paths, approved verification commands and the PM's five-field document decision.
+   For a session Writer omit `task_type`, `workflow_level`, `surface_kind` and
+   `solution_consultation`. They are not Writer proposal fields. Include existing required
+   design standards and indices in `inputs` when the designer must read them. For a new
+   project, explicitly state which standards are absent and which built-in guidance applies.
+   Send a single JSON object. Put the ID and all fields inside `task`. For example,
+   for a requested new standalone HTML file at the project root, substitute the exact
+   filename as goal and sole path. Use an existing check and declare its inputs.
+   For Claude PM Bash use one line with the entire JSON object in single quotes after session-propose.
 
    ```json
-   {
-     "id": "export", "revision": 1, "goal": "订单导出",
+   {"task":{"id":"ride","revision":1,"goal":"ride.html","role":"xy-web","ui":"direct","solution":"Draw the commissioned animation offline.","acceptance":"The saved animation can be paused during playback.","paths":["ride.html"],"commands":["node verify.cjs"],"inputs":["verify.cjs"],"controlled_document_projection":{"project_docs_update":"not_required","change_type":"none","affected_features":[],"project_index_update":"not_required","reason":"Standalone file only."}}}
+   ```
+
+   Use this direct route only for a concrete save request. Preserve prototype decisions.
+   On a malformed request correct the object. After a transport failure inspect `session-view`
+   first. Reuse the proposal, authorization or binding already present. Never repeat a launch
+   with unknown outcome. A host denial still applies. Have the specialist create and verify
+   the file. Keep independent review. Report any unresolved blocker and the actual file state.
+
+   For an already scoped change with a document update, use the following request.
+
+   ```json
+   {"task": {
+     "id": "export", "revision": 1, "goal": "订单导出", "role": "xy-backend",
      "solution": "Reuse the existing order serializer and preserve current filters.",
      "acceptance": "Export exactly the selected rows with the approved headers.",
      "paths": ["src/export.py", "tests/test_export.py"],
      "commands": ["python3 -B -m unittest tests.test_export"],
-     "inputs": ["src/orders.py"], "dependencies": [], "locks": ["orders:export"],
+     "inputs": ["src/orders.py"], "dependencies": [], "locks": [],
      "adapter": "project.yaml", "document_paths": ["docs/plans/orders.md"],
      "controlled_document_projection": {
        "project_docs_update": "required", "change_type": "updated",
        "affected_features": ["docs/plans/orders.md"],
        "project_index_update": "not_required", "reason": "Existing topic gains export behavior."
      }
-   }
+   }}
    ```
 
-   List every verification dependency in `inputs` that is outside the Writer paths.
-   The copy includes the adapter, declared documents and applicable prototype. Keep inputs
-   read-only. Only use commands that leave no unapproved files or cache in the copy.
-   The PM stays at the original project. Each child must start in its own returned `workspace`.
-   If the host cannot supply and isolate that cwd, block that task. No in-place fallback.
+   List every verification dependency in `inputs` that is outside the Writer paths; never list
+   writable `paths` inside read-only `inputs`. Writers and Reviewers must execute each approved
+   command in `commands` verbatim (without shell wrappers or `; echo ...` suffixes) and end their
+   final turn with the exact terminal marker line.
+   Freeze the adapter, declared documents and applicable prototype. Keep inputs
+   read-only. Verify the project cwd. Writers inherit host permissions. Keep Claude tool receipts.
+   Use the returned read-only policy for shared Codex QA and check the actual child context.
+   For production UI both Writer and QA independently read xy-ui-design. For an accepted
+   prototype each reads the bound page and referenced styles before verification.
+   Keep the actual native model and effort separate from saved and requested preferences.
+   Use [shared Writer changes](dispatch.md#shared-writer-changes) for shared work,
+   including prototypes. Use explicit isolation for Claude worktrees, legacy Codex
+   resume and checks needing a writable private copy. Keep every child in the returned `workspace`. Block the affected task
+   on missing binding evidence. Never change a running task's workspace mode.
+
+   Intake freezes a nonempty version 2 checklist for each new production task. Prefer supplying
+   `acceptance` with one condition per line and omitting `acceptance_items` so intake derives the
+   ordered list automatically, or supplying `acceptance_items` alone (intake joins them with newlines
+   into `acceptance`). If both are supplied, list each point once in `acceptance_items` in the exact
+   order of `acceptance`. Keep the approved command list. For example, an export task might use `["仅导出选中行","保留原列顺序"]`.
+   Leave the acceptance version to the intake handler. Preserve the list through handoff, independent
+   review and joint acceptance. Require the Reviewer's own findings and matching
+   command evidence for every item as described in [closeout](closeout.md#individual-acceptance-items).
+
+   For an architecture text change, include the adapter's exact `ARCHITECTURE.md`
+   path in `affected_features` and its full proposed text in `drafts` under that path.
+   Present the text for explicit approval and independent review. Include the index
+   when creating a new architecture document. Keep ordinary navigation changes to
+   exact links for verified subjects. Preserve prior delivery blocks and evidence lines.
 
 2. Use `append: true` for additions. Resolve UI choices before admission. `ui` can be `none`,
    `direct`, `prototype_only`, `prototype_first` or `accepted_prototype`. Both prototype stages
-   permit HTML paths only. For production using a reviewed page, present its actual contents,
+   take 1–16 concrete HTML pages for one requirement in `paths`. For new pages the PM can
+   additionally authorize creation of a missing sibling `prototype.css` from the same
+   official template pair. Existing styles stay read-only. Include the selected
+   requirements Markdown, styles and other existing dependencies in `inputs`. Provision
+   [official templates](ui-design.md) before dispatch for new pages. The PM owns
+   [managed preparation and visual acceptance](closeout.md#prototype-visual-acceptance)
+   in the original project. For production using a reviewed page, present its actual contents,
    set `prototype` to the existing HTML path outside Writer scope and obtain page acceptance.
 3. For `authorization=direct`, reuse the matching current instruction. For `needs_inception`,
    present one proposal (`立项确认`) covering deliverables, exclusions, solution, UI choice,
    dependencies and acceptance. Resolve only material gaps. On the applicable native approval,
-   use `write session-authorize` with `{"id":"export"}`. One user turn cannot authorize multiple
-   competing proposals. The result `queued` reserves no files or slots.
+   use `write session-authorize` with `{"id":"export"}`. Keep the original proposal
+   on a technical retry. For `authorization=confirmed` continue authorization without
+   asking again. Check `session-view` after a lost response. Never replay a consumed
+   event. One user turn cannot authorize competing proposals. The result `queued`
+   reserves no files or slots.
+
+   For several independent ordinary non-UI commissions on one turn, use a single
+   `{"tasks":[SPEC_A,SPEC_B]}` proposal with distinct IDs and goals. Keep all items
+   in the same mode (new or appended). Present the entire ordered scope, then authorize
+   once with `{"ids":["A","B"]}` in that order. Propose a task containing `drafts`
+   separately, including a new topic. Link later members with the same `request_id`.
+   Do not combine a consultation, special
+   decision, protected exception, prototype or reverification with that list.
 4. At each user or child event re-evaluate ready work and use [session handoff](dispatch.md#session-handoff).
    Discuss B while A runs. On a confirmed addition, dispatch independent work within current
-   capacity, serializing shared integrations. Retain blocked work locally and make room for QA.
+   capacity and explicit dependencies. Retain blocked work locally and make room for QA.
    Do not promise background scheduling after session exit.
 5. To pause, cancel or resume a named item, verify the actual instruction and use
    `session-pause`, `session-cancel` or `session-resume` with its ID. If stopping, obtain
-   the bound child's terminal `STOPPED MARKER` and use `session-stop` with the ID. Keep protection
-   until confirmed. Use `session-retry` for a failed or invalidated result under unchanged approval.
+   the bound child's terminal `STOPPED MARKER` and use `session-stop` with the ID. A cancelled or interrupted native turn cannot release protection. Use a separate
+   completed, tool-free stop turn on the original instance. For an unbound launch use
+   the [abandonment checks](dispatch.md#session-handoff) even if READY never arrived.
+   Keep protection until confirmed. Never follow external references
+   in historical prose. Use `session-retry` for a failed or invalidated result under unchanged approval.
+   On DELIVERED or PASS request `auto_evidence: true` without `runs` immediately, before
+   any follow-up. Record a genuine native FAIL promptly through the applicable review action. A native
+   `FAIL MARKER` or `STOPPED MARKER` cannot be replaced with PASS in the same generation;
+   use the existing retry protocol for a new generation.
    A changed scope needs a new proposal and the next revision after the prior execution stops.
    Do not replay a stale result. Follow [session closeout](closeout.md#session-closeout).
 
 ## Confirmation and reverification
 
+Natural-language intent understanding belongs to the PM; Harness verifies a genuine
+native human turn and the frozen proposal snapshot without enforcing rigid Chinese
+confirmation keywords. During discussion, do not call `session-authorize` until the
+user has agreed on scope and any open choices (such as direct implementation vs
+prototype-first for UI changes). Once the user confirms naturally in chat — or sends
+a complete, unambiguous direct commission in the current session — proceed directly
+with `session-propose` and `session-authorize`. Never ask the user to type fixed
+phrases such as `确认立项`, and never require pasting internal replies or JSON.
+
+On Claude Code, when an open choice needs confirmation and `session-propose` returns
+`native_question`, you may invoke `AskUserQuestion` with `questions: [native_question]`
+unchanged. On Codex Default mode `request_user_input` is unavailable — confirm
+unresolved choices directly in ordinary chat instead. Never treat a declined native
+question, an unlinked button, an async acknowledgement or pasted JSON as approval.
+
 For an explicitly requested extra decision or an independent unresolved issue, submit
 `additional_business_confirmation` with `name`, `reason`, `decision_scope`, `options`,
 `evidence` and `resume_condition`. The last field is the actual answer that permits work.
-Show the full decision and ask for the returned reply. Preserve the original user turn.
+Show the full decision and request the specific choice. Preserve the original user turn.
 Do not add routine signatures. Reuse identical verified solution decisions within a request
 without reusing the previous commission. A changed decision needs reconciliation.
 
 After a session change inspect the project plan, actual edits, review evidence and guards.
-Read `inherited_protected_paths` from session-view. Reconcile current engineering rules.
+Read current project engineering rules and authorized exceptions from the original sources.
 Check both parent and nested project boundaries, even for a directory grant.
 Shared restrictions never approve a patch. Do not clear locks or import a different PM plan.
-For independent read-only checks propose a separate task such as
+For independent read-only checks send a separate `session-propose` request with the same outer `task` key.
 
 ```json
-{"id":"verify-export","revision":1,"goal":"复验导出","solution":"核对当前输出","acceptance":"检查通过","reverify":true,"paths":[],"inputs":["src","tests"],"commands":["python3 -B -m unittest tests.test_export"]}
+{"task":{"id":"verify-export","revision":1,"goal":"复验导出","solution":"核对当前输出","acceptance":"检查通过","reverify":true,"audit_surfaces":["code"],"paths":[],"inputs":["src","tests"],"commands":["python3 -B -m unittest tests.test_export"]}}
 ```
 
-Choose real inputs and checks that leave the copy unchanged. Obtain the adjacent
-`确认只读复验` reply, authorize and use normal start, bind and review with a fresh xy-qa.
+Keep each verification objective in `acceptance` (for example,
+`"acceptance":"逐项核对导出内容；逐项核对导出格式"`). Do not copy implementation
+fields `acceptance_items`, `dependencies`, `document_paths` or
+`controlled_document_projection` into this read-only proposal. They are rejected
+with `omit non-read-only reverification fields:` followed by the sorted offending
+field names; remove those fields and retain the objectives in `acceptance`.
+
+Choose real inputs and checks that leave the workspace unchanged. Reuse a matching
+direct read-only commission. Otherwise present the inputs and checks and obtain a
+clear answer such as `按上述范围只读复验`. Authorize and use normal start, bind and review with a fresh xy-qa.
 A successful `reverified` result applies only to the current snapshot. It cannot close
 implementation, approve documents or release a guard. Use retry for stale evidence.
+
+Reverification defaults to engineering. Declare design-only surfaces for a design review
+and both `code` and `ui` for a mixed review. Before reruns, independently read the bound
+index and every applicable project standard and linked dependency in full. Missing
+sources or changes invalidate affected evidence. Keep using built-ins when no applicable
+project rules or index exist.
 If only a Reviewer's log disappeared in the original session, retry can retain a valid
 delivery and return to `awaiting_qa`.
+
+## Project concurrency
+
+Use host permissions for authorized project development, including nested repositories,
+builds, dependencies and configured local development/test databases, Redis and APIs.
+Request no extra workflow access approval. Check service identity and port occupancy before
+starting a server and reuse a matching instance. Production and destructive operations
+require their own authority. Keep ordinary resource locks empty. Reserve a common key
+such as `ddl:shop:orders` or `exclusive:port:8080` only for a separate conflicting change.
+List exact output files in `paths` when known. Declare a directory only for a subtree change.
+Reads in `inputs` do not block writers. Revalidate changed snapshots before using evidence.
+Defer shared document writes to the final PM projection.
+
+Use `dependencies` for prerequisites to start work. Within one plan, put existing task IDs
+in `qa_dependencies` when only independent QA needs the handoff. Split dependent integration
+code into a later task if necessary. For another PM, verify the actual handoff before that step.
+After a restart use the fresh SessionStart command. On restart or a local recover next_action,
+run `write session-recover` with `{}` once per new event
+to reconcile exact native STOPPED receipts for this PM before scheduling. Never infer a stop
+from elapsed time, missing logs or an upgrade. Schedule independent tasks from the returned ready list even if other owners remain in retained.
+Check the retained reason before retrying. A bound generation can retire with its own
+final tool-free stop even when old activation files are unavailable. A work report ending
+in STOPPED alone cannot retire it. For a conflicting Codex Writer whose owner has no live
+rollout, recovery verifies the original plan, scope, generation and settled child in place.
+It never changes another PM's plan or authorizes its tasks. Leave live owners to their sessions.
 
 ## Requests spanning deliveries
 
@@ -176,7 +334,7 @@ the project root) to full base commit IDs. All committed changes must fit the Wr
 Without a base, the current HEAD is the baseline. Never count pre-existing edits as new work.
 Follow [joint acceptance](closeout.md#joint-acceptance) before PM projection or closure.
 
-For unresolved Full choices follow [read-only consultation](dispatch.md#read-only-design-consultation).
+For professional assessments and unresolved Full choices follow [read-only consultation](dispatch.md#read-only-design-consultation).
 A new Writer needs its own authorization and decision evidence after consultation.
 
 ## Project standards reading
@@ -185,6 +343,14 @@ Read the verified role instructions, bound Skills, approved decisions, applicabl
 standards and referenced design authority before acting. Use the exact revisions in the
 handoff. Missing or changed authority requires reconciliation by the PM. Bind relevant
 standards, prototypes and public interfaces in the review inputs.
+
+Resolve `docs.standards` and `docs.standards_root` from the selected adapter. Follow
+applicable engineering and DESIGN_*.md leaves to their original hard rules, dependencies,
+exceptions and protected paths. Apply them alongside built-in rules. Check adopted design
+parameters and approved pages, plus relevant `docs.project`, `docs.plans` and architecture
+sources. Where no index or applicable project rules exist, keep existing notes and use
+built-ins without creating placeholders. Reconcile missing or changed sources only for
+dependent work.
 
 When project standards exist, submit the schema 2 `standards_contract` and
 `controlled_document_access` in the proposal. Declare protected boundaries from the project's
@@ -276,27 +442,16 @@ symlinks, hard links, special nodes such as FIFOs, unsafe parents, invalid UTF-8
 invalid budgets and out-of-bounds positions. Exit 0 returns one page; exit 2 reports input/read errors on
 stderr without echoing text. The tool writes no read cache/state.
 
-## Generate or check selected fingerprints
+## Selected file baselines and fingerprints
 
-`fingerprints --root <actual-root> [--input <manifest-or-receipt>]` reads JSON from the file or stdin:
+The C+ Harness captures and rechecks file baselines and SHA-256 digests for declared paths,
+inputs, standards, prototypes and controlled documents during `session-start`, `session-deliver`,
+`session-review` and `session-close`:
 
-- A non-empty array of exact root-relative files generates their SHA-256 map.
-- An existing map of relative files to expected SHA-256 values checks it without replacing the
-  expectations. `--select <field>` (repeatable) selects existing receipt map fields, avoiding a new
-  reformatted receipt. Different roots use separate explicitly rooted calls.
+- Only exact normalized root-relative regular files are fingerprinted; symlinks, hard links,
+  traversal and files changing during reading are rejected.
 - No recursive discovery, glob expansion, code execution, receipt promotion or state change occurs.
-  Symlinks, hard links, traversal and files changing during reading are rejected.
-- Expected-map checks return only counts and changed paths. Exit 0 means the selected bytes match,
-  exit 1 means evidence is stale, and exit 2 means input/I/O failure. On mismatch assess affected
-  evidence; do not overwrite old expectations with fresh hashes to turn it green.
-
-Example using an implementer's existing receipt fields:
-
-```bash
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py fingerprints \
-  --root "${project_root:?set actual project root}" --input "${evidence_receipt:?use existing receipt}" \
-  --select owned_paths_sha256 --select artifacts_sha256
-```
+- On mismatch assess affected evidence; do not overwrite old expectations with fresh hashes to turn it green.
 
 Review the relevant original command, exit status, scope, native result and environment as before.
 Matching bytes alone never proves that a command ran, tests passed, the program runs, or QA passed.

@@ -17,8 +17,9 @@ from lib.documents.safe_documents import snapshot
 from lib.documents.prototype_targets import _object, json_bytes
 
 MOUNT = ".xy-prototype-entry"
-ENTRY = '<script src=".xy-prototype-entry/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>'
-ENTRY_START = ENTRY.removesuffix("</script>")
+VIEWER = "xy-viewer"
+ENTRY = '<script src="xy-viewer/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>'
+LEGACY_ENTRY = ENTRY.replace(VIEWER, MOUNT)
 IGNORE = b"/.xy-prototype-entry/"
 CATALOG_PREFIX = b"window.XYFileDeliveryEntry.receiveCatalog("
 # 项目交付目录与单次评审是两个不同权限范围：目录可覆盖256页，单次live评审
@@ -100,22 +101,45 @@ def _entry_span(body):
         def handle_starttag(self, tag, attributes):
             if tag != "script": return
             attrs = dict(attributes); self.scripts.append(self.get_starttag_text())
-            if MOUNT in attrs.get("src", "") or "data-xy-delivery-entry" in attrs:
+            if any(prefix in (attrs.get("src") or "") for prefix in (MOUNT, VIEWER + "/entry.js")) or "data-xy-delivery-entry" in attrs:
                 line, column = self.getpos()
                 position = offsets[line - 1] + column
                 self.entries.append((position, self.get_starttag_text()))
                 if len(self.entries) > 1: raise PreparationError("受管入口不能重复")
     parser = Scripts(); parser.feed(text); parser.close()
     if not parser.entries: return None
-    if len(parser.entries) != 1 or parser.scripts[0] != ENTRY_START or parser.entries[0][1] != ENTRY_START:
+    position, start = parser.entries[0]
+    tag = start + "</script>"
+    if parser.scripts[0] != start or tag not in (ENTRY, LEGACY_ENTRY):
         raise PreparationError("受管入口必须是首个逐字匹配的经典脚本")
-    position = parser.entries[0][0]
-    if text[position:position + len(ENTRY)] != ENTRY: raise PreparationError("受管入口标签已改变")
-    return position, position + len(ENTRY)
+    if text[position:position + len(tag)] != tag: raise PreparationError("受管入口标签已改变")
+    return position, position + len(tag)
 
 
 def entry_present(body):
     return _entry_span(body) is not None
+
+
+def portable_entry(body):
+    span = _entry_span(body)
+    return bool(span and body.decode("utf-8")[slice(*span)] == ENTRY)
+
+
+def prepared_page(body, *, legacy=False):
+    """Project the exact allowed change before landing or resuming a managed page."""
+    tag = LEGACY_ENTRY if legacy else ENTRY
+    span = _entry_span(body)
+    if span:
+        text = body.decode("utf-8")
+        return (text[:span[0]] + tag + text[span[1]:]).encode("utf-8")
+    matches = list(re.finditer(br"<head(?:\s[^>]*)?>", body, re.I))
+    if len(matches) != 1:
+        raise ValueError("原稿必须有唯一head标签")
+    end = matches[0].end()
+    result = body[:end] + tag.encode() + body[end:]
+    if not entry_present(result):
+        raise PreparationError("无法安全插入首个受管入口")
+    return result
 
 
 def strip_entry(body):
@@ -213,16 +237,21 @@ def _delivery(root, data_dir, *, create=False):
         os.close(root_fd)
 
 
-def _catalog(fd):
-    raw = review._read_at(fd, "catalog.js", review.MAX_MANIFEST_BYTES)
+def _catalog_payload(raw):
     if not raw.startswith(CATALOG_PREFIX) or not raw.endswith(b");\n"): raise ValueError("公开目录回调无效")
-    value = review._closed_json(raw[len(CATALOG_PREFIX):-3])
-    return _validate_catalog(value)
+    return review._closed_json(raw[len(CATALOG_PREFIX):-3])
+
+
+def _catalog(fd):
+    return _validate_catalog(_catalog_payload(review._read_at(fd, "catalog.js", review.MAX_MANIFEST_BYTES)))
 
 
 def _validate_catalog(value):
     """生产者与消费者共用同一封闭字段校验，禁止发布本模块自己无法再读取的目录。"""
-    _object(value, {"schema_version", "project_id", "directory_sha256", "tool", "pages"}, "公开交付目录")
+    fields = {"schema_version", "project_id", "directory_sha256", "tool", "pages"}
+    if isinstance(value, dict) and "legacy_pages" in value:
+        fields.add("legacy_pages")
+    _object(value, fields, "公开交付目录")
     if type(value["schema_version"]) is not int or value["schema_version"] != 1: raise ValueError("公开目录版本无效")
     _object(value["tool"], {"version", "payload_sha256"}, "公开工具身份")
     if any(not isinstance(field, str) or not re.fullmatch(r"[a-f0-9]{64}", field) for field in (value["project_id"], value["directory_sha256"], value["tool"]["payload_sha256"])): raise ValueError("公开身份无效")
@@ -256,6 +285,11 @@ def _validate_catalog(value):
             if not isinstance(binding["origin"], str): raise ValueError("公开评审来源无效")
             match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", binding["origin"])
             if not match or int(match[1]) > 65535: raise ValueError("公开评审来源无效")
+    if "legacy_pages" in value:
+        pending = value["legacy_pages"]
+        if (not isinstance(pending, list) or not pending or not all(isinstance(item, str) and item in names for item in pending)
+                or pending != sorted(set(pending))):
+            raise ValueError("历史入口清单无效")
     if len({str(Path(page["path"]).parent) for page in value["pages"]}) != 1: raise ValueError("公开目录页面必须同目录")
     return value
 
@@ -298,30 +332,68 @@ def _link_cas(fd, name, expected, target):
         except FileNotFoundError: pass
 
 
-def _mounted_data_dir(prototype_fd, root, data_dir):
-    selected = review.selected_data_dir(data_dir)
+def _retired_mount(target, root, identity):
+    """Only replace a missing delivery from this user's former official installation."""
+    store = Path(target).parent.parent
+    if (store.parent.parent not in {Path.home() / f".{host}/plugins/data" for host in ("codex", "claude")}
+            or not re.fullmatch(r"xy-workflow(?:-[A-Za-z0-9_.-]+)?", store.parent.name)
+            or store.name != "prototype-reviews" or target != str(store / identity / "delivery")):
+        return False
+    with review._optional_saved_directory(_delivery(root, store)) as saved:
+        return saved is None
+
+
+def _mounted_data_dir(prototype_fd, root, data_dir, *, repair=False):
     target = _link_value(prototype_fd, MOUNT)
     identity = review.project_id(Path(root))
-    if target is not None and target != str(selected / identity / "delivery"):
-        raise PreparationError("受管入口属于另一数据目录（可能是历史挂载）；保留原链接和文件，不能自动迁移")
-    return selected
+    for selected in review.mount_candidates(data_dir):
+        review.require_external_data_dir(root, selected)
+        if target is None or target == str(selected / identity / "delivery"):
+            return selected
+    if repair and _retired_mount(target, root, identity):
+        return review.selected_data_dir(data_dir)
+    raise PreparationError("受管入口属于另一数据目录（可能是历史挂载）；保留原链接和文件，不能自动迁移")
 
 
-def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
+def mounted_store(root, prototype, data_dir=None):
+    """Select the same store when publishing historical offline review bundles."""
+    project_fd = workspace._open_root(root, "评审项目")
+    fd = -1
+    try:
+        relative = workspace._safe_relative_path(str(prototype), "原型目录")
+        fd = workspace._walk_directory(project_fd, relative, "原型目录")
+        selected = _mounted_data_dir(fd, root, data_dir)
+        if MOUNT in os.listdir(fd):
+            verify_mount(fd, root, prototype, expected_data_dir=selected)
+        return selected
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        os.close(project_fd)
+
+
+def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None, viewer_files=None, portable=False, repair=False):
     """受管链接的窄例外：只信任本项目私有发布目录和摘要完全一致的工具闭包。"""
-    info = os.stat(MOUNT, dir_fd=prototype_fd, follow_symlinks=False)
-    if not stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid(): raise PreparationError("受管入口链接类型或属主无效")
-    target = Path(os.readlink(MOUNT, dir_fd=prototype_fd))
+    mounted = _link_value(prototype_fd, MOUNT)
+    # Reattaching a missing link is reserved for the locked PM publisher.
+    if mounted is None and (not repair or viewer_files is None):
+        raise PreparationError("交付入口未准备，请执行 prepare-delivery")
+    if mounted is not None:
+        info = os.stat(MOUNT, dir_fd=prototype_fd, follow_symlinks=False)
+        if not stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid(): raise PreparationError("受管入口链接类型或属主无效")
     identity = review.project_id(Path(root))
-    if not target.is_absolute() or ".." in target.parts or target.name != "delivery" or target.parent.name != identity:
-        raise PreparationError("受管入口不属于当前项目")
-    # 挂载目标只是待核验数据，不能反向选择读写根。独立工作区验证默认使用
-    # 当前根，明确传入测试/隔离根的业务调用通过本次捕获上下文传播选择。
-    data_dir = review.mount_data_dir(expected_data_dir)
-    review.require_external_data_dir(root, data_dir)
-    if target != data_dir / identity / "delivery":
-        raise PreparationError("受管入口属于另一数据目录（可能是历史挂载）；保留原链接和文件，不能自动迁移")
-    with _delivery(root, data_dir) as (published, fd):
+    # Match only the explicit or official host stores. A mount cannot introduce
+    # an arbitrary data root, including another user's or project's directory.
+    data_dir = _mounted_data_dir(prototype_fd, root, expected_data_dir, repair=repair)
+    target = data_dir / identity / "delivery"
+    with review._optional_saved_directory(_delivery(root, data_dir)) as saved:
+        if not saved or not os.listdir(saved[1]):
+            if repair and VIEWER in os.listdir(prototype_fd):
+                return _recover_viewer(prototype_fd, root, prototype, viewer_files)
+            if repair and mounted is not None:
+                return None
+            raise PreparationError("交付登记缺失，不能核验原入口")
+        published, fd = saved
         if target != published: raise PreparationError("受管入口发布目录不匹配")
         value = _catalog(fd)
         if value["project_id"] != identity or any(str(Path(page["path"]).parent) != str(prototype) for page in value["pages"]): raise PreparationError("受管目录页面不属于当前原型目录")
@@ -343,9 +415,122 @@ def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
             tools = {"tool/" + name: review._read_at(cache_fd, name) for name in review.LIVE_TOOL_ASSETS}
             if review._payload(version, {name.removeprefix("tool/"): body for name, body in tools.items()}, format_version=5) != value["tool"]["payload_sha256"]: raise PreparationError("不可变工具版本或摘要不匹配")
             if review._read_at(cache_fd, "shell.js") != _shell(tools): raise PreparationError("唯一交付外壳已改变")
+            if VIEWER in os.listdir(prototype_fd):
+                viewer = workspace._open_directory_at(prototype_fd, VIEWER, "原型浏览工具")
+                try:
+                    expected = _viewer_files(tools, value)
+                    if repair:
+                        # Only the publisher may refill missing assets. Existing bytes,
+                        # including the catalog, must still match the previous payload.
+                        present = set(os.listdir(viewer))
+                        expected = {k: v for k, v in expected.items() if k in present}
+                    _check_viewer(viewer, expected)
+                    if viewer_files is not None:
+                        viewer_files.update(expected)
+                finally:
+                    os.close(viewer)
+            elif portable and not repair:
+                raise PreparationError("原型浏览工具目录缺失，请重新准备交付入口")
         finally: os.close(cache_fd)
-    if os.readlink(MOUNT, dir_fd=prototype_fd) != str(target): raise PreparationError("受管链接在验证期间改变")
+    if _link_value(prototype_fd, MOUNT) != mounted: raise PreparationError("受管链接在验证期间改变")
     return value
+
+
+# Static, flat files only. No links, host scripts, private state or business copies.
+VIEWER_ASSETS = ("file-page.js", "file-delivery.js", "canvas-presentation.js", "canvas-host.js",
+                 "review-camera.js", "tool-theme.css", "workspace.css", "live.css", "feedback.css",
+                 "THIRD_PARTY_NOTICES.txt", "solid-glass-LICENSE.txt")
+
+
+def _viewer_files(tools, catalog):
+    files = {name: tools["tool/" + name] for name in VIEWER_ASSETS}
+    files["entry.js"] = tools["tool/file-entry.js"]
+    html = tools["tool/delivery.html"]
+    for name in ("review-state.js", "live-connection.js", "live-workspace.js"):
+        html = html.replace(f'<script src="/assets/{name}" defer></script>'.encode(), b"")
+    files["shell.js"] = _shell({"tool/delivery.html": html})
+    legacy = set(catalog.get("legacy_pages", []))
+    pages = [dict(page, binding=None) for page in catalog["pages"] if page["name"] not in legacy]
+    public = dict(schema_version=1, portable=True, pages=pages, directory_sha256=catalog["directory_sha256"])
+    files["catalog.js"] = CATALOG_PREFIX + json_bytes(public) + b");\n"
+    return files
+
+
+# Published, immutable static payloads. The page catalog is project-specific and
+# verified separately. A surviving private tool cache always takes precedence.
+HISTORICAL_VIEWERS = frozenset({
+    "06d34adff98a63a8a29098215d440a4e60e5ff14840641d103111fbf01d6b4e7",  # RC7
+    "33815773f8558b38dca4d0544a788bcef39bae756424ca15e383457fec37e628",  # RC8
+})
+
+
+def _recover_viewer(fd, root, prototype, previous):
+    """Rebuild a lost registration from a complete static viewer. Never restore a service URL."""
+    tool, tools = review.capture_tool(format_version=5)
+    viewer = workspace._open_directory_at(fd, VIEWER, "原型浏览工具")
+    try:
+        public = _catalog_payload(review._read_at(viewer, "catalog.js", review.MAX_MANIFEST_BYTES))
+        _object(public, {"schema_version", "portable", "pages", "directory_sha256"}, "离线目录")
+        if public.pop("portable") is not True or public["directory_sha256"] != directory_sha256(root, prototype):
+            raise PreparationError("离线目录不属于当前项目")
+        value = _validate_catalog(dict(public, project_id=review.project_id(Path(root)), tool=tool))
+        if any(page["binding"] is not None or str(Path(page["path"]).parent) != str(prototype)
+               for page in value["pages"]):
+            raise PreparationError("离线目录包含非本地页面或评审绑定")
+        expected = _viewer_files(tools, value)
+        files = {name: review._read_at(viewer, name) for name in expected if name != "catalog.js"}
+        digest = hashlib.sha256(json_bytes({k: hashlib.sha256(v).hexdigest() for k, v in files.items()})).hexdigest()
+        if digest in HISTORICAL_VIEWERS:
+            expected.update(files)
+        _check_viewer(viewer, expected)
+        if previous is not None:
+            previous.update(expected)
+        return value
+    finally:
+        os.close(viewer)
+
+
+def _check_viewer(fd, expected):
+    if set(os.listdir(fd)) != set(expected):
+        raise PreparationError("原型浏览工具目录含未知文件或缺少文件，已保留原件")
+    for name, body in expected.items():
+        if review._read_at(fd, name) != body:
+            raise PreparationError("原型浏览工具已修改，已保留原件：" + name)
+
+
+@contextmanager
+def _publish_viewer(fd, previous, expected):
+    if expected is None:
+        yield
+        return
+    created = VIEWER not in os.listdir(fd)
+    if created:
+        os.mkdir(VIEWER, 0o755, dir_fd=fd)
+    elif previous is None:
+        raise PreparationError("原型浏览工具目录已被占用，保留原文件")
+    viewer = workspace._open_directory_at(fd, VIEWER, "原型浏览工具")
+    changed = []
+    try:
+        before = {} if created else previous
+        _check_viewer(viewer, before)
+        for name, body in expected.items():
+            _cas(viewer, name, before.get(name), body, mode=0o644)
+            changed.append((name, before.get(name), body))
+        _check_viewer(viewer, expected)
+        yield viewer
+    except BaseException:
+        for name, prior, body in reversed(changed):
+            _restore(viewer, name, prior, body)
+        if created and not os.listdir(viewer):
+            try:
+                current = os.stat(VIEWER, dir_fd=fd, follow_symlinks=False)
+                if os.path.samestat(current, os.fstat(viewer)):
+                    os.rmdir(VIEWER, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        os.close(viewer)
 
 
 def _configuration(root, adapter, pages):
@@ -374,7 +559,7 @@ def delivery_ignore(previous: bytes | None) -> bytes:
     return body + (b"\n" if body and not body.endswith(b"\n") else b"") + IGNORE + b"\n"
 
 
-def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
+def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None, legacy=False):
     """显式准备只挂载可信工具和元数据，不创建请求、不启动服务、幂等保留既有绑定。"""
     review.require_external_data_dir(root, data_dir)
     prototype = _configuration(root, adapter, pages)
@@ -386,32 +571,43 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
     changed = []
     try:
         fd = workspace._walk_directory(project_fd, prototype, "交付原型目录")
-        delivery_dir = _mounted_data_dir(fd, root, data_dir)
+        delivery_dir = _mounted_data_dir(fd, root, data_dir, repair=not legacy)
         # 仅所选根有写权限；在建立锁和缓存前拒绝任何另一数据根的挂载。
         with review._project_lock(identity, delivery_dir):
-            try: os.stat(MOUNT, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError: old = None
-            else: old = verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
+            previous_viewer = {}
+            mounted_before = _link_value(fd, MOUNT)
+            old = None
+            if mounted_before is not None or (not legacy and VIEWER in os.listdir(fd)):
+                old = verify_mount(fd, root, prototype, expected_data_dir=delivery_dir,
+                                   viewer_files=previous_viewer, repair=not legacy)
             cache = _publish_cache(delivery_dir, tool, tools)
             # 一次读取全部原稿并先验证全部待写内容；任一页失败都不进入部分写入。
             originals = {Path(page).name: review._read_at(fd, Path(page).name, workspace.MAX_TEXT_FILE_SIZE) for page in pages}
-            # prepare不绕过现有结构和依赖安全校验；裸原稿无挂载也走原no-follow闭包，
-            # 已准备页则必须通过上面的可信挂载验证后才得到唯一工具依赖例外。
+            # Validate the business closure once, even when a selected entry needs repair.
             with review.selected_mount_data_dir(root, delivery_dir):
-                workspace.capture_selected_pages(root, str(prototype), pages=[Path(page).name for page in pages], adapter=adapter)
+                captured = workspace.capture_selected_pages(root, str(prototype),
+                    pages=list(originals), adapter=adapter, preparing=not legacy)
+                if any(captured["files"][page] != originals[Path(page).name] for page in pages):
+                    raise PreparationError("原稿在交付准备期间改变")
             replacements = {}
             entries = {page["name"]: page for page in old["pages"]} if old else {}
+            if old and old["tool"] != tool:
+                for item in entries.values():
+                    item["binding"] = None
+            has_viewer = VIEWER in os.listdir(fd)
+            pending = set(old.get("legacy_pages", [])) if old else set()
+            if old and not has_viewer and "legacy_pages" not in old:
+                # Both pre-portable catalogs and fully migrated catalogs omit this
+                # field. Inspect only registered names, never scan or rewrite siblings.
+                pending = {name for name in entries.keys() - originals.keys()
+                           if not portable_entry(_read_optional(fd, name) or b"")}
             for page in pages:
                 name = Path(page).name; body = originals[name]
-                if entry_present(body): replacements[name] = body
+                if legacy:
+                    pending.add(name)
                 else:
-                    matches = list(re.finditer(br"<head(?:\s[^>]*)?>", body, re.I))
-                    if len(matches) != 1: raise ValueError("原稿必须有唯一head标签")
-                    end = matches[0].end()
-                    replacements[name] = body[:end] + ENTRY.encode() + body[end:]
-                # 原稿若在head前已有业务script，不能先落盘再让open才发现顺序错误。
-                # 在所有写入前对候选字节执行同一精确入口校验，保证“prepared”含义真实。
-                if not entry_present(replacements[name]): raise PreparationError("无法安全插入首个受管入口")
+                    pending.discard(name)
+                replacements[name] = prepared_page(body, legacy=legacy)
                 parsed = review.navigation_data(None, [{"path": page}], {page: body})[0]
                 previous = entries.get(name, {})
                 display = presentation(body)
@@ -427,45 +623,56 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
                     entries.pop(name, None)
                 entries[name] = {key: parsed[key] for key in ("name", "path", "label")} | display | {
                     "groups": previous.get("groups", []) if groups is None else groups,
-                    "binding": previous.get("binding")}
+                    "binding": previous.get("binding") if previous.get("plan_source") == display["plan_source"] else None}
             if len(entries) > MAX_DELIVERY_PAGES: raise ValueError("项目登记页面总数超过256")
             ignore = _read_optional(fd, ".gitignore")
             ignored = delivery_ignore(ignore)
             with _delivery(root, delivery_dir, create=True) as (target, published):
+                if old is None and os.listdir(published):
+                    raise PreparationError("交付登记在准备期间改变")
                 # 发布目录从不放业务原稿。工具链接只允许本项目的显式受管路径。
                 links = {"entry.js": cache / "file-entry.js", "shell.js": cache / "shell.js", "assets": cache}
                 previous_catalog = _read_optional(published, "catalog.js")
                 next_catalog = {"schema_version": 1, "project_id": identity["project_id"], "directory_sha256": directory_sha256(root, prototype),
                     "tool": tool, "pages": list(entries.values())}
+                if pending:
+                    next_catalog["legacy_pages"] = sorted(pending)
                 next_body = _catalog_bytes(next_catalog)
-                link_changes = []
-                mounted = False
-                try:
-                    for name, destination in links.items():
-                        previous = _link_value(published, name)
-                        if previous != str(destination):
-                            _link_cas(published, name, previous, destination)
-                            link_changes.append((name, previous, str(destination)))
-                    _write_catalog(published, next_catalog)
-                    if old is None:
-                        _link_cas(fd, MOUNT, None, target); mounted = True
-                    for name, body in replacements.items():
-                        _cas(fd, name, originals[name], body); changed.append((name, originals[name], body))
-                    _cas(fd, ".gitignore", ignore, ignored)
-                    verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
-                except BaseException:
-                    # 跨原稿/公开目录/工具链接没有文件系统多文件事务。逐项补偿只恢复
-                    # 与本次输出仍相等的对象；用户新内容和其他请求的旧草稿从不删除。
-                    for name, before, written in reversed(changed):
-                        _restore(fd, name, before, written)
-                    _restore(fd, ".gitignore", ignore, ignored)
-                    _restore(published, "catalog.js", previous_catalog, next_body)
-                    for name, previous, written in reversed(link_changes):
-                        if _link_value(published, name) != written: continue
-                        if previous is None: os.unlink(name, dir_fd=published)
-                        else: _link_cas(published, name, written, previous)
-                    if mounted and _link_value(fd, MOUNT) == str(target): os.unlink(MOUNT, dir_fd=fd)
-                    raise
+                viewer = _viewer_files(tools, next_catalog) if previous_viewer or len(entries) > len(pending) else None
+                with _publish_viewer(fd, previous_viewer if old and has_viewer else None, viewer) as viewer_fd:
+                    link_changes = []
+                    mounted = False
+                    try:
+                        for name, destination in links.items():
+                            previous = _link_value(published, name)
+                            if previous != str(destination):
+                                _link_cas(published, name, previous, destination)
+                                link_changes.append((name, previous, str(destination)))
+                        _write_catalog(published, next_catalog)
+                        if mounted_before != str(target):
+                            _link_cas(fd, MOUNT, mounted_before, target); mounted = True
+                        for name, body in replacements.items():
+                            _cas(fd, name, originals[name], body); changed.append((name, originals[name], body))
+                        _cas(fd, ".gitignore", ignore, ignored)
+                        verify_mount(fd, root, prototype, expected_data_dir=delivery_dir, portable=viewer is not None)
+                        if viewer_fd is not None and not os.path.samestat(
+                                os.stat(VIEWER, dir_fd=fd, follow_symlinks=False), os.fstat(viewer_fd)):
+                            raise PreparationError("原型浏览工具目录在交付期间改变")
+                    except BaseException:
+                        # 跨原稿/公开目录/工具链接没有文件系统多文件事务。逐项补偿只恢复
+                        # 与本次输出仍相等的对象；用户新内容和其他请求的旧草稿从不删除。
+                        for name, before, written in reversed(changed):
+                            _restore(fd, name, before, written)
+                        _restore(fd, ".gitignore", ignore, ignored)
+                        _restore(published, "catalog.js", previous_catalog, next_body)
+                        for name, previous, written in reversed(link_changes):
+                            if _link_value(published, name) != written: continue
+                            if previous is None: os.unlink(name, dir_fd=published)
+                            else: _link_cas(published, name, written, previous)
+                        if mounted and _link_value(fd, MOUNT) == str(target):
+                            if mounted_before is None: os.unlink(MOUNT, dir_fd=fd)
+                            else: _link_cas(fd, MOUNT, str(target), mounted_before)
+                        raise
     finally:
         if fd >= 0: os.close(fd)
         os.close(project_fd)
@@ -490,7 +697,10 @@ def prepared_delivery(root, adapter, pages, *, data_dir=None):
         if value["tool"] != tool: raise PreparationError("交付工具版本已更新；请重新执行 prepare-delivery")
         registered = {page["path"] for page in value["pages"]}
         for page in pages:
-            if page not in registered or not entry_present(review._read_at(fd, Path(page).name)):
+            raw = review._read_at(fd, Path(page).name)
+            name = Path(page).name
+            portable = VIEWER in os.listdir(fd) and name not in value.get("legacy_pages", [])
+            if page not in registered or not entry_present(raw) or portable_entry(raw) != portable:
                 raise PreparationError("具体原稿未准备；请显式执行 prepare-delivery")
         return value, delivery_dir
     finally:
@@ -506,11 +716,32 @@ def publish_binding(root, adapter, pages, context, connection, *, data_dir=None)
     """不同请求合并同一项目公开目录；只能更新本次显式页，绝无active_request指针。"""
     review.require_external_data_dir(root, data_dir)
     # 先拒绝跨根挂载，再取得当前根的写锁，并在锁内重新校验。
-    require_prepared(root, adapter, pages, data_dir=data_dir)
+    _, data_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
     with review._project_lock(context, data_dir):
         value = require_prepared(root, adapter, pages, data_dir=data_dir)
         binding = {"request_id": context["request_id"], "review_id": context["review_id"],
             "instance": connection["instance"], "origin": "http://127.0.0.1:" + str(connection["port"])}
         for page in value["pages"]:
             if page["path"] in pages: page["binding"] = binding.copy()
+            elif page["binding"] and page["binding"]["request_id"] == context["request_id"]:
+                page["binding"] = None
         with _delivery(root, data_dir) as (_, fd): _write_catalog(fd, value)
+
+
+def withdraw_binding(root, connection, data_dir):
+    """A retiring service may only withdraw links still pointing at its own instance."""
+    context = connection["context"]
+    with review._project_lock(context, data_dir), review._optional_saved_directory(_delivery(root, data_dir)) as saved:
+        if not saved:
+            return
+        _, fd = saved
+        value = _catalog(fd)
+        if value["project_id"] != context["project_id"]:
+            raise PreparationError("评审登记与项目不符")
+        for page in value["pages"]:
+            binding = page["binding"]
+            if (binding and binding["instance"] == connection["instance"]
+                    and binding["request_id"] == context["request_id"]
+                    and binding["review_id"] == context["review_id"]):
+                page["binding"] = None
+        _write_catalog(fd, value)

@@ -63,28 +63,8 @@ def dispatch_marker(root: Path, target: dict, basis: str, claim: dict) -> str:
     return _MARKER + hashlib.sha256(body).hexdigest()
 
 
-def _selected_task(payload: dict, target: dict) -> dict:
-    rows = [payload["task"]] if "task" in payload else payload["tasks"]
-    for task in rows:
-        if (task["id"], task["request_id"]) == (target["task_id"], target["request_id"]):
-            return task
-    raise TaskGraphError("AGY prompt must identify the current task in the original")
-
-
 def _canonical_pack(pack: dict) -> bytes:
     return json.dumps(pack, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
-
-
-def _task_pack(root: Path, target: dict, payload: dict) -> dict:
-    from lib.harness.task_graph.cli import export_current_task_pack
-    from lib.harness.task_graph.shared_solution_records import filter_ready
-
-    original = Path(target["record"])
-    task = _selected_task(payload, target)
-    pack = export_current_task_pack(payload, task["id"], root=root, record_path=original)
-    if task.get("solution_decisions") and not filter_ready(original, [task], [task["id"]]):
-        raise TaskGraphError("AGY prompt requires current shared solution approvals")
-    return pack
 
 
 def _reference_path(workspace: Path, target: dict, claim: dict) -> Path:
@@ -114,15 +94,7 @@ def bound_start_project(prompt: str) -> str | None:
     return project
 
 
-def _live_pack_bytes(root: Path, target: dict, payload: dict, sha: str) -> bytes:
-    body = _canonical_pack(_task_pack(root, target, payload))
-    if hashlib.sha256(body).hexdigest() != sha:
-        raise TaskGraphError("AGY current task pack changed since the original claim; retain the claim")
-    return body
-
-
 def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
-    from lib.harness.task_graph.cli import pack_snapshot
     from lib.harness.task_graph.records import decode
 
     try:
@@ -132,9 +104,8 @@ def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
         if hashlib.sha256(body).hexdigest() != task["antigravity_claim"]["pack_sha256"]:
             raise TaskGraphError("AGY referenced task pack SHA-256 differs from the original claim; retain the claim")
         pack = decode(body)
-        if not isinstance(pack, dict):
+        if not isinstance(pack, dict) or pack.get("schema_version") != 2 or not isinstance(pack.get("task"), dict):
             raise TaskGraphError("AGY reference requires a schema 2 task pack")
-        pack_snapshot(pack)
         selected = pack["task"]
         if (body != _canonical_pack(pack) or selected.get("state") not in ("RUNNING", "QA")
                 or (selected.get("id"), selected.get("request_id"), selected.get("role"))
@@ -148,21 +119,6 @@ def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
 
 
 publish_reference = unsupported
-
-
-def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, marker: str) -> str:
-    from lib.harness.task_graph.records import decode, read_record
-
-    claim = task["antigravity_claim"]
-    path = _reference_path(workspace, target, claim)
-    if _read_reference(path, target, task) is None:
-        raise TaskGraphError("AGY referenced task pack is missing; retain the claim")
-    if task["state"] != "STOP_REQUESTED":
-        payload = decode(read_record(Path(target["record"]), root=root))
-        _live_pack_bytes(root, target, payload, claim["pack_sha256"])
-    sha = claim["pack_sha256"]
-    project = Path(".") if root == workspace else root
-    return _reference_prompt(marker, path, sha, project=project)
 
 
 def _brain_roots() -> tuple[Path, Path]:

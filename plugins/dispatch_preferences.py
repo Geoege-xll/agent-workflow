@@ -18,8 +18,8 @@ HOSTS = ("codex", "claude", "antigravity")
 MAX_BYTES = 1024 * 1024
 MAX_RECORDS = 512
 FIELDS = ("model", "effort")
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@\[\]-]{0,199}\Z")
-_EFFORT = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@\[\]-]{0,199}\Z")
+EFFORT_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 
 class PreferenceError(ValueError):
@@ -167,7 +167,7 @@ def validate_values(host, values, *, edits=False):
         if value is None and edits:
             checked[field] = None
             continue
-        if not isinstance(value, str) or not (_MODEL if field == "model" else _EFFORT).fullmatch(value):
+        if not isinstance(value, str) or not (MODEL_ID if field == "model" else EFFORT_ID).fullmatch(value):
             raise PreferenceError("偏好字段必须是安全单行标识或编辑 null")
         if field == "model" and host == "claude" and value not in {"sonnet", "opus", "haiku", "fable", "inherit"}:
             raise PreferenceError("Claude 调用模型仅接受官方别名；完整 ID 请编辑原生定义")
@@ -224,7 +224,10 @@ def parse_document(body, host):
             row["defaults"] = validate_values(host, row["defaults"])
             row["agents"] = agents(row["agents"])
         return data
-    except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
+    except PreferenceError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        # Python's JSON decoder can also reject oversized integers with a plain ValueError.
         raise PreferenceError("偏好 JSON 格式无效") from exc
 
 
@@ -321,7 +324,7 @@ def validate_feedback(row):
                                      "binding", "evidence", "abandoned", "stopped", "review_failed",
                                      "role_definition", "skill_missing")):
         raise PreferenceError("运行反馈格式无效")
-    for field, pattern in (("model", _MODEL), ("effort", _EFFORT)):
+    for field, pattern in (("model", MODEL_ID), ("effort", EFFORT_ID)):
         for value in (row[field], row["requested_" + field]):
             if value is not None and (not isinstance(value, str) or not pattern.fullmatch(value)):
                 raise PreferenceError("运行反馈字段无效")

@@ -2,25 +2,78 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
 from functools import cache
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
-import unicodedata
 
 from lib.harness.task_graph import records
-from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
-from lib.hosts.factory import packaged_host
-from lib.runtime.platform_fs import directory_lock, user_storage_root
 from lib.runtime.safe_text import read_file
+from lib.runtime.task_sources import PROJECT_ENV, project_root
 from lib.harness.task_graph.model import TaskGraphError
 
 
-STATE_HOME_ENV = "AWF_TASK_POOL_STATE_HOME"
 MAX_INDEX_BYTES = 4 * 1024 * 1024  # 与安全读取器一致，写入前避免生成自己不能恢复的索引。
+
+
+def _same_directory(left: Path, right: Path) -> bool:
+    first, second = left.lstat(), right.lstat()
+    if not first.st_ino or not second.st_ino:
+        raise TaskGraphError("filesystem did not provide a reliable directory identity")
+    return (stat.S_ISDIR(first.st_mode) and stat.S_ISDIR(second.st_mode)
+            and not (getattr(first, "st_file_attributes", 0) & 0x400)
+            and not (getattr(second, "st_file_attributes", 0) & 0x400)
+            and (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino))
+
+
+def _absolute(value: object, *, directory: bool = False) -> Path:
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise TaskGraphError("path must be a canonical absolute path")
+    path = Path(value)
+    if not path.is_absolute() or ".." in path.parts:
+        raise TaskGraphError("path must be a canonical existing absolute path")
+    for component in (path, *path.parents):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise TaskGraphError("path must not traverse symlinks or reparse points")
+    if not path.samefile(path.resolve(strict=True)):
+        raise TaskGraphError("path physical identity changed during resolution")
+    if directory and not path.is_dir():
+        raise TaskGraphError("root must be an existing directory")
+    return path
+
+
+def physical_name(path: Path, *, directory: bool = False) -> Path:
+    """核对实际节点，并在 macOS 读取路径原名，供项目及临时原件边界验证。"""
+    path = _absolute(str(path), directory=directory)
+    if sys.platform != "darwin":
+        return path
+    import fcntl
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if directory:
+        flags |= os.O_DIRECTORY
+    fd = os.open(path, flags)
+    try:
+        name = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+        canonical = _absolute(os.fsdecode(name), directory=directory)
+        if not os.path.samestat(os.fstat(fd), canonical.lstat()):
+            raise TaskGraphError("path changed during canonical name lookup")
+        return canonical
+    finally:
+        os.close(fd)
+
+
+def _project_directory(value: object) -> Path:
+    """复用原项目根守卫，并补实际环境根身份检查，防止词法折叠跳过跨根拒绝。"""
+    root = _absolute(value, directory=True)
+    project_root(root)
+    supplied = os.environ.get(PROJECT_ENV)
+    if supplied is not None and not _same_directory(root, _absolute(supplied, directory=True)):
+        raise TaskGraphError("explicit project root differs from the bridge physical project")
+    return physical_name(root, directory=True) if sys.platform == "darwin" else root
 
 
 @cache
@@ -75,89 +128,6 @@ def require_private_directory(fd: int) -> None:
         raise TaskGraphError("private storage requires a private directory owned by the current user")
 
 
-def _storage() -> tuple[Path, bool]:
-    """返回物理池根和是否只能使用已预建的测试目录。解析过程不创建目录。"""
-    # 正式包忽略历史覆盖项，也不能让它改变首次准备目录的行为。
-    # 只有源码演练和暂未切换的 AGY 可以显式指定预先建立的私有目录。
-    override = os.environ.get(STATE_HOME_ENV)
-    if override is not None and packaged_host() not in NATIVE_CREATION_HOSTS:
-        base = Path(override)
-        if not base.is_absolute() or str(base) != override or ".." in base.parts:
-            raise TaskGraphError("private storage state override requires a physical absolute directory")
-        return base, True
-    try:
-        return user_storage_root() / "task-pools", False
-    except ValueError as exc:
-        raise TaskGraphError(str(exc)) from exc
-
-
-def state_home() -> Path:
-    """只读定位当前包的历史记录，缺少对应宿主根或路径不安全时拒绝。"""
-    return _storage()[0]
-
-
-def is_storage_path(path: Path) -> bool:
-    """检查持久根的真实祖先节点，阻止用 APFS 别名直写存储文件。"""
-    base = state_home()
-    if path.is_relative_to(base):
-        return True
-    if len(path.parts) < len(base.parts):
-        return False
-    ancestor = Path(*path.parts[:len(base.parts)])
-    if unicodedata.normalize("NFD", str(ancestor)).casefold() != unicodedata.normalize("NFD", str(base)).casefold():
-        return False
-    try:
-        return os.path.samestat(ancestor.lstat(), base.lstat())
-    except FileNotFoundError:
-        return False
-
-
-@contextmanager
-def state_directory(path: Path, *, create: bool):
-    """逐层固定父目录；目录树不接受符号链接、共享写入或不匹配的覆盖根。"""
-    base, preexisting = _storage()
-    if not path.is_relative_to(base) or ".." in path.parts:
-        raise TaskGraphError("private storage state path escapes its configured root")
-    with ExitStack() as stack:
-        parent = stack.enter_context(records._scratch_directory(base.anchor))
-        current = Path(base.anchor)
-        for part in path.parts[1:]:
-            current /= part
-            may_create = create and (not preexisting or current != base and current.is_relative_to(base))
-            # 已准备的祖先和 Git 协调锁只需读权限。受限宿主会先拒绝 mkdir，
-            # 即使目录已存在也不会返回 EEXIST。只在确实缺失时沿同一父 FD 创建，
-            # 并让原 openat 的禁链检查处理并发创建。权限错误不能触发写入重试。
-            try:
-                parent = stack.enter_context(records._scratch_directory(part, parent=parent))
-            except FileNotFoundError:
-                if not may_create:
-                    raise
-                try:
-                    parent = stack.enter_context(records._scratch_directory(part, parent=parent, create=True))
-                except PermissionError as exc:
-                    raise PermissionError(exc.errno, exc.strerror, str(current)) from exc
-            facts = os.fstat(parent)
-            if current.is_relative_to(base):
-                require_private_directory(parent)
-            elif current == base.parent and (facts.st_uid != os.getuid() or facts.st_mode & 0o022):
-                raise TaskGraphError("unsafe private storage state parent")
-        yield parent
-
-
-def legacy_project_dir(root: Path) -> Path:
-    base = state_home()
-    if base.is_relative_to(root) or (root.is_relative_to(base.parent) and packaged_host() in NATIVE_CREATION_HOSTS):
-        raise TaskGraphError("private storage state must be outside the project")
-    return base / "projects" / records.digest(str(root).encode("utf-8"))
-
-
-def document_path(root: Path, digest: str) -> Path:
-    """基线保存在项目私有目录，按登记时封存的完整文件摘要寻址。"""
-    from lib.harness.dispatch.admission_cli import _sha
-
-    return legacy_project_dir(root) / ".admission" / f"document-baseline-{_sha(digest)}.json"
-
-
 def read_private_bytes(path: Path) -> bytes | None:
     body = read_file(path)
     if body is not None:
@@ -165,11 +135,6 @@ def read_private_bytes(path: Path) -> bytes | None:
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise TaskGraphError(f"private storage file must be private: {path}")
     return body
-
-
-def legacy_slot_lock(slot: Path, *, blocking: bool = False, deadline: float | None = None, shared: bool = False):
-    """PM 登记写入默认排他，明确的只读查询可在同一目录锁内并行。"""
-    return directory_lock(slot, "pm-task-pool", blocking=blocking, deadline=deadline, shared=shared)
 
 
 def sync_directory(path: Path) -> None:

@@ -42,6 +42,9 @@ administrative microtasks for simple synchronization.
 ## Two Design Task Modes
 
 Keep role: xy-uiux and surface_kind: design_ui. Omitted design_mode means prototype.
+These describe the design classification. In a session Writer proposal set `role` to
+`xy-uiux` and follow the [Writer field list](runtime-records.md#current-session-protocol).
+Do not send `surface_kind` as a session Writer field.
 
 - prototype: produce/change prototypes only for related tasks with user-selected prototype_policy:
   required. Follow existing standards reading, design, static verification and user visual confirmation;

@@ -9,7 +9,8 @@ from lib.harness.dispatch import session_roles
 
 
 def contract():
-    if session_roles.packaged_host(session_roles.PACKAGE) is None:
+    # Import from this running module's distribution, even when replaying retained role assets.
+    if session_roles.packaged_host() is None:
         from native_config import preference_contract as api
     else:
         from plugins import dispatch_preferences as api
@@ -75,7 +76,7 @@ def _skill_summary(profile, observed):
         raise ValueError("incomplete Skill source metadata")
     commands = set(profile.get("skill_commands", {}))
     verified = observed.get("skill_commands_verified", [])
-    # Prototype delivery can run the built-in validator without a user-supplied command.
+    # The scoped validator is bound at dispatch even without an explicit Skill mapping.
     if (profile.get("role") == "xy-uiux" and "xy-prototype-verify" in profile["skills"]
             and "xy-prototype-verify" in verified):
         commands.add("xy-prototype-verify")
