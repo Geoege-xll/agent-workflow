@@ -1,0 +1,2861 @@
+{
+  "dependencies": {
+    "agent-desktop": {
+      "commit": "b0b7277bea09b770ef9d1fb45aad667bc432cd57",
+      "files": {
+        "LICENSE": {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358
+        },
+        "runtime/macos/arm64/agent-desktop": {
+          "mode": 493,
+          "sha256": "9a6b0829736a486da532a9d1ceed1e07192fa8967326c7b27125646adab6baf7",
+          "size": 4039520
+        },
+        "runtime/macos/arm64/agent-desktop-macos-helper": {
+          "mode": 493,
+          "sha256": "87348178e546974ee0f96b74dd03410f61f4972cae5eb5fbd36bf04d2cb50a42",
+          "size": 529616
+        },
+        "runtime/macos/x86_64/agent-desktop": {
+          "mode": 493,
+          "sha256": "f762f8ed6a14b114f8a50b902205d3ecb6bcf554d8031f67abd7938af88663cb",
+          "size": 4736308
+        },
+        "runtime/macos/x86_64/agent-desktop-macos-helper": {
+          "mode": 493,
+          "sha256": "95eb80c7a18119319e3345a0ab6587c508e5999985cb7f1bdf1fb887553ea072",
+          "size": 571156
+        },
+        "skills/agent-desktop/SKILL.md": {
+          "sha256": "abd913be10552c028e461e0a45c20e3734a7a1e5251fc2f9ef6fd63fdd606a6e",
+          "size": 9849
+        },
+        "skills/agent-desktop/references/commands-interaction.md": {
+          "sha256": "5ef8a87be8aed9b0102adb3c332dcd50586c7fb28dc0f1490207ab9321673bf5",
+          "size": 22477
+        },
+        "skills/agent-desktop/references/commands-observation.md": {
+          "sha256": "9c31aec6f51dacfc14ff68dc04533a8dcf3ed5edb3f935d90e453f471894b936",
+          "size": 12069
+        },
+        "skills/agent-desktop/references/commands-system.md": {
+          "sha256": "673c931a285b360c1deb669983e87ca8571ee8520f48c81f00d49f711e0e95ac",
+          "size": 24779
+        },
+        "skills/agent-desktop/references/workflows.md": {
+          "sha256": "9c5a93361f992d73eff50e9ec99bb895424ababd57d3f6742ff71e73734c1af1",
+          "size": 9078
+        }
+      },
+      "license": "LICENSE",
+      "release": {
+        "assets": {
+          "arm64": {
+            "compressed_bytes": 2321358,
+            "sha256": "9b7b7cfc74892eab46c2c85d6cb7dc4863bf8dab0a222cfcfb8ae4604c69c86c",
+            "url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.3.1/agent-desktop-v1.3.1-aarch64-apple-darwin.tar.gz"
+          },
+          "x86_64": {
+            "compressed_bytes": 2453626,
+            "sha256": "469da10cfb68928c58caff88b92b30526e0ca895ac06bc86b7f533b1d9b309b3",
+            "url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.3.1/agent-desktop-v1.3.1-x86_64-apple-darwin.tar.gz"
+          }
+        },
+        "source_archive": {
+          "compressed_bytes": 43044706,
+          "sha256": "e5b919bcf1a2a0be05b90cad96592ea8d3699426a149a1beb60dae48b741a7a1",
+          "url": "https://codeload.github.com/vercel-labs/agent-desktop/tar.gz/b0b7277bea09b770ef9d1fb45aad667bc432cd57"
+        },
+        "tag": "v1.3.1",
+        "url": "https://github.com/vercel-labs/agent-desktop/releases/tag/v1.3.1"
+      },
+      "repository": "https://github.com/vercel-labs/agent-desktop",
+      "roots": [
+        "skills/agent-desktop",
+        "runtime/macos"
+      ],
+      "skills": {
+        "agent-desktop": "skills/agent-desktop/SKILL.md"
+      }
+    },
+    "impeccable": {
+      "archive_sha256": "0e3745fef9b2dbce47a9d41a44c0be8388b68e97d1a26b3367bf7f69e4f1a79f",
+      "commit": "df119e726bdb4cb2d3a86a9c45b91eaaaabb5135",
+      "files": {
+        "LICENSE": {
+          "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812",
+          "size": 10766
+        },
+        "NOTICE.md": {
+          "sha256": "8c71f64b2cfcfedcb927ae7e3ef2220279f5c516611d3f5487b291add8cc1308",
+          "size": 1966
+        },
+        "plugin/skills/impeccable/SKILL.md": {
+          "sha256": "3ba2787bff8fb292aae45ce88c47b45b78d800c4d15af0753392fcc8debf0a47",
+          "size": 7709
+        },
+        "plugin/skills/impeccable/reference/adapt.md": {
+          "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd",
+          "size": 11375
+        },
+        "plugin/skills/impeccable/reference/adapt.native.md": {
+          "sha256": "acbeecbcbf6558d438ed4aec6b85027d72587bf181b8ae12d4dfbe8dce62e9a5",
+          "size": 3910
+        },
+        "plugin/skills/impeccable/reference/android.md": {
+          "sha256": "43780abcf10ac12a569d98001ae38af2b337727a0f7ce66268246ac1d54b5d34",
+          "size": 4203
+        },
+        "plugin/skills/impeccable/reference/animate.md": {
+          "sha256": "fc2a6bc9956618698ea468244d6af39bc30037493f36af9136cf62aaa9cfcb92",
+          "size": 8747
+        },
+        "plugin/skills/impeccable/reference/audit.md": {
+          "sha256": "9baf85088b1d76e1235a695459544931c6a44d3eff5f45dda9056f986b5a6a1b",
+          "size": 12650
+        },
+        "plugin/skills/impeccable/reference/audit.native.md": {
+          "sha256": "c11469d2546fb9a3174a20c88cb9381ec64f31072fe4de21ee8f541803a175e7",
+          "size": 9228
+        },
+        "plugin/skills/impeccable/reference/bolder.md": {
+          "sha256": "7c8a1bc801a49c2c2e51765bb663d5b8bc5b3cd0021876844a5ded9e07c780cc",
+          "size": 3486
+        },
+        "plugin/skills/impeccable/reference/clarify.md": {
+          "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a",
+          "size": 4590
+        },
+        "plugin/skills/impeccable/reference/colorize.md": {
+          "sha256": "d1fbd55074abb2251bdaa03749d34acc42c38e46e47549f18f5848df57d43c42",
+          "size": 4537
+        },
+        "plugin/skills/impeccable/reference/component-review.md": {
+          "sha256": "7780461422046ea2d7ae8b62558cbcb2a32a3c8160af8f1cb16f3c434abc00bc",
+          "size": 7954
+        },
+        "plugin/skills/impeccable/reference/craft-floor.md": {
+          "sha256": "bec99599dca08d32171311d750fbeb665e50bdf4d6ef28298623f7881b4a8cd0",
+          "size": 4013
+        },
+        "plugin/skills/impeccable/reference/craft.md": {
+          "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c",
+          "size": 555
+        },
+        "plugin/skills/impeccable/reference/critique-rubric.md": {
+          "sha256": "ba070404e3f61c62b40c25a5d096b803825408de12a0fbb559b1587c89692866",
+          "size": 19937
+        },
+        "plugin/skills/impeccable/reference/critique.md": {
+          "sha256": "d7ef766ce9e8429204988945e6df2d6adeda57c106540eb93a138703bac3dd00",
+          "size": 19959
+        },
+        "plugin/skills/impeccable/reference/degraded/asset-producer.md": {
+          "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119",
+          "size": 8450
+        },
+        "plugin/skills/impeccable/reference/degraded/documenter.md": {
+          "sha256": "5a175082e1357b20cbf25c965e18b520700aa441d9fdb76757cc43fc590b9305",
+          "size": 3834
+        },
+        "plugin/skills/impeccable/reference/degraded/finish-reviewer.md": {
+          "sha256": "905e318d3664baae7ac01afa8d52446e8e9aff92ed549a582cd71f6569411ae9",
+          "size": 16751
+        },
+        "plugin/skills/impeccable/reference/degraded/manual-edit-applier.md": {
+          "sha256": "4e377450509b555420c94d7c63e4273c4cf304c8aa8825766d1c945e24f09a3a",
+          "size": 6730
+        },
+        "plugin/skills/impeccable/reference/degraded/motion-reviewer.md": {
+          "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f",
+          "size": 6666
+        },
+        "plugin/skills/impeccable/reference/delight.md": {
+          "sha256": "56500b1f9d2fcec8324d7f448d813048b5831a46d3feeb1055bd3eb17ec3660f",
+          "size": 3716
+        },
+        "plugin/skills/impeccable/reference/distill.md": {
+          "sha256": "a5702d46b5a17a38c555044439c2e76585848ee8c5a74b8470fa5de06aaa03f8",
+          "size": 5626
+        },
+        "plugin/skills/impeccable/reference/doctor.md": {
+          "sha256": "7a2a50c7006e69bf392ea8614b09343aad1ab76896007d13513853cedea87011",
+          "size": 3849
+        },
+        "plugin/skills/impeccable/reference/document.md": {
+          "sha256": "128e9c4aa7fe727d0472c9911a55caea70f0d31419fd6a6d33f4558abef62992",
+          "size": 13248
+        },
+        "plugin/skills/impeccable/reference/extract.md": {
+          "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166",
+          "size": 3337
+        },
+        "plugin/skills/impeccable/reference/generate.md": {
+          "sha256": "8afed3e0fe8055555c4434624133adcd7f2b08f1756c45271cfd9eaba54b4a8b",
+          "size": 8115
+        },
+        "plugin/skills/impeccable/reference/harden.md": {
+          "sha256": "98244db22d907a134cac0c94ffb829ba480ba61cfac67ae155ac2f46444da7c9",
+          "size": 10748
+        },
+        "plugin/skills/impeccable/reference/hooks.md": {
+          "sha256": "d4f172acb583b134309feab7578d2c9a9536415863365e57fe75da53586d9162",
+          "size": 10011
+        },
+        "plugin/skills/impeccable/reference/init.md": {
+          "sha256": "c21fbad192978ab7901187fbaa84deddbf6da06df04b8abb318a47fe398b2e91",
+          "size": 8762
+        },
+        "plugin/skills/impeccable/reference/ios.md": {
+          "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668",
+          "size": 3812
+        },
+        "plugin/skills/impeccable/reference/layout.md": {
+          "sha256": "3a858ec08ada9c56d49ee7a46f1728bedf411cabbffa1cac417533e6224fba5d",
+          "size": 5174
+        },
+        "plugin/skills/impeccable/reference/live-setup.md": {
+          "sha256": "fceb33b230981ccde3b65fbf56d25b9d7e01add2a94a2d1d66999c8f82a8802c",
+          "size": 5914
+        },
+        "plugin/skills/impeccable/reference/live.md": {
+          "sha256": "978ea64fa85c87188f653323823d08a031a26aca98c4fc26de390ce65004e2ae",
+          "size": 24100
+        },
+        "plugin/skills/impeccable/reference/mode-operate.md": {
+          "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b",
+          "size": 4716
+        },
+        "plugin/skills/impeccable/reference/mode-persuade.md": {
+          "sha256": "21e78c8a77badb3f83290cd4577ed3b24bd4dd3b57136d7da75733d4f3ee9ac0",
+          "size": 3638
+        },
+        "plugin/skills/impeccable/reference/mode-read.md": {
+          "sha256": "a569989e6a3d6453b4c45e9474e162a15cc54e11732ac6baa7990a6e7cccc0b5",
+          "size": 4396
+        },
+        "plugin/skills/impeccable/reference/new-work-comp.md": {
+          "sha256": "5f547867bfeeaddf3e077a1b851da69b0a9e3c8c8c4ce31a7d5620bc962a54db",
+          "size": 14569
+        },
+        "plugin/skills/impeccable/reference/new-work-world.md": {
+          "sha256": "eaadf23c79c979094ff4535aab92c0598bb2f216a42045fe5823a7a4d9e9cfd3",
+          "size": 20892
+        },
+        "plugin/skills/impeccable/reference/new-work.md": {
+          "sha256": "beb7df7e028ec14eeec6abc55e6b801fc181c9848055dcba08f4185e6993a2f3",
+          "size": 23584
+        },
+        "plugin/skills/impeccable/reference/onboard.md": {
+          "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de",
+          "size": 7966
+        },
+        "plugin/skills/impeccable/reference/operate.md": {
+          "sha256": "66db3c97508195074f8dbaee1bf964dc69424c99d3d0ac2b65bc8ceac966e37f",
+          "size": 4307
+        },
+        "plugin/skills/impeccable/reference/optimize.md": {
+          "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273",
+          "size": 7577
+        },
+        "plugin/skills/impeccable/reference/overdrive.md": {
+          "sha256": "3dcde0d10ba7098b8fc10557663ec10af3505d72cb78282e9a9168ade0ef1009",
+          "size": 9192
+        },
+        "plugin/skills/impeccable/reference/polish.md": {
+          "sha256": "b39ed07446d563e96d7d31a0d75cc4005f07844d9af5898e8154d1abed897fb4",
+          "size": 5801
+        },
+        "plugin/skills/impeccable/reference/quieter.md": {
+          "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5",
+          "size": 4996
+        },
+        "plugin/skills/impeccable/reference/region-map.md": {
+          "sha256": "5c0d1dca9ab72c3ae4a0ea728d6acecf8af980a5b7defa1c7a3924992b62f69a",
+          "size": 3340
+        },
+        "plugin/skills/impeccable/reference/routing.md": {
+          "sha256": "8778973d7d48a1167cc285fd0bb36f49fecef3843f07f0e617b9588aa7329dbe",
+          "size": 3455
+        },
+        "plugin/skills/impeccable/reference/shape.md": {
+          "sha256": "e037e5165c316255fde107dadfbdd34aaf9064941c751a066bf57014d48e2317",
+          "size": 3684
+        },
+        "plugin/skills/impeccable/reference/typeset.md": {
+          "sha256": "d396acf7175988f5bad611eac7d99d0d7c64db061585fd2aab9310bad974a57b",
+          "size": 7048
+        },
+        "plugin/skills/impeccable/reference/visualize.md": {
+          "sha256": "6a74c280102fef7b22f8764ae2afa604094a90fd49a698b56d726a5998ce7a80",
+          "size": 14089
+        }
+      },
+      "license": "LICENSE",
+      "notice": "NOTICE.md",
+      "repository": "https://github.com/pbakaus/impeccable",
+      "roots": [
+        "plugin/skills/impeccable/reference"
+      ],
+      "skills": {
+        "impeccable": "plugin/skills/impeccable/SKILL.md"
+      },
+      "version": "4.13.16"
+    },
+    "modern-web-guidance": {
+      "commit": "2dec81681c6730166f45a76ed27c0b202c148cf1",
+      "files": {
+        "runtime/.agents/plugins/marketplace.json": {
+          "mode": 420,
+          "sha256": "df600a9e4b4d8c7496e003593ea65b1eb170b5fc03517764b1d9e978aa81fcc4",
+          "size": 395
+        },
+        "runtime/.claude-plugin/marketplace.json": {
+          "mode": 420,
+          "sha256": "7f78202f99ed0f6a205fa6eafe6cb292e43ae8e1d33b198a516c8ffe2d337029",
+          "size": 358
+        },
+        "runtime/.claude-plugin/plugin.json": {
+          "mode": 420,
+          "sha256": "dd07caef8e01a697b5a6d0620f6e39ee0375bc064c0075177744812962d2b728",
+          "size": 194
+        },
+        "runtime/.codex-plugin/plugin.json": {
+          "mode": 420,
+          "sha256": "a3f5511b68b989745b38c192501a22bd404b0d8139dbe43543e5b7c6cfe98f3e",
+          "size": 1761
+        },
+        "runtime/.cursor-plugin/plugin.json": {
+          "mode": 420,
+          "sha256": "b5678cd266ec68a971995de34b29059bc18d7b40d4dc3ea4a845edb542e5f07a",
+          "size": 540
+        },
+        "runtime/.github/img/boxes.svg": {
+          "mode": 420,
+          "sha256": "2f22759a027a7bea3cd40631b96b1129a0d1d93c1014f393c3191016118c6ba2",
+          "size": 802
+        },
+        "runtime/.github/img/cpu.svg": {
+          "mode": 420,
+          "sha256": "953957e3b6db029b38f4e0b932224b5ac1062978514eb22964650c0e069d4d7b",
+          "size": 666
+        },
+        "runtime/.github/img/file-text.svg": {
+          "mode": 420,
+          "sha256": "ffde8db7bb5e5f3a835ee868e04fb466d601fe4d3600c203ab7eff159327dcdc",
+          "size": 363
+        },
+        "runtime/.github/img/globe.svg": {
+          "mode": 420,
+          "sha256": "f72e38da16988d9265ebde1c6aca6f51d2a2663346f910ea781155d0223395e1",
+          "size": 385
+        },
+        "runtime/.github/img/lightbulb.svg": {
+          "mode": 420,
+          "sha256": "5abd6dd1f6a1edf3208e4cac5519e12c71084f45459b9d0bc11059a1c77a5d3f",
+          "size": 401
+        },
+        "runtime/.github/img/lock.svg": {
+          "mode": 420,
+          "sha256": "b607b8c49c0363a8589456a33fa7075d2e2006837de64d51c686a4f3d85fb5c9",
+          "size": 283
+        },
+        "runtime/.github/img/logo-square.svg": {
+          "mode": 420,
+          "sha256": "60a9c11e4177f749f078992de582a783b0c358a99d9e1aba12ea2bc1c65a78bd",
+          "size": 5532
+        },
+        "runtime/.github/img/modern-web-guidance.svg": {
+          "mode": 420,
+          "sha256": "95ad533c6dd927ea6cc805f8a553b91f15234a8dc202bb76814b523c399fde5e",
+          "size": 5311
+        },
+        "runtime/.github/img/package.svg": {
+          "mode": 420,
+          "sha256": "321a2689b7d01ce9268bea33b2753a5c7afa7b8fc8ddfa69455b1adc82faf44b",
+          "size": 445
+        },
+        "runtime/.github/img/refresh-cw.svg": {
+          "mode": 420,
+          "sha256": "cdd3a6757cca7cbda6e103b6ac2075ae73358a3a1d27cb4504b472ab29c673c5",
+          "size": 363
+        },
+        "runtime/.github/img/shield-check.svg": {
+          "mode": 420,
+          "sha256": "ffb03de1dd1936917f0995db71c24f2ba02ec17c878d0cc6fb9203a19b4d8f0c",
+          "size": 297
+        },
+        "runtime/.github/img/terminal.svg": {
+          "mode": 420,
+          "sha256": "717721c5e9a72589f3b210d34f41def7a7a45cde7a880845f8e7f5275a8c282e",
+          "size": 280
+        },
+        "runtime/.github/img/users.svg": {
+          "mode": 420,
+          "sha256": "25cc12d67d9f9a6dc6344640f739bc584f3b7572890d9798586365a1b5198a9c",
+          "size": 353
+        },
+        "runtime/.github/img/zap.svg": {
+          "mode": 420,
+          "sha256": "de78341f4a30d776a309760264090d0bbf2da7911cbce4d5041b5c6a444b5445",
+          "size": 254
+        },
+        "runtime/.github/plugin/plugin.json": {
+          "mode": 420,
+          "sha256": "b5678cd266ec68a971995de34b29059bc18d7b40d4dc3ea4a845edb542e5f07a",
+          "size": 540
+        },
+        "runtime/.grok-plugin/marketplace.json": {
+          "mode": 420,
+          "sha256": "0916a50a8024eab339be5f6e2a86c8064da9a278933d25cd08103d8548a1bada",
+          "size": 284
+        },
+        "runtime/CONTRIBUTING.md": {
+          "mode": 420,
+          "sha256": "b49b1e09a3aa37fcd2cef10e6ad3b89517ce91af95d9fe350f82a06a12d1d3bd",
+          "size": 419
+        },
+        "runtime/LICENSE": {
+          "mode": 420,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358
+        },
+        "runtime/README.md": {
+          "mode": 420,
+          "sha256": "6fea75bfa118b1f2f6c764b5bd0ed8c321e7e6c8b64487584d4af2d631f875d4",
+          "size": 115626
+        },
+        "runtime/THIRD_PARTY_NOTICES": {
+          "mode": 420,
+          "sha256": "25181107e30dfdd5f884f25fa2e3a9df762027954873a7d2c27808e645f26b9e",
+          "size": 33965
+        },
+        "runtime/assets/logo.png": {
+          "mode": 420,
+          "sha256": "4bb20ce20dbc550040d06e84f9f1f0741988249fbcacd3aed544036c9f6b7ee4",
+          "size": 12264
+        },
+        "runtime/gemini-extension.json": {
+          "mode": 420,
+          "sha256": "dd07caef8e01a697b5a6d0620f6e39ee0375bc064c0075177744812962d2b728",
+          "size": 194
+        },
+        "runtime/kimi.plugin.json": {
+          "mode": 420,
+          "sha256": "73a42b8598b60c15b7a024e65cbe2dfcac025f657f7d3bec7964b4619639ebc7",
+          "size": 657
+        },
+        "runtime/package.json": {
+          "mode": 420,
+          "sha256": "391b1d11dd4f90b6ee4db2439b168c2df0dee45f70b7da32e43eb0b5ae63521e",
+          "size": 930
+        },
+        "runtime/plugin.json": {
+          "mode": 420,
+          "sha256": "993a9b234c6bd5e27e71e2dc76bc5f5ffe4252dc583c639f9c5de09e5efa2bd4",
+          "size": 576
+        },
+        "runtime/policies/modern-web-guidance.toml": {
+          "mode": 420,
+          "sha256": "2046295eb77ee2d036e999c6db23ac35de782f37cfb1958d52868f8072624e88",
+          "size": 122
+        },
+        "runtime/skills/chrome-extensions/SKILL.md": {
+          "mode": 420,
+          "sha256": "c67d9e4ba9da93ed0da8b0147235e5890aa24e659548f65b7765c5af0a470c3f",
+          "size": 26456
+        },
+        "runtime/skills/chrome-extensions/references/extensions/api-calling.md": {
+          "mode": 420,
+          "sha256": "0c34c9b231f3d767b6961de6d1e87c4ca9535a4f6c2ed4dfe60bb48b73626254",
+          "size": 2188
+        },
+        "runtime/skills/chrome-extensions/references/extensions/auth-identity.md": {
+          "mode": 420,
+          "sha256": "0a79f08a39a1835b7b7b7bf95e05cd33c4e4691efe6b75b1c59057260101fbd0",
+          "size": 4036
+        },
+        "runtime/skills/chrome-extensions/references/extensions/content-scripts.md": {
+          "mode": 420,
+          "sha256": "9439394dc38f49ba1147cde2508741f16825f8659c2c97925b71abe6af104d6c",
+          "size": 3506
+        },
+        "runtime/skills/chrome-extensions/references/extensions/context-menus.md": {
+          "mode": 420,
+          "sha256": "c69c6d409e7a1adb00786541f3a857e0770867fb23bb7aa6bb76ed35fffb850b",
+          "size": 1844
+        },
+        "runtime/skills/chrome-extensions/references/extensions/csp-sandbox.md": {
+          "mode": 420,
+          "sha256": "3169a8f2f636a912212cbd12636a58337b1df07b333ea5818aec6eea50398228",
+          "size": 4810
+        },
+        "runtime/skills/chrome-extensions/references/extensions/declarative-net-request.md": {
+          "mode": 420,
+          "sha256": "4b986713921da1a1e12dd68da5ee8684e43b8a084f323cced503bcb8dc8b8b03",
+          "size": 2794
+        },
+        "runtime/skills/chrome-extensions/references/extensions/devtools.md": {
+          "mode": 420,
+          "sha256": "816bd0e240a6814713b59f045461c6c24e54502b302425abe463c34f932babf7",
+          "size": 2889
+        },
+        "runtime/skills/chrome-extensions/references/extensions/icons.md": {
+          "mode": 420,
+          "sha256": "a996281d5482fa145a7912c92f71fe4eb582a0e91e674f9fef02379aecb0fce3",
+          "size": 2756
+        },
+        "runtime/skills/chrome-extensions/references/extensions/media-capture.md": {
+          "mode": 420,
+          "sha256": "c6bddb3c51c0b0f36d302e7dfde9558dea5eb5febccda315e911119a6e08cea3",
+          "size": 4805
+        },
+        "runtime/skills/chrome-extensions/references/extensions/message-passing.md": {
+          "mode": 420,
+          "sha256": "d4c4d84caa6761a5afb31f013ac780c2db157f3a14a23b6c0070730141dbf254",
+          "size": 4214
+        },
+        "runtime/skills/chrome-extensions/references/extensions/omnibox.md": {
+          "mode": 420,
+          "sha256": "e310ccccc673bb4cb4c4ed42a8eb821af30e271145ee06db79f62649def4bd5c",
+          "size": 1819
+        },
+        "runtime/skills/chrome-extensions/references/extensions/permissions.md": {
+          "mode": 420,
+          "sha256": "b9d248c90380a31d171429b6bb1c007f897647acb83f83c98e0018260d6ae299",
+          "size": 4641
+        },
+        "runtime/skills/chrome-extensions/references/extensions/popup-ui.md": {
+          "mode": 420,
+          "sha256": "2a9567e5b431910702542707a09357f2031969238bda7807155dbecb1a317fb4",
+          "size": 2378
+        },
+        "runtime/skills/chrome-extensions/references/extensions/prompt-api.md": {
+          "mode": 420,
+          "sha256": "f376c73354ec804dc00dc1e14d0fec8f19da79f5d7c141bd5a6b40d6e49e0330",
+          "size": 3835
+        },
+        "runtime/skills/chrome-extensions/references/extensions/service-worker.md": {
+          "mode": 420,
+          "sha256": "6149ec9e5a1185486ba7157d631a24525b41377d4d2c4af13058ea2f6e2715d1",
+          "size": 4591
+        },
+        "runtime/skills/chrome-extensions/references/extensions/side-panel.md": {
+          "mode": 420,
+          "sha256": "7e6b68b9aff6532495b8d89af097bb3c0f72b3a329c92a598be3ca50a43ed15c",
+          "size": 4480
+        },
+        "runtime/skills/chrome-extensions/references/extensions/storage.md": {
+          "mode": 420,
+          "sha256": "208736186cdc606d4d98efe64ea17f1087f13755415360d59035879e7580dde2",
+          "size": 1965
+        },
+        "runtime/skills/chrome-extensions/references/extensions/tab-management.md": {
+          "mode": 420,
+          "sha256": "f16f568aaa5015985a6fc03c748f2f85ab66284e510ed0e782f637f3ae492622",
+          "size": 3756
+        },
+        "runtime/skills/chrome-extensions/references/extensions/user-scripts.md": {
+          "mode": 420,
+          "sha256": "9f77cbd366392ad64be07bb566104c79ff6eb0fbc2b3629495376bc7e23cd83d",
+          "size": 9414
+        },
+        "runtime/skills/chrome-extensions/references/webstore/chromewebstore-template.md": {
+          "mode": 420,
+          "sha256": "52aad75138110ffe1b4d21aa1abe702ad796b7627fbb027a482d939c30b29e1b",
+          "size": 5786
+        },
+        "runtime/skills/chrome-extensions/references/webstore/privacy-policy.md": {
+          "mode": 420,
+          "sha256": "70dda79e2d5e2d574b10c0121c2f9ea7ab6d644229af570d93c69042f2ef3f98",
+          "size": 4247
+        },
+        "runtime/skills/chrome-extensions/references/webstore/review-checklist.md": {
+          "mode": 420,
+          "sha256": "5d13e2a60b823f82411ec97c75736aa1395dc387e1354c0c05b52a109c22c45f",
+          "size": 7074
+        },
+        "runtime/skills/chrome-extensions/references/webstore/store-listing.md": {
+          "mode": 420,
+          "sha256": "394978cc316486da9a35a30344e380bf072db7d25b54f89a9f285d98660fafb0",
+          "size": 8033
+        },
+        "runtime/skills/chrome-extensions/skill-version.txt": {
+          "mode": 420,
+          "sha256": "169fe1e2b2ab53dd9983c443caf90e6e982f8c5432937b8000c6f53174b43bba",
+          "size": 19
+        },
+        "runtime/skills/modern-web-guidance/SKILL.md": {
+          "mode": 420,
+          "sha256": "a7d4ef83cd43097ba2f79da609c1c608602802b1a9d53ac49d7f656e09d42b91",
+          "size": 8956
+        },
+        "runtime/skills/modern-web-guidance/gen/guide-chunks.i8": {
+          "mode": 420,
+          "sha256": "2aeb7a2d6288f03c7a7206b95863d35438eec08684bc1d6b31b1d7c3f4c054f5",
+          "size": 556032
+        },
+        "runtime/skills/modern-web-guidance/gen/guide-chunks.json.gz": {
+          "mode": 420,
+          "sha256": "a5ac34ac22f313a307c8b93ce7ac02bb7537eede5edfba48a803f91d85032d8a",
+          "size": 732085
+        },
+        "runtime/skills/modern-web-guidance/gen/guide-chunks.scale.f32": {
+          "mode": 420,
+          "sha256": "34b3bf4307c8ea7b37bc74d44958b949dfc666fdd953bc7ecb0d1a37b387af03",
+          "size": 8688
+        },
+        "runtime/skills/modern-web-guidance/gen/guides.json": {
+          "mode": 420,
+          "sha256": "1484d51ad4479d8649cf24a2aa1852a779c9f1cb1a8c7ad487f31aa59e748581",
+          "size": 84895
+        },
+        "runtime/skills/modern-web-guidance/gen/query-words.i8": {
+          "mode": 420,
+          "sha256": "6c88bceb3b737ec4fdbaa7b1a1a9034f5cd46895c0d2f36aff5c7639d14be82b",
+          "size": 7466240
+        },
+        "runtime/skills/modern-web-guidance/gen/query-words.json": {
+          "mode": 420,
+          "sha256": "14ddb88bf337a4726a62a13788241d84d656e798a7188b3cc655b1328c863966",
+          "size": 316653
+        },
+        "runtime/skills/modern-web-guidance/gen/query-words.scale.f32": {
+          "mode": 420,
+          "sha256": "4067f3b83a2ae21ffa3df21db1b159b2c04f6058ab394a4e2647d81faf28deea",
+          "size": 116660
+        },
+        "runtime/skills/modern-web-guidance/guides/accessibility/accessibility.md": {
+          "mode": 420,
+          "sha256": "752d3998044bbcdd2736262906ba0951fd6e334efeb52ebf1f8f54cbb6e21217",
+          "size": 51700
+        },
+        "runtime/skills/modern-web-guidance/guides/accessibility/accessible-error-announcement.md": {
+          "mode": 420,
+          "sha256": "82b0bc7b4a67cc1aa7d9ddfbbc5c1289560e851bad7597f3fff6db5964ace3c7",
+          "size": 13642
+        },
+        "runtime/skills/modern-web-guidance/guides/accessibility/accessible-generated-content.md": {
+          "mode": 420,
+          "sha256": "41f549013461d609d9077250527515422c72acfc8a8743b45442797426baad4b",
+          "size": 2215
+        },
+        "runtime/skills/modern-web-guidance/guides/accessibility/respect-os-text-scale.md": {
+          "mode": 420,
+          "sha256": "c6bc60d7b68cb2723dee1ac1cc6b5801bf2fec1b1957c7751a36e05030e38904",
+          "size": 7224
+        },
+        "runtime/skills/modern-web-guidance/guides/built-in-ai/language-detection.md": {
+          "mode": 420,
+          "sha256": "cb640acbfe85242476541dcccdfc2069c2a35ed617310ab82ad830f348251280",
+          "size": 6807
+        },
+        "runtime/skills/modern-web-guidance/guides/built-in-ai/language-model.md": {
+          "mode": 420,
+          "sha256": "f2a1449e3daa63c062718cfe3abaaac67ce53032a9c145bba3179f66e568da13",
+          "size": 22617
+        },
+        "runtime/skills/modern-web-guidance/guides/built-in-ai/prompt-api.md": {
+          "mode": 420,
+          "sha256": "f2a1449e3daa63c062718cfe3abaaac67ce53032a9c145bba3179f66e568da13",
+          "size": 22617
+        },
+        "runtime/skills/modern-web-guidance/guides/built-in-ai/summarizer.md": {
+          "mode": 420,
+          "sha256": "bc3b3dd41fd6d90851dff0f84e971b6f83c696d51a66a2ccd65eee5d28cb6159",
+          "size": 9566
+        },
+        "runtime/skills/modern-web-guidance/guides/built-in-ai/translator.md": {
+          "mode": 420,
+          "sha256": "0cb919b9e0a636091926a904484fbd279a777685d4c8149e66f853cfdbcb0dd0",
+          "size": 11341
+        },
+        "runtime/skills/modern-web-guidance/guides/css/animate-to-intrinsic-sizes.md": {
+          "mode": 420,
+          "sha256": "aec9a5b2ef6dbd742d94f0d39c173c9586d25c87410d54d97217acfd218886c7",
+          "size": 5809
+        },
+        "runtime/skills/modern-web-guidance/guides/css/atrule-support-conditionals.md": {
+          "mode": 420,
+          "sha256": "ec27ce4152550f5bdecf49ec759ce761f6398f705ef40d179114d1007c189627",
+          "size": 5775
+        },
+        "runtime/skills/modern-web-guidance/guides/css/calculate-with-intrinsic-sizes.md": {
+          "mode": 420,
+          "sha256": "f5f951be8a6a3199048e67bb8ace9abaebaf8d82287b0eee2a4e20d162bf8d23",
+          "size": 10671
+        },
+        "runtime/skills/modern-web-guidance/guides/css/child-state-based-styling.md": {
+          "mode": 420,
+          "sha256": "003e92ac56029dbf40925e5dc01a6b0362ebaaebae6996755d2c35a6b5dafd3e",
+          "size": 4969
+        },
+        "runtime/skills/modern-web-guidance/guides/css/content-based-styling.md": {
+          "mode": 420,
+          "sha256": "e2f89c713bf0959898ff9d3d83f606a69b248abf572da25f47ba68db02aac3e1",
+          "size": 5341
+        },
+        "runtime/skills/modern-web-guidance/guides/css/css-layout.md": {
+          "mode": 420,
+          "sha256": "1a1ad52e86158182ddb5f79bf46f64bd419ea15a18627cda3df159d25146d5f5",
+          "size": 21844
+        },
+        "runtime/skills/modern-web-guidance/guides/css/css.md": {
+          "mode": 420,
+          "sha256": "c7b757f31bf0838a8c1de9702092f5a7b1bd67d283c06b12a28f1f22f314073a",
+          "size": 12644
+        },
+        "runtime/skills/modern-web-guidance/guides/css/design-token-reactivity.md": {
+          "mode": 420,
+          "sha256": "b01a7c7f3acbe3dac8ecb0e5f46301cc4ca13a6e5cb25d93ca96a59a798fa906",
+          "size": 5922
+        },
+        "runtime/skills/modern-web-guidance/guides/css/dynamic-sibling-styling.md": {
+          "mode": 420,
+          "sha256": "2aeec9f0bc264365b952180594780a3e9e5d8263232791e8220f0d7f7876d712",
+          "size": 3689
+        },
+        "runtime/skills/modern-web-guidance/guides/css/fluid-scaling.md": {
+          "mode": 420,
+          "sha256": "8b86dfa13f3b8971ed345b758d488c2130b4ff0a6d05f8b71a9308610f962509",
+          "size": 3317
+        },
+        "runtime/skills/modern-web-guidance/guides/css/individual-transform-properties.md": {
+          "mode": 420,
+          "sha256": "5dea4d563fe07b39b820feda8683fa25bfa7948a1c6d1ce9de417fb050e2d374",
+          "size": 3693
+        },
+        "runtime/skills/modern-web-guidance/guides/css/overflow-clipping-control.md": {
+          "mode": 420,
+          "sha256": "db3cb3c57960e7ce4c170b5719ea877c8fc41c07fe79a730ff7838e18da1ce2e",
+          "size": 8248
+        },
+        "runtime/skills/modern-web-guidance/guides/css/reduce-style-repetition.md": {
+          "mode": 420,
+          "sha256": "08250d9f19b128548e317ea95e63f8ed967916e2ffac99edcb161e3002660814",
+          "size": 4011
+        },
+        "runtime/skills/modern-web-guidance/guides/css/responsive-design.md": {
+          "mode": 420,
+          "sha256": "4bd7f40d677cbaeaebddac90aa2b23a81701ef6c2215b689148906f8d4d2da8f",
+          "size": 1885
+        },
+        "runtime/skills/modern-web-guidance/guides/css/selector-atrule-combinations.md": {
+          "mode": 420,
+          "sha256": "e26e044839fdf4c62b430438378e27bbac9e91c4527fcb6a4b3d5fa505c11a14",
+          "size": 3650
+        },
+        "runtime/skills/modern-web-guidance/guides/css/size-aware-styling.md": {
+          "mode": 420,
+          "sha256": "18605ef97e5cd22604ce07be958176ad700c17ac7387790ddeff78ddbce1b7b1",
+          "size": 2993
+        },
+        "runtime/skills/modern-web-guidance/guides/css/style-parent-with-has.md": {
+          "mode": 420,
+          "sha256": "ae79167408e3b708c7c75b67922329e6ffbb7913b8b34185535c585946d27275",
+          "size": 13964
+        },
+        "runtime/skills/modern-web-guidance/guides/css/usage-aware-component-variations.md": {
+          "mode": 420,
+          "sha256": "515b34e7a6f9174fb4a6bbcc6a9af39d1e78d10adecdceb22f56b6b9bc1516d6",
+          "size": 5270
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/animated-select-picker.md": {
+          "mode": 420,
+          "sha256": "ece2590624c8e3e4ef8e3142adfa0e49df7e4face93a299066971f2d473dd2e4",
+          "size": 8748
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/autofill-address-form.md": {
+          "mode": 420,
+          "sha256": "e815c4090a0492773536581db3f4592beba42c8a902596df24d0327cf50e6759",
+          "size": 5009
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/autofill-highlight-inputs.md": {
+          "mode": 420,
+          "sha256": "2bb8fe8ea0028bcc5fe38b0932c57415d294f94036b8d769d1afe9344be29c55",
+          "size": 3628
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/autofill-payment-form.md": {
+          "mode": 420,
+          "sha256": "9da6fbd4b5ee4760f5cd9e48b52ef7ff09ec7cebb8f7787f043364dc994775db",
+          "size": 9970
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/autofill-sign-in-form.md": {
+          "mode": 420,
+          "sha256": "c5a0dffe9ea99f3aa4798e40f2bc5df6d6b89b149ebe39f9900bf285f2b1000b",
+          "size": 10767
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/autofill-sign-up-form.md": {
+          "mode": 420,
+          "sha256": "ffeec44068317c566fc97966b744849af174a21fc90ae4ee53ced268afacf55a",
+          "size": 11865
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/brand-consistent-forms.md": {
+          "mode": 420,
+          "sha256": "865f0f3e50b19c03f284fe9876a02051c223e6eb2c0b4c2197994bb0b30bfd48",
+          "size": 8564
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/branded-select-styling.md": {
+          "mode": 420,
+          "sha256": "668c499fd8ff48c6b758e1995caf21468a8b832d71e41055dd0922db7787dcd5",
+          "size": 5785
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/custom-select-picker-layouts.md": {
+          "mode": 420,
+          "sha256": "539ba6eba4085b0863e8b76d1bb2479d185c6ae13d12e2408412b40e56dfa467",
+          "size": 8001
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/form-fields-automatically-fit-contents.md": {
+          "mode": 420,
+          "sha256": "34f5d124e79b3c438a3ae8541e9974186c628f03ece91a588d19506d1865b502",
+          "size": 6042
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/forms.md": {
+          "mode": 420,
+          "sha256": "520189142652662313fd4107ee20232cddc89f33a9e99dedb8d789275367f9c3",
+          "size": 19384
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/ime-safe-enter-submit.md": {
+          "mode": 420,
+          "sha256": "aa23bca5b8217e00fe1033741d473e1548e140ba4863a5ae7ac7f2c02132430c",
+          "size": 6440
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/rating.md": {
+          "mode": 420,
+          "sha256": "38a6fa1573f43d5e682a3183858534a4f681258c9d95d906fc927582b7463549",
+          "size": 13205
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/required-field-feedback.md": {
+          "mode": 420,
+          "sha256": "ca405c5cd6f67740d92701780c3967c4d27b7bba41f2ff5a6361350feaefecab",
+          "size": 14251
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/rich-media-picker.md": {
+          "mode": 420,
+          "sha256": "a1bc156f539a4537a2c1c9a185d65c7eb9bae55f0a1fe670e0f68aa779ad36ae",
+          "size": 10728
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/select-menu-interaction.md": {
+          "mode": 420,
+          "sha256": "9a1ee8b7111daaf6dc17bec3c6e7c27397d3616e9c5309d64dcefd11c876e83a",
+          "size": 13181
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/slider.md": {
+          "mode": 420,
+          "sha256": "1ee48919f3566a852bbf2b2e737444ee8d124d89e2fd3451e303c99cd40851a7",
+          "size": 6885
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/sms-otp-form.md": {
+          "mode": 420,
+          "sha256": "fb464bcddd10e89b3fead8fa54cadc911f3f64dc6bc2d4491756f11d301767c9",
+          "size": 12806
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/switch.md": {
+          "mode": 420,
+          "sha256": "5672a65984dec3f24fa4eb32c3eed494c2c4d38dc06c4fa71366065f89a638fd",
+          "size": 2689
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/validate-input-after-interaction.md": {
+          "mode": 420,
+          "sha256": "82a6c3f553225e8d4122ef7d2dba83f0254224943420722ec38032c13b19d6d7",
+          "size": 17625
+        },
+        "runtime/skills/modern-web-guidance/guides/html/accessible-web-components.md": {
+          "mode": 420,
+          "sha256": "352e79a510212b4c1db3b15f1c0c0622d3b9ccd046b5344661e0a4ff49970b10",
+          "size": 5239
+        },
+        "runtime/skills/modern-web-guidance/guides/html/custom-elements.md": {
+          "mode": 420,
+          "sha256": "4466622b5123418a5260bf8898c91b502fe2b8f4b1417ffb8ce2db9c7d2d9ae3",
+          "size": 12508
+        },
+        "runtime/skills/modern-web-guidance/guides/html/form-associated-custom-elements.md": {
+          "mode": 420,
+          "sha256": "fcd42a21af01cbbe9fcd39130715c13f2bde96267b2face085cfa23259771748",
+          "size": 5012
+        },
+        "runtime/skills/modern-web-guidance/guides/html/html.md": {
+          "mode": 420,
+          "sha256": "dc036032af7cb0d3e9869722fa143708539b90893ff83efdbaff43541be652b4",
+          "size": 21320
+        },
+        "runtime/skills/modern-web-guidance/guides/html/prerendering-custom-elements.md": {
+          "mode": 420,
+          "sha256": "f2ca79f7f06265f8ac0cbdcb63301dc6b844c113a45e2f3f26c0411bcc49c06b",
+          "size": 3679
+        },
+        "runtime/skills/modern-web-guidance/guides/html/shadow-dom.md": {
+          "mode": 420,
+          "sha256": "ba4eee231799087c37c9be073caa24043558b30c8c173f4b55d9f819f13e0261",
+          "size": 4057
+        },
+        "runtime/skills/modern-web-guidance/guides/html/styling-web-components.md": {
+          "mode": 420,
+          "sha256": "4f7091c06baafc5121bcc384e129a7dad9ba705f58c87ae2903dd769d555d8a7",
+          "size": 8891
+        },
+        "runtime/skills/modern-web-guidance/guides/html/web-components.md": {
+          "mode": 420,
+          "sha256": "461bda02f56ff44a855180aca8780869b82c3eb9d47cab3efd86a1c3bdfe015e",
+          "size": 6804
+        },
+        "runtime/skills/modern-web-guidance/guides/js/calculate-event-differentials.md": {
+          "mode": 420,
+          "sha256": "866733a5e75eb70bfbf57b3529c22f0b27c63bdd6f9a6f3a2b8714d139b61ec7",
+          "size": 8465
+        },
+        "runtime/skills/modern-web-guidance/guides/js/capture-location-agnostic-data.md": {
+          "mode": 420,
+          "sha256": "3a1039daa207f3192a530e609a08a5aa575528178160f75c7dc20de9e906db53",
+          "size": 9882
+        },
+        "runtime/skills/modern-web-guidance/guides/js/coordinate-global-events.md": {
+          "mode": 420,
+          "sha256": "9cd071b748235939c90490752555df5a8c14ac9a3f9f9820b7f15ab060e1ce9a",
+          "size": 4045
+        },
+        "runtime/skills/modern-web-guidance/guides/js/js.md": {
+          "mode": 420,
+          "sha256": "54dffd0bd882f296f7a4b6f5cb0c6045e09ec011987e32f2c93dc61ab269c961",
+          "size": 30395
+        },
+        "runtime/skills/modern-web-guidance/guides/js/sort-high-precision-timestamps.md": {
+          "mode": 420,
+          "sha256": "d3ce6cd029606786c215fb19c4971858a03c2c57fa269fcea5598c6cbaa66f2d",
+          "size": 6708
+        },
+        "runtime/skills/modern-web-guidance/guides/js/support-global-calendar-systems.md": {
+          "mode": 420,
+          "sha256": "5bb6d639330117efe1b9b6b8ced7d93c1a1443cfe86e013ac764465016244aae",
+          "size": 5988
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/batch-analytics-events.md": {
+          "mode": 420,
+          "sha256": "4233400a2e90fdb93ecc5de90a947b561fac0cf16eb1284007ed7c2e23117c72",
+          "size": 6594
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/break-up-long-tasks.md": {
+          "mode": 420,
+          "sha256": "f59316388b8bf1e1a5ac2e655ad3231195de98c71caa5e0da3702ed88f1c0d35",
+          "size": 3190
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/calculate-total-foreground-time.md": {
+          "mode": 420,
+          "sha256": "867b01937c2c2734a5165174e712e2d6fcf8f40895e0b8ba752aea4c53654e4d",
+          "size": 2978
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/conditional-async-dependencies.md": {
+          "mode": 420,
+          "sha256": "dbbae1b3a60a26c9ad041e87fe7ebdd19ea2faaebb885a6f996a5c77175e362d",
+          "size": 5419
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/custom-ml-model-inference.md": {
+          "mode": 420,
+          "sha256": "25ae6590c2b0bec128e66bdc412eef4346cb4a2d5511f6b413977e73975e1d36",
+          "size": 19782
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/data-parallel-computation.md": {
+          "mode": 420,
+          "sha256": "8a0cc07996e7d27895e29e3368bc58c893772940c1f5f2a83d2fa5b707135249",
+          "size": 19270
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/defer-rendering-heavy-content.md": {
+          "mode": 420,
+          "sha256": "99f4e9b7b376b7be9c9acd22c04ec66d8bb8b50677a31d212c394d84f74adae9",
+          "size": 6418
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/defer-work-until-scroll-ends.md": {
+          "mode": 420,
+          "sha256": "f7e93312844a9da5f81d2092072f326a5b6041606f9945992781b01ee83e38ac",
+          "size": 3367
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/deliver-optimized-decorative-images.md": {
+          "mode": 420,
+          "sha256": "5537b241966ff8a8e9ce99232ed715d887aad8db72965ca77965a328ebc41ab1",
+          "size": 2918
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/deprioritize-background-fetches.md": {
+          "mode": 420,
+          "sha256": "14836fc6fc94567c2451ef427c11c381a71b1d348ae57f23b4082eceb9773b12",
+          "size": 1870
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/detect-initial-visibility-state.md": {
+          "mode": 420,
+          "sha256": "0b25ee2c2c22ea9de9122ec7dada3374573bc0f91c002ef74129e44eedb2aa8c",
+          "size": 4675
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/efficient-background-processing.md": {
+          "mode": 420,
+          "sha256": "81b62df212b562faa35210d8e05a64265ae0a58ac10f16d52dc854408de0cb42",
+          "size": 5141
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/faster-spa-view-transitions.md": {
+          "mode": 420,
+          "sha256": "c8a397c7fb5c41a09e3d52ad8af1988b7c89ee45795a6f45df00efe3ade91a85",
+          "size": 3733
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/flicker-free-client-side-ab-testing.md": {
+          "mode": 420,
+          "sha256": "6b12c61733a35960a52c3a16e35d634f991e5ec1e9117f1d41bff8c2caf173db",
+          "size": 8671
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/full-session-analytics.md": {
+          "mode": 420,
+          "sha256": "d0867403f262e8eabd35452a49321b451ea84e6200d236be5cc957168021d172",
+          "size": 5842
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/identify-heavy-scripts.md": {
+          "mode": 420,
+          "sha256": "7b70e9b8e3bcd1cbf142b9242388888888fc922eee9bcad85a01d1a035d70620",
+          "size": 4333
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/identify-inp-causes.md": {
+          "mode": 420,
+          "sha256": "2a2a4c8ce12872a62de18690022b00655cc89ca201dd8d2058b65d81b95fa138",
+          "size": 8912
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/improve-next-page-load-performance.md": {
+          "mode": 420,
+          "sha256": "6ac433a19590213b9186497acf1790742b0373486a4e65b4aa2d6ac081371f72",
+          "size": 7645
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/interaction-paint-timing.md": {
+          "mode": 420,
+          "sha256": "65c00b9da9b93482a2bb7f09c165693e655493e846b2fb3de0c806b3773b203f",
+          "size": 11508
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/interactions-in-complex-layouts.md": {
+          "mode": 420,
+          "sha256": "32519cb50656ec3188565cf934826f483c1f1ef3075547dc04414f1908deafc3",
+          "size": 3432
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/large-scene-rendering.md": {
+          "mode": 420,
+          "sha256": "3c31ef92d8fe0d92aa801e878660089b0f8d28c849eefd69574cbf1a38826b7b",
+          "size": 23077
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/lazy-load-video-and-audio.md": {
+          "mode": 420,
+          "sha256": "c0e4753df3153663faa3ecad330dec3cd8d4d18ddf9cff1edb71b4ca13c9e9f1",
+          "size": 9789
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/optimize-image-priority.md": {
+          "mode": 420,
+          "sha256": "4f1345b87b2e96b3e97185082cd1f38b8fc06f5a2e98f5c66062aa88ed00bc46",
+          "size": 4592
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/optimize-preload-priority.md": {
+          "mode": 420,
+          "sha256": "5239d1bb2718a2698a5288b069018af1cf40385c2a2d997e7ab9d7b49c892bf1",
+          "size": 3357
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/optimize-script-priority.md": {
+          "mode": 420,
+          "sha256": "a3b6af33195d56febe9ca9490af06e420b0d3c62f37d9cf3594f89233d5ab41a",
+          "size": 2650
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/out-of-order-html-streaming.md": {
+          "mode": 420,
+          "sha256": "c84a6b9a0be2553b9c22a6fc892ec7c5fc6af6e1785a4eab260ee4b591c8545e",
+          "size": 14898
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/performance.md": {
+          "mode": 420,
+          "sha256": "0dde03667a73cb67e56994b7737d33af90ffabb57b594d35a99da2fba2cca273",
+          "size": 21115
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/resolution-optimized-pseudo-elements.md": {
+          "mode": 420,
+          "sha256": "05375d370b54f814e07ce0232f0909ee2a937e03d1a53f7004620dc9e9916fb8",
+          "size": 2378
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/schedule-tasks-by-priority.md": {
+          "mode": 420,
+          "sha256": "89729b3d10964d3fd25e632a41af23ccd477119c32cc2a727a7051cedc8c0895",
+          "size": 3866
+        },
+        "runtime/skills/modern-web-guidance/guides/privacy/privacy.md": {
+          "mode": 420,
+          "sha256": "c810f9d9387aed8f2e61c4324117270fc59b61bca7e50702cb9e3c267d1dd781",
+          "size": 11338
+        },
+        "runtime/skills/modern-web-guidance/guides/pwa/install-web-app.md": {
+          "mode": 420,
+          "sha256": "bc6b3108da13a764e63604e590b5ebe498ba43e32f8401ddda02d3fbb7d5b470",
+          "size": 15786
+        },
+        "runtime/skills/modern-web-guidance/guides/pwa/migrate-web-app-origin.md": {
+          "mode": 420,
+          "sha256": "39419f5c9d856f61bd7690b523233107fb4d6c56288b334e15f2ac64b54c54e9",
+          "size": 3700
+        },
+        "runtime/skills/modern-web-guidance/guides/security/client-side-encryption.md": {
+          "mode": 420,
+          "sha256": "7c630e492d79ff03faaa019f605543ba6a1b4ff991b0b44a57aa276b052d21b3",
+          "size": 21466
+        },
+        "runtime/skills/modern-web-guidance/guides/security/digital-signatures.md": {
+          "mode": 420,
+          "sha256": "637c9bef2c61b4c8d045741502a4f301de07f5351e2c0a063ee3e770c1358fda",
+          "size": 15089
+        },
+        "runtime/skills/modern-web-guidance/guides/security/local-network-access.md": {
+          "mode": 420,
+          "sha256": "be2f670b85f5ff246671f7b22f1afe9b18c8f0cfb01af0c407e86a1b12687db8",
+          "size": 12618
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkey-authentication.md": {
+          "mode": 420,
+          "sha256": "96a0ec4e8242ba1b71544d393dc4c03022c6159b476561cd6206b67dead8d63c",
+          "size": 12033
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkey-conditional-create.md": {
+          "mode": 420,
+          "sha256": "9f2b1008c469129de63899ef33ce1864d220fdf25e2e6688883a1474f457cc2b",
+          "size": 8040
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkey-management.md": {
+          "mode": 420,
+          "sha256": "f2e48785a414f495ae1227a3772783e36f86529d03c828ca0fedd6fd3c7cd5e1",
+          "size": 17759
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkey-reauthentication.md": {
+          "mode": 420,
+          "sha256": "8f3216220c08732f0b3eeb607d9b3e185c7b07500f3ea7ab272fae4d2be8e7db",
+          "size": 6512
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkey-registration.md": {
+          "mode": 420,
+          "sha256": "13107b769106ee9cb728228fb3ab28adb231fa71c33430187c235cd3f4052212",
+          "size": 13567
+        },
+        "runtime/skills/modern-web-guidance/guides/security/passkeys.md": {
+          "mode": 420,
+          "sha256": "7cc7bdad0b66eb7782494cd61f04d8902fe439ca9011bd3a11a60cab201671c1",
+          "size": 5593
+        },
+        "runtime/skills/modern-web-guidance/guides/security/quick-sign-ins.md": {
+          "mode": 420,
+          "sha256": "c701ca886234ec43f91a24fbee450a9a3f5dae2b9581f89e48246f4baa82f909",
+          "size": 17882
+        },
+        "runtime/skills/modern-web-guidance/guides/security/restrict-outbound-connections.md": {
+          "mode": 420,
+          "sha256": "9d857d904cf35040ebaa369c5eb98bf1726a88bea4e319d2562415ddabd17165",
+          "size": 13539
+        },
+        "runtime/skills/modern-web-guidance/guides/security/sanitize-untrusted-html.md": {
+          "mode": 420,
+          "sha256": "ea4110aae13a9a1954f4839e87452e68d5189e2ddfeda29a38ac735c0fe8141c",
+          "size": 6828
+        },
+        "runtime/skills/modern-web-guidance/guides/security/secure-external-subresources.md": {
+          "mode": 420,
+          "sha256": "fb62fe3352ee0bb72d73bb8c0e47f251d6d2e676ce359fa56a90212cedb99f71",
+          "size": 14841
+        },
+        "runtime/skills/modern-web-guidance/guides/security/security.md": {
+          "mode": 420,
+          "sha256": "e7e84470551eec21175e9d26a5cbc6414a3af917f8dd9454cc1bc98f75547661",
+          "size": 34712
+        },
+        "runtime/skills/modern-web-guidance/guides/security/trusted-types.md": {
+          "mode": 420,
+          "sha256": "3b3268a10597554e3f4235cd49bc850d07b8a8e7c19fbfffb290736e512b8af5",
+          "size": 7437
+        },
+        "runtime/skills/modern-web-guidance/guides/security/validate-origins.md": {
+          "mode": 420,
+          "sha256": "26fdd6e817eb891f60750400c574c34a946ba8330c4e2a83820d0f9ee32111f7",
+          "size": 13018
+        },
+        "runtime/skills/modern-web-guidance/guides/security/verify-email-ownership.md": {
+          "mode": 420,
+          "sha256": "215ea066291eddc6c0fcd3846c08596ea85df6761000dac46e0c1a52048fb058",
+          "size": 14874
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/carousel-slide-effects.md": {
+          "mode": 420,
+          "sha256": "40d50d25208732d99ed46ebd632a058544b01504131a64716a0f9ff9a7a1621a",
+          "size": 10358
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/component-specific-light-dark-theme.md": {
+          "mode": 420,
+          "sha256": "1ea4cdda119197a0a9d8cd7654a48e83b86979b460f0f0041d2e68b44d0d6e62",
+          "size": 9738
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/icons.md": {
+          "mode": 420,
+          "sha256": "2a2af02010b388de90e707b5ecf8f70fa78b5ea67e2c9c063183222515de0eee",
+          "size": 18343
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/position-aware-tooltips.md": {
+          "mode": 420,
+          "sha256": "a381cfebf675c0baf37b7aaa17e88a627425f469a6dff35687d12917665edfd7",
+          "size": 9009
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/pull-to-reveal.md": {
+          "mode": 420,
+          "sha256": "5d32443019753701784cb76e3b673174071b6495e7353e5b818503ac2c94d0b5",
+          "size": 5137
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/responsive-table.md": {
+          "mode": 420,
+          "sha256": "b1b1c84034398b83cda29a04fbd152c94aced38b11151791b3eb1c9d05af7666",
+          "size": 4556
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/scroll-position-aware-elements.md": {
+          "mode": 420,
+          "sha256": "1c3361ee7a9dce6f11e7cbe22725013a1237ef015969f1faca1f2268aa869128",
+          "size": 4349
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/scroll-progress-indicator.md": {
+          "mode": 420,
+          "sha256": "9dd9ed62c88f99c930671dd5ec1a8aaf42ab509adc21d9d57bf16cf7dacd0faa",
+          "size": 6774
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/scrollability-affordance-hints.md": {
+          "mode": 420,
+          "sha256": "bb1c84eeeed46024bfff8bdaae60797e283f565c2f38970cfaaca727e4b20357",
+          "size": 12224
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/shrinking-header-on-scroll.md": {
+          "mode": 420,
+          "sha256": "e5e78dae57b0ff09ced03fa348b2f79dd026dd6dec41915c501446afd0820031",
+          "size": 7191
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/single-line-overflow.md": {
+          "mode": 420,
+          "sha256": "6b02fab6c2d736ceab49a4960ed03ff1863a718d4c8849044fdd0f3cc4c0051a",
+          "size": 16426
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/state-aware-sticky-headers.md": {
+          "mode": 420,
+          "sha256": "712fc6c6902c89161518eda7fbf2846ccc2826f133fcfb4d32312547a188d4b3",
+          "size": 6885
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-atoms/viewport-aware-dropdowns.md": {
+          "mode": 420,
+          "sha256": "bfa31e090e9a43ae106714e9721b5dad226fbc625136df68f0984655a8647292",
+          "size": 10736
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/2d-panning.md": {
+          "mode": 420,
+          "sha256": "504b35e5261f0f5b4c3f9ead6c8bcff5950995cd81e63d268a111b40c975ed4c",
+          "size": 9444
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/anchor-positioning-tab-underline.md": {
+          "mode": 420,
+          "sha256": "92cd1a805a606273df0ea04eb05f38cde41fa86d2ba3061bc26a515bbd9b2cfc",
+          "size": 4310
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/animate-element-entry-exit.md": {
+          "mode": 420,
+          "sha256": "2bf30ba88fa7d1fbdc3f7c2e3898bb0d37ea0a938912b8e34ed04de5ac485948",
+          "size": 7840
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/animate-to-from-top-layer.md": {
+          "mode": 420,
+          "sha256": "540f7d64336979251c0d2884d04e620c388eea6dadadaea5bfed39417a1045a3",
+          "size": 11491
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/carousel-snap-highlights.md": {
+          "mode": 420,
+          "sha256": "b5fb101bb1ccb6aad294014e4aaa074f3bcdf9131ce22a1f7b83a3a2184896f7",
+          "size": 7678
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/consistent-cross-document-transitions.md": {
+          "mode": 420,
+          "sha256": "44d41ffd57747c9195eff4bdead8284cde55fe606a49d4a29268dd7fce8d9f4d",
+          "size": 14282
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/cross-document-transitions.md": {
+          "mode": 420,
+          "sha256": "139ebe0cdf97343631b5cc1ab5f4b29a22c65f94f2d6f794e4646dddef1f077b",
+          "size": 4555
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/custom-button-actions.md": {
+          "mode": 420,
+          "sha256": "a878d578d492203d13436a8c82a8b52ec727b109d6edb8dd9d2a58017f7c7265",
+          "size": 8609
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/declarative-dialog-popover-control.md": {
+          "mode": 420,
+          "sha256": "512dd25e209e2bf542d4720dcbde60d68138ec742b200a2dfacc877e70756f80",
+          "size": 8950
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/directional-navigation-transitions.md": {
+          "mode": 420,
+          "sha256": "0a584ec619b1688a7245b688c54f682c8acc93009a9376dc9281636c8f381e8f",
+          "size": 5225
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/drag-and-drop.md": {
+          "mode": 420,
+          "sha256": "622f59e07e15344f44401cb16e1f77ac3cfc7608513880c406754a3f6db29fd1",
+          "size": 17181
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/drag.md": {
+          "mode": 420,
+          "sha256": "9694a7687b4c2298d0aca753ded83bf5f7a033ad42a4e50d965dde25962f4600",
+          "size": 7087
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/dynamic-sibling-animations.md": {
+          "mode": 420,
+          "sha256": "2c4c49375ff98a206e3849a753ca53562c56efbc7a550d9e5f2b01e1cfbb08b6",
+          "size": 4729
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/dynamic-sort.md": {
+          "mode": 420,
+          "sha256": "60eb7cf5f0095565b216f71dd9218c16e0960134a7e2ad63d1316e896bc44f2e",
+          "size": 7149
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/group-element-transitions.md": {
+          "mode": 420,
+          "sha256": "a559459cf88a35382775f2c80f61701687639fb531ad4ac02ba6b51d46b451df",
+          "size": 6365
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/highlight-text-ranges.md": {
+          "mode": 420,
+          "sha256": "5d769ceba3ede009799820c5a2fed9656ca06c6ed7038ef85afbf40fcb3d402d",
+          "size": 6525
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/interactive-content-reveal.md": {
+          "mode": 420,
+          "sha256": "370ce4169b73a5bc745786dbb2455456c86d43421464a6f7e29cc9135cc730d0",
+          "size": 5846
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/interest-triggered-action-previews.md": {
+          "mode": 420,
+          "sha256": "ab16aa5f77cdd9f3f777509025b743ec5cab9b0500b3fb11f385946f34890a5b",
+          "size": 5775
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/light-dismiss-a-dialog.md": {
+          "mode": 420,
+          "sha256": "7e0a059f72fd761aa2173f13cda52e3e3a6d624e586ebf27b9b0cf5be4ac2e44",
+          "size": 4244
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/motion.md": {
+          "mode": 420,
+          "sha256": "332a13a46a95bcea8f20385f95c19c0eda49aeeb613c29acdde4f11a9ce76824",
+          "size": 7787
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/move-dom-element-without-losing-state.md": {
+          "mode": 420,
+          "sha256": "98442d73f34e865e9b4faaf86fc3fe8468e4452851641815e761c97ac4bae130",
+          "size": 3851
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/parallax-scroll-effects.md": {
+          "mode": 420,
+          "sha256": "2f464df489cf7289c980c3ade5ff620afb5afecf546e0d8be093ff791067b9a1",
+          "size": 9753
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/persistent-top-layer-ui.md": {
+          "mode": 420,
+          "sha256": "bb1610227b1098fc30a4ee28adfc1e943a6f2ade9b97ff991aed2ffcef3a27e6",
+          "size": 2345
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/physics-based-easing.md": {
+          "mode": 420,
+          "sha256": "b1bbe494a75fdf31e36af25d7f37b7af01250394e2b317c3f0f8b517ef51f040",
+          "size": 5954
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/platform-controls-dismiss-dialog.md": {
+          "mode": 420,
+          "sha256": "7562a746db5c6c7c4f5e93a5711015b997ae4015455245e43f008caed61e6e0c",
+          "size": 3480
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/prevent-page-scroll-under-modal-dialog.md": {
+          "mode": 420,
+          "sha256": "33ef136d35c34a4fc1b6ab3e1f64dd523910cb734e3cd0e4790d135b106c5d2c",
+          "size": 5089
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/same-document-transitions.md": {
+          "mode": 420,
+          "sha256": "2bc5e0af24ad534d4b3ae336aa2afd229da1eb3951101c19ad6c08ac09a974b5",
+          "size": 8485
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scoped-component-transitions.md": {
+          "mode": 420,
+          "sha256": "44352258d7b5e0852f78367045d771d270e733246a7732bb7aa56a29d8924744",
+          "size": 12024
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-completion-effects.md": {
+          "mode": 420,
+          "sha256": "82dbce83a4618efd43bc1be822cc1350fac6f7805b5c9a5bab5995e350fb8d12",
+          "size": 7630
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-entry-exit-effects.md": {
+          "mode": 420,
+          "sha256": "b33f4197dd98525635e6ecb652a405415658db361001aa421743cea311a0cdb4",
+          "size": 10057
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-snap-realtime-feedback.md": {
+          "mode": 420,
+          "sha256": "8f73828d38765ca3ec8949e5f154c009173341e52edf7f2f5976c938fd6309d6",
+          "size": 10987
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-snap-state-sync.md": {
+          "mode": 420,
+          "sha256": "f24bedcaab8ea76dcc5b074cee58683d404287fd8fbaf2014914f18f878f0288",
+          "size": 5546
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-target-on-load.md": {
+          "mode": 420,
+          "sha256": "70d70f3d474189208de76f5fc76c84e19626ba3cab29fe3af4f7ecd8285baf69",
+          "size": 5949
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/scrollytelling.md": {
+          "mode": 420,
+          "sha256": "7f3a25a84f74a1e31f5a3d9fc1fb93d4b80a24b4e822b59614ed9433f114032d",
+          "size": 9013
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/search-hidden-content.md": {
+          "mode": 420,
+          "sha256": "aa36a5c80316d2c395cc953a2d1c642973f4cf9ba5d77c342c6b12f78d8db722",
+          "size": 7235
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/sortable-table.md": {
+          "mode": 420,
+          "sha256": "f37da303bd8a6146b927c3d17d2e87b962f3412e75a3f380c59a5048c940bd24",
+          "size": 9011
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/spatial-navigation.md": {
+          "mode": 420,
+          "sha256": "edbc7cc716299a9acc810ebfc3fa9607e82aa9ca0d2b832c87890173a612fc67",
+          "size": 6937
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/swipe-to-remove.md": {
+          "mode": 420,
+          "sha256": "9b258a1f9f1233fc88266b512d7bae7048ccc6eff94422762878b49a166511ad",
+          "size": 34703
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-behaviors/swipe-to-reveal.md": {
+          "mode": 420,
+          "sha256": "65d3df7c32c33c3891aaef887b4f72e5eb2cdb19c7ecb47dad17549ac559055e",
+          "size": 14518
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/accordion.md": {
+          "mode": 420,
+          "sha256": "3c0bcd860dd992e7ce41877572d061e3b40d846fa2c98b07fecb2624916cde98",
+          "size": 15102
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/app-menus.md": {
+          "mode": 420,
+          "sha256": "53a46b011975b28e829fdef9c8e0cf24f9221f5069f7c9053aabbf50c6adf595",
+          "size": 16817
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/breadcrumbs.md": {
+          "mode": 420,
+          "sha256": "07a93c271bba3523f7e35d7db22bf678d00c3bc043132bdb82e3ed45197cc61a",
+          "size": 12894
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/card.md": {
+          "mode": 420,
+          "sha256": "18099aaca072463e69ad356a1bc4840002d566d4c13e3fa615e0bb899924d3e5",
+          "size": 8413
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/carousel.md": {
+          "mode": 420,
+          "sha256": "284773a2f0447de1f59424fc6220d7bf12f1025193fe7b305779fe89af184b42",
+          "size": 19827
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/checkbox.md": {
+          "mode": 420,
+          "sha256": "fd04484f6aef1fd550488d6d6bc9473f09bfc29aa30a37ff10a809b4950c5a76",
+          "size": 5878
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/context-menu.md": {
+          "mode": 420,
+          "sha256": "d33642e45f04ade93b83db334976a38a8767dd9219e4848169381430303bcedc",
+          "size": 11785
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/copy-button.md": {
+          "mode": 420,
+          "sha256": "b55ac2c3376a63a3f9fa39dff3c25413f68dbaa68e85fcce12494f99bd1000c7",
+          "size": 15754
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/dark-mode-toggle.md": {
+          "mode": 420,
+          "sha256": "2a99ef825c4a67a75c2b48f8c1e364bdcc59e5ab2ef0345688a8515b44856211",
+          "size": 9388
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/dialog.md": {
+          "mode": 420,
+          "sha256": "6b6557396adca4793763452e43828975896956d7a47a1cb5b92dba2e27782a88",
+          "size": 13252
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/hovercard.md": {
+          "mode": 420,
+          "sha256": "b2b62a4d5a49d5c83969eba0000ad1b648b50c7bbde7008b79cc61ef3c3e94ed",
+          "size": 22406
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/menu.md": {
+          "mode": 420,
+          "sha256": "0b051a9edda19fbb40c3f657c325c24dace8e8d281204e47ddf718a500f25067",
+          "size": 33165
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/navbar.md": {
+          "mode": 420,
+          "sha256": "50ac5bad9fc12384c595055e953563de9d048be5d726f7aebd067931083829aa",
+          "size": 18900
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/navigation-drawer.md": {
+          "mode": 420,
+          "sha256": "94597ab44b89e25feb43be3696bca5e420334c25bc236b3f2eed7f39d614dc56",
+          "size": 20826
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/persistent-app-tours.md": {
+          "mode": 420,
+          "sha256": "05ea0a4572830fea2867259abdf455e60737fb5c54aefdda01a1a5a7e7942928",
+          "size": 12084
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/persistent-toast-notifications.md": {
+          "mode": 420,
+          "sha256": "1baf86c6e3cb3e1be754c25792ca50102e83cdcf4f56023c6b9ecfa654a9fea8",
+          "size": 14671
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/progress-ring.md": {
+          "mode": 420,
+          "sha256": "74024b26be275efdbdbe3650f0d04b398bba039e058ff6db5237fc6eea488c3e",
+          "size": 7212
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/progress.md": {
+          "mode": 420,
+          "sha256": "50e3067565662bd56f75b36704982c0c122d5759b00878e502334935a995fc54",
+          "size": 10867
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/scrollspy.md": {
+          "mode": 420,
+          "sha256": "a83db4a958107003caf33d95ffb041e5003855560e7339215526f3120c7f2b19",
+          "size": 7036
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/skeleton.md": {
+          "mode": 420,
+          "sha256": "77b26128a1b2d8eda643ceb063a202278590257f04d98aa6069b5c2e0c1c2ea1",
+          "size": 19925
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/spinner.md": {
+          "mode": 420,
+          "sha256": "f138ff2df179d3f6e89b48cb75a4724ce853ecd2b874101190f635b64d24c0a8",
+          "size": 6025
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/stack-drill-down.md": {
+          "mode": 420,
+          "sha256": "7f85fed871903386daca946372d60f34e413a13a4e1f1bd6c8b3a2337dda26fc",
+          "size": 37348
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/tabs.md": {
+          "mode": 420,
+          "sha256": "9621168dd25f18a89e2018d18de4af5ef7658f8074d0b3247415bc28b4470ae8",
+          "size": 22204
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/toolbar.md": {
+          "mode": 420,
+          "sha256": "289ad7191f9aaace94e60ac105ad2bfd4461019fd5124b77479b54408983f045",
+          "size": 22862
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/tooltip.md": {
+          "mode": 420,
+          "sha256": "066a7aa22d7530a032b0efd950ff55f0091a3c416179dc875adb20c4a7f8d45e",
+          "size": 21179
+        },
+        "runtime/skills/modern-web-guidance/guides/user-experience/content-first-noise-reduction.md": {
+          "mode": 420,
+          "sha256": "79955db12fc6b6511e6befc15b30191bc9f55de790471581802be0a320e125e5",
+          "size": 9024
+        },
+        "runtime/skills/modern-web-guidance/guides/user-experience/form-factor-adaptation.md": {
+          "mode": 420,
+          "sha256": "3a9029fff36f9f95bdde195280cd47ce23278409f980be6334f0198300181932",
+          "size": 7707
+        },
+        "runtime/skills/modern-web-guidance/guides/user-experience/natural-interactions.md": {
+          "mode": 420,
+          "sha256": "db17c2ef18a31923fcea26d816276ba18314c1ead2776f761b2d39b4ae334dfc",
+          "size": 10490
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/adapt-scrollbar-to-contrast-preferences.md": {
+          "mode": 420,
+          "sha256": "77ad439049922b3721cee88302395654536c8918f8db5086c211739e4db58446",
+          "size": 3993
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/apply-webgl-shaders.md": {
+          "mode": 420,
+          "sha256": "46c13d09d47b7e17e8c3f3c8d45e92152fc2f7465cf92b628403368821a163d7",
+          "size": 13434
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/browser-ui-theming.md": {
+          "mode": 420,
+          "sha256": "1276ba601bb6c69f2197bb0d50e645017f6cd5825ac63bd579a528944eebd845",
+          "size": 4231
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/color.md": {
+          "mode": 420,
+          "sha256": "4a6051491fddc3c9b7c2f88affb3a9b15ac4ff815bf8b271aa1b6f4757965b67",
+          "size": 4843
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/complex-shapes.md": {
+          "mode": 420,
+          "sha256": "dad784ec45a78656fe6eb3f4be32132f50d6517dd25b087ece2b7b9dcaa6de36",
+          "size": 3592
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/contrast-color.md": {
+          "mode": 420,
+          "sha256": "a862883250106412fcb91889d89b97d808127ff59a9d7c2eae2a5db1715d918d",
+          "size": 8319
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/custom-text-decorations.md": {
+          "mode": 420,
+          "sha256": "963d1597ceb4c54fa193320ee2aa6bc85cf5b95bed6cd99f0ca832a33516154c",
+          "size": 16878
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/customize-scrollbar-color-and-thickness.md": {
+          "mode": 420,
+          "sha256": "0da9848aeb53787a1ad062298df38e93ab7d6b1783cf6d5db8a841dfb37a30ab",
+          "size": 3298
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/dark-mode.md": {
+          "mode": 420,
+          "sha256": "c57fdef7a64529c61a2579969fc8d8a2053f80ae874b09174b00167b3a25d124",
+          "size": 17518
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/element-shape.md": {
+          "mode": 420,
+          "sha256": "1bc303b63bf86de9a079e97012e8d6a28c07cfcc020a85cddce93e17172330c9",
+          "size": 19825
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/equal-width-text-lines.md": {
+          "mode": 420,
+          "sha256": "f0ecebf310b9523bf1761941a6035b3b117eaeaf7eebebf7a46f464b730ed7a5",
+          "size": 6542
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/export-html-media-from-canvas.md": {
+          "mode": 420,
+          "sha256": "99d619561dd93d230b1466abb5f5978dea8b0b31404e2812347b9f4098a484f5",
+          "size": 17583
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/expose-canvas-content-to-browser-features.md": {
+          "mode": 420,
+          "sha256": "3cd9d993befe6a612165d6d1c32211a779f705cbd3190358fa12ce6303d71312",
+          "size": 20105
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/improve-text-layout-and-legibility.md": {
+          "mode": 420,
+          "sha256": "5b6ab6845b100f39ee2dd40abc905cd9b99af9fb4b701f5c507817d77fe325af",
+          "size": 5210
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/interactive-content-in-3d-scenes.md": {
+          "mode": 420,
+          "sha256": "c0bb3ee4c5d443647c6efdb5f68c6e760a791374e983feacabc53494aa5f9bd3",
+          "size": 19599
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/precise-text-alignment.md": {
+          "mode": 420,
+          "sha256": "c7061a6c41065d52c26b9ad29d1ec4a48edde43e70af2f97a24252840efa56b4",
+          "size": 4872
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/shaped-cutouts.md": {
+          "mode": 420,
+          "sha256": "6de1c4d19bb48b2eb9b14c7708cdf69ab51e33203b41fef7bae90c1b0ee7a569",
+          "size": 7311
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/teaser.md": {
+          "mode": 420,
+          "sha256": "8c6b8dd82906109522e63d493e21e9a89ecd84fb615060506fda3188492989a7",
+          "size": 6021
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/typography.md": {
+          "mode": 420,
+          "sha256": "f72047c1af0828ba0def676c58900bdc8ba3f9f3205507852172af00eadfc828",
+          "size": 3678
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/visual-effects.md": {
+          "mode": 420,
+          "sha256": "35a88c1127379a32d1f9e106d2fb6fd22f0fb462ebf7f8b8c6e4237203283a54",
+          "size": 4907
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/visually-stable-font-fallbacks.md": {
+          "mode": 420,
+          "sha256": "5abff774ec3f29204e47fa64c29923a7ecaf33968ed8df4d644ccccf85f0369e",
+          "size": 2978
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/visually-stable-mixed-fonts.md": {
+          "mode": 420,
+          "sha256": "be0e8769f8da79e5ba7758354fbd5ddbda4996fe9240bb25808fbfab1bb36f1e",
+          "size": 2914
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/visually-texture-content.md": {
+          "mode": 420,
+          "sha256": "a7607a7d1144fd2883898219e96a13e6276305fecac26a66df9e9f7eb134a39b",
+          "size": 3814
+        },
+        "runtime/skills/modern-web-guidance/guides/wasm/cpp-on-the-web.md": {
+          "mode": 420,
+          "sha256": "9ba5e21faea9a9eb80b7620ea2779ed3ff313976bd0ad31659506b6989f5c97a",
+          "size": 8186
+        },
+        "runtime/skills/modern-web-guidance/guides/webmcp/agentic-forms.md": {
+          "mode": 420,
+          "sha256": "85e2320343299cd20ed511be1b9dc9fa4d44b9fcf822e3351f2ef24f62d49b05",
+          "size": 6382
+        },
+        "runtime/skills/modern-web-guidance/guides/webmcp/agentic-javascript-tools.md": {
+          "mode": 420,
+          "sha256": "7855c25536d863e6f989be6ced12c946ef40cd232cf59908b79f0d119bf55f10",
+          "size": 28649
+        },
+        "runtime/skills/modern-web-guidance/guides/webmcp/webmcp.md": {
+          "mode": 420,
+          "sha256": "ed20a7cb5bb400b186e234ec0f4ffa0d923ded078447777ff42499cce902afa9",
+          "size": 4369
+        },
+        "runtime/skills/modern-web-guidance/legacy-scan.mjs": {
+          "mode": 420,
+          "sha256": "6b2c615aec5ad93725cb871a0f9892b404f5a24a704fdf33cb41cf887b84318a",
+          "size": 5136531
+        },
+        "runtime/skills/modern-web-guidance/modern-web.mjs": {
+          "mode": 493,
+          "sha256": "57ccaae8b124eba5e5a46381451ff68c7ca489a63f6bc96331afb1e01e7ff0ee",
+          "size": 50136
+        },
+        "runtime/skills/modern-web-guidance/package.json": {
+          "mode": 420,
+          "sha256": "1655240daf0c8f83914035c1ccb133be424895cd2a1fd87b1679a07e6dc2a36b",
+          "size": 138
+        },
+        "runtime/skills/modern-web-guidance/search.mjs": {
+          "mode": 420,
+          "sha256": "685f62b4e150bd7ae445027667a2cd7713b6f23d3e13c0134f6ee8955d06b6ee",
+          "size": 6890
+        },
+        "runtime/skills/modern-web-guidance/search.mjs.map": {
+          "mode": 420,
+          "sha256": "026862a84930e5006a00faaf0fd13620eaf7f0bdf3ec396bd6943e1a0464a3f0",
+          "size": 11807
+        },
+        "runtime/skills/modern-web-guidance/skill-version.txt": {
+          "mode": 420,
+          "sha256": "c6c3f88db961f690e53fbc73c272c258e33b5aa9feddc451a886c7aa4af65465",
+          "size": 19
+        },
+        "runtime/skills/modern-web-guidance/watchdog/main.js": {
+          "mode": 420,
+          "sha256": "b65e8592592975c8cb44b72a826fa7a3d96e71e66d96422239a603cfc2ea12c8",
+          "size": 4446
+        }
+      },
+      "license": "runtime/LICENSE",
+      "package": {
+        "compressed_bytes": 9030372,
+        "file_count": 288,
+        "gitHead": "2dec81681c6730166f45a76ed27c0b202c148cf1",
+        "integrity": "sha512-/v3qjzCq5qJJT2WfILhMpBGwmkcYTYPW7RiXvdasHzjaAOZyhzdy7aVUb3/PxL43AcT8VJEIDnG1WE6YSyxqfQ==",
+        "name": "modern-web-guidance",
+        "tarball": "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-1.0.5.tgz",
+        "tarball_sha256": "d0aa194d0742ac5649a374adef427f05a2cfac290f801e9d4e8c84cadf53a754",
+        "unpacked_bytes": 17037929,
+        "version": "1.0.5"
+      },
+      "repository": "https://github.com/GoogleChrome/modern-web-guidance-src",
+      "roots": [
+        "runtime"
+      ],
+      "skills": {
+        "modern-web-guidance": "runtime/skills/modern-web-guidance/SKILL.md"
+      }
+    },
+    "playwright-cli": {
+      "commit": "261206400b18cd0629a8b45dd14ea5488fcf261f",
+      "files": {
+        "runtime/node_modules/@playwright/cli/LICENSE": {
+          "mode": 420,
+          "sha256": "9a7110fc2d2f964038e5dc49128f908f29f47a574c961cba16085914e879cbda",
+          "size": 11552
+        },
+        "runtime/node_modules/@playwright/cli/README.md": {
+          "mode": 420,
+          "sha256": "96078c5413ff4c308482cb3abfeb9ae883c5c83c3c9a4ffd6fa30871cf2513d5",
+          "size": 26713
+        },
+        "runtime/node_modules/@playwright/cli/package.json": {
+          "mode": 420,
+          "sha256": "e3e3cb133131953521ed6adc01b1d5abe149f5f6bc35d36e7caf4ffb5abc420a",
+          "size": 702
+        },
+        "runtime/node_modules/@playwright/cli/playwright-cli.js": {
+          "mode": 493,
+          "sha256": "a174d071b97fd0480e9ff25625d7bc2880f8a795152236360a6808e74ccaf614",
+          "size": 4781
+        },
+        "runtime/node_modules/@playwright/cli/skillCheck.js": {
+          "mode": 420,
+          "sha256": "ec5c41b0737b2b62026a6fa3f21ea61bd9342ab45bcab9d047dde162cc31d7f4",
+          "size": 2504
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/SKILL.md": {
+          "mode": 420,
+          "sha256": "b07a6cbe4e5b638046fe0b9df0e84783cb9899f0aed3db1eef915601c3260a64",
+          "size": 15702
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/element-attributes.md": {
+          "mode": 420,
+          "sha256": "bf19aa4671e0a50a0fefa9c790f39124e803060eefe395042b723c29fcb7faa2",
+          "size": 665
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/playwright-tests.md": {
+          "mode": 420,
+          "sha256": "c5b0719fef2cfdff50bd744051b2f9afc119775db4b48e9b2882c1cf3886797c",
+          "size": 1690
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/pr-attachments.md": {
+          "mode": 420,
+          "sha256": "24b118e74598be72e73e24fe223d295b9099c85b1860a7c8f6e5690c9038fa2a",
+          "size": 2830
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/request-mocking.md": {
+          "mode": 420,
+          "sha256": "54e801c9663fc2b6d68ceb058cb1c360724c2499f42acc7852a68e83e5b5f37c",
+          "size": 2182
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/running-code.md": {
+          "mode": 420,
+          "sha256": "eac97e0b77e723f8b1d7b64f276f92efa72f74453f45a805352d27ea1853a495",
+          "size": 5968
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/session-management.md": {
+          "mode": 420,
+          "sha256": "a4f16271f95d3eec7bc56e659d8adbb8f6ad7d603a6fa15efdcdd071a50c6ce3",
+          "size": 5929
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/storage-state.md": {
+          "mode": 420,
+          "sha256": "71e90f774b5a7d61367f2336940f30be7c5693d43197b63d1154634b99ae5045",
+          "size": 5318
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/test-generation.md": {
+          "mode": 420,
+          "sha256": "b9c5dda349a469b9abf9f10f3787135e6521f433f5743de399a164e14e76f7ce",
+          "size": 16072
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/tracing.md": {
+          "mode": 420,
+          "sha256": "4e397e16e6bd92d8696cb815c4ee6dc4ce0be1da9e760e261a9c30b44c7857c7",
+          "size": 3608
+        },
+        "runtime/node_modules/@playwright/cli/skills/playwright-cli/references/video-recording.md": {
+          "mode": 420,
+          "sha256": "1c800b897824cb54394c34265d8ebffdbb530adfc8d612c5d798b667a1799f48",
+          "size": 9388
+        },
+        "runtime/node_modules/playwright-core/LICENSE": {
+          "mode": 420,
+          "sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb",
+          "size": 11601
+        },
+        "runtime/node_modules/playwright-core/NOTICE": {
+          "mode": 420,
+          "sha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+          "size": 254
+        },
+        "runtime/node_modules/playwright-core/README.md": {
+          "mode": 420,
+          "sha256": "d16ff7f8e38fa1fc954f695ad551cdc118d9c9bdd5f3d83203901f4c317d7d7e",
+          "size": 120
+        },
+        "runtime/node_modules/playwright-core/ThirdPartyNotices.txt": {
+          "mode": 420,
+          "sha256": "a549d329bad8806fe279f0ecae0fc0270dec7e7c2dc8ec10f90e394f7c32b144",
+          "size": 676
+        },
+        "runtime/node_modules/playwright-core/bin/install_media_pack.ps1": {
+          "mode": 420,
+          "sha256": "bc20f049badf021e3a53bdb4156603caa5ef482c9a9a251f927605e676a44171",
+          "size": 174
+        },
+        "runtime/node_modules/playwright-core/bin/install_webkit_wsl.ps1": {
+          "mode": 420,
+          "sha256": "bc61beda37a808eef27d39ce684baa792f6d17737a25a432b1a84d3b591ab815",
+          "size": 1464
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_beta_linux.sh": {
+          "mode": 493,
+          "sha256": "dc8c22b9dde76583cece2857575b88094299615f3136a3c598149710c45dee3a",
+          "size": 1217
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_beta_mac.sh": {
+          "mode": 493,
+          "sha256": "a92eaeb4ebcf5633a4e9c981481e14c80764fc81b6fcbc0565398e50ff319433",
+          "size": 563
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_beta_win.ps1": {
+          "mode": 420,
+          "sha256": "b6d9e44742feafb98d5edc56fa20042949973cf30d141a1c5b4fb384096967c5",
+          "size": 957
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_stable_linux.sh": {
+          "mode": 493,
+          "sha256": "dc72ab3567a4ce43bd8353d4ecf41f1d9c03e870169367cd3ed9043aabf67dd1",
+          "size": 1212
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_stable_mac.sh": {
+          "mode": 493,
+          "sha256": "bb43a96c192a6cc81524ade0264686fff7809c019a89f7db0a9849635879c3be",
+          "size": 519
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_chrome_stable_win.ps1": {
+          "mode": 420,
+          "sha256": "3d96c4e2f4ebbb3fad44cf3ba58d9cf90af1c9fb3073e3b27d45a74cf005515b",
+          "size": 923
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_beta_linux.sh": {
+          "mode": 493,
+          "sha256": "10b26f35dbc2000b94edf1172d803a29c5873a4eb8d523afbc687997b642767e",
+          "size": 1494
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_beta_mac.sh": {
+          "mode": 493,
+          "sha256": "0036d738bc90d686100d81f328ba0003bf07863f5500b792c8da391d149750fa",
+          "size": 377
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_beta_win.ps1": {
+          "mode": 420,
+          "sha256": "b173c378a59f0cc38033cee702de1f44f09276c9b2270d1a650ebe66ee312433",
+          "size": 874
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_dev_linux.sh": {
+          "mode": 493,
+          "sha256": "00e4947e7a4f8339c6db09c87976d808583c07f9179e4aa7694d88614b82fe95",
+          "size": 1489
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_dev_mac.sh": {
+          "mode": 493,
+          "sha256": "6f899e3b311f742c24ca37ff9e32298e8290514ffc14bf588cc51556a29da4c0",
+          "size": 372
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_dev_win.ps1": {
+          "mode": 420,
+          "sha256": "46f7f98c81cb0abe687d7f4a5afea9b897a38d2a6dd6f6662fbd847f7a22bd51",
+          "size": 869
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_stable_linux.sh": {
+          "mode": 493,
+          "sha256": "ec0a31a5f09c565e108473a1850895a4458ab00c713ac1de3aa2001912e4668f",
+          "size": 1507
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_stable_mac.sh": {
+          "mode": 493,
+          "sha256": "3af1e893527ff2257aa2dbc3b259a053b92f45c3eadb13e38eba46e87902655d",
+          "size": 371
+        },
+        "runtime/node_modules/playwright-core/bin/reinstall_msedge_stable_win.ps1": {
+          "mode": 420,
+          "sha256": "40bb5fcbfcebbbe2ce43c6e736e7c5deefc5be03b6e9c6914423c06ec1f591be",
+          "size": 856
+        },
+        "runtime/node_modules/playwright-core/browsers.json": {
+          "mode": 420,
+          "sha256": "4dc971922a274872bb352bd1f09c93877e1844f3b7535e97ce7c605cb57f0b19",
+          "size": 1137
+        },
+        "runtime/node_modules/playwright-core/cli.js": {
+          "mode": 493,
+          "sha256": "7c46f799363eee3e0bb7a7d7c870a92316a1601bf6fda780b656df4209542aa9",
+          "size": 867
+        },
+        "runtime/node_modules/playwright-core/index.d.ts": {
+          "mode": 420,
+          "sha256": "7a8ec10b0834eb7183e4bfcd929838ac77583828e343211bb73676d1e47f6f01",
+          "size": 634
+        },
+        "runtime/node_modules/playwright-core/index.js": {
+          "mode": 420,
+          "sha256": "a58fb2cec4293e7dcf73c58a179898a4f3986666451a19da4e731fa3af63265b",
+          "size": 697
+        },
+        "runtime/node_modules/playwright-core/index.mjs": {
+          "mode": 420,
+          "sha256": "3d36e2132d3c8b62397d23f0bb4177336aaee503203ae2a2c90fbeb5bf3317dd",
+          "size": 1063
+        },
+        "runtime/node_modules/playwright-core/lib/bootstrap.js": {
+          "mode": 420,
+          "sha256": "39dd64cc9472275d1b25c170fefa2a98353bcca598b741788faac2e6e15fc737",
+          "size": 5739
+        },
+        "runtime/node_modules/playwright-core/lib/coreBundle.js": {
+          "mode": 420,
+          "sha256": "f11cf49aa0658caecdb20525ce1e19e89201ecf157fbee18579e1ba061aee352",
+          "size": 3630851
+        },
+        "runtime/node_modules/playwright-core/lib/entry/cliDaemon.js": {
+          "mode": 420,
+          "sha256": "062f256fb29a7bf91793a014b9c3f1f9cf2dc6b12e40a8a2ebba88a630ae16a0",
+          "size": 197
+        },
+        "runtime/node_modules/playwright-core/lib/entry/dashboardApp.js": {
+          "mode": 420,
+          "sha256": "209962c6eaeef11629f226d6a2ab33ec7a2480754242b6e19590a9e6eb71d126",
+          "size": 108
+        },
+        "runtime/node_modules/playwright-core/lib/entry/mcp.js": {
+          "mode": 420,
+          "sha256": "cc87dc0020cb41caebbf04f50e42bc7835b033a6d80e9c3f0a3d0b3dbdf341c7",
+          "size": 442
+        },
+        "runtime/node_modules/playwright-core/lib/entry/oopBrowserDownload.js": {
+          "mode": 420,
+          "sha256": "87567cdbd67dd2f50bb232d47d3784701ece7c81e39c0287bb7d1b466b68cf06",
+          "size": 120
+        },
+        "runtime/node_modules/playwright-core/lib/package.js": {
+          "mode": 420,
+          "sha256": "9f938e1d44a0dd231b1660ca62f7dae964859b79cbdc370b8542c5d375ca3c05",
+          "size": 2112
+        },
+        "runtime/node_modules/playwright-core/lib/server/chromium/appIcon.png": {
+          "mode": 420,
+          "sha256": "6ba994f05c5cf18e22d9b6bef9898fbdec6ad4d4d77f5187d0609cb42d72d01e",
+          "size": 16565
+        },
+        "runtime/node_modules/playwright-core/lib/server/electron/loader.js": {
+          "mode": 420,
+          "sha256": "552f6096d53d0c29c815c1cd342ea898f250199ec3eab83fac3b826d4df1f3ca",
+          "size": 5962
+        },
+        "runtime/node_modules/playwright-core/lib/serverRegistry.js": {
+          "mode": 420,
+          "sha256": "38025f08f335705b099b9f188bf45b5908a56a722825fe895b1e90f56d5595b6",
+          "size": 57039
+        },
+        "runtime/node_modules/playwright-core/lib/serverRegistry.js.LICENSE": {
+          "mode": 420,
+          "sha256": "3098a6efcbc11752cbdf6075fa65480f5470f78c8d981fab9c0796dc9a41cefe",
+          "size": 2982
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/channelSessions.js": {
+          "mode": 420,
+          "sha256": "c1c54c5ad64d0107b21312a91ce165489651646ac9dd88a2d9f47b12265b4f88",
+          "size": 6984
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/cli.js": {
+          "mode": 420,
+          "sha256": "3f9694e461ef0d6ebab068fdf3da98e1f3bce7cd4d2c32e667f2d0fb218c6472",
+          "size": 225
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/help.json": {
+          "mode": 420,
+          "sha256": "fb7a0d46c08d5a2856a5ceb1d33f39425c9094f2769465ddfa0094747fadfaff",
+          "size": 44809
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/minimist.js": {
+          "mode": 420,
+          "sha256": "9430489ebc06fd02231dccfe844516f743e812a9ac4fe8e6748a67718738851c",
+          "size": 4109
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/output.js": {
+          "mode": 420,
+          "sha256": "de5701d6dba77b3c77471c3e81ad901dfd1a9122d38f25f5c06fa1356dc002b6",
+          "size": 12359
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/program.js": {
+          "mode": 420,
+          "sha256": "6d8f1790358e01b0119e2f5357c7712f751e2c81da2523d7092e3a26a6a8b651",
+          "size": 16839
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/registry.js": {
+          "mode": 420,
+          "sha256": "4976cd5b2b3a25572cc1a4b5f055a756dacd4cc1b19d48987ee3253428e759b8",
+          "size": 6768
+        },
+        "runtime/node_modules/playwright-core/lib/tools/cli-client/session.js": {
+          "mode": 420,
+          "sha256": "ae7476752735dc990cf995f1948fd5f19b01eb4b23c3186b598d6ebbc687407c",
+          "size": 9760
+        },
+        "runtime/node_modules/playwright-core/lib/tools/dashboard/appIcon.png": {
+          "mode": 420,
+          "sha256": "38037bcf18c7f9b950da2e1a2d8800d38fb27637ccda293d38368a3704b67f18",
+          "size": 18945
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/SKILL.md": {
+          "mode": 420,
+          "sha256": "b07a6cbe4e5b638046fe0b9df0e84783cb9899f0aed3db1eef915601c3260a64",
+          "size": 15702
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/element-attributes.md": {
+          "mode": 420,
+          "sha256": "bf19aa4671e0a50a0fefa9c790f39124e803060eefe395042b723c29fcb7faa2",
+          "size": 665
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/playwright-tests.md": {
+          "mode": 420,
+          "sha256": "c5b0719fef2cfdff50bd744051b2f9afc119775db4b48e9b2882c1cf3886797c",
+          "size": 1690
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/pr-attachments.md": {
+          "mode": 420,
+          "sha256": "24b118e74598be72e73e24fe223d295b9099c85b1860a7c8f6e5690c9038fa2a",
+          "size": 2830
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/request-mocking.md": {
+          "mode": 420,
+          "sha256": "54e801c9663fc2b6d68ceb058cb1c360724c2499f42acc7852a68e83e5b5f37c",
+          "size": 2182
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/running-code.md": {
+          "mode": 420,
+          "sha256": "eac97e0b77e723f8b1d7b64f276f92efa72f74453f45a805352d27ea1853a495",
+          "size": 5968
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/session-management.md": {
+          "mode": 420,
+          "sha256": "a4f16271f95d3eec7bc56e659d8adbb8f6ad7d603a6fa15efdcdd071a50c6ce3",
+          "size": 5929
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/storage-state.md": {
+          "mode": 420,
+          "sha256": "71e90f774b5a7d61367f2336940f30be7c5693d43197b63d1154634b99ae5045",
+          "size": 5318
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/test-generation.md": {
+          "mode": 420,
+          "sha256": "b9c5dda349a469b9abf9f10f3787135e6521f433f5743de399a164e14e76f7ce",
+          "size": 16072
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/tracing.md": {
+          "mode": 420,
+          "sha256": "4e397e16e6bd92d8696cb815c4ee6dc4ce0be1da9e760e261a9c30b44c7857c7",
+          "size": 3608
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/video-recording.md": {
+          "mode": 420,
+          "sha256": "1c800b897824cb54394c34265d8ebffdbb530adfc8d612c5d798b667a1799f48",
+          "size": 9388
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/SKILL.md": {
+          "mode": 420,
+          "sha256": "60f57b31767d562c30cc5332081418c2945f4d9c998efa6e09191333654dd429",
+          "size": 10404
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/references/gallery-spec.md": {
+          "mode": 420,
+          "sha256": "0ca25dde6112eb379f56eb618585b64dc2dfd13c2f7f956ac7eabbd76a68912b",
+          "size": 6199
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/references/migration.md": {
+          "mode": 420,
+          "sha256": "bc3a336f7970bb7455fa5a38f937e45b35fb0c18d6c3b9f37916a4ff757b7acc",
+          "size": 5031
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/references/react.md": {
+          "mode": 420,
+          "sha256": "54af9cc1cdb6d4ccdb8e811c0abb29b960d5c9304f4df7d1dcf9b8df3f973102",
+          "size": 3115
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/references/typing.md": {
+          "mode": 420,
+          "sha256": "c511025b5c9b02d7f49034a5613c8b478193bf60c90ea6dddb3faf9c6985c82b",
+          "size": 6883
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-component-testing/references/vue.md": {
+          "mode": 420,
+          "sha256": "d1b129f126c700702a3c00ad8eb6c86898bc941c29a656c1191eb7230650bf8b",
+          "size": 3374
+        },
+        "runtime/node_modules/playwright-core/lib/tools/skills/playwright-trace/SKILL.md": {
+          "mode": 420,
+          "sha256": "c76d28244c05a6474f6030213127cd62253208b06430ea2378576f0669db2c9a",
+          "size": 4862
+        },
+        "runtime/node_modules/playwright-core/lib/tools/utils/extension.js": {
+          "mode": 420,
+          "sha256": "404ae19e57a7c7c5ed3e6ecf9df26a3fcf95867250732f954823078ccb879e63",
+          "size": 4689
+        },
+        "runtime/node_modules/playwright-core/lib/tools/utils/socketConnection.js": {
+          "mode": 420,
+          "sha256": "973c2bea70a1f1445f4673f99e9fa351e50a2ec9fd93d7381b2c41bb4de764dd",
+          "size": 3317
+        },
+        "runtime/node_modules/playwright-core/lib/utilsBundle.js": {
+          "mode": 420,
+          "sha256": "897440163be29ea4c73c6203ce2fc244aebb2916839d37b8591a94b72d929a0a",
+          "size": 3349180
+        },
+        "runtime/node_modules/playwright-core/lib/utilsBundle.js.LICENSE": {
+          "mode": 420,
+          "sha256": "0b85cf59012e8a11c869ed21b61724e934f10222dfb29e95412bf0b8a8d341b1",
+          "size": 107917
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/codeMirrorModule--QdMvsKi.css": {
+          "mode": 420,
+          "sha256": "20be824a82832b62cc04642d31da3c609fd280b23f1cdcb1e622c4f40aac5ab8",
+          "size": 6251
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/codeMirrorModule-D5SeAdMv.js": {
+          "mode": 420,
+          "sha256": "e1d0184cfef64d586db5a8760def0fe21eac11d751e59aaa2bf9d45616faf669",
+          "size": 307372
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/codicon-DCmgc-ay.ttf": {
+          "mode": 420,
+          "sha256": "0f1d5219934e96e83b8db162d60b4d8c09b5de1e7d38031cbafe4a3c0f2889c9",
+          "size": 80340
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/firefox-1bWoP6pv.svg": {
+          "mode": 420,
+          "sha256": "3f3742d1e78c0db6c2d3531250f70c30675ee5310de32fa89befaf738c54efd0",
+          "size": 7488
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/firefox-beta-k3eOH_eK.svg": {
+          "mode": 420,
+          "sha256": "7eab5ffdc25903ba33a7202f7fffa1999f119c7be45a39e9e703c118904f917a",
+          "size": 9280
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/firefox-nightly-Cp5nfeDT.svg": {
+          "mode": 420,
+          "sha256": "f311c074b0fa999fcd6b73441301fb54ee87a48ff3bf05f318647928110476da",
+          "size": 9143
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/index-BnQkOdFO.css": {
+          "mode": 420,
+          "sha256": "61e4f8a0250f9570461c644a44269170d20d7e0c09f8fb2cfc3f172ef1528d7a",
+          "size": 139105
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/index-C_gcIYdA.js": {
+          "mode": 420,
+          "sha256": "cef8856224daffb1872d6510eaca5ef6e9dc4f24c8dcff24e9dc00d592d8b4d8",
+          "size": 336597
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/assets/safari-na3_-uQk.svg": {
+          "mode": 420,
+          "sha256": "80fd72ca5eb8545f1981277b31f4f92951d469d4efebd078e4086b676fe517dc",
+          "size": 5254
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/index.html": {
+          "mode": 420,
+          "sha256": "5648d7b798176f9ea70f1d644e0097f04a27403ca1ca32e247aaea20857bdb42",
+          "size": 1081
+        },
+        "runtime/node_modules/playwright-core/lib/vite/dashboard/playwright-logo.svg": {
+          "mode": 420,
+          "sha256": "511524a1c145819303a18fb71870a4307c3e740f9e9722f7686a2b42b0995b6c",
+          "size": 5645
+        },
+        "runtime/node_modules/playwright-core/lib/vite/htmlReport/index.html": {
+          "mode": 420,
+          "sha256": "ce7c098020a0eb9ce10edd416245ea6da50dfeaab18dfd0a2176979d22643be6",
+          "size": 464
+        },
+        "runtime/node_modules/playwright-core/lib/vite/htmlReport/report.css": {
+          "mode": 420,
+          "sha256": "d98a244bf950333ade383b109e97d396f970f650b20f2e5ef5ecc2740205dff7",
+          "size": 100452
+        },
+        "runtime/node_modules/playwright-core/lib/vite/htmlReport/report.js": {
+          "mode": 420,
+          "sha256": "1b5c5d6a5a192d029bb78f9d4fb9b06daf3625a6ffb1d9f87ac10faf03132843",
+          "size": 415923
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/assets/codeMirrorModule--QdMvsKi.css": {
+          "mode": 420,
+          "sha256": "20be824a82832b62cc04642d31da3c609fd280b23f1cdcb1e622c4f40aac5ab8",
+          "size": 6251
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/assets/codeMirrorModule-ClnuDfLq.js": {
+          "mode": 420,
+          "sha256": "c9d222c4bf9a25448dba761fd72c3fd205b2a99a09649316476e3e912d6f887b",
+          "size": 307372
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/assets/codicon-DCmgc-ay.ttf": {
+          "mode": 420,
+          "sha256": "0f1d5219934e96e83b8db162d60b4d8c09b5de1e7d38031cbafe4a3c0f2889c9",
+          "size": 80340
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/assets/index-BZpYJZ-P.css": {
+          "mode": 420,
+          "sha256": "cc24563b96f286614b88f74da413e9984de263227971c4cdfabe1f73be095514",
+          "size": 85502
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/assets/index-BwOPSdeb.js": {
+          "mode": 420,
+          "sha256": "94d99ae4c0e60394fba226160f02e59940eed2cef6e5bdb189719d3e51a09b45",
+          "size": 358654
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/index.html": {
+          "mode": 420,
+          "sha256": "97f49b8d3a03d7ad4129bcbd1f7f3fb5a7a5dea1837b16b9a3c1baab075e42af",
+          "size": 1078
+        },
+        "runtime/node_modules/playwright-core/lib/vite/recorder/playwright-logo.svg": {
+          "mode": 420,
+          "sha256": "6b0a4367bdeab10995bc239278f04c68c10e48adbec15e799e01909a0d66dcb9",
+          "size": 5033
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/assets/codeMirrorModule-DNqxPF-E.js": {
+          "mode": 420,
+          "sha256": "53102e1a7795f44c51b4f4172f9493d94922892a1f5cefe31edf50278e0b89cd",
+          "size": 307383
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/assets/defaultSettingsView-CkxhuqSy.js": {
+          "mode": 420,
+          "sha256": "96725500eb6cbe71f723351fdcd07efa1bdbded76819f92248dbc3e552f72969",
+          "size": 669857
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/assets/rolldown-runtime-QTnfLwEv.js": {
+          "mode": 420,
+          "sha256": "5db5ba82eef00d1dee7e86e663098c9427d01183a88d357437daff295aec3e75",
+          "size": 694
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/assets/urlMatch-Cgl6axSs.js": {
+          "mode": 420,
+          "sha256": "2d35d162cc21790c6adc218fbd1c3ef77865646b50f60157e04715f48974d182",
+          "size": 806
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/assets/xtermModule-Cv6bi7od.js": {
+          "mode": 420,
+          "sha256": "d9711a3d5b304fccf3252a2e6b7d471b5a9903ab61ae265a7afec9166e17991c",
+          "size": 288727
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/codeMirrorModule.-QdMvsKi.css": {
+          "mode": 420,
+          "sha256": "20be824a82832b62cc04642d31da3c609fd280b23f1cdcb1e622c4f40aac5ab8",
+          "size": 6251
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/codicon.DCmgc-ay.ttf": {
+          "mode": 420,
+          "sha256": "0f1d5219934e96e83b8db162d60b4d8c09b5de1e7d38031cbafe4a3c0f2889c9",
+          "size": 80340
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/defaultSettingsView.C8BeHuxd.css": {
+          "mode": 420,
+          "sha256": "278101b68ab48ee6323a6afbf4e0e629324e10e96902a62a0875643a1bba3d94",
+          "size": 107270
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/index.B_TqY17P.css": {
+          "mode": 420,
+          "sha256": "08a212fcacae1866f44f065654afcc4c7d03409c68c74b3315c5bda17a0ca003",
+          "size": 2055
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/index.BiNy7aX9.js": {
+          "mode": 420,
+          "sha256": "25c1e119b9f73d1e72efaec1e497ee1eec1b4c7cbec9c1963a61e48627a6e54e",
+          "size": 6647
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/index.html": {
+          "mode": 420,
+          "sha256": "eb90e87b8ce792e623bd0a52984fc923b44be2d6c6f638b98bf408d9ce4b88f5",
+          "size": 2451
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/manifest.webmanifest": {
+          "mode": 420,
+          "sha256": "d8540500603a32a39fe7e5a0375dc0f9ebafd11118e06a846db7efc608223ab9",
+          "size": 429
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/playwright-logo.svg": {
+          "mode": 420,
+          "sha256": "6b0a4367bdeab10995bc239278f04c68c10e48adbec15e799e01909a0d66dcb9",
+          "size": 5033
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/snapshot.-ChLTbql.js": {
+          "mode": 420,
+          "sha256": "339b2b5c67ef769f60fe959f78a3cfa42b2b8833e30f19cd32bf5194efe833b6",
+          "size": 650
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/snapshot.html": {
+          "mode": 420,
+          "sha256": "7b889f89c715eadd359d10462e3d8b6292cc632a7a86de75b07e8fc9934d1972",
+          "size": 389
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/sw.bundle.js": {
+          "mode": 420,
+          "sha256": "1b2e386bdcbbc14606ca97c97cf5affc4a81403b3a227c6420ced3171b91f915",
+          "size": 97056
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/uiMode.CyMfwkXJ.css": {
+          "mode": 420,
+          "sha256": "fb403cf0b07007bc1d771e29737f7408924da300e2fab8b289a3ef2e8fc08d7b",
+          "size": 54590
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/uiMode.DwiFqwky.js": {
+          "mode": 420,
+          "sha256": "790c9bf4203131112297ecd65591b1cb9e6e6ff6a06ce556a667119f0d9d20c6",
+          "size": 37922
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/uiMode.html": {
+          "mode": 420,
+          "sha256": "82229864535dbb41852f149b2d4dc3ff4ab6c24ec1475e5e747d6bcf65cc2e60",
+          "size": 815
+        },
+        "runtime/node_modules/playwright-core/lib/vite/traceViewer/xtermModule.kHJ-D0s7.css": {
+          "mode": 420,
+          "sha256": "0dd60056134e6a2994a86b59a1e9789b9f04e92924da109aef8c923acaf08ce5",
+          "size": 2853
+        },
+        "runtime/node_modules/playwright-core/lib/webp_codec.LICENSE": {
+          "mode": 420,
+          "sha256": "995c7ee35aceb7666829b7a501ca89c0864e12b493c1174b155774ab1e03d831",
+          "size": 8841
+        },
+        "runtime/node_modules/playwright-core/lib/webp_codec.wasm": {
+          "mode": 493,
+          "sha256": "164cd9583a3e4d081f767d3b41ff0a730443dc7535fcc5caff83561463384b79",
+          "size": 565369
+        },
+        "runtime/node_modules/playwright-core/lib/xdg-open": {
+          "mode": 493,
+          "sha256": "7d759d54f0d4ce1beeb34ee62c587985b5042374e8de237b0dcb8cd47aa698cf",
+          "size": 32416
+        },
+        "runtime/node_modules/playwright-core/package.json": {
+          "mode": 420,
+          "sha256": "3cbb8180c691c1ba978f9d616256f08f54f6330c8002b5ec1a865bd0b549ac5b",
+          "size": 896
+        },
+        "runtime/node_modules/playwright-core/types/protocol.d.ts": {
+          "mode": 420,
+          "sha256": "b554eac8994913f46c4b619458e088922f417d693c38730230fd071395977275",
+          "size": 822157
+        },
+        "runtime/node_modules/playwright-core/types/structs.d.ts": {
+          "mode": 420,
+          "sha256": "c9b9179b7291c8562eb0fb781219ddbdcf36149ebd7bd355e5b4a553d6b60b81",
+          "size": 2455
+        },
+        "runtime/node_modules/playwright-core/types/types.d.ts": {
+          "mode": 420,
+          "sha256": "3eae75d24e29888db80ce9d2f29fdb6fd778c99c50e16054f0cc061f3c9838fd",
+          "size": 1161445
+        },
+        "runtime/node_modules/playwright/LICENSE": {
+          "mode": 420,
+          "sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb",
+          "size": 11601
+        },
+        "runtime/node_modules/playwright/NOTICE": {
+          "mode": 420,
+          "sha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+          "size": 254
+        },
+        "runtime/node_modules/playwright/README.md": {
+          "mode": 420,
+          "sha256": "0bfd82182ea7ed48e6e309fd204628bcad19ab3730717f460bfdfa6fb05c981d",
+          "size": 11282
+        },
+        "runtime/node_modules/playwright/ThirdPartyNotices.txt": {
+          "mode": 420,
+          "sha256": "b17ac0bd6f4b8207e440639cc8e0ba1bf1d9eaf9b12236764ab93b346c7abd8e",
+          "size": 705
+        },
+        "runtime/node_modules/playwright/cli.js": {
+          "mode": 493,
+          "sha256": "5e79302a6aad7d835d92d5ae6b4244c91cf61b28e94d7917279090e6c231f7a1",
+          "size": 698
+        },
+        "runtime/node_modules/playwright/index.d.ts": {
+          "mode": 420,
+          "sha256": "b07f64ff6ec710998a62b07377fbda0ab4c313ba1f0055bfe9faa22cffedd47c",
+          "size": 636
+        },
+        "runtime/node_modules/playwright/index.js": {
+          "mode": 420,
+          "sha256": "4e98f65f0a9d9bcab8cffc0c5cfdd87fd3f5b0be74fc494ff166a466b204cd44",
+          "size": 648
+        },
+        "runtime/node_modules/playwright/index.mjs": {
+          "mode": 420,
+          "sha256": "a0f5715ea22354f922791a9c53dc012d5d5c067ff9cc4cd35ffb7cd272071a9f",
+          "size": 704
+        },
+        "runtime/node_modules/playwright/lib/agents/agentParser.js": {
+          "mode": 420,
+          "sha256": "a2f630c1c2c9eafa0a3ca9cdbeaa26e74801615bc572e3fce226acb662ceb0eb",
+          "size": 3475
+        },
+        "runtime/node_modules/playwright/lib/agents/copilot-setup-steps.yml": {
+          "mode": 420,
+          "sha256": "7483c252e2225d90cf7b66b461772a9e16e189cd45f689f48519872571e1a345",
+          "size": 646
+        },
+        "runtime/node_modules/playwright/lib/agents/generateAgents.js": {
+          "mode": 420,
+          "sha256": "3bae7bde1d05c0fbaaa1a82ce7a39732ff52904de575fe88e69c391a6c41478e",
+          "size": 16958
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-coverage.prompt.md": {
+          "mode": 420,
+          "sha256": "8e8a32e98c7069c8af29a088a91999c81dafbeb09a144b143ebe888b48b94355",
+          "size": 1294
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-generate.prompt.md": {
+          "mode": 420,
+          "sha256": "6031c3eacf1e55d527a0397066b64d134d9f925fd7286bcc78646e714611da10",
+          "size": 175
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-generator.agent.md": {
+          "mode": 420,
+          "sha256": "3ba34ef877c6d8c1d0fb70975d96062b33c0ba138a8bbe9eb837585d31ffb045",
+          "size": 3338
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-heal.prompt.md": {
+          "mode": 420,
+          "sha256": "19f2bea9648ddac89b90b40a3f87b50c276d416677f8bb2fbcdac894cdb6946b",
+          "size": 105
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-healer.agent.md": {
+          "mode": 420,
+          "sha256": "b3e1d85219df5ead7e3ef0dc69959b0263cc16e885f71d5b64bafdf97e6f9215",
+          "size": 2891
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-plan.prompt.md": {
+          "mode": 420,
+          "sha256": "6ce2c51b356b4e89ac1e3c2b8b3ff0a390c7b518c1d4d24f019f9eb179cd6669",
+          "size": 196
+        },
+        "runtime/node_modules/playwright/lib/agents/playwright-test-planner.agent.md": {
+          "mode": 420,
+          "sha256": "bf4baa68205aa04c4512a80bcc6a5362d3aaa76ae9165f05a9d5a29e1d34c0fd",
+          "size": 2808
+        },
+        "runtime/node_modules/playwright/lib/cli/reportActions.js": {
+          "mode": 420,
+          "sha256": "4eeceedf9588d69a153f018aa548e00b73e5f61cb39bb05f0fc87c06131af2b3",
+          "size": 3603
+        },
+        "runtime/node_modules/playwright/lib/cli/testActions.js": {
+          "mode": 420,
+          "sha256": "40891b2478aac66e98ad18c7a5cfff874f23bd16473e93ed6a0c0d22a4c11475",
+          "size": 9411
+        },
+        "runtime/node_modules/playwright/lib/common/index.js": {
+          "mode": 420,
+          "sha256": "a4be7aeec01a603bb83e3f1f827888f1f40342c236f98c120f9b0b7a4941fbb9",
+          "size": 122773
+        },
+        "runtime/node_modules/playwright/lib/common/index.js.txt": {
+          "mode": 420,
+          "sha256": "aa3dfd58a2003aad6c94dda1779488e88d357be97b861e074d6dffc4a3229b73",
+          "size": 1439
+        },
+        "runtime/node_modules/playwright/lib/errorContext.js": {
+          "mode": 420,
+          "sha256": "ffc1843cebb3e90e1674c07ee2607a4a63152eff609e5f9865bbb2f9eb02e9a1",
+          "size": 4552
+        },
+        "runtime/node_modules/playwright/lib/globals.js": {
+          "mode": 420,
+          "sha256": "f5922eb1fb6051900157492eb9c218e62d07378eed135bca4b2f173ed1184d1c",
+          "size": 1935
+        },
+        "runtime/node_modules/playwright/lib/index.js": {
+          "mode": 420,
+          "sha256": "6b032b065dfef9a8a777f4c5bc75e7daeb18422214e0256e55932b405cff00fe",
+          "size": 37150
+        },
+        "runtime/node_modules/playwright/lib/isomorphic.js": {
+          "mode": 420,
+          "sha256": "3d61508f951aa9518adb4bf6594d61dfd1099c95a1a4f0af809a58ccebc59025",
+          "size": 8191
+        },
+        "runtime/node_modules/playwright/lib/isomorphic.js.txt": {
+          "mode": 420,
+          "sha256": "36c16ae5721dfe8ac2555e84d26b5895b7ca113e7304bd3735a16d56b5a71b3c",
+          "size": 267
+        },
+        "runtime/node_modules/playwright/lib/loader/loaderProcessEntry.js": {
+          "mode": 420,
+          "sha256": "45681332f4178770c204b33e5b8dcbba940baf3bc6fc86506bab24027cb513f3",
+          "size": 1262
+        },
+        "runtime/node_modules/playwright/lib/loader/loaderProcessEntry.js.txt": {
+          "mode": 420,
+          "sha256": "0fc4ad550d17a23e9f1cbc78f646e57461f4feb22253dd5220034ef44091005c",
+          "size": 234
+        },
+        "runtime/node_modules/playwright/lib/matchers/expect.js": {
+          "mode": 420,
+          "sha256": "295d682462a9abe96db1905ec5f5f84c0997eaee1beb143f0b650af2b08d9400",
+          "size": 548290
+        },
+        "runtime/node_modules/playwright/lib/matchers/expect.js.LICENSE": {
+          "mode": 420,
+          "sha256": "1430642774a958cc1734cf56f0b05d3d4c03a17205e83b0f14bf172a1d9767ad",
+          "size": 36528
+        },
+        "runtime/node_modules/playwright/lib/matchers/expect.js.txt": {
+          "mode": 420,
+          "sha256": "5f63fd7e04b8ad32d5e09065e399354541e36be0e747d63283dd81e84a9afd98",
+          "size": 3357
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/browserBackend.js": {
+          "mode": 420,
+          "sha256": "703f307d1c3e746291b625f886af3d3d28fc0a868b8b2a66173a75bd895ccddc",
+          "size": 5241
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/generatorTools.js": {
+          "mode": 420,
+          "sha256": "3c53feaeb9fc2ff728f334cb31f9b7211e65b20c692c7585459c3c97bdd13a12",
+          "size": 5427
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/plannerTools.js": {
+          "mode": 420,
+          "sha256": "715abc888d9ea30b532b75c6f09aa34101ab15c1eeb959c50cf9dedcf3a459ac",
+          "size": 6379
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/seed.js": {
+          "mode": 420,
+          "sha256": "f36f7fb76d4ed33225e80be208cccc9757d363a9d1527cf560736c0f1e5edd31",
+          "size": 3239
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/streams.js": {
+          "mode": 420,
+          "sha256": "8affc240a6a90ee2dbdedcde9927018efe426ec0d390bcd1ee4f0464e75adc0f",
+          "size": 1577
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/testBackend.js": {
+          "mode": 420,
+          "sha256": "dcd8d09366617f13213ce544efb5fe47df5a87258ae93545d4d0738623f43ad1",
+          "size": 4067
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/testContext.js": {
+          "mode": 420,
+          "sha256": "40cb007516eabad89d4ed9e9dba3249518cda304d817ecb3dbed639f6ac4d536",
+          "size": 11531
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/testTool.js": {
+          "mode": 420,
+          "sha256": "2a8f17d0a61ccb8a4ca9c52a3255d624deca989c0b06281d579629c664f8cc8e",
+          "size": 1104
+        },
+        "runtime/node_modules/playwright/lib/mcp/test/testTools.js": {
+          "mode": 420,
+          "sha256": "14710b5f34246005d974762b83a2a50e5cc17130af841cd3bc447811d69c6af7",
+          "size": 3714
+        },
+        "runtime/node_modules/playwright/lib/package.js": {
+          "mode": 420,
+          "sha256": "544a18417ea51dd4c8a9f3dbc4e2b47e46c80f452e0cd23d55e9b3680bc6241e",
+          "size": 2013
+        },
+        "runtime/node_modules/playwright/lib/program.js": {
+          "mode": 420,
+          "sha256": "2b30a16dad83631a0783f7863ac1ce0ff78bcd27869f8a1059ac2595d21580b0",
+          "size": 14674
+        },
+        "runtime/node_modules/playwright/lib/runner/index.js": {
+          "mode": 420,
+          "sha256": "9892317842f0a5e41a5ed02f4d926ae27374c9501bd5ca38e266a553a87225a4",
+          "size": 328816
+        },
+        "runtime/node_modules/playwright/lib/runner/index.js.txt": {
+          "mode": 420,
+          "sha256": "e6d50e74aba68daf13f0c6f7df7adb861d5db55c8cf37b3454a2b3b1ec1f36db",
+          "size": 3142
+        },
+        "runtime/node_modules/playwright/lib/transform/babelBundle.js": {
+          "mode": 420,
+          "sha256": "116fba88c95abd3c21cafbe67ef0e7b34e106d4a47eaa5ce7709bff82a125867",
+          "size": 2826504
+        },
+        "runtime/node_modules/playwright/lib/transform/babelBundle.js.LICENSE": {
+          "mode": 420,
+          "sha256": "2018f402988d0cff56531005b77bce7c2816a34d0c157ecb510043abd41b1ad3",
+          "size": 123004
+        },
+        "runtime/node_modules/playwright/lib/transform/babelBundle.js.txt": {
+          "mode": 420,
+          "sha256": "9055d32252465bb3f63e87ea72a921af328d7965a1e04f7b40889d5a65a681a5",
+          "size": 21852
+        },
+        "runtime/node_modules/playwright/lib/transform/esmLoader.js": {
+          "mode": 420,
+          "sha256": "76582db2278a8ac887d4d6e13fdac219ad64addf7cde3f0e50e9c42713fd9a3b",
+          "size": 296826
+        },
+        "runtime/node_modules/playwright/lib/transform/esmLoader.js.LICENSE": {
+          "mode": 420,
+          "sha256": "9b28b549421356a2f648b1c908c9d955f0a9e8d49af8da1a62c1516c3ad3658c",
+          "size": 17409
+        },
+        "runtime/node_modules/playwright/lib/transform/esmLoader.js.txt": {
+          "mode": 420,
+          "sha256": "7d995d4c73a2a89580add57f9c0ffd433781b22e813d1f59059929e7362f2f9c",
+          "size": 2768
+        },
+        "runtime/node_modules/playwright/lib/util.js": {
+          "mode": 420,
+          "sha256": "874c55495773da8c5a2ec46551c2265937bf08446231c09a8b5966e8bea2b1f7",
+          "size": 14295
+        },
+        "runtime/node_modules/playwright/lib/worker/workerProcessEntry.js": {
+          "mode": 420,
+          "sha256": "88edbc9910319fc70b578292f1c86a50299716600fe134d7a25c27a3b4ed1628",
+          "size": 75820
+        },
+        "runtime/node_modules/playwright/lib/worker/workerProcessEntry.js.txt": {
+          "mode": 420,
+          "sha256": "bf52dd27cc787669fd82cc0cb736261c21ef2c488e86d7df6897e35a808b458f",
+          "size": 661
+        },
+        "runtime/node_modules/playwright/package.json": {
+          "mode": 420,
+          "sha256": "4bbeb61b83627fb0de1105fdbef6937f7955598fb023e85b886e52ba377e5c01",
+          "size": 1259
+        },
+        "runtime/node_modules/playwright/test.d.ts": {
+          "mode": 420,
+          "sha256": "3f00324f263189b385c3a9383b1f4dae6237697bcf0801f96aa35c340512d79c",
+          "size": 673
+        },
+        "runtime/node_modules/playwright/test.js": {
+          "mode": 420,
+          "sha256": "b97fa53a6ab864f51c9c48b5e4647d0acae45ba2948c5d78e38bfeb56755d974",
+          "size": 806
+        },
+        "runtime/node_modules/playwright/test.mjs": {
+          "mode": 420,
+          "sha256": "1deb265617d0e87b6d05bf8b3d5bf73cd4b788665c249c609a01b94ceff2eea1",
+          "size": 1400
+        },
+        "runtime/node_modules/playwright/types/test.d.ts": {
+          "mode": 420,
+          "sha256": "2110347eab4d0d718c111e4ab5cfde57d37bdbdaa08778a8e0aa3fa097a3cc0b",
+          "size": 428489
+        },
+        "runtime/node_modules/playwright/types/testReporter.d.ts": {
+          "mode": 420,
+          "sha256": "4019f8e495e65735da1f05ab4e613e6eae95976219bdd0d3bfd798670bebacac",
+          "size": 34910
+        }
+      },
+      "license": "runtime/node_modules/@playwright/cli/LICENSE",
+      "packages": [
+        {
+          "compressed_bytes": 36569,
+          "dependencies": {
+            "playwright": "1.66.0-alpha-1794252756000",
+            "playwright-core": "1.66.0-alpha-1794252756000"
+          },
+          "engines": {
+            "node": ">=18"
+          },
+          "file_count": 16,
+          "gitHead": "261206400b18cd0629a8b45dd14ea5488fcf261f",
+          "integrity": "sha512-AIO0AiPHh1ZB9e+i+ZiRwSTfqlkJtWcojgtPnW/BbBCgr96OojlL15dc1jWWclfbjdwPv5900qxuDyEHghjSqw==",
+          "license": "Apache-2.0",
+          "name": "@playwright/cli",
+          "optionalDependencies": {},
+          "scripts": {
+            "test": "playwright test"
+          },
+          "tarball": "https://registry.npmjs.org/@playwright/cli/-/cli-0.1.24.tgz",
+          "tarball_sha256": "3423d619cb25c9666f835ef5e9c9d3aad5a1969594f554e563460ff3d65d43ff",
+          "unpacked_bytes": 115604,
+          "version": "0.1.24"
+        },
+        {
+          "compressed_bytes": 912980,
+          "dependencies": {
+            "playwright-core": "1.66.0-alpha-1794252756000"
+          },
+          "engines": {
+            "node": ">=20"
+          },
+          "file_count": 60,
+          "gitHead": "95e5dca31981bcd0970165853fcc713269d2433a",
+          "integrity": "sha512-/9xFhtBUua3Qu3ZIwg1ZoR+bNj+laHp6GxZXvc4gUN5TngCaKbIUPGTTIofnss0mRAkGfY7zUiF/xu/H2CqTFQ==",
+          "license": "Apache-2.0",
+          "name": "playwright",
+          "optionalDependencies": {},
+          "scripts": {},
+          "tarball": "https://registry.npmjs.org/playwright/-/playwright-1.66.0-alpha-1794252756000.tgz",
+          "tarball_sha256": "232988ffd0d16f49b15ba519620fe77ea369c8a0949496303c1203c1cd0a1225",
+          "unpacked_bytes": 5075006,
+          "version": "1.66.0-alpha-1794252756000"
+        },
+        {
+          "compressed_bytes": 3234803,
+          "dependencies": {},
+          "engines": {
+            "node": ">=20"
+          },
+          "file_count": 116,
+          "gitHead": "95e5dca31981bcd0970165853fcc713269d2433a",
+          "integrity": "sha512-AiVQEDLnkpZfEhfXOpqzZA06guT1drbfdcDbV5gePzcr/GdB/9RXnc8FrvV2YNgju0w4JERJllO24n5PmZDQ+A==",
+          "license": "Apache-2.0",
+          "name": "playwright-core",
+          "optionalDependencies": {},
+          "scripts": {},
+          "tarball": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0-alpha-1794252756000.tgz",
+          "tarball_sha256": "2817f985efcd057599289a8abf7d999a5d78df4c0c6bede50e8dcea925246647",
+          "unpacked_bytes": 13983947,
+          "version": "1.66.0-alpha-1794252756000"
+        }
+      ],
+      "repository": "https://github.com/microsoft/playwright-cli",
+      "roots": [
+        "runtime/node_modules/@playwright/cli",
+        "runtime/node_modules/playwright",
+        "runtime/node_modules/playwright-core"
+      ],
+      "skills": {
+        "playwright-cli": "runtime/node_modules/@playwright/cli/skills/playwright-cli/SKILL.md"
+      }
+    },
+    "ui-ux-pro-max": {
+      "archive_sha256": "e01c12afa3c5ba4942eaa126651fb5d13537bee982eac4f2ca7185e0f6b4bd81",
+      "commit": "2de1134dc4d1cfe112934611ae5803ae17a1bd7e",
+      "files": {
+        "LICENSE": {
+          "sha256": "738f69dfa83db5c347c678fb9d90e560877059f0de93a327c39001bff92dc014",
+          "size": 1075
+        },
+        "src/ui-ux-pro-max/data/charts.csv": {
+          "sha256": "80045f5793cbeca3b1373831851c992444a38967960cbba900c1472f1420e978",
+          "size": 23682
+        },
+        "src/ui-ux-pro-max/data/colors.csv": {
+          "sha256": "f14cc97bc4c3527e6181b2ec3231704271249ca4ad56dcaa9bf562ab795a3dd7",
+          "size": 38488
+        },
+        "src/ui-ux-pro-max/data/data-provenance.json": {
+          "sha256": "d766d1afb9fcdce89dbba580161b3dad260702a18871b12ab7f762eeaf8883e8",
+          "size": 44518
+        },
+        "src/ui-ux-pro-max/data/styles.csv": {
+          "sha256": "a9b6cadbd1cb9e7cb8398a3b445e0691d01e42ed5e5efa60a5d0c08c99c8100d",
+          "size": 152958
+        },
+        "src/ui-ux-pro-max/data/typography.csv": {
+          "sha256": "321fc446e89024488ebae96dda93efc4d2307bd8bddb240857ad51364f6782c8",
+          "size": 49997
+        },
+        "src/ui-ux-pro-max/data/ux-guidelines.csv": {
+          "sha256": "9c473c1104e93f3d985f2d46d8854735e1a1deb8e0ac5ecd39c7e3b04e5d7528",
+          "size": 34991
+        },
+        "src/ui-ux-pro-max/scripts/core.py": {
+          "sha256": "caf92bdcf2579c9a7d6af4f53c54ee9d3c8f05472cfab77aaec38bef120ec63e",
+          "size": 43933
+        }
+      },
+      "license": "LICENSE",
+      "repository": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "resources": [
+        "src/ui-ux-pro-max/scripts/core.py",
+        "src/ui-ux-pro-max/data/data-provenance.json",
+        "src/ui-ux-pro-max/data/charts.csv",
+        "src/ui-ux-pro-max/data/ux-guidelines.csv",
+        "src/ui-ux-pro-max/data/typography.csv",
+        "src/ui-ux-pro-max/data/colors.csv",
+        "src/ui-ux-pro-max/data/styles.csv"
+      ],
+      "roots": [],
+      "skills": {}
+    }
+  },
+  "schema_version": 1
+}

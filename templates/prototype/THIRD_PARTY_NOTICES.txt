@@ -1,0 +1,37 @@
+本产品相机及工具面板样式实质抽取并适配自 show-me-you-want-skill。
+固定提交：1f6d786dddd36a33b002ce8afff70d43d08a9460
+来源：https://github.com/nishuzumi/show-me-you-want-skill/blob/1f6d786dddd36a33b002ce8afff70d43d08a9460/skills/smyw/assets/runtime.js
+样式：https://github.com/nishuzumi/show-me-you-want-skill/blob/1f6d786dddd36a33b002ce8afff70d43d08a9460/skills/smyw/assets/style.css
+仅复用平台中性相机、面板/标记呈现；不包含上游spec renderer、组件拖拽、patch或批准流程。
+
+MIT License
+
+Copyright (c) 2026 box
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+工具外壳共享主题 tool-theme.css 改编自 deeplethe/solid-glass。
+固定提交：6e8903e494a15491ceda38fafea5056c95a74d44
+来源：https://github.com/deeplethe/solid-glass/blob/6e8903e494a15491ceda38fafea5056c95a74d44/src/solid-glass.css
+上游 CSS SHA256：c3c9e4e739f2b3f991d2412c07970f53df4a54f9d416ec3e8e1c0d5261e84bc3
+material.mdx SHA256：508c4f3b91bb2055ccfb566f9412da7c68e3ef234ca4c31b020c75ea8aa6f523
+Copyright (c) 2026 DeepLethe. MIT License.
+完整版权及许可正文随包保存在 solid-glass-LICENSE.txt。
+仅适配材质 token 与 rim/edge/shadow 结构，不包含 React/Tailwind 构建依赖。
+此主题仅用于 Agent 控制台和交付/评审工具外壳，禁止注入业务原稿。

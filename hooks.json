@@ -1,0 +1,32 @@
+{
+  "xy-workflow-native-handoff": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ./lib/python_runtime.sh -I -B -X utf8 ./hooks/native_dispatch.py",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
+  "xy-workflow-native-progress": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bash ./lib/python_runtime.sh -I -B -X utf8 ./hooks/native_progress.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash ./lib/python_runtime.sh -I -B -X utf8 ./hooks/native_progress.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

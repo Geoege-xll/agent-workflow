@@ -1,0 +1,137 @@
+"""Bounded Skill selection from packaged resources or individually approved physical files."""
+from hashlib import sha256
+from pathlib import Path
+import re
+
+from lib.harness.task_graph.model import TaskGraphError
+from lib.hosts.factory import packaged_host
+from lib.runtime.safe_text import read_file
+from lib.skills.role_skills import CORE_SKILLS, SELECTED_SKILLS, ROLE_SKILLS
+
+PM_ONLY = {"xy-task-assessment", "xy-workflow", "xy-plan", "xy-project-memory"}
+BUILTINS = (CORE_SKILLS | SELECTED_SKILLS) - PM_ONLY
+TRIGGERS = dict(swiftui="xy-apple-guidance", web="xy-web-guidance", mobile_ui="xy-mobile-ui",
+                prototype="xy-prototype-verify", browser="xy-playwright", design="xy-impeccable")
+GROUPS = ("default", "required", "conditional", "supplemental")
+
+
+class MissingSkill(TaskGraphError):
+    """An explicitly required Skill cannot be loaded from its approved source."""
+
+    def __init__(self, name):
+        self.skill_name = name
+        super().__init__(f"unavailable or changed Skill: {name}")
+
+
+def _name(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", value) and value not in PM_ONLY
+
+
+def groups(task, role, kind):
+    prefix = "qa_" if kind == "reviewer" else ""
+    triggers = task.get(prefix + "skill_triggers", [])
+    if not isinstance(triggers, list) or len(triggers) > 32 or not all(
+            isinstance(key, str) and key in TRIGGERS for key in triggers):
+        raise TaskGraphError("invalid Skill triggers")
+    if kind == "writer" and task.get("ui") in ("prototype_only", "prototype_first"):
+        triggers = [*triggers, "prototype"]
+    selected = dict(default=list(ROLE_SKILLS[role]), required=task.get(prefix + "required_skills", []),
+                    conditional=[TRIGGERS[key] for key in triggers],
+                    supplemental=task.get(prefix + "supplemental_skills", []))
+    seen = set()
+    for key, names in selected.items():
+        if not isinstance(names, list) or len(names) > 32 or not all(map(_name, names)):
+            raise TaskGraphError("invalid Skill names")
+        selected[key] = [name for name in dict.fromkeys(names) if name not in seen]
+        seen.update(names)
+    commands = task.get(prefix + "skill_commands", {})
+    if len(seen) > 32 or not isinstance(commands, dict) or not commands.keys() <= seen or not all(
+            isinstance(command, str) and command.strip() for command in commands.values()):
+        raise TaskGraphError("invalid Skill selection or command")
+    return selected
+
+
+def validate(task):
+    sources = task.get("skill_sources", {})
+    if not isinstance(sources, dict) or len(sources) > 32:
+        raise TaskGraphError("invalid Skill sources")
+    paths = set()
+    for name, spec in sources.items():
+        if not _name(name) or name in BUILTINS or not isinstance(spec, dict) or set(spec) != {"path", "sha256"}:
+            raise TaskGraphError("invalid external Skill")
+        raw, digest = spec["path"], spec["sha256"]
+        if not isinstance(raw, str) or not raw.isprintable() or not isinstance(digest, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", digest):
+            raise TaskGraphError("invalid Skill path or digest")
+        path = Path(raw)
+        leaf = path.parent.name
+        alias = "external-" + leaf if leaf in BUILTINS else leaf
+        if (not path.is_absolute() or raw.startswith("//") or str(path) != raw or ".." in path.parts
+                or path.name != "SKILL.md" or name != alias or raw in paths):
+            raise TaskGraphError("invalid physical Skill source")
+        paths.add(raw)
+    if not isinstance(task.get("role"), str) or task["role"] not in ROLE_SKILLS:
+        raise TaskGraphError("invalid Skill role")
+    groups(task, task["role"], "writer")
+    groups(task, "xy-qa", "reviewer")
+
+
+def builtin_path(name, packaged):
+    base = "skills" if packaged else ("plugins/selected-skills" if name in SELECTED_SKILLS else "platforms/shared/skills")
+    return f"{base}/{name}/SKILL.md"
+
+
+def policy(packaged):
+    return str(Path(builtin_path("xy-workflow", packaged)).parent / "references/skill-selection.md")
+
+
+def material(package, packaged, host, external, name):
+    """Read only a single named resource. Never discover or follow neighbouring files."""
+    if name in BUILTINS:
+        path = builtin_path(name, packaged)
+        if packaged:
+            packaged_host(package, expected=host, resources=(path,))
+        body = read_file(package / path)
+        if body:
+            return path, body
+    elif name in external:
+        path = external[name]["path"]
+        body = read_file(Path(path))
+        if body and sha256(body).hexdigest() == external[name]["sha256"]:
+            lines = body.decode().splitlines()
+            if lines and lines[0] == "---" and "---" in lines[1:] and any(
+                    line.strip() for line in lines[lines.index("---", 1) + 1:]):
+                names = [line[5:].strip() for line in lines[1:lines.index("---", 1)] if line.startswith("name:")]
+                leaf = Path(path).parent.name
+                if len(names) == 1 and names[0] in (leaf, f'"{leaf}"', f"'{leaf}'"):
+                    return path, body
+    raise MissingSkill(name)
+
+
+def select(package, packaged, host, task, role, kind):
+    validate(dict(task, role=task.get("role", role)))
+    selected = groups(task, role, kind)
+    external = {name: dict(entry) for name, entry in task.get("skill_sources", {}).items()}
+    for entry in external.values():
+        path = Path(entry["path"])
+        if path == package / builtin_path(path.parent.name, packaged):
+            raise TaskGraphError("a bundled Skill cannot also be an external Skill")
+    commands = task.get(("qa_" if kind == "reviewer" else "") + "skill_commands", {})
+    sources, resources, unavailable = {}, {}, []
+    prototype = kind == "writer" and task.get("ui") in ("prototype_only", "prototype_first")
+    for key, names in selected.items():
+        available = []
+        for name in names:
+            try:
+                path, body = material(package, packaged, host, external, name)
+            except (ValueError, OSError) as exc:
+                if key in ("default", "required") or name in commands or (prototype and name == "xy-prototype-verify"):
+                    raise MissingSkill(name) from exc
+                unavailable.append(name)
+                continue
+            resources[path] = sha256(body).hexdigest()
+            sources[name] = "builtin" if name in BUILTINS else "external"
+            available.append(name)
+        selected[key] = available
+    return dict(skills=list(sources), skill_groups=selected, skill_sources=sources, external_skills=external,
+                skill_commands=dict(commands), resources=resources, optional_unavailable=unavailable)
