@@ -309,6 +309,18 @@ def _link_cas(fd, name, expected, target):
         except FileNotFoundError: pass
 
 
+def _mounted_data_dir(prototype_fd, root, data_dir):
+    allowed = review.review_data_dirs(data_dir)
+    target = _link_value(prototype_fd, MOUNT)
+    if target is None:
+        return allowed[0]
+    identity = review.project_id(Path(root))
+    for directory in allowed:
+        if target == str(directory / identity / "delivery"):
+            return directory
+    raise PreparationError("受管入口属于另一数据目录")
+
+
 def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
     """受管链接的窄例外：只信任本项目私有发布目录和摘要完全一致的工具闭包。"""
     info = os.stat(MOUNT, dir_fd=prototype_fd, follow_symlinks=False)
@@ -380,16 +392,19 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
     selected_groups = group_path(group) if group is not None else None
     tool, tools = review.capture_tool(format_version=5)
     identity = {"project_id": review.project_id(Path(root))}
-    with review._project_lock(identity, data_dir):
-        cache = _publish_cache(data_dir, tool, tools)
-        project_fd = workspace._open_root(root, "交付准备项目")
-        fd = -1
-        changed = []
-        try:
-            fd = workspace._walk_directory(project_fd, prototype, "交付原型目录")
+    project_fd = workspace._open_root(root, "交付准备项目")
+    fd = -1
+    changed = []
+    try:
+        fd = workspace._walk_directory(project_fd, prototype, "交付原型目录")
+        delivery_dir = _mounted_data_dir(fd, root, data_dir)
+        # 既有绝对挂载仍是目录的唯一权威，继续使用它的项目锁和条件写入。
+        # 新交付使用当前默认根；不复制目录、历史根链接或活动绑定。
+        with review._project_lock(identity, delivery_dir):
             try: os.stat(MOUNT, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError: old = None
-            else: old = verify_mount(fd, root, prototype, expected_data_dir=data_dir or review.default_data_dir())
+            else: old = verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
+            cache = _publish_cache(delivery_dir, tool, tools)
             # 一次读取全部原稿并先验证全部待写内容；任一页失败都不进入部分写入。
             originals = {Path(page).name: review._read_at(fd, Path(page).name, workspace.MAX_TEXT_FILE_SIZE) for page in pages}
             # prepare不绕过现有结构和依赖安全校验；裸原稿无挂载也走原no-follow闭包，
@@ -428,7 +443,7 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
             ignore = _read_optional(fd, ".gitignore")
             ignored = ignore or b""
             if IGNORE not in ignored.splitlines(): ignored += (b"\n" if ignored and not ignored.endswith(b"\n") else b"") + IGNORE + b"\n"
-            with _delivery(root, data_dir, create=True) as (target, published):
+            with _delivery(root, delivery_dir, create=True) as (target, published):
                 # 发布目录从不放业务原稿。工具链接只允许本项目的显式受管路径。
                 links = {"entry.js": cache / "file-entry.js", "shell.js": cache / "shell.js", "assets": cache}
                 previous_catalog = _read_optional(published, "catalog.js")
@@ -449,7 +464,7 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
                     for name, body in replacements.items():
                         _cas(fd, name, originals[name], body); changed.append((name, originals[name], body))
                     _cas(fd, ".gitignore", ignore, ignored)
-                    verify_mount(fd, root, prototype, expected_data_dir=data_dir or review.default_data_dir())
+                    verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
                 except BaseException:
                     # 跨原稿/公开目录/工具链接没有文件系统多文件事务。逐项补偿只恢复
                     # 与本次输出仍相等的对象；用户新内容和其他请求的旧草稿从不删除。
@@ -463,19 +478,22 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
                         else: _link_cas(published, name, written, previous)
                     if mounted and _link_value(fd, MOUNT) == str(target): os.unlink(MOUNT, dir_fd=fd)
                     raise
-        finally:
-            if fd >= 0: os.close(fd)
-            os.close(project_fd)
+    finally:
+        if fd >= 0: os.close(fd)
+        os.close(project_fd)
     return {"status": "prepared", "project_id": identity["project_id"], "pages": sorted(pages), "tool": tool}
 
 
-def require_prepared(root, adapter, pages, *, data_dir=None):
+def prepared_delivery(root, adapter, pages, *, data_dir=None):
+    """校验当前项目的公开目录并返回其精确数据根，供服务启动后持续复核。"""
     prototype = _configuration(root, adapter, pages)
     project_fd = workspace._open_root(root, "交付项目")
     fd = -1
     try:
         fd = workspace._walk_directory(project_fd, prototype, "交付原型目录")
-        try: value = verify_mount(fd, root, prototype, expected_data_dir=data_dir or review.default_data_dir())
+        try:
+            delivery_dir = _mounted_data_dir(fd, root, data_dir)
+            value = verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
         except (OSError, ValueError) as exc: raise PreparationError("交付入口未准备或已失效；请显式执行 prepare-delivery --root --adapter --pages") from exc
         tool, _ = review.capture_tool(format_version=5)
         if value["tool"] != tool: raise PreparationError("交付工具版本已更新；请重新执行 prepare-delivery")
@@ -483,10 +501,14 @@ def require_prepared(root, adapter, pages, *, data_dir=None):
         for page in pages:
             if page not in registered or not entry_present(review._read_at(fd, Path(page).name)):
                 raise PreparationError("具体原稿未准备；请显式执行 prepare-delivery")
-        return value
+        return value, delivery_dir
     finally:
         if fd >= 0: os.close(fd)
         os.close(project_fd)
+
+
+def require_prepared(root, adapter, pages, *, data_dir=None):
+    return prepared_delivery(root, adapter, pages, data_dir=data_dir)[0]
 
 
 def publish_binding(root, adapter, pages, context, connection, *, data_dir=None):

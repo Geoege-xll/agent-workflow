@@ -113,8 +113,11 @@ instance identity, context and closure boundaries, without a separate pool.
    Freeze each root or nested repository as an explicit base/head range, changed-path list, and
    SHA-256 diff fingerprint. For non-isolated ordinary Full, PM records that scope with
    [`freeze_qa_scope`](runtime-records.md#full-qa-acceptance) before exporting the Reviewer pack.
-   The final handoff repeats that complete scope. Validate QA's internal changed-path classifications and per-rule
-   standards evidence with `qa_handoff_cli.py validate --input RESULT --task-pack CURRENT_QA_PACK`; raw scope and coverage JSON stay internal.
+   The saved final handoff contains that complete scope. Run
+   `qa_handoff_cli.py validate --summary --input RESULT --task-pack CURRENT_QA_PACK` to validate the
+   full file and return its audit result and original location. Use the command's exit status and
+   summary for the PM handoff; open the actual findings, paths, rules and evidence needed to
+   substantiate the decision. Exit 0 means valid format and binding, including valid FAIL.
    PM 在原交接保留 Reviewer [每批已核实的证据和待查项](../../xy-qa-review/references/inputs.md#分批取证)。同一授权调用支持结构化结果时使用[原生提取](../../xy-qa-review/references/inputs.md#原生结构化交接)；普通后台 Reviewer 只能用消息交接时，核实原实例和最终判定，按[固定回执构造](../../xy-qa-review/references/inputs.md#固定回执构造)生成候选文件。PM 核实实际运行、证据与最终判定后才可接纳 PASS。
    Isolated work also requires the pinned integration verification described in
    [worktree delivery](worktree-delivery.md); QA reviews the composed result, not separate branch PASSes.

@@ -35,7 +35,6 @@ from lib.agent_continuation import active
 from lib.dispatch_admission import RecordView, ResourceIdentity, select_candidates, task_key
 from lib.foundation_qa import project_qa_read_only
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy
-from lib.platform_fs import directory_lock
 from lib.task_sources import PLUGIN_ENV, PROJECT_ENV, project_root, validate_task_source
 from lib.request_scope import request_scopes
 from lib import shared_solution_records
@@ -87,6 +86,42 @@ def _absolute(value: Any, *, directory: bool = False) -> Path:
     return path
 
 
+def record_locator(value: Any, *, root: Path | None = None, allow_storage: bool = False) -> Path:
+    """定位回执使用的原名称，同时核验当前权威物理文件。"""
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise TaskGraphError("record must have a canonical absolute path")
+    logical = Path(value)
+    if not logical.is_absolute() or str(logical) != value or ".." in logical.parts:
+        raise TaskGraphError("record must have a canonical absolute path")
+    if not allow_storage:
+        from lib.task_pool import is_storage_path
+
+        if is_storage_path(logical):
+            raise TaskGraphError("use the original registered record locator, not its storage path")
+    _absolute(str(records.record_path(logical, root=root)))
+    return logical
+
+
+def physical_name(path: Path, *, directory: bool = False) -> Path:
+    """核对实际节点，并在 macOS 读取路径原名，供项目及临时原件边界验证。"""
+    path = _absolute(str(path), directory=directory)
+    if sys.platform != "darwin":
+        return path
+    import fcntl
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if directory:
+        flags |= os.O_DIRECTORY
+    fd = os.open(path, flags)
+    try:
+        name = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+        canonical = _absolute(os.fsdecode(name), directory=directory)
+        if not os.path.samestat(os.fstat(fd), canonical.lstat()):
+            raise TaskGraphError("path changed during canonical name lookup")
+        return canonical
+    finally:
+        os.close(fd)
+
+
 def _project_directory(value: Any) -> Path:
     """复用原项目根守卫，并补实际环境根身份检查，防止词法折叠跳过跨根拒绝。"""
     root = _absolute(value, directory=True)
@@ -94,20 +129,8 @@ def _project_directory(value: Any) -> Path:
     supplied = os.environ.get(PROJECT_ENV)
     if supplied is not None and not _same_directory(root, _absolute(supplied, directory=True)):
         raise TaskGraphError("explicit project root differs from the bridge physical project")
-    if sys.platform == "darwin":
-        # APFS 的大小写/Unicode 别名可以指向同一项目，但 resolve() 会保留调用者拼法。
-        # 从已打开的目录 fd 取内核名称，使项目 scratch、池及非 Git 准入锁落在同一物理域。
-        import fcntl
-        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            name = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
-            canonical = _absolute(os.fsdecode(name), directory=True)
-            if not _same_directory(root, canonical):
-                raise TaskGraphError("project root changed during canonical name lookup")
-            root = canonical
-        finally:
-            os.close(fd)
-    return root
+    # 项目 scratch、池及非 Git 准入锁使用同一物理项目名称。
+    return physical_name(root, directory=True) if sys.platform == "darwin" else root
 
 
 def _sha(value: Any) -> str:
@@ -322,12 +345,15 @@ def _load(manifest: dict) -> tuple[Path, tuple[RecordView, ...], dict[str, dict]
     total = 0
     for descriptor in descriptors:
         _object(descriptor, {"path", "sha256", "execution_roots"}, "record descriptor")
-        path = _absolute(descriptor["path"])
+        path = record_locator(descriptor["path"], root=root)
+        stored = records.record_path(path, root=root)
+        source_stat = stored.lstat()
+        source_node = (source_stat.st_dev, source_stat.st_ino)
         identity = str(path)
-        if identity in identities:
+        if identity in sources or source_node in identities:
             raise TaskGraphError("duplicate authoritative record source")
-        identities.add(identity)
-        body = records.read_record(path)
+        identities.add(source_node)
+        body = records.read_record(path, root=root)
         total += len(body)
         if total > 16 * 1024 * 1024:
             raise TaskGraphError("aggregate record bodies exceed 16MiB")
@@ -402,19 +428,12 @@ def _load(manifest: dict) -> tuple[Path, tuple[RecordView, ...], dict[str, dict]
 
 @contextmanager
 def _project_lock(root: Path):
-    """项目统一 scratch 中的固定目录锁，避免与原记录父目录发布锁相互重入。
+    """沿用 Git 协调域；仅持锁执行机械准入，不在临界区等待宿主操作或模型。"""
+    from lib.task_pool import admission_lock
 
-    只在 claim/release 分配；不存资源台账。目录永久保留到项目 scratch 的协调清理，
-    不在退出时 unlink，避免另一进程打开新 inode 绕过旧锁。持锁仅做机械 helper，
-    原生宿主工具、模型等待和用户交互必须位于本临界区外。
-    """
     scope = Path(_git_identity(root, required=False))
-    info = records.scratch_workspace(scope)
-    base = Path(info["project_scratch_root"])
-    with records._scratch_base_directory(base) as parent:
-        with records._scratch_directory("admission-lock", parent=parent, create=True):
-            with directory_lock(base / "admission-lock", "dispatch-admission"):
-                yield str(scope)
+    with admission_lock(scope):
+        yield str(scope)
 
 
 def _recheck(views: tuple[RecordView, ...]) -> None:
@@ -440,7 +459,7 @@ def claim_target(receipt: dict) -> dict:
 
 def admission(command: str, manifest: dict, target: dict | None = None,
               receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
-              policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
+              prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
     """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
 
     claim 成功返回的 receipt 只关联原字节和原任务，不是宿主启动凭据。release 要求
@@ -528,13 +547,20 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         # 宿主只决定是否已为本次操作提供池内证据，核心仍持有准入锁、
         # 原件 CAS 和发布路径。旧记录无此证据时继续使用公开 helper。
         pool_operation = bool(claim_fields) if command == "claim" else verified_pool_release
-        if prototype_claim or pool_operation:
+        def claim_receipt(claimed_sha):
+            return {"schema_version": 1, "status": "claimed", "target": target,
+                    "prior_state": task["state"], "previous_sha256": view.sha256,
+                    "claimed_sha256": claimed_sha, **receipt_fields}
+
+        if prototype_claim or pool_operation or command == "claim" and prepare_claim is not None:
             if prototype_claim:
                 freeze_prototype(view.path, view.sha256)
             source = Path(view.path)
             body = records.read_record(source)
+            prepare = ((lambda sha: prepare_claim(claim_receipt(sha)))
+                       if command == "claim" and prepare_claim is not None else None)
             updated = publish_task_update(source, root, sources[view.path], body, view.sha256, patch,
-                                          pool_operation=True)
+                                          pool_operation=prototype_claim or pool_operation, prepare=prepare)
         else:
             updated = _helper(sources[view.path], root,
                               ["update", "--input", view.path, "--root", str(root), "--patch", "-",
@@ -544,10 +570,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             raise TaskGraphError("record helper did not publish the state transition; inspect original record")
         _sha(updated["sha256"])
         if command == "claim":
-            result = {"schema_version": 1, "status": "claimed", "target": target,
-                      "prior_state": task["state"], "previous_sha256": view.sha256,
-                      "claimed_sha256": updated["sha256"], **receipt_fields}
-            return result
+            return claim_receipt(updated["sha256"])
         return {"schema_version": 1, "status": "released", "target": target,
                 "sha256": updated["sha256"], "state": state}
 

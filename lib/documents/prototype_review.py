@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import copy
 import html
@@ -27,6 +27,7 @@ from lib.documents.prototype_targets import (inject_source_targets, check_contex
     json_bytes, review_id)
 # 文件交付入口沿用这里的 validate_docs 导出；评审使用额外要求唯一 docs 节的显式入口。
 from lib.project.validate_project_config import validate_docs as validate_docs, validate_explicit_docs
+from lib.platform_fs import user_storage_root
 from lib.task_sources import validate_task_source
 
 TOOL_ROOT = Path(__file__).resolve().parents[2]
@@ -277,18 +278,30 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
 
 
 def default_data_dir() -> Path:
+    return user_storage_root() / "prototype-reviews"
+
+
+def legacy_data_dir() -> Path:
+    """定位 3.1.3 的原型评审历史根；只访问调用方验证过的精确对象。"""
+    home = user_storage_root().parent
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/agent-workflow/prototype-reviews"
+        return home / "Library/Application Support/agent-workflow/prototype-reviews"
     xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local/share"
+    base = Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".local/share"
     return base / "agent-workflow/prototype-reviews"
+
+
+def review_data_dirs(data_dir=None) -> tuple[Path, ...]:
+    """显式隔离根不访问默认或历史数据；默认只识别两个精确来源。"""
+    if data_dir is not None:
+        return (Path(data_dir),)
+    return tuple(dict.fromkeys((default_data_dir(), legacy_data_dir())))
 
 
 def require_external_data_dir(root: str | Path, data_dir=None) -> None:
     """评审数据必须在项目外，显式测试目录也不能偷偷变成项目写入口。"""
-    selected = default_data_dir() if data_dir is None else Path(data_dir)
     project = Path(root)
-    if selected == project or selected.is_relative_to(project):
+    if any(selected.is_relative_to(project) for selected in review_data_dirs(data_dir)):
         raise ValueError("评审 data-dir 必须位于物理项目之外的用户级私有数据目录")
 
 
@@ -345,6 +358,29 @@ def _request_directory(context: dict, data_dir, *, create: bool):
         if request_fd >= 0: os.close(request_fd)
         if project_fd >= 0: os.close(project_fd)
         os.close(root_fd)
+
+
+@contextmanager
+def _optional_saved_directory(directory):
+    # 只将打开精确目录时的 ENOENT 视为未登记。进入目录后，缺少清单或载荷
+    # 属于损坏，不能悄悄回退到另一来源；链接和权限错误也不能视为不存在。
+    with ExitStack() as stack:
+        try:
+            handle = stack.enter_context(directory)
+        except workspace.ValidationError as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                raise
+            handle = None
+        yield handle
+
+
+def _read_saved_review(read, data_dir):
+    values = [value for directory in review_data_dirs(data_dir) if (value := read(directory)) is not None]
+    if not values:
+        raise FeedbackError("没有找到精确的历史评审修订")
+    if any(value != values[0] for value in values[1:]):
+        raise FeedbackError("当前与历史评审记录冲突；请核对原件")
+    return values[0]
 
 
 @contextmanager
@@ -493,44 +529,56 @@ def _check_bundle(request_fd: int, context: dict, *, expected: dict[str, bytes] 
         os.close(fd)
 
 
+def _read_bundle(identity, data_dir, *, context=None, expected=None, source_files=None, navigation=None):
+    with _optional_saved_directory(_request_directory(identity, data_dir, create=False)) as request:
+        if request is None:
+            return None
+        _, request_fd = request
+        try:
+            os.stat(identity["review_id"], dir_fd=request_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if context is None:
+            fd = _child(request_fd, identity["review_id"], create=False)
+            try:
+                manifest = _closed_json(_read_at(fd, "manifest.json", MAX_MANIFEST_BYTES))
+            finally:
+                os.close(fd)
+            if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "context", "files"}
+                    or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 4):
+                raise FeedbackError("短引用仅允许已有格式4评审包")
+            context = check_context(manifest["context"], compact_source="offline")
+            if any(context[key] != identity[key] for key in identity):
+                raise FeedbackError("短引用与当前项目或不可变包来源不匹配")
+        return _check_bundle(request_fd, context, expected=expected, source_files=source_files, navigation=navigation)
+
+
 def validate_bundle(context: dict, *, data_dir=None, source_files=None, navigation=None, format_version=None) -> dict:
     if review_id(context) != context["review_id"]:
         raise ValueError("评审内容身份不匹配")
-    with _request_directory(context, data_dir, create=False) as (_, fd):
-        manifest = _check_bundle(fd, context, source_files=source_files, navigation=navigation)
-        if format_version is not None and manifest["schema_version"] != format_version:
-            raise ValueError("反馈版本与不可变包格式不匹配")
-        return manifest
+
+    def read(directory):
+        return _read_bundle(context, directory, context=context, source_files=source_files, navigation=navigation)
+
+    manifest = _read_saved_review(read, data_dir)
+    if format_version is not None and manifest["schema_version"] != format_version:
+        raise ValueError("反馈版本与不可变包格式不匹配")
+    return manifest
 
 
 def resolve_review_reference(root: str | Path, reference: dict, *, data_dir=None) -> dict:
-    """只在当前真实项目的精确 request/review 目录读取既有新包上下文。
-
-    短引用不携带路径，也不允许扫描或绑定 latest。先用既有 no-follow、属主、
-    普通唯一文件及大小边界读取清单，再执行整包核验；完整 context 永不接受
-    浏览器回退。调用方还必须重读项目来源并按原装配算法对照全部派生字节。
-    """
+    """短引用只定位当前项目 request/review 的精确对象，不允许扫描或绑定 latest。"""
     from lib.documents.prototype_handoff import check_review_reference
+
     reference = check_review_reference(reference)
     require_external_data_dir(root, data_dir)
     project = Path(root)
     if not project.is_absolute() or ".." in project.parts or "\\" in str(project):
         raise FeedbackError("项目根必须是无父跳转的实际绝对目录")
     identity = {"project_id": project_id(project), **reference}
-    with _request_directory(identity, data_dir, create=False) as (_, request_fd):
-        fd = _child(request_fd, reference["review_id"], create=False)
-        try:
-            manifest = _closed_json(_read_at(fd, "manifest.json", MAX_MANIFEST_BYTES))
-        finally:
-            os.close(fd)
-        if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "context", "files"}
-                or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 4):
-            raise FeedbackError("短引用仅允许已有格式4评审包")
-        context = check_context(manifest["context"], compact_source="offline")
-        if any(context[key] != identity[key] for key in identity):
-            raise FeedbackError("短引用与当前项目或不可变包来源不匹配")
-        _check_bundle(request_fd, context)
-        return context
+
+    # 调用方仍须独立重读项目来源，并使用原包的装配规则对照派生字节。
+    return _read_saved_review(lambda directory: _read_bundle(identity, directory), data_dir)["context"]
 
 
 def _assemble_v2(context: dict, files: dict[str, bytes], tools: dict[str, bytes], navigation: list[dict]) -> dict[str, bytes]:
@@ -610,7 +658,14 @@ def publish_bundle(context: dict, files: dict[str, bytes], tools: dict[str, byte
     manifest = {"schema_version": 4, "context": context, "files": [
         {"path": path, "size": len(body), "sha256": digest(body)} for path, body in sorted(assembled.items())]}
     assembled["manifest.json"] = json_bytes(manifest)
-    with _request_directory(context, data_dir, create=True) as (path, fd), _lock(fd):
+    current_dir, *legacy_dirs = review_data_dirs(data_dir)
+    with _request_directory(context, current_dir, create=True) as (path, fd), _lock(fd):
+        # 有历史原件时由本次真实源装配验证。只发布内容一致的不可变包，
+        # 保留旧位置和绝对链接。中断留下的暂存目录不会成为有效修订。
+        for directory in legacy_dirs:
+            previous = _read_bundle(context, directory, context=context, expected=assembled)
+            if previous is not None and previous != manifest:
+                raise FeedbackError("当前与历史评审记录冲突；请核对原件")
         try:
             os.stat(context["review_id"], dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:

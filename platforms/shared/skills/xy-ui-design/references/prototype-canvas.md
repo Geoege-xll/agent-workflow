@@ -18,15 +18,24 @@ branches, or add confirmation.
   没有目录、持久浏览模式或开发说明。两页读取同一物理原稿，复用画布组件，各自保留相机和交互状态。
   新项目不生成额外导航 index、不复制通用工具；既有业务首页和未知文件不得按名称删除。
   历史 `prepare` 及 feedback 2／3／4 包独立保留原 index、资产和消费语义。
-- For new pages, resolve `templates/prototype/page.html` through the current physical plugin's
-  resource entry, and reuse the project's compatible `prototype.css` when present. Do not activate missing tool dependencies in the bare template; Codex 与 Claude Code 的 prepare-delivery 在首个业务脚本之前插入固定相对 entry 标签，并准备受管 `.xy-prototype-entry` 链接及精确忽略项。通用资源留在中央工具中，不持久化第二份业务 HTML。 Create only authorized page/business-style paths. Preserve the
+- 新建具体页前，从当前宿主已验证的物理插件调用固定只读入口：
+
+  ```text
+  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" prototype-templates locate
+  ```
+
+  只有 `status: ready` 时才读取本次返回的 `assets`。以其中的 `page.html` 为新页起点，
+  `prototype.css` 提供同版基础样式；项目中已有的兼容 `prototype.css` 优先。需要新建本地基础样式时，
+  仅在相应路径已有写权限时使用返回的 CSS，保留项目内的相对链接。两份模板均从同一次定位消费，
+  核对本次物理插件来源、版本和成对摘要。若返回 `not_provisioned`，请 PM 用同源入口准备后重试；
+  非零退出时交回具体错误。裸模板保持独立可开；按交付分支准备适用工具。Codex 与 Claude Code 的 prepare-delivery 在首个业务脚本之前插入固定相对 entry 标签，并准备受管 `.xy-prototype-entry` 链接及精确忽略项。通用资源留在中央工具中，不持久化第二份业务 HTML。 Create only authorized page/business-style paths. Preserve the
   unified page header, `.prototype-stage`, `.prototype-frame`, product slot
   `data-prototype-page-content`, and bottom page contract. Fill in page information and explanations
   and set `data-prototype-platform` and `data-prototype-display`; Web defaults to `responsive`, while
   iOS/PC uses `fixed` with `--prototype-frame-width` and `--prototype-frame-height`. Replace placeholder
   content and complete the contract; template explanations are not project facts. If existing shared
   CSS lacks shell styles, add only missing `--prototype-*` presentation tokens and supporting shell
-  rules from the runtime template CSS after confirming explicit write authority; do not overwrite
+  rules from the located template CSS after confirming explicit write authority; do not overwrite
   product styles with an entire file. Without write authority, return to the PM to adjust current
   scope. Top-of-page layout explanations, actual display mode/dimensions, and contract records must agree.
 - Arrange each concrete HTML vertically: current page name and compact summary

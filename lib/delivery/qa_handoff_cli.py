@@ -110,6 +110,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--input", type=Path, help="JSON file; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--host", choices=HOSTS, help="Native terminal envelope host; extract only")
     parser.add_argument("--task-pack", type=Path, help="required current self-contained QA task pack; schema accepts none")
+    parser.add_argument("--summary", action="store_true",
+                        help="validate a saved handoff and return its outcome and file reference")
     return parser
 
 
@@ -891,6 +893,8 @@ def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference:
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
+    if args.summary and (args.command != "validate" or args.input is None):
+        parser.error("--summary requires validate with an original --input file")
     if args.command == "schema":
         if args.input is not None or args.host is not None or args.task_pack is not None:
             parser.error("schema does not accept --input, --host or --task-pack")
@@ -920,6 +924,10 @@ def main() -> int:
         # 三个入口共用 schema 2 校验，extract 保留内层附加字段。过深的 JSON 即使
         # 通过了解析也可能无法重新编码，必须在写出任何成功结果前拒绝该类输入。
         result = {"status": "valid"} if args.command == "validate" else payload
+        if args.summary:
+            # 先校验完整包及回执，再返回决策和原件定位。有效的 FAIL 仍表示审查未通过。
+            result.update(audit_result=payload["audit_result"], handoff=str(args.input.absolute()),
+                          task_pack_sha256=reference["task_pack_sha256"])
         response = json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False,
                               separators=(",", ":") if args.command == "compose" else None)
         if args.command == "compose" and len(response.encode("utf-8")) + 1 > MAX_HANDOFF_BYTES:

@@ -138,13 +138,11 @@ pool() {
     helper --project "$project_root" lib/task_pool_cli.py "$1" \
     --root "$project_root" --pm-id "$pm_id" "${@:2}"
 }
-pool view
-pool view --query '导出报表'
 ```
 
 - 首次派出任何原生任务，包括独立原型，都从下方池入口办理。普通非 UI 的 Light 修复可以直接取[完整单包示例](#light-non-ui-pack)填写。仅原型原件为 schema 2 的 Light 单包，顶层 `request_scope: prototype_only`，任务为 `xy-uiux / design_ui / writer`，采用 `requirements_approved`、已明确的方案及适配器内精确原型路径。多个独立原型分别保留单包；需维护真实任务依赖的现有 Full 图继续作权威原件。
 - 用户只讨论 B 时直接讨论。需要了解已有工作时用只读 `view`。仅在用户委托了实际交付并已得到原 Light 包或 Full 图时，PM 用 `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'` 登记该原件。已有活动委托也按手头已知的原件逐项登记；保存原路径到归档。初次登记与查询均不等于用户批准实施。
-- 主会话恢复时先 `pool view`，按用户描述和当前上下文用 `--query` 缩小范围。返回的行给出标题、目标、请求、任务、原路径、当前状态和 SHA。PM 自己取这些字段。多个候选会导致不同操作时，用事项描述让用户辨认。目标缺失、损坏或版本变化时先核实，不能拿先前的状态或另一个同名任务替代。
+- 主会话恢复时按用户描述和当前上下文用 `--query` 缩小范围。按[任务池观测与回执](runtime-records.md#task-pool-observation)定位当前状态，核对完整回执或原件再使用标题、任务、当前 SHA 等事实。多个候选会导致不同操作时，用事项描述让用户辨认。目标缺失、损坏或版本变化时先核实，不能拿先前的状态或另一个同名任务替代。
 - 已登记的原图新增任务成员后，用该图最新 SHA 再次 `register`，让新成员参与恢复与准入。普通进度或合同更新仍从原件直接回读。若返回的 `errors` 表明某条原件或绑定失效，先恢复它，再按全池计算资源。
 - 已知具体任务和当前 SHA 时，直接用下面的 `pool claim` 传入项目线程／写者上限及本轮实际宿主可用量。需要挑选候选或解释等待原因时，才用相同容量执行 `pool view`。全池已登记工作一起参与既有准入，`--query` 只筛选展示。用户问进度或修改 A 时，独立获准的 B 仍可按自己的条件开始；路径、语义锁或容量冲突要说明等待原因。
 
@@ -155,7 +153,25 @@ pool claim --register --title "$title" --record "$record" --request-id "$request
   --expect-sha256 "$record_sha" "${capacity[@]}" > "$claim_receipt"
 ```
 
-将领取命令的完整 JSON 输出保留在既有请求 scratch 的 `$claim_receipt`。首次 `--register` 显式登记并以全池检查占用；资源不足时保留已登记的待派委托。已有登记也可省略该选项。领取成功后用 `task_graph_cli.py task --input "$record"` 导出当前包（独立仅原型追加 `--pm-id "$pm_id"`，Full 图追加 `--task-id "$task_id"`），仅向对应宿主实例交付该包。创建成功后立即运行 `pool bind --receipt "$claim_receipt" --host "$host" --agent-id "$native_id"`。多个并行结果分别使用自己的领取回执与返回 ID。宿主结果未知时保留占用，回查实际创建结果；不能用别名代替 ID。修改和撤回则使用[原记录操作](runtime-records.md#任务池中的修改撤回和停止)。PM 向用户说明哪些修改已生效、哪些正在等宿主回执。主会话收到后续消息、运行中 Worker 收到补充、停机确认和唤醒都取决于该次宿主会话实际提供的能力。任务池只在命令运行时读取或登记；宿主未送达的消息不能作为任何一次改版或停机的依据。
+将领取命令的完整 JSON 输出保留在既有请求 scratch 的 `$claim_receipt`。首次原生调用按相应宿主交付完整当前包。首次 `--register` 显式登记并以全池检查占用；资源不足时保留已登记的待派委托。已有登记也可省略该选项。领取成功后，AGY 首发使用同包宿主说明的 `pool handoff` 生成原样 Prompt。其他宿主按[交付当前任务包](#deliver-current-task-pack)导出并交付。创建成功后立即运行 `pool bind --receipt "$claim_receipt" --host "$host" --agent-id "$native_id"`。多个并行结果分别使用自己的领取回执与返回 ID。宿主结果未知时保留占用，回查实际创建结果；不能用别名代替 ID。修改和撤回则使用[原记录操作](runtime-records.md#任务池中的修改撤回和停止)。PM 向用户说明哪些修改已生效、哪些正在等宿主回执。主会话收到后续消息、运行中 Worker 收到补充、停机确认和唤醒都取决于该次宿主会话实际提供的能力。任务池只在命令运行时读取或登记；宿主未送达的消息不能作为任何一次改版或停机的依据。
+
+<a id="deliver-current-task-pack"></a>
+
+### 交付当前任务包
+
+独立任务按需启用新实例。全新实例接收完整当前 schema 2 包，包括任务、适用标准、有效批准、适用的 UI 权威和必要证据定位。采用 `fresh`、
+`handoff_only`，用宿主支持的一种方式交付。原生 Prompt 已含完整包时直接使用该正文。
+已经有本次任务的交接位置且接收方可读取文件时，PM 按[导出当前完整包](runtime-records.md#export-a-complete-changed-task-pack)
+用 `task --output` 保存完整包并交付准确路径及 SHA-256。发送方使用短导出回执，由接收方读完整包。
+宿主要求固定 Prompt 时原样发送。文件交接不可用时沿用宿主支持的完整包传输。
+包外如需简短说明，只写当前有效授权或批准、受影响项、下一步和真实阻塞。接收方独立核对当前授权、
+适用标准及关键证据的原件，依[按当前合同读取长文](runtime-records.md#完整读取必需长文)补齐所需依据。
+
+同一已绑定实例续办且任务合同未变时，仅发送新增变化、下一步、实际阻塞及可读取的当前有效证据定位。
+同一物理来源、同一版本的完整适用内容仍在该实例可用时直接复用。缺失、受截断、压缩后不可用、
+来源或版本改变时补齐所需范围。显式全文与重读要求照常。任务合同实质修订时（如范围、批准、标准或验收变化），
+引用或交付完整当前包，按[修订与接收回执](runtime-records.md#任务池中的修改撤回和停止)确认原实例接收的版本。
+首发或后续绑定的不同 QA 包各自完整交付，已有有效证据可按来源定位复核。
 
 ### 直接提供原记录清单的既有入口
 
@@ -233,8 +249,9 @@ a `schema_version: 2` single pack whose `task` retains current `state`, with `wo
 normalized `module` (root is `.`), `role`, stable `agent_alias`, `instance_policy: fresh` and
 `context_policy: handoff_only`. Current goal/scope, code/workspace basis, applicable standards, trusted
 authorization sources, acceptance/necessary evidence and unresolved items must be complete. Packs cannot
-carry full PM/sibling conversations; new instances do not inherit parent history. 接收方依照本包的受控范围独立读完所需规范。 Actual native arguments follow only current-host details. Declaring
-handoff_only does not prove runtime isolation was tested.
+carry full PM/sibling conversations; new instances do not inherit parent history. Use the
+[current pack delivery](#deliver-current-task-pack) and the current host's actual native arguments.
+Declaring handoff_only does not prove runtime isolation was tested.
 
 Ordinary Light UI copy still uses production_ui＋existing UI-Conformance, design_delta:none,
 prototype_policy:not_applicable, current resolved/frozen design_authority_refs and engineering/design
@@ -462,20 +479,13 @@ this reference creates no separate instance-state source.
    Writer adds `standards-conformance` as a mandatory base audit surface.
 
    Each task carries workflow_level, module, role, agent_alias, instance_policy: fresh and
-   context_policy: handoff_only. Native dispatch supplies only the current task shell and necessary standards,
-   approval/UI authority, without full PM/sibling conversations or a parent-history fork. Independent tasks
-   use new instances; only short rework of the same task may reuse one.
+   context_policy: handoff_only. Follow [current pack delivery](#deliver-current-task-pack) for
+   native launch, same-instance follow-up and required reading.
 
-   Include a brief reporting/reading instruction in every worker and QA task pack: report completion
-   and blockers to PM, give meaningful milestones for long work, and answer progress requests at a
-   safe work boundary without restarting the task. Return completed/current work, blockers and the
-   next step, not raw history. Use only an available, authorized parent-reporting channel.
-   Reuse material already fully read and still current in that Agent's available context; recover
-   missing/changed parts as needed. Each Agent still reads its applicable standards independently.
-   Honor explicit host/Skill reread requirements. 独立读完选中的 Skill 入口及明确要求全文的材料；定向引用读完适用条款、例外及必要上下文。长文按需分段补齐，避免批量输出截断。 When the host can read
-   complete Task Pack files, hand off the exact file reference, SHA and brief change summary; the recipient
-   must read the complete current pack. Otherwise send the complete pack through a supported channel,
-   not just deltas. No new report file is needed.
+   Include a brief reporting instruction in every Worker and QA pack. Report completion and blockers
+   to PM, give meaningful milestones for long work, and answer a progress request at a safe work
+   boundary with current work, blockers and the next step while continuing the task. Use an available
+   authorized parent-reporting channel and keep original evidence accessible.
 9. Read `orchestration` limits from `project.yaml` and observe capacity using the current host's actual
    running/open-thread accounting. Create on demand, without prewarming all aliases or launching instances
    merely to fill capacity. Reserve capacity for necessary QA/integration. One path has one writer. Run

@@ -799,7 +799,7 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
             for field in SHA_FIELDS:
                 reference = request[field]
                 path = Path(reference["path"])
-                if path.samefile(target) or records.digest(records.read_record(path)) != reference["sha256"]:
+                if records.same_record(path, target) or records.digest(records.read_record(path)) != reference["sha256"]:
                     raise TaskGraphError("new request QA receipt requires unchanged independent evidence")
             if is_full_reviewer(task):
                 # 锁内按发布前权威图重走一次完整验收。只比较文件摘要无法发现读取与
@@ -815,7 +815,7 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
         for field in SHA_FIELDS:
             reference = receipt[field]
             path = Path(reference["path"])
-            if path.samefile(target) or records.digest(records.read_record(path)) != reference["sha256"]:
+            if records.same_record(path, target) or records.digest(records.read_record(path)) != reference["sha256"]:
                 raise TaskGraphError("new Foundation receipt requires unchanged independent evidence")
         if not valid_receipt(current, task, root=root):
             raise TaskGraphError("Foundation changed before receipt publication")

@@ -42,6 +42,8 @@ HELPERS = frozenset({
     "plugins/project_context.py",
 })
 
+PROTOTYPE_TEMPLATE_SOURCES = ("templates/prototype/page.html", "templates/prototype/prototype.css")
+
 
 def _file(relative: str) -> Path:
     """只接受规范的包内路径；禁止软链、父目录跳转和跨源包读取。"""
@@ -75,8 +77,8 @@ def _canonical_manifest_files(source: dict) -> dict:
     return source["files"]
 
 
-def _selected_bootstrap_bytes(relative: str) -> bytes:
-    """只读固定的发行清单或 Python 源文件，供导入精选读取器之前的来源校验。"""
+def _package_bootstrap_bytes(relative: str) -> bytes:
+    """读固定发行清单或代码与资源，返回可直接核验摘要的同一次打开的字节。"""
     # 此处不能依赖尚未校验的 selected_skills.read_regular。沿用包路径边界，
     # 在同一打开文件上拒绝软硬链接、特殊节点和超额内容，避免预检触发挂起或外部读取。
     budget = 16 * 1024 * 1024
@@ -84,12 +86,12 @@ def _selected_bootstrap_bytes(relative: str) -> bytes:
     with os.fdopen(os.open(_file(relative), flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("selected skill bootstrap source must be a single-link regular file: " + relative)
+            raise ValueError("package bootstrap source must be a single-link regular file: " + relative)
         if info.st_size > budget:
-            raise ValueError("selected skill bootstrap source exceeds read budget: " + relative)
+            raise ValueError("package bootstrap source exceeds read budget: " + relative)
         body = stream.read(budget + 1)
         if len(body) > budget:
-            raise ValueError("selected skill bootstrap source exceeds read budget: " + relative)
+            raise ValueError("package bootstrap source exceeds read budget: " + relative)
         return body
 
 
@@ -104,8 +106,8 @@ def _selected_read_verifier(*extra_sources: str) -> Callable[[str, str], None]:
             result[key] = value
         return result
 
-    source = json.loads(_selected_bootstrap_bytes("workflow-sources.json"), object_pairs_hook=unique_object)
-    metadata = json.loads(_selected_bootstrap_bytes("sources.json"), object_pairs_hook=unique_object)
+    source = json.loads(_package_bootstrap_bytes("workflow-sources.json"), object_pairs_hook=unique_object)
+    metadata = json.loads(_package_bootstrap_bytes("sources.json"), object_pairs_hook=unique_object)
     workflow_files = _canonical_manifest_files(source)
     if (not isinstance(metadata, dict) or type(metadata.get("schema_version")) is not int
             or metadata["schema_version"] != 1 or metadata.get("product") != "workflow-core"
@@ -125,7 +127,7 @@ def _selected_read_verifier(*extra_sources: str) -> Callable[[str, str], None]:
     for relative in ("plugins/source_pack.py", "lib/__init__.py", "lib/skills/__init__.py",
                      "lib/skills/selected_skills.py", "lib/skills/role_skills.py", "product/__init__.py",
                      "product/command_identity.py", "product/command_identity.json", *extra_sources):
-        verify_digest(relative, hashlib.sha256(_selected_bootstrap_bytes(relative)).hexdigest())
+        verify_digest(relative, hashlib.sha256(_package_bootstrap_bytes(relative)).hexdigest())
     from product.command_identity import load_identity
     if metadata.get("plugin_name") != load_identity(ROOT)["plugin_name"]:
         raise ValueError("unsupported selected skill package provenance")
@@ -199,10 +201,104 @@ def _dispatch_preferences(args) -> int:
     return runpy.run_path(str(entry))["main"](arguments)
 
 
+def _shared_resource_provenance(metadata: dict) -> tuple[str, Callable[[str], str]]:
+    source_files = metadata["source_files"]
+    payload = metadata["payload_sha256"]
+    manifest = _package_bootstrap_bytes("workflow-sources.json")
+    if (not isinstance(source_files, dict)
+            or payload.get("workflow-sources.json") != hashlib.sha256(manifest).hexdigest()):
+        raise ValueError("shared resource package provenance is missing or inconsistent")
+    canonical = _canonical_manifest_files(json.loads(manifest))
+
+    def source_digest(relative: str) -> str:
+        digest = canonical.get(relative)
+        if digest is None or source_files.get(relative) != digest or payload.get(relative) != digest:
+            raise ValueError("shared resource package source digest mismatch: " + relative)
+        return digest
+
+    version_bytes = _package_bootstrap_bytes("product/PLUGIN_VERSION")
+    if hashlib.sha256(version_bytes).hexdigest() != source_digest("product/PLUGIN_VERSION"):
+        raise ValueError("shared resource package version digest mismatch")
+    version = version_bytes.decode("ascii").strip()
+    if metadata["plugin_version"] != version:
+        raise ValueError("shared resource package version mismatch")
+    return version, source_digest
+
+
+def _read_shared_document_rule(logical_path: str, metadata: dict) -> tuple[Path, bytes] | None:
+    from lib.documents.prototype_templates import DOCUMENT_RESOURCE_GROUPS, read_document_rule
+
+    rules = DOCUMENT_RESOURCE_GROUPS["standards"]
+    if logical_path not in rules:
+        return None
+    # helper 已校验当前物理包的原样来源和发行载荷。续页用三份清单中的固定摘要
+    # 定位同版本槽，只打开共享组内选中的规则正文作为分页来源。
+    version, source_digest = _shared_resource_provenance(metadata)
+    return read_document_rule(logical_path, version, {relative: source_digest(relative) for relative in rules})
+
+
+def _shared_resources(command: str, *, provision: bool, group: str | None = None) -> int:
+    _execution_context(None)
+    sys.dont_write_bytecode = True
+    metadata = verify()
+    version, source_digest = _shared_resource_provenance(metadata)
+
+    def source_bytes(relative: str) -> bytes:
+        # 发布使用本次即读即验的字节，不能从项目、历史槽或其他宿主包取备用资源。
+        body = _package_bootstrap_bytes(relative)
+        if hashlib.sha256(body).hexdigest() != source_digest(relative):
+            raise ValueError("shared resource package source digest mismatch: " + relative)
+        return body
+
+    source_bytes("lib/documents/prototype_templates.py")
+    from lib.documents.prototype_templates import DOCUMENT_RESOURCE_GROUPS, resolve_resources
+
+    receipt = {"plugin_root": str(ROOT), "host": metadata["host"], "plugin_version": version}
+    if command == "prototype-templates":
+        templates = {PurePosixPath(path).name: source_bytes(path) for path in PROTOTYPE_TEMPLATE_SOURCES}
+        result = resolve_resources("templates", "prototype", version, templates, provision=provision)
+        receipt.update(pair_sha256=result.pop("sha256"), **result)
+    else:
+        # 只准备本阶段显式选择的一组；兼容不指定组时聚合定位或准备原有两组。
+        selected = {group: DOCUMENT_RESOURCE_GROUPS[group]} if group is not None else DOCUMENT_RESOURCE_GROUPS
+        groups = {
+            namespace: {PurePosixPath(path).name: source_bytes(path) for path in relatives}
+            for namespace, relatives in selected.items()
+        }
+        results = {
+            namespace: resolve_resources(namespace, "docs", version, assets, provision=False)
+            for namespace, assets in groups.items()
+        }
+        for namespace, relatives in selected.items():
+            result = results[namespace]
+            if provision and result["status"] != "ready":
+                result = resolve_resources(namespace, "docs", version, groups[namespace], provision=True)
+                results[namespace] = result
+            paths = result.setdefault("assets", {})
+            for relative in relatives:
+                asset = paths.setdefault(PurePosixPath(relative).name, {"sha256": source_digest(relative)})
+                asset.update(logical_path=relative, source_path=str(ROOT / relative))
+        receipt.update(status="ready" if all(result["status"] == "ready" for result in results.values())
+                       else "not_provisioned", **results)
+    print(json.dumps(receipt))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(ROOT))
     argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv and argv[0] in ("prototype-templates", "document-resources"):
+            command, *arguments = argv
+            if arguments[:1] not in (["locate"], ["provision"]):
+                raise ValueError(command + " requires exactly locate or provision")
+            group = None
+            if command == "document-resources" and arguments[1:] in (["templates"], ["standards"]):
+                group = arguments[1]
+            elif len(arguments) != 1:
+                raise ValueError(command + " requires exactly locate or provision"
+                                 + (" and may select templates or standards" if command == "document-resources" else ""))
+            return _shared_resources(command, provision=arguments[0] == "provision", group=group)
         # 本命令无需从未经验证的身份模块解析 Playwright 命令名。先绑定分页实际
         # 使用的来源，其他子命令继续走原有解析和全量验证入口。
         if argv[:2] in (["selected-skills", "read"], ["selected-skills", "query"]):
@@ -214,13 +310,15 @@ def main(argv: list[str] | None = None) -> int:
         from product.command_identity import load_identity
         identity = load_identity(ROOT)
         playwright_command = next(name for name, original in identity["skill_aliases"].items() if original == "playwright-cli")
-    except (ValueError, OSError, StopIteration) as exc:
+    except (ValueError, OSError, KeyError, StopIteration) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     resource = commands.add_parser("resource", help="locate a verified packaged resource")
     resource.add_argument("path")
+    commands.add_parser("prototype-templates", help="locate or provision the verified official HTML/CSS pair")
+    commands.add_parser("document-resources", help="locate or provision verified Markdown templates or standards")
     selected = commands.add_parser("selected-skills", help="check, diagnose, read or query the bundled selected resources")
     selected.add_argument("arguments", nargs=argparse.REMAINDER)
     playwright = commands.add_parser(playwright_command, help="run the fixed bundled Playwright CLI; doctor reports readiness")
@@ -274,6 +372,9 @@ def main(argv: list[str] | None = None) -> int:
         os.chdir(project)
         sys.path.insert(0, str(ROOT))
         sys.argv = [str(_file(args.path)), *args.arguments]
+        if args.path == "lib/documents/context_read.py":
+            from lib.documents.context_read import main as context_read
+            return context_read(shared_rule_reader=lambda logical: _read_shared_document_rule(logical, metadata))
         # 以原包名运行，保留lib内部相对导入。run_path不会像真正脚本进程那样
         # 加入脚本目录，容易误入旧平铺import分支；模块入口保持原有包语义。
         runpy.run_module(args.path[:-3].replace("/", "."), run_name="__main__", alter_sys=True)

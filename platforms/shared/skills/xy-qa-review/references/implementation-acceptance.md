@@ -14,6 +14,10 @@ inheriting/copying PM or sibling conversations.
 按验证项定位已安装的 `xy-build-verify/references/verification-scope.md`，核对涉及的构建运行、证据有效性、补测或停止条件。
 Independently inspect source, command argv, exit codes, relevant output, complete-log references and
 evidence freshness; reuse valid implementer evidence without automatically repeating all tests.
+Use the reported assertion, exit code and exact log reference to locate the necessary original evidence.
+Open relevant lines plus context for failures, stale claims or unclear coverage; inspect the complete
+log when required to establish the outcome. Preserve independently readable original bytes and do
+not copy successful logs into the QA handoff.
 逐条对照命令消费的输入与现行变更。有 `verification_commands[].inputs` 基线时，
 核实清单是否覆盖真实依赖、当时的日志及环境是否仍适用，另查本轮受影响目标的实际编译和加载结果。
 Preserve mandatory checks and require current build/compile and runnable-result evidence appropriate

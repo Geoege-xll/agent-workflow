@@ -39,15 +39,11 @@ Light first assesses the current goal, risk, scope, and implementer, dispatching
 
 <a id="writer-completion"></a>
 
+首次从 3.1.3 接续时，旧交接文件仍可用期间由真实父会话运行 `pool recover`。App 或 CLI 可在专用临时文件清理后，用 `pool claim-receipt` 凭 `record`、请求 ID、任务 ID 重取本次未绑定回执并继续现有 handoff。保持同一项目、父会话与原记录定位，照常核对真实 App 或 CLI 的派发标记和创建回执。
+
 ### Writer 验证结果回写
 
-App 或 CLI 收到已经登记的 `task_type: writer` 的交付时，由登记原件的 PM 核对原生结果。以真实父会话 UUID 和请求 ID 查看当前任务池：
-
-```text
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py view --root "<project-root>" --pm-id "antigravity:<parent-uuid>" --query "<request-id>"
-```
-
-确认原生 Inbox 或结果来自该行 `agent_ref`，并核对实际构建、运行或其他适用检查的命令、退出码和完整日志。结果须覆盖原件的当前范围和版本。单包 `prototype_only` 的 `xy-uiux` 也是 Writer，须核对成功的静态校验和页面依赖指纹。只有这些检查都达到现有要求，才以 PM 身份登记。将当前行的原件、SHA 和任务身份传给以下命令，同时提供原生结果定位和本次核定的一行验证证据摘要：
+App 或 CLI 收到已经登记的 `task_type: writer` 的交付时，由登记原件的 PM 核对原生结果。按[任务池观测与回执](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation)查看当前任务，使用真实 `--pm-id antigravity:<parent-uuid>` 和请求 ID 作为查询参数。从当前完整回执或原件核对任务身份、SHA 和绑定，再确认原生 Inbox 或结果来自该 `agent_ref`，并核对实际构建、运行或其他适用检查的命令、退出码和完整日志。结果须覆盖原件的当前范围和版本。单包 `prototype_only` 的 `xy-uiux` 也是 Writer，须核对成功的静态校验和页面依赖指纹。只有这些检查都达到现有要求，才以 PM 身份登记。将当前行的原件、SHA 和任务身份传给以下命令，同时提供原生结果定位和本次核定的一行验证证据摘要：
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py complete-writer --root "<project-root>" --pm-id "antigravity:<parent-uuid>" --record "<record>" --request-id "<request-id>" --task-id "<task-id>" --expect-sha256 "<record-sha256>" --agent-id "<bound-child-uuid>" --verification-exit-code 0 --source "<native-result-reference>" --evidence "<accepted-build-verification-with-log-reference>"
@@ -135,7 +131,7 @@ tool is available, declare `idle_followup` for the same task/ID. Killed agents c
 Target-session delivery, wait wakeup, A's continuity, idle followup and parent-final/cancellation lifecycle
 remain separate runtime checks; documentation/configuration/version probes cannot make them verified.
 
-Dispatch only current schema_version: 2 single-task packs: task, applicable standards_contract, and necessary approval/UI evidence. Stable agent_alias binds project-relative module and canonical role; instance_policy: fresh and context_policy: handoff_only forbid complete PM/sibling history copies. Invoke invoke_subagent on demand for each independent task, obtaining a new ID with a self-contained current-task initial Prompt. 接收方独立读完当前任务包、选中的 Skill 入口及明确要求全文的材料，其余依受控范围读完适用条款和必要上下文。 If native independent initial context cannot be proven, report a blocker without falling back to a parent-history fork, precreating instances, or filling platform capacity.
+Use [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for native dispatch and follow-up. Use `invoke_subagent` with the exact first `pool handoff` Prompt below. It carries `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`. Record the native ID returned for that task. If the host cannot establish independent initial context, report that blocker.
 
 Continuous same-task implementation, recent short rework, and same-round Reviewer delta checks may follow up to the original ID. After the feedback window, PM acceptance, and necessary verification/QA, first protect temporary-worktree results, unique logs, and necessary evidence, then use the currently exposed authorized native termination capability. Official kill removes temporary worktrees and prevents recovery while retaining historical transcripts; never kill before retrieving the only delivery, or claim permanent history deletion. Without native capabilities such as manage_subagents kill, or if invocation fails, only record agent_retired and prohibit continuation, with native termination unconfirmed; do not claim destruction, context clearing, or thread-capacity release. Retirement releases no still-running task locks. Observe running/open-thread counts separately under actual host definitions; under pressure reclaim accepted instances with sufficient handoff first, retain executing instances, undelivered evidence, and necessary reviewers, and reserve later necessary QA/integration capacity. resume/compact is not prepareForReuse; create no Agent pool, runner, daemon, or second state machine.
 
@@ -155,7 +151,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 
 CLI 1.5.13 的原生记录以单个 `invoke_subagent` 配对紧邻的创建回执。App 2.34.0 实际还会先调用 `update_steps`，或依次调用 `update_steps`、`update_focus`，然后在同一批仅调用一次 `invoke_subagent`。绑定按记录顺序核对这些状态工具的每条完整 `OK` 和紧邻的创建回执。[官方子代理说明](https://antigravity.google/docs/subagents?app=cli)和[官方 Hook 协议](https://antigravity.google/docs/hooks/)。
 
-PM queries `continuation --host antigravity --observed-state <current-observation>`; only currently exposed authorized native follow-up/wait tools may execute its advice. Cancelled, unknown, invalid, or cross-host states block automatic continuation; still hand off the complete Task Pack/scope. Retirement prohibits continuation; absent capabilities do not justify a custom runner, daemon, MCP, or replacement Reviewer. AGY native cumulative usage retains an unknown initial baseline, last_cumulative, and observed_delta rather than summing each record.
+PM queries `continuation --host antigravity --observed-state <current-observation>`. Only currently exposed authorized native follow-up/wait tools may execute its advice. For an eligible same-instance continuation, apply the shared handoff rule above. Cancelled, unknown, invalid, or cross-host states block automatic continuation. Retirement prohibits continuation; absent capabilities do not justify a custom runner, daemon, MCP, or replacement Reviewer. AGY native cumulative usage retains an unknown initial baseline, last_cumulative, and observed_delta rather than summing each record.
 
 See `xy-qa-review/references/inputs.md` for structured QA output: when supported, use `--json-schema <schema-json>` in the same authorized invocation, then `qa_handoff_cli.py extract --host antigravity --input <native-result.json> --task-pack <current-qa-pack.json>`. Missing optional usage is not a QA gate.
 

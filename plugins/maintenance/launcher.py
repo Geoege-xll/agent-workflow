@@ -11,9 +11,12 @@ import re
 import subprocess
 import sys
 
-# -I 保证不受当前项目或 PYTHONPATH 注入；唯一额外模块在启动器自身物理目录。
+# -I 保证不受当前项目或 PYTHONPATH 注入；组件仓从启动器自身物理目录导入，
+# 共用路径入口从组件仓已验证的物理包根导入。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from component_store import ComponentError, PRODUCT, descriptor, installed, physical, prepare
+from component_store import (ComponentError, PRODUCT, descriptor, installed, installations,
+                             physical, prepare, private_directory, storage_parent)
+from lib.platform_fs import user_storage_root
 
 
 class InputError(Exception):
@@ -125,31 +128,48 @@ def safe_response(raw, args, data):
 
 
 def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.run):
-    """测试通过显式 API 注入临时组件根；不替换 HOME、CODEX_HOME，不复制任何认证。"""
+    """显式 --home 隔离用户根；测试也可只注入组件根来覆盖原有局部入口。"""
     args, data = None, {}
     try:
         args = arguments(argv)
         if sys.platform not in {"darwin", "linux"}:
             raise ComponentError("platform_paused")
         data = descriptor(descriptor_path or Path(__file__).resolve().with_name("component.json"))
-        root = physical(Path(component_root) if component_root is not None else
-                        Path.home() / ".local/share/agent-workflow/components/native-agent-config")
-        target = installed(root, data)
+        legacy_root = legacy_target = None
+        if component_root is not None:
+            root = physical(Path(component_root))
+            state_root = root / "state"
+            target = installed(root, data)
+        else:
+            storage_root = storage_parent(user_storage_root(args.home))
+            root = storage_root / "components" / PRODUCT
+            state_root = storage_root / "state" / PRODUCT
+            legacy_root = storage_root.parent / ".local/share/agent-workflow/components" / PRODUCT
+            target, legacy_target = installations(root, legacy_root, data)
+
+        use_legacy = target is None and legacy_target is not None and args.action in {"status", "doctor"}
+        if use_legacy:
+            # 查询可运行经固定发行验证的旧载荷，但始终查询候选自身状态槽。
+            target = legacy_target
         if target is None and not args.prepare:
-            return receipt(args, data, "preparation_required", "preparation_required"), 2
+            value = receipt(args, data, "preparation_required", "preparation_required")
+            if legacy_target is not None:
+                value["diagnostics"].append("legacy_inventory_migration_available")
+            return value, 2
         if target is None:
-            target = prepare(root, data, args.artifact)
-        # 来源只取启动器自身 resolve 后的物理插件根；不接受用户指定来源，
-        # 也不扫描缓存寻找替代项。用完整摘要作为固定目录名，任意来源路径文本
-        # 都不能变成状态目录的层级或穿越片段；版本已由 descriptor 严格验证。
+            target = prepare(root, data, args.artifact, legacy_root=legacy_root)
+
+        # 物理来源固定在启动器自身；同源、宿主、组件版本共用一个状态槽。
+        # 旧服务连接、锁与凭据不复制。显式 open 由独立组件在新槽正常握手。
+        # 组件内部会 resolve --data-dir，此处先拒绝已有链接，防止错误接回旧槽。
         source = Path(__file__).resolve().parents[2]
         source_identity = "source-" + hashlib.sha256(str(source).encode("utf-8")).hexdigest()
-        state = root / "state" / args.host / data["version"] / source_identity
-        # 旧组件或旧物理来源仍可能提供健康服务，却无法与当前来源安全握手。
-        # 按宿主、组件版本、来源分流 connection/锁，保留旧 flat/host 状态和服务，
-        # 不终止、不迁移、不等 idle。项目不参与分流，同源同版本跨项目仍复用。
-        # 此处只计算路径，status/doctor 不创建任何目录；open 由组件创建新 slot。
-        # 原生定义、模型偏好和写入 CAS 仍使用唯一实际 host_root/HOME，不复制配置。
+        state = physical(state_root / args.host / data["version"] / source_identity, private=True)
+        if args.action == "open":
+            # 已发行组件只收紧 console 子目录。插件先惰性创建私有状态槽，
+            # 避免独立组件的 parents=True 产生下次启动无法重新认证的上级目录。
+            private_directory(state)
+        # 原生定义、派发偏好和写入 CAS 仍使用唯一实际宿主配置根。
         command = ["bash", str(target / "scripts/agent_config.sh"), args.action, "--host", args.host,
                    "--data-dir", str(state), "--preparation-source", str(source)]
         for flag, value in (("--project", args.project), ("--home", args.home)):
@@ -164,6 +184,8 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         if len(result.stdout) > 64 * 1024:
             raise ComponentError("invalid_component_response")
         value = safe_response(result.stdout, args, data)
+        if use_legacy:
+            value["diagnostics"].append("legacy_inventory_migration_available")
         if result.returncode not in {0, 1, 2, 3}:
             raise ComponentError("component_command_failed")
         # exit3 是浏览器失败但服务仍 ready，完整保留私有打开入口，绝不重启或终止服务。

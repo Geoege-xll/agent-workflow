@@ -127,6 +127,15 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 `reference/*.md` 相对路径），依相同分页合同读取。新表面可读取 `reference/new-work.md`，
 设计细节可读取 `reference/craft-floor.md`；沿用既有设计系统时以该系统为准。必需来源缺失、损坏或读取不完整时，向 PM 报告受影响工作。
 
+`reference/layout.md` 可复用 `~/.xy-workflow/skills/impeccable/` 下与当前插件版本、固定上游提交和完整资源摘要相符的参考。现有 `read --reference reference/layout.md` 在每页核对发行来源、锁和实际字节后选用共享文件。回包的 `path` 仍是原文逻辑路径，`storage` 给出当页实际物理来源和组摘要。共享组缺失时读取同一物理包原文，发现和普通读取不会创建目录。共享组冲突或损坏时报错；其他参考和完整 `SKILL.md` 继续读取原物理包。
+
+需要核对或准备该固定组时，从同一物理包调用。只有已获当前宿主授权的准备入口可以发布。
+
+```text
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills shared-reference locate
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills shared-reference provision
+```
+
 原型与 `standards_only` 只使用适用的设计方法，继续遵守既有静态原型验收、截图禁令和角色权限。
 将上游 Setup、命令表与参考中的引擎、下载、hooks、截图、浏览器、后台及委派步骤作为原文背景。
 本入口只读随包 Markdown；直接使用当前任务已有的产品背景、设计规范和获准工具。无需启动器或初始化。
