@@ -63,8 +63,7 @@ def packaged_host(root: Path = ROOT, *, provenance: dict | None = None,
     if (not isinstance(metadata.get("plugin_name"), str) or not isinstance(metadata.get("plugin_version"), str)
             or manifest.get("name") != metadata["plugin_name"] or manifest.get("version") != metadata["plugin_version"]):
         raise TaskGraphError("plugin host adapter native manifest has a different identity or version")
-    # 普通 helper 已由 source_pack 核完整载荷。原生 Hook 只核对其固定入口和策略
-    # 文件；每次写工具调用都扫描整个 ZIP 展开树会显著增加同步 Hook 的开销。
+    # 普通 helper 已由 source_pack 核完整载荷。原生结果观察入口核对本次读取的固定资源。
     for relative in resources:
         verified(relative)
     return host

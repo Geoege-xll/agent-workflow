@@ -169,7 +169,7 @@ USER_CHOICE_REF_RE = re.compile(r"user:[a-z0-9][a-z0-9._:/-]*\Z")
 PACK_FIELDS = {"native_closeout", "solution_approval_sources", "schema_version", "task", "standards_contract", "approved_gates", "request_scope",
                "requirements_fingerprint", "ui_contract", "runtime_binding", "reviewed_ui_changes",
                "qa_checkpoint", "qa_checkpoint_fingerprint", "qa_document_base", "reviewed_solution_decisions",
-               "reviewed_business_confirmations"}
+               "reviewed_business_confirmations", "qa_supplemental_writers"}
 REVIEWED_UI_FIELDS = {"id", "task_type", "role", "surface_kind", "workflow_level",
                       "qa_scope", "ui_change", "owned_paths", "gates", "audit_surfaces"}
 
@@ -232,6 +232,7 @@ def replace_pack_task(payload: dict[str, Any], task: dict[str, Any], *,
         result.pop("reviewed_business_confirmations", None)
         result.pop("reviewed_solution_decisions", None)
         result.pop("qa_document_base", None)
+        result.pop("qa_supplemental_writers", None)
         result.pop("qa_checkpoint", None)
         result.pop("qa_checkpoint_fingerprint", None)
     for field in ("depends_on", "blocks", "semantic_locks", "gates"):
@@ -289,15 +290,17 @@ def validate_reviewed_solutions(pack: dict) -> None:
 
 
 def export_task_pack(payload: dict[str, Any], task_id: str, *, root: Path | None = None,
-                     require_current_qa: bool = False, freezing_qa_scope: bool = False) -> dict[str, Any]:
+                     require_current_qa: bool = False, freezing_qa_scope: bool = False,
+                     record_path: Path | None = None) -> dict[str, Any]:
     """由当前已校验图导出唯一任务及适用依据，不携带其他任务或完整 PM 会话。"""
     pack, _ = task_pack_with_review_scope(payload, task_id, root=root, require_current_qa=require_current_qa,
-                                          freezing_qa_scope=freezing_qa_scope)
+                                          freezing_qa_scope=freezing_qa_scope, record_path=record_path)
     return pack
 
 
 def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | None = None,
-                                require_current_qa: bool = False, freezing_qa_scope: bool = False) -> tuple[dict, str | None]:
+                                require_current_qa: bool = False, freezing_qa_scope: bool = False,
+                                record_path: Path | None = None) -> tuple[dict, str | None]:
     """从同一次权威读取返回交接包与实际审查范围，不把 Reviewer 轮次当作返工。"""
     scope_fingerprint = None
     _execute("validate", payload, root=root)
@@ -320,7 +323,7 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
     request_qa = False
     if task["task_type"] == "qa":
         from lib.foundation_qa import (checkpoint, fingerprint, is_ordinary_reviewer, request_fingerprints,
-                                       request_writers, verify_frozen_scope)
+                                       request_writers, review_supplements, verify_frozen_scope)
         ordinary_qa = is_ordinary_reviewer(task)
         if ordinary_qa:
             relevant = request_writers(payload, task)
@@ -366,6 +369,10 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
     sources = {document["path"] for item in relevant
                for document in item.get("controlled_document_access", {}).get("documents", [])
                if not ordinary_qa or document["mode"] != "skip"}
+    if ordinary_qa:
+        # 原 Reviewer 的只读补派范围只进入自己的后续包，不进入其他 Writer 或请求。
+        sources.update(document["path"] for document in task.get("controlled_document_access", {}).get("documents", [])
+                       if document["mode"] != "skip" and document["rule_ids"])
     sources.update(ref["path"] for item in relevant
                    for ref in item.get("ui_change", {}).get("design_authority_refs", []))
     if "standards_contract" in payload:
@@ -409,22 +416,28 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
         if require_current_qa and not relevant_gates <= set(result["approved_gates"]):
             raise TaskGraphError("request QA requires the current Writer and Reviewer approvals")
         writers = [item for item in relevant if item["task_type"] == "writer"]
+        supplements = (review_supplements(payload, task, writers, root=root, record_path=record_path,
+                                        standards_contract=result["standards_contract"]) if ordinary_qa else [])
+        if supplements:
+            result["qa_supplemental_writers"] = supplements
         fingerprint, scope_fingerprint = request_fingerprints(
-            payload, task, writers, result, root=root, require_current=require_current_qa or freezing_qa_scope)
+            payload, task, writers, result, root=root, require_current=require_current_qa or freezing_qa_scope,
+            supplements=supplements)
         result["qa_checkpoint_fingerprint"] = fingerprint
         if ((ordinary_qa or "qa_scope_ref" in task) and task["request_id"] not in payload.get("worktree_integrations", {})
                 and (require_current_qa or freezing_qa_scope)):
-            verify_frozen_scope(task, writers, scope_fingerprint, freezing=freezing_qa_scope)
+            verify_frozen_scope(task, writers, scope_fingerprint, freezing=freezing_qa_scope, supplements=supplements)
         if freezing_qa_scope:
             result["task"]["qa_scope_fingerprint"] = scope_fingerprint
     _execute("validate", result, root=root)
     return result, scope_fingerprint
 
 
-def export_current_task_pack(payload: dict[str, Any], task_id: str, *, root: Path | None) -> dict[str, Any]:
+def export_current_task_pack(payload: dict[str, Any], task_id: str, *, root: Path | None,
+                             record_path: Path | None = None) -> dict[str, Any]:
     """Project the exact member using the original Full or standalone Light export rules."""
     if "task" not in payload:
-        return export_task_pack(payload, task_id, root=root)
+        return export_task_pack(payload, task_id, root=root, record_path=record_path)
     if payload["task"]["id"] != task_id or payload["task"].get("workflow_level") != "Light":
         raise TaskGraphError("single-pack task requires the authoritative Light task")
     snapshot = pack_snapshot(payload)
@@ -476,15 +489,20 @@ def read_claude_event(path: Path | None) -> dict[str, Any] | None:
     return event
 
 
-def _read_payload(path: Path | None) -> dict[str, Any]:
+def _read_payload(path: Path | None, *, authoritative: bool = False) -> dict[str, Any]:
     if __package__:
-        from .task_graph_records import decode
+        from .task_graph_records import decode, read_record
     else:
-        from task_graph_records import decode
+        from task_graph_records import decode, read_record
     try:
-        # 查询仍从原有文件或标准输入读取文本，与导出/更新共用解析规则，
-        # 防止同一份带重复字段的记录通过查询后却无法导出。
-        raw = path.read_text(encoding="utf-8") if path is not None else sys.stdin.read()
+        # 已登记 ready 通过与更新相同的定位读取根内原件或其持久权威。
+        # 合成候选继续从 stdin 读取，不能据此借用原件身份。
+        if path is None:
+            raw = sys.stdin.read()
+        elif authoritative:
+            raw = read_record(path, root=project_root(None))
+        else:
+            raw = path.read_text(encoding="utf-8")
         value = decode(raw)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise TaskGraphError(f"cannot read task graph JSON: {exc}") from exc
@@ -2011,6 +2029,11 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
                 raise TaskGraphError("Full QA pack requires a valid checkpoint and fingerprint")
         elif "qa_checkpoint" in payload or "qa_checkpoint_fingerprint" in payload:
             raise TaskGraphError("QA checkpoint metadata requires Full QA")
+        if "qa_supplemental_writers" in payload:
+            from lib.foundation_qa import validate_supplements
+            if not ordinary or not checkpoint or not payload["qa_supplemental_writers"]:
+                raise TaskGraphError("supplemental Writers require an ordinary Full request QA checkpoint")
+            validate_supplements(handoff_task, payload["qa_supplemental_writers"])
     if is_pack and "reviewed_solution_decisions" in payload:
         validate_reviewed_solutions(payload)
     if is_pack and "reviewed_business_confirmations" in payload:
@@ -2091,7 +2114,8 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             from lib.foundation_qa import current_request_receipt, is_full_reviewer
             # 原图可保留早期 QA_PASSED 供追溯；调度只把当前可校验的验收视为完成依赖。
             stale = {task["id"] for task in snapshot["tasks"] if is_full_reviewer(task)
-                     and task["state"] == "QA_PASSED" and not current_request_receipt(snapshot, task, root=root)}
+                     and task["state"] == "QA_PASSED"
+                     and not current_request_receipt(snapshot, task, root=root, record_path=record_path)}
             tasks = [replace(task, state="DECLARED") if task.id in stale else task for task in tasks]
         return {
             "ready": _foundation_ready(snapshot, ready_tasks(
@@ -2152,7 +2176,7 @@ def _foundation_ready(payload: dict[str, Any], candidates: list[str], *, root: P
     return ready
 
 
-def _verify_solution_scope(pack: dict, source: dict) -> None:
+def _verify_solution_scope(pack: dict, source: dict, *, record_path: Path | None = None) -> None:
     """按原图或同请求 Light Writer 单包回验，防止省略未列出的非 UI 决定或批准出处。"""
     _execute("validate", pack)
     _execute("validate", source)
@@ -2167,7 +2191,7 @@ def _verify_solution_scope(pack: dict, source: dict) -> None:
         expected = reviewed_solutions([writer], source)
         expected_business = reviewed_business_confirmations([writer])
     else:
-        exported = export_task_pack(source, qa["id"])
+        exported = export_task_pack(source, qa["id"], record_path=record_path)
         if any(qa.get(key) != exported["task"].get(key) for key in ("request_id", "role", "agent_alias", "agent_ref")):
             raise TaskGraphError("QA solution scope Reviewer differs from authoritative graph")
         expected = exported.get("reviewed_solution_decisions", [])
@@ -2179,7 +2203,7 @@ def _verify_solution_scope(pack: dict, source: dict) -> None:
         raise TaskGraphError("QA solution decisions differ from their authoritative source")
 
 
-def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any]) -> None:
+def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_path: Path | None = None) -> None:
     """对照现存权威来源确认生产界面范围；单包自报的空列表不能证明完整性。"""
     _execute("validate", pack)
     if "task" not in pack or pack["task"].get("task_type") != "qa" or pack["task"].get("role") != "xy-qa":
@@ -2201,7 +2225,7 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any]) -> None:
     else:
         if qa.get("workflow_level") != "Full":
             raise TaskGraphError("Full graph cannot serve as Light UI scope source")
-        exported = export_task_pack(source, qa.get("id"))
+        exported = export_task_pack(source, qa.get("id"), record_path=record_path)
         if any(exported["task"].get(field) != qa.get(field)
                for field in ("id", "request_id", "task_type", "role", "agent_alias")):
             raise TaskGraphError("QA identity does not match the authoritative graph")
@@ -2252,7 +2276,7 @@ def main() -> int:
                 import task_graph_records as records
             pack_body, source_body = records.read_record(args.input), records.read_record(args.source)
             verify_scope = _verify_ui_scope if args.command == "verify-ui-scope" else _verify_solution_scope
-            verify_scope(records.decode(pack_body), records.decode(source_body))
+            verify_scope(records.decode(pack_body), records.decode(source_body), record_path=args.source)
             result = {"status": "valid", "task_pack_sha256": records.digest(pack_body),
                       "source_sha256": records.digest(source_body)}
         elif args.source and args.command != "task" and not args.check_command:
@@ -2276,7 +2300,7 @@ def main() -> int:
         else:
             if any((args.patch, args.expect_sha256, args.task_id, args.output, args.root, args.select, args.request_id, args.all)):
                 raise TaskGraphError("record-operation options do not apply to read-only queries")
-            payload = _read_payload(args.input)
+            payload = _read_payload(args.input, authoritative=args.command == "ready")
             result = _execute(args.command, payload, record_path=args.input)
     except (TaskGraphError, WorktreePolicyError, OSError, UnicodeError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
@@ -2308,6 +2332,8 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
 
     if records.digest(body) != expected:
         raise TaskGraphError("graph fingerprint differs from --expect-sha256")
+    if isinstance(patch, dict) and "supplement_qa_standards" in patch and not pool_operation:
+        raise TaskGraphError("standards supplement requires the current PM's registered task pool")
     # AGY 的首次身份只能由任务池核验原生回执。公开 update 同时服务 Light 和 Full，
     # 不能通过改写 --host、伪造领取字段或用已经 RUNNING 的旧图绕开此检查。
     # 已有引用由原更新协议处理，因此历史读取、同值重放和其它宿主保持兼容。
@@ -2344,14 +2370,16 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
                                     solution_sources=updated_snapshot.get("solution_approval_sources", {}))
     else:
         updated = records.update(payload, patch, root,
-                                 lambda command, graph: _execute(command, graph, root=root), record_sha=expected)
+                                 lambda command, graph: _execute(command, graph, root=root, record_path=path),
+                                 record_sha=expected, original_path=path)
     if native_closeout is not None:
         if not pool_operation:
             raise TaskGraphError("native closeout metadata requires the registered task pool")
-        from lib.task_closeout import FIELD
+        from lib.task_closeout import FIELD, append_confirmation
         task_id, receipt = native_closeout
-        if task_id in payload.get(FIELD, {}):
-            raise TaskGraphError("native closeout metadata for this original task already exists")
+        previous = payload.get(FIELD, {}).get(task_id)
+        if previous is not None:
+            receipt = append_confirmation(previous, receipt)
         updated[FIELD] = {**payload.get(FIELD, {}), task_id: receipt}
         _execute("validate", updated, root=root)
     new_body = body if updated == payload else (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -2456,7 +2484,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
     else:
         if not args.task_id:
             raise TaskGraphError("graph task export requires --task-id")
-        exported = export_task_pack(payload, args.task_id, root=args.root)
+        exported = export_task_pack(payload, args.task_id, root=args.root, record_path=args.input)
     if args.source:
         # Light 没有权威图。仅从明示的同请求 Writer 原包派生可读批准，去掉模板里
         # 已经过时的决定。验收前仍可用 verify-solution-scope 对比这两份原始来源。

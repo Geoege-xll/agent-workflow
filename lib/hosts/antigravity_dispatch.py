@@ -62,7 +62,7 @@ def initial_prompt(root: Path, target: dict, marker: str) -> str:
                  and row["request_id"] == target["request_id"]), None)
     if task is None:
         raise TaskGraphError("AGY prompt must identify the current task in the original")
-    pack = export_current_task_pack(payload, task["id"], root=root)
+    pack = export_current_task_pack(payload, task["id"], root=root, record_path=original)
     if task.get("solution_decisions") and not filter_ready(original, [task], [task["id"]]):
         raise TaskGraphError("AGY prompt requires current shared solution approvals")
     return (f"{marker}\n{_PACK_MARKER}\n{_PACK_INSTRUCTION}\n"
@@ -421,14 +421,15 @@ class AntigravityDispatch(DispatchPolicy):
             raise TaskGraphError("AGY dispatch requires a claim through the current PM task pool")
         parent_id(self.pm_id)
 
-    def check_claim_target(self, root: Path, payload: dict, task: dict) -> None:
+    def check_claim_target(self, root: Path, payload: dict, task: dict, *,
+                           record_path: Path | None = None) -> None:
         from lib.foundation_qa import is_ordinary_reviewer
         from lib.task_graph_cli import export_task_pack
 
         # 普通 Full 必须先冻结实际 Writer 差异。分阶段和隔离任务仍由原检查点及
         # 集成合同决定，不让 AGY 把接纳时才发现的问题留到子会话运行后。
         if is_ordinary_reviewer(task) and task["request_id"] not in payload.get("worktree_integrations", {}):
-            export_task_pack(payload, task["id"], root=root, require_current_qa=True)
+            export_task_pack(payload, task["id"], root=root, require_current_qa=True, record_path=record_path)
 
     def claim_fields(self, root: Path, target: dict, basis: str) -> tuple[dict, dict]:
         self.check_pool_claim()

@@ -145,28 +145,23 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 
 将返回的 `prompt` 原样用于 `invoke_subagent.Prompt`，`role` 用于命名派发的 `TypeName`。这个 Prompt 包含本次领取标记和从当前原件导出的唯一完整任务包。初始派发不加整批需求、原会话历史或另列页面和路径。只能选已验证的 `research` 类型时，在同一 Prompt 末尾以一个空行接完整的同包 `roles/<task.role>.md` 正文（可包含 YAML 头），仍须满足任务的工具及隔离要求。显示用的 `Role` 标签不能证明角色交接。专用 Light QA 如需从同请求 Writer 导出证据，沿用带 `--source` 的 QA 正式包交接。
 
-一次只发一个 `invoke_subagent` 调用，以便匹配紧邻的原生创建结果。取得 `conversationId` 后立即执行 `pool bind --host antigravity --agent-id <conversationId> --receipt <原领取回执>`。新领取的原件记有 `prompt_format: task-pack-v1`，守卫和首次绑定据此核对原件派生的完整 Prompt、角色、工作区和创建回执。删除 Prompt 中的格式行也会拒绝。升级前已发出的历史领取继续核对原生角色和领取标记，所有 Writer 的编辑权限以原件的 `owned_paths` 为准。
+一次只发一个 `invoke_subagent` 调用，以便匹配紧邻的原生创建结果。取得 `conversationId` 后立即执行 `pool bind --host antigravity --agent-id <conversationId> --receipt <原领取回执>`。新领取的原件记有 `prompt_format: task-pack-v1`，首次绑定据此核对原件派生的完整 Prompt、角色、工作区和创建回执。删除 Prompt 中的格式行也会拒绝。升级前已发出的历史领取继续核对原生角色和领取标记，Writer 按原件的 `owned_paths` 实施。
 
 在 POSIX 上，App 和 CLI 的原生日志分别位于系统账号目录下的 `~/.gemini/antigravity/brain` 和 `~/.gemini/antigravity-cli/brain`。首次绑定要求父会话日志只出现在其中一个目录，核对该会话最近 32 MiB 中的原生创建回执。日志不可读、回执缺失或工具格式变化时保留占用，请核实创建结果后再继续。已绑定的同一 ID 可幂等重试。
 
-CLI 1.5.13 的原生记录以单个 `invoke_subagent` 配对紧邻的创建回执。App 2.34.0 实际还会先调用 `update_steps`，或依次调用 `update_steps`、`update_focus`，然后在同一批仅调用一次 `invoke_subagent`。绑定按记录顺序核对这些状态工具的每条完整 `OK` 和紧邻的创建回执。[官方子代理说明](https://antigravity.google/docs/subagents?app=cli)和[官方 Hook 协议](https://antigravity.google/docs/hooks/)。
+CLI 1.5.13 的原生记录以单个 `invoke_subagent` 配对紧邻的创建回执。App 2.34.0 实际还会先调用 `update_steps`，或依次调用 `update_steps`、`update_focus`，然后在同一批仅调用一次 `invoke_subagent`。绑定按记录顺序核对这些状态工具的每条完整 `OK` 和紧邻的创建回执。[官方子代理说明](https://antigravity.google/docs/subagents?app=cli)。
 
 PM queries `continuation --host antigravity --observed-state <current-observation>`. Only currently exposed authorized native follow-up/wait tools may execute its advice. For an eligible same-instance continuation, apply the shared handoff rule above. Cancelled, unknown, invalid, or cross-host states block automatic continuation. Retirement prohibits continuation; absent capabilities do not justify a custom runner, daemon, MCP, or replacement Reviewer. AGY native cumulative usage retains an unknown initial baseline, last_cumulative, and observed_delta rather than summing each record.
 
 See `xy-qa-review/references/inputs.md` for structured QA output: when supported, use `--json-schema <schema-json>` in the same authorized invocation, then `qa_handoff_cli.py extract --host antigravity --input <native-result.json> --task-pack <current-qa-pack.json>`. Missing optional usage is not a QA gate.
 
-### App 与 CLI 工具执行前的写入分工
+### App 与 CLI 的工具授权和任务分工
 
-启用本插件后，Antigravity App 和 CLI 从插件根的 `hooks.json` 加载 `xy-workflow-write-ownership`。PreToolUse 依据宿主提供的 `transcriptPath` 核对当前会话，子会话的派发回执必须来自同一客户端目录。守卫覆盖原生 `edit_file`、`write_file`、兼容文件编辑工具及 `run_command`。放行后由宿主继续检查权限。[官方 Hook 协议](https://antigravity.google/docs/hooks/)
+Antigravity 管理原生工具授权、沙箱和审批。插件任务原件只约束工作流内部的派发和验收。PM 使用原生工具准备和派发任务，Writer 按已确认的 `owned_paths` 和执行目录实施，QA 遵守宿主原生只读角色配置。用户明确指定由 PM 实施时，沿用共享工作流的实施者例外以及适用的验证和独立 QA。
 
-- PM 可通过原生工具读取工作区，直接核对角色与当前任务，调用原生派发、消息和等待。终端可分别运行 `pwd`、`git status --short`、`git diff --stat`、`rg -n`、`sed -n '1,80p'` 等只读命令。使用实际工作区的物理绝对路径。只有一个工作区时可使用相对路径。
 - PM 用固定包内命令 `bash <插件绝对路径>/lib/python_runtime.sh -B -X utf8 <插件绝对路径>/plugins/source_pack.py helper --project <项目绝对路径> lib/task_graph_cli.py scratch --root <项目绝对路径> --request-id <请求ID>` 分配本次目录。从输出取 `scratch_dir`，用原生 `write_file` 在其中准备任务包、方案输入和验收资料。沿用同一个包内入口执行 `pool claim --register`、`task` 导出和 `pool bind`，将实际领取回执重定向到该目录内的具体文件。将示例占位符、变量换为真实值。派发角色和原样 marker 的完整步骤见上文及随包 `skills/xy-workflow/references/dispatch.md`。
-- AGY 的 `scratch_dir` 位于本项目 `.awf/agy-requests/request-<请求摘要>/`。PM 和工作者在宿主默认工作区内即可交接；该目录自带局部 Git 忽略规则。使用实际返回路径。已登记请求使用当前 PM 身份和原请求 ID 预览、清理。保留登记直到清理结束，原件及其引用的验收与终态证据自动保留。原件之外的必要证据用 `--keep` 指定。
+- AGY 的 `scratch_dir` 位于本项目 `.awf/agy-requests/request-<请求摘要>/`。PM 和工作者在宿主默认工作区内即可交接；该目录自带局部 Git 忽略规则。使用实际返回路径。登记最后一个可核终态后，收口保留请求目录及其中的交接与验收资料。如需手动清理，核对登记和保全清单，使用现有预览与确认流程，并以 `--keep` 补充要保留的文件。
 - 新项目先用同一包的 `plugins/project_context.py inspect`，需要建立适配器时调用 `apply --adapter .awf/project.yaml`。PM 可以写入所选唯一适配器指明的 PROJECT、同目录 ARCHITECTURE 及计划目录内的 Markdown，也可以准备当前会话的任务、实施计划和交接 Artifact。规范正文与实现者的其他资源仍按原有所有权和阶段处理。
-- 用户当前原话明确指定执行者，例如“这次由主会话亲自改”，在单工作区仅对当前用户轮次生效。指明具体相对文件的“请 PM 本人直接修改 total.py”仅对该文件生效。后续普通委托恢复默认分工。按现有 WORKFLOW 执行请求范围、验证及独立 QA。
-- 实现者以当前领取、原生父子会话、执行目录及原件中的 `owned_paths` 核对编辑范围。若实现者先于 PM 绑定开始编辑，使用同一原生创建回执核对。QA 和只读任务使用原生读取和只读核验。原任务已明确登记的常规测试命令可由 PM 或当前实现者从对应工作区运行。Xcode 工程或 workspace 的设备及 Simulator 构建需同时匹配已发现的本地工程、共享 scheme、固定目标和登记的完整参数。workspace 的每条直接工程引用都须指向同模块内真实存在、无符号链接的工程文件。忽略目录内明确引用的本地依赖仍可验证其确切路径。测试内部的项目代码继续由宿主沙箱管理。
-- 常用的纯只读命令可以用 `&&` 或管道组合，每一段分别核对。带写入的复合命令、变量展开、任意解释器程序和交互式终端输入无法在执行前确定目标。可使用原生文件工具进行任务内编辑，将读取、派工、验收分别写为独立调用。新工具、第三方 MCP、外部进程以及工具执行后的文件系统副作用不在这些原生入口的覆盖范围。
-
 
 已验收的实例按[共用收口入口](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例)
-核对当前请求、证据保全和精确原生 ID，再用当前会话实际提供的工具处理。 AGY 的精确 kill 可能删除临时工作树。先把实际交付、唯一日志和验收证据保存在该工作树之外，再根据原生终止结果登记。若工具会移除任务池仍须核对的固定执行根，先保留该根；只能安全退役时使用退役流程。
+核对当前请求、证据保全和精确原生 ID，再用当前会话实际提供的工具处理。 AGY 的精确 kill 可能删除临时工作树。先把实际交付、唯一日志和验收证据保存在该工作树之外，再根据原生终止结果登记。若工具会移除任务池仍须核对的固定执行根，先保留该根；只能安全退役时使用退役流程，并保留临时文件供后续处理。

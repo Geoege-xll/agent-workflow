@@ -289,8 +289,19 @@ def _helper(payload: dict, root: Path, arguments: list[str], body: bytes) -> dic
     return value
 
 
-def _query(payload: dict, root: Path, command: str) -> dict:
-    result = _helper(payload, root, [command], json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+def _query(payload: dict, root: Path, command: str, *, record_path: Path | None = None) -> dict:
+    if record_path is None or command != "ready":
+        result = _helper(payload, root, [command], json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    else:
+        # 只有原件快照可以携带其定位重验 QA 回执。修改容量或任务角色后的
+        # 内存投影继续经 stdin，不把它们当成当前物理原件。
+        original = record_locator(str(record_path), root=root)
+        body = records.read_record(original, root=root)
+        if json.dumps(records.decode(body), sort_keys=True) != json.dumps(payload, sort_keys=True):
+            raise TaskGraphError("ready snapshot differs from the authoritative record")
+        result = _helper(payload, root, [command, "--input", str(original)], b"")
+        if records.read_record(original, root=root) != body:
+            raise TaskGraphError("record changed during ready query")
     # 版本已验证不代表任意 helper 输出都满足当前协议；未知/旧能力失败关闭，
     # 不能把随意的 {validated:true} 或缺失结果当成原校验器提供的正向证据。
     if command == "validate" and result != {"status": "valid"}:
@@ -507,7 +518,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                 raise TaskGraphError("standalone prototype claim requires the registered PM task pool")
             if target not in projection["candidates"]:
                 raise TaskGraphError("target is not an admitted spawn candidate")
-            policy.check_claim_target(root, sources[view.path], task)
+            policy.check_claim_target(root, sources[view.path], task, record_path=Path(view.path))
             # 旧 Light/Full 的首个共享领取会原子登记当前事项的显式成员。发布仍只改目标，
             # 登记之后，旧 update/task 也会看见相同成员，即使它们没有收到 manifest。
             shared_solution_records.bind(views, selected=shared_solution_records.decision_keys(task))

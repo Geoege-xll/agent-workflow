@@ -57,6 +57,23 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 
 ### Full QA 发现需要返工的缺陷
 
+如果同一请求的最新独立 `FAIL` 明确列出了原 QA 包漏派的适用规则，当前原生 PM 从任务池调用
+`supplement-qa-standards --root <物理项目> --pm-id <当前PM> --request-id <请求> --record <原图>
+--task-id <原Reviewer> --expect-sha256 <原图SHA> --evidence <原包和回执引用.json>`。引用 JSON
+只含 `task_pack`、`handoff`，各自使用原始 `path` 与 `sha256`。入口通过原图 CAS 追加
+规则源、当前 Reviewer 的受控读取及失败依据。源必须是原图已声明的同指纹权威，原批准、锁、状态和
+Reviewer 身份沿用。补录完成后的范围冻结、同一 Reviewer 的复审及 PASS 接收仍走既有步骤。
+
+同一物理项目、同请求、同一 PM 槽登记的独立补充原件，可以把其已完成 Writer 的精确文件
+纳入原 Reviewer 的 Full 请求冻结范围。PM 验证后的 `BUILD_VERIFIED` 原件须有本次原领取、
+原生 Writer 身份及 `Build verification receipt: {"path":"<原始JSON>","sha256":"<字节SHA>"}` 证据。JSON
+包含 `schema_version: 1`、`request_id`、`task_id`、`agent_ref`、`revision`（初次领取为 `null`）、
+`claim_basis_sha256`、`files`（项目相对文件及当前字节 SHA）以及 `checks`。每条 `checks`
+包含原任务登记的 `command`、整数 `exit_code: 0` 及 `output` 的绝对路径和 SHA 引用。证据与各命令
+实际原始输出须在这个请求槽中独立保存。有修订时其 `revision_result.source` 指向同一凭据。
+正式范围冻结与验收核对原件、文件、证据及同指纹工程条款。如果原 Reviewer 未获派这些条款，
+先按原审查依据补齐。审查包中的 `qa_supplemental_writers` 是只读证据来源。
+
 如果 Writer 在执行中接收过修订、已经交付，而本请求的独立 QA 随后返回 `FAIL`，PM 读这份回执，找到属于原 Writer 的阻断项。在该 Writer 上单独提交 `rework_from_qa`，提供 `reviewer_id`（QA 任务 ID）、`task_pack` 和 `handoff`（各自的 `path`、`sha256`）、`finding_index`（从 0 起）及 `affected_path`（受此项影响、属于该 Writer 的项目相对路径）。已有回执用硬性规则记录失败时，可用对应的 `rule_id` 代替序号。同轮有多个受影响的 Writer 时，在同一次更新中分别列出各自的依据。
 
 原 Writer 回到 `DECLARED` 后，PM 按既有依赖与占用将其续派给原实例。原实例接收新的 `task_revision`、确认并提交修复。复审时，普通 Full 请求按原步骤重新冻结实际变化的范围；Foundation 检查点和集成工作树按其既有阶段入口恢复。已修订的 Reviewer 继续使用原实例，确认新版后再交回结果。
@@ -651,11 +668,19 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   --root "${project_root:?set actual project root}" --request-id "${request_id:?set request id}"
 ```
 
-For registered request closeout, include `--pm-id <host>:<current-native-PM-id>` in both calls.
-The helper revalidates current request acceptance, the original native instances' recorded terminal
-observations and the registered originals. The preview automatically retains original records and
-current, explicitly referenced scratch evidence, including native observation evidence and preservation manifests. Supply
-explicit `--keep` values for additional evidence and references held outside the task records.
+The final `finish-closeout` records the native outcome and leaves the request directory intact.
+A current, verified Claude completion consumes the request’s one-shot observer state under the PM lock.
+The cleanup result reports the consumed batches and any file actually removed. Without owned temporary
+state it returns `skipped` and zero removals. An unresolved native observation returns `deferred`.
+Record writers release their own staging files on success and failure. Download or extract verification
+copies in the producer's private temporary directory and release it when the operation ends. Keep native
+history, task records, full logs and acceptance evidence outside the disposable directory.
+
+For manual recovery, include `--pm-id <host>:<current-native-PM-id>` in both calls and verify that the
+scratch slot has no active users before deleting. The helper revalidates current request acceptance, the original
+native instances' recorded observations and the registered originals. The preview automatically retains
+authoritative originals and current, explicitly referenced evidence, including native evidence and preservation
+manifests. Supply explicit `--keep` values for additional evidence and references held outside the task records.
 Keep the registration through cleanup, and continue to preserve native history and accepted work.
 The older cleanup route serves unregistered scratch only. The project-wide option requires an empty
 registered inventory. Both routes coordinate with project registration and authoritative record
