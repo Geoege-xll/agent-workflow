@@ -1,0 +1,11 @@
+{
+  "author": {
+    "name": "Agent Workflow"
+  },
+  "description": "Repository-driven Light and Full workflows with native delegation and independent QA.",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json",
+  "name": "xy-workflow",
+  "skills": "./skills/",
+  "version": "0.4.2"
+}

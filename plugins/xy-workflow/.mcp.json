@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "model-settings": {
+      "command": "bash",
+      "args": ["./plugins/maintenance/launcher.sh", "mcp", "--host", "codex"],
+      "cwd": "."
+    }
+  }
+}

@@ -1,0 +1,37 @@
+# Portable adapter — scheme A docs (shallow)
+project_name: MyProject
+
+memory:
+  provider: agentmemory
+  mode: preferred
+  isolation: strict
+  # Plugin bootstrap derives this when creating a project adapter; replace it for a custom namespace.
+  project_id: replace-with-unique-project-id
+  qa_requires_provider: false
+  portable_checkpoint: docs/PROJECT.md
+
+orchestration:
+  # 默认按宿主当前可用名额派发。需要收紧时，可单独设置 max_concurrent_subagents（总数）
+  # 或 max_parallel_writers（并行开发数），均为正整数。
+  max_writers_per_path: 1
+  max_depth: 1
+
+workspace:
+  discovery: auto
+
+# 多个独立功能优先隔离；仅在全部任务完成、集成 QA 通过后交付本地主分支。
+# confirm 最后询问一次；auto 表示显式授权安全自动合并，均不包含远程 push。
+parallel_worktrees:
+  mode: auto
+  merge: confirm
+  target_branch: auto
+
+# Exceptional repositories may assign a real module directory to one canonical
+# implementation role or exclude a real directory from the bounded scan.
+workspace_overrides: {}
+
+docs:
+  standards: docs/STANDARDS.md
+  standards_root: docs/standards/
+  project: docs/PROJECT.md
+  plans: docs/plans/

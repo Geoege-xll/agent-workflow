@@ -1,0 +1,190 @@
+"""会话立项。仅消费宿主用户事件，提案唯一性和消费防重放由会话事务落实。"""
+
+from copy import deepcopy
+
+from lib.harness.dispatch import private_storage, native_evidence, session_confirmation, task_admission
+from lib.harness.task_graph import records
+from lib.harness.task_graph.fields import nonempty_string, paths_overlap, safe_relative_path, string_list
+from lib.harness.task_graph.model import TaskGraphError
+from lib.hosts import factory
+from lib.runtime.safe_text import read_file
+
+
+_ROUTES = {"none": "", "direct": "直接开发", "prototype_only": "仅制作原型",
+           "prototype_first": "先做原型再开发", "accepted_prototype": "验收原型并按方案开发"}
+
+
+def _snapshot(root, pm, task):
+    for name in ("id", "goal", "solution", "acceptance"):
+        nonempty_string(task.get(name), name)
+    if type(task.get("revision")) is not int or task["revision"] < 1:
+        raise TaskGraphError("positive task revision required")
+    if type(task.get("append", False)) is not bool:
+        raise TaskGraphError("append must be a boolean")
+    paths = string_list(task.get("paths"), "paths")
+    for path in paths:
+        safe_relative_path(path, "paths")
+    ui = task.get("ui", "none")
+    if not isinstance(ui, str) or ui not in _ROUTES:
+        raise TaskGraphError("resolve the user prototype choice before admission")
+    if ui in ("prototype_first", "prototype_only"):
+        if not paths or any(not path.lower().endswith(".html") or (root / path).is_dir() for path in paths):
+            raise TaskGraphError("prototype scope permits only concrete HTML pages")
+    snapshot = dict(project=[str(root), private_storage.node_identity(root)], pm=pm, scope=deepcopy(task))
+    from lib.harness.dispatch import session_protected
+    snapshot.update(session_protected.snapshot(root, task))
+    if task.get("reverify") and (task.get("solution_consultation") or ui != "none" or paths or
+            not task.get("inputs") or not task.get("commands") or task.get("role") != "xy-qa" or
+            any(k in task for k in ("solution_decisions", "standards_exceptions", "additional_business_confirmation"))):
+        raise TaskGraphError("read-only reverification cannot authorize implementation decisions")
+    question = session_confirmation.question(task, snapshot.get("exception_gates", []))
+    if question:
+        snapshot["business_question"] = question
+    if "solution_decisions" in task:
+        from lib.harness.task_graph.solution_confirmation import decision_gates
+        snapshot["solution_gates"] = decision_gates(dict(task, request_id=task.get("request_id", task["id"]), task_type="writer"))
+    if ui == "accepted_prototype":
+        page = safe_relative_path(task.get("prototype"), "prototype")
+        if not page.lower().endswith(".html") or any(paths_overlap(page, path) for path in paths):
+            raise TaskGraphError("production work must preserve the accepted prototype")
+        body = read_file(root / page)
+        if not body or not body.strip():
+            raise TaskGraphError("empty prototype")
+        snapshot["prototype_sha256"] = records.digest(body)
+        adapter = task.get("adapter", "project.yaml")
+        if (root / adapter).exists():
+            from lib.harness.qa import session_delivery
+            snapshot["prototype_dependencies"] = session_delivery.prototype_evidence(
+                root, dict(task, ui="prototype_only", paths=[page]))
+    elif task.get("prototype"):
+        raise TaskGraphError("prototype reference requires user acceptance")
+    return dict(snapshot, digest=task_admission._digest(snapshot))
+
+
+def _plan(task, snapshot, prior=None):
+    outputs = task.get("output_contracts", [task["goal"]])
+    if not string_list(outputs, "output_contracts"):
+        raise TaskGraphError("expected at least one deliverable")
+    writer = dict(request_id=task.get("request_id", task["id"]), task_type="writer", goal=task["goal"], output_contracts=outputs)
+    consultation = task.get("solution_consultation", False)
+    if consultation and (snapshot.get("exception_gates") or task.get("solution_decisions") or task.get("ui", "none") != "none"):
+        raise TaskGraphError("consultation cannot authorize an exception, solution or prototype")
+    return dict(business_question=snapshot.get("business_question", ""), reverify=task.get("reverify", False),
+                exception_gates=snapshot.get("exception_gates", []),
+                exception_directories=snapshot.get("exception_directories", []),
+                consultation=consultation, external_sources=bool(task.get("skill_sources")),
+                needs_solution=not consultation and bool(task.get("skill_sources") or
+                    (task.get("solution_decisions") and not prior)),
+                proposed=dict(tasks=[writer]), prototype_route=_ROUTES[task.get("ui", "none")],
+                conflicts=[], user_message="确认追加" if task.get("append") else "确认添加任务")
+
+
+def _reply(plan):
+    if plan["reverify"]:
+        return "确认只读复验"
+    reply = task_admission._inception_reply(plan)
+    if plan["consultation"]:
+        reply = ("确认追加" if plan["user_message"] == "确认追加" else "确认立项") + "，先只读咨询"
+    elif plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]:
+        reply = "确认追加" if plan["user_message"] == "确认追加" else "确认立项"
+    if plan["needs_solution"]:
+        reply += "，同意上述方案"
+    if (plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]) and plan["prototype_route"]:
+        reply += "，" + plan["prototype_route"]
+    if plan["exception_directories"]:
+        reply += "，确认目录范围 " + "、".join(plan["exception_directories"])
+    return reply + "".join("，批准例外 " + gate for gate in plan["exception_gates"]) + plan["business_question"]
+
+
+def _directives(plan):
+    # 材料性决定和已验收原型必须先展示冻结提案。委托咨询不授予实施权。
+    if (plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]
+            or plan["reverify"] or plan["prototype_route"] == _ROUTES["accepted_prototype"]
+            or plan["external_sources"]):
+        return ()
+    phrases = task_admission._instructions(plan)
+    if plan["consultation"]:
+        return tuple(text + "，先只读咨询" + end for text in phrases
+                     if not text.endswith(("。", "！")) for end in ("", "。", "！"))
+    return phrases
+
+
+def _confirmations(plan):
+    if plan["consultation"] or plan["exception_gates"] or plan["business_question"] or plan["reverify"]:
+        return tuple(_reply(plan) + end for end in ("", "。", "！"))
+    if plan["needs_solution"]:
+        # 单独确认路线、任务或页面不能确认材料性方案。保持整句精确匹配。
+        responses = tuple(_reply(plan) + end for end in ("", "。", "！"))
+    else:
+        responses = task_admission._responses(plan)
+    if not plan["prototype_route"] or plan["needs_solution"]:
+        actions = ("追加", "追加开发") if plan["user_message"] == "确认追加" else ("开工", "开发", "开始开发")
+        if plan["prototype_route"]:
+            route = plan["prototype_route"]
+            actions = (("追加，" if plan["user_message"] == "确认追加" else "") + route,)
+        responses += tuple(prefix + subject + "方案" + action + end
+                           for prefix in ("按", "按照", "就按照", "好，就按照")
+                           for subject in ("刚才这个", "刚才的", "这个", "上述")
+                           for action in actions for end in ("", "。", "！"))
+    return responses
+
+
+def _event(root, pm, plan, *, confirming=False):
+    return native_evidence._actor(root, pm, factory.packaged_host(),
+                                  _confirmations(plan) if confirming else None,
+                                  directives=_directives(plan))
+
+
+def _prior_decisions(root, pm, task, snapshot, tasks):
+    """Reuse only previously confirmed identical decisions in this private request."""
+    required = snapshot.get("solution_gates")
+    if not required:
+        return {}
+    sources = {}
+    for name, other in sorted(tasks.items()):
+        if name == task["id"] or other["status"] in {"cancelled", "paused", "stopping"}:
+            continue
+        if other.get("request_id", name) != task.get("request_id", task["id"]):
+            continue
+        approval = other["approval"]
+        shared = approval.get("solution_gates", {})
+        for key, gate in required.items():
+            if key in shared and shared[key] != gate:
+                raise TaskGraphError("conflicting solution decision in request")
+            if shared.get(key) == gate and key not in sources:
+                verify(root, pm, approval["scope"], approval)
+                sources[key] = {k: approval[k] for k in ("key", "digest")}
+    return sources if sources.keys() == required.keys() else {}
+
+
+def propose(root, pm, task, tasks=None):
+    snapshot = _snapshot(root, pm, task)
+    prior = _prior_decisions(root, pm, task, snapshot, tasks or {})
+    plan = _plan(task, snapshot, prior)
+    event = _event(root, pm, plan)
+    direct = event["direct"]
+    return dict(snapshot, prior_decisions=prior, anchor=event["current"], authorization="direct" if direct else "needs_inception",
+                inception_reply=_reply(plan))
+
+
+def authorize(root, pm, task, proposal, tasks=None):
+    """调用者必须提供会话存储中的提案，禁止使用请求自带的确认依据。"""
+    snapshot = _snapshot(root, pm, task)
+    if any(proposal.get(k) != v for k, v in snapshot.items()):
+        raise TaskGraphError("project or proposal scope changed")
+    prior = _prior_decisions(root, pm, task, snapshot, tasks or {})
+    if proposal.get("prior_decisions", {}) != prior:
+        raise TaskGraphError("decision sources changed since proposal")
+    event = _event(root, pm, _plan(task, snapshot, prior), confirming=True)
+    if proposal.get("anchor") != event["current" if event["direct"] else "previous"]:
+        raise TaskGraphError("require one immediately preceding proposal or the original direct instruction")
+    return dict(snapshot, prior_decisions=prior, event=event, key=event["current"])
+
+
+def verify(root, pm, task, approval):
+    """后续无关讨论不撤销已授权修订，撤销与实例代次由会话状态另行核对。"""
+    snapshot = _snapshot(root, pm, task)
+    if (not isinstance(approval, dict) or not isinstance(approval.get("event"), dict)
+            or not approval.get("key") or approval["event"].get("current") != approval["key"]
+            or any(approval.get(k) != v for k, v in snapshot.items())):
+        raise TaskGraphError("request revision requires renewed inception")
