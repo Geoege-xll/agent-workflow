@@ -81,8 +81,9 @@ def evidence_path(item):
 def verify_evidence(item):
     """交付物可为较大的二进制文件，复用原记录按物理路径流式计算的指纹。"""
     path = evidence_path(item)
-    anchor = Path(path.anchor)
-    if records.file_digest(anchor, path.relative_to(anchor).as_posix()) != item["sha256"]:
+    stored = records.record_path(path)
+    anchor = Path(stored.anchor)
+    if records.file_digest(anchor, stored.relative_to(anchor).as_posix()) != item["sha256"]:
         raise TaskGraphError("evidence fingerprint changed")
     return path
 
@@ -119,7 +120,7 @@ def preservation(path, rows):
         proof = verify_evidence(item)
         if any(relative_under(proof, root) is not None for root in isolated):
             raise TaskGraphError("preserved evidence must be outside disposable execution worktrees")
-        if any(proof.samefile(original) for original in originals):
+        if any(records.same_record(proof, original) for original in originals):
             raise TaskGraphError("preservation cannot use the mutable original task record as evidence")
     return {"path": str(path), "sha256": records.digest(body)}
 
@@ -267,6 +268,10 @@ def _text_scratch_paths(text, slot, target):
 def keep_scratch(target, originals, keeps):
     """保留全部登记原件和能从原记录解析的显式证据定位；模糊路径拒绝清理。"""
     keep = set(keeps)
+    if not target.exists():
+        # 原生退役与已保全的引用由上游复核。没有待清理目录时，不再解析
+        # 指向已清理临时位置的文本来推断要保留哪些文件。
+        return tuple(sorted(keep))
     slot = re.compile("/" + re.escape(target.name) + "/", re.IGNORECASE)
     for path, source in originals:
         relative = relative_under(path, target)

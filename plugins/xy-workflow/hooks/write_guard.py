@@ -49,7 +49,7 @@ def physical(value, base):
 
 def managed(root):
     # 先识别既有实际任务池；已损坏或刚改动的适配器不能解除已登记项目的防护。
-    if (project_scratch_base(root) / "task-pools").is_dir():
+    if task_pool.has_task_pool(root):
         return True
     for adapter in ADAPTERS:
         if not (root / adapter).is_file():
@@ -149,8 +149,9 @@ class Access:
         return {record for root in self.roots for record in task_pool.registered_record_paths(root)}
 
     def allows_unregistered_write(self, target):
-        return all(record != target and not (record.exists() and target.exists() and record.samefile(target))
-                   for record in self.records)
+        return (not target.is_relative_to(task_pool.state_home()) and task_pool.record_storage(target) == target
+                and all(record != target and not (record.exists() and target.exists() and record.samefile(target))
+                        for record in self.records))
 
     def scratch_file(self, path, project=None):
         path = physical(path, Path("/"))
@@ -163,6 +164,11 @@ class Access:
                         and not any(part.startswith(".") for part in parts)
                         and path.suffix in {".json", ".jsonl", ".md", ".txt", ".log", ".patch", ".diff"})
         return False
+
+    def pool_record(self, raw, project, pm_id):
+        path = physical(raw, project)
+        return (self.scratch_file(path, project) and task_pool.record_storage(path, root=project) == path
+                or task_pool.may_use_record(project, pm_id, path))
 
     def project_root(self, raw, *, expected=None):
         if raw is None:
@@ -268,6 +274,19 @@ def helper(words, access, plugin, cwd, *, redirected=False):
     args = words[len(prefix):]
     if words[:len(prefix)] != prefix:
         return False
+    resource_action = None
+    if args and args[0] in {"prototype-templates", "document-resources"}:
+        resource_action = args[1:]
+        # 文档入口可明确选一个固定组，沿用原有只读定位和 PM 准备权限。
+        if args[0] == "document-resources" and args[2:] in (["templates"], ["standards"]):
+            resource_action = args[1:2]
+    elif args[:2] == ["selected-skills", "shared-reference"]:
+        resource_action = args[2:]
+    if resource_action is not None:
+        if resource_action == ["locate"]:
+            return not redirected
+        return (resource_action == ["provision"] and not redirected and access.owner is not None
+                and not access.parent and project_for(cwd) is not None)
     if args[:2] != ["helper", "--project"] or len(args) < 5:
         return packaged_helper(words, access, plugin, cwd, redirected=redirected)
     raw_root, name, action, *rest = args[2:]
@@ -278,10 +297,11 @@ def helper(words, access, plugin, cwd, *, redirected=False):
         flags = POOL_FLAGS | {"--request-id", "--evidence", "--preservation"}
         values = options(rest, flags)
         return (pm and action in {"view", "status", "register", "archive", "claim", "release", "bind",
-                                 "closeout", "finish-closeout"}
+                                 "closeout", "finish-closeout", "recover", "claim-receipt"}
                 and values.get("--pm-id") == identity and values.get("--root") == str(project)
+                and ("--record" not in values or access.pool_record(values["--record"], project, identity))
                 and all(access.scratch_file(project / values[key], project)
-                        for key in ("--record", "--receipt", "--evidence", "--preservation") if key in values))
+                        for key in ("--receipt", "--evidence", "--preservation") if key in values))
     if name == "lib/task_graph_cli.py":
         values = options(rest, GRAPH_FLAGS)
         if values.get("--pm-id") and (not pm or values["--pm-id"] != identity):
@@ -299,7 +319,7 @@ def helper(words, access, plugin, cwd, *, redirected=False):
         return pm and (action == "scratch" or action == "cleanup-scratch" and values.get("--pm-id") == identity
                        or action == "init" and "--output" in values
                        or action == "update" and "--input" in values
-                       and access.scratch_file(project / values["--input"], project))
+                       and access.pool_record(values["--input"], project, identity))
     if name == "lib/delivery/worktree_cli.py" and action in {"create", "merge-ready", "merge"}:
         if not pm or redirected:
             return False

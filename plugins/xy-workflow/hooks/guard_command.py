@@ -32,12 +32,12 @@ READ_HELPERS = {"lib/documents/context_read.py", "lib/validate_project_docs.py",
                 "lib/agent_continuation_cli.py", "lib/project/project_profile_cli.py"}
 GRAPH_READ = {"validate", "ready", "qa-ready", "capacity", "task", "fingerprints", "continuation",
               "verify-ui-scope", "verify-solution-scope"}
-POOL_COMMANDS = {"view", "status", "register", "archive", "claim", "release", "bind"}
+POOL_COMMANDS = {"view", "status", "register", "archive", "claim", "release", "bind", "recover", "claim-receipt"}
 GRAPH_FLAGS = {"--root", "--request-id", "--input", "--output", "--source", "--patch", "--expect-sha256", "--task-id",
                "--pm-id", "--host", "--observed-state", "--select", "--check-command", "--dry-run", "--keep", "--all"}
 POOL_FLAGS = {"--root", "--pm-id", "--record", "--receipt", "--request-id", "--task-id", "--host", "--agent-id",
               "--expect-sha256", "--configured-subagents", "--configured-writers", "--host-available-subagents",
-              "--query", "--title", "--register", "--outcome"}
+              "--query", "--title", "--register", "--outcome", "--display", "--known-fingerprint"}
 
 
 def flags_ok(args, flags):
@@ -234,6 +234,19 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
     args = words[len(prefix):]
     if not args:
         return False
+    resource_action = None
+    if args[0] in {"prototype-templates", "document-resources"}:
+        resource_action = args[1:]
+        # 文档入口可明确选一个固定组，沿用原有只读定位和 PM 准备权限。
+        if args[0] == "document-resources" and args[2:] in (["templates"], ["standards"]):
+            resource_action = args[1:2]
+    elif args[:2] == ["selected-skills", "shared-reference"]:
+        resource_action = args[2:]
+    if resource_action is not None:
+        if resource_action == ["locate"]:
+            return not redirected
+        return (resource_action == ["provision"] and not redirected and cwd is not None
+                and access.current is not None and not access.parent)
     if args[0] in {"resource", "dispatch-preferences", "--help"}:
         return True
     if args[:2] == ["selected-skills", "read"]:
@@ -301,8 +314,9 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
         return (not access.parent and required <= values.keys()
                 and access.project_root(values["--root"], expected=project)
                 and values["--pm-id"] == "antigravity:" + access.current
+                and ("--record" not in values or access.pool_record(values["--record"], project))
                 and all(access.scratch_file(project / values[key], project)
-                        for key in ("--record", "--evidence", "--preservation") if key in values))
+                        for key in ("--evidence", "--preservation") if key in values))
     if helper == "lib/task_pool_cli.py" and action in {"handoff", "complete-writer"}:
         if access.parent or redirected:
             return False
@@ -319,12 +333,14 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
         values = options(rest, allowed)
         return (required <= values.keys() and access.project_root(values["--root"], expected=project)
                 and values["--pm-id"] == "antigravity:" + access.current
-                and access.scratch_file(project / values[file], project))
+                and (access.pool_record(values[file], project) if file == "--record"
+                     else access.scratch_file(project / values[file], project)))
     if helper == "lib/task_pool_cli.py" and action in POOL_COMMANDS:
         values = options(rest, POOL_FLAGS)
         return (access.project_root(values.get("--root"), expected=project) and not access.parent
                 and values.get("--pm-id") == "antigravity:" + access.current
-                and all(access.scratch_file(project / values[key]) for key in ("--record", "--receipt") if key in values))
+                and ("--record" not in values or access.pool_record(values["--record"], project))
+                and ("--receipt" not in values or access.scratch_file(project / values["--receipt"], project)))
     if helper == "lib/task_graph_cli.py":
         values = options(rest, GRAPH_FLAGS)
         access.project_root(values.get("--root"), expected=project)
@@ -342,7 +358,7 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
             return "--all" not in values
         if action == "init":
             return "--output" in values
-        return action == "update" and "--input" in values and access.scratch_file(project / values["--input"])
+        return action == "update" and "--input" in values and access.pool_record(values["--input"], project)
     return additional_read_helper(helper, (action, *rest), access, project)
 
 

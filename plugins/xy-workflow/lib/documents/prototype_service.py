@@ -104,10 +104,14 @@ def service_status(root, request_id, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     identity = _identity(root, request_id)
     try:
-        with service_directory(identity, data_dir) as (_, fd), review._lock(fd):
-            connection = _read_connection(fd, identity)
-            if not _active(connection): return {"status": "stopped", "request_id": request_id}
-            return {"status": "ready", "request_id": request_id, "review_id": connection["context"]["review_id"], "pid": connection["pid"]}
+        with review._optional_saved_directory(service_directory(identity, data_dir)) as directory:
+            if directory is None:
+                return {"status": "stopped", "request_id": request_id}
+            _, fd = directory
+            with review._lock(fd):
+                connection = _read_connection(fd, identity)
+                if not _active(connection): return {"status": "stopped", "request_id": request_id}
+                return {"status": "ready", "request_id": request_id, "review_id": connection["context"]["review_id"], "pid": connection["pid"]}
     except FileNotFoundError: return {"status": "stopped", "request_id": request_id}
 
 
@@ -115,12 +119,16 @@ def stop_service(root, request_id, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     identity = _identity(root, request_id)
     try:
-        with service_directory(identity, data_dir) as (_, fd), review._lock(fd):
-            connection = _read_connection(fd, identity)
-            _stop(connection)
-            # 只删除刚刚验证的本实例连接文件，元数据、旧意见和历史包始终保留。
-            if _read_connection(fd) == connection:
-                os.unlink("connection.json", dir_fd=fd); os.fsync(fd)
+        with review._optional_saved_directory(service_directory(identity, data_dir)) as directory:
+            if directory is None:
+                return {"status": "stopped", "request_id": request_id}
+            _, fd = directory
+            with review._lock(fd):
+                connection = _read_connection(fd, identity)
+                _stop(connection)
+                # 只删除刚刚验证的本实例连接文件，元数据、旧意见和历史包始终保留。
+                if _read_connection(fd) == connection:
+                    os.unlink("connection.json", dir_fd=fd); os.fsync(fd)
     except FileNotFoundError: pass
     return {"status": "stopped", "request_id": request_id}
 
@@ -167,9 +175,10 @@ def _launch(configuration, fd):
 def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     if not isinstance(pages, list) or not pages: raise ValueError("open必须显式登记具体页面数组")
-    from lib.documents.prototype_file_entry import require_prepared, publish_binding
-    # open只消费显式prepare-delivery已经准备的入口；不暗中改写原稿或冷准备。
-    require_prepared(root, adapter, pages, data_dir=data_dir)
+    from lib.documents.prototype_file_entry import prepared_delivery, publish_binding
+    # open消费已验证的挂载。公开目录仍使用其原有路径，当前实例的私有连接
+    # 和新登记保存在当前数据根。两者都以明确路径传给子进程，避免启动后重选。
+    _, delivery_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
     tool, _ = review.capture_tool(format_version=5)
     context, _, _, navigation = capture_live(root, adapter, plan, request_id, pages, tool=tool)
     register_live(root, context, data_dir=data_dir)
@@ -180,12 +189,13 @@ def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
         if not reused:
             if connection: _stop(connection)
             configuration = {"root": str(root), "adapter": adapter, "plan": plan, "request_id": request_id,
-                "pages": [page["path"] for page in context["pages"]], "data_dir": str(data_dir or review.default_data_dir()),
+                "pages": [page["path"] for page in context["pages"]], "data_dir": str(review.review_data_dirs(data_dir)[0]),
+                "delivery_data_dir": str(delivery_dir),
                 "review_id": context["review_id"], "instance": secrets.token_hex(24)}
             connection = _launch(configuration, fd)
         base = "http://127.0.0.1:" + str(connection["port"])
         name = navigation[0]["name"]
-        publish_binding(root, adapter, [page["path"] for page in context["pages"]], context, connection, data_dir=data_dir)
+        publish_binding(root, adapter, [page["path"] for page in context["pages"]], context, connection, data_dir=delivery_dir)
         deliveries = [(Path(root) / page["path"]).as_uri() for page in context["pages"]]
         return {"status": "ready", "request_id": request_id, "review_id": context["review_id"], "reused": reused,
             "delivery_url": deliveries[0], "delivery_urls": deliveries,
@@ -210,7 +220,7 @@ def serve_from_pipe(fd):
     raw = b"".join(chunks)
     if len(raw) > 32768: raise ValueError("可信启动配置超限")
     value = review._closed_json(raw)
-    _object(value, {"root", "adapter", "plan", "request_id", "pages", "data_dir", "review_id", "instance"}, "可信启动")
+    _object(value, {"root", "adapter", "plan", "request_id", "pages", "data_dir", "delivery_data_dir", "review_id", "instance"}, "可信启动")
     if not isinstance(value["instance"], str) or not re.fullmatch(r"[a-f0-9]{48}", value["instance"]): raise ValueError("可信启动实例无效")
     tool, tools = review.capture_tool(format_version=5)
     context, _, _, navigation = capture_live(value["root"], value["adapter"], value["plan"], value["request_id"], value["pages"], tool=tool)
@@ -219,7 +229,7 @@ def serve_from_pipe(fd):
 
     def delivery_catalog():
         # 直接读取该项目最新受管登记，使已复用的服务也看到重新归组的旧页。
-        return require_prepared(value["root"], value["adapter"], value["pages"], data_dir=value["data_dir"])
+        return require_prepared(value["root"], value["adapter"], value["pages"], data_dir=value["delivery_data_dir"])
 
     server = PrototypeServer(LiveSource(value["root"], context, data_dir=value["data_dir"]), tools,
                              navigation, delivery_catalog=delivery_catalog, instance=value["instance"])

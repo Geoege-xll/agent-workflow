@@ -55,6 +55,16 @@ def physical(path: Path, *, private=False):
     return path
 
 
+def storage_parent(path: Path) -> Path:
+    """共用根延续任务池的属主边界，兼容用户原先建立的只读可见目录。"""
+    path = physical(path)
+    if path.exists():
+        info = path.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ComponentError("component_permissions")
+    return path
+
+
 def release_url(url: str, name: str):
     """只允许已审仓库的固定 GitHub Release 资产，不猜标签、镜像或相邻 ZIP。"""
     parsed = urllib.parse.urlsplit(url)
@@ -179,7 +189,9 @@ def _archive_payload(path: Path, expected_version: str, expected_sha: str | None
         if snapshot is not None:
             with snapshot.open("xb") as stream:
                 stream.write(raw)
-            snapshot.chmod(0o600)
+                os.fchmod(stream.fileno(), 0o600)
+                stream.flush()
+                os.fsync(stream.fileno())
         return digest, bodies
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError):
         raise ComponentError("invalid_archive") from None
@@ -353,14 +365,13 @@ def verified_version(root: Path, version: str, digest: str):
     return target, bodies
 
 
-def installed(root: Path, data):
-    """只读验证活动记录及整个不可变版本，绝不创建目录、修权限或猜源码位置。"""
+def registry_record(root: Path):
+    """只读解析稳定活动记录，缺失与无效记录有不同语义。"""
     physical(root, private=True)
-    registry = root / "registry.json"
+    registry = physical(root / "registry.json", private=True)
     if not registry.exists():
         return None
     try:
-        physical(registry, private=True)
         if not registry.is_file() or registry.stat().st_size > 16 * 1024:
             raise ComponentError("invalid_registry")
         record = json.loads(registry.read_text(encoding="utf-8"))
@@ -370,29 +381,67 @@ def installed(root: Path, data):
                 or not isinstance(record["sha256"], str) or not DIGEST.fullmatch(record["sha256"])
                 or record["directory"] != f"versions/{record['version']}-{record['sha256']}"):
             raise ComponentError("invalid_registry")
-        target, bodies = verified_version(root, record["version"], record["sha256"])
-        # 合法旧版本只认证和保留，绝不返回旧代码供启动器执行。精确匹配当前固定
-        # 发行后仍须检查当前 ABI，不能用历史认证路径绕过当前运行要求。
-        if (record["version"], record["sha256"]) != (data["version"], data["artifact"]["sha256"]):
-            # 先完成旧库存原包认证，再做升级判定；历史版本无需新身份文件，但不得
-            # 以旧 descriptor 回滚已安装新版本，同一版本也不可改绑另一份载荷。
-            order = compare_versions(record["version"], data["version"])
-            if order > 0:
-                raise ComponentError("component_downgrade")
-            if order == 0:
-                raise ComponentError("component_version_conflict")
-            return None
-        checked_release_payload(bodies, data["version"])
-        return target
+        return record
     except (OSError, ValueError, TypeError):
         raise ComponentError("invalid_registry") from None
+
+
+def inventory(root: Path):
+    record = registry_record(root)
+    if record is None:
+        return None
+    try:
+        target, bodies = verified_version(root, record["version"], record["sha256"])
+        return record, target, bodies
+    except (OSError, ValueError, TypeError):
+        raise ComponentError("invalid_registry") from None
+
+
+def current_component(stock, data):
+    if stock is None:
+        return None
+    record, target, bodies = stock
+    if record["version"] != data["version"]:
+        if compare_versions(record["version"], data["version"]) > 0:
+            raise ComponentError("component_downgrade")
+        return None
+    if record["sha256"] != data["artifact"]["sha256"]:
+        raise ComponentError("component_version_conflict")
+    checked_release_payload(bodies, data["version"])
+    return target
+
+
+def installed(root: Path, data):
+    """只读验证活动记录和固定发行的完整物料。"""
+    return current_component(inventory(root), data)
+
+
+def _inventories(root, legacy_root):
+    current = inventory(root)
+    legacy = inventory(legacy_root) if legacy_root is not None else None
+    if current is not None and legacy is not None:
+        current_record, previous_record = current[0], legacy[0]
+        order = compare_versions(previous_record["version"], current_record["version"])
+        # 新根可以单向升级。若旧根后来注册了更新发行，或同版摘要有分歧，
+        # 需要先解决冲突，不能用任一根的回执伪装为两边都已对齐。
+        if order > 0 or (order == 0 and current_record != previous_record):
+            raise ComponentError("legacy_inventory_conflict")
+    return current, legacy
+
+
+def installations(root, legacy_root, data):
+    """只读返回当前及历史根中与本插件固定发行一致的物料。"""
+    current, legacy = _inventories(root, legacy_root)
+    return current_component(current, data), current_component(legacy, data)
 
 
 def private_directory(path):
     """仅准备路径调用；已有不安全权限直接拒绝，避免 chmod 意外改变用户内容。"""
     physical(path, private=True)
     if not path.exists():
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.parent.exists():
+            private_directory(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
     physical(path, private=True)
 
 
@@ -416,67 +465,115 @@ def preparation_lock(root):
         os.close(fd)
 
 
-def prepare(root: Path, data, artifact: Path | None):
-    """显式确认后才进入此处；失败不改活动记录、不覆盖旧版本，也不接触旧服务。"""
-    if not data["artifact"]["sha256"] or artifact is None and data["release_status"] != "published":
-        raise ComponentError("artifact_unavailable")
-    with preparation_lock(root):
-        current = installed(root, data)
-        if current is not None:
-            return current
-        versions = root / "versions"
-        private_directory(versions)
-        artifacts = root / "artifacts"
-        private_directory(artifacts)
-        target = versions / directory_name(data)
-        # 暂存和原子 rename 均位于独立用户根，不将内容写入插件缓存或当前项目。
-        with tempfile.TemporaryDirectory(prefix=".preparing-", dir=root) as temporary:
-            stage = Path(temporary)
-            if target.exists() or target.is_symlink():
-                # 上次可能已成功原子发布版本，但在 registry 发布时遇到 ENOSPC 等瞬时错误。
-                # 只能接续完全匹配本次 pinned 发行的安全版本；任何缺文件、软链、摘要或
-                # BUILD 不一致都会失败。这里不重写、删除旧目录，也不碰旧活动服务。
-                _, bodies = verified_version(root, data["version"], data["artifact"]["sha256"])
-                checked_release_payload(bodies, data["version"])
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish_inventory(root, record, selected, *, check_payload, before_register=None):
+    """在既有准备锁内发布经验证的不可变版本和最后的原子活动登记。"""
+    versions, artifacts = root / "versions", root / "artifacts"
+    private_directory(versions)
+    private_directory(artifacts)
+    version, digest = record["version"], record["sha256"]
+    target = root / record["directory"]
+    with tempfile.TemporaryDirectory(prefix=".preparing-", dir=root) as temporary:
+        stage = Path(temporary)
+        if target.exists() or target.is_symlink():
+            # 上次可能已落盘版本后中断。只有与外层原包及当前校验规则一致才续接。
+            _, bodies = verified_version(root, version, digest)
+            check_payload(bodies, version)
+        else:
+            verified = stage / "verified.zip"
+            archive = selected(stage)
+            _, bodies = _archive_payload(archive, version, digest, check_payload=check_payload, snapshot=verified)
+            unpacked = stage / "payload"
+            unpacked.mkdir(mode=0o700)
+            directories = {unpacked}
+            for name, body in bodies.items():
+                destination = unpacked / name
+                # 逐层创建本次暂存区目录，避免 parents=True 产生 0755 的中间级。
+                parent = unpacked
+                for part in destination.parent.relative_to(unpacked).parts:
+                    parent = parent / part
+                    parent.mkdir(mode=0o700, exist_ok=True)
+                    directories.add(parent)
+                with destination.open("xb") as stream:
+                    stream.write(body)
+                    os.fchmod(stream.fileno(), 0o700 if name.endswith(".sh") else 0o600)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
+                _sync_directory(directory)
+            cached = physical(artifacts / (digest + ".zip"), private=True)
+            if cached.exists():
+                _archive_payload(cached, version, digest, check_payload=check_payload)
             else:
-                selected = artifact
-                if selected is None:
-                    selected = stage / "component.zip"
-                    download(data, selected)
-                verified = stage / "verified.zip"
-                _, bodies = archive_payload(selected, data["version"], data["artifact"]["sha256"], snapshot=verified)
-                unpacked = stage / "payload"
-                unpacked.mkdir(mode=0o700)
-                for name, body in bodies.items():
-                    destination = unpacked / name
-                    # parents=True 只会把 mode 应用于最后一级；共享主题首次引入
-                    # templates/prototype 深目录时，中间 templates 会落成默认 0755，
-                    # 随后库存认证必须拒绝它。逐层创建本次自有空暂存区的目录，
-                    # 保证每一级都是 0700；绝不 chmod 既有组件或用户目录来绕过检查。
-                    parent = unpacked
-                    for part in destination.parent.relative_to(unpacked).parts:
-                        parent = parent / part
-                        parent.mkdir(mode=0o700, exist_ok=True)
-                        physical(parent, private=True)
-                    with destination.open("xb") as stream:
-                        stream.write(body)
-                    destination.chmod(0o700 if name.endswith(".sh") else 0o600)
-                cached = physical(artifacts / (data["artifact"]["sha256"] + ".zip"), private=True)
-                if cached.exists():
-                    archive_payload(cached, data["version"], data["artifact"]["sha256"])
-                else:
-                    os.rename(verified, cached)
-                os.rename(unpacked, target)
-            record = {"schema_version": 1, "product": PRODUCT, "version": data["version"],
-                      "sha256": data["artifact"]["sha256"], "directory": "versions/" + target.name}
-            pending = stage / "registry.json"
-            with pending.open("x", encoding="utf-8") as stream:
-                json.dump(record, stream, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            pending.chmod(0o600)
-            os.replace(pending, root / "registry.json")
+                os.rename(verified, cached)
+            os.rename(unpacked, target)
+        _sync_directory(artifacts)
+        _sync_directory(versions)
+        pending = stage / "registry.json"
+        with pending.open("x", encoding="utf-8") as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write("\n")
+            os.fchmod(stream.fileno(), 0o600)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if before_register is not None:
+            before_register()
+        os.replace(pending, root / "registry.json")
+        _sync_directory(root)
+
+
+def prepare(root: Path, data, artifact: Path | None, *, legacy_root=None):
+    """显式确认后续接历史活动登记或准备固定发行，保留历史根。"""
+    if not data["artifact"]["sha256"]:
+        raise ComponentError("artifact_unavailable")
+    # 未发行候选需已有经验证原包或显式提供离线包，缺少时不创建存储。
+    if artifact is None and data["release_status"] != "published" and legacy_root is None:
+        raise ComponentError("artifact_unavailable")
+    if artifact is None and data["release_status"] != "published":
+        current_target, legacy_target = installations(root, legacy_root, data)
+        if current_target is None and legacy_target is None:
+            raise ComponentError("artifact_unavailable")
+    with preparation_lock(root):
+        current, legacy = _inventories(root, legacy_root)
+        target = current_component(current, data)
+        legacy_target = current_component(legacy, data)
+        if target is not None:
+            return target
+        if current is None and legacy is not None:
+            record = legacy[0]
+            origin = physical(legacy_root / "artifacts" / (record["sha256"] + ".zip"), private=True)
+
+            def require_same_registry():
+                if registry_record(legacy_root) != record:
+                    raise ComponentError("legacy_inventory_changed")
+
+            # 先验证历史登记、载荷和原包，再用原包重建当前根的同一库存。
+            # 只续接活动记录。旧版本档案、锁、临时目录和服务状态留在原目录。
+            _publish_inventory(root, record, lambda _: origin,
+                               check_payload=checked_release_payload if legacy_target is not None else checked_build,
+                               before_register=require_same_registry)
+            if legacy_target is not None:
+                return installed(root, data)
+
+        def selected(stage):
+            if artifact is not None:
+                return artifact
+            if data["release_status"] != "published":
+                raise ComponentError("artifact_unavailable")
+            archive = stage / "component.zip"
+            download(data, archive)
+            return archive
+
+        record = {"schema_version": 1, "product": PRODUCT, "version": data["version"],
+                  "sha256": data["artifact"]["sha256"], "directory": "versions/" + directory_name(data)}
+        _publish_inventory(root, record, selected, check_payload=checked_release_payload)
         return installed(root, data)
 
 
