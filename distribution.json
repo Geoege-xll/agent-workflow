@@ -1,14 +1,14 @@
 {
   "artifacts_sha256": {
-    "native/native-agent-config-0.4.2.zip": "9248a7f2e7c5203329ef2138da9b67edbb494e85cb9c084d03e44a09c5b199e0",
-    "workflow/xy-workflow-antigravity-0.4.2-local-source.zip": "112c4215a2fec5cc90a424d51d5eeed4c203aed14a6082c9b89743b587c2aac9",
-    "workflow/xy-workflow-antigravity-0.4.2.zip": "1e86e6086f2ff18f483fa0c9f41f9d3fc04975a620b6d1ba76d8e70e8e3d46f5",
-    "workflow/xy-workflow-claude-0.4.2-local-source.zip": "001af42bf553ae6e0b3f2bf32991b407ecfafbcf310ddc7bc6195a62156775b5",
-    "workflow/xy-workflow-claude-0.4.2.zip": "b3153fe22761ab3b1370f3458d6197df9cb1dfddfd27a0d8eebfade1b73741dc",
-    "workflow/xy-workflow-codex-0.4.2-local-source.zip": "1e7afe1350709ab7a44355f13b38286d9cf8115077a6955161c897b5b7ee4dad",
-    "workflow/xy-workflow-codex-0.4.2.zip": "c78e771ea14b928dd6f5f91afad8d7ce7a16e83ac399e34cabfe453c66118b4a"
+    "native/native-agent-config-0.4.5.zip": "589dffd19eb7a083acb37f5b1f32e2ecfdb52a011937de0c3e3f0e77ad058c4c",
+    "workflow/xy-workflow-antigravity-0.4.5-local-source.zip": "968f21a0448460b59770cf462f4fcbc94e0f1d9cbb431d24ce3fb950aa546800",
+    "workflow/xy-workflow-antigravity-0.4.5.zip": "a6cd49ae4a25106d47ec6d6b9ef159527162b2d8b1826665a476e0952df54358",
+    "workflow/xy-workflow-claude-0.4.5-local-source.zip": "062b1f9d2d9c026f35fb65fc2545469abc3192376c7aba05d55c963b9be5b663",
+    "workflow/xy-workflow-claude-0.4.5.zip": "67fe4ef34869a54327eec5040d6c02ce4091bdc3d84b161464c586faf4c8119c",
+    "workflow/xy-workflow-codex-0.4.5-local-source.zip": "3da6c64f1ff2a05dd79556ae41a9a70c8ed241cdb8e7a60390e2a93ab0850e58",
+    "workflow/xy-workflow-codex-0.4.5.zip": "2758dbba5d1ab6538d1cb0b102bfd44e81899128965cb32826081e84b6cbde4a"
   },
-  "candidate_sha256": "273e6b237e47bd996a47119c84ee1882a89cd32a5f080eb184ca257b3cb3cf3b",
+  "candidate_sha256": "58326b8be691a3d64f4647f3213275b9e168aaeff64d8e9ec0206286a4e8be1f",
   "channel": "stable",
   "files": {
     ".agents/plugins/marketplace.json": {
@@ -17,7 +17,7 @@
     },
     "plugins/xy-workflow/.codex-plugin/plugin.json": {
       "mode": "100644",
-      "sha256": "94ff03654b90c285895b2ad02e2958c24649e9a79c7e4127c61e7146187422d1"
+      "sha256": "19112f395ab8357f7b6eefb309ea7f4e538b25f4214f87381261fa19f4d052a4"
     },
     "plugins/xy-workflow/.mcp.json": {
       "mode": "100644",
@@ -25,15 +25,15 @@
     },
     "plugins/xy-workflow/INSTALL.md": {
       "mode": "100644",
-      "sha256": "dd7db8b8082a6ba56e885569861414c6863cc0af13d8f4985d66c73ea0a6e004"
+      "sha256": "c81d2a197f9b08504aa6d7f3c9843ab08bdf0abd8a9a1336a870db18b22930ec"
     },
     "plugins/xy-workflow/PLUGIN.md": {
       "mode": "100644",
-      "sha256": "bb765b68ba32cec0662b0a893ce04054f72806bdeff6f6b926003f77d2ff573a"
+      "sha256": "96dc37e9dc058b65bdcea86ecbce1fee714e5a46375d9e0183e243f56793c0bf"
     },
     "plugins/xy-workflow/README.md": {
       "mode": "100644",
-      "sha256": "bb765b68ba32cec0662b0a893ce04054f72806bdeff6f6b926003f77d2ff573a"
+      "sha256": "96dc37e9dc058b65bdcea86ecbce1fee714e5a46375d9e0183e243f56793c0bf"
     },
     "plugins/xy-workflow/hooks/hooks.json": {
       "mode": "100644",
@@ -45,7 +45,7 @@
     },
     "plugins/xy-workflow/hooks/session_start.py": {
       "mode": "100644",
-      "sha256": "6926d5188844ebfd4fe70b832b81488c6cfa9dce83fa94d9c6ba0263a084176a"
+      "sha256": "fcd6af2de04bf75589cc68d25e6bccfe992923bac67b8b4046092a7150530799"
     },
     "plugins/xy-workflow/lib/__init__.py": {
       "mode": "100644",
@@ -57,39 +57,19 @@
     },
     "plugins/xy-workflow/lib/delivery/codex_rollout.py": {
       "mode": "100644",
-      "sha256": "e55c928a59df51e65ef117e739ac98c4ae8f10d29abe7523ea5a45b4f396b306"
-    },
-    "plugins/xy-workflow/lib/delivery/native_handoff.py": {
-      "mode": "100644",
-      "sha256": "e608d34daa704b9f2dd7f94b3fb43bf1e730c386db655e9807783e0b880d121c"
+      "sha256": "78a0e1730f5122b01cd79e58af852ff306e19f344e09bc6bac96ccc1f6dfd816"
     },
     "plugins/xy-workflow/lib/delivery/native_usage.py": {
       "mode": "100644",
       "sha256": "c699ad3e187157e495b48c22759b55dafe1adc516aa3dd46d79d6d3be57e170a"
     },
-    "plugins/xy-workflow/lib/delivery/qa_handoff_cli.py": {
-      "mode": "100644",
-      "sha256": "e1996363e5d2c17fa69c21bd19c2f623d614e226e2b8a54ad38cd5d5d8537e94"
-    },
-    "plugins/xy-workflow/lib/delivery/qa_native_receipts.py": {
-      "mode": "100644",
-      "sha256": "05c917e7fe03d564b10f71d3eed1b1fca62d46feb99464c13d85062ae699b656"
-    },
-    "plugins/xy-workflow/lib/delivery/review_target.py": {
-      "mode": "100644",
-      "sha256": "83b810659c82db1300210d7c5a6ed9ab59aa950439cdfab30dc2df9750807ab0"
-    },
     "plugins/xy-workflow/lib/delivery/worktree_cli.py": {
       "mode": "100644",
-      "sha256": "0edcaa3bf69e6087896a923b64efbe8dc9a57dee6bb1642fd399270cce300749"
+      "sha256": "c539250b65e76ecaf067b8f26a5361d2139eccb4b0d66de3f0b3d6714b0105bc"
     },
     "plugins/xy-workflow/lib/delivery/worktree_policy.py": {
       "mode": "100644",
-      "sha256": "57af2590618a5af168ced0a9264adb1f147404ead53211cb8d6cfc0e29d7791f"
-    },
-    "plugins/xy-workflow/lib/delivery/writer_native_receipts.py": {
-      "mode": "100644",
-      "sha256": "03a6703a2a14726969f1bdeac68ece749135375b6349e986e9b169df06359576"
+      "sha256": "9c52c9f5d9ef512dfdf642e556ff0d57012675a4c8e3501463b807ffd56e45da"
     },
     "plugins/xy-workflow/lib/documents/__init__.py": {
       "mode": "100644",
@@ -105,7 +85,7 @@
     },
     "plugins/xy-workflow/lib/documents/knowledge.py": {
       "mode": "100644",
-      "sha256": "11392b4522aeedaf7391ce659a6006b8939adc1bce7bb1dd9dcf923fb0f4943e"
+      "sha256": "e322d111a042a783656ec14bb544806bb8f0d8826b35e698cf2c4a69bb5d0aa7"
     },
     "plugins/xy-workflow/lib/documents/markdown_headings.py": {
       "mode": "100644",
@@ -117,7 +97,7 @@
     },
     "plugins/xy-workflow/lib/documents/plan_documents.py": {
       "mode": "100644",
-      "sha256": "69be680b6cc19e3aa6116f60c01454706d60e36c8d1f6def8fedcd6aa80f97bb"
+      "sha256": "ba483fd55467b7836b53ba70acb77956f5f53a76c27f3e3e9e5591352a799c7e"
     },
     "plugins/xy-workflow/lib/documents/project_reading.py": {
       "mode": "100644",
@@ -125,7 +105,7 @@
     },
     "plugins/xy-workflow/lib/documents/prototype_file_entry.py": {
       "mode": "100644",
-      "sha256": "21fa00f6f63beb8a5c1b8542a6a3d27520876bd24b95a7a038a01ba9415bd2d2"
+      "sha256": "7c5df00d5312b3fe441e0613f8e9488fe70cfe91fb85fa96436a2a7d4314ff37"
     },
     "plugins/xy-workflow/lib/documents/prototype_handoff.py": {
       "mode": "100644",
@@ -133,15 +113,15 @@
     },
     "plugins/xy-workflow/lib/documents/prototype_live.py": {
       "mode": "100644",
-      "sha256": "4c01c7f352507927caa4beea5a450ff41de898e9608c7d60e240bb070a6219f0"
+      "sha256": "fac53e7f1fc06234fef2aefa2b6660fb92f7db6e6c8ab3173350e54e7320e615"
     },
     "plugins/xy-workflow/lib/documents/prototype_navigation.py": {
       "mode": "100644",
-      "sha256": "2f88ea9a8f7504b623511c7866295f99880351c8b655e06fa0907aef643aead6"
+      "sha256": "80b0424446902fe520dc4cc3f11eea9a374bfcbb2597d7b67cd0636063c05734"
     },
     "plugins/xy-workflow/lib/documents/prototype_review.py": {
       "mode": "100644",
-      "sha256": "dfa5707f7dea4cd886d368666c97055019b45f8230f7df2ef2f2107f97e4c716"
+      "sha256": "58469a4c56de27269d2ff2eb552be0f18a9ca259a2e9b5477e97f1f9d40cd480"
     },
     "plugins/xy-workflow/lib/documents/prototype_server.py": {
       "mode": "100644",
@@ -149,15 +129,15 @@
     },
     "plugins/xy-workflow/lib/documents/prototype_service.py": {
       "mode": "100644",
-      "sha256": "de9e2c7af3babdf039820048d631f74cffbee4f0d5d5b2b22c53a492065afa93"
+      "sha256": "23bbfc08630aa444964470218cd139b6449f72438c39b164c8f7b77e2a387e81"
     },
     "plugins/xy-workflow/lib/documents/prototype_targets.py": {
       "mode": "100644",
-      "sha256": "8542809f5f1b32b2cd7b7ad0d652a6ab0d424eaf2041b58dea4a4452547445bb"
+      "sha256": "abbd50198755ca314d36d1e9e395d7107a1ef008763ba23a818be6336c7a3657"
     },
     "plugins/xy-workflow/lib/documents/prototype_templates.py": {
       "mode": "100644",
-      "sha256": "183513af55414bfa2faf754ef6398c62259bf1a27d3c89faa671ebd52bd00ec2"
+      "sha256": "e763960b8225d351674cfb5e7937e4ac894fceb7eaf2e359af0692aa821bc0c2"
     },
     "plugins/xy-workflow/lib/documents/query_relations.py": {
       "mode": "100644",
@@ -177,7 +157,7 @@
     },
     "plugins/xy-workflow/lib/documents/validate_prototype_workspace.py": {
       "mode": "100644",
-      "sha256": "e9584932725ee02011b277d8bb882ef7bf3db27dd7f0af419922805060bf7330"
+      "sha256": "5239b9e23e58403df8886ec9a0d698e97f3b92c1b50f0e2f24be03aade0dcc86"
     },
     "plugins/xy-workflow/lib/harness/__init__.py": {
       "mode": "100644",
@@ -187,273 +167,145 @@
       "mode": "100644",
       "sha256": "f16a4c506eacfeb630aead0711a32b8d81cbaf030baf1bd0f4dac9cc8d13ebb7"
     },
-    "plugins/xy-workflow/lib/harness/dispatch/acceptance_slot.py": {
-      "mode": "100644",
-      "sha256": "d8a6554224afcd7fef16fb096f414c92399f59d1b7f56b46e93cd8d3859dd3c2"
-    },
     "plugins/xy-workflow/lib/harness/dispatch/admission.py": {
       "mode": "100644",
-      "sha256": "2da51d0813fe77864704fcedcff6b71a4f4d8cd4ff5b7783aae1f0ffc8109716"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/admission_cli.py": {
-      "mode": "100644",
-      "sha256": "e93cf56d148bf6012389d11e044fbbc607b30a7b34d7d4642c5a4752664580d7"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/continuation.py": {
-      "mode": "100644",
-      "sha256": "74a27a56f31f324f74952713e8853835e0d9f9f6d0eaca6ef6cfd36ac21e967c"
+      "sha256": "85295eafbedf577276f0c4d5e985a2784a471726ca435860e57ab2e602c5f297"
     },
     "plugins/xy-workflow/lib/harness/dispatch/document_projection.py": {
       "mode": "100644",
-      "sha256": "71b2053163ba11732cf2e5cd7e34d48a6f254e1086c59b2cdffe667de06f207e"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/execution_slots.py": {
-      "mode": "100644",
-      "sha256": "22bad686efbb6144953a2ebc3a9959c4bf27807107e545f4a90d834372783d04"
+      "sha256": "8751297c064123c760b105b158c22ee6a1faf08d951d6974ec4cf45b6d33b699"
     },
     "plugins/xy-workflow/lib/harness/dispatch/harness_cli.py": {
       "mode": "100644",
-      "sha256": "4e2cb14edcf600b718d1af2e7e2dd4e3bc578aae8e02a6083aab4c030fb1ad00"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/historical_evidence.py": {
-      "mode": "100644",
-      "sha256": "70abf92a0db9b3ebb9c4692a6221d329c2b477ff72a4960cdbfacfdec56f1be8"
+      "sha256": "81d7fe7981065fd82bccf61b15be7e6c3d06dfd20444a96b5cf7f4818179bb83"
     },
     "plugins/xy-workflow/lib/harness/dispatch/host_events.py": {
       "mode": "100644",
-      "sha256": "83edb7e2c4dd12a9cbe1bab12a69949632fdcf87eb4858411d54f651317ddb22"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/legacy_index.py": {
-      "mode": "100644",
-      "sha256": "82ed94448506be0ac9acf90d982dda1560a896182ae8786ca6e7973601d456ae"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/legacy_ledger.py": {
-      "mode": "100644",
-      "sha256": "18aa1e63ccbc388494db473f0a8d36af45b36bb938cfb5ca9aed9a34c6ab6fa1"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/legacy_records.py": {
-      "mode": "100644",
-      "sha256": "b2500c72622d43ab10fb981360b94dc7b9aa9220ea0acbc1b6cddbb7d88fdb71"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/managed_delivery.py": {
-      "mode": "100644",
-      "sha256": "5a70cc4f2b58bbf27a4cc2cef3b6f688c208867cbe2a4e0d3cb5b3146213e264"
+      "sha256": "99cc421f9096fd5bf89ef2990b955c8608a8dd377bb1f410dbd13f1dcc9a6140"
     },
     "plugins/xy-workflow/lib/harness/dispatch/native_evidence.py": {
       "mode": "100644",
-      "sha256": "648a94b6b6670d80110c5393db7437f458d57a99bfeaa2072a1b83c63089d454"
+      "sha256": "6d9f7665ba9163cbe6aee097c0e83a4a4567e1d70fd1be95fa434343ef83d8da"
+    },
+    "plugins/xy-workflow/lib/harness/dispatch/native_tools.py": {
+      "mode": "100644",
+      "sha256": "27c9d0cb9c49445165f6da3b4b02d035260be5d19e4007ce979a19f17b6d25c3"
     },
     "plugins/xy-workflow/lib/harness/dispatch/private_storage.py": {
       "mode": "100644",
-      "sha256": "172af76d2a440ef0a194c59dcfbc828b7e7106b3af7c21c2b031a664f6d7d29f"
+      "sha256": "8ebab63518f4dc4adc74f2de8520d782e58874cabc65d2e96c87d8d7ed6b7228"
     },
-    "plugins/xy-workflow/lib/harness/dispatch/project_recovery.py": {
+    "plugins/xy-workflow/lib/harness/dispatch/session_authorization.py": {
       "mode": "100644",
-      "sha256": "5c41bc88eacf74bd4a35a2d71ae99e48d67dc97f41632237b187baa3f8ceb7c7"
+      "sha256": "69c53b84488154ea9aabe86e1e25420c5e5dc4dc68d3972e6146e9f44489921e"
     },
-    "plugins/xy-workflow/lib/harness/dispatch/qa_settlement.py": {
+    "plugins/xy-workflow/lib/harness/dispatch/session_authorization_question.py": {
       "mode": "100644",
-      "sha256": "d02157c1d2f85f26f631e4555c27e6c2a83ba528c0a18b9117a4584cc41fbbf4"
+      "sha256": "c961b27a551d09d6d68e36d033f365b5d2c4b46ca9debba0ffbb34862a4df6e3"
+    },
+    "plugins/xy-workflow/lib/harness/dispatch/session_auto_evidence.py": {
+      "mode": "100644",
+      "sha256": "529a121c7207a3adc7ba04d3bd424d32f502a162c1414e4d7744f100259a9427"
+    },
+    "plugins/xy-workflow/lib/harness/dispatch/session_claude_guard.py": {
+      "mode": "100644",
+      "sha256": "5ea96f8ee812c758a7ecb949408e32eeedd877ac931991959d289614c1353c54"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_confirmation.py": {
       "mode": "100644",
-      "sha256": "2fedb15ce74d55cb0953e6ee3815a0ee8d76d149b8b05ca2a8c33fcc236134a7"
+      "sha256": "4b52390c8785e9c8224be11887ddffdb0674ff9ca69299be24e27f69c9299a8c"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_feedback.py": {
       "mode": "100644",
-      "sha256": "e7ad2022cd54a22e97dd80e3591f781e4964e6245c2393b811b32f265ca2d87c"
+      "sha256": "689bb02d40f22715851d75c464db2dfe62b8b80544bcc2553b660812e492608d"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_flow.py": {
       "mode": "100644",
-      "sha256": "5eb4033fcc7ca10a4106faff655b9c25ba8cd328cab7ea2acfd4d61200aca27c"
+      "sha256": "11272cd48ad12256021f4feddbc042a63d825c5a2f051c1067395d30482bde85"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_inception.py": {
       "mode": "100644",
-      "sha256": "86402638ecac73a1588ff5367a3760edaa97a3e8fe28dd390393f0c4642b921c"
+      "sha256": "41e3b22ffc8227080ad869b9d1fbd07cbbca092fd02e44cb2f03735e4799920e"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_integration.py": {
       "mode": "100644",
-      "sha256": "b8c2a738564d670f33ccb24c1063314d916c91225bffcf987cd5f5968dd5d264"
+      "sha256": "7d25fc1e3859a3b29d41162525801a658066b6da22d6358505d1a71bdfdbbd72"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_native.py": {
       "mode": "100644",
-      "sha256": "041dd2812730fd5f7a189b365db76dea90bd07610a626ba7240fc802e4b620c9"
+      "sha256": "691410666ed756466e59ca5f0fa5011e1438ffb84a96ea09b31f4ba8910c857b"
+    },
+    "plugins/xy-workflow/lib/harness/dispatch/session_pm.py": {
+      "mode": "100644",
+      "sha256": "df30693a34cb8fc4d02f889c9ae6e33a6227dd4be59054a4f81bf63bae386a75"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_protected.py": {
       "mode": "100644",
-      "sha256": "67ae81eaa721c5a8aff1e83a7821e7225d87a0a52aeee1999e844eb644d1d668"
+      "sha256": "239a0049ab7271971579abc606d4d6e948aafcac45c999b99c5f1601dce0b6c4"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_roles.py": {
       "mode": "100644",
-      "sha256": "65cebf0dd8df4ac4645a20f6b68757107e458d18b2f99b1e83b89f4e1d76601f"
+      "sha256": "4e78bbbdc4618d2388ed7e4a67edd15e26094aa339674e937e26dbcfc1d19351"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_skills.py": {
       "mode": "100644",
-      "sha256": "e2ace41e5d06b00b11361a9550f0edf8659a53b301a196e080b8b8d743f2085b"
+      "sha256": "fdd66153462b09213c263e2bb69a67000721e2dd1900f7984ecb5004ef74b963"
     },
     "plugins/xy-workflow/lib/harness/dispatch/session_workspace.py": {
       "mode": "100644",
-      "sha256": "64da87b32a0c972a265d7149d55a768ceff7b481d0fb8aa63a3a36fdeb95bf60"
+      "sha256": "ce31a1353685156659a956e99c261dba63f93c3c586029e4a3e5ca4460b24b51"
     },
-    "plugins/xy-workflow/lib/harness/dispatch/source_identity.py": {
+    "plugins/xy-workflow/lib/harness/dispatch/shared_workspace.py": {
       "mode": "100644",
-      "sha256": "214ad95c143d51b2a12c4ae4bdf0b8ef763377860013c8819801265eec55df0a"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/state_contract.py": {
-      "mode": "100644",
-      "sha256": "4620b4f0c2b989e5ffe34ed3eeb966149a6d0bfec0e321ae0bb17eda1588fdb2"
+      "sha256": "e8e55756d19343d0f651d086df0dd884b1f05c4f4acedaf705a64c7d929c040f"
     },
     "plugins/xy-workflow/lib/harness/dispatch/task_admission.py": {
       "mode": "100644",
-      "sha256": "f075d3a6500f85064b94615abbaed35efdf1f80c986b507370822f86e55c0c79"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/task_delivery.py": {
-      "mode": "100644",
-      "sha256": "0eccbf341e74b51ed7ea9d5e3d4d6e313ace75a37e820e17a88b9172eade8098"
+      "sha256": "61fb969c9e63136f93afcc58c036433e8fdc0c4e5aed58240b5cd06ad3f85c5c"
     },
     "plugins/xy-workflow/lib/harness/dispatch/write_guard.py": {
       "mode": "100644",
-      "sha256": "2d08a176770f552c7ad481c792165da0db0cccbae1c99c003b0f9e0f52cff13b"
-    },
-    "plugins/xy-workflow/lib/harness/dispatch/writer_to_qa.py": {
-      "mode": "100644",
-      "sha256": "5c5b2934a84681810c2b6bc05e469b91b24974ccc85edf05c9e31d216a713a37"
-    },
-    "plugins/xy-workflow/lib/harness/feedback/__init__.py": {
-      "mode": "100644",
-      "sha256": "904dc0e62fe3ae244120e67bf9f043058f7661e64294762ab86296f39b5b2160"
-    },
-    "plugins/xy-workflow/lib/harness/feedback/replan.py": {
-      "mode": "100644",
-      "sha256": "74b98ff22d78bc0ec1d974f6f55241bb0c1101c6be81cdbba1987d3acee230bb"
+      "sha256": "b108814bc90533cf28916ca809eac69174eec4365fc650c4162f2ad9fd065656"
     },
     "plugins/xy-workflow/lib/harness/qa/__init__.py": {
       "mode": "100644",
       "sha256": "1f62ad242d2ecf6eea43b41af184a313bb689b1d363b54cb983d3c6b4ae2bc8d"
     },
-    "plugins/xy-workflow/lib/harness/qa/acceptance.py": {
-      "mode": "100644",
-      "sha256": "e0d6107c1bf37bd5ae98bdb3156bc81e4a01beb71fe90955a59f319a2f27481e"
-    },
-    "plugins/xy-workflow/lib/harness/qa/acceptance_snapshot.py": {
-      "mode": "100644",
-      "sha256": "c5669e3303a6bdfe60fbaa5ccbfbb9a5552b5fb6850637f0bb62008460ec9ad3"
-    },
-    "plugins/xy-workflow/lib/harness/qa/applicable_standards.py": {
-      "mode": "100644",
-      "sha256": "a118df1ff2da41d4463ed05d79f344a0a965f1631f583ebc8c2904c171b9baa5"
-    },
-    "plugins/xy-workflow/lib/harness/qa/batches.py": {
-      "mode": "100644",
-      "sha256": "77dee70a074191bea0dc157e9ada8eebb7ff3861eacf96a0e464a1f89b6d812e"
-    },
-    "plugins/xy-workflow/lib/harness/qa/document_policy.py": {
-      "mode": "100644",
-      "sha256": "cadaab8b93aa30e7ea0c1e4d86a72254c5d98a37649211c669a9b09e023a25a3"
-    },
-    "plugins/xy-workflow/lib/harness/qa/evidence_store.py": {
-      "mode": "100644",
-      "sha256": "696fb5cbb468f4c539b9245e8990a9e482a35a9215d90db669c244e4c9005192"
-    },
-    "plugins/xy-workflow/lib/harness/qa/foundation.py": {
-      "mode": "100644",
-      "sha256": "cb7338dda75b67b39e21d1ea876acd4582aa2b3b43dbbb441220cd6b03babb55"
-    },
     "plugins/xy-workflow/lib/harness/qa/projection.py": {
       "mode": "100644",
-      "sha256": "76bd327efaf69393852a53a7a8eb8367ab272765731f15e9c4bc47fe585c3712"
+      "sha256": "600c3eb3e6d88e59158917a3167503c052f9b1df9fcaa00c90415ffb476fa46d"
+    },
+    "plugins/xy-workflow/lib/harness/qa/session_acceptance.py": {
+      "mode": "100644",
+      "sha256": "a3bda28b940e0a37e078c6a83e846142702b3be800d9f5b711a4d7df1acb9822"
     },
     "plugins/xy-workflow/lib/harness/qa/session_delivery.py": {
       "mode": "100644",
-      "sha256": "53b7a10e75687576792924f8c09d6329c48c27ad4b92990a13c30ff90f6d6084"
+      "sha256": "8a33176bb896d744be78476fbb9c9b7c1bc3b68443b9187b640d251f1394402c"
     },
     "plugins/xy-workflow/lib/harness/qa/session_repositories.py": {
       "mode": "100644",
-      "sha256": "ccb2276f9dab4be265aed9f5a100a5f7de47bbed76a9f2b346a9280dfc34c22e"
-    },
-    "plugins/xy-workflow/lib/harness/qa/verification_evidence.py": {
-      "mode": "100644",
-      "sha256": "4b84d7158deaf32337ee82d693c5e9c0eaefe05a97920d5bf28fc51b0eaa5ec6"
-    },
-    "plugins/xy-workflow/lib/harness/qa/verification_inputs.py": {
-      "mode": "100644",
-      "sha256": "d017b84cd805046e73fc9d32a2d8c3732f96893af3b7758a5ebb783dcfd64e7f"
-    },
-    "plugins/xy-workflow/lib/harness/qa/writer_outcome.py": {
-      "mode": "100644",
-      "sha256": "81a011bd22b3b5378ab457f367ea73e409956442f920eefc980a37d208b79154"
-    },
-    "plugins/xy-workflow/lib/harness/settlement/__init__.py": {
-      "mode": "100644",
-      "sha256": "000d970b8be6e5df9aed34de65befb7f1c9584208f2ad13f201ba130c9e84469"
-    },
-    "plugins/xy-workflow/lib/harness/settlement/batch_reporting.py": {
-      "mode": "100644",
-      "sha256": "916df21a5aa8aa8b02f28f5d0bbbc9669360a5f0fe25f94396665d881f406986"
-    },
-    "plugins/xy-workflow/lib/harness/settlement/closeout.py": {
-      "mode": "100644",
-      "sha256": "4ce9c8087fd154c7b97b8874a33a1e7cb0344b7e6303214dd6b435feae3775cc"
-    },
-    "plugins/xy-workflow/lib/harness/settlement/result.py": {
-      "mode": "100644",
-      "sha256": "c7061e207ddf69a9e92fb8225c175b7ec383972a20b82d0b01ed25042524b923"
+      "sha256": "0f918f5f3136c5da4ec2941112b1722ec90a6f49606987523fdad0cb65a3d7b0"
     },
     "plugins/xy-workflow/lib/harness/task_graph/__init__.py": {
       "mode": "100644",
       "sha256": "a6f7124948d1205026d38cffaaf66ea518df70625fe74a6a19863e79a436ca7c"
     },
-    "plugins/xy-workflow/lib/harness/task_graph/cli.py": {
-      "mode": "100644",
-      "sha256": "9bfa8b4b3cf04ac689e9cb304bec2fc278a464c1a91285e56c2159af98960d3c"
-    },
     "plugins/xy-workflow/lib/harness/task_graph/fields.py": {
       "mode": "100644",
-      "sha256": "811961df5b6edb53d4ae53a410299fc3e1fa7acfcedf08bcddc1799e65341986"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/initialize.py": {
-      "mode": "100644",
-      "sha256": "e0abd7c91d4f4559c54d1d491a5685189dd9947b4c20230bdd24211eb9ad5d79"
+      "sha256": "74f2b4c0d85dad485b2f9d785dec37d4c0c5655d43638593c27e69db0363bdd7"
     },
     "plugins/xy-workflow/lib/harness/task_graph/model.py": {
       "mode": "100644",
-      "sha256": "dc03930be0f448328df77e9d84053c2a83c54bbfd2e83f8cc929b1f4cc0d12cd"
+      "sha256": "e8f5a4043a6061ebe661287ea5bc2da3dd97aab8e081e54da08e18a4b016f3c1"
     },
     "plugins/xy-workflow/lib/harness/task_graph/records.py": {
       "mode": "100644",
-      "sha256": "f461addc5a5cc2f6007ca65a3540bc060d3e63b5946df71d5536cb890f23361a"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/request_scope.py": {
-      "mode": "100644",
-      "sha256": "0eadbb1808ab25b9f75b014e991c26731a708d4b78bcf05ce83e6b43dec40f2f"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/shared_solution_records.py": {
-      "mode": "100644",
-      "sha256": "041ed9af7521f72dc45f2f185d4a94b265ff2ce6987585e8d8672b581ee5618d"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/snapshot.py": {
-      "mode": "100644",
-      "sha256": "6c27f20d78073747954f20136888efa5ccb0f98672aa13ff7a303663d67e15e0"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/solution_confirmation.py": {
-      "mode": "100644",
-      "sha256": "5d0ecac8df260273fd971899ffd3d28ff49994c8bf5b6852d2aae6f77d02599e"
+      "sha256": "76e6a59c93603611edbafbd1ecf870d6370131aed5a8dec3ce008c29d52aff00"
     },
     "plugins/xy-workflow/lib/harness/task_graph/standards.py": {
       "mode": "100644",
-      "sha256": "0d0e53416ec8e2588a7c109a2ac70d8117101b290eef0b5bafa10cf539fec8ec"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/surfaces.py": {
-      "mode": "100644",
-      "sha256": "426ad7758d43bb3935dcb5e0b4f105fc105c08752e656842b7706b36c79c6f12"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/task_intent.py": {
-      "mode": "100644",
-      "sha256": "ecbdfb22a0e2778da92b7df4e51f11b5fcd185c5638ba2ff0c490c97a7d1c105"
-    },
-    "plugins/xy-workflow/lib/harness/task_graph/writer_prerequisites.py": {
-      "mode": "100644",
-      "sha256": "a3028ed5cb5a402d02613c666b5c390f9e3b55e1fa5b504fa66cfe47d4c8028d"
+      "sha256": "a493ba95fc4198b3c1be8a0dbb68601bf7d20365656e3383aaf81faf584738b0"
     },
     "plugins/xy-workflow/lib/hosts/__init__.py": {
       "mode": "100644",
@@ -465,11 +317,11 @@
     },
     "plugins/xy-workflow/lib/hosts/dispatch_contract.py": {
       "mode": "100644",
-      "sha256": "77a2acbf6f7d1beaac7d04a6377a5226c61304bd7e174b778f66c6ab790695f6"
+      "sha256": "8a15e0fb8a6f95e22838eaf21ae762c974f1620252d96b4da9d91d8636174026"
     },
     "plugins/xy-workflow/lib/hosts/factory.py": {
       "mode": "100644",
-      "sha256": "ab186d429e34639fa07cddece1aa26bde52326ff11907c34746075d64d9a37b5"
+      "sha256": "35580a48c7eed7e9047625e604e827f1b56a295268fdf29c3331f7ddf82bc4b5"
     },
     "plugins/xy-workflow/lib/hosts/handoff.py": {
       "mode": "100644",
@@ -497,7 +349,7 @@
     },
     "plugins/xy-workflow/lib/project/validate_project_config.py": {
       "mode": "100644",
-      "sha256": "679bbe6c4b7aa81750e7ce057e0566983ec25181ef2888b4b2f37ee00e31d362"
+      "sha256": "d9a66a2c2dbd16b785cf906870ee3335072e9d2fbbe5c46e2c8c5726a0b12322"
     },
     "plugins/xy-workflow/lib/prototype/__init__.py": {
       "mode": "100644",
@@ -505,7 +357,7 @@
     },
     "plugins/xy-workflow/lib/prototype/feedback.py": {
       "mode": "100644",
-      "sha256": "f0695c23534e45c51aa35777f1ddbd8c67e3345d7c42d0b2fb3335d7834e6cdf"
+      "sha256": "cced67b8de2594b2431d1c27fc6a7d037a165a28425c4ea4eeb78c14447f4069"
     },
     "plugins/xy-workflow/lib/prototype/feedback_cli.py": {
       "mode": "100644",
@@ -514,10 +366,6 @@
     "plugins/xy-workflow/lib/prototype/review_assembly.py": {
       "mode": "100644",
       "sha256": "dab95cb817e89b499e4fd545796f37822d4be4ca7c016ea75c586209284eb842"
-    },
-    "plugins/xy-workflow/lib/prototype/visual_authority.py": {
-      "mode": "100644",
-      "sha256": "d08f001c2c890791c87c0b60a3ad883c990254a057830096e7b48504062db276"
     },
     "plugins/xy-workflow/lib/python_runtime.sh": {
       "mode": "100755",
@@ -587,61 +435,57 @@
       "mode": "100644",
       "sha256": "5f384f9227f1650e86054e82f74d0e28b94ee9e9e81dc28e2be5cce759e2500b"
     },
-    "plugins/xy-workflow/lib/task_graph_cli.py": {
-      "mode": "100644",
-      "sha256": "8345746f641430bf0f595443f482e2f0d91906d45d0ef0951871c43b550c71a8"
-    },
     "plugins/xy-workflow/lib/validate_project_docs.py": {
       "mode": "100644",
       "sha256": "c12748d3529bbf06420942c3cbd300001c2c9dc934da7a6c43db4dc809cf9947"
     },
     "plugins/xy-workflow/main-session-context.md": {
       "mode": "100644",
-      "sha256": "587b9cfea793ee557a2790053258c4af5b3c55f2e715fef2019040f45266fc21"
+      "sha256": "fa7b12c3b67d1b92dacbef2ae69ac279226f521dc378266ce759a1d4f8380827"
     },
     "plugins/xy-workflow/native-agent-templates/codex/index.json": {
       "mode": "100644",
-      "sha256": "7c150c16e34d185b288f86b97750337dc03751b46f1454747c567fc5ff689adf"
+      "sha256": "15fa72de43cc073e22acdaa5826e1a3df4d972a44bac8af9de661a8e4f19a563"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-android.toml": {
       "mode": "100644",
-      "sha256": "87e377c0fb71a53ee4ecad2826d08aeb44a52772d4defe8a4aa7223e446f1dda"
+      "sha256": "546cb6af99596b5458d718cf7966b9acbbef33c743d6d9934d45d3a3fcaa9ff1"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-apple.toml": {
       "mode": "100644",
-      "sha256": "0a5ba8a977b622a45472864906720aa21e72de8fecdd31302786866f3f84d5cb"
+      "sha256": "187afba99fa28532933d1c22558ab5cd409424783f4fc9b7cdab726fff81480d"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-backend.toml": {
       "mode": "100644",
-      "sha256": "21dbafa8c8c945c9c6ef44436da255d82648e54cf95e957ebe8f42e93b57433e"
+      "sha256": "8642e5549e831d8861390a7fc7a5d4f0a2f84833519744e5eabb28ac8e8fa2ff"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-desktop.toml": {
       "mode": "100644",
-      "sha256": "5c30691973a6106a9d8f74bf13ec4719b4c1d7bb5b715136836e537c08da1414"
+      "sha256": "02924a0ce874952fe5c589cf923b9b6292851fc3a8d915ac5ddc1e6fca2a7f3e"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-qa.toml": {
       "mode": "100644",
-      "sha256": "26eb7e8c41c437cb95c30cfa5a56377b4c7a37557673bf27db54b8578bfec721"
+      "sha256": "ac65578258e08aef7520c6039be404f61d364d4df018b671a0a8489bdf5d9028"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-uiux.toml": {
       "mode": "100644",
-      "sha256": "f16c3d9abb498e416c3adc155fe1ef8f61d0d3a0ae070eee29a11f3946fb17e3"
+      "sha256": "70cd81452d2c107453fb3f48ec28a221b0777b27f34494f7ffa5fd460c5c1d31"
     },
     "plugins/xy-workflow/native-agent-templates/codex/xy-web.toml": {
       "mode": "100644",
-      "sha256": "82d6a1253fb5cd86a2882d7ada6a57eb94eee063c506b0362d5e5846d693b9d8"
+      "sha256": "83a34d49443a47a6087e0c9343bec9c8a6c99d8ae5baf86c9f275441060cc1b7"
     },
     "plugins/xy-workflow/platforms/codex/WORKER_CONSTRAINTS.md": {
       "mode": "100644",
-      "sha256": "0dbcfdd7a327c5b26fe4dd3fdde85278f7602f7507643b4291ef84a0d5481c8f"
+      "sha256": "18b6182037fb85c4565a62fdcc9bd757b0fef57cfdb4129a0fb0f202e7daac9b"
     },
     "plugins/xy-workflow/platforms/codex/references/pm-integration.md": {
       "mode": "100644",
-      "sha256": "097975d956fb6e47af2986f573ea6f45368cd02648d86fe8c31315e6ec24eff9"
+      "sha256": "14e43e9641c4f0992ad59221cabfcf50eaa764a89b7d04f60b447257dcee25d8"
     },
     "plugins/xy-workflow/platforms/shared/HOOKS.md": {
       "mode": "100644",
-      "sha256": "fa80051d683e4f56ad263380200f9f50fb322c5b7ce5fa383b9506dc220cdf60"
+      "sha256": "78c343eb043d2202fc38d6a8e967bb2c0f78033f36d080ca59b5b3cae76bb0d6"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-apple-guidance/SKILL.md": {
       "mode": "100644",
@@ -649,11 +493,11 @@
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-build-verify/SKILL.md": {
       "mode": "100644",
-      "sha256": "881dfd72b365ca12d15490aaafda95a7dc305d785af346e48584e5eab5e99f7b"
+      "sha256": "6acbb7da914efc4c3e666ddb1053d7d40ec269cf0f0278bab6cb4952548853e8"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-build-verify/references/verification-scope.md": {
       "mode": "100644",
-      "sha256": "2c1f09fe27aed6c1f8112aa8416ac57f7c643347f9b1f27b8f5b6c13444148f9"
+      "sha256": "2cbe0866736b0b5849955afb2ebab8cc4295f4fb15dd4b4beb432e7610c69df2"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-build-verify/references/web-browser-verification.md": {
       "mode": "100644",
@@ -745,35 +589,35 @@
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-project-memory/SKILL.md": {
       "mode": "100644",
-      "sha256": "faa4da0b44b3f29c9f5b05440403faa99f65934461f1e754bbac77e70e1b22c8"
+      "sha256": "e05cc38a569279652defb34ca9b05360964f11f3d1816f1b1aa393137a24e123"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-prototype-verify/SKILL.md": {
       "mode": "100644",
-      "sha256": "a3c19eefee28050f6996f3e9283041ef8cfe328a8c0a9d4f6af03a1d76bd9181"
+      "sha256": "ed9ef190b1ef2b58f993f9903c8222734faaafa3ecc7ceeaf79e9aaadee5f710"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-qa-review/SKILL.md": {
       "mode": "100644",
-      "sha256": "b2e5dd3f42d2d26ac36e471d2c83ff208c6a22ddcb4c730f48aec7a8282dd51d"
+      "sha256": "154e3b8396b95389c8eab2d64ad47b5cd9900af06d5e17ce10f5c43b2e0f050f"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-qa-review/references/implementation-acceptance.md": {
       "mode": "100644",
-      "sha256": "8e8f155f30ab67e49c49dc860e50def11dba5e20c495c7caf96dcabbf24b4181"
+      "sha256": "b8b1b081493371010b861dcc479cbec06b1de0e57c0dcdd9ec47aafc7da091ff"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-qa-review/references/inputs.md": {
       "mode": "100644",
-      "sha256": "a4e114852da90d522800ea17434063698fc9991ded28c6f0bbadc92963be44ea"
+      "sha256": "a7fdf211b7c537e7b217f020356a9a4559ca05ee5c9d594f16d7b9c01be09c8c"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-qa-review/references/ui-review.md": {
       "mode": "100644",
-      "sha256": "b04cedc6c01227ebb90139393e49ed3af4e5eef1cbbbf111e9ea727d2f361717"
+      "sha256": "7c0b538797aeae06b98227d7dbe92ffe01f69a934c98fc11cf9ee6f0012f96a1"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-task-assessment/SKILL.md": {
       "mode": "100644",
-      "sha256": "2c51ed629023c792d06dd2c02c3cba2a34982f0611e2a2e5c111ae1081f5997d"
+      "sha256": "4b1378fc5bf26989071153bfd77f4a999f58730fda347cf9b0e816d8e0c6574f"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/SKILL.md": {
       "mode": "100644",
-      "sha256": "48ea305a8f784c29f12013615f01053e84c53d348dadd354c3557d7311602f31"
+      "sha256": "ef1de43b39c985f1c7ee8c4fa1aaa4bb712bec49e4409968ecd99854ae7f79fb"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/references/components-rules.md": {
       "mode": "100644",
@@ -781,19 +625,19 @@
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/references/design-quality.md": {
       "mode": "100644",
-      "sha256": "9b864f6292257615d38cd620a6be1b7eec7279dd888d875e5f1baa3d4e82e04d"
+      "sha256": "a944b692237a831dfb71c718ff2698b5324e7430ec30da9baa4f78cd5afd3567"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/references/foundations-rules.md": {
       "mode": "100644",
-      "sha256": "d6c9427ea07dc9a6fe3ace486003abc77dd5da18fc5edc05782c2d43d8a15208"
+      "sha256": "b5b2d7f0d5e0c5d4aa0326de5d204bf9ad3c0a87fd7ea13bd28f793705705591"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/references/prototype-canvas.md": {
       "mode": "100644",
-      "sha256": "dd79436481abd841967726c822dbe06f9e251d665205d7f5dd6c525dc22f16e7"
+      "sha256": "043a2a4883b29cd4aea3b11e53c5cc6fe282a12a83c03fb0c931b33754082e9b"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-ui-design/references/prototype-feedback.md": {
       "mode": "100644",
-      "sha256": "331656dac89f99e667d81e01caee8fa5d23c44f778c2bba0ed6cd238f19c3f07"
+      "sha256": "3e16450bc015b8984ca8ed23cb543ad4caa3c31a020e2c75c190cf0b5cf327f6"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-web-guidance/SKILL.md": {
       "mode": "100644",
@@ -801,19 +645,19 @@
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/SKILL.md": {
       "mode": "100644",
-      "sha256": "24a9eb2bf44ad8958937764cff6186798e7defaffae0f0af5e1d4c453158b363"
+      "sha256": "cd13480b4d678d8dcf4d33ed21259d4111a7b9f51b59ede3f455cae8491f1697"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/closeout.md": {
       "mode": "100644",
-      "sha256": "a23ad7d066d379922ae63af2a64f0f4d6bc32e9eae78e2422c432620e296cc5d"
+      "sha256": "79bb699eaa988c4fc17abd75747b7bab7449baf042fa0774258c932ff5920393"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/design-standards.md": {
       "mode": "100644",
-      "sha256": "73bcc308d2f2c6a02a566c7c442a2717245751722a9cc411cd8b8bcb4ad42e5c"
+      "sha256": "89f701476d9b5298c22e92638025e5004a043cc4c3016cfba3efb0d80711193b"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/dispatch.md": {
       "mode": "100644",
-      "sha256": "48879e7dfd60abda42781c893a35fd3dadd1d90054b3ef4074fdf3b7298d4bc4"
+      "sha256": "a2c1be36c2f767eac263cbffe4827aac4864b6c73dfdde9d28194a71e43646ef"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/implementation-and-qa.md": {
       "mode": "100644",
@@ -825,23 +669,23 @@
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/requirements-confirmation.md": {
       "mode": "100644",
-      "sha256": "4dfc4bd2d98aa7980d190fdb0166364a1c83d110f9599e41aa5e6a8042217c28"
+      "sha256": "6c4b39cc49c99dd12cffc1d292b7182f7445ff7b7ae612747a40f518c97a1368"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/runtime-records.md": {
       "mode": "100644",
-      "sha256": "66b995ee3695fa061b69e981b948922503f971ebddd51e46ba7b98ccb90eab2b"
+      "sha256": "0e2ad08fb7780991a68130cec74d119c02c4fb59d0f279e79ead79ecd2f3f484"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/skill-selection.md": {
       "mode": "100644",
-      "sha256": "22334af7801738a1aa53396f2b754e3200d049bffb14e825c965a3603a448cc8"
+      "sha256": "fad0ceeaedf32728e9d3b8ccaf6a5965f837969a77fc98eba1c6de67089dffd5"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/ui-design.md": {
       "mode": "100644",
-      "sha256": "2159f5aca0c6904429d04667b3ed4c77d9a66a238005d4bc5a3e7f3a3b4d4d87"
+      "sha256": "22491e44a43e232b3799e4eb1967c6ad85e1b2d32f762e8be27beddc2360e662"
     },
     "plugins/xy-workflow/platforms/shared/skills/xy-workflow/references/worktree-delivery.md": {
       "mode": "100644",
-      "sha256": "3536c94166854798a110d36132e6c2d3b98cd0fa89df5ced765a38a8715132f7"
+      "sha256": "d793b6d93b8b387ce7614ae3c918e4bf8953155e4e17c75c91b8a45ac358ce0b"
     },
     "plugins/xy-workflow/plugins/__init__.py": {
       "mode": "100644",
@@ -849,15 +693,11 @@
     },
     "plugins/xy-workflow/plugins/codex/native-agent-context.md": {
       "mode": "100644",
-      "sha256": "d32eafd7bd2c58b04d7f03621b6dcd63cd1d81e642edc81ef422594abb3665d6"
-    },
-    "plugins/xy-workflow/plugins/codex_worker.py": {
-      "mode": "100644",
-      "sha256": "6ff147e88f91c6e708c21388f6110bf69580a0545c030c4f02319b2163aa261c"
+      "sha256": "9d22f2e75c4952aaba9362be4e0b114ef2efe29a49375bdf5f29b485874664b5"
     },
     "plugins/xy-workflow/plugins/dispatch_preferences.py": {
       "mode": "100644",
-      "sha256": "0b3dbd26a7dded86613e2ae9c0ecb0d7cbaa0eaa315375cb58ed9ddb8e989a8a"
+      "sha256": "dc42bb8f06a67a21a3d62dcdba35564de01f8f051ae8f9d83f75d040eb5c1a3c"
     },
     "plugins/xy-workflow/plugins/host-adapter.json": {
       "mode": "100644",
@@ -865,11 +705,11 @@
     },
     "plugins/xy-workflow/plugins/main-session-context.md": {
       "mode": "100644",
-      "sha256": "1ab978a603e04c30a651fa8d71329e7d317d99b1d6a2afb940954750bb40983d"
+      "sha256": "1b9fe7fbf6ea3ad4d15122bdafbbd393d23f3bed646a7f44efefaa5039982275"
     },
     "plugins/xy-workflow/plugins/maintenance/component.json": {
       "mode": "100644",
-      "sha256": "75c53326c6ee458f54b0cae4e1d36d17b588918f760235b60b4d8e47ff5ce651"
+      "sha256": "679c87284490a17b3aa6537e3fde619bbdfaffa71b9d893ecf5b054e68202b14"
     },
     "plugins/xy-workflow/plugins/maintenance/component_store.py": {
       "mode": "100644",
@@ -889,15 +729,15 @@
     },
     "plugins/xy-workflow/plugins/plugin-context.md": {
       "mode": "100644",
-      "sha256": "ce859dad7b5499d8856d1ee06491eb02d2bc9562161b04505a54806f52f1e4d2"
+      "sha256": "8439e8eb86b1e3cd7926cd8414c418b600619c59e9c95ee067ab37428d1764e9"
     },
     "plugins/xy-workflow/plugins/project_context.py": {
       "mode": "100644",
-      "sha256": "ed7a42eed84cbece1fab651796d79d8376919adf6dbab3ac92810dc48a9f9123"
+      "sha256": "2a3de34d1a2f9c239757a4f353ed6ff8a7dd8b355a4afee971e22488f45116ea"
     },
     "plugins/xy-workflow/plugins/runtime_store.py": {
       "mode": "100644",
-      "sha256": "8df537568adc83595b4ff3a76a40c10231ec625213256b5aeb16e8626f3d6adc"
+      "sha256": "372ab859da8f1d0fd909246e8286e61f7cec55ab6d76809686dcdc07e999ecd8"
     },
     "plugins/xy-workflow/plugins/selected-skills/xy-impeccable/SKILL.md": {
       "mode": "100644",
@@ -913,11 +753,11 @@
     },
     "plugins/xy-workflow/plugins/source_pack.py": {
       "mode": "100755",
-      "sha256": "bb9cd3dc00d4e1b5921ba9c5582188d12926519b8bfa2b514a2eb734ecb24314"
+      "sha256": "227ac1a8f9e65bcb5e4525ffccea212848123f86eee73dd6a837f709f36e7811"
     },
     "plugins/xy-workflow/plugins/task_view.py": {
       "mode": "100644",
-      "sha256": "95d5ee032a98cb27c98fc8ba897d1d92eca48ba76777519ccda7efcba5e5ba63"
+      "sha256": "652a8b1a1a0060deb905c31c1f406b70e1ae476aeb697a097d9d4fc9c20036df"
     },
     "plugins/xy-workflow/plugins/xy-harness": {
       "mode": "100755",
@@ -925,23 +765,23 @@
     },
     "plugins/xy-workflow/product/AGENT_SCHEMA.md": {
       "mode": "100644",
-      "sha256": "a634972055688de16d2c624bb233582c2d53f81116524786bb8a0f45649f17d7"
+      "sha256": "830807d95b5c9f5cb73277cf11d878cca5986e00f26c2606eaee73c02b45e9b3"
     },
     "plugins/xy-workflow/product/GLOBAL_CONSTRAINTS.md": {
       "mode": "100644",
-      "sha256": "7a6b33d7662bd1258210d82048187771230bd590687c6f01794f5371cedc6063"
+      "sha256": "6935a8eea8abb002be8118bfd4d5fa80087a66f4588b018c37e2e6afbf8a073f"
     },
     "plugins/xy-workflow/product/PLUGIN_VERSION": {
       "mode": "100644",
-      "sha256": "e2f7bb608ebc9e24092ffcb796ad0aa83f0015afe23635f017df52273150f00d"
+      "sha256": "345a551b61a5dc33388b9bf40df339c9a0d9446ced7eeaeb576e3dbf4321918e"
     },
     "plugins/xy-workflow/product/ROLES.yaml": {
       "mode": "100644",
-      "sha256": "4e164aa53a45e83a393ab029c29d05da0f347961e425428c17afadac5545f2b8"
+      "sha256": "9cd82b817f9e4bf126a6ec917cedaa0e1790c3f904361eccfd002166ee678099"
     },
     "plugins/xy-workflow/product/WORKFLOW.md": {
       "mode": "100644",
-      "sha256": "4c70a2f33c6d5e9a6b58f23b97601eebe3a1e7996be49282831773f5947bfc78"
+      "sha256": "6d69654a31499d593647b99cfeca625836d477261afb3949550d08de7eb822fc"
     },
     "plugins/xy-workflow/product/__init__.py": {
       "mode": "100644",
@@ -961,31 +801,31 @@
     },
     "plugins/xy-workflow/roles/xy-android.md": {
       "mode": "100644",
-      "sha256": "d30ec4d5e914615d12e5cca6e9472d53b6c18e6deb49ee5005c19a1a2cc01960"
+      "sha256": "287f42cc5bb29c4dec9567972c8b6cae29a1c8a3847448f4bcaafd352ab5e670"
     },
     "plugins/xy-workflow/roles/xy-apple.md": {
       "mode": "100644",
-      "sha256": "717f8690af60da90f81fc7826d407517ab4e57dc1cced69b6ca992843f1a052f"
+      "sha256": "0e0f52a4e7713b78ca16b5303a1458214da567f26b02fc6f2a0b515044d05ec1"
     },
     "plugins/xy-workflow/roles/xy-backend.md": {
       "mode": "100644",
-      "sha256": "da137d3e2b636a363ee95b1a097cce3d8e84fccd8e89332178dd73a7f9048764"
+      "sha256": "8174a70ccfb5c5d3c758e7a600d0145209b11c47b77eff7d33a42abab5acf9f0"
     },
     "plugins/xy-workflow/roles/xy-desktop.md": {
       "mode": "100644",
-      "sha256": "1afe79d1632c3b64470023d902f73ef727a9db8b8df20aa4836fc7b5f7807452"
+      "sha256": "9a2a0079c1c39be0129c31dc9dc783dadbb60f90bb2b65696d35c2694d94e56a"
     },
     "plugins/xy-workflow/roles/xy-qa.md": {
       "mode": "100644",
-      "sha256": "95b71d87419070d49735f2b66d825547052e0ab03c396f1f195d735fc77262a4"
+      "sha256": "1c393f4ad366f09217b2f5f0bcdc382061fb57929dd65bd281bf8087b9c34e4d"
     },
     "plugins/xy-workflow/roles/xy-uiux.md": {
       "mode": "100644",
-      "sha256": "cb52d57a981acdcd9cb12aeb35f65a98cefc001148a868fb6f84c625894767cb"
+      "sha256": "de679bf15650c177dc29a9e584c68d84e52018155d72be8c3678ca60783178fa"
     },
     "plugins/xy-workflow/roles/xy-web.md": {
       "mode": "100644",
-      "sha256": "3f601eafc302a20b3f35597e14e8ac7fde21250bcb14098b06ea8bdd171c372d"
+      "sha256": "c4d7b8eda78aae52ea08638186e31a07ab017ea82f604ca4d391b2e94ed50448"
     },
     "plugins/xy-workflow/skills/agent-desktop/LICENSE": {
       "mode": "100644",
@@ -1017,11 +857,11 @@
     },
     "plugins/xy-workflow/skills/xy-build-verify/SKILL.md": {
       "mode": "100644",
-      "sha256": "f7cf681b2faa452434e97548cd99c2948f33b07cbda4482da147fdd2026f8550"
+      "sha256": "7b432dd4b91bfa9faf02af308466b602ca50d9641ef377ff5b023b773cd7c48c"
     },
     "plugins/xy-workflow/skills/xy-build-verify/references/verification-scope.md": {
       "mode": "100644",
-      "sha256": "2c1f09fe27aed6c1f8112aa8416ac57f7c643347f9b1f27b8f5b6c13444148f9"
+      "sha256": "2cbe0866736b0b5849955afb2ebab8cc4295f4fb15dd4b4beb432e7610c69df2"
     },
     "plugins/xy-workflow/skills/xy-build-verify/references/web-browser-verification.md": {
       "mode": "100644",
@@ -1133,35 +973,35 @@
     },
     "plugins/xy-workflow/skills/xy-project-memory/SKILL.md": {
       "mode": "100644",
-      "sha256": "c5a06bb5786d03cb4f1b7a845820846c2e71556df26d1a61a13b81d5e908a3b2"
+      "sha256": "c73753a8b412114a1a231f9f06cca35a8f79da0aa73c4e5b5d25b5a4e125fe90"
     },
     "plugins/xy-workflow/skills/xy-prototype-verify/SKILL.md": {
       "mode": "100644",
-      "sha256": "fa80664b49495fbb5d20887d3d5455056d4d9b94324fe51c3478af86c2fc324e"
+      "sha256": "0d464c557c342529b8a4875927a7692689bbfc737186ddd567d516b4263f65a2"
     },
     "plugins/xy-workflow/skills/xy-qa-review/SKILL.md": {
       "mode": "100644",
-      "sha256": "f8b1b85ebf584721b444942c1a2db1d051c0e8dc812592fe649202d23d7cf639"
+      "sha256": "59e3f2306d0c3ce4d36ef6da5b81628230d6ca09d8264e9140e54142a02764a2"
     },
     "plugins/xy-workflow/skills/xy-qa-review/references/implementation-acceptance.md": {
       "mode": "100644",
-      "sha256": "8e8f155f30ab67e49c49dc860e50def11dba5e20c495c7caf96dcabbf24b4181"
+      "sha256": "b8b1b081493371010b861dcc479cbec06b1de0e57c0dcdd9ec47aafc7da091ff"
     },
     "plugins/xy-workflow/skills/xy-qa-review/references/inputs.md": {
       "mode": "100644",
-      "sha256": "a4e114852da90d522800ea17434063698fc9991ded28c6f0bbadc92963be44ea"
+      "sha256": "a7fdf211b7c537e7b217f020356a9a4559ca05ee5c9d594f16d7b9c01be09c8c"
     },
     "plugins/xy-workflow/skills/xy-qa-review/references/ui-review.md": {
       "mode": "100644",
-      "sha256": "b04cedc6c01227ebb90139393e49ed3af4e5eef1cbbbf111e9ea727d2f361717"
+      "sha256": "7c0b538797aeae06b98227d7dbe92ffe01f69a934c98fc11cf9ee6f0012f96a1"
     },
     "plugins/xy-workflow/skills/xy-task-assessment/SKILL.md": {
       "mode": "100644",
-      "sha256": "57d9a86f17ef5f872862bb5bda3c21c275b3a643f35dffa03fbfd607816fcdc5"
+      "sha256": "1497dac9eaa70918bde4d8f8c0662e2542106285942c3cc2a0c89572f297a234"
     },
     "plugins/xy-workflow/skills/xy-ui-design/SKILL.md": {
       "mode": "100644",
-      "sha256": "365a34b29e585b18332c9ea9e7cea36e23b288f17d7ac9385993c72315190c4c"
+      "sha256": "596ed7536022cbc22b4e2a3775c1c1b15979db4a63bab9de20da609dde831147"
     },
     "plugins/xy-workflow/skills/xy-ui-design/references/components-rules.md": {
       "mode": "100644",
@@ -1169,19 +1009,19 @@
     },
     "plugins/xy-workflow/skills/xy-ui-design/references/design-quality.md": {
       "mode": "100644",
-      "sha256": "9b864f6292257615d38cd620a6be1b7eec7279dd888d875e5f1baa3d4e82e04d"
+      "sha256": "a944b692237a831dfb71c718ff2698b5324e7430ec30da9baa4f78cd5afd3567"
     },
     "plugins/xy-workflow/skills/xy-ui-design/references/foundations-rules.md": {
       "mode": "100644",
-      "sha256": "d6c9427ea07dc9a6fe3ace486003abc77dd5da18fc5edc05782c2d43d8a15208"
+      "sha256": "b5b2d7f0d5e0c5d4aa0326de5d204bf9ad3c0a87fd7ea13bd28f793705705591"
     },
     "plugins/xy-workflow/skills/xy-ui-design/references/prototype-canvas.md": {
       "mode": "100644",
-      "sha256": "dd79436481abd841967726c822dbe06f9e251d665205d7f5dd6c525dc22f16e7"
+      "sha256": "043a2a4883b29cd4aea3b11e53c5cc6fe282a12a83c03fb0c931b33754082e9b"
     },
     "plugins/xy-workflow/skills/xy-ui-design/references/prototype-feedback.md": {
       "mode": "100644",
-      "sha256": "331656dac89f99e667d81e01caee8fa5d23c44f778c2bba0ed6cd238f19c3f07"
+      "sha256": "3e16450bc015b8984ca8ed23cb543ad4caa3c31a020e2c75c190cf0b5cf327f6"
     },
     "plugins/xy-workflow/skills/xy-web-guidance/SKILL.md": {
       "mode": "100644",
@@ -1189,19 +1029,19 @@
     },
     "plugins/xy-workflow/skills/xy-workflow/SKILL.md": {
       "mode": "100644",
-      "sha256": "a95c11b7d71523cf0ba49cb27d082c98d8cee91ec95bb358ae847da0f338b241"
+      "sha256": "30c33d1d75902f94781e144324714baf3a20e22d2c0a26bddb46d9cf8ed4fdd9"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/closeout.md": {
       "mode": "100644",
-      "sha256": "a23ad7d066d379922ae63af2a64f0f4d6bc32e9eae78e2422c432620e296cc5d"
+      "sha256": "79bb699eaa988c4fc17abd75747b7bab7449baf042fa0774258c932ff5920393"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/design-standards.md": {
       "mode": "100644",
-      "sha256": "73bcc308d2f2c6a02a566c7c442a2717245751722a9cc411cd8b8bcb4ad42e5c"
+      "sha256": "89f701476d9b5298c22e92638025e5004a043cc4c3016cfba3efb0d80711193b"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/dispatch.md": {
       "mode": "100644",
-      "sha256": "48879e7dfd60abda42781c893a35fd3dadd1d90054b3ef4074fdf3b7298d4bc4"
+      "sha256": "a2c1be36c2f767eac263cbffe4827aac4864b6c73dfdde9d28194a71e43646ef"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/implementation-and-qa.md": {
       "mode": "100644",
@@ -1213,27 +1053,27 @@
     },
     "plugins/xy-workflow/skills/xy-workflow/references/requirements-confirmation.md": {
       "mode": "100644",
-      "sha256": "4dfc4bd2d98aa7980d190fdb0166364a1c83d110f9599e41aa5e6a8042217c28"
+      "sha256": "6c4b39cc49c99dd12cffc1d292b7182f7445ff7b7ae612747a40f518c97a1368"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/runtime-records.md": {
       "mode": "100644",
-      "sha256": "66b995ee3695fa061b69e981b948922503f971ebddd51e46ba7b98ccb90eab2b"
+      "sha256": "0e2ad08fb7780991a68130cec74d119c02c4fb59d0f279e79ead79ecd2f3f484"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/skill-selection.md": {
       "mode": "100644",
-      "sha256": "22334af7801738a1aa53396f2b754e3200d049bffb14e825c965a3603a448cc8"
+      "sha256": "fad0ceeaedf32728e9d3b8ccaf6a5965f837969a77fc98eba1c6de67089dffd5"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/ui-design.md": {
       "mode": "100644",
-      "sha256": "2159f5aca0c6904429d04667b3ed4c77d9a66a238005d4bc5a3e7f3a3b4d4d87"
+      "sha256": "22491e44a43e232b3799e4eb1967c6ad85e1b2d32f762e8be27beddc2360e662"
     },
     "plugins/xy-workflow/skills/xy-workflow/references/worktree-delivery.md": {
       "mode": "100644",
-      "sha256": "3536c94166854798a110d36132e6c2d3b98cd0fa89df5ced765a38a8715132f7"
+      "sha256": "d793b6d93b8b387ce7614ae3c918e4bf8953155e4e17c75c91b8a45ac358ce0b"
     },
     "plugins/xy-workflow/sources.json": {
       "mode": "100644",
-      "sha256": "5d581ba0820c1d64eb961c20383b7cff654f1d4019d320cf41c8f2a3f2684267"
+      "sha256": "05bd749e06379b97ee25be1e04d116014e1c1999d9a207179f1d4fbf1bb22c54"
     },
     "plugins/xy-workflow/templates/docs/ARCHITECTURE.md": {
       "mode": "100644",
@@ -1253,7 +1093,7 @@
     },
     "plugins/xy-workflow/templates/project.yaml.example": {
       "mode": "100644",
-      "sha256": "23d6440ccdb78568db742184ddaa8cb8196d5b668e1b6274aac100331fe50f1a"
+      "sha256": "21cf04d5275cc414ee206e82d7430531af4c2eca106a0b32175c5c2e189ac189"
     },
     "plugins/xy-workflow/templates/prototype/THIRD_PARTY_NOTICES.txt": {
       "mode": "100644",
@@ -1261,15 +1101,15 @@
     },
     "plugins/xy-workflow/templates/prototype/canvas-host.js": {
       "mode": "100644",
-      "sha256": "fb536e8c2a8fdd4abbb7f6e635dcdc5f6e6c178392f8662bc7693d54120ee523"
+      "sha256": "ef96258eddf18e50cccfd928567cad8dbf3f7ea769c80ca0dcf6726fef3d7173"
     },
     "plugins/xy-workflow/templates/prototype/canvas-presentation.js": {
       "mode": "100644",
-      "sha256": "577d36b28b5bd388578c49376750f943006c67313b42172a8c59c85d47542c71"
+      "sha256": "e45723d75fdcd11b50fc8fb19c4d508f888822259322cc49abd26a205a89698f"
     },
     "plugins/xy-workflow/templates/prototype/delivery.html": {
       "mode": "100644",
-      "sha256": "012626649e88f557fe7dcc2271e2a338cbee3d046b7d0769d213e8168eac179f"
+      "sha256": "840bcebcc815488f0d67af4ec36db4f5aea30780cebc6fd7ec607b237144d00d"
     },
     "plugins/xy-workflow/templates/prototype/feedback.css": {
       "mode": "100644",
@@ -1281,15 +1121,15 @@
     },
     "plugins/xy-workflow/templates/prototype/file-delivery.js": {
       "mode": "100644",
-      "sha256": "a0250418db65a87bd5b9f8a117570e804fea6b9b6f8aa84017328302f91ae115"
+      "sha256": "58a0120b93a14f99eaedf3ea0f358f1d7334145a73af769aa686a7f2405c2169"
     },
     "plugins/xy-workflow/templates/prototype/file-entry.js": {
       "mode": "100644",
-      "sha256": "3abef2d215e8b328e69e1982ecdb17914f5c030ec512e8065cad7147d3982116"
+      "sha256": "c6e0e7068cd3a47afa87e2c8d1bc72bbd216134a305da0907ef282302c6fa13a"
     },
     "plugins/xy-workflow/templates/prototype/file-page.js": {
       "mode": "100644",
-      "sha256": "009e64afc96fe85d0a1ed0979674a4a1f86244db3811cf00d3114bd40333271c"
+      "sha256": "33f7763290afced028bb28164d69d80b380a63a2b1b22b7575fc9464f6e53d9e"
     },
     "plugins/xy-workflow/templates/prototype/index.html": {
       "mode": "100644",
@@ -1301,19 +1141,19 @@
     },
     "plugins/xy-workflow/templates/prototype/live-workspace.js": {
       "mode": "100644",
-      "sha256": "3f6e3cfcd0187e379d27ac26bafa874b6bbf11e45df0cf641d74ac83535baf53"
+      "sha256": "24adad2e0991650c1b6b066052c530f3ef50809baa756e7132f2e74dc824cb0f"
     },
     "plugins/xy-workflow/templates/prototype/live.css": {
       "mode": "100644",
-      "sha256": "712997c8e21296e263afdd38da72a0f339c4b695edc16f44185a2b4d6cd22bbf"
+      "sha256": "fc337acfd21751098651de263f3a5deb841ba1160b79ca6aa042663d44a1189f"
     },
     "plugins/xy-workflow/templates/prototype/page-shell.js": {
       "mode": "100644",
-      "sha256": "edd106dc4f8c834714a3a9ef11c818b2cd3f8a7e13bc231882863f7a0b0efc42"
+      "sha256": "3f8cf6314e23595274ca42a550fe0e30d650b41323f0ad86bb27a79530aec41a"
     },
     "plugins/xy-workflow/templates/prototype/page.html": {
       "mode": "100644",
-      "sha256": "75f3d78d48067d8c0c963eba2e0b7b5bfbeb17310fda2422fa03f314a5227167"
+      "sha256": "f4ec09897fe8ce87b8c1337118b586bc9eb44eaad1ba3cdc79ec1522424ed56a"
     },
     "plugins/xy-workflow/templates/prototype/prototype.css": {
       "mode": "100644",
@@ -1325,7 +1165,7 @@
     },
     "plugins/xy-workflow/templates/prototype/review-state.js": {
       "mode": "100644",
-      "sha256": "b94cccec6d8d829f0e22062e216fbd44f88e9877420c621d64cc6ca227e86952"
+      "sha256": "3c96b464e8d3c78f939d7fcf1a0739e42fb6f979bc105089e8ed232357f3efa7"
     },
     "plugins/xy-workflow/templates/prototype/review.html": {
       "mode": "100644",
@@ -3553,16 +3393,16 @@
     },
     "plugins/xy-workflow/workflow-sources.json": {
       "mode": "100644",
-      "sha256": "9442b8e3f8e4ff8e8b65022743aa3d4a4dbd8db02264c8cd00a2706b0758bc79"
+      "sha256": "1bcc43e61908b7584dccdfb40a05299e6be63446b42fc756ce9d8e2e0e45c7e1"
     }
   },
   "host": "codex",
   "managed_by": "agent-workflow-plugin-source-v1",
-  "plugin_zip_sha256": "c78e771ea14b928dd6f5f91afad8d7ce7a16e83ac399e34cabfe453c66118b4a",
+  "plugin_zip_sha256": "2758dbba5d1ab6538d1cb0b102bfd44e81899128965cb32826081e84b6cbde4a",
   "ref": "refs/heads/xy-workflow-codex-stable",
   "repository": "Geoege-xll/agent-workflow",
   "schema_version": 1,
-  "source_revision": "80ff453c6695045c036f3b40fae79ee7d83e2213",
-  "source_tree_sha256": "5a9280f896f6685a7cb4b9cb9cb193214040200a514a35d5ec722c99d24f4606",
-  "version": "0.4.2"
+  "source_revision": "785ab033ceadd63bdac2b13b720befce775c9f2f",
+  "source_tree_sha256": "90428052d4c6bb58f9c379883c1d8295370848362e0c4e82c3dedbc9fe074141",
+  "version": "0.4.5"
 }

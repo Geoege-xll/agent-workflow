@@ -1,8 +1,14 @@
 """项目文档与长期记忆共用执行材料判定。筛选只产生供 PM 复核的候选，不访问记忆服务。"""
 
+import argparse
 from collections import Counter
+import json
 from pathlib import Path
 import re
+import sys
+
+if __name__ == "__main__" and str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lib.documents.markdown_headings import atx_section_bounds, visible_markdown_lines
 from lib.documents.plan_documents import SECTIONS, parse_plan
@@ -113,3 +119,31 @@ def screen_memory(root: Path, selection: dict) -> dict:
     if adapter_layout(root) != (adapter, docs, text) or snapshot(root / path)[0] != raw:
         raise ValueError("memory authority changed during screening")
     return {"status": "candidate", "write": False, **selection, "fact": fact}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Screen a single reusable project fact before memory_save.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    screen = sub.add_parser("memory-screen")
+    screen.add_argument("--root", type=Path, required=True)
+    screen.add_argument("--input", type=Path, default=None)
+    args = parser.parse_args(argv)
+    try:
+        if args.input is not None:
+            raw = snapshot(args.input)[0].decode("utf-8")
+            selection = json.loads(raw)
+        elif not sys.stdin.isatty():
+            raw = sys.stdin.read().strip()
+            selection = json.loads(raw) if raw else {}
+        else:
+            selection = {}
+        result = screen_memory(args.root, selection)
+    except (ValueError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

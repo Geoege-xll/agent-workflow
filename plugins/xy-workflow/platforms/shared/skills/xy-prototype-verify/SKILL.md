@@ -9,6 +9,13 @@ description: Use when a design Agent must statically validate concrete build-fre
 
 Check the selected page and its declared dependencies against the reviewed revision first. If any dependency changes, refresh the evidence before requesting visual approval. Static checks cannot supply human approval.
 
+On Codex and Claude Code, distinguish Writer verification from PM delivery. The Writer
+verifies the assigned sources in the bound workspace without preparing links or starting
+a service. On a shared root, verify direct edits before delivery. The PM invokes [session preparation](../xy-workflow/references/closeout.md#prototype-visual-acceptance)
+on the verified originals. The resulting managed entry can change HTML and fingerprints.
+Use the final prepared fingerprints for visual approval and recheck the live review binding
+at preview and confirmation. A static PASS alone never supplies a managed delivery.
+
 The active concrete page and its in-page developer notes are the design
 evidence. The verifier is read-only: it validates the stable workspace and returns deterministic
 static evidence without creating metadata, reports, screenshots, or revision copies. The prototype
@@ -28,7 +35,27 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    docs/standards/prototype/<stable-page>.html
    ```
 
-2. Run the plugin validator with the actual project and selected adapter:
+2. For a managed Codex or Claude Code Writer, approve the static command for the
+   assigned workspace before dispatch. For a shared Codex root use the physical validator
+   invocation below **without** `--writer-copy`. For shared Claude use the exact
+   `claude_prototype_prefix` from the PM's verified `read permissions` response
+   instead of the Bash launcher and script prefix through `.`. Append the adapter's
+   prototype directory. On both hosts the shared command ends in
+   `--adapter <selected-project-adapter> --standalone --json --page <stable-page>.html`.
+   It checks the actual page dependencies, including any existing managed entry.
+   Only in a verified isolated copy use the complete command as shown:
+
+   ```bash
+   bash <physical-plugin-root>/lib/python_runtime.sh -I -B -X utf8 <physical-plugin-root>/lib/documents/validate_prototype_workspace.py . <docs.standards_root>/prototype --adapter <selected-project-adapter> --standalone --json --writer-copy --page <stable-page>.html
+   ```
+
+   Before reporting completion, compare a newly assigned `prototype.css` with the bound asset
+   digest. Report a mismatch and stop. Leave existing project CSS untouched.
+   Repeat `--page` for each approved page. The isolated check verifies the package and
+   copy without PM data. Only the exact managed tag may lack its mount in the copy. Preserve it.
+   The `writer_copy_only` result cannot authorize delivery. The PM checks the actual mount
+   and fingerprints after preparation. For authorized standalone operation outside a managed
+   PM or Writer session use the normal plugin validator:
 
    ```bash
    bash <physical-plugin-root>/lib/python_runtime.sh -B -X utf8 <physical-plugin-root>/plugins/source_pack.py \
@@ -70,14 +97,17 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    an explicit src pointing to a registered page. The index rejects meta refresh, arbitrary scripts and inline
    routing. These index/controller rules apply to existing legacy workspaces only. New projects
    keep workspace.css/js, feedback.css/js and page-shell.js in the plugin and derived review bundle.
-   On Codex and Claude Code, prepare-delivery inserts only the fixed relative entry tag and prepares managed links and exact ignore entries. Generic tools stay central. After locating the original bytes, the in-memory HTTP response removes that exact tag and installs the bridge, without persisting copies of business HTML. Reject ordinary symlinks/hardlinks. Verify owner, version and digest for the managed-entry exception. Historical prepare retains its derived-bundle semantics.
+   On Codex and Claude Code, prepare-delivery inserts only the fixed relative entry tag and prepares managed links and exact ignore entries. The offline subset is published once under xy-viewer/ in the configured prototype directory. Private review tools stay central. For both new and revised pages verify the actual file:// canvas, selected page and directory after preparation. Static success alone cannot certify delivery. After locating the original bytes, the in-memory HTTP response removes that exact tag and installs the bridge, without persisting copies of business HTML. Reject ordinary symlinks/hardlinks. Verify owner, version and digest for the managed-entry exception. Historical prepare retains its derived-bundle semantics.
    Shared feedback.css provides the outer panel and target highlight styles; it remains a real local dependency.
    Requirements-bound concrete pages declare the canonical Markdown path under configured plans with
-   `body[data-prototype-plan-source]`, and provide one `data-prototype-document="markdown"` link in a
+   `body[data-prototype-plan-source]`, and provide exactly one `data-prototype-document="markdown"` link to that source in a
    single `nav.prototype-requirement-links`. One same-name historical HTML link marked
-   `data-prototype-document="html"` is optional when that actual file exists. Every document link uses
-   `target="_blank"` and `rel` containing `noopener`. Only this slot allows navigation across the prototype
-   root. An unbound source template may leave it empty; do not fabricate links. The validator checks safe
+   `data-prototype-document="html"` is optional when that actual file exists. Each navigation link uses
+   `target="_blank"` and `rel` containing `noopener`. Additional Markdown links must be cited by the
+   primary plan. Developer notes may cite Markdown within the configured plans directory. Neither
+   grants review authority. All other links and resources stay within the prototype root. Verify actual
+   dialog entry and exit in the existing interaction review. Static checks bind external scripts but
+   cannot infer delegated interactions from inline handlers. Leave unbound templates empty. The validator checks safe
    actual files, canonical target binding and concurrent replacement. It does not scan Markdown's reverse
    prototype links, require historical HTML freshness/records/renderer identities, or add documents to
    page-rendering dependencies. Requirements/plan Markdown-to-HTML generation is retired;
@@ -88,7 +118,7 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    task-scoped page copies.
 5. Confirm each source page opens through `file://` with its real interactions and without a
    build, package installation, framework, router, external CDN, live API, database, account,
-   credential, or real user data. Antigravity delivers concrete HTML directly after static verification of the original. It does not assemble a managed delivery shell or start a local HTTP review. On Codex and Claude Code, run prepare-delivery first and then verify with trusted open. delivery_url/delivery_urls identify the concrete file HTML entry points with the full tools. An unprepared bare template is incomplete.
+   credential, or real user data. Antigravity delivers concrete HTML directly after static verification of the original. It does not assemble a managed delivery shell or start a local HTTP review. On Codex and Claude Code, PM preparation runs prepare-delivery first and then verifies with trusted open. delivery_url/delivery_urls identify the concrete file HTML entry points with the full tools. An unprepared bare template is incomplete.
    Offline HTML must not start Python or discover random ports. When managed review is unavailable, the delivery owner reruns open with the same explicit parameters and provides new links. Keep credentials, machine paths and random ports out of project originals.
 6. Use the same command's per-page dependency fingerprints, computed from the safe local transitive
    dependency closure defined by `product/WORKFLOW.md`. Do not reconstruct the algorithm in a separate
@@ -166,7 +196,7 @@ the real production implementation.
 
 The PM MUST provide a direct link to each concrete changed page.
 
-Antigravity supplies the absolute path or file URI of each concrete HTML page that passed static verification. On Codex and Claude Code, run prepare-delivery first and supply trusted open’s verified concrete-page file URI delivery_url. A root index or unfinished template cannot substitute for the design page.
+Antigravity supplies the absolute path or file URI of each concrete HTML page that passed static verification. On Codex and Claude Code, supply the prepared concrete file URIs and matching independent review entry verified by the PM. A root index or unfinished template cannot substitute for the design page.
 
 The visual-confirmation workflow MUST NOT generate, persist, attach, or present screenshots.
 Do not create image assets unless the user explicitly requests an image asset; an image never
@@ -197,4 +227,4 @@ prototype_verify:
   pending_business_gate: none | visual_approved
 ```
 
-At delivery, `clickable_absolute_path` points to concrete HTML. Antigravity delivers that page directly and sets `localhost_url` to null. On Codex and Claude Code, deliver the page after prepare-delivery with open’s file URI delivery_url in the response. Set `localhost_url` only to a separate secret-free review bootstrap URL or null. The physical HTML is the authoritative original and complete delivery entry. The file neither starts/discovers a service nor holds a control token.
+At delivery, `clickable_absolute_path` points to concrete HTML. Antigravity delivers that page directly and sets `localhost_url` to null. On Codex and Claude Code, deliver the page after prepare-delivery with open’s file URI delivery_url in the response. Use only a separate secret-free review bootstrap URL for `localhost_url` on managed delivery. A missing review blocks the PM handoff. The physical HTML is the authoritative original and complete delivery entry. The file neither starts/discovers a service nor holds a control token.

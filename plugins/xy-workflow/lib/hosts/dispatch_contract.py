@@ -108,17 +108,17 @@ class DispatchPolicy:
             raise TaskGraphError("AGY first binding requires a verified session binding and native receipt")
         protected = bool(self.native_creation_host or task.get("native_creation_host") or task.get("role") == "default")
         if protected or isinstance(claim, dict) and "native_creation_host" in claim:
-            from lib.harness.task_graph.task_intent import PENDING
+            pending = ("DECLARED", "BLOCKED", "READY")
 
             # 旧图可能已手工写入 RUNNING，但来源不能因此变成一次已核验的原生派发。
             state = fields.get("state")
             unbound = "agent_ref" not in task
-            if "claim" in operation or (unbound and task.get("state") in PENDING and state == "RUNNING"):
+            if "claim" in operation or (unbound and task.get("state") in pending and state == "RUNNING"):
                 raise TaskGraphError("native creation claim requires a verified session binding")
             if unbound and isinstance(new_ref, dict):
                 raise TaskGraphError("native creation first binding requires a verified session binding and native receipt")
             if ({"release_claim", "confirm_uncreated"} & operation.keys()
-                    or (unbound and task.get("state") == "RUNNING" and isinstance(state, str) and state in PENDING)):
+                    or (unbound and task.get("state") == "RUNNING" and isinstance(state, str) and state in pending)):
                 raise TaskGraphError("confirmed native release requires a verified session binding")
         # 独立 QA 是 Reviewer 的交付；即使 Light 允许用户点名 PM 实施，
         # 未绑定的 Reviewer 或升级前人工登记的别名都不能据此新签发 QA 通过。

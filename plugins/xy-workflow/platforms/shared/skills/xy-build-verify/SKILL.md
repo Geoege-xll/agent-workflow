@@ -31,7 +31,8 @@ Use the original exit code even with `tail` or `tee`. Return the assertion, exit
 when applicable and resolvable original references to the PM and independent QA.
 
 For C+ follow [session closeout](../xy-workflow/references/closeout.md#session-closeout).
-Run every approved command in order in the final result turn, from the isolated workspace.
+Run every approved command in order in the final result turn, from the bound workspace.
+Use native build and test tools under host permissions.
 Keep original native calls and successful outputs, including real exit codes. Verify required
 artifacts separately. A missing artifact or truncated evidence blocks delivery even on exit 0.
 Keep changes inside the approved paths, including both endpoints of renames and deletions.

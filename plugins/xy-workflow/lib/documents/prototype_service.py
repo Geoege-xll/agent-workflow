@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 if not __package__: sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lib.documents import prototype_review as review
-from lib.documents.prototype_live import LiveSource, capture_live, register_live, replace_json, read_json
+from lib.documents.prototype_live import LiveSource, capture_live, register_live, replace_json, read_json, resolve_live
 from lib.documents.prototype_server import PrototypeServer
 from lib.documents.prototype_targets import _object, json_bytes
 
@@ -70,9 +70,15 @@ def _active(connection):
     try:
         os.kill(connection["pid"], 0)
     except ProcessLookupError: return False
+    except PermissionError:
+        # A confined PM may not signal even its own service. Still require the
+        # private endpoint to prove the instance, PID and review revision.
+        pass
     except OSError as exc: raise ValueError("无法安全确认已有进程身份；未启动重复服务或终止其他进程") from exc
     try:
-        return _management(connection, "status")["status"] == "ready"
+        if _management(connection, "status").get("status") != "ready":
+            raise ValueError("管理实例未就绪")
+        return True
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # 活PID与不可验证socket不能当作“已停”：否则一次暂时无响应就会产生
         # 两个活动实例，或在PID复用后误终止无关进程。保留记录并准确报告不可用。
@@ -102,6 +108,7 @@ def _identity(root, request_id):
 def service_status(root, request_id, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     identity = _identity(root, request_id)
+    data_dir = review.request_data_dir(root, request_id, data_dir)
     try:
         with review._optional_saved_directory(service_directory(identity, data_dir)) as directory:
             if directory is None:
@@ -114,9 +121,18 @@ def service_status(root, request_id, *, data_dir=None):
     except FileNotFoundError: return {"status": "stopped", "request_id": request_id}
 
 
+def _retire(root, data_dir, fd, connection):
+    from lib.documents.prototype_file_entry import withdraw_binding
+    if _read_connection(fd) == connection:
+        withdraw_binding(root, connection, data_dir)
+        os.unlink("connection.json", dir_fd=fd)
+        os.fsync(fd)
+
+
 def stop_service(root, request_id, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     identity = _identity(root, request_id)
+    data_dir = review.request_data_dir(root, request_id, data_dir)
     try:
         with review._optional_saved_directory(service_directory(identity, data_dir)) as directory:
             if directory is None:
@@ -126,8 +142,7 @@ def stop_service(root, request_id, *, data_dir=None):
                 connection = _read_connection(fd, identity)
                 _stop(connection)
                 # 只删除刚刚验证的本实例连接文件，元数据、旧意见和历史包始终保留。
-                if _read_connection(fd) == connection:
-                    os.unlink("connection.json", dir_fd=fd); os.fsync(fd)
+                _retire(root, data_dir, fd, connection)
     except FileNotFoundError: pass
     return {"status": "stopped", "request_id": request_id}
 
@@ -191,14 +206,67 @@ def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
                 "pages": [page["path"] for page in context["pages"]], "data_dir": str(data_dir),
                 "review_id": context["review_id"], "instance": secrets.token_hex(24)}
             connection = _launch(configuration, fd)
-        base = "http://127.0.0.1:" + str(connection["port"])
-        name = navigation[0]["name"]
         publish_binding(root, adapter, [page["path"] for page in context["pages"]], context, connection, data_dir=data_dir)
-        deliveries = [(Path(root) / page["path"]).as_uri() for page in context["pages"]]
-        return {"status": "ready", "request_id": request_id, "review_id": context["review_id"], "reused": reused,
+        return {"status": "ready", "reused": reused, **_public_delivery(root, connection, navigation)}
+
+
+def _public_delivery(root, connection, navigation):
+    context = connection["context"]
+    base = "http://127.0.0.1:" + str(connection["port"])
+    name = navigation[0]["name"]
+    deliveries = [(Path(root) / page["path"]).as_uri() for page in context["pages"]]
+    return {"request_id": context["request_id"], "review_id": context["review_id"],
             "delivery_url": deliveries[0], "delivery_urls": deliveries,
             "http_delivery_url": base + "/delivery/" + name,
             "review_url": base + "/_entry-review/" + connection["instance"] + "/" + context["review_id"] + "/" + name}
+
+
+def verified_delivery(root, adapter, pages, *, data_dir=None):
+    """只读复核本轮全部原稿及当前评审实例，不启动服务或扫描其他请求。"""
+    from lib.documents.prototype_file_entry import prepared_delivery, presentation
+
+    if not isinstance(pages, list) or not pages or not all(isinstance(page, str) for page in pages):
+        raise ValueError("评审需要明确的项目相对 HTML 路径数组")
+    try:
+        catalog, data_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
+        selected = {page["path"]: page for page in catalog["pages"] if page["path"] in pages}
+        binding = selected[pages[0]]["binding"]
+        if not binding or any(page["binding"] != binding for page in selected.values()):
+            raise ValueError("所选原稿未绑定同一评审实例，请按本次明确页清单执行 open")
+        identity = _identity(root, binding["request_id"])
+        with service_directory(identity, data_dir) as (_, fd), review._lock(fd):
+            connection = _read_connection(fd, identity)
+            registered = connection["context"]
+            if (registered["adapter"] != adapter or registered["review_id"] != binding["review_id"]
+                    or binding["origin"] != "http://127.0.0.1:" + str(connection["port"])
+                    or binding["instance"] != connection["instance"]
+                    or {page["path"] for page in registered["pages"]} != set(pages)):
+                raise ValueError("评审实例或登记页与本次交付不一致，请重新执行 open")
+            reference = {key: binding[key] for key in ("request_id", "review_id")}
+            if resolve_live(root, reference, data_dir=data_dir) != registered or not _active(connection):
+                raise ValueError("评审未就绪，请重新执行 open")
+            context, _, files, navigation = capture_live(
+                root, adapter, registered["plan_source"], binding["request_id"], pages, data_dir=data_dir)
+            if context != registered:
+                raise ValueError("评审来源已改变，请核对原稿及需求后重新执行 open")
+            for item in navigation:
+                page = selected[item["path"]]
+                display = presentation(files[item["path"]])
+                # 旧稿允许使用准备阶段明确登记的分组；有声明时以原稿为准。
+                if display["groups"] is None:
+                    display.pop("groups")
+                if (item["label"] != page["label"]
+                        or any(page[key] != value for key, value in display.items())):
+                    raise ValueError("画布展示声明已改变，请重新执行 prepare-delivery 和 open")
+            # 其他请求可在同一项目登记不同页面，只复核当前页是否被替换。
+            current, _ = prepared_delivery(root, adapter, pages, data_dir=data_dir)
+            if selected != {page["path"]: page for page in current["pages"] if page["path"] in pages}:
+                raise ValueError("检查期间交付登记已改变，请重新核对当前原稿")
+            urls = _public_delivery(root, connection, navigation)
+            return {**reference, "plan_source": context["plan_source"],
+                    "delivery_urls": urls["delivery_urls"], "review_url": urls["review_url"]}
+    except OSError as exc:
+        raise ValueError("评审连接不可用，请核对交付入口并重新执行 open") from exc
 
 
 def serve_from_pipe(fd):
@@ -243,8 +311,7 @@ def serve_from_pipe(fd):
         # open/stop可能正持有锁等待退出；非阻塞锁失败时交给它回收，不产生停服死锁。
         try:
             with service_directory(context, value["data_dir"]) as (_, directory), review._lock(directory):
-                if _read_connection(directory) == connection:
-                    os.unlink("connection.json", dir_fd=directory); os.fsync(directory)
+                _retire(value["root"], value["data_dir"], directory, connection)
         except (FileNotFoundError, ValueError): pass
 
 

@@ -6,16 +6,184 @@ import os
 import re
 import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
-from lib.harness.dispatch import private_storage, write_guard
-from lib.documents.standard_paths import builtin_source_path, standard_domain
-from lib.documents.validate_project_docs import STANDARD_RULE_RE, validate_rule_definitions
-from lib.harness.qa.verification_inputs import _scope_path
+from lib.documents.standard_paths import (
+    BUILTIN_STANDARD_SOURCES, builtin_source_path, canonical_standard_path, standard_domain,
+)
+from lib.documents.markdown_headings import visible_markdown_lines
+from lib.documents.markdown_links import document_links
+from lib.documents.validate_project_docs import STANDARD_RULE_RE, builtin_standard_rule_catalog, validate_rule_definitions
 from lib.harness.task_graph import records, standards
-from lib.harness.task_graph.fields import is_within, paths_overlap, safe_relative_path, string_list
-from lib.harness.task_graph.initialize import adapter_docs
+from lib.harness.task_graph.fields import _scope_path, is_within, paths_overlap, safe_relative_path
 from lib.harness.task_graph.model import TaskGraphError
+from lib.project.validate_project_config import validate_docs
 from lib.runtime.safe_text import read_file
+
+
+def _surface_domains(task: dict) -> tuple[str, ...]:
+    if task.get("role") == "xy-uiux":
+        return ("design",)
+    if task.get("ui", "none") != "none":
+        return ("engineering", "design")
+    return ("engineering",)
+
+
+def _project_standard_leaf(root: Path, rel_path: str, directory: str, expected_domain: str) -> dict | None:
+    if not canonical_standard_path(rel_path, directory) or standard_domain(rel_path, directory) != expected_domain:
+        return None
+    body = read_file(root / rel_path)
+    if not body or not body.strip():
+        return None
+    text = body.decode("utf-8")
+    errors: list[str] = []
+    validate_rule_definitions(text, rel_path, errors)
+    if errors:
+        raise TaskGraphError("; ".join(errors))
+    rules = STANDARD_RULE_RE.findall(text)
+    if not rules:
+        return None
+    if re.findall(r"(?im)^- Domain: (engineering|design)\s*$", text) != [expected_domain]:
+        raise TaskGraphError(f"invalid project standards domain: {rel_path}")
+    return {
+        "path": rel_path,
+        "domain": expected_domain,
+        "content_fingerprint": records.digest(body),
+        "rule_ids": [rule_id for rule_id, _ in rules],
+    }
+
+
+def derive_standards(root: Path, task: dict) -> tuple[dict, dict] | None:
+    """Auto-derive and freeze standards_contract and controlled_document_access from project.yaml.
+
+    Only runs at session-propose intake when both fields and standards_exceptions are omitted.
+    Explicit caller contracts, protected_paths, and snapshot() strict verification remain unchanged.
+    """
+    if (not task.get("paths") or task.get("reverify") or task.get("solution_consultation")
+            or "standards_contract" in task or "controlled_document_access" in task
+            or task.get("standards_exceptions")):
+        return None
+    adapter = task.get("adapter", "project.yaml")
+    if adapter not in ("project.yaml", ".awf/project.yaml"):
+        return None
+    if not (root / adapter).exists() and not (root / adapter).is_symlink():
+        return None
+    docs, _ = adapter_docs(root, adapter)
+    index, directory = docs["standards"], docs["standards_root"].rstrip("/")
+    data = read_file(root / index)
+    if data is None:
+        return None
+
+    required_domains = _surface_domains(task)
+    index_text = data.decode("utf-8")
+    linked_by_domain: dict[str, list[str]] = {domain: [] for domain in required_domains}
+    seen_linked: set[str] = set()
+    for _, link in document_links(visible_markdown_lines(index_text)):
+        raw = unquote(link.raw.split("#", 1)[0].split("?", 1)[0])
+        if not raw or raw.startswith("/") or "://" in raw:
+            continue
+        target = os.path.normpath(Path(index).parent / raw)
+        domain = standard_domain(target, directory)
+        if domain in linked_by_domain and target not in seen_linked:
+            seen_linked.add(target)
+            linked_by_domain[domain].append(target)
+
+    tree = root / directory
+    if tree.exists() and (tree.is_symlink() or any(p.is_symlink() for p in tree.parents)):
+        raise TaskGraphError("unsafe standards directory")
+
+    project_leaves: list[dict] = []
+    seen_leaf_paths: set[str] = set()
+    for domain in required_domains:
+        candidates = list(linked_by_domain[domain])
+        if not candidates and tree.is_dir():
+            candidates = sorted(
+                path.relative_to(root).as_posix()
+                for path in tree.iterdir()
+                if path.is_file() and standard_domain(path.relative_to(root).as_posix(), directory) == domain
+            )
+        for rel_path in candidates:
+            if rel_path in seen_leaf_paths:
+                continue
+            leaf = _project_standard_leaf(root, rel_path, directory, domain)
+            if leaf is not None:
+                seen_leaf_paths.add(rel_path)
+                project_leaves.append(leaf)
+
+    builtin_catalog = builtin_standard_rule_catalog(Path(__file__).resolve().parents[3])
+    builtin_leaves: list[dict] = []
+    for builtin_path, domain in BUILTIN_STANDARD_SOURCES.items():
+        if domain not in required_domains:
+            continue
+        current = builtin_catalog[builtin_path]
+        builtin_leaves.append({
+            "path": builtin_path,
+            "domain": domain,
+            "content_fingerprint": current["content_fingerprint"],
+            "rule_ids": list(current["rules"]),
+        })
+
+    leaves = [*builtin_leaves, *project_leaves]
+    required_eng = list(dict.fromkeys(
+        rule_id for leaf in leaves if leaf["domain"] == "engineering" for rule_id in leaf["rule_ids"]
+    )) if "engineering" in required_domains else []
+    required_design = list(dict.fromkeys(
+        rule_id for leaf in leaves if leaf["domain"] == "design" for rule_id in leaf["rule_ids"]
+    )) if "design" in required_domains else []
+
+    index_fp = records.digest(data)
+    contract = {
+        "index_path": index,
+        "root": directory,
+        "index_fingerprint": index_fp,
+        "required_engineering_rule_ids": required_eng,
+        "required_design_rule_ids": required_design,
+        "leaves": leaves,
+        "protected_paths": [],
+    }
+    applies_to = list(dict.fromkeys(task["paths"]))
+    documents = [
+        {
+            "path": index,
+            "mode": "full",
+            "reason": "Auto-derived project standards index",
+            "sections_or_queries": [],
+            "content_fingerprint": index_fp,
+            "applies_to": applies_to,
+            "rule_ids": [],
+        },
+        *[
+            {
+                "path": leaf["path"],
+                "mode": "full",
+                "reason": f"Auto-derived applicable {leaf['domain']} standards",
+                "sections_or_queries": [],
+                "content_fingerprint": leaf["content_fingerprint"],
+                "applies_to": applies_to,
+                "rule_ids": list(leaf["rule_ids"]),
+            }
+            for leaf in leaves
+        ],
+    ]
+    access = {"adapter": adapter, "documents": documents}
+    return contract, access
+
+
+def adapter_docs(root: Path, relative: str) -> tuple[dict[str, str], str]:
+    """Reuse project adapter docs parsing and path validation."""
+    expected = records.file_digest(root, relative)
+    body = records.read_record(root / relative)
+    if records.digest(body) != expected:
+        raise TaskGraphError("adapter changed while reading init decisions")
+    lines = body.decode("utf-8").splitlines()
+    sections = [line for line in lines if re.match(r"^docs\s*:", line)]
+    if len(sections) != 1 or not re.fullmatch(r"docs:\s*(?:#.*)?", sections[0]):
+        raise TaskGraphError("init adapter requires exactly one block docs section")
+    errors: list[str] = []
+    docs = validate_docs(lines, root, errors)
+    if errors:
+        raise TaskGraphError("invalid init adapter docs: " + "; ".join(errors))
+    return docs, expected
 
 
 def _key(path):
@@ -24,143 +192,6 @@ def _key(path):
 
 def _overlap(path, other):
     return paths_overlap(_key(path), _key(other))
-
-
-def check_history(task, previous):
-    """同一项目已确认边界不能通过换任务名、省略规则或扩宽扩展区撤销。"""
-    _check(task, (old for row in previous
-                  for old in row.get("approval", {}).get("scope", {}).get(
-                      "standards_contract", {}).get("protected_paths", [])))
-
-
-def _check(task, policies):
-    paths = [safe_relative_path(p, "paths") for p in string_list(task.get("paths", []), "paths")]
-    if not paths:
-        return
-    contract = standards.resolve_standards_contract(task)
-    current = {(p["path"], p["rule_id"]): p for p in (contract or {}).get("protected_paths", [])}
-    for old in policies:
-        if not any(_overlap(path, old["path"]) for path in paths):
-            continue
-        policy = current.get((old["path"].rstrip("/"), old["rule_id"].strip()))
-        if policy is None or any(not any(is_within(new, prior) for prior in old["allowed_paths"])
-                                 for new in policy["allowed_paths"]):
-            raise TaskGraphError(f"cannot weaken approved protected path: {old['path']}")
-
-
-def _read_boundaries(root):
-    """Only call with the shared guard directory locked. Never copy exceptions or PM data."""
-    node = private_storage.node_identity(root)
-    key = records.digest(private_storage.json_body(node))
-    file = write_guard.storage_root() / ("upstream-" + key + ".json")
-    raw = private_storage.read_private_bytes(file)
-    if raw is None:
-        if file.with_suffix(".initialized").exists():
-            raise TaskGraphError("missing inherited upstream rules")
-        return file, node, []
-    data = records.decode(raw)
-    if (not isinstance(data, dict) or data.get("node") != node or not isinstance(data.get("policies"), list)
-            or data.get("checksum") != records.digest(private_storage.json_body(data["policies"]))):
-        raise TaskGraphError("damaged inherited upstream rules")
-    return file, node, data["policies"]
-
-
-def inherited(root):
-    """The physical project's minimum protection, shared across hosts and PM sessions."""
-    with write_guard._transaction(root, read=True) as (project, _):
-        return _read_boundaries(project)[2]
-
-
-def _check_children(project, names):
-    """Only probe physical project keys along or inside a declared write target."""
-    seen = set()
-    for name in names:
-        target = _scope_path(project, name)
-        # For a precise file, only its containing directories could own a rule.
-        for owner in target.parents:
-            if owner == project:
-                break
-            if not owner.is_dir():
-                continue
-            path = target.relative_to(owner).as_posix()
-            for policy in _read_boundaries(owner)[2]:
-                if not _overlap(path, policy["path"]):
-                    continue
-                intersection = policy["path"] if is_within(policy["path"], path) else path
-                if not any(is_within(intersection, allowed) for allowed in policy["allowed_paths"]):
-                    raise TaskGraphError("nested protected path requires child project review")
-        # A directory grant includes every nested project, even if the protected
-        # leaf is not created yet. Do not enumerate siblings or follow links.
-        stack = [target] if target.is_dir() else []
-        while stack:
-            owner = stack.pop()
-            if owner in seen:
-                continue
-            seen.add(owner)
-            if any(p["path"] not in p["allowed_paths"] for p in _read_boundaries(owner)[2]):
-                raise TaskGraphError("directory grant includes a protected child project")
-            with os.scandir(owner) as entries:
-                stack.extend(owner / entry.name for entry in entries
-                             if entry.name.casefold() != ".git" and entry.is_dir(follow_symlinks=False))
-
-
-def check_inherited(root, task):
-    if not task.get("paths"):
-        return
-    with write_guard._transaction(root, read=True) as (project, _):
-        _check(task, _read_boundaries(project)[2])
-        _check_children(project, task["paths"])
-        # A nested checkout cannot import its parent's exceptional approval. Use the
-        # owning project's adapter for patches outside its approved extension points.
-        for parent in project.parents:
-            prefix = project.relative_to(parent)
-            for policy in _read_boundaries(parent)[2]:
-                for name in task["paths"]:
-                    path = (prefix / name).as_posix()
-                    if _overlap(path, policy["path"]) and not any(
-                            is_within(path, allowed) for allowed in policy["allowed_paths"]):
-                        raise TaskGraphError("nested protected path requires parent project review")
-
-
-def remember(root, task):
-    """After a verified approval, retain verified restrictions, never the approval itself."""
-    if not task.get("paths"):
-        return
-    contract = standards.resolve_standards_contract(task)
-    if not contract or not contract["protected_paths"]:
-        check_inherited(root, task)
-        return
-    # Re-read current authority before merging, including when resuming a prior revision.
-    snapshot(root, task)
-    hard = _hard_rules(root, contract, task)
-    with write_guard._transaction(root) as (project, rows):
-        file, node, policies = _read_boundaries(project)
-        _check(task, policies)
-        merged = {p["path"]: p for p in policies}
-        changed = []
-        for policy in contract["protected_paths"]:
-            path, rule = policy["path"], policy["rule_id"]
-            if rule not in hard:
-                continue
-            entry = dict(policy, allowed_paths=sorted(policy["allowed_paths"]))
-            if merged.get(path) == entry:
-                continue
-            # An unrelated declaration must not replace an earlier protected rule.
-            if path in merged:
-                _check(dict(task, paths=[path]), [merged[path]])
-            changed.append(path)
-            merged[path] = entry
-        if not changed:
-            return
-        if write_guard._conflicts(project, rows, changed, ()):
-            raise TaskGraphError("changing upstream rules requires the affected writers to stop")
-        updated = [merged[path] for path in sorted(merged)]
-        private_storage.save_json(file, dict(node=node, policies=updated,
-                                  checksum=records.digest(private_storage.json_body(updated))))
-        marker = file.with_suffix(".initialized")
-        if not marker.exists():
-            marker.touch(mode=0o600, exist_ok=False)
-            private_storage.sync_directory(file.parent)
 
 
 def inputs(task) -> list[str]:
@@ -179,6 +210,70 @@ def inputs(task) -> list[str]:
     return selected
 
 
+def review_domains(task):
+    surfaces = set(task.get("audit_surfaces", []))
+    domains = set()
+    if task.get("role") == "xy-uiux" or task.get("ui", "none") != "none" or surfaces & {
+            "ui", "design-standards", "accessibility"}:
+        domains.add("design")
+    if not domains or surfaces & {"code", "engineering-conformance"} or task.get("ui", "none") == "direct":
+        domains.add("engineering")
+    return domains
+
+
+def _review_sources(index, data, directory, root, task):
+    """Follow only project rule leaves and their explicit local dependencies."""
+    domains = review_domains(task)
+    sources = {}
+    indexed = set()
+    owners = None
+    pending = [index]
+    while pending:
+        path = pending.pop()
+        if path in sources:
+            continue
+        body = data if path == index else read_file(root / path)
+        if not body or not body.strip():
+            raise TaskGraphError(f"missing or empty review standards source: {path}")
+        text = body.decode()
+        errors = []
+        validate_rule_definitions(text, path, errors)
+        if errors:
+            raise TaskGraphError("; ".join(errors))
+        rules = STANDARD_RULE_RE.findall(text)
+        if path == index and rules:
+            raise TaskGraphError("standards index must not define leaf rules")
+        if rules and re.findall(r"(?im)^- Domain: (engineering|design)\s*$", text) != [standard_domain(path, directory)]:
+            raise TaskGraphError(f"invalid project standards domain: {path}")
+        if rules:
+            if path not in indexed:
+                raise TaskGraphError(f"standards leaf is not linked from {index}: {path}")
+            if owners is None:
+                catalog = builtin_standard_rule_catalog(Path(__file__).resolve().parents[3])
+                owners = {key for row in catalog.values() for key in row["rules"]}
+            for key, _ in rules:
+                if key in owners:
+                    raise TaskGraphError(f"duplicate standards rule ID {key}: {path}")
+                owners.add(key)
+        sources[path] = records.digest(body)
+        for _, link in document_links(visible_markdown_lines(text)):
+            raw = unquote(link.raw.split("#", 1)[0].split("?", 1)[0])
+            if not raw or raw.startswith("/") or "://" in raw:
+                continue
+            target = os.path.normpath(Path(path).parent / raw)
+            domain = standard_domain(target, directory)
+            if not domain:
+                continue
+            if path == index:
+                indexed.add(target)
+                if domain not in domains:
+                    continue
+            if not canonical_standard_path(target, directory):
+                raise TaskGraphError(f"invalid standards reference: {target}")
+            pending.append(target)
+    return sources
+
+
 def _catalog(root, task, contract):
     adapter = task.get("adapter", "project.yaml")
     if adapter not in ("project.yaml", ".awf/project.yaml"):
@@ -192,21 +287,56 @@ def _catalog(root, task, contract):
         docs, digest = adapter_docs(root, adapter)
         index, directory = docs["standards"], docs["standards_root"].rstrip("/")
     data = read_file(root / index)
-    if data is None:
+    sources = None
+    if data is not None and task.get("reverify") and not contract:
+        sources = _review_sources(index, data, directory, root, task)
+    if data is None or sources:
         tree = root / directory
         if tree.is_symlink() or any(p.is_symlink() for p in tree.parents):
             raise TaskGraphError("unsafe standards directory")
-        if tree.exists() and any(standard_domain(str(p), str(tree)) == "engineering" for p in tree.iterdir()):
-            raise TaskGraphError("project engineering standards require a standards index")
+        # Like validate_project_docs, distinguish retained notes from rule sources.
+        # An unrelated design leaf cannot prevent a backend-only change.
+        domains = review_domains(task)
+        if not task.get("reverify"):
+            domains.add("engineering")
+        for path in tree.iterdir() if tree.exists() else ():
+            domain = standard_domain(str(path), str(tree))
+            if domain not in domains or (sources and path.relative_to(root).as_posix() in sources):
+                continue
+            body = read_file(path)
+            errors = []
+            if body is None:
+                raise TaskGraphError(f"standards source disappeared: {path}")
+            text = body.decode("utf-8")
+            validate_rule_definitions(text, str(path), errors)
+            if errors or STANDARD_RULE_RE.search(text):
+                if sources:
+                    raise TaskGraphError(f"standards leaf is not linked from {index}: {path}")
+                raise TaskGraphError(f"project {domain} standards require a standards index: {path}")
     if not contract:
+        if sources:
+            return dict(index_path=index, index_present=True, sources=sources)
         if data is not None:
-            raise TaskGraphError("project standards require standards_contract")
-        return None
+            raise TaskGraphError(f"project standards require standards_contract and controlled_document_access: read {index} and applicable leaves under {directory} using {adapter}")
+        if "engineering" not in domains:
+            return dict(index_path=index, index_present=False, checked_domains=sorted(domains))
+        return dict(index_path=index, index_present=False, engineering_leaves_present=False)
     if (task["controlled_document_access"]["adapter"] != adapter or contract["root"] != directory
-            or contract["index_path"] != index
-            or contract["index_fingerprint"] != (records.digest(data) if data is not None else None)):
-        raise TaskGraphError("standards index or adapter differs from project authority")
+            or contract["index_path"] != index):
+        raise TaskGraphError(f"standards index location differs from project adapter {adapter}: {index}")
+    if contract["index_fingerprint"] != (records.digest(data) if data is not None else None):
+        cause = "missing" if data is None else "fingerprint changed"
+        raise TaskGraphError(f"standards index {cause}: {index}")
     return digest
+
+
+def review_catalog(root, task):
+    """Distinguish a checked absent catalog from an omitted standards contract."""
+    contract = standards.resolve_standards_contract(task)
+    if contract is None:
+        return _catalog(root, task, None)
+    _catalog(root, task, contract)
+    return dict(index_path=contract["index_path"], contract_in_scope=True)
 
 
 def _hard_rules(root, contract, task):
@@ -216,9 +346,11 @@ def _hard_rules(root, contract, task):
         if document["mode"] == "skip" or builtin_source_path(path) or path == contract["index_path"]:
             continue
         data = read_file(root / path)
-        if data is None or records.digest(data) != document["content_fingerprint"]:
-            raise TaskGraphError(f"project standards changed: {path}")
         leaf = contract["leaves"].get(path)
+        if data is None or records.digest(data) != document["content_fingerprint"]:
+            source = "project standards leaf" if leaf is not None else "controlled document"
+            cause = "missing" if data is None else "fingerprint changed"
+            raise TaskGraphError(f"{source} {cause}: {path}")
         if leaf is None:  # 原型证据与其他受控文档只核对指纹，不提供规则权威。
             continue
         body, errors = data.decode("utf-8"), []
@@ -251,7 +383,6 @@ def check_patch_files(workspace: Path, task: dict, directories=None) -> None:
 
 def snapshot(root: Path, task: dict) -> dict:
     """复用冻结规范合同的读权限、领域覆盖与例外校验，仅返回需追加绑定的证据。"""
-    check_inherited(root, task)
     exceptions = task.get("standards_exceptions", [])
     if not isinstance(exceptions, list) or not all(isinstance(e, dict) for e in exceptions):
         raise TaskGraphError("standards_exceptions must be an array of objects")

@@ -193,3 +193,69 @@ def read_document_rule(logical_path: str, version: str, sources: dict[str, str])
             if hashlib.sha256(body).hexdigest() != digests[name]:
                 raise ValueError(f"shared resource content mismatch: {name}")
             return storage / "standards" / "docs" / slot / name, body
+
+
+def check_page_shell(body: bytes) -> None:
+    """New originals keep the common structure while the product slot remains project-owned."""
+    from lib.documents.prototype_file_entry import presentation
+
+    class Shell(workspace.PageParser):
+        def __init__(self):
+            super().__init__("prototype template")
+            self.markers = []
+            self.parents = []
+            self.style = False
+            self.inactive = []
+
+        def handle_starttag(self, tag, attributes):
+            depth = len(self.element_stack)
+            super().handle_starttag(tag, attributes)
+            attrs = dict(attributes)
+            classes = (attrs.get("class") or "").split()
+            if (tag in {"template", "noscript"} or "hidden" in attrs or "inert" in attrs
+                    or re.search(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+                                 attrs.get("style", ""), re.I)):
+                if tag not in workspace.HTML_VOID_ELEMENTS:
+                    self.inactive.append(depth)
+            if not self.inactive and "disabled" not in attrs and tag == "link" and attrs.get("rel") == "stylesheet" and attrs.get("href") in (
+                    "prototype.css", "./prototype.css"):
+                self.style = True
+            if "prototype-placeholder" in classes:
+                raise ValueError("replace the template placeholder")
+            markers = [key for key in ("prototype-canvas", "prototype-header", "prototype-stage",
+                                       "prototype-frame", "prototype-page-information", "prototype-contract")
+                       if key in classes]
+            if "data-prototype-page-content" in attrs:
+                markers.append("content")
+            parent = {"prototype-canvas": None, "prototype-header": "prototype-canvas",
+                      "prototype-stage": "prototype-canvas", "prototype-frame": "prototype-stage",
+                      "content": "prototype-frame", "prototype-page-information": "prototype-canvas",
+                      "prototype-contract": "prototype-canvas"}
+            for key in markers:
+                if (self.inactive or len(markers) != 1 or parent[key] != (self.parents[-1][1] if self.parents else None)
+                        or (key == "prototype-canvas" and tag != "body")
+                        or (key == "prototype-contract" and tag != "details")):
+                    raise ValueError("invalid prototype template nesting")
+                self.markers.append(key)
+                self.parents.append((depth, key))
+
+        def handle_endtag(self, tag):
+            super().handle_endtag(tag)
+            while self.inactive and self.inactive[-1] >= len(self.element_stack):
+                self.inactive.pop()
+            while self.parents and self.parents[-1][0] >= len(self.element_stack):
+                self.parents.pop()
+
+        def handle_data(self, data):
+            super().handle_data(data)
+            if data.strip() == "产品页面内容" and self.parents and self.parents[-1][1] == "content":
+                raise ValueError("replace the template example")
+
+    parser = Shell()
+    workspace._parse_html(parser, body.decode("utf-8"), "prototype template")
+    display = presentation(body)
+    if (parser.markers != ["prototype-canvas", "prototype-header", "prototype-stage", "prototype-frame",
+                           "content", "prototype-page-information", "prototype-contract"]
+            or not parser.style or not display["platform"].strip() or display["display"] not in ("fixed", "responsive")
+            or (display["display"] == "fixed" and not display["viewport"])):
+        raise ValueError("use the official page.html, prototype.css and platform canvas declarations")

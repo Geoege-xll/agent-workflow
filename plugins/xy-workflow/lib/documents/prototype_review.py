@@ -258,6 +258,10 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
 
 
 def default_data_dir() -> Path:
+    # An explicit client-launch selection supports historical or isolated review
+    # stores. Never infer authority from a project's mount.
+    if selected := os.environ.get("XY_WORKFLOW_PROTOTYPE_DATA_DIR"):
+        return Path(selected)
     return user_storage_root() / "prototype-reviews"
 
 
@@ -284,7 +288,7 @@ _mount_data_dir = ContextVar("prototype_mount_data_dir", default=None)
 @contextmanager
 def selected_mount_data_dir(root, data_dir):
     require_external_data_dir(root, data_dir)
-    token = _mount_data_dir.set(selected_data_dir(data_dir))
+    token = _mount_data_dir.set(Path(data_dir) if data_dir is not None else None)
     try:
         yield
     finally:
@@ -293,6 +297,22 @@ def selected_mount_data_dir(root, data_dir):
 
 def mount_data_dir(expected=None) -> Path:
     return selected_data_dir(expected if expected is not None else _mount_data_dir.get())
+
+
+def mount_candidates(expected=None):
+    """Only an explicit store or the two official local plugin stores qualify."""
+    explicit = expected if expected is not None else _mount_data_dir.get()
+    current = selected_data_dir(explicit)
+    yield current
+    if explicit is not None or os.environ.get("XY_WORKFLOW_PROTOTYPE_DATA_DIR"):
+        return
+    # The physical PM root selected by the host identifies the plugin data name.
+    # Derive its counterpart only under the standard per-user host directories.
+    home = Path.home()
+    for host, other in (("codex", "claude"), ("claude", "codex")):
+        parent = home / ("." + host) / "plugins/data"
+        if current.parent.parent == parent and current.name == "prototype-reviews":
+            yield home / ("." + other) / "plugins/data" / current.parent.name / current.name
 
 
 def _private(info, label):
@@ -362,6 +382,41 @@ def _optional_saved_directory(directory):
                 raise
             handle = None
         yield handle
+
+
+def request_data_dir(root, request_id, data_dir=None, *, review_id=None, live=False):
+    """Locate an exact saved request/revision in the allowed stores only."""
+    _identifier(request_id, "请求ID")
+    if review_id is not None and not re.fullmatch(r"[a-f0-9]{64}", review_id):
+        raise FeedbackError("评审摘要无效")
+    if data_dir is not None:
+        require_external_data_dir(root, data_dir)
+        return selected_data_dir(data_dir)
+    identity = {"project_id": project_id(Path(root)), "request_id": request_id}
+    found = []
+    candidates = list(mount_candidates(data_dir))
+    for candidate in candidates:
+        require_external_data_dir(root, candidate)
+        with _optional_saved_directory(_request_directory(identity, candidate, create=False)) as handle:
+            if handle is None:
+                continue
+            if review_id is not None:
+                parent = handle[1]
+                with ExitStack() as nested:
+                    try:
+                        if live:
+                            parent = _child(parent, "live", create=False)
+                            nested.callback(os.close, parent)
+                        descriptor = _child(parent, review_id, create=False)
+                        nested.callback(os.close, descriptor)
+                    except workspace.ValidationError as exc:
+                        if isinstance(exc.__cause__, FileNotFoundError):
+                            continue
+                        raise
+            found.append(candidate)
+    if len(found) > 1:
+        raise FeedbackError("相同请求存在于多个授权数据根，需明确选定原根")
+    return found[0] if found else candidates[0]
 
 
 def _read_saved_review(read, data_dir):
@@ -592,6 +647,8 @@ def resolve_review_reference(root: str | Path, reference: dict, *, data_dir=None
     from lib.documents.prototype_handoff import check_review_reference
 
     reference = check_review_reference(reference)
+    data_dir = request_data_dir(root, reference["request_id"], data_dir,
+                                review_id=reference["review_id"])
     require_external_data_dir(root, data_dir)
     project = Path(root)
     if not project.is_absolute() or ".." in project.parts or "\\" in str(project):

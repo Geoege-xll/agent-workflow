@@ -13,12 +13,11 @@ import os
 
 from lib.runtime.safe_text import read_file
 from lib.runtime import plugin_resources
-from lib.harness.task_graph import cli as task_graph_cli, records
+from lib.harness.task_graph import records
 from lib.runtime.platform_fs import publish_exclusive
 from lib.project.ensure_project_id import derive_project_id
 from lib.project.project_discovery import ProjectProfile
 from lib.project.validate_project_config import validate_with_profile
-from lib.harness.task_graph.initialize import initialize
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,31 +108,14 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect")
     inspect.add_argument("--adapter", choices=ADAPTERS)
-    for command in ("apply", "init"):
-        sub = commands.add_parser(command)
-        sub.add_argument("--adapter", choices=ADAPTERS, required=True)
-        if command == "init":
-            sub.add_argument("--input", type=Path, required=True)
-            sub.add_argument("--output", type=Path, required=True)
+    apply_cmd = commands.add_parser("apply")
+    apply_cmd.add_argument("--adapter", choices=ADAPTERS, required=True)
     args = parser.parse_args()
     try:
         if args.command == "apply":
             result = apply(args.adapter)
         else:
             result, _ = context(args.adapter)
-            if args.command == "init":
-                if not result["exists"]:
-                    raise ValueError("apply the selected project adapter explicitly before init")
-                original = records.read_record(args.input)
-                decisions = records.decode(original)
-                if not isinstance(decisions, dict):
-                    raise ValueError("init decisions must be an object")
-                if decisions.get("adapter_path", args.adapter) != args.adapter:
-                    raise ValueError("decision adapter conflicts with the explicitly selected project adapter")
-                # 只投影真实适配器路径；不改需求、门禁、批准、规范选择或任务合同。
-                decisions["adapter_path"] = args.adapter
-                result = initialize(decisions, Path(result["project"]), args.output, task_graph_cli._execute,
-                                    input_path=args.input, input_body=original)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
     except (ValueError, OSError) as error:

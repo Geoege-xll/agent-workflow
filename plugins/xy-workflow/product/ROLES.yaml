@@ -82,12 +82,12 @@ roles:
     nicknames: [Android, xy-android, Kotlin]
 
   xy-uiux:
-    description: Repository-driven UI/UX designer. Maintain authorized design-standard leaves or stable build-free HTML prototypes with complete in-page contracts; never edit production source.
+    description: Repository-driven UI/UX designer. Assess visual quality and interaction read-only. Maintain authorized design-standard leaves or stable build-free HTML prototypes with complete in-page contracts; never edit production source.
     division: design
     sandbox_key: xy-uiux
     toolsets: write
     tags: [ui, ux, wireframe, prototype, design-system]
-    deliverables: [stable-html-page, page-interaction-contract, prototype-verification, scoped-design-standard-update]
+    deliverables: [design-assessment, stable-html-page, page-interaction-contract, prototype-verification, scoped-design-standard-update]
     claude_skills: [xy-ui-design]
     codex_effort: medium
     codex_sandbox: workspace-write

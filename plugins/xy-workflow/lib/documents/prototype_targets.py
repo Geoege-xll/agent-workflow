@@ -196,7 +196,6 @@ def review_id(context: dict) -> str:
 
 
 MAX_CONTEXT_BYTES = 8 * 1024
-MAX_FRAGMENT_BYTES = 12 * 1024
 MAX_PAGES = 16
 MAX_FEEDBACK_BYTES = 1024 * 1024
 MAX_ITEMS = 256
@@ -207,8 +206,6 @@ MAX_INTERFACE_LENGTH = 512
 CONTEXT_FIELDS = {"schema_version", "request_id", "adapter", "prototype_root", "plan_source",
                   "plan_sha256", "requirements", "pages", "project_id", "adapter_sha256",
                   "navigation_sha256", "tool", "review_id"}
-ITEM_FIELDS = {"id", "page", "target_id", "kind", "message", "req_ids"}
-OPTIONAL_ITEM_FIELDS = {"comparison", "interaction_id", "interface_refs"}
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 SHA_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -314,8 +311,8 @@ def _validate_context(value: object, *, schema_version: int, compact_source: str
     if review_id(context) != context["review_id"]:
         raise FeedbackError("评审内容身份不匹配")
     requirements = context["requirements"]
-    if not isinstance(requirements, list) or not requirements:
-        raise FeedbackError("需求标签须为非空数组")
+    if not isinstance(requirements, list) or (schema_version < 4 and not requirements):
+        raise FeedbackError("需求标签数组与评审上下文版本不符")
     req_ids = []
     for requirement in requirements:
         if schema_version == 2:
@@ -352,7 +349,8 @@ def _requirements(body: bytes) -> list[str]:
         raise FeedbackError(str(exc)) from exc
     if current is not None:
         return current
-    result = list(dict.fromkeys(match[0] for match in REQ_PATTERN.finditer(without_fenced_code(markdown))))
-    if not result:
-        raise FeedbackError("选定 Markdown 中没有已存在的 REQ 标签")
-    return result
+    # The plan digest binds the document. IDs only restrict optional node associations.
+    prose = without_fenced_code(markdown)
+    if not prose.strip():
+        raise FeedbackError("选定 Markdown 没有需求正文")
+    return list(dict.fromkeys(match[0] for match in REQ_PATTERN.finditer(prose)))

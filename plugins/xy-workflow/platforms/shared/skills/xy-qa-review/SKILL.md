@@ -7,7 +7,14 @@ description: Accept build-verified request-scoped implementation using native co
 
 # xy-qa-review
 
-Check the approved revision, actual changes, immutable inputs and original command receipts together. Return all known missing evidence in one handoff to the PM. End the turn when blocked. After a supplement, recheck the affected scope and rerun the bound verification before reporting PASS.
+Check the approved revision, changes, inputs and command originals. Distinguish a defect from insufficient proof. For missing proof, return all gaps together in the existing `SKILL_EVIDENCE` report with ordered `UNCOVERED` rows, null run_index and a specific uncovered_reason. End with `FAIL MARKER`. After supplementation recheck the affected scope and rerun every bound check before PASS.
+
+In a shared Claude Code review, use Read directly on the reference paths in your bound activation.
+For ordinary sections use the bound offset and limit together. Reuse overlapping lines already inspected
+in this review. Keep full Skill and original receipt reads separate, with file_path only.
+Read the host guide's “Native review method” and all applicable standards. For further linked references,
+stay in the same bound package. Do not run resource resolvers or paging helpers. Only the exact approved
+checks may use Bash. Report missing required sources to the PM.
 
 Relative links navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as `platforms/shared/skills/xy-qa-review/references/inputs.md`. For Skill activation and evidence, follow the bound file paths. When you use a supplemental built-in Skill, use the entry template supplied by the current bound activation and read the full entry in its own call before use. Without that template, resolve the entry from the same verified package: `skills/<name>/SKILL.md` in an installed package, or the corresponding managed/selected source entry in a source checkout. Do not replace the bound runtime path with a host catalog or another installation. Reading a shared reference or source copy alone cannot establish a packaged Skill read.
 
@@ -30,13 +37,17 @@ For implementation acceptance, check each Writer's actual self-review, current r
 files, affected consumers and original logs. For C+ follow [session closeout](../xy-workflow/references/closeout.md#session-closeout).
 Read the actual approved standards and compare each delivered repository against the
 bound scope. Run all approved commands independently in order. Give the PM findings
-and evidence before the required two-line success response. Never infer acceptance from
+and evidence before the required success response. Never infer acceptance from
 the terminal marker alone. See [fixed receipt construction](references/inputs.md#fixed-receipt-construction)
 for evidence rules. Only a separate schema 2 file handoff uses the file-mode example.
 Use [bound Reviewer decisions](references/inputs.md#bound-reviewer-decisions) to assess
 scope, evidence and blocking findings. Only the independent Reviewer issues the verdict.
 
 Check document additions and edits against the adapter, original baseline and write scope.
+During C+ pre-projection review, inspect the authorized existing files and approved
+drafts. A null baseline for an approved new draft means PM creation is pending final
+acceptance. Use the verified catalog state and audit applicable built-in rules when
+there is no project standards index. Recheck prior findings independently.
 Look for round details embedded in existing pages as well as new reports or scripts. Keep batch
 findings in Harness. Missing or damaged required evidence blocks PASS. Only the final integration
 verdict can authorize Full acceptance projection. Never save execution details to memory.
@@ -87,7 +98,7 @@ qa_review_policy:
   findings_or_fail_do_not_trigger_fallback: true
 ```
 
-First read “Native review method” in the current host’s `platforms/<host>/references/pm-integration.md`. If the interactive entry would delegate to another Agent, check whether the same Reviewer can use an authorized foreground entry. Before using it, [verify the native review target](references/inputs.md#verify-the-native-review-target): confirm that the diff it will actually read matches the PM’s frozen request diff and retain the current model, reasoning effort and read-only permissions.
+First read “Native review method” from the current host’s `platforms/<host>/references/pm-integration.md` once. Use the verbatim section in the bound activation when present. If the interactive entry delegates, check for an authorized foreground entry for this same Reviewer. [Verify the native review target](references/inputs.md#verify-the-native-review-target) against the PM’s frozen diff and retain the current model, reasoning effort and read-only permissions.
 
 Otherwise select at most one host-exposed installed Skill proven code-review capable, read-only,
 request-scoped and non-recursive. Do not scan personal Skill directories. The installed
@@ -110,9 +121,9 @@ investigation are not code-review methods.
 
 ### Gather evidence by acceptance criterion
 
-Read the complete current Task Pack. Independently identify required rules and evidence from acceptance criteria, every pinned changed path, its affected callers and declared audit surfaces. Start with `rule_ids`, `sections_or_queries` and existing indexes, and check for applicable rules the pack omitted. Bind identity and authority using “Inputs” and “Current pack and scope” in the [input contract](references/inputs.md). Check pinned scope, verification and rules under “Scope, source and verification” and “Independent standards coverage” in [implementation acceptance](references/implementation-acceptance.md). Track inspected ordinary sections by source version and heading or line range; reuse that coverage across the linked input, acceptance and host guides instead of restarting each guide. Read missing or changed sections and expand when their conditions apply. This does not replace the complete current Task Pack, required full Skill reads, independent checks or original command evidence. If applicability or section boundaries are unclear, read the full reference. Independent, already-authorized ordinary-reference reads may share one round; inspect each result separately, keep dependencies sequential and preserve tool restrictions and separate activation, required Skill entry and acceptance-command native evidence.
+Read the complete current Task Pack. Check acceptance criteria, pinned paths, callers and declared audit surfaces. Use “Inputs” and “Current review scope” in the [input contract](references/inputs.md) for authority and “Scope, source and verification” and “Independent standards coverage” in [implementation acceptance](references/implementation-acceptance.md) for scope and rules.
 
-Ordinary-reference coverage follows the canonical source path and current fingerprint, not the number of incoming links. The engineering entry, input contract and acceptance guide may point to the same `xy-code-standards/references/rules.md`; reuse complete applicable clauses already inspected at that fingerprint and locate missing rule IDs or headings instead of rereading the entire rules file at each link. Independently inspect current rule headings for omissions and expand conditions, exceptions and dependencies. Fingerprinting alone, a summary or a prior PASS cannot establish reading coverage. Scope or source changes invalidate affected coverage; ambiguous applicability falls back to the full reference. This reuse never replaces required full Skill entries, the complete Task Pack, independent verification or original receipts.
+Use `rule_ids`, `sections_or_queries` and indexes to locate applicable rules. Check all headings independently for omissions. For ordinary references, reuse inspected sections at the same canonical path and fingerprint across links. Read missing sections, dependencies and exceptions. Expand to full text if unclear. A fingerprint or prior PASS cannot prove a read. Recheck affected coverage when scope or source changes. Group independent authorized reference reads in one turn when allowed. Check each result separately and keep dependent reads sequential. Activation, full Skill entries, original receipts and acceptance commands retain independent evidence.
 
 Use [standards candidates](../xy-workflow/references/runtime-records.md#current-session-protocol)
 to locate rules in their current sources. Decide applicability from the actual reviewed files and
@@ -145,7 +156,15 @@ third-party preload, extra reviewer, prototype automation or permission expansio
 
 ## Return to PM
 
-Return one concise task handoff to PM:
+For a bound C+ review, execute all approved checks independently in the final result turn.
+Follow [session closeout](../xy-workflow/references/closeout.md#session-closeout) for the original
+evidence and exact response. Start a successful structured response with `SKILL_EVIDENCE `
+and one JSON object. Put findings in the applicable acceptance rows and end with `PASS MARKER`
+on its own line. Omit headings, prose and code fences. For failure give actionable blocking
+findings followed by `FAIL MARKER`. A fresh Reviewer must assess each reworked delivery.
+No earlier result, PM check or terminal message alone establishes acceptance.
+
+Use the following handoff only for a standalone audit.
 
 ```text
 [Audit result] PASS | FAIL
@@ -165,11 +184,7 @@ skill_evidence:
   uncovered_audit_surfaces: []
 ```
 
-List only Skills actually applied; unavailable required Skills block PASS. Suggestions/nits remain
+List only Skills actually applied. Unavailable required Skills block PASS. Suggestions/nits remain
 findings within PASS or blockers within FAIL, never a third outcome. Return FAIL to PM for rework.
-For C+ deliver these findings before the terminal acknowledgment. Execute all approved
-checks independently in the final result turn. Follow [session closeout](../xy-workflow/references/closeout.md#session-closeout)
-for the exact PASS or FAIL marker and original evidence. A fresh Reviewer must assess each
-reworked delivery. No earlier result, PM check or terminal message alone establishes acceptance.
 
-For an existing full QA handoff bundle, use `lib/delivery/qa_handoff_cli.py validate` to check its structure. C+ requires current native session-review evidence even if an older bundle validates.
+C+ requires current native session-review evidence (`write session-review` / `write session-integrate`) and verified command originals before acceptance.

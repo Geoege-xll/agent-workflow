@@ -7,44 +7,44 @@
       "description": "Repository-driven Android engineer. Implements native Android applications with the project's actual Gradle, Kotlin or Java, Compose or Views, architecture, and verification stack.",
       "name": "xy-android",
       "path": "native-agent-templates/codex/xy-android.toml",
-      "sha256": "87e377c0fb71a53ee4ecad2826d08aeb44a52772d4defe8a4aa7223e446f1dda"
+      "sha256": "546cb6af99596b5458d718cf7966b9acbbef33c743d6d9934d45d3a3fcaa9ff1"
     },
     {
       "description": "Repository-driven Apple platforms engineer. Implements iOS, iPadOS, macOS, watchOS, tvOS, and visionOS application work with the project's actual Xcode and Swift or Objective-C stack.",
       "name": "xy-apple",
       "path": "native-agent-templates/codex/xy-apple.toml",
-      "sha256": "0a5ba8a977b622a45472864906720aa21e72de8fecdd31302786866f3f84d5cb"
+      "sha256": "187afba99fa28532933d1c22558ab5cd409424783f4fc9b7cdab726fff81480d"
     },
     {
       "description": "General repository-driven backend and systems engineer for server, service, data, CLI, worker, and native-system changes across existing languages and toolchains.",
       "name": "xy-backend",
       "path": "native-agent-templates/codex/xy-backend.toml",
-      "sha256": "21dbafa8c8c945c9c6ef44436da255d82648e54cf95e957ebe8f42e93b57433e"
+      "sha256": "8642e5549e831d8861390a7fc7a5d4f0a2f84833519744e5eabb28ac8e8fa2ff"
     },
     {
       "description": "Repository-driven Electron and Tauri desktop engineer. Owns renderer, main/preload or Rust core, IPC/capabilities, native integration, packaging, signing, updates, and platform evidence.",
       "name": "xy-desktop",
       "path": "native-agent-templates/codex/xy-desktop.toml",
-      "sha256": "5c30691973a6106a9d8f74bf13ec4719b4c1d7bb5b715136836e537c08da1414"
+      "sha256": "02924a0ce874952fe5c589cf923b9b6292851fc3a8d915ac5ddc1e6fca2a7f3e"
     },
     {
       "description": "Independent read-only QA owner using native review first and verifying request acceptance against current source, standards and evidence.",
       "name": "xy-qa",
       "path": "native-agent-templates/codex/xy-qa.toml",
-      "sha256": "26eb7e8c41c437cb95c30cfa5a56377b4c7a37557673bf27db54b8578bfec721"
+      "sha256": "ac65578258e08aef7520c6039be404f61d364d4df018b671a0a8489bdf5d9028"
     },
     {
-      "description": "Repository-driven UI/UX designer. Maintains approved design standards and stable build-free interactive HTML pages within explicit task paths, never production source.",
+      "description": "Repository-driven UI/UX designer. Assesses visual quality and interactions read-only. Maintains approved design standards and stable build-free interactive HTML pages within explicit task paths, never production source.",
       "name": "xy-uiux",
       "path": "native-agent-templates/codex/xy-uiux.toml",
-      "sha256": "f16c3d9abb498e416c3adc155fe1ef8f61d0d3a0ae070eee29a11f3946fb17e3"
+      "sha256": "70cd81452d2c107453fb3f48ec28a221b0777b27f34494f7ffa5fd460c5c1d31"
     },
     {
       "description": "Repository-driven Web engineer for browser applications and WeChat Mini Programs. Implements production interfaces using the project's actual framework, components, and verification tooling.",
       "name": "xy-web",
       "path": "native-agent-templates/codex/xy-web.toml",
-      "sha256": "82d6a1253fb5cd86a2882d7ada6a57eb94eee063c506b0362d5e5846d693b9d8"
+      "sha256": "83a34d49443a47a6087e0c9343bec9c8a6c99d8ae5baf86c9f275441060cc1b7"
     }
   ],
-  "version": "0.4.2"
+  "version": "0.4.5"
 }

@@ -1,25 +1,25 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.4.2`。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.4.5`。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
 
 ## 如何选择下载包
 
-直接执行下文的官方客户端命令即可从 Git 安装。手动下载时，请在 [0.4.2 发行页](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.2) 选择对应宿主。
+直接执行下文的官方客户端命令即可从 Git 安装。手动下载时，请在 [0.4.5 发行页](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5) 选择对应宿主。
 
 | 文件 | 用途 |
 |---|---|
-| `xy-workflow-<宿主>-0.4.2.zip` | 单个宿主的插件目录 |
-| `xy-workflow-<宿主>-0.4.2-local-source.zip` | 完整本地来源，供本地加载或验证。Codex 与 Claude 的本地市场名为 `xy-workflow-local` |
+| `xy-workflow-<宿主>-0.4.5.zip` | 单个宿主的插件目录 |
+| `xy-workflow-<宿主>-0.4.5-local-source.zip` | 完整本地来源，供本地加载或验证。Codex 与 Claude 的本地市场名为 `xy-workflow-local` |
 | `SHA256SUMS` 与 `candidate-manifest.json` | 校验下载字节，核对构建提交、宿主和包类型 |
 
-需要管理模型时再按[配置入口](#安装后的模型配置入口)准备 [Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.2)。GitHub 自动生成的源码压缩包供源码查阅和开发使用。
+需要管理模型时再按[配置入口](#安装后的模型配置入口)准备 [Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.5)。GitHub 自动生成的源码压缩包供源码查阅和开发使用。
 
 ## C+ 迁移检查
 
-0.4.2 在 Codex 与 Claude Code 中按会话调度。新会话需分别核对固定入口、活动运行时和配套组件。并行派发依赖宿主保留各子线程及其独立工作目录。切换前分别检查 Codex 与 Claude 的旧执行者、未完成发布及隔离工作区。确认停写或有效隔离后再切换。两个宿主共用当前系统账户的 `.xy-workflow-guards`。旧运行时不认识这些保护，检测到非空或不可信保护记录时禁止切换到不兼容版本。不能通过删除记录解决占用。
+0.4.5 在 Codex 与 Claude Code 中按会话调度。新会话需分别核对固定入口、活动运行时和配套组件。默认在项目根目录派发。切换安装来源前，请保留在途任务使用的插件路径、工作目录和运行记录。切换前分别检查 Codex 与 Claude 的旧执行者、未完成发布及隔离工作区。确认停写或有效隔离后再切换。两个宿主共用当前系统账户的 `.xy-workflow-guards`。旧运行时不认识这些保护，检测到非空或不可信保护记录时禁止切换到不兼容版本。不能通过删除记录解决占用。
 
 新会话计划和执行副本位于本端数据根的 `workflows`。保留项目资料、旧任务原件及在办证据，不要手工清理这些目录。新业务通过 SessionStart 的 Harness 会话入口处理。
 
@@ -82,6 +82,12 @@ codex plugin list --json
 
 安装后在官方 `/hooks` 中审阅并信任当前 SessionStart（主会话入口）和 Stop（当前主会话的静默只读检查），再开始新会话。安装或启用不授予 Hook 信任，不直接写 trust 记录，不以全局或项目指令文件替代官方审阅。Codex 包保留单一 `.codex-plugin/plugin.json` 清单，避免已发现的 portable 根清单漏载 Hook 问题。停用 Hook 或尚未信任 Stop 时，PM 仍可通过原生完成结果与在办记录核对结果。详见 [Codex Hook 审阅规则](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)。
 
+### Codex 升级和 Hook 复核
+
+升级前检查原安装的在途任务、来源、版本和回退材料。相同 ID 和版本只复用载荷完全一致的安装。内容不同的候选使用独立临时市场和隔离工程验证，正式更新使用新版本和官方安装流程。不要直接覆盖插件缓存或夹带其他安装的信任记录。
+
+在新会话里用官方 `/hooks` 核对当前来源。接入 App Server 的维护者可用 `hooks/list` 检查两条声明，再核对同一线程和安装路径的 `hook/completed` 通知。SessionStart 和 Stop 均应实际完成。若界面显示已信任而运行失败，保留原安装和在途任务，检查版本及来源，停止升级验收。不得通过修改信任配置、重放旧事件或自动同意来消除错误。
+
 ## Claude Code
 
 在已安装官方 Claude Code CLI 和 Python 3.11+ 的 macOS 或 Linux 电脑上，可从当前源码仓根目录运行 `python3 scripts/install_claude.py`。也可将这个文件单独复制到另一台电脑，审阅后在文件所在目录运行以下命令。
@@ -100,7 +106,7 @@ claude plugin install xy-workflow@xy-workflow --scope user
 claude plugin list --json
 ```
 
-安装后开始新会话。Claude Code 通过 PostToolUse 和 SubagentStop 观察子代理结果。主会话 Stop 只做静默只读检查，不唤醒模型或释放文件保护。插件主会话默认 PM 低于用户自有默认设置优先级。发现插件不证明模型已经接管。
+安装后开始新会话。Claude Code 插件注册 SessionStart、PreToolUse、PostToolUse 和 Stop。当前开发源码在 PreToolUse 观察共享受管启动并核对已认领子实例的业务绑定；普通工具权限由宿主决定，PostToolUse 仅处理 ExitPlanMode。验收时另核对原生子实例记录。主会话 Stop 只做静默只读检查，不唤醒模型或释放资源保护。插件主会话默认 PM 低于用户自有默认设置优先级。发现插件不证明模型已经接管。
 
 ## Antigravity CLI
 
@@ -138,20 +144,20 @@ resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapt
 | 核对当前实体和项目目录 | `read source`、`read permissions` | 只读，不创建任务 |
 | 首次准备目录 | `write prepare-permissions` | 只准备缺失的私有目录，不授予权限 |
 | 查看当前工作 | `read session-view` | 只读，不归还执行名额 |
-| 同一 Codex PM 并行预检与派发 | `read session-parallel probe A B`、`read session-parallel dispatch A B` | 可仅传一个新任务 ID，单项派发后立即返回。仅生成原 PM 的只读回合参数，需保留同一 app-server 连接，分别核验各自绑定、目录和保护 |
+| 同一 Codex PM 并行派发 | `read session-parallel dispatch A B`，隔离恢复可选预检 `read session-parallel probe A B` | 可仅传一个新任务 ID，单项派发后立即返回。仅生成原 PM 的原生回合参数，需保留同一 app-server 连接，分别核验各自绑定、目录和保护 |
 | 派发、绑定及结算 | `write session-start`、`write session-bind`、`write session-close` | 继续核验原任务、原实例、证据和当前摘要 |
 
-Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。不要把查询和进程探查、重定向或任务写入拼成一个 Shell 命令。恢复命令 `recover` 可能归还名额，属于写入。
+Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。Harness 调用单独使用规范前台命令。普通 Shell、SSH、Git、Skill 和 MCP 的调用、审批与实际访问由宿主处理。受管任务的实施和验收仍需获得业务授权。恢复命令 `recover` 可能归还名额，属于写入。
 
 首次准备前核实 `project`。只有宿主支持并且用户允许时，才为该项目会话添加 `writable_roots` 中的任务状态目录。共享锁目录只需预先存在。目录就绪只说明结构完整，实际写入仍由宿主决定。不要放开整个用户目录、在办记录、插件目录或 Shell。独立 QA 继续保持业务代码只读。
 
-使用支持会话权限的客户端时，在项目会话初始化时核对一次权限清单。Codex 只把返回的两个项目路径加入本次工作区授权，保留宿主原有的工程与临时目录权限。Claude Code 还会核对工具命令。若需要预先批准恢复查询，按本次会话的真实路径、原 PM、项目和请求限定到完整的只读命令。不要授权通用解释器、通配的写操作或其他项目。宿主没有提供相应能力时，目录准备本身不会减少它强制要求的确认。
+使用支持会话权限的客户端时，在项目会话初始化时核对一次权限清单。Codex 只把返回的两个项目路径加入本次工作区授权，保留宿主原有的工程与临时目录权限。Claude Code 使用原生工具权限，Harness 单独核对受管任务的启动和证据。若需要预先批准恢复查询，按本次会话的真实路径、原 PM、项目和请求限定到完整的只读命令。不要授权通用解释器、通配的写操作或其他项目。宿主没有提供相应能力时，目录准备本身不会减少它强制要求的确认。
 
 若宿主拒绝授权，停止当前写入并保留已有保护。授权范围变化后先查看会话和绑定状态，避免重复派发或重放已经成功的写入。更换项目、宿主不支持会话授权或访问范围发生变化时，可能需要重新授权。需求确认和方案确认沿用原流程。
 
 ## 恢复与验收
 
-用同一工程的 `read session-view` 核对本会话。宿主各自保管会话状态和模型偏好，项目写入保护必须跨宿主互斥。迁移前确认旧执行已停写或已隔离，保留归属未知的文件。不得把一个宿主的数据根重定向到另一端。详见[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)。
+用同一工程的 `read session-view` 核对本会话。宿主各自保管会话状态和模型偏好，跨宿主只协调冲突的非文件资源。迁移前确认旧执行已停写或已隔离，保留归属未知的文件。不得把一个宿主的数据根重定向到另一端。详见[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)。
 
 ## 用户级运行时
 
@@ -219,7 +225,7 @@ bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" veri
 
 status/doctor 不准备组件、创建连接或权限记录，不启动 HTTP、浏览器或模型查询。普通业务无需组件或 MCP；显式维护不读取整份 WORKFLOW、不建业务任务图或派发子代理。插件缓存角色只读，各平台可写原生字段和覆盖范围见[原生配置说明](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/agent-configuration.md)。
 
-0.4.2 的运行反馈由配套 Native 组件显示。安装或读取偏好不会验证实际模型。请按宿主和项目查看最近调用的证据状态，区分命名派发和通用实例加载专业角色。
+0.4.5 的运行反馈由配套 Native 组件显示。安装或读取偏好不会验证实际模型。请按宿主和项目查看最近调用的证据状态，区分命名派发和通用实例加载专业角色。
 
 既有组件功能提供本机模型目录、用户／项目调用偏好和工作流项目启停；准确发行状态以 Release 资产与固定描述为准，不从源码版本推断已经安装。配置页默认进入“调用偏好”，原生定义文件为独立模式；Codex 零原生文件或 Claude 仅有只读插件角色时仍有通用偏好入口。纯只读解析器随插件交付，不需要常驻配置服务。
 

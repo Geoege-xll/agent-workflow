@@ -82,8 +82,8 @@ def main() -> int:
     from lib.harness.dispatch.harness_cli import session_command
 
     root = Path(__file__).resolve().parents[1]
-    context = (f"Physical plugin root: {ENTRY}. Keep this fixed P for each PM source_pack.py call, "
-               f"including new work in this session. Current business workflow: {root / 'skills/xy-workflow/SKILL.md'}.\n\n")
+    context = (f"Physical plugin root: {ENTRY}. Fixed P for all PM source_pack.py calls, "
+               f"including new work. Current business workflow: {root / 'skills/xy-workflow/SKILL.md'}.\n\n")
     session = current_session()
     if session:
         session_id, cwd, source = session
@@ -91,18 +91,19 @@ def main() -> int:
                                   session_project=cwd)
         context += (f"Current Codex PM session identity: codex:{session_id}\n"
                     f"Native SessionStart source: {source}. Physical working directory: {json.dumps(str(cwd))}.\n\n"
-                    "Run Harness from this physical project root with the original native PM thread. "
-                    "On managed resume/compact use this read-only command:\n"
+                    "Original PM/root on resume or compact:\n"
                     f"{observe}\n"
-                    "Keep the exact --session-data argument after read or write, or immediately after "
-                    "source_pack.py for every other PM command. Never substitute paths or set host variables. "
-                    "Use read permissions to inspect project storage and write prepare-permissions only "
-                    "to prepare its directories under host permission. Never grant a general Bash prefix.\n")
+                    "Keep --session-data after read/write or source_pack.py. No path or host variable overrides. "
+                    "Storage checks: read permissions. Only if allowed: write prepare-permissions. No general Bash prefix.\n")
     context += (
-        "Use C+ session-propose and session-authorize for new work. Keep additions independent, "
-        "check actual native capacity and shared write guards before work. Read project plans and current "
-        "changes on a new thread. Never adopt another PM's launch. Use independent QA and PM document "
-        "sync before closing. An unverified native plan prompt alone does not authorize development.\n"
+        "New thread: inspect plans and changes. Never adopt another PM's launch. "
+        'JSON on stdin only. For session-propose send {"task":SPEC}. Only with verified consent: '
+        'write session-authorize {"id":"A"} or {"ids":["A","B"]} for the approved batch, no --compact. '
+        "Progress: read --compact session-view. Before claiming closed, consulted or reverified: read session-pm-check report TASK.\n"
+        "Independent reads (source, --compact session-view, known reports): prefer one functions.exec with serial tools.exec_command. "
+        "Use yield_time_ms:30000. Stop on denial, error, pending or truncated output. "
+        "Resume cells with functions.wait. For an exec_command session_id collect full results via write_stdin with empty chars. "
+        "Never batch writes or evidence. Split on dependencies or size risk.\n"
     )
     context += (root / "main-session-context.md").read_text(encoding="utf-8")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))

@@ -21,6 +21,10 @@
   a baseline for the first time or making an authorized adjustment, propose candidates and adopt them
   through the existing confirmation process. Do not treat this template's defaults, official example
   color values, or visual confirmation of one page as authorization to reskin the entire project.
+  For a commissioned standalone demonstration with no adopted product visual system,
+  use task-local visual values. They neither establish project-wide tokens nor require
+  a separate project baseline decision. Check the actual page's appearance, contrast,
+  reduced motion and other applicable accessibility requirements.
 - `[des-baseline-002] [hard]` Add only the foundation values used by the current task; record their
   applicable platforms/modules, adoption basis, and actual token source paths or identifiers. Existing
   definitions may be referenced precisely without copying the entire theme table. Mark missing values

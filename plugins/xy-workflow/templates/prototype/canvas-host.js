@@ -2,9 +2,26 @@
  * 不读取iframe DOM，不请求控制API；来源内容、整改状态分别由原稿和模型唯一持有。 */
 (() => {
   "use strict";
+  // A business link can select a known sibling and change its state. It never
+  // supplies the content URL, a directory, an origin or a bridge credential.
+  function businessTarget(pages, current, raw) {
+    if (typeof raw !== "string" || raw.length > 4096 || /[\x00-\x1f\x7f\\]/.test(raw)) return null;
+    const match = /^(?:\.\/)?([a-z0-9][a-z0-9-]*\.html)([?#].*)?$/.exec(raw.startsWith("?") ? current.name + raw : raw);
+    if (!match || match[1] === "index.html") return null;
+    const entry = pages.find((item) => item.name === match[1]);
+    if (!entry || entry.path.slice(0, -entry.name.length) !== current.path.slice(0, -current.name.length)) return null;
+    const url = new URL(match[1] + (match[2] || ""), "https://prototype.invalid/");
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    for (const key of [...url.searchParams.keys(), ...fragment.keys()]) {
+      if (/^(?:xy-file-|bridge$|token$)/i.test(key)) return null;
+    }
+    return { entry, search: url.search, hash: url.hash };
+  }
   function create({ boot, model, announce, onNavigate = () => {}, reviewing = false }) {
     const $ = (id) => document.getElementById(id), preview = $("prototype-preview"), viewport = $("canvas-viewport");
     const entries = new Map(boot.pages.map((entry) => [entry.path, entry]));
+    const states = new Map();
+    let frameURL = null, navigationId = 0;
     let current = null, token = "", ready = false, catalogReady = false, views = null, marks = [], closed = false, compactCamera = null;
     let waiters = [], pinnedOrigin = null, activationEpoch = 0;
     const requests = new Map(), layer = document.createElement("div"); layer.className = "live-overlays"; viewport.append(layer);
@@ -34,21 +51,31 @@
     function waitReady() { if (ready && catalogReady) return Promise.resolve(); return new Promise((resolve, reject) => {
       const waiter = { resolve, reject, timer: setTimeout(() => { waiters = waiters.filter((value) => value !== waiter); reject(Error("设计页通信超时，输入保留，请重新打开本轮入口。")); }, 6000) }; waiters.push(waiter);
     }); }
-    function navigate(path) {
+    function navigate(path, target = states.get(path)) {
       const entry = entries.get(path); if (!entry) return Promise.reject(Error("未登记的页面不能载入。"));
-      if (entry === current) return waitReady();
+      const url = new URL(entry.url, location.origin);
+      const bridge = url.hash.slice("#bridge=".length);
+      url.search = target?.search || ""; url.hash = target?.hash || "";
+      if (target) states.set(path, target);
+      if (entry === current && frameURL.search === url.search) {
+        // Fragment-only navigation is same-document. Keep its live handshake.
+        if (frameURL.hash !== url.hash) { frameURL = url; preview.src = url.href; }
+        return waitReady();
+      }
+      if (frameURL) navigationId++;
+      frameURL = url;
       rejectPending("页面已切换，输入保留，请重试。"); current = entry; compactCamera = null; camera.restore(); presentation.select(entry); ready = false; catalogReady = false; pinnedOrigin = null; marks = []; render();
-      token = new URL(entry.url, location.origin).hash.slice("#bridge=".length);
+      token = bridge;
       model.setPage(path); $("current-page-title").textContent = entry.label; document.title = `${entry.label} · ${reviewing ? "原型评审" : "原型交付"}`;
       preview.title = entry.label; preview.hidden = false; preview.setAttribute("aria-busy", "true"); $("prototype-empty").hidden = true;
-      preview.src = entry.url; onNavigate(entry); return waitReady();
+      preview.src = url.href; onNavigate(entry); return waitReady();
     }
     function loaded() {
       if (!current || closed) return;
       ready = false; catalogReady = false; pinnedOrigin = null; marks = []; model.clearCatalog(current.path); views?.catalog?.(); render();
       for (const pending of requests.values()) { clearTimeout(pending.timer); pending.reject(Error("设计页已重载，输入保留。")); } requests.clear();
       // sandbox无allow-same-origin，因此发送必须用*；接收必须联合真实window、null、page和cap内随机token。
-      preview.contentWindow.postMessage({ type: "prototype-review:connect", version: 5, page: current.path, token, mode: reviewing ? "annotate" : "browse" }, "*");
+      preview.contentWindow.postMessage({ type: "prototype-review:connect", version: 5, page: current.path, token, navigationId, mode: reviewing ? "annotate" : "browse" }, "*");
     }
     function request(action, body) { return new Promise((resolve, reject) => {
       const id = crypto.randomUUID(), timer = setTimeout(() => { requests.delete(id); reject(Error("设计页没有响应，输入保留。")); }, 5000);
@@ -87,7 +114,8 @@
     function message(event) {
       const data = event.data;
       if (closed || !current || event.source !== preview.contentWindow || event.origin !== "null" || !data || typeof data !== "object" || Array.isArray(data)
-        || data.version !== 5 || data.page !== current.path || data.token !== token) return;
+        || data.version !== 5 || data.page !== current.path || data.token !== token
+        || (data.navigationId ?? 0) !== navigationId) return;
       // 支持Origin API时额外固定真实opaque origin；旧浏览器由event.source与随机token提供等效隔离。
       if ("Origin" in globalThis) { try { const origin = Origin.from(event); if (!origin.opaque || (pinnedOrigin && !origin.isSameOrigin(pinnedOrigin))) return; pinnedOrigin ||= origin; } catch { return; } }
       if (data.type === "prototype-review:size" && window.PrototypeCanvasPresentation.validSize(data)) {
@@ -111,7 +139,9 @@
         if (data.gesture === "zoom" && [data.factor, data.x, data.y].every(Number.isFinite) && data.factor >= .01 && data.factor <= 100) camera.zoom(data.factor, cam.x + data.x * cam.k, cam.y + data.y * cam.k);
         if (data.gesture === "pan" && [data.dx, data.dy].every(Number.isFinite) && Math.abs(data.dx) < 10000 && Math.abs(data.dy) < 10000) camera.move(data.dx * cam.k, data.dy * cam.k); return; }
       if (data.type === "prototype-review:intent" && data.intent === "navigate" && typeof data.target === "string") {
-        const entry = boot.pages.find((item) => item.name === data.target); if (entry) navigate(entry.path).catch((error) => announce(error.message)); else announce("目标未登记为本轮页面，当前稿件保持。");
+        const target = businessTarget(boot.pages, current, data.target);
+        if (target) navigate(target.entry.path, target).catch((error) => announce(error.message));
+        else announce("目标未登记为本轮页面，当前稿件保持。");
       }
     }
     async function locate(target) { if (model.state.blocked) throw Error("原稿已变化，意见保留，请重新开启评审后核对定位。"); if (target.scope === "global") return; await navigate(target.page); if (target.scope !== "node") return;
@@ -127,5 +157,5 @@
     const unsubscribe = model.subscribe(() => { camera.applyCam(); present(); });
     return Object.freeze({ camera, send, present, navigate, locate, verifySources, attachViews(value) { views = value; }, close() { closed = true; presentation.close(); camera.close(); rejectPending("画布已关闭。"); unsubscribe(); preview.removeEventListener("load", loaded); window.removeEventListener("message", message); layer.remove(); } });
   }
-  window.PrototypeCanvasHost = Object.freeze({ create });
+  window.PrototypeCanvasHost = Object.freeze({ create, businessTarget });
 })();

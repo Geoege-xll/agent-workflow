@@ -12,10 +12,23 @@ branches, or add confirmation.
   files and add files only for new pages. Output separately the different platform pages that need
   design; do not combine multiple product pages in one HTML or force presentation of all three
   platforms. Demonstrate a page's dialogs, loading, empty, error, and success states interactively in
-  that HTML without separate state pages. Antigravity checks the original and dependencies under the [static verification contract](../../xy-prototype-verify/SKILL.md) and directly delivers the concrete page’s absolute path or file URI. On Codex and Claude Code the Agent/PM first uses the trusted CLI `prepare-delivery --root --adapter --pages` to prepare the entry idempotently. Then call `open` with explicit project, adapter, requirements, request-id and concrete pages. If preparation is missing, open reports preparation_required without modifying business HTML. It returns concrete HTML file URIs in `delivery_url` and `delivery_urls` with the full shared zoomable canvas and initially collapsed directory. An unprepared bare template is incomplete.
+  that HTML without separate state pages. Antigravity checks the original and dependencies under the [static verification contract](../../xy-prototype-verify/SKILL.md) and directly delivers the concrete page’s absolute path or file URI. In Codex and Claude Code sessions the designer changes only assigned HTML and any explicitly authorized missing base CSS. For a shared binding use the [shared Writer protocol](../../xy-workflow/references/dispatch.md#shared-writer-changes). Edit only assigned originals after binding. Preserve managed tags on existing pages. The PM runs [session preparation](../../xy-workflow/references/closeout.md#prototype-visual-acceptance) on the verified originals. This runs `prepare-delivery --root --adapter --pages` idempotently and then `open` with explicit project, adapter, requirements, request-id and concrete pages before freezing evidence. If preparation is missing, open reports preparation_required without modifying business HTML. It returns concrete HTML file URIs in `delivery_url` and `delivery_urls` with the full shared zoomable canvas and initially collapsed directory. An unprepared bare template is incomplete.
   “进入评审” opens the current page’s exact `review_url` in a new tab with `noopener`. Review starts in annotation mode without a directory, persistent browse mode or developer notes. Both views read the same physical original and reuse canvas components while keeping separate camera and interaction state.
   Do not generate a new navigation index or copy generic tools into new projects. Do not delete an existing business homepage or unknown file by name. Historical `prepare` and feedback 2/3/4 bundles retain their own index, assets and consumption semantics.
-- Before creating a concrete page, use the fixed read-only entry in the current host’s verified physical plugin.
+- For a bounded revision to a historical page, preserve the original compatible
+  structure, shared styles and interaction contract, including the supported
+  historical English contract summary. The new-page template requirements do
+  not require converting such a page as part of an unrelated edit. If the
+  selected adapter has no existing standards or project index, apply the
+  applicable built-in rules. Read all existing authorized project sources.
+  Use the bound static validator to identify actual structural errors.
+- Before creating a concrete page as a bound Writer, use the verified `prototype_templates`
+  locate result from the current binding. Independently check the host, physical plugin root,
+  version and both file digests against that package. If Bash is limited to approved
+  verification commands, compare the binding with a fresh PM `prototype-templates locate`
+  result and use native Read to compare both complete files with their package originals.
+  Record who computed the digests. Stop on mismatch or a missing pair.
+  Never obtain PM session data. Outside this binding use the fixed read-only entry in the current host’s verified physical plugin.
 
   ```text
   bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" prototype-templates locate
@@ -26,17 +39,22 @@ branches, or add confirmation.
   `data-prototype-page-content`, and bottom page contract. Fill in page information and explanations
   and set `data-prototype-platform` and `data-prototype-display`; Web defaults to `responsive`, while
   iOS/PC uses `fixed` with `--prototype-frame-width` and `--prototype-frame-height`. Replace placeholder
-  content and complete the contract; template explanations are not project facts. If existing shared
-  CSS lacks shell styles, add only missing `--prototype-*` presentation tokens and supporting shell
+  content and complete the contract; template explanations are not project facts.
+  In a managed prototype task, a newly authorized `prototype.css` must match the bound
+  template byte for byte, including its final newline. Keep page-specific styles in an
+  inline `<style>` in the authorized HTML. If existing shared
+  CSS lacks shell styles, request separate maintenance outside the session prototype task. Add only missing `--prototype-*` presentation tokens and supporting shell
   rules from the located template CSS after confirming explicit write authority; do not overwrite
   product styles with an entire file. Without write authority, return to the PM to adjust current
   scope. Top-of-page layout explanations, actual display mode/dimensions, and contract records must agree.
 - Arrange each concrete HTML vertically: current page name and compact summary
   → high-fidelity product view → requirements Markdown, optional historical HTML, platform/dimensions,
   and necessary demo explanations → developer notes collapsed by default. The single
-  nav.prototype-requirement-links requires one explicit markdown link and allows one html link only
+  nav.prototype-requirement-links requires one link to the primary Markdown and allows one HTML link only
   when the corresponding historical file exists; the body's data-prototype-plan-source binds the
-  canonical Markdown under the configured plans directory. Every document link opens independently
+  canonical Markdown under the configured plans directory. Additional Markdown links must be cited
+  directly by that plan. Notes may cite other Markdown within the plans directory. The primary plan
+  alone anchors review. Every navigation link opens independently
   with target="_blank" and rel containing noopener. Plan Markdown-to-HTML generation is retired.
   When the page chiefly illustrates an existing rule, its requirements link may point to the actual section or explicit anchor in the Markdown. For multiple rules on one page, link their common section. If design comes first, wait for the PM to confirm the original’s location before linking. Use real business copy in the UI. Put requirement IDs, development constraints and verification notes in the page’s delivery information.
   Leave unbound templates empty without fabricated links. The iOS/PC product area is a horizontally
