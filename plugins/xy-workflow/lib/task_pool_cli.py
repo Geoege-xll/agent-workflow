@@ -101,14 +101,44 @@ def _pool_view(root: Path, args) -> dict:
     return concise
 
 
+def _observe_claude_hook() -> int:
+    # 不回显 Hook 输入、正文或异常，不对 Claude 的工具授权和正常停止作决定。
+    plugin = Path(__file__).resolve().parents[1]
+    try:
+        if packaged_host(plugin, expected="claude",
+                         resources=("hooks/hooks.json", "lib/task_pool_cli.py", "lib/task_closeout.py")) != "claude":
+            return 0
+        limit = 4 * 1024 * 1024
+        raw = sys.stdin.buffer.read(limit + 1)
+        if len(raw) <= limit:
+            task_pool.observe_claude(records.decode(raw))
+    except BlockingIOError:
+        # Claude 的非阻断错误保留现场诊断；没有观察凭据时继续延期。
+        print("xy-workflow: Claude closeout observation deferred because an observation lock stayed busy", file=sys.stderr)
+        return 1
+    except OSError:
+        print("xy-workflow: Claude closeout observation state is unavailable", file=sys.stderr)
+        return 1
+    except (ValueError, KeyError, TypeError):
+        pass
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["observe-claude"]:
+        return _observe_claude_hook()
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", required=True, help="当前项目的绝对物理根")
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
     recover = sub.add_parser("recover", parents=[common], help="核对并持久恢复原登记，不领取任务")
-    recover.add_argument("--receipt", type=Path, help="可选的仍在途的 3.1.3 原领取回执")
+    recovery_mode = recover.add_mutually_exclusive_group()
+    recovery_mode.add_argument("--receipt", type=Path, help="可选的仍在途的 3.1.3 原领取回执")
+    recovery_mode.add_argument("--legacy-empty-preview", action="store_true", help="只读核对一处遗留空槽")
+    recovery_mode.add_argument("--legacy-empty-confirm", metavar="PREVIEW_SHA256", help="按预览指纹移动同一空槽")
+    recover.add_argument("--legacy-empty-slot", metavar="SLOT_SHA256", help="错误中列出的一处遗留 PM 槽目录名")
+    recover.add_argument("--restore", action="store_true", help="将已隔离的空槽移回原位置")
     replay = sub.add_parser("claim-receipt", parents=[common], help="取回尚未绑定的原领取回执")
     for field in ("record", "request-id", "task-id"):
         replay.add_argument("--" + field, required=True)
@@ -148,9 +178,21 @@ def main(argv: list[str] | None = None) -> int:
     closeout = sub.add_parser("closeout", parents=[common], help="只读核对本请求的验收、保全及精确可回收实例")
     closeout.add_argument("--request-id", required=True)
     closeout.add_argument("--preservation", type=Path)
-    finish_closeout = sub.add_parser("finish-closeout", parents=[common], help="按原件 SHA 登记精确实例的终态观察")
+    finish_closeout = sub.add_parser("finish-closeout", parents=[common], help="按原件 SHA 登记终态观察并尝试回收已收口请求的临时文件")
     for field in ("request-id", "task-id", "record", "expect-sha256", "evidence"):
         finish_closeout.add_argument("--" + field, required=True)
+    supplement = sub.add_parser("supplement-qa-standards", parents=[common], help="按同一独立 FAIL 补录原 Reviewer 的漏派条款")
+    for field in ("request-id", "task-id", "record", "expect-sha256", "evidence"):
+        supplement.add_argument("--" + field, required=True)
+    arm = sub.add_parser("arm-claude-observation", parents=[common], help="绑定本请求的一次窄原生观察")
+    observed = sub.add_parser("claude-observation", parents=[common], help="发布当前同一批次的最小原生证据")
+    notice = sub.add_parser("record-claude-notification", parents=[common], help="登记实际 SDK 后台完成通知")
+    notice.add_argument("--evidence", required=True)
+    notice.add_argument("--evidence-sha256", required=True)
+    for cmd in (arm, observed, notice):
+        for field in ("request-id", "task-id", "record"):
+            cmd.add_argument("--" + field, required=True)
+    arm.add_argument("--expect-sha256", required=True)
     for cmd in (view, claim, release):
         for flag in ("configured-subagents", "configured-writers", "host-available-subagents"):
             cmd.add_argument("--" + flag, type=int, required=cmd is not view)
@@ -160,8 +202,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("view", "status"):
             result = _pool_view(root, args)
         elif args.command == "recover":
-            receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
-            result = task_pool.recover(root, args.pm_id, receipt)
+            empty_mode = args.legacy_empty_preview or args.legacy_empty_confirm is not None
+            if empty_mode != (args.legacy_empty_slot is not None) or (args.restore and not empty_mode):
+                raise TaskGraphError("legacy empty slot recovery requires --legacy-empty-slot and "
+                                     "exactly one of --legacy-empty-preview or --legacy-empty-confirm")
+            if empty_mode:
+                result = task_pool.recover_legacy_empty(root, args.pm_id, args.legacy_empty_slot,
+                                                        expected=args.legacy_empty_confirm, restore=args.restore)
+            else:
+                receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
+                result = task_pool.recover(root, args.pm_id, receipt)
         elif args.command == "claim-receipt":
             result = task_pool.claim_receipt(root, args.pm_id, {"record": args.record, "request_id": args.request_id,
                                                               "task_id": args.task_id})
@@ -194,13 +244,28 @@ def main(argv: list[str] | None = None) -> int:
                     verification_exit_code=args.verification_exit_code, source=args.source, evidence=args.evidence,
                 )
         elif args.command in {"closeout", "finish-closeout"}:
+            host = packaged_host()
             if args.command == "closeout":
-                result = task_pool.closeout(root, args.pm_id, args.request_id, args.preservation,
-                                            installed=packaged_host())
+                result = task_pool.closeout(root, args.pm_id, args.request_id, args.preservation, installed=host)
             else:
                 target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
                 result = task_pool.finish_closeout(root, args.pm_id, target, args.expect_sha256,
-                                                   Path(args.evidence), installed=packaged_host())
+                                                   Path(args.evidence), installed=host, handoff=handoff_policy(host))
+        elif args.command in {"arm-claude-observation", "claude-observation", "record-claude-notification"}:
+            if packaged_host() != "claude":
+                raise TaskGraphError("Claude observations require the current native Claude plugin")
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            if args.command == "arm-claude-observation":
+                result = task_pool.arm_claude_observation(root, args.pm_id, target, args.expect_sha256)
+            elif args.command == "record-claude-notification":
+                reference = {"path": args.evidence, "sha256": args.evidence_sha256}
+                result = task_pool.record_claude_notification(root, args.pm_id, target, reference)
+            else:
+                result = task_pool.claude_observation(root, args.pm_id, target)
+        elif args.command == "supplement-qa-standards":
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            result = task_pool.supplement_qa_standards(root, args.pm_id, target, args.expect_sha256,
+                                                     Path(args.evidence), installed=packaged_host())
         elif args.command == "bind":
             receipt = records.decode(records.read_record(args.receipt))
             result = task_pool.bind(root, args.pm_id, receipt, {"host": args.host, "agent_id": args.agent_id},

@@ -91,7 +91,7 @@ asking for the same choice again. Draft only the current affected work; preserve
         "request_id": "<stable-request-id>",
         "workflow_level": "Full",
         "module": "<normalized-project-relative-module-root>",
-        "agent_alias": "<stable-module-and-role-slot>",
+        "agent_alias": "<module-role[-responsibility]>",
         "instance_policy": "fresh",
         "context_policy": "handoff_only",
         "task_type": "writer",

@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
+import time
 import unicodedata
 
 from lib import dispatch_admission_cli as dispatch
@@ -18,7 +20,7 @@ from lib import shared_solution_records as solutions
 from lib import task_graph_records as records
 from lib.agent_continuation import active, validate_reference
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy, reject_unexpected_marker
-from lib.hosts.handoff import HandoffPolicy, SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base
+from lib.hosts.handoff import HandoffPolicy, SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, SYSTEM_HANDOFF, project_scratch_base
 from lib.platform_fs import directory_lock, user_storage_root
 from lib.safe_text import open_file, read_file
 from lib.task_graph import TaskGraphError, delivery_complete
@@ -30,6 +32,8 @@ STATE_HOME_ENV = "AWF_TASK_POOL_STATE_HOME"
 
 MAX_RECORDS = 128  # 与跨请求准入的单次显式记录清单上限一致。
 MAX_INDEX_BYTES = 4 * 1024 * 1024  # 与安全读取器一致，写入前避免生成自己不能恢复的索引。
+LEGACY_EMPTY_MIN_AGE_NS = 300 * 10**9
+PM_SLOT_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class MissingPoolIndex(TaskGraphError):
@@ -395,6 +399,11 @@ def _record_receipt_sources(payload: dict):
     for task in [payload["task"]] if "task" in payload else payload.get("tasks", []):
         yields.extend(task[field] for field in ("request_receipt", "foundation_receipt") if field in task)
         for item in task.get("acceptance_evidence", []):
+            if (task.get("task_type") == "writer" and task.get("state") == "BUILD_VERIFIED"
+                    and isinstance(item, str) and item.startswith(BUILD_VERIFICATION_PREFIX)):
+                yields.append(records.decode(item[len(BUILD_VERIFICATION_PREFIX):]))
+            if task.get("task_type") == "qa" and isinstance(item, str) and item.startswith(records.QA_STANDARDS_SUPPLEMENT_PREFIX):
+                yields.append(records.decode(item[len(records.QA_STANDARDS_SUPPLEMENT_PREFIX):]))
             if (task.get("state") == "RESULT_VERIFIED" and task.get("task_type") in {"read_only", "evidence"}
                     and isinstance(item, str) and item.startswith(SETTLEMENT_PREFIX)):
                 yields.append(records.decode(item[len(SETTLEMENT_PREFIX):]))
@@ -463,11 +472,12 @@ def _read_index(file: Path, scope: dict) -> dict | None:
     return data
 
 
-def _initialize_index(file: Path, pools: int, data: dict) -> bool:
-    # 在扫描范围外写好空索引，再一次发布整个 PM 槽。初始化锁只协调新槽，
-    # 既有槽的锁和原件发布顺序保持不变。
+def _initialize_index(root: Path, file: Path, pools: int, data: dict) -> bool:
+    # 在扫描范围外写好空索引，再一次发布整个 PM 槽。项目登记屏障也保护
+    # 旧空槽恢复，防止同名持久槽在复核与移动之间发布。
     pool_dir = file.parent.parent
-    with directory_lock(pool_dir, "pm-task-pool-init", blocking=True):
+    with (directory_lock(root, "project-task-pool-inventory"),
+          directory_lock(pool_dir, "pm-task-pool-init", blocking=True)):
         try:
             os.stat(file.parent.name, dir_fd=pools, follow_symlinks=False)
         except FileNotFoundError:
@@ -486,7 +496,25 @@ def _legacy_index(root: Path, key: str) -> Path:
 
 
 @contextmanager
-def _legacy_slot(file: Path):
+def _pm_pool_lock(slot: Path, *, blocking: bool = False, deadline: float | None = None):
+    """仅原生观察等待短时竞争；期限只包围加锁。"""
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(directory_lock(slot, "pm-task-pool", blocking=blocking))
+                break
+            except BlockingIOError:
+                if deadline is None:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.025, remaining))
+        yield
+
+
+@contextmanager
+def _legacy_slot(file: Path, *, lock_deadline: float | None = None):
     with ExitStack() as stack:
         try:
             pools = stack.enter_context(_legacy_pools(file.parent.parent.parent))
@@ -495,15 +523,139 @@ def _legacy_slot(file: Path):
         except FileNotFoundError:
             yield False
             return
-        stack.enter_context(directory_lock(file.parent, "pm-task-pool"))
+        stack.enter_context(_pm_pool_lock(file.parent, deadline=lock_deadline))
         yield True
 
 
-def _required_index(file: Path, scope: dict) -> dict:
+def _required_index(file: Path, scope: dict, *, legacy: bool = False) -> dict:
     data = _read_index(file, scope)
     if data is None:
-        raise MissingPoolIndex(f"missing task pool index in existing PM slot; restore {file}")
+        message = f"missing task pool index in existing PM slot; restore {file}"
+        if legacy:
+            message += (". Only the native Codex PM can preview an abandoned and completely empty legacy slot "
+                        "from its managed terminal. With that PM identity, use task_pool_cli.py recover "
+                        f"--legacy-empty-slot {file.parent.name} --legacy-empty-preview")
+        raise MissingPoolIndex(message)
     return data
+
+
+def _pool_entry(parent: int, name: str):
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _require_no_durable_slot(root: Path, key: str) -> None:
+    try:
+        with _state_directory(_project_pool(root), create=False) as pools:
+            if _pool_entry(pools, key) is not None:
+                raise TaskGraphError(f"durable task pool slot already exists for {key}; preserve both inventories")
+    except FileNotFoundError:
+        pass
+
+
+def _move_empty_slot(source: int, target: int, key: str) -> None:
+    import ctypes
+
+    # 旧进程可能在取得槽锁之前创建同名空目录。独占重命名在内核中拒绝
+    # 替换目的节点，避免恢复覆盖其他进程刚创建的空槽。
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename, exclusive = getattr(libc, "renameatx_np", None), 0x00000004  # RENAME_EXCL
+    elif sys.platform == "linux":
+        rename, exclusive = getattr(libc, "renameat2", None), 1  # RENAME_NOREPLACE
+    else:
+        rename = None
+    if rename is None:
+        raise TaskGraphError("exclusive legacy slot rename is unavailable on this platform")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    name = os.fsencode(key)
+    if rename(source, name, target, name, exclusive):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), key)
+
+
+def recover_legacy_empty(root: Path, pm_id: str, key: str, *,
+                         expected: str | None = None, restore: bool = False) -> dict:
+    """显式隔离一处旧空槽，或在目的地仍为空缺时将同一目录移回。"""
+    if not PM_SLOT_RE.fullmatch(key):
+        raise TaskGraphError("legacy empty slot must be one lowercase SHA-256 directory name")
+    if expected is not None:
+        dispatch._sha(expected)
+    host, _, native_pm = pm_id.partition(":")
+    validate_reference({"host": host, "agent_id": native_pm}, "legacy recovery PM identity")
+    validate_task_source({}, root=root)
+    base = project_scratch_base(root)
+    legacy = base / "task-pools"
+    project_node = _node(root)
+    project_identity = json.dumps([str(root), project_node]).encode("utf-8")
+    project_key = records.digest(project_identity)
+    quarantine = base.parent / ("task-pool-quarantine-" + project_key)
+    source, target = (quarantine, legacy) if restore else (legacy, quarantine)
+    with ExitStack() as stack:
+        pools = stack.enter_context(_legacy_pools(base))
+        container = stack.enter_context(records._scratch_directory(base.parent))
+        _private(container)
+        try:
+            isolated = stack.enter_context(records._scratch_directory(quarantine.name, parent=container))
+            _private(isolated)
+        except FileNotFoundError:
+            if restore:
+                raise TaskGraphError(f"legacy empty slot quarantine is missing: {quarantine}") from None
+            isolated = None
+        source_parent, target_parent = (isolated, pools) if restore else (pools, isolated)
+        if key not in os.listdir(source_parent):
+            raise TaskGraphError(f"legacy empty slot does not exist at its exact locator: {source / key}")
+        slot = stack.enter_context(records._scratch_directory(key, parent=source_parent))
+        _private(slot)
+        locked_slot = stack.enter_context(directory_lock(source / key, "pm-task-pool"))
+        project = stack.enter_context(directory_lock(root, "project-task-pool-inventory"))
+        info = os.fstat(slot)
+        entry = _pool_entry(source_parent, key)
+        project_info = os.fstat(project)
+        if (entry is None or not os.path.samestat(info, entry)
+                or not os.path.samestat(info, os.fstat(locked_slot))
+                or [project_info.st_dev, project_info.st_ino] != project_node):
+            raise TaskGraphError("legacy empty slot or project identity changed")
+        if os.listdir(slot):
+            raise TaskGraphError(f"legacy slot contains an index or other evidence; recover the original: {source / key}")
+        # 刚出现或刚改动的空槽可能还在等旧进程初始化索引。预览和执行均拒绝。
+        if not restore and time.time_ns() - info.st_mtime_ns < LEGACY_EMPTY_MIN_AGE_NS:
+            raise TaskGraphError(f"legacy slot was modified within the last five minutes: {source / key}")
+        _require_no_durable_slot(root, key)
+        if target_parent is not None and _pool_entry(target_parent, key) is not None:
+            raise TaskGraphError(f"legacy empty slot target already exists: {target / key}")
+        plan = {"schema_version": 1, "project": str(root), "project_node": project_node,
+                "slot": key, "source": str(source / key), "target": str(target / key),
+                "operation": "restore" if restore else "isolate",
+                "slot_node": [info.st_dev, info.st_ino], "modified_ns": info.st_mtime_ns,
+                "changed_ns": info.st_ctime_ns, "mode": info.st_mode,
+                "legacy_parent_node": _node(legacy), "quarantine_container_node": _node(base.parent),
+                "quarantine_parent_node": _node(quarantine) if isolated is not None else None,
+                "pm_sha256": records.digest(pm_id.encode("utf-8"))}
+        fingerprint = records.digest(json.dumps(plan, sort_keys=True).encode("utf-8"))
+        result = {**plan, "preview_sha256": fingerprint, "status": "preview"}
+        if expected is None:
+            return result
+        if expected != fingerprint:
+            raise TaskGraphError("legacy empty slot preview changed; review a fresh preview")
+        created_quarantine = target_parent is None
+        if created_quarantine:
+            os.mkdir(quarantine.name, 0o700, dir_fd=container)
+            target_parent = stack.enter_context(records._scratch_directory(quarantine.name, parent=container))
+            _private(target_parent)
+        _move_empty_slot(source_parent, target_parent, key)
+        try:
+            os.fsync(source_parent)
+            os.fsync(target_parent)
+            if created_quarantine:
+                os.fsync(container)
+        except OSError as exc:
+            # rename 已完成；同步失败时原样留下隔离结果，供 PM 按回执位置核对。
+            raise TaskGraphError(f"legacy empty slot moved to {target / key}; directory sync failed: {exc}") from exc
+        return {**result, "status": "restored" if restore else "isolated"}
 
 
 def _verify_legacy_index(legacy: Path, durable: dict) -> None:
@@ -545,7 +697,7 @@ def _recover_legacy_records(root: Path, file: Path, data: dict) -> None:
 
 
 @contextmanager
-def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
+def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False, lock_deadline: float | None = None):
     """锁顺序为 PM 槽、旧 PM 槽、项目登记屏障、原件；查询不分配或改写数据。"""
     validate_task_source({}, root=root)
     _text(pm_id, "pm-id", 256)
@@ -560,8 +712,8 @@ def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
         try:
             slot = stack.enter_context(_state_directory(file.parent, create=False))
         except FileNotFoundError:
-            old_exists = stack.enter_context(_legacy_slot(legacy))
-            original = _required_index(legacy, scope) if old_exists else empty
+            old_exists = stack.enter_context(_legacy_slot(legacy, lock_deadline=lock_deadline))
+            original = _required_index(legacy, scope, legacy=True) if old_exists else empty
             if not create and not (recover and old_exists):
                 yield legacy, original
                 return
@@ -571,11 +723,11 @@ def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
                     if _temporary_original(root, Path(path)):
                         entry["durable"] = False
             pools = stack.enter_context(_state_directory(file.parent.parent, create=True))
-            new_slot = _initialize_index(file, pools, original)
+            new_slot = _initialize_index(root, file, pools, original)
             slot = stack.enter_context(_state_directory(file.parent, create=False))
         else:
             new_slot = False
-        stack.enter_context(directory_lock(file.parent, "pm-task-pool", blocking=new_slot))
+        stack.enter_context(_pm_pool_lock(file.parent, blocking=new_slot, deadline=lock_deadline))
         data = _required_index(file, scope)
         _verify_legacy_index(legacy, data)
         if recover or create:
@@ -614,7 +766,7 @@ def _inventories(root: Path):
             for key in os.listdir(pools):
                 if key == ".admission" and directory == project:
                     continue
-                if not re.fullmatch(r"[0-9a-f]{64}", key):
+                if not PM_SLOT_RE.fullmatch(key):
                     raise TaskGraphError("invalid task pool slot")
                 file = directory / key / "index.json"
                 if directory != project and key in durable:
@@ -622,20 +774,25 @@ def _inventories(root: Path):
                     continue
                 with records._scratch_directory(key, parent=pools) as slot:
                     _private(slot)
-                    data = _required_index(file, _index_scope(root, key))
+                    data = _required_index(file, _index_scope(root, key), legacy=directory != project)
                     if directory == project:
                         _verify_legacy_index(_legacy_index(root, key), data)
                         durable[key] = data
                     yield data
 
 
-def _registered_inventory(root: Path) -> dict[Path, set[str]]:
+def _registered_inventory(root: Path, *, exclusive_request: tuple[str, str] | None = None) -> dict[Path, set[str]]:
     """读取同一物理项目各 PM 的原件定位及请求归属。"""
     root = dispatch._project_directory(str(root))
     found: dict[Path, set[str]] = {}
     for data in _inventories(root):
         for path, entry in data["records"].items():
-            found.setdefault(Path(path), set()).update(member["request"] for member in entry["members"].values())
+            requests = {member["request"] for member in entry["members"].values()}
+            if exclusive_request is not None:
+                request, owner = exclusive_request
+                if request in requests and data["pm"] != owner:
+                    raise TaskGraphError("scratch request ownership overlaps another PM pool")
+            found.setdefault(Path(path), set()).update(requests)
     return found
 
 
@@ -715,11 +872,11 @@ def _record_directories(root, originals):
 
 
 @contextmanager
-def _cleanup_inventory(root):
+def _cleanup_inventory(root, *, exclusive_request=None):
     """锁住登记集合及原件引用，直至预览或实际删除完成。"""
     # 项目根始终存在，即使任务池尚未创建，也能与首次 register 协调。
     with directory_lock(root, "project-task-pool-inventory"):
-        registered = _registered_inventory(root)
+        registered = _registered_inventory(root, exclusive_request=exclusive_request)
         with solutions._locked_directories(_record_directories(root, registered)):
             yield registered
 
@@ -770,7 +927,7 @@ class RegisteredTask:
     task: dict
 
 
-def _snapshot(root: Path, path: str, expected: str | None = None) -> Snapshot:
+def _snapshot(root: Path, path: str, expected: str | None = None, *, validate_ready=True) -> Snapshot:
     """从原件提取本次查询用快照。正规 CAS 会替换文件 inode，不能把它当稳定业务 ID。
 
     绑定原记录所在目录节点、图/包与请求、原任务成员身份及物理执行根。状态、合同正文、
@@ -788,7 +945,10 @@ def _snapshot(root: Path, path: str, expected: str | None = None) -> Snapshot:
         raise TaskGraphError("execution pool requires a record with executable tasks")
     # 原 ready 包含完整结构校验，并额外校验图容量和活动资源字段。不能以准入
     # 为跨记录分配临时替换的 capacity 掩盖损坏原图；当前候选仍只由原准入决定。
-    dispatch._query(payload, root, "ready")
+    if validate_ready:
+        dispatch._query(payload, root, "ready", record_path=file)
+    else:
+        dispatch._query(payload, root, "validate")
     members, roots = {}, {}
     for task in tasks:
         execution = dispatch.execution_root(payload, task, root)
@@ -941,7 +1101,7 @@ def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
         for item in checked:
             for task in item.tasks:
                 if task["request_id"] in requests and task["state"] == "QA_PASSED" and task.get("qa_projection_baselines"):
-                    reason = full_qa_blocker(root, item.source, task)
+                    reason = full_qa_blocker(root, item.source, task, record_path=Path(item.descriptor["path"]))
                     if reason:
                         raise TaskGraphError(reason)
         with solutions._locked_directories(_record_directories(root, (Path(item.descriptor["path"]) for item in checked))):
@@ -954,23 +1114,24 @@ def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
         return {"status": "archived", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
 
 
-def _verify_persisted_entry(root: Path, path: str, entry: dict) -> None:
+def _verify_persisted_entry(root: Path, path: str, entry: dict, *, validate_ready=True) -> None:
     if entry.get("durable") is False:
-        _check_binding(entry, _snapshot(root, path))
+        _check_binding(entry, _snapshot(root, path, validate_ready=validate_ready))
         raise TaskGraphError(f"registered original recovery is incomplete; recover {path}")
     if entry.get("durable") is True and record_storage(Path(path), root=root) == Path(path):
         raise TaskGraphError(f"missing durable registered original binding: {path}")
 
 
-def _read_pool(root: Path, entries: dict, *, selected: str | None = None) -> tuple[list[Snapshot], list[dict]]:
+def _read_pool(root: Path, entries: dict, *, selected: str | None = None,
+               validate_ready=True) -> tuple[list[Snapshot], list[dict]]:
     snapshots, errors = [], []
     total = 0
     for path, entry in entries.items():
         if selected is not None and selected != path:
             continue
         try:
-            _verify_persisted_entry(root, path, entry)
-            snap = _snapshot(root, path)
+            _verify_persisted_entry(root, path, entry, validate_ready=validate_ready)
+            snap = _snapshot(root, path, validate_ready=validate_ready)
             _check_binding(entry, snap)
             total += snap.size
             if total > 16 * 1024 * 1024:
@@ -997,6 +1158,146 @@ def registered_tasks(root: Path, pm_id: str) -> tuple[RegisteredTask, ...]:
             RegisteredTask(snap.descriptor["path"], Path(snap.descriptor["execution_roots"][task["id"]]), task)
             for snap in snapshots for task in snap.tasks
         )
+
+
+BUILD_VERIFICATION_PREFIX = "Build verification receipt: "
+
+
+def _supplement_build_evidence(root, snap, task, files):
+    from lib.task_closeout import evidence_path, relative_under, verify_evidence
+
+    references = [records.decode(item[len(BUILD_VERIFICATION_PREFIX):])
+                  for item in task["acceptance_evidence"] if item.startswith(BUILD_VERIFICATION_PREFIX)]
+    if len(references) != 1:
+        raise TaskGraphError("supplemental Writer requires one accepted build verification receipt")
+    receipt, = references
+    from lib.hosts.handoff import validated_scratch_slot
+    slot = SYSTEM_HANDOFF.current_base(root) / validated_scratch_slot(task["request_id"])
+    path = evidence_path(receipt)
+    if relative_under(path, slot) is None or records.same_record(path, Path(snap.descriptor["path"])):
+        raise TaskGraphError("supplemental build receipt must be independent evidence in its request scratch")
+    verify_evidence(receipt)
+    body = records.read_record(path)
+    if records.digest(body) != receipt["sha256"]:
+        raise TaskGraphError("supplemental build receipt changed")
+    data = records.decode(body)
+    identity = {"schema_version": 1, "request_id": task["request_id"], "task_id": task["id"],
+                "agent_ref": task["agent_ref"], "revision": task.get("task_revision"),
+                "claim_basis_sha256": task["claim_basis_sha256"]}
+    if (not isinstance(data, dict) or set(data) != identity.keys() | {"files", "checks"}
+            or type(data["schema_version"]) is not int
+            or any(data[key] != value for key, value in identity.items())
+            or data["revision"] is not None and type(data["revision"]) is not int
+            or not isinstance(data["files"], dict) or any(data["files"].get(p) != sha for p, sha in files.items())):
+        raise TaskGraphError("supplemental build receipt does not match the accepted Writer and files")
+    if task.get("task_revision") is not None and task.get("revision_result", {}).get("source") != str(path):
+        raise TaskGraphError("supplemental build receipt must be the current Writer revision result")
+    checks = data["checks"]
+    required = {item if isinstance(item, str) else item["run"] for item in task["verification_commands"]}
+    if not required or not isinstance(checks, list) or len(checks) != len(required):
+        raise TaskGraphError("supplemental build receipt requires all registered Writer checks")
+    outputs, seen = [], set()
+    for check in checks:
+        if (not isinstance(check, dict) or set(check) != {"command", "exit_code", "output"}
+                or not isinstance(check["command"], str) or check["command"] not in required
+                or check["command"] in seen or type(check["exit_code"]) is not int or check["exit_code"] != 0):
+            raise TaskGraphError("supplemental build receipt requires successful registered commands")
+        output = evidence_path(check["output"])
+        if (relative_under(output, slot) is None or records.same_record(output, path)
+                or records.same_record(output, Path(snap.descriptor["path"]))
+                or any(records.same_record(output, evidence_path(item)) for item in outputs)):
+            raise TaskGraphError("supplemental Writer check requires independent output evidence in its request scratch")
+        verify_evidence(check["output"])
+        outputs.append(check["output"])
+        seen.add(check["command"])
+    return [receipt, *sorted(outputs, key=lambda item: item["path"])]
+
+
+def _supplement_standards(source, task, files, reviewed):
+    from lib.standard_paths import builtin_source_path
+    from lib.task_graph_cli import _paths_overlap
+
+    contract = source["standards_contract"]
+    if (not isinstance(reviewed, dict) or task["surface_kind"] != "non_ui"
+            or any(contract[key] != reviewed[key] for key in ("root", "index_path", "index_fingerprint"))):
+        raise TaskGraphError("supplemental Writer standards must match the reviewed engineering authority")
+    leaves = {(builtin_source_path(item["path"]) or item["path"]): item for item in reviewed["leaves"]}
+    for doc in task.get("controlled_document_access", {}).get("documents", []):
+        if doc["mode"] == "skip" or not doc["rule_ids"]:
+            continue
+        leaf = leaves.get(builtin_source_path(doc["path"]) or doc["path"])
+        if (leaf is None or doc["content_fingerprint"] != leaf["content_fingerprint"]
+                or not set(doc["rule_ids"]) <= set(leaf["rule_ids"])):
+            raise TaskGraphError("supplemental Writer standards are outside the original review scope")
+    for policy in contract["protected_paths"]:
+        if any(_paths_overlap(name, policy["path"]) for name in files) and policy not in reviewed["protected_paths"]:
+            raise TaskGraphError("supplemental Writer protected path is outside the original review scope")
+
+
+def registered_qa_supplements(root, qa, changed_paths, *, record_path=None, reviewed_standards=None):
+    """原 QA 和精确补充 Writer 必须同属一个物理项目、同请求与同一 PM 索引。"""
+    if not changed_paths:
+        return []
+    from lib.foundation_qa import is_ordinary_reviewer
+
+    root = dispatch._project_directory(str(root))
+    if record_path is None:
+        raise TaskGraphError("supplemental Writers require the authoritative QA original locator")
+    locator = dispatch.record_locator(str(record_path.absolute()), root=root)
+    if not is_ordinary_reviewer(qa):
+        raise TaskGraphError("supplemental Writers require ordinary Full request QA")
+    request = qa["request_id"]
+    pools = []
+    for data in _inventories(root):
+        entries = {path: entry for path, entry in data["records"].items()
+                   if any(member["request"] == request for member in entry["members"].values())}
+        if entries:
+            pools.append(entries)
+    if len(pools) != 1:
+        raise TaskGraphError("supplemental Writers require one registered PM request in this project")
+    snapshots, errors = _read_pool(root, pools[0], validate_ready=False)
+    if errors:
+        raise TaskGraphError("supplemental Writers require verified registered originals")
+    reviewers = [(snap, task) for snap in snapshots for task in snap.tasks
+                 if task["request_id"] == request and task["task_type"] == "qa"]
+    if len(reviewers) != 1:
+        raise TaskGraphError("supplemental Writers require the one registered original Reviewer")
+    original, reviewer = reviewers[0]
+    identity = ("id", "role", "agent_alias", "module", "workflow_level", "agent_ref", "claim_basis_sha256")
+    if (not records.same_record(locator, Path(original.descriptor["path"]))
+            or not is_ordinary_reviewer(reviewer) or any(reviewer.get(key) != qa.get(key) for key in identity)
+            or original.descriptor["execution_roots"][reviewer["id"]] != str(root)):
+        raise TaskGraphError("supplemental Writers require this project's current original Reviewer")
+    pending = set(changed_paths)
+    results = []
+    for snap in snapshots:
+        if snap is original:
+            continue
+        for task in snap.tasks:
+            if task["request_id"] != request or task["task_type"] != "writer":
+                continue
+            owned = set(changed_paths) & set(task["owned_paths"])
+            if not owned:
+                continue
+            if (not owned <= pending or snap.descriptor["execution_roots"][task["id"]] != str(root)
+                    or task["state"] != "BUILD_VERIFIED" or active(task) or task.get("withdrawal")
+                    or not task.get("agent_ref") or not task.get("claim_basis_sha256")
+                    or set(task["gates"]) - snap.approved_gates):
+                raise TaskGraphError("supplemental Writer must be independently completed in this project with exact paths")
+            _supplement_standards(snap.source, task, owned, reviewed_standards)
+            files = {name: records.file_digest(root, name) for name in sorted(owned)}
+            proof = _supplement_build_evidence(root, snap, task, files)
+            path = snap.descriptor["path"]
+            sha = snap.descriptor["sha256"]
+            if records.digest(records.read_record(Path(path))) != sha:
+                raise TaskGraphError("supplemental Writer original changed during review")
+            results.append({"record": {"path": path, "sha256": sha}, "task_id": task["id"],
+                            "agent_ref": task["agent_ref"], "revision": task.get("task_revision"),
+                            "files": files, "evidence": proof})
+            pending.difference_update(owned)
+    if pending:
+        raise TaskGraphError("frozen QA changed path is outside the reviewed Writer closure")
+    return sorted(results, key=lambda row: (row["record"]["path"], row["task_id"]))
 
 
 def bound_writer(projects: dict[Path, Path], pm_id: str, host: str, native_ids: set[str],
@@ -1045,6 +1346,473 @@ def _closeout_snapshots(root, data):
     return snapshots
 
 
+CLAUDE_OBSERVER_FILE = "claude-closeout-observation.json"
+CLAUDE_STOP_FILE = "claude-closeout-stop-ticket"
+CLAUDE_INBOX = "claude-closeout-inbox.json"
+CLAUDE_INBOX_LOCK = "claude-closeout-ingress"
+CLAUDE_INBOX_LIMIT = 64
+CLAUDE_OBSERVER_LOCK_SECONDS = 2.0
+
+
+def _claude_observer_state(index):
+    body = _private_body(index.with_name(CLAUDE_OBSERVER_FILE))
+    if body is None:
+        return {"batches": {}}
+    data = records.decode(body)
+    if not isinstance(data, dict) or not isinstance(data.get("batches"), dict):
+        raise TaskGraphError("invalid private Claude observer state")
+    return data
+
+
+def _claude_observation_batches(index):
+    return _claude_observer_state(index)["batches"]
+
+
+def _claude_batch_key(target):
+    return records.digest(_claude_projected_event_bytes(target))
+
+
+def _claude_observation_task(root, data, target, expected=None, *, allow_retired=False):
+    key = _required_name(data["records"], target["record"])
+    snap = _snapshot(root, key, expected, validate_ready=False)
+    _check_binding(data["records"][key], snap)
+    task = _selected_task(snap, target)
+    if (task.get("agent_retired") and not allow_retired
+            or task.get("agent_ref") and task["agent_ref"]["host"] != "claude"):
+        raise TaskGraphError("Claude observation requires the current non-retired Claude task")
+    return snap, task
+
+
+def _claude_run(task):
+    return [task.get("task_revision"), task.get("claim_basis_sha256")]
+
+
+def arm_claude_observation(root, pm_id, target, expected):
+    """为本物理项目、原 PM 与精确原领取开启一次独立观察。后续 Hook 不读取正文。"""
+    import secrets
+    from lib.task_closeout import closeout_host
+    from lib.hosts.handoff import validated_scratch_slot
+
+    closeout_host(pm_id, "claude")
+    target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+    with _index(root, pm_id, create=False, recover=True) as (index, data):
+        _, task = _claude_observation_task(root, data, target, dispatch._sha(expected))
+        if not task.get("agent_ref") and not (task["state"] == "RUNNING" and task.get("claim_basis_sha256")):
+            raise TaskGraphError("Claude observation requires a bound task or one current unbound claim")
+        slot = validated_scratch_slot(target["request_id"])
+        # 明确 arming 只使用该已登记请求的现有私有 scratch，不扩大到别的 PM 或项目。
+        with records._scratch_base_directory(SYSTEM_HANDOFF.current_base(root)) as base:
+            with records._scratch_directory(slot, parent=base) as folder:
+                _private(folder)
+                scratch_node = [os.fstat(folder).st_dev, os.fstat(folder).st_ino]
+        observer = _claude_observer_state(index)
+        batches = observer["batches"]
+        key = _claude_batch_key(target)
+        previous = batches.get(key)
+        run = _claude_run(task)
+        if previous is not None and not previous["conflict"] and previous["facts"]["run"] == run:
+            facts, _ = _claude_active_facts(root, pm_id, previous, target)
+            return {"status": "armed", "batch_id": facts["batch_id"], "target": target}
+        batch = secrets.token_hex(16)
+        facts = {"batch_id": batch, "target": target, "project": str(root), "project_node": _node(root),
+                 "scratch_node": scratch_node, "pm_id": pm_id, "run": run,
+                 "after_ingress": _claude_inbox(index.parent)["last"]}
+        batches[key] = {"facts": facts, "sequence": 0, "launch": None, "completion": None,
+                        "inventory": None, "conflict": False}
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
+        return {"status": "armed", "batch_id": batch, "target": target}
+
+
+def _claude_active_facts(root, pm_id, state, target):
+    from lib.hosts.handoff import validated_scratch_slot
+
+    facts = state["facts"]
+    if (facts["project"] != str(root) or facts["project_node"] != _node(root)
+            or facts["pm_id"] != pm_id or facts["target"] != target):
+        raise TaskGraphError("Claude observation batch does not match the current request and PM")
+    slot = validated_scratch_slot(target["request_id"])
+    base = SYSTEM_HANDOFF.current_base(root)
+    with records._scratch_base_directory(base) as parent, records._scratch_directory(slot, parent=parent) as folder:
+        _private(folder)
+        info = os.fstat(folder)
+        if facts["scratch_node"] != [info.st_dev, info.st_ino]:
+            raise TaskGraphError("Claude observation scratch identity changed")
+    return facts, base / slot
+
+
+def _claude_projected_event(state, projection):
+    state["sequence"] += 1
+    facts = state["facts"]
+    return {**projection, "observed_ns": time.time_ns(), "sequence": state["sequence"],
+            "batch_id": facts["batch_id"], "scope": {key: facts[key] for key in ("project", "pm_id", "target")}}
+
+
+@contextmanager
+def _claude_ingress_lock(slot, *, parent=None, create=False, deadline=None):
+    folder = slot / CLAUDE_INBOX_LOCK
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(records._scratch_directory(
+                folder.name if parent is not None else folder, parent=parent, create=create))
+        except FileNotFoundError:
+            yield False
+            return
+        _private(descriptor)
+        stack.enter_context(_pm_pool_lock(folder, deadline=deadline))
+        yield True
+
+
+def _claude_inbox(slot):
+    body = _private_body(slot / CLAUDE_INBOX)
+    if body is None:
+        return {"last": 0, "latest_stop": None, "events": []}
+    try:
+        inbox = records.decode(body)
+    except ValueError as exc:
+        raise OSError("invalid private Claude observation inbox") from exc
+    if (not isinstance(inbox, dict) or set(inbox) != {"last", "latest_stop", "events"}
+            or type(inbox["last"]) is not int or not isinstance(inbox["events"], list)):
+        raise OSError("invalid private Claude observation inbox")
+    return inbox
+
+
+def _queue_claude_hook(root, pm_id, projection, deadline):
+    """先独立落盘窄投影。PM 加锁及领取可稍后完成；同槽只按登记顺序消费。"""
+    from secrets import token_hex
+
+    key = records.digest(pm_id.encode("utf-8"))
+    slot = _project_pool(root) / key
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(_state_directory(slot, create=False))
+        except FileNotFoundError:
+            legacy = _legacy_index(root, key)
+            try:
+                pools = stack.enter_context(_legacy_pools(legacy.parent.parent.parent))
+                descriptor = stack.enter_context(records._scratch_directory(key, parent=pools))
+            except FileNotFoundError:
+                return False
+            _private(descriptor)
+            slot = legacy.parent
+
+        def armed():
+            try:
+                return os.stat(CLAUDE_OBSERVER_FILE, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+
+        if armed() is None:
+            return False
+        with _claude_ingress_lock(slot, parent=descriptor, create=True, deadline=deadline):
+            observer = armed()
+            if observer is None:
+                return False
+            if not stat.S_ISREG(observer.st_mode) or observer.st_uid != os.getuid() or observer.st_mode & 0o077:
+                raise OSError("invalid private Claude observer")
+            inbox = _claude_inbox(slot)
+            events = inbox["events"]
+            if projection["hook_event_name"] == "Stop":
+                # 只有最新一份实际父清单可用；即使启动/完成待办满，也保留这一槽。
+                events = [row for row in events if row["projection"]["hook_event_name"] != "Stop"]
+                inbox["latest_stop"] = token_hex(16)
+                projection = {**projection, "stop_ticket": inbox["latest_stop"]}
+            elif sum(row["projection"]["hook_event_name"] != "Stop" for row in events) >= CLAUDE_INBOX_LIMIT:
+                raise OSError("private Claude observation inbox is full")
+            inbox["last"] = max(inbox["last"], _claude_observer_state(slot / "index.json").get("inbox_cursor", 0)) + 1
+            inbox["events"] = [*events, {"number": inbox["last"], "projection": projection}]
+            _save(slot / CLAUDE_INBOX, inbox)
+            return True
+
+
+def _current_claude_stop(index, inventory, *, inbox=None):
+    ticket = inventory.get("stop_ticket")
+    latest = (_claude_inbox(index.parent) if inbox is None else inbox)["latest_stop"]
+    if latest is not None:
+        return latest == ticket
+    return _private_body(index.with_name(CLAUDE_STOP_FILE)) == (ticket.encode("ascii") if ticket else None)
+
+
+def _claude_completion_agent(event):
+    if event.get("hook_event_name") == "SubagentStop":
+        return event["agent_id"]
+    return event["tool_response"]["agentId"]
+
+
+def _claude_accepts_background_observation(snapshot, task):
+    from lib.task_closeout import FIELD, can_confirm, observations
+
+    receipt = snapshot.source.get(FIELD, {}).get(task["id"])
+    return receipt is None or can_confirm(observations(receipt)[-1], {"outcome": "completed"})
+
+
+def observe_claude(event):
+    """Claude 官方 Hook 的窄投影；未开启观察的会话只读无副作用。"""
+    from lib.task_closeout import claude_hook_projection
+
+    projection = claude_hook_projection(event)
+    if projection is None:
+        return
+    root = dispatch._project_directory(event["cwd"])
+    pm_id = "claude:" + projection["session_id"]
+    deadline = time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS
+    if not _queue_claude_hook(root, pm_id, projection, deadline):
+        return
+    with _index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
+        _drain_claude_inbox(root, pm_id, index, data, deadline=deadline)
+
+
+def _drain_claude_inbox(root, pm_id, index, data, *, deadline=None):
+    """按持久接收序号应用；一次保存批次和游标，再回收已应用的入口投影。"""
+    slot = index.parent
+    queued = _claude_inbox(slot)["events"]
+    if not queued:
+        return
+    observer = _claude_observer_state(index)
+    if not observer["batches"]:
+        return
+    cursor = observer.get("inbox_cursor", 0)
+    for item in queued:
+        number = item["number"]
+        if number <= cursor:
+            continue
+        projection = item["projection"]
+        if projection["hook_event_name"] != "Stop" or _current_claude_stop(index, projection):
+            _apply_claude_projection(root, pm_id, data, observer["batches"], projection, number)
+        observer["inbox_cursor"] = number
+    if observer.get("inbox_cursor", 0) > cursor:
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
+    with _claude_ingress_lock(slot, deadline=deadline):
+        inbox = _claude_inbox(slot)
+        inbox["events"] = [row for row in inbox["events"] if row["number"] > observer["inbox_cursor"]]
+        _save(slot / CLAUDE_INBOX, inbox)
+
+
+def _apply_claude_projection(root, pm_id, data, batches, projection, number):
+    name = projection["hook_event_name"]
+    candidates = []
+    for state in batches.values():
+        if state["conflict"] or state["facts"].get("after_ingress", 0) >= number:
+            continue
+        target = state["facts"]["target"]
+        try:
+            facts, _ = _claude_active_facts(root, pm_id, state, target)
+            snap, task = _claude_observation_task(root, data, target, allow_retired=True)
+        except (ValueError, OSError):
+            continue
+        if name == "SubagentStop" and not _claude_accepts_background_observation(snap, task):
+            continue
+        if _claude_run(task) == facts["run"]:
+            candidates.append((state, (task.get("agent_ref") or {}).get("agent_id")))
+    if name == "PostToolUse":
+        result = projection["tool_response"]
+        matched = [state for state, agent in candidates if agent == result["agentId"]]
+        if not matched:
+            matched = [state for state, agent in candidates if agent is None]
+        for state in matched:
+            previous = state.get("launch") or state["completion"]
+            if (len(matched) == 1 and previous is not None
+                    and all(previous.get(key) == value for key, value in projection.items())):
+                continue
+            state["conflict"] = len(matched) != 1 or previous is not None
+            state["inventory"] = None
+            state["completion"] = state["launch"] = None
+            if not state["conflict"]:
+                field = "launch" if result["status"] == "async_launched" else "completion"
+                state[field] = _claude_projected_event(state, projection)
+    elif name == "SubagentStop":
+        agent = projection["agent_id"]
+        # 极短的子任务可先停止，发布凭据时仍强制核对原件实际绑定的同一 ID。
+        matched = [state for state, bound in candidates if bound in (None, agent) and state["launch"]
+                   and state["launch"]["tool_response"]["agentId"] == agent]
+        if len(matched) == 1:
+            state = matched[0]
+            previous = state["completion"]
+            if previous is None or previous.get("hook_event_name") == "SubagentStop":
+                # 没有原生事件编号，同一子实例的另一次真实 Stop 仍要更晚的父清单。
+                # 持久入口的同一条目由游标去重，避免处理中断时重复登记。
+                state["completion"] = _claude_projected_event(state, projection)
+                state["inventory"] = None
+    else:
+        for state, agent in candidates:
+            previous = state["completion"]
+            if (previous is not None and previous.get("after_ingress", 0) < number
+                    and (agent is None or _claude_completion_agent(previous) == agent)):
+                observed = projection
+                if state["launch"] is not None:
+                    native = previous.get("native_ref")
+                    sha = native["sha256"] if native else records.digest(_claude_projected_event_bytes(previous))
+                    observed = {**projection, "completion_sha256": sha,
+                                "completion_sequence": previous["sequence"],
+                                "completion_observed_ns": previous["observed_ns"]}
+                state["inventory"] = _claude_projected_event(state, observed)
+
+
+def record_claude_notification(root, pm_id, target, reference):
+    """登记同一 Agent SDK 已返回的单条后台成功通知，等待此后的原生 Stop。"""
+    from lib.task_closeout import (_claude_event, claude_notification_matches, closeout_host,
+                                   evidence_path, relative_under)
+
+    _, owner = closeout_host(pm_id, "claude")
+    target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+    deferred = {"status": "deferred", "reason": "claude_native_observation_unavailable"}
+    with _index(root, pm_id, create=False) as (index, data), ExitStack() as locks:
+        _drain_claude_inbox(root, pm_id, index, data)
+        observer = _claude_observer_state(index)
+        batches = observer["batches"]
+        state = batches.get(_claude_batch_key(target))
+        if state is None or state["conflict"] or state.get("launch") is None:
+            return deferred
+        facts, folder = _claude_active_facts(root, pm_id, state, target)
+        snap, task = _claude_observation_task(root, data, target, allow_retired=True)
+        if (_claude_run(task) != facts["run"] or not task.get("agent_ref")
+                or not _claude_accepts_background_observation(snap, task)
+                or relative_under(evidence_path(reference), folder) is None):
+            return deferred
+        launch = state["launch"]
+        notice = _claude_event(reference)
+        use = launch["tool_use_id"]
+        if (notice.get("type") != "system" or notice.get("subtype") != "task_notification"
+                or notice.get("session_id") != owner or notice.get("tool_use_id") != use):
+            return deferred
+        previous = state["completion"]
+        if previous is not None and previous.get("native_ref") == reference:
+            return {"status": "recorded", "batch_id": facts["batch_id"]}
+        agent = task["agent_ref"]["agent_id"]
+        uuid = notice.get("uuid")
+        state["inventory"] = None
+        if ((previous is not None and previous.get("hook_event_name") != "SubagentStop")
+                or not isinstance(uuid, str) or not uuid.strip()
+                or not claude_notification_matches(notice, launch, owner, agent)):
+            state["conflict"] = True
+            state["completion"] = None
+            _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
+            return deferred
+        # 通知原字节只存于 PM 已提交的文件，私有批次仅记录独立引用及本次实际接收顺序。
+        locks.enter_context(_claude_ingress_lock(index.parent, create=True,
+                                                deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS))
+        state["completion"] = _claude_projected_event(state, {"native_ref": reference,
+            "after_ingress": _claude_inbox(index.parent)["last"], "tool_use_id": use,
+            "tool_response": {"agentId": agent, "status": "completed"}})
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
+        return {"status": "recorded", "batch_id": facts["batch_id"]}
+
+
+def _claude_projected_event_bytes(event):
+    return (json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _claude_terminal_state(index, target):
+    """查凭据与最终结算都只采用已按因果顺序应用的最新证据。"""
+    observer = _claude_observer_state(index)
+    state = observer["batches"].get(_claude_batch_key(target))
+    if (state is None or state["conflict"] or state["completion"] is None or state["inventory"] is None):
+        return None
+    inbox = _claude_inbox(index.parent)
+    if inbox["last"] > observer.get("inbox_cursor", 0) or not _current_claude_stop(index, state["inventory"], inbox=inbox):
+        return None
+    return state
+
+
+def claude_observation(root, pm_id, target):
+    """发布单次批次的窄证据，重复查看只核对先前写下的相同字节。"""
+    from lib.task_closeout import closeout_host
+
+    closeout_host(pm_id, "claude")
+    target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+    with _index(root, pm_id, create=False) as (index, data):
+        _drain_claude_inbox(root, pm_id, index, data)
+        state = _claude_terminal_state(index, target)
+        if state is None:
+            return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
+        facts, folder = _claude_active_facts(root, pm_id, state, target)
+        _, task = _claude_observation_task(root, data, target, allow_retired=True)
+        completion, inventory = state["completion"], state["inventory"]
+        if (_claude_run(task) != facts["run"]
+                or (task.get("agent_ref") or {}).get("agent_id") != _claude_completion_agent(completion)):
+            return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
+        # 持同一登记屏障复核请求独属，两个证据文件只创建在限定的槽内。
+        with directory_lock(root, "project-task-pool-inventory"):
+            _registered_inventory(root, exclusive_request=(target["request_id"], data["pm"]))
+            references = {}
+            projected = [("completion", completion), ("inventory", inventory)]
+            if "native_ref" in completion:
+                from lib.task_closeout import _claude_event
+                references["completion"] = completion["native_ref"]
+                _claude_event(references["completion"])
+                projected.pop(0)
+            if state["launch"] is not None:
+                projected.append(("launch", state["launch"]))
+            for name, event in projected:
+                path = folder / f"claude-closeout-{facts['batch_id']}-{event['sequence']}-{name}.json"
+                body = _claude_projected_event_bytes(event)
+                try:
+                    records.write_scratch_receipt(root, target["request_id"], str(path), body, handoff=SYSTEM_HANDOFF)
+                except FileExistsError:
+                    if records.read_record(path) != body:
+                        raise TaskGraphError("Claude observation original bytes changed") from None
+                references[name] = {"path": str(path), "sha256": records.digest(body)}
+        details = {"pm_id": pm_id, "batch_id": facts["batch_id"],
+                   "completion_observed_ns": completion["observed_ns"],
+                   "inventory_observed_ns": inventory["observed_ns"], "inventory_evidence": references["inventory"]}
+        if "launch" in references:
+            details["launch_evidence"] = references["launch"]
+        return {"status": "observed", "native_evidence": references["completion"], "claude_completion": details}
+
+
+def _match_claude_batch(root, pm_id, index, target, task, receipt):
+    """在原 PM 锁内只接收同一未消费批次的真实最新事件字节。"""
+    from lib.task_closeout import CLAUDE_COMPLETION
+
+    state = _claude_terminal_state(index, target)
+    details = receipt.get(CLAUDE_COMPLETION, {})
+    if (state is None or state["facts"]["batch_id"] != details.get("batch_id")
+            or state["facts"]["run"] != _claude_run(task)):
+        return None
+    _claude_active_facts(root, pm_id, state, target)
+    completion = state["completion"]
+    evidence = [("completion", receipt["native_evidence"]), ("inventory", details["inventory_evidence"])]
+    if "native_ref" in completion:
+        from lib.task_closeout import _claude_event
+        if completion["native_ref"] != receipt["native_evidence"]:
+            return None
+        _claude_event(completion["native_ref"])
+        evidence.pop(0)
+    if state["launch"] is not None:
+        if "launch_evidence" not in details:
+            return None
+        evidence.append(("launch", details["launch_evidence"]))
+    elif "launch_evidence" in details:
+        return None
+    for key, reference in evidence:
+        if records.digest(_claude_projected_event_bytes(state[key])) != reference["sha256"]:
+            return None
+    return state
+
+
+def supplement_qa_standards(root, pm_id, target, expected, proof, *, installed=None):
+    """只允许当前 PM 对本池已登记的 Full 原图补录同一位失败 Reviewer 的条款。"""
+    from lib.task_closeout import closeout_host
+    from lib.task_graph_cli import publish_task_update
+
+    closeout_host(pm_id, installed)
+    path = dispatch.record_locator(target["record"], root=root)
+    expected = dispatch._sha(expected)
+    with _index(root, pm_id, create=False) as (_, data):
+        registered = _required_name(data["records"], str(path))
+        snap = _snapshot(root, registered, expected)
+        _check_binding(data["records"][registered], snap)
+        path = Path(registered)
+        if not any(task["id"] == target["task_id"] and task["request_id"] == target["request_id"]
+                   and task["task_type"] == "qa" for task in snap.tasks):
+            raise TaskGraphError("standards supplement requires the exact registered Reviewer")
+        evidence = records.decode(records.read_record(proof))
+        if not isinstance(evidence, dict) or set(evidence) != {"task_pack", "handoff"}:
+            raise TaskGraphError("standards supplement proof requires the original pack and FAIL handoff references")
+        patch = {"supplement_qa_standards": {**evidence, "reviewer_id": target["task_id"]}}
+        return publish_task_update(path, root, snap.source, records.read_record(path), expected, patch,
+                                   pool_operation=True)
+
+
 def closeout(root, pm_id, request_id, preservation=None, *, installed=None):
     from lib import task_closeout
     with _index(root, pm_id, create=False) as (_, data):
@@ -1052,27 +1820,77 @@ def closeout(root, pm_id, request_id, preservation=None, *, installed=None):
                                   preservation, installed=installed)
 
 
-def finish_closeout(root, pm_id, target, expected, observation, *, installed=None):
-    """以同一原任务 CAS 记录终态观察和退役；只能处理当前计划中的精确实例。"""
+def finish_closeout(root, pm_id, target, expected, observation, *, installed=None, handoff=SYSTEM_HANDOFF):
+    """先登记精确实例的终态，再消费该请求已使用的一次性状态。"""
+    result = _record_closeout(root, pm_id, target, expected, observation, installed=installed)
+    if result["status"] == "deferred":
+        return result
+    # 原件已发布。清理是可重试的后续操作，失败也不能要求 PM 重放宿主停止或关闭。
+    try:
+        result["cleanup"] = _finish_temporary_state(root, pm_id, target["request_id"], installed=installed)
+    except (OSError, ValueError) as exc:
+        result["cleanup"] = {"status": "deferred", "reason": "temporary_state_unavailable", "error": str(exc)}
+    return result
+
+
+def _record_closeout(root, pm_id, target, expected, observation, *, installed):
     from lib import task_closeout
     from lib.task_graph_cli import publish_task_update
 
+    host, _ = task_closeout.closeout_host(pm_id, installed)
+    expected = dispatch._sha(expected)
     receipt = records.decode(records.read_record(observation))
     if not isinstance(receipt, dict) or not isinstance(receipt.get("preservation"), dict):
         raise TaskGraphError("closeout requires a native terminal observation and preservation receipt")
     proof = dispatch.record_locator(receipt["preservation"].get("path"), root=root, allow_storage=True)
     path = dispatch.record_locator(target["record"], root=root)
-    with _index(root, pm_id, create=False, recover=True) as (_, data):
+    with _index(root, pm_id, create=False, recover=True) as (index, data), ExitStack() as locks:
         path = Path(_required_name(data["records"], str(path)))
+        target = {**target, "record": str(path)}
         snapshots = _closeout_snapshots(root, data)
+        for snap, task in task_closeout.request_tasks(snapshots, target["request_id"]):
+            if snap.descriptor["path"] != str(path) or task["id"] != target["task_id"]:
+                continue
+            recorded = snap.source.get(task_closeout.FIELD, {}).get(task["id"])
+            if recorded is not None:
+                history = task_closeout.observations(recorded)
+                if task["agent_ref"]["host"] != host:
+                    raise TaskGraphError("closeout requires the current native host for this exact instance")
+                if receipt in history:
+                    # 响应丢失后的同一观察不再写原件。清理仍从当前登记和验收重新核对。
+                    return {"updated": False, "sha256": snap.descriptor["sha256"],
+                            "status": receipt["outcome"], "agent_ref": task["agent_ref"], "agent_retired": True}
+                if not task_closeout.can_confirm(history[-1], receipt):
+                    raise TaskGraphError("closeout already carries a different terminal observation")
+            break
+        else:
+            raise TaskGraphError("closeout target is no longer eligible at this record SHA")
         plan = task_closeout.plan(root, pm_id, snapshots, target["request_id"], proof, installed=installed)
         matching = [item for item in plan["targets"]
                     if item["record"] == str(path) and item["task_id"] == target["task_id"]]
-        if not matching or matching[0]["sha256"] != dispatch._sha(expected):
+        if not matching or matching[0]["sha256"] != expected:
             raise TaskGraphError("closeout target is no longer eligible at this record SHA")
-        task_closeout.terminal(receipt, matching[0]["agent_ref"], plan["preservation"])
-        if records.same_record(Path(receipt["native_evidence"]["path"]), path):
+        reference = matching[0]["agent_ref"]
+        cleared = task_closeout.terminal(receipt, reference, plan["preservation"], pm_id=pm_id)
+        if any(records.same_record(task_closeout.evidence_path(item), path) for item in task_closeout.native_sources(receipt)):
             raise TaskGraphError("native closeout evidence must be independent from the task original")
+        reason = None
+        if receipt["outcome"] == "completed":
+            _drain_claude_inbox(root, pm_id, index, data)
+            # 串行化入口登记和原件结算。应用后如果又有投影到达，共用复核会拒绝本次结算。
+            locks.enter_context(_claude_ingress_lock(index.parent, create=True,
+                                                    deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS))
+            if "batch_id" not in receipt[task_closeout.CLAUDE_COMPLETION] or _match_claude_batch(
+                    root, pm_id, index, target, task, receipt) is None:
+                reason = "claude_native_observation_unavailable"
+            elif not cleared:
+                reason = "claude_background_not_clear"
+        elif not task_closeout.codex_terminal_observed(receipt, reference, pm_id=pm_id):
+            reason = "native_terminal_unconfirmed"
+        if reason:
+            # 清理证据未获证或已过期，保留原状态及后续登记机会。
+            return {"updated": False, "sha256": expected, "status": "deferred", "agent_ref": reference,
+                    "cleanup": {"status": "deferred", "reason": reason}}
         body = records.read_record(path)
         patch = {"tasks": {target["task_id"]: {"set": {"agent_retired": True}}}}
         updated = publish_task_update(path, root, records.decode(body), body, expected, patch,
@@ -1107,32 +1925,87 @@ def cleanup_unregistered(root, request_id, *, remove_all, dry_run, keep, expecte
                                        keep=keep, expected=expected, handoff=handoff)
 
 
+def _finish_temporary_state(root, pm_id, request, *, installed):
+    """收口只消费生产者登记的临时状态。请求目录中的其他文件不具有删除授权。"""
+    from lib import task_closeout
+
+    identity = task_closeout.closeout_host(pm_id, installed)
+    with _index(root, pm_id, create=False, recover=True) as (index, data):
+        rows = task_closeout.request_tasks(_closeout_snapshots(root, data), request)
+        blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=True)
+        if blocker:
+            return {"status": "deferred", "reason": blocker}
+        confirmed_batches = {}
+        if identity[0] == "claude":
+            for snap, task in rows:
+                if not task.get("agent_ref"):
+                    continue
+                locator = {"record": snap.descriptor["path"], "request_id": request, "task_id": task["id"]}
+                history = task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])
+                # 后续 closed/stopped 加强终态，原已验收的完成批次仍属于这个请求。
+                for receipt in history:
+                    batch_id = receipt.get(task_closeout.CLAUDE_COMPLETION, {}).get("batch_id")
+                    if batch_id:
+                        confirmed_batches[_claude_batch_key(locator)] = (batch_id, locator, _claude_run(task))
+        skipped = {"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0}
+        if not confirmed_batches:
+            return skipped
+        state = _claude_observer_state(index)
+        batches = state["batches"]
+        remaining = dict(batches)
+        for key, (batch_id, locator, run) in confirmed_batches.items():
+            batch = batches.get(key)
+            facts = batch["facts"] if batch is not None else {}
+            if facts.get("batch_id") == batch_id and facts.get("run") == run:
+                _claude_active_facts(root, pm_id, batch, locator)
+                del remaining[key]
+        if len(remaining) == len(batches):
+            return skipped
+        task_closeout.verify_preservation(rows, pm_id=pm_id)
+        observer = index.with_name(CLAUDE_OBSERVER_FILE)
+        removed = 0
+        if remaining:
+            _save(observer, {**state, "batches": remaining})
+        else:
+            with _claude_ingress_lock(index.parent, create=True, deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS):
+                for name in (CLAUDE_INBOX, CLAUDE_STOP_FILE, CLAUDE_OBSERVER_FILE):
+                    file = index.with_name(name)
+                    if _private_body(file) is not None:
+                        file.unlink()
+                        removed += 1
+                _sync_directory(observer.parent)
+        return {"status": "applied", "removed_observation_batches": len(batches) - len(remaining),
+                "removed_files": removed}
+
+
 def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff, installed=None):
-    """在请求验收及保全复核后走原 cleanup-scratch 的明确预览和元数据 CAS。"""
+    """显式快照清理继续核对原件、归属及保全。"""
     from lib import task_closeout
     from lib.hosts.handoff import validated_scratch_slot
 
-    task_closeout.closeout_host(pm_id, installed)
+    identity = task_closeout.closeout_host(pm_id, installed)
     slot = validated_scratch_slot(request_id)
     target = handoff.cleanup_base(root, slot) / slot
-    with _index(root, pm_id, create=False, recover=True) as (_, data), _cleanup_inventory(root) as registered:
-        snapshots = _closeout_snapshots(root, data)
-        rows = task_closeout.request_tasks(snapshots, request_id)
-        blocker = task_closeout.accepted(root, rows)
+    scope = (request_id, records.digest(pm_id.encode("utf-8")))
+    with (_index(root, pm_id, create=False, recover=True) as (_, data),
+          _cleanup_inventory(root, exclusive_request=scope) as registered):
+        rows = task_closeout.request_tasks(_closeout_snapshots(root, data), request_id)
+        blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=False)
+        if blocker == "native_retirement_unrecorded":
+            raise TaskGraphError("request cannot be cleaned before accepted instances are retired")
         if blocker:
             raise TaskGraphError("request cannot be cleaned: " + blocker)
-        if any(task.get("agent_ref") and not task_closeout.retired(snap, task) for snap, task in rows):
-            raise TaskGraphError("request cannot be cleaned before accepted instances are retired")
         originals = _cleanup_originals(registered)
         selected = {record_storage(Path(snap.descriptor["path"])) for snap, _ in rows}
-        for path, source in originals:
+        # 用已登记定位识别其他请求，即使该原件已有槽外持久权威。
+        for locator, (path, source) in zip(sorted(registered), originals, strict=True):
             requests = {task["request_id"] for task in dispatch.authoritative_tasks(source)}
-            inside = task_closeout.relative_under(path, target) is not None
-            if (inside and (path not in selected or requests != {request_id})
+            relative = task_closeout.relative_under(locator, target)
+            if (relative is not None and (path not in selected or requests != {request_id})
                     or request_id in requests and path not in selected):
                 raise TaskGraphError("scratch request ownership overlaps another registered original")
         kept = task_closeout.keep_scratch(target, originals, records._scratch_keep_paths(keep))
-        require_registered_scratch_keeps(target, kept, (record_storage(path) for path in registered))
+        require_registered_scratch_keeps(target, kept, (path for path, _ in originals))
         return records.cleanup_scratch(root, request_id, dry_run=dry_run, keep=kept,
                                        expected=expected, handoff=handoff)
 

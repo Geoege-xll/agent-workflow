@@ -246,12 +246,16 @@ not replace current evidence or justify passing full history.
 
 Once the current goal, exact owned paths, acceptance, standards and minimum verification are clear, use
 a `schema_version: 2` single pack whose `task` retains current `state`, with `workflow_level: Light`,
-normalized `module` (root is `.`), `role`, stable `agent_alias`, `instance_policy: fresh` and
+normalized `module` (root is `.`), `role`, stable `agent_alias` following the [new-task naming rule](#responsibility-alias), `instance_policy: fresh` and
 `context_policy: handoff_only`. Current goal/scope, code/workspace basis, applicable standards, trusted
 authorization sources, acceptance/necessary evidence and unresolved items must be complete. Packs cannot
 carry full PM/sibling conversations; new instances do not inherit parent history. Use the
 [current pack delivery](#deliver-current-task-pack) and the current host's actual native arguments.
 Declaring handoff_only does not prove runtime isolation was tested.
+
+<a id="responsibility-alias"></a>
+
+新职责别名按 `product/WORKFLOW.md#agent-instance-lifecycle` 使用 `模块-角色[-分工]`。例如 `orders-backend`、`orders-backend-refunds`、`root-qa`。Full `init` 可省略基础别名，由模块和角色生成。Light 单包直接填写同格式的别名。已有任务续办和原 Reviewer 复审沿用原别名及原生 ID。
 
 Ordinary Light UI copy still uses production_ui＋existing UI-Conformance, design_delta:none,
 prototype_policy:not_applicable, current resolved/frozen design_authority_refs and engineering/design
@@ -283,7 +287,7 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
   "task": {
     "id": "fix-total", "request_id": "empty-total", "task_type": "writer", "role": "xy-backend",
     "workflow_level": "Light", "surface_kind": "non_ui", "qa_scope": "request", "state": "DECLARED",
-    "module": ".", "agent_alias": "totals-backend", "instance_policy": "fresh", "context_policy": "handoff_only",
+    "module": ".", "agent_alias": "root-backend", "instance_policy": "fresh", "context_policy": "handoff_only",
     "gates": ["requirements_approved"], "owned_paths": ["src/totals.py", "tests/test_totals.py"],
     "goal": "让 total([]) 返回 0，保留非空输入的求和行为。",
     "input_contracts": ["<本次用户委托的原话或可回查引用>"],

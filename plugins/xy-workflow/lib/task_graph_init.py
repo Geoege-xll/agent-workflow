@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any, Callable
+from lib.agent_continuation import MODULE_ALIAS_DIGEST_LENGTHS, new_responsibility_alias, validate_new_alias
 from lib.solution_confirmation import bind_decisions
 from lib.verification_inputs import validate_command
 
@@ -144,6 +145,35 @@ def adapter_docs(root: Path, relative: str) -> tuple[dict[str, str], str]:
     return docs, expected
 
 
+def _default_aliases(tasks: list) -> dict[tuple[str, str], str]:
+    """只给会合并成同一别名的不同模块分配稳定名称，保留显式别名和同模块分工要求。"""
+    inferred, explicit = {}, {}
+    for task in tasks:
+        if not isinstance(task, dict) or not all(isinstance(task.get(key), str) for key in ("module", "role")):
+            continue
+        identity = (task["module"], task["role"])
+        if isinstance(task.get("agent_alias"), str):
+            explicit.setdefault(task["agent_alias"], set()).add(identity)
+        elif "agent_alias" not in task:
+            inferred.setdefault(new_responsibility_alias(*identity), set()).add(identity)
+    aliases = {}
+    reserved = set(inferred) | set(explicit)
+    for alias, members in sorted(inferred.items()):
+        if len(members | explicit.get(alias, set())) == 1:
+            aliases[next(iter(members))] = alias
+            continue
+        for module, role in sorted(members):
+            for length in MODULE_ALIAS_DIGEST_LENGTHS:
+                candidate = new_responsibility_alias(module, role, digest_chars=length)
+                if candidate not in reserved and len(candidate) <= 128:
+                    reserved.add(candidate)
+                    aliases[(module, role)] = candidate
+                    break
+            else:
+                raise TaskGraphError("colliding module aliases require distinct explicit responsibilities")
+    return aliases
+
+
 def initialize(decisions: Any, root: Path, output: Path,
                validate: Callable[[str, dict[str, Any]], dict[str, Any]], *,
                input_path: Path | None = None, input_body: bytes | None = None) -> dict[str, Any]:
@@ -266,6 +296,7 @@ def initialize(decisions: Any, root: Path, output: Path,
     raw_tasks = source["tasks"]
     if not isinstance(raw_tasks, list) or not raw_tasks:
         raise TaskGraphError("init tasks must be a non-empty array")
+    default_aliases = _default_aliases(raw_tasks)
     tasks = []
     for position, raw_task in enumerate(raw_tasks):
         label = f"tasks[{position}]"
@@ -274,6 +305,10 @@ def initialize(decisions: Any, root: Path, output: Path,
         for field in ("id", "task_type", "role", "surface_kind", "design_mode"):
             if field in task:
                 _text(task[field], f"{label}.{field}")
+        inferred = "agent_alias" not in task and isinstance(task.get("module"), str) and isinstance(task.get("role"), str)
+        if inferred:
+            task["agent_alias"] = default_aliases[(task["module"], task["role"])]
+        validate_new_alias(task)
         documents = _selected_leaf_documents(task.pop("selected_standards", []), indexed_leaves,
                                              f"{label}.selected_standards")
         if task["task_type"] == "writer":
