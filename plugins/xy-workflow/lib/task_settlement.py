@@ -89,9 +89,11 @@ def validate_new_settlement_sources(target: Path, before: bytes | None, after: b
 
     新文件、普通字节/JSON和未发生新结算的更新沿原publish语义。已生成收据是
     owner显式的不可变证据描述；只解析RUNNING→RESULT_VERIFIED新追加的一条。
-    samefile核实际文件身份，可覆盖Windows大小写别名；不能用同内容或字符串
-    casefold判身份。最后一瞬的不合作外部替换仍受原发布边界限制，不宣称跨文件事务。
+    通过记录归属核对当前物理文件，涵盖迁移后的逻辑定位和大小写别名。
+    最后一瞬的不合作外部替换仍受原发布边界限制，不宣称跨文件事务。
     """
+    from lib.task_graph_records import same_record
+
     if before is None:
         return
     try:
@@ -130,7 +132,7 @@ def validate_new_settlement_sources(target: Path, before: bytes | None, after: b
             if key in checked:
                 continue
             _evidence(reference, read, "settlement source")
-            if Path(reference["path"]).samefile(target):
+            if same_record(Path(reference["path"]), target):
                 raise TaskGraphError("settlement evidence must be physically independent from the record being published")
             checked.add(key)
 

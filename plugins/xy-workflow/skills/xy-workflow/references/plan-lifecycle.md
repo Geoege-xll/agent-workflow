@@ -20,9 +20,28 @@ PM 在起草时根据本次会改变的事实选择归属。先查现有入口�
 
 需要绑定原型评审时，选取 `docs.plans` 下范围相符的现有稳定主题作为批准源，确有独立新主题才新建。PM 保留可绑定的项目内 Markdown 路径、当前 REQ 定义、具体页及状态覆盖。实际要求原型的任务继续执行静态校验、依赖指纹和最终视觉确认；绑定来源的需要不能用临时交接链接替代。原型导航与历史 HTML 见[需求 Markdown](../../xy-plan/references/requirements-markdown.md)。
 
+## 定位通用文档资源
+
+起草、项目文档维护、格式自检或验收回填确实需要通用规则时，从当前宿主已验证的物理插件定位规则组：
+
+```text
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" document-resources locate standards
+```
+
+同一实例已完整掌握同一物理来源和版本的适用正文时直接复用。定位只读；当前阶段确需规则且组尚未准备时，由 PM 使用相同包的 `document-resources provision standards` 准备该组。只读角色在尚无共享副本时可经同一分页器读取已校验的原包正文；已发布组缺件、损坏或来源冲突时保留实际错误。
+
+- 从 `standards.assets` 选用当前需要的需求 Markdown、文档质量、计划生命周期或收口规则。组已就绪时，将所选规则的 `logical_path` 和 `sha256` 交给现有分页器，要求它实际读取共享规则：
+
+  ```text
+  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/documents/context_read.py "<logical_path>" --expect-sha256 "<sha256>" --require-shared-rule
+  ```
+
+  用原有标题、范围及续页参数选择适用正文，需要全文时读完。返回的 `path` 表示本页实际打开的版本化共享文件；遇到相对 Markdown 链接时，以 `logical_path` 对应的原包 `source_path` 和实际章节为锚。链接指向包内其它材料时继续按该材料原有读取入口和要求执行。只读实例未发现共享组时，使用同一逻辑路径及摘要调用分页器，省去 `--require-shared-rule`。
+- 获准新建且确需模板时，单独定位 `document-resources locate templates`，缺少时由 PM 准备 `document-resources provision templates`。从 `templates.assets` 取所需 PROJECT.md、PLAN.md、ARCHITECTURE.md 或 STANDARDS.md 的 `path` 作为起点。只在所选项目适配器及当前任务授权的位置落稿，按项目事实填写并保留项目内相对链接。已有文档沿原路径维护。
+
 ## 稳定主题的写法
 
-`templates/docs/PLAN.md` 保留五个普通 Markdown 元信息字段：`主题 ID`、`阶段`、`模块`、`任务等级`、`已验收版本`。每项各填一个当前值。阶段使用 draft／active／paused／completed／cancelled／removed，任务等级为 Full 或 Light；没有已验收基线时版本为 `none`。
+`templates.assets` 中的 PLAN.md 保留五个普通 Markdown 元信息字段：`主题 ID`、`阶段`、`模块`、`任务等级`、`已验收版本`。每项各填一个当前值。阶段使用 draft／active／paused／completed／cancelled／removed，任务等级为 Full 或 Light；没有已验收基线时版本为 `none`。
 
 先说明当前可观察的行为及其边界。Full 原稿须有含实质内容的 `## 需求与验收`；用其余节表达实际需要。有已验收行为时，保留 `## 验收结果与当前已交付行为` 和 `## 批准依据与必要证据`，后者用 `批准依据`、`验收证据` 分别定位原始材料。需要恢复时用 `## 当前进展与恢复入口` 记录下一安全动作。只有确有取舍、范围或交互要展开时才单列方案等章节。旧六节稿可继续按原顺序读写，同一主题始终用同一路径。
 

@@ -8,9 +8,12 @@ description: Draft a Full implementation plan from the PM’s established requir
 # xy-plan
 
 Adapt the mature exactness and self-review ideas of Superpowers writing-plans to this pack's PM-owned
-Task Pack and READY-DAG model. For plan drafting or substantive refinement, read
-[document quality](references/document-quality.md): it adapts doc-coauthoring's section refinement and
-reader checks within the existing PM/QA route, without adding interviews or approval stages.
+Task Pack and READY-DAG model. For plan drafting or substantive refinement, use the
+[managed document-rule entry](../xy-workflow/references/plan-lifecycle.md#定位通用文档资源)
+to read [document quality](references/document-quality.md) and the applicable Markdown delivery rules.
+Apply the section refinement and reader checks within the existing PM/QA route.
+同一实例中，同一物理来源和同一版本的完整适用原文仍可用时直接复用。草稿依据当前项目事实。
+获准新建长期文档且需要模板时，由 PM 按上述入口单独定位模板组并按原约定维护项目文档。
 
 ```yaml
 methodology_reference: superpowers-writing-plans

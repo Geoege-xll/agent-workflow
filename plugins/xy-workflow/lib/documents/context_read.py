@@ -11,13 +11,13 @@ if not __package__:
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 
 import argparse
+from collections.abc import Callable, Iterable
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
-from typing import Iterable
 
 from lib.documents.markdown_headings import atx_section_bounds, heading_ranges
 from lib.safe_text import read_file
@@ -143,6 +143,8 @@ def read_page(
     heading: list[str] | tuple[str, ...] = (),
     outline: bool = False,
     subtree: bool = False,
+    require_shared_rule: bool = False,
+    shared_rule_reader: Callable[[str], tuple[Path, bytes] | None] | None = None,
 ) -> dict[str, object]:
     """返回文件页、字面命中、章节、行段或标题导航；各模式共享来源验证与快照。
 
@@ -202,10 +204,20 @@ def read_page(
         else:
             validate_task_source({}, root=selected_root)
         plugin_source = None
+        logical_path = None
+        shared_source_path = None
         if PLUGIN_ENV in os.environ:
-            # 由插件资源所有者解析物理入口并核对本页的完整字节；项目同名路径
-            # 可能是逻辑别名，回包中的 path 必须标识真正提供正文的文件。
-            from lib.plugin_resources import read_pager_source
+            # 先经现有资源所有者核对实际插件根和规范入口；共享副本不能扩展项目读取范围。
+            from lib.plugin_resources import read_pager_source, resource_path
+            if shared_rule_reader is not None:
+                logical_path = resource_path(path, selected_root)
+                if logical_path is not None:
+                    plugin_source = shared_rule_reader(logical_path)
+                    if plugin_source is not None:
+                        shared_source_path = Path(os.environ[PLUGIN_ENV]) / logical_path
+        if require_shared_rule and shared_source_path is None:
+            raise ContextReadError("当前物理插件的共享文档规则尚未准备，或所选路径不是共享规则")
+        if PLUGIN_ENV in os.environ and plugin_source is None:
             plugin_source = read_pager_source(path, selected_root)
         if plugin_source is not None:
             path, body = plugin_source
@@ -250,6 +262,9 @@ def read_page(
         "total_chars": len(text),
         "total_bytes": len(body),
     }
+    if shared_source_path is not None:
+        # 共享路径标识实际打开的文件；相对 Markdown 链接仍从固定包的规范文档解析。
+        result.update(logical_path=logical_path, source_path=str(shared_source_path))
     if find is not None:
         return {**result, **_find_matches(text, find, offset, limit, max_matches or DEFAULT_MAX_MATCHES)}
     if heading or outline:
@@ -282,7 +297,7 @@ def read_page(
             "eof": eof, "text": text[offset:end]}
 
 
-def main() -> int:
+def main(*, shared_rule_reader: Callable[[str], tuple[Path, bytes] | None] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="明确指定一个 UTF-8 文本文件，不扫描目录")
     parser.add_argument("--offset", type=int, default=0, help="从 0 开始的 Unicode 字符位置")
@@ -298,6 +313,8 @@ def main() -> int:
     parser.add_argument("--max-matches", type=int,
                         help=f"每次查找最多返回的命中数，默认 {DEFAULT_MAX_MATCHES}，最多 {MAX_MATCHES}")
     parser.add_argument("--expect-sha256", help="首次页的 sha256；offset > 0 时必填")
+    parser.add_argument("--require-shared-rule", action="store_true",
+                        help="要求当前固定包的版本化共享文档规则已准备，缺失时拒绝回退")
     parser.add_argument("--task-pack", type=Path, help="校验当前 schema 2 自包含任务包和项目来源")
     parser.add_argument("--root", type=Path, help="指定项目根，默认使用当前工作目录；插件入口已切换到所选项目")
     args = parser.parse_args()
@@ -305,7 +322,8 @@ def main() -> int:
         page = read_page(args.path, offset=args.offset, limit=args.limit,
                          expect_sha256=args.expect_sha256, task_pack=args.task_pack, root=args.root,
                          find=args.find, max_matches=args.max_matches, section=args.section, lines=args.lines,
-                         heading=args.heading, outline=args.outline, subtree=args.subtree)
+                         heading=args.heading, outline=args.outline, subtree=args.subtree,
+                         require_shared_rule=args.require_shared_rule, shared_rule_reader=shared_rule_reader)
     except ContextReadError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2

@@ -7,9 +7,35 @@ pack without creating a Full graph or second ledger. Accept only schema_version:
 
 Use the verified plugin root and the actual project for each [helper invocation](dispatch.md#workflow-helper-execution). Keep the selected adapter and task identity unchanged across calls.
 
+<a id="task-pool-observation"></a>
+
+## 任务池观测与回执
+
+PM 需要恢复、查进度或选择待派工作时，按当前物理项目、已核实的宿主 PM 身份和实际问题查询。
+`--query` 只缩小显示范围。判断准入还须传入当前配置限额和本次实际宿主可用量。连接、实例存活、
+审批、权限及回收仍从当前宿主和原件按职责核实。观测只查询任务状态，原始回执可落在当前请求的证据位置。
+
+当前 PM 已登记该请求且已有专用 scratch 时，使用短输出。用 `--request-id` 指定当前已登记的请求 ID。
+`--receipt` 必须是该请求槽内尚不存在的绝对文件路径。回执原样保存完整 JSON。
+
+```text
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py view --root "<project-root>" --pm-id "<host:native-pm-id>" --query "<query>" --display concise --request-id "<当前 PM 已登记请求 ID>" --receipt "<absolute-request-receipt>"
+```
+
+首次或上次完整观测已不可用时省略 `--known-fingerprint`。同实例重复观测且同物理来源、同版本、
+同项目、同 PM、同请求、同查询范围的上一结果仍可读取时，用上一回包的 `fingerprint` 复查。
+`receipt.path`、`receipt.sha256` 和 `receipt.exit_code` 标识该次完整输出及其实际退出状态。
+`receipt.sha256` 用于核对收据字节。`status: unchanged` 时只汇报无变化。首次和有变化时按需交代
+当前状态、实际宿主与已观察容量、退出状态以及原件定位。领取、绑定、修改、结算或独立 QA
+需要精确字段时，从完整回执或当前原件核对。`status: diagnostics` 时保留完整错误及原始回执，
+提供定位和必要上下文，并保留实际未恢复的占用与未知状态。
+尚未登记请求、请求归属不明确或缺少该请求专用证据位置时，使用默认全文 `view` 缩小范围并定位原件。
+默认查询不写回执。
+根据实际等候或新的输入再次观测。其他命令按[常用工具回执](#tool-output-handoff)保留实际证据。
+
 ## 任务池中的修改、撤回和停止
 
-主会话收到「改一下刚才那项」或「撤回导出」时，先按[持续接单与恢复](dispatch.md#continuous-intake-dispatch)从当前项目、当前 PM 的任务池查到原件。进度查询只读。对修改类操作，核对用户指向的标题、目标和现行授权，从同一行取 `record`、`task_id`、`sha256`。只对这一版本调用现有更新入口：
+主会话收到「改一下刚才那项」或「撤回导出」时，先按[持续接单与恢复](dispatch.md#continuous-intake-dispatch)从当前项目、当前 PM 的任务池查到原件。进度查询按[任务池观测与回执](#task-pool-observation)执行。对修改类操作，核对用户指向的标题、目标和现行授权，从当前完整回执或原件核对 `record`、`task_id`、`sha256`。只对这一版本调用现有更新入口：
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
@@ -22,7 +48,7 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 | 用户或宿主事件 | 对原记录的操作 |
 | --- | --- |
 | 用户修改同一任务的交付约定 | `{"revise":{"set":{"goal":"导出增加日期列"},"source":"user:当前修改消息"}}`。按原门禁核实批准，保留原路径和角色。超出所有权或发生角色变化时按既有独立任务流程办理。 |
-| 正在执行的原实例收到本版完整包 | PM 导出现行完整包（独立仅原型的 `task` 追加 `--pm-id "$pm_id"`），用可用的原生消息工具交给已绑定实例，核实其明确接受的版本，再写 `{"ack_revision":{"revision":2,"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"delivery_source":"native:实际投递","ack_source":"native:同实例对本版的回执"}}`。版号取原件中的 `task_revision`。 |
+| 正在执行的原实例收到本版完整包 | PM 导出现行完整包（独立仅原型的 `task` 追加 `--pm-id "$pm_id"`），按[交付当前任务包](dispatch.md#deliver-current-task-pack)向已绑定实例交付，核实其明确接受的版本，再写 `{"ack_revision":{"revision":2,"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"delivery_source":"native:实际投递","ack_source":"native:同实例对本版的回执"}}`。版号取原件中的 `task_revision`。 |
 | 同一实例提交本版结果 | 按任务类型使用已有 Writer 构建验证、结果结算或 QA 验收操作，并在同一个任务操作旁附 `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"source":"native:本版结果"}`。原批准、证据和版本分别核实；迟到的旧版结论保留作历史。 |
 | 用户撤回待派任务，或要求运行中的实例停止 | `{"withdraw":{"reason":"用户撤回导出改动"}}`。待派原件变为 `WITHDRAWN`；已经领取的任务进入 `STOP_REQUESTED`，仍占用相关资源。主会话对实际实例调用受支持的停止方式，保留已有改动、唯一日志和回执。 |
 | 宿主明确观察到已绑定实例停止 | `{"confirm_stop":{"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"observed_state":"stopped","source":"native:该实例停止回执"}}`。结果未知、仅发出请求或逻辑退休时保持占用并继续核实。独立工作仍按现有准入推进。 |
@@ -61,6 +87,26 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
   repair references; otherwise retain exactly necessary files. Summaries or paths inside a directory about
   to be deleted cannot replace complete evidence. The tool neither infers semantic references nor authorizes
   cleanup of shared environments, databases, system caches, user material or other tasks' resources.
+
+<a id="tool-output-handoff"></a>
+
+### 常用工具回执
+
+调用和交接优先使用工具已有的原始 stdout、stderr、退出状态、输出文件或可独立读取的原生工具记录。
+实际需要保存时沿用本次任务已有的证据位置。工具或宿主支持完整留存且当前步骤只需少量字段时，直接使用现有
+短回包或按需展开，避免先把全文放进当前模型再转述。向当前模型和后续角色提供已核验的断言或变化、
+实际退出状态及原件定位。有摘要时一并提供。只有涉及派发准入时才附实际宿主和已观测名额。
+已经足够短的结果可直接使用。
+需要精确字段的原生工具和后续程序继续使用原格式原件。独立 QA 按需打开原始证据。
+
+- `validate` 使用已有简短结果，保留被校验的当前包或原图与退出状态。依赖该结果的工具仍读取自己需要的字段。
+- Writer 构建和测试沿用 [验证证据约定](../../xy-build-verify/SKILL.md#evidence-contract)。交接指出实际验证断言、
+  退出码和完整日志定位。保留实际命令及其原始输出。
+- `bind` 或结算成功时，报告动作实际确认的原生身份或状态变化及原件定位。后续操作仍按原合同读取当前原件、
+  认可的完整包、领取回执或其要求的其他精确字段。
+
+发生失败、限权、冲突、取消或超时时，保留实际收到的原始错误、宿主回执和必要定位。退出状态与业务状态
+各按实际结果判断。未确认创建、停止或结算时，沿用原有核对及占用保留规则。
 
 ## Initialize a task graph
 
@@ -325,16 +371,19 @@ failure fixtures to make current settlement pass.
 ## Export a complete changed Task Pack
 
 Use `task --input <graph> --task-id <existing-id>` to return the complete current task object.
-An explicit `--output <task-pack.json> --expect-sha256 missing` safely creates a new internal pack;
-for an existing output, pass its observed digest instead of `missing`. The graph cannot be the output.
-No pack or revision archive is created by default. A scope/contract change requires complete affected
+If the recipient can read the existing request handoff location, use explicit
+`--output <task-pack.json> --expect-sha256 missing`. For an existing output, pass its observed digest.
+The exact pack stays in the file and the short result supplies `exported`, `sha256` and `graph_sha256`.
+Check the target and share its path and `sha256` with the recipient. The graph cannot be the output.
+Without `--output`, the current full pack remains the original stdout result. A scope/contract change requires complete affected
 handoff under the plan lifecycle; a state-only change does not require rebuilding every Task Pack.
 The exported shell contains schema_version:2, current task, applicable standards_contract and necessary
 approval/UI authority, without sibling tasks, the full graph or PM/sibling history. Export preserves the recorded state; it never resets work,
 changes acceptance or messages a worker.
 
 Light uses a same-shape single pack: `task --input PACK` without --task-id validates/returns the current
-shell. Explicit output retains --output/--expect-sha256. `update --input PACK --expect-sha256 SHA --patch PATCH`
+shell. Add `--pm-id` with the current PM identity for a standalone `prototype_only` pack. Explicit output
+retains `--output` and `--expect-sha256`. `update --input PACK --expect-sha256 SHA --patch PATCH`
 retains the `{tasks:{current-id:{set/append/...}}}` patch for this task. To record the user’s approval of its exact current solution after a pause, use the separate `approve_solutions` patch described in [dispatch](dispatch.md). Light retains current task.state but does not require a Full graph, dependencies, planning
 or QA fields. continuation still includes current --task-id.
 
@@ -343,12 +392,8 @@ Optional `handoff_assessment` records only an actual handoff judgment:
 Omit it when no assessment record is needed; add no mandatory Light ledger. Full must not use not_required
 to skip independent QA. Memory persistence still follows existing on-demand principles; create no empty memory.
 
-When the recipient's host can read the exported file, hand off the exact complete-file reference, current
-file SHA-256 and brief change summary. The recipient verifies version and reads the current Task Pack under
-the complete-reading rules below; summaries/deltas cannot replace it. If that host cannot read the file,
-deliver the complete pack through a supported channel. If the same instance already received/read that
-version completely, the file is merely another transport and needs no reread. An unchanged contract does
-not require pack regeneration merely for transport.
+Use the [current pack delivery](dispatch.md#deliver-current-task-pack) for supported transport and
+same-instance follow-up. An unchanged contract needs no regeneration merely for transport.
 
 ## Native capability observations, usage and same-Agent continuation
 
@@ -461,16 +506,17 @@ Claude 的两个入口还可附 `--claude-event <单条原生事件.json>`，在
 原 Reviewer 缺少本轮已验证的最终回执时，保持 QA 待验，保留有效的构建、测试和已核查范围。
 中断不会自动发起替代审查或修改 QA 身份。PM 依现有请求恢复约定处理未覆盖项。
 
-Before append, apply WORKFLOW's `continuous-pm-intake`: revise the complete scope/contract and necessary
-approval, send the complete affected pack and confirm receipt before accepting new-scope results. The query's
+Before append, apply WORKFLOW's `continuous-pm-intake` and the
+[current pack delivery](dispatch.md#deliver-current-task-pack). Complete any necessary approval and
+verify receipt of a revised pack before accepting new-scope results. The query's
 `revision_required`/`acceptance_requires_ack` are reminders, not approval/receipt evidence. Execute a suggested
 message only with the verified non-interrupting native tool to the same ID; interrupt/stop is not steer.
 Short rework may continue on the same instance; the original same-round QA Reviewer performs delta review.
 No automatic continuation for
 independent tasks, cross-host work, cancelled／missing／unknown, unbound, completed or retired tasks. The query
 does not probe, dispatch, message, unlock or clear context. A blocking recommendation is a normal query result
-(exit 0); invalid input exits 2. Still hand off current complete pack/scope, reusing or restoring complete
-reading under the rules below. resume／compact does not prove history erasure.
+(exit 0); invalid input exits 2. Keep current scope and necessary evidence available under the rules below.
+resume／compact does not prove history erasure.
 
 Keep instances through the current delivery unit's feedback window. Close natively promptly after closure,
 acceptance and necessary evidence protection. When capacity is tight, prefer accepted/sufficiently handed-off
@@ -505,11 +551,12 @@ bash lib/python_runtime.sh -B -X utf8 lib/documents/context_read.py templates/do
 - 已知代码或日志的行号时，用 `--lines` 读取含首尾两行的原文，行号从 1 起算。长行按字符预算分页；续读保留同一行段、完整文件 SHA 和上一页给出的下一偏移。可参考 [QA 的源码取证示例](../../xy-qa-review/references/implementation-acceptance.md#按符号和行段核对源码)。
 
 - 每个实例独立读完当前完整任务包、已选 Skill 入口及明确要求全文的指令、规范或引用。受控资料遵循 `controlled_document_access`。对于 `full`，从开头连续读到 EOF；对于 `targeted`，读完选中条款或章节，并补齐适用范围、例外、上位规则和必要上下文；对于 `skip`，不打开正文。其他实例的摘要、字段声明或 SHA 不能替代当前实例所需的正文。
-- Directly reuse material fully read, unchanged and still completely available in the same instance context,
-  including a complete task pack received/read as body text. A same-version file is only another transport.
-  File-only receipt also needs only one complete read; do not repeatedly include the whole pack in later
-  Skill/standards read commands. Explicit host/Skill reread requirements still apply. Do not add reading
-  ledgers or force all-material rereads merely to prove reuse.
+- Reuse only material read in this instance from the same physical source and unchanged version,
+  whose required original text remains fully available. The complete pack in an authorized native
+  Prompt counts as its body; a file reference alone does not. File-only delivery needs one complete
+  read. Subsequent calls use the exact reference and SHA without displaying a second copy.
+  When a new task branch needs different clauses, restore those clauses and dependencies from the
+  current source. Explicit reread requests still apply. Keep no shared read state or ledger.
 - Restore actual missing portions when absence, tool truncation or context compaction removes complete
   availability. For actual content changes, restore affected required content and check the rest remains
   available. A previous read does not allow new rules to be skipped or require reloading the unchanged whole

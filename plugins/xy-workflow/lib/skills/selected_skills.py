@@ -25,6 +25,7 @@ DESKTOP_BINARIES = ("agent-desktop", "agent-desktop-macos-helper")
 DESKTOP_MACOS_TARGETS = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 DESKTOP_REFERENCES = ("commands-interaction.md", "commands-observation.md", "commands-system.md", "workflows.md")
 IMPECCABLE_ROOT = "plugin/skills/impeccable"
+SHARED_IMPECCABLE_REFERENCE = "reference/layout.md"
 DESIGN_QUERY = "ui-ux-pro-max"
 DESIGN_ROOT = "src/ui-ux-pro-max"
 DESIGN_ENGINE = DESIGN_ROOT + "/scripts/core.py"
@@ -561,8 +562,30 @@ def locked_file(root: Path, dependency: str, item: dict, relative: str,
     return body, digest
 
 
+def _resolve_shared_reference(root: Path, item: dict, *, provision: bool,
+                              verify_source: Callable[[str, str], None] | None,
+                              home: Path | None = None) -> tuple[dict, bytes]:
+    if verify_source is not None:
+        # 此分支是唯一新导入点。在执行参考适配器及其共享发布器之前，沿现有分页
+        # 引导核对实际包内导入闭包。正文/许可证的摘要另由原锁读取器从消费字节核对。
+        for source in ("lib/skills/shared_skill_references.py", "lib/platform_fs.py",
+                       "product/release_channels.py", "lib/documents/__init__.py",
+                       "lib/documents/prototype_templates.py", "lib/documents/validate_prototype_workspace.py",
+                       "lib/documents/safe_documents.py", "lib/documents/prototype_navigation.py",
+                       "lib/documents/markdown_headings.py", "lib/documents/markdown_links.py",
+                       "lib/documents/plan_documents.py", "lib/documents/document_links.py",
+                       "lib/project/__init__.py", "lib/project/validate_project_config.py",
+                       "lib/project/project_discovery.py", "lib/safe_text.py", "lib/worktree_policy.py",
+                       "lib/task_sources.py", "lib/plugin_resources.py", "lib/standard_paths.py"):
+            verify_source(source, hashlib.sha256(read_regular(root, source, max_bytes=1024 * 1024)).hexdigest())
+    from lib.skills.shared_skill_references import resolve
+
+    return resolve(root, item, provision=provision, verify_source=verify_source, home=home)
+
+
 def read_selected_chunk(root: Path, name: str, offset: int, length: int, *, reference: str | None = None,
-                        verify_source: Callable[[str, str], None] | None = None) -> dict:
+                        verify_source: Callable[[str, str], None] | None = None,
+                        shared_home: Path | None = None) -> dict:
     """读取指定上游正文的一页；锁、正文各读取一次，包内调用同时校验发行清单摘要。
 
     条目归属固定在 SPECS，每页重新绑定原文摘要。调用者只有在各页摘要相同、
@@ -577,6 +600,19 @@ def read_selected_chunk(root: Path, name: str, offset: int, length: int, *, refe
         relative = IMPECCABLE_ROOT + "/" + reference
         path = VENDOR + "/" + dependency + "/" + relative
     item = locked_dependency(root, dependency, verify_source)
+    # 没有包来源的普通源码读取仍沿原入口，隔离夹具可显式给出测试 home。
+    if reference == SHARED_IMPECCABLE_REFERENCE and (verify_source is not None or shared_home is not None):
+        shared, body = _resolve_shared_reference(root, item, provision=False,
+                                                 verify_source=verify_source, home=shared_home)
+        selected = shared["reference"]
+        page = read_bytes_chunk(body, path, offset, length, digest=selected["sha256"])
+        page["storage"] = {
+            "kind": "shared" if shared["status"] == "ready" else "packaged",
+            "physical_path": selected.get("shared_path", selected["source_path"]),
+            "plugin_root": shared["plugin_root"], "plugin_version": shared["plugin_version"],
+            "group_sha256": shared["sha256"],
+        }
+        return page
     body, digest = locked_file(root, dependency, item, relative, verify_source)
     return read_bytes_chunk(body, path, offset, length, digest=digest)
 
@@ -624,6 +660,9 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT,
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check")
     commands.add_parser("diagnose")
+    shared = commands.add_parser("shared-reference", help="locate or provision the fixed locked reference",
+                                 allow_abbrev=False)
+    shared.add_argument("action", choices=("locate", "provision"))
     query = commands.add_parser("query", help="read-only UI UX Pro Max topic search", allow_abbrev=False)
     query.add_argument("domain", choices=DESIGN_TOPICS)
     query.add_argument("keywords", help="specific keywords from the English design corpus")
@@ -635,6 +674,22 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT,
     read.add_argument("--length", type=int, default=12000)
     args = parser.parse_args(argv)
     try:
+        if args.command == "shared-reference":
+            if root != ROOT:
+                raise ValueError("shared skill reference requires the active physical plugin package")
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from plugins.source_pack import _execution_context, _selected_read_verifier
+
+            _execution_context(None)
+            # 原有顶层入口先核验整包，此处取得同一来源的精确摘要回调。直接执行源码
+            # 命令缺少发行来源时也会在访问用户存储前失败。
+            verifier = _selected_read_verifier()
+            item = locked_dependency(root, "impeccable", verifier)
+            result, _ = _resolve_shared_reference(root, item, provision=args.action == "provision",
+                                                  verify_source=verifier)
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
         if args.command == "query":
             if __package__:
                 from .ui_ux_pro_max import search
