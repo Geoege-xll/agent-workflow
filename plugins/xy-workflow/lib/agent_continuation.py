@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 import unicodedata
 import re
@@ -24,8 +25,36 @@ CAPABILITIES = ("non_interrupting_message", "idle_followup")
 MAX_AGENT_ID_LENGTH = 256
 IDENTITY_FIELDS = frozenset({"workflow_level", "module", "role", "agent_alias", "instance_policy", "context_policy"})
 ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
+ALIAS_WORDS_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+MODULE_ALIAS_DIGEST_LENGTHS = (12, 16, 24, 32, 64)
 ROLE_RE = re.compile(r"xy-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 CLAUDE_EMPTY_SUMMARY = "Prompt is too long · automatic compaction failed: summarization produced empty response"
+
+
+def new_responsibility_alias(module: str, role: str, *, digest_chars: int | None = None) -> str:
+    """仅用于编写新任务；历史记录仍用原身份校验。"""
+    if digest_chars is not None:
+        name = "module-" + hashlib.sha256(module.encode("utf-8")).hexdigest()[:digest_chars]
+    elif module == ".":
+        name = "root"
+    else:
+        name = re.sub(r"[^a-z0-9]+", "-", module.lower()).strip("-")
+        if not name or name == "root" or len(name) + len(role) - 2 > 128:
+            name = "module-" + hashlib.sha256(module.encode("utf-8")).hexdigest()[:12]
+    return name + "-" + role.removeprefix("xy-")
+
+
+def validate_new_alias(task: dict[str, Any]) -> None:
+    validate_identity(task)
+    alias = task["agent_alias"]
+    prefix = new_responsibility_alias(task["module"], task["role"])
+    prefixes = [prefix]
+    if task["module"] != ".":
+        prefixes.extend(new_responsibility_alias(task["module"], task["role"], digest_chars=length)
+                        for length in MODULE_ALIAS_DIGEST_LENGTHS)
+    if not ALIAS_WORDS_RE.fullmatch(alias) or not any(
+            alias == item or alias.startswith(item + "-") for item in prefixes):
+        raise TaskGraphError(f"new task agent_alias must be {prefix} or {prefix}-<responsibility>")
 
 
 def validate_identity(task: dict[str, Any]) -> None:

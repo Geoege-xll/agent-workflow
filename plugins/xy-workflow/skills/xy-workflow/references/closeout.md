@@ -106,10 +106,12 @@ Full 的原 QA 任务包、handoff、`request_receipt` 和受审文档原字节�
   project/service baseline. First place mandatory complete logs and approval/recovery evidence at a readable
   durable location and repair current references; a summary cannot replace the sole complete evidence.
   If transfer is impossible, retain only necessary files/ancestors, not an entire candidate for one reference.
-  For scratch, follow the [record-tool preview and cleanup contract](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace):
-  preview this `request-id` read-only using the current PM ID for registered work and the same necessary
-  `--keep` values, then execute against its reviewed
-  snapshot fingerprint. Recheck an invalidated snapshot; `--all` is not default closeout. Likewise reclaim only
+  Receipt and record writers remove their own temporary files when they finish. Stage verification downloads
+  and extracted copies in the producing operation’s private temporary directory and release it on exit, after
+  closing its users. Put acceptance evidence outside that directory. The final native observation preserves
+  request scratch and consumes any verified one-shot observation for this request. For manual recovery, follow
+  the [record-tool preview and cleanup contract](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)
+  and reuse the same request, current PM identity and necessary `--keep` values. Likewise reclaim only
   task-owned isolated databases, containers and rolling snapshots with proven ownership, no active use and no
   necessary references. If cleanup occurs, briefly record results/remaining limits in the original task.
   `removed_logical_bytes` counts removed files' logical bytes only; do not claim physical disk space released.
@@ -141,18 +143,27 @@ delete still-referenced sole evidence.
 有未验收任务、待返工 Reviewer、待定工作或证据缺口时保留当前原件及占用。
 
 使用当前宿主确实提供的关闭、停止或终止工具处理计划中**同一原生 ID**，保留实际回执。
-仅停止的回执登记为 `stopped`，可证实关闭才登记 `closed`。宿主只能确认已安全结束，
-无法关闭或关闭未获证实时使用 `retired` 并保留依据。继续保有历史转录。逻辑任务池占用由
+仅停止的回执登记为 `stopped`，可证实关闭才登记 `closed`。Claude 的普通成功返回与后续
+无后台占用可以登记为 `completed`，按当前 Claude PM 适配中的「Claude 正常完成凭据」
+核对两次原生观察。关闭未获证实且没有可验的正常完成凭据时使用 `retired` 并保留依据。
+继续保有历史转录。逻辑任务池占用由
 已有验收状态决定，退役标记只约束后续复用。不同宿主的真实工具和能力见各自 PM 适配。
 
 写入一份终态观察 JSON，包含 `schema_version: 1`、计划中的完整 `agent_ref`、观察所得
 `outcome`、`native_evidence` 的绝对路径与 SHA 以及计划返回的 `preservation` 引用。
 通过 `lib/task_pool_cli.py finish-closeout --root <项目> --pm-id <当前PM>
 --request-id <请求> --record <原件> --task-id <任务> --expect-sha256 <计划中的原件SHA>
---evidence <终态观察.json>` 在原件的运行元数据中登记。已审任务的验收证据和 QA 指纹保留原值。原件变化时重读当前计划。丢失响应时先查回写
-结果，勿再次终止实例。该入口核对当前状态、精确 ID 和证据原字节，宿主的实际终态
-仍来自 PM 核实的原生回执。
+--evidence <终态观察.json>` 在原件的运行元数据中登记。已审任务的验收证据和 QA 指纹保留原值。
+宿主的实际终态来自当前 PM 核实的原生回执。原件变化时重读当前计划。丢失响应时先查回写结果，
+有可靠停止或关闭回执时，可重放同一观察继续清理。Claude 正常完成使用一次性后台库存；
+已消费或已变化的库存保留为历史证据，由 PM 按现有快照入口重新核对当前占用。
+稍后取得同一已退役实例确切的停止、关闭或 Claude 正常完成凭据时，用原请求和保全清单
+重读计划。对标有 `recorded_outcome: retired` 的精确目标，用本次原件摘要提交更强的观察。若一个
+`recorded_outcome: completed` 的实例后来有实际停止或关闭回执，可按同一入口追加。
+保留之前的观察与证据。
 
-三端在同一请求实例回收后，以 `cleanup-scratch --pm-id <当前PM> --request-id <请求>`
-预览和清理能够回收的临时文件。保持原登记、会话历史、必要日志和验收依据，由
-[现有快照入口](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)复核具体保留与删除范围。
+三端的回执和原件写入工具在每次操作结束时回收本次写入的临时文件。验收下载、解压使用该次操作独占的临时目录，结束使用后由创建者在成功或异常退出时回收；验收记录和唯一证据放在该目录之外。
+
+`finish-closeout` 的顶层状态报告原生实例登记结果。`cleanup` 只报告本次实际处理的临时状态。实例仍缺可靠终态时为 `deferred`。已核实的 Claude 一次性观察批次按当前请求消费，回包列出实际消费的批次和删除的文件数。无自有待回收状态时返回 `skipped` 和零个文件。请求目录中的其他内容继续留存，包括会话、记录、日志、在用和归属未知的文件。重放不会把此前手工删除计作自动回收。
+如需人工处理其他保留项或处理无原生实例的请求，可按
+[现有快照入口](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)逐项核对后执行。
