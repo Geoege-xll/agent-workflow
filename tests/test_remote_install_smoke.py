@@ -127,6 +127,26 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                         record["files"][".marketplace/ignored.json"] = {"sha256": "0" * 64, "mode": "100644"}
                     report = SMOKE.verify_installed(plugin, record, host, revision, version)
                     self.assertEqual(2, report["files"])
+                    marker = plugin / ".in_use"
+                    marker.mkdir()
+                    if host == "claude":
+                        SMOKE.verify_installed(plugin, record, host, revision, version)
+                    else:
+                        with self.assertRaises(SMOKE.FileClosureMismatch):
+                            SMOKE.verify_installed(plugin, record, host, revision, version)
+                    (marker / "unexpected").touch()
+                    with self.assertRaises(SMOKE.FileClosureMismatch):
+                        SMOKE.verify_installed(plugin, record, host, revision, version)
+                    (marker / "unexpected").unlink()
+                    marker.rmdir()
+                    marker.symlink_to(root, target_is_directory=True)
+                    with self.assertRaises(SMOKE.FileClosureMismatch):
+                        SMOKE.verify_installed(plugin, record, host, revision, version)
+                    marker.unlink()
+                    marker.touch()
+                    with self.assertRaises(SMOKE.FileClosureMismatch):
+                        SMOKE.verify_installed(plugin, record, host, revision, version)
+                    marker.unlink()
                     # AGY 安装整个分发根；Codex/Claude 只复制插件子目录。只有前者的
                     # 普通缓存会带外层 distribution.json，后两者出现同名文件应计为额外项。
                     distribution = plugin / "distribution.json"

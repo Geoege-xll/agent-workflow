@@ -232,6 +232,9 @@ def verify_installed(root, record, host, expected_revision, expected_version, *,
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode) and relative in directories:
             continue
+        # Claude 的原生客户端会在插件根留下空的会话占用目录。
+        if host == "claude" and name == ".in_use" and stat.S_ISDIR(mode) and not any(path.iterdir()):
+            continue
         # AGY 从整个分发根安装，允许保留与该提交一致的普通分发记录。
         # 其它宿主的同名文件，以及多出的目录、链接、特殊节点，都参与差异检查。
         if host == "antigravity" and name == "distribution.json":
