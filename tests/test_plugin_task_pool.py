@@ -764,7 +764,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
         reference = "platforms/antigravity/references/pm-integration.md"
         self.assertIn(context_path, (installed / "rules/AGENTS.md").read_text(encoding="utf-8"))
         self.assertIn(reference + "#writer-completion", (installed / context_path).read_text(encoding="utf-8"))
-        completion = (installed / reference).read_text(encoding="utf-8").split('<a id="writer-completion"></a>', 1)[1]
+        reference_path = installed / reference
+        completion = reference_path.read_text(encoding="utf-8").split('<a id="writer-completion"></a>', 1)[1]
         guide = (installed / "skills/xy-workflow/references/dispatch.md").read_text(encoding="utf-8")
         section = guide.split('<a id="light-non-ui-pack"></a>', 1)[1]
         template = section.split("```json\n", 1)[1].split("\n```", 1)[0]
@@ -837,14 +838,33 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertEqual("deny", self.hook_decision(child_log, "edit_file", {"Path": "src/other.py"}))
 
         # Assert the exact packaged host command shape described to PM and use the same argv after PreToolUse.
-        def recipe(fragment, **slots):
-            line = next(line for line in completion.splitlines() if line.startswith("bash ") and fragment in line)
+        def recipe(section, fragment, **slots):
+            line = next(line for line in section.splitlines() if line.startswith("bash ") and fragment in line)
             for placeholder, value in {"plugin-root": installed, "project-root": self.project, **slots}.items():
                 line = line.replace(f"<{placeholder}>", str(value))
             return shlex.split(line)
 
-        view = recipe(f"{POOL} view", **{"parent-uuid": pm, "request-id": task["request_id"]})
-        running = self.host_command(host, parent_log, view)
+        observation_link = completion.split("[任务池观测与回执](", 1)[1].split(")", 1)[0]
+        observation_relative, observation_anchor = observation_link.split("#")
+        observation_path = (reference_path.parent / observation_relative).resolve()
+        self.assertEqual(installed / "platforms/shared/skills/xy-workflow/references/runtime-records.md",
+                         observation_path)
+        observation = observation_path.read_text(encoding="utf-8").split(f'<a id="{observation_anchor}"></a>', 1)[1]
+
+        def observe(name):
+            result_path = scratch / name
+            view = recipe(observation, f"{POOL} view", **{
+                "host:native-pm-id": self.agy_pm, "query": task["request_id"],
+                "当前 PM 已登记请求 ID": task["request_id"], "absolute-request-receipt": result_path,
+            })
+            result = self.host_command(host, parent_log, view)
+            self.assertEqual("observed", result["status"])
+            body = result_path.read_bytes()
+            self.assertEqual({"path": str(result_path), "sha256": hashlib.sha256(body).hexdigest(), "exit_code": 0},
+                             result["receipt"])
+            return json.loads(body)
+
+        running = observe("writer-running.json")
         self.assertEqual([], running["errors"])
         self.assertEqual(1, len(running["tasks"]))
         row = running["tasks"][0]
@@ -881,7 +901,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                  "record-sha256": row["sha256"]}
 
         def settle(**changes):
-            return recipe(f"{POOL} complete-writer", **{**slots, **changes})
+            return recipe(completion, f"{POOL} complete-writer", **{**slots, **changes})
 
         self.host_command(host, child_log, settle(), denied=True)
         self.host_command(host, parent_log, [*settle(), "--state", "QA_PASSED"], denied=True)
@@ -898,13 +918,16 @@ class PackagedTaskPoolTest(unittest.TestCase):
         updated = self.host_command(host, parent_log, settle())
         self.assertEqual(("completed", "BUILD_VERIFIED", False),
                          (updated["status"], updated["state"], updated["active"]))
-        settled = self.host_command(host, parent_log, view)
+        self.assertEqual([], list(sibling.iterdir()))
+        # 结算仍在故意损坏的旁路作用域存在时完成。完整短回执还要确认没有其它 PM
+        # 拥有该请求，所以移除空的故障夹具后，才通过当前指南回读已结算记录。
+        sibling.rmdir()
+        settled = observe("writer-settled.json")
         self.assertEqual([], settled["errors"])
         self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED", "active": False}],
                          settled["tasks"])
         self.assertEqual([*task["acceptance_evidence"], f"{evidence} | Native result: {source}"],
                          task_in(path)["acceptance_evidence"])
-        self.assertEqual([], list(sibling.iterdir()))
 
     def test_antigravity_full_writer_completion_requires_acknowledged_revision(self):
         host = "antigravity"

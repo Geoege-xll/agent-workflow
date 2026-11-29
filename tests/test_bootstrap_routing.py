@@ -2,6 +2,7 @@
 
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 from lib.skills.business_confirmation_policy import (
     HOST_INTEGRATIONS, read_instruction_contract, validate_execution_texts,
 )
+from tests.test_plugin_delivery import builder
 
 
 PACK = Path(__file__).resolve().parents[1]
@@ -58,14 +60,20 @@ class PluginRoutingTest(unittest.TestCase):
     def test_first_claude_helper_links_to_the_official_install_receipts(self):
         # 真实模型先取通用包适配，再决定是否调用解释器。只在权限拒绝这一节补说明，
         # 会让首次正常路径先执行缓存代码；检查实际链接位置和两种外部登记的字段。
-        adapter_path = PACK / "plugins/plugin-context.md"
-        adapter = adapter_path.read_text(encoding="utf-8")
-        link = re.search(r"\[Claude 安装来源核对\]\(([^)#]+)#([^)]+)\)", adapter)
+        package = builder.payload(PACK, "claude")
+        entry = "skills/xy-workflow/SKILL.md"
+        skill = package[entry].decode()
+        first = re.search(r"\[宿主资源说明\]\(([^)]+)\)", skill)
+        self.assertIsNotNone(first)
+        adapter_path = posixpath.normpath(posixpath.join(posixpath.dirname(entry), first.group(1)))
+        self.assertEqual("plugins/plugin-context.md", adapter_path)
+        adapter = package[adapter_path].decode()
+        link = re.search(r"\[Claude PM integration\]\(([^)#]+)#([^)]+)\)", adapter)
         self.assertIsNotNone(link)
         self.assertLess(link.start(), adapter.index("bash <plugin-root>/lib/python_runtime.sh"))
-        target = (adapter_path.parent / link.group(1)).resolve()
-        self.assertEqual(PACK / HOST_INTEGRATIONS["claude"], target)
-        section = target.read_text(encoding="utf-8").split("### " + link.group(2) + "\n", 1)[1].split("\n### ", 1)[0]
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(adapter_path), link.group(1)))
+        self.assertEqual(HOST_INTEGRATIONS["claude"], target)
+        section = package[target].decode().split("### " + link.group(2) + "\n", 1)[1].split("\n### ", 1)[0]
         for field in ("claude plugin marketplace list --json", "https://github.com/Geoege-xll/agent-workflow.git",
                       "plugins-claude-stable", "claude plugin list --json", "xy-workflow@xy-workflow",
                       "installPath", "version", "--plugin-dir"):
