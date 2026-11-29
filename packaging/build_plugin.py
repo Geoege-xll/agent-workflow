@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import json
@@ -462,10 +463,11 @@ def render_codex_native_template(role: str, body: bytes, constraints: bytes,
 
 
 # 只识别引言中的四处发行声明。正文中的旧版本与独立组件版本均为原文。
+GUIDE_TITLE = r"^# xy-workflow (\S+)\r?$"
 DOC_VERSION_FIELDS = {
     "README.md": (r"^本源码为 \*\*xy-workflow ([^*\s]+)\*\*",),
     "plugins/INSTALL.md": (r"^本页对应 `xy-workflow ([^`\s]+)`",),
-    "plugins/PLUGIN.md": (r"\A# xy-workflow (\S+)\r?$", r"^本包为 `xy-workflow ([^`\s]+)`"),
+    "plugins/PLUGIN.md": (GUIDE_TITLE, r"^本包为 `xy-workflow ([^`\s]+)`"),
 }
 
 
@@ -487,8 +489,10 @@ def version_documents(source: Path, version: str, *, sync: bool = False) -> dict
         for field in fields:
             matches = list(re.finditer(field, intro, flags=re.MULTILINE))
             if len(matches) != 1:
-                raise ValueError(f"{relative}：当前版本声明缺失或重复，期望 {version}（{field}）")
+                raise ValueError(f"{relative}：期望一处 {version} 的当前版本声明，实际找到 {len(matches)} 处（{field}）")
             match = matches[0]
+            if field == GUIDE_TITLE and match.start() != 0:
+                raise ValueError(f"{relative}:1：首行应为 # xy-workflow {version}")
             actual = match[1]
             if actual != version:
                 line = intro.count("\n", 0, match.start(1)) + 1
@@ -500,15 +504,20 @@ def version_documents(source: Path, version: str, *, sync: bool = False) -> dict
 
     if stale and not sync:
         raise ValueError("文档与 product/PLUGIN_VERSION 不一致，请运行 --sync-version-docs：\n" + "\n".join(stale))
-    for relative, original in changes.items():
-        path = source / relative
-        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+    with ExitStack() as stack:
+        staged = {}
+        for relative in changes:
+            path = source / relative
+            staging = stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
             temporary = Path(staging) / path.name
             temporary.write_bytes(documents[relative])
             temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+            staged[relative] = temporary
+        for relative, original in changes.items():
             if read_source(source, relative) != original:
                 raise ValueError(f"{relative}：同步过程中原文已变更，请重新运行")
-            temporary.replace(path)
+        for relative, temporary in staged.items():
+            temporary.replace(source / relative)
     return documents
 
 

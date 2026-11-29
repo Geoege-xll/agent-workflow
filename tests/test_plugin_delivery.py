@@ -48,12 +48,34 @@ class ArchiveModesTest(unittest.TestCase):
             guide = source / "plugins/PLUGIN.md"
             original = guide.read_bytes()
             for malformed in (original.replace(b"# xy-workflow ", b"# ", 1),
+                              b"\n" + original,
+                              original.splitlines()[0] + b"\n" + original,
                               original.replace(b"\n## ", b"\n" + original.splitlines()[2] + b"\n## ", 1)):
                 guide.write_bytes(malformed)
                 with self.assertRaisesRegex(ValueError, r"plugins/PLUGIN\.md.*97\.2\.1"):
                     builder.version_documents(source, "97.2.1", sync=True)
                 self.assertEqual(readme, (source / "README.md").read_bytes())
                 self.assertEqual(malformed, guide.read_bytes())
+
+    def test_doc_sync_stages_every_file_before_replacing_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "plugins").mkdir()
+            originals = {}
+            for relative in builder.DOC_VERSION_FIELDS:
+                path = source / relative
+                shutil.copyfile(PACK / relative, path)
+                originals[path] = path.read_bytes()
+            write_bytes = Path.write_bytes
+
+            def fail_install_write(path, data):
+                if path.name == "INSTALL.md":
+                    raise PermissionError("read-only install directory")
+                return write_bytes(path, data)
+
+            with mock.patch.object(Path, "write_bytes", fail_install_write), self.assertRaises(PermissionError):
+                builder.version_documents(source, "97.2.2", sync=True)
+            self.assertEqual(originals, {path: path.read_bytes() for path in originals})
 
     def test_host_profile_rejects_layout_and_projection_overrides(self):
         relative = "plugins/antigravity/host_profile.json"
