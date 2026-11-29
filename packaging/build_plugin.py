@@ -485,7 +485,11 @@ def version_documents(source: Path, version: str, *, sync: bool = False) -> dict
     stale = []
     for relative, fields in DOC_VERSION_FIELDS.items():
         original = read_source(source, relative)
-        intro, separator, rest = original.decode("utf-8").partition("\n## ")
+        try:
+            contents = original.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{relative}：无法读取当前版本声明，字节偏移 {error.start} 处不是有效 UTF-8") from error
+        intro, separator, rest = contents.partition("\n## ")
         for field in fields:
             matches = list(re.finditer(field, intro, flags=re.MULTILINE))
             if len(matches) != 1:

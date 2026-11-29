@@ -56,6 +56,10 @@ class ArchiveModesTest(unittest.TestCase):
                     builder.version_documents(source, "97.2.1", sync=True)
                 self.assertEqual(readme, (source / "README.md").read_bytes())
                 self.assertEqual(malformed, guide.read_bytes())
+            guide.write_bytes(original + b"\xff")
+            with self.assertRaisesRegex(ValueError, r"plugins/PLUGIN\.md.*UTF-8"):
+                builder.version_documents(source, "97.2.1", sync=True)
+            self.assertEqual(readme, (source / "README.md").read_bytes())
 
     def test_doc_sync_stages_every_file_before_replacing_sources(self):
         with tempfile.TemporaryDirectory() as directory:
