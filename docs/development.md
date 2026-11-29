@@ -41,6 +41,14 @@
 
 普通用户优先使用[远程安装](../plugins/INSTALL.md)；本节仅供源码开发、离线候选和发布维护，不作为普通用户安装前置。源码开发需要 Git、已有 Python 3.11+ 和 Bash。
 
+调整插件版本时，先修改 `product/PLUGIN_VERSION`，再从仓库根运行同步命令，将三份文档的改动与版本文件一起提交。
+
+```bash
+bash lib/python_runtime.sh -B -X utf8 packaging/build_plugin.py --sync-version-docs
+```
+
+命令同步仓库 `README.md`、`plugins/INSTALL.md` 和 `plugins/PLUGIN.md` 的当前插件版本声明。历史版本和独立组件版本保留原文。单端打包与整批候选构建都会检查这些声明，遇到遗漏会列出文件、行号、实际版本和期望版本并退出。
+
 使用已有 Python 3.11+；选择器只发现已安装解释器，不安装软件或修改 PATH。每次输出使用源码树外的新目录：
 
 ```bash

@@ -38,6 +38,23 @@ def isolated_environment(root: Path) -> dict[str, str]:
 
 
 class ArchiveModesTest(unittest.TestCase):
+    def test_malformed_doc_declaration_does_not_partially_sync_other_docs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "plugins").mkdir()
+            for relative in ("README.md", "plugins/INSTALL.md", "plugins/PLUGIN.md"):
+                shutil.copyfile(PACK / relative, source / relative)
+            readme = (source / "README.md").read_bytes()
+            guide = source / "plugins/PLUGIN.md"
+            original = guide.read_bytes()
+            for malformed in (original.replace(b"# xy-workflow ", b"# ", 1),
+                              original.replace(b"\n## ", b"\n" + original.splitlines()[2] + b"\n## ", 1)):
+                guide.write_bytes(malformed)
+                with self.assertRaisesRegex(ValueError, r"plugins/PLUGIN\.md.*97\.2\.1"):
+                    builder.version_documents(source, "97.2.1", sync=True)
+                self.assertEqual(readme, (source / "README.md").read_bytes())
+                self.assertEqual(malformed, guide.read_bytes())
+
     def test_host_profile_rejects_layout_and_projection_overrides(self):
         relative = "plugins/antigravity/host_profile.json"
         original = (PACK / relative).read_bytes()
@@ -504,19 +521,71 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertNotIn(script, files.namelist())
                 self.assertTrue({"mcp.json", ".mcp.json", "mcp_config.json"}.isdisjoint(files.namelist()))
 
-    def test_default_core_builds_with_configuration_service_sources_physically_absent(self):
-        # 只用已声明来源构成独立源码夹具；不复制服务、网页、manager或服务启动脚本。
-        source = self.root / "core-only-source"
+    def copy_core_sources(self, source):
         source.mkdir()
         originals = set()
         for root in self.installed.values():
-            originals.update(json.loads((root / "sources.json").read_bytes())["source_files"])
+            metadata = json.loads((root / "sources.json").read_bytes())
+            originals.update(metadata["source_files"])
+            originals.update(metadata["validation_sources"])
         for relative in originals:
             target = source / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             original = PACK / relative
             target.write_bytes(original.read_bytes())
             target.chmod(stat.S_IMODE(original.stat().st_mode))
+
+    def test_version_bump_rejects_stale_docs_and_syncs_all_hosts(self):
+        source = self.root / "version-docs-source"
+        self.copy_core_sources(source)
+        authority = source / "product/PLUGIN_VERSION"
+        previous = authority.read_text(encoding="ascii").strip()
+        version = "97.2.1-alpha.4" if previous != "97.2.1-alpha.4" else "97.2.2"
+        authority.write_text(version + "\n", encoding="ascii")
+        fields = {"README.md": ("本源码为 **xy-workflow ",),
+                  "plugins/INSTALL.md": ("本页对应 `xy-workflow ",),
+                  "plugins/PLUGIN.md": ("# xy-workflow ", "本包为 `xy-workflow ")}
+        original = {}
+        expected = {}
+        for relative, prefixes in fields.items():
+            path = source / relative
+            history = f"\n## 历史示例\n{prefixes[0]}{previous}\nNative Agent Config {previous}\n".encode()
+            original[relative] = path.read_bytes() + history
+            path.write_bytes(original[relative])
+            expected[relative] = original[relative]
+            for prefix in prefixes:
+                expected[relative] = expected[relative].replace((prefix + previous).encode(), (prefix + version).encode(), 1)
+
+        cli = [sys.executable, "-B", str(PACK / "packaging/build_plugin.py"), "--source", str(source)]
+        output = self.root / "version-docs-packages"
+        for host in builder.HOSTS:
+            with self.subTest(host=host):
+                failed = subprocess.run([*cli, "--host", host, "--output-dir", str(output)], capture_output=True, text=True)
+                self.assertNotEqual(0, failed.returncode)
+                for relative in fields:
+                    self.assertIn(relative + ":", failed.stderr)
+                self.assertIn(f"实际 {previous}，期望 {version}", failed.stderr)
+                self.assertFalse(output.exists())
+                self.assertEqual(original, {name: (source / name).read_bytes() for name in fields})
+
+        subprocess.run([*cli, "--sync-version-docs"], check=True, capture_output=True)
+        self.assertEqual(expected, {name: (source / name).read_bytes() for name in fields})
+        subprocess.run([*cli, "--host", "all", "--output-dir", str(output)], check=True, capture_output=True)
+        for host in builder.HOSTS:
+            with self.subTest(host=host), zipfile.ZipFile(output / f"xy-workflow-{host}-{version}.zip") as archive:
+                metadata = json.loads(archive.read("sources.json"))
+                self.assertNotIn("README.md", metadata["source_files"])
+                self.assertEqual(hashlib.sha256(expected["README.md"]).hexdigest(),
+                                 metadata["validation_sources"]["README.md"])
+                self.assertEqual(version, json.loads(archive.read(builder.MANIFESTS[host]))["version"])
+                self.assertEqual(expected["plugins/INSTALL.md"], archive.read("INSTALL.md"))
+                for guide in ("README.md", "PLUGIN.md"):
+                    self.assertEqual(expected["plugins/PLUGIN.md"], archive.read(guide))
+
+    def test_default_core_builds_with_configuration_service_sources_physically_absent(self):
+        # 只用已声明来源构成独立源码夹具；不复制服务、网页、manager或服务启动脚本。
+        source = self.root / "core-only-source"
+        self.copy_core_sources(source)
         self.assertFalse((source / "plugin_runtime").exists())
         self.assertEqual([source / builder.PREFERENCE_SOURCE],
                          list((source / "native_config").rglob("*")))

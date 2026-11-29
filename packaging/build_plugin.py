@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 import zipfile
 
 
@@ -99,7 +100,7 @@ ANTIGRAVITY_SKILL_BODY_LIMIT = 24_000
 # 产品合同只发布当前工作流和身份解析需要的文件。旧 checkout 即使遗留独立的
 # product/VERSION，或向 product/ 放入其他未登记文件，也不能污染插件的版本权威。
 PRODUCT_FILES = (
-    "PLUGIN_VERSION", "WORKFLOW.md", "GLOBAL_CONSTRAINTS.md", "AGENT_SCHEMA.md", "ROLES.yaml",
+    "WORKFLOW.md", "GLOBAL_CONSTRAINTS.md", "AGENT_SCHEMA.md", "ROLES.yaml",
     "__init__.py", "command_identity.json", "command_identity.py", "release_channels.py",
 )
 LIB_FILES = (
@@ -460,29 +461,72 @@ def render_codex_native_template(role: str, body: bytes, constraints: bytes,
                                    for key, value in fields.items()) + "\n").encode("utf-8")
 
 
-def render_plugin_guide(body: bytes, version: str) -> bytes:
-    """只同步用户可见的标题与当前版本声明，保留原安装说明和历史版本文字。"""
-    header = re.match(rb"\A# xy-workflow ([^\s]+)\n\n" + "本包为 `xy-workflow ".encode("utf-8")
-                      + rb"\1`", body)
-    if header is None:
-        raise ValueError("plugin guide must start with consistent version declarations")
-    new_header = header[0].replace(header[1], version.encode("ascii"))
-    return new_header + body[header.end():]
+# 只识别引言中的四处发行声明。正文中的旧版本与独立组件版本均为原文。
+DOC_VERSION_FIELDS = {
+    "README.md": (r"^本源码为 \*\*xy-workflow ([^*\s]+)\*\*",),
+    "plugins/INSTALL.md": (r"^本页对应 `xy-workflow ([^`\s]+)`",),
+    "plugins/PLUGIN.md": (r"\A# xy-workflow (\S+)\r?$", r"^本包为 `xy-workflow ([^`\s]+)`"),
+}
+
+
+def read_plugin_version(source: Path) -> tuple[str, bytes]:
+    body = read_source(source, "product/PLUGIN_VERSION")
+    version = body.decode("ascii").strip()
+    version_channel(version)
+    return version, body
+
+
+def version_documents(source: Path, version: str, *, sync: bool = False) -> dict[str, bytes]:
+    """打包只读取已核对的字节；显式同步时先校验全部声明，再逐文件原子替换。"""
+    documents = {}
+    changes = {}
+    stale = []
+    for relative, fields in DOC_VERSION_FIELDS.items():
+        original = read_source(source, relative)
+        intro, separator, rest = original.decode("utf-8").partition("\n## ")
+        for field in fields:
+            matches = list(re.finditer(field, intro, flags=re.MULTILINE))
+            if len(matches) != 1:
+                raise ValueError(f"{relative}：当前版本声明缺失或重复，期望 {version}（{field}）")
+            match = matches[0]
+            actual = match[1]
+            if actual != version:
+                line = intro.count("\n", 0, match.start(1)) + 1
+                stale.append(f"{relative}:{line}：实际 {actual}，期望 {version}")
+                intro = intro[:match.start(1)] + version + intro[match.end(1):]
+        documents[relative] = (intro + separator + rest).encode("utf-8")
+        if documents[relative] != original:
+            changes[relative] = original
+
+    if stale and not sync:
+        raise ValueError("文档与 product/PLUGIN_VERSION 不一致，请运行 --sync-version-docs：\n" + "\n".join(stale))
+    for relative, original in changes.items():
+        path = source / relative
+        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+            temporary = Path(staging) / path.name
+            temporary.write_bytes(documents[relative])
+            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+            if read_source(source, relative) != original:
+                raise ValueError(f"{relative}：同步过程中原文已变更，请重新运行")
+            temporary.replace(path)
+    return documents
 
 
 def payload(source: Path, host: str) -> dict[str, bytes]:
     if host not in HOSTS:
         raise ValueError("unsupported plugin host")
     source = source.resolve(strict=True)
-    version = read_source(source, "product/PLUGIN_VERSION").decode("ascii").strip()
-    # 正式版与历史alpha的语法/渠道由两个产品共用的唯一纯合同验证。
-    version_channel(version)
+    version, version_body = read_plugin_version(source)
     errors = validate_business_confirmation_pack(source, host)
     errors.extend(validate_pack_qa_review_policy(source, host))
     if errors:
         raise ValueError("source workflow contract failed: " + "; ".join(errors))
-    result: dict[str, bytes] = {}
+    documents = version_documents(source, version)
+    result = {"product/PLUGIN_VERSION": version_body}
     profile, source_files = load_host_profile(source, host)
+    source_files["product/PLUGIN_VERSION"] = digest(version_body)
+    for name in ("plugins/INSTALL.md", "plugins/PLUGIN.md"):
+        source_files[name] = digest(documents[name])
     source_files["packaging/build_plugin.py"] = digest(read_source(source, "packaging/build_plugin.py"))
     projections = {}
 
@@ -573,9 +617,8 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
                          "product/command_identity.json": digest(result["product/command_identity.json"]),
                          "product/__init__.py": digest(result["product/__init__.py"])},
     }
-    copy("plugins/PLUGIN.md", "PLUGIN.md")
-    copy("plugins/INSTALL.md", "INSTALL.md")
-    guide = render_plugin_guide(result["PLUGIN.md"], version)
+    result["INSTALL.md"] = documents["plugins/INSTALL.md"]
+    guide = documents["plugins/PLUGIN.md"]
     for target in ("PLUGIN.md", "README.md"):
         result[target] = guide
         projections[target] = {
@@ -696,6 +739,8 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         "product": "workflow-core",
         "hook_trust_required": host == "codex",
         "source_files": source_files, "projections": projections,
+        # 仓库首页只参与版本校验；包内同名 README.md 是插件手册的投影。
+        "validation_sources": {"README.md": digest(documents["README.md"])},
         "payload_sha256": {name: digest(body) for name, body in result.items()},
         "validation": {"business_confirmation_policy": "passed", "execution_contract": "passed",
                        "single_qa_policy": "passed", "loaded_confirmation_policy": "passed",
@@ -809,10 +854,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
     parser.add_argument("--host", choices=(*HOSTS, "all"), default="all")
-    parser.add_argument("--output-dir", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--output-dir", type=Path)
+    action.add_argument("--sync-version-docs", action="store_true",
+                        help="从 product/PLUGIN_VERSION 同步三份源码文档的当前版本声明")
     parser.add_argument("--local-source", action="store_true", help="同时输出完整官方本地市场/目录载荷；输出目录须为新候选")
     args = parser.parse_args()
     try:
+        if args.sync_version_docs:
+            if args.local_source or args.host != "all":
+                parser.error("--sync-version-docs 不能与宿主打包选项组合")
+            source = args.source.resolve(strict=True)
+            version, _ = read_plugin_version(source)
+            version_documents(source, version, sync=True)
+            print(f"文档当前版本已同步为 {version}")
+            return 0
         if args.local_source:
             # 创建前一次性检查所有目标，避免重复候选目录导致新ZIP与旧市场源混杂。
             for host in HOSTS if args.host == "all" else (args.host,):
