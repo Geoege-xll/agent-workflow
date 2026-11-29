@@ -28,6 +28,37 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 [配置命令](../native_config/cli.py)是独立组件入口。[偏好模块](../native_config/preferences.py)处理调用偏好；操作流程见[原生 Agent 配置](agent-configuration.md)。
 
+## 用户级持久存储
+
+`~/.xy-workflow/` 是运行用户的插件状态根。Codex、Claude Code 和 Antigravity App 使用相同根。路径计算无写副作用，条目由各自所有者首次需要写入时创建。显式隔离根用于测试或受支持的指定数据目录，调用者须继续核对物理路径、属主、权限、版本和来源。代码入口见 [用户级路径计算](../lib/platform_fs.py)。
+
+| 根内位置 | 保存内容与权威 | 读写入口与隔离边界 |
+| --- | --- | --- |
+| `task-pools/` | 恢复登记、任务权威原件或经验证的恢复信息、活动占用和必要回执。 | [PM 任务池](../lib/task_pool_cli.py)负责登记、恢复和结算。按物理项目和带宿主的 PM 会话身份隔离；读取原件时复核身份、摘要、批准、锁和当前状态。 |
+| `templates/prototype/` | 正式包的配对 `page.html` 与基础 `prototype.css`。 | [受管资源入口](../plugins/source_pack.py)从实际包核验并发布。共用设计入口按版本、成对字节摘要及当前来源定位，已有项目 CSS 优先。 |
+| `prototype-reviews/` | 用户级不可变原型评审包及支持已发链接和回执的资料。 | [评审保存与核验](../lib/documents/prototype_review.py)按物理项目、请求、评审身份及来源字节定位。旧绝对链接和短引用仍依原项目与原包验证。 |
+| `components/native-agent-config/` | 插件维护入口负责的组件库存、已核验制品与 registry。 | [组件库存](../plugins/maintenance/component_store.py)使用已钉发行版本、摘要和实际载荷核验。安装准备按原确认规则和原子发布合同执行。 |
+| `state/native-agent-config/` | 插件自己启动的组件服务状态。 | [维护启动器](../plugins/maintenance/launcher.py)按宿主、组件版本和物理插件来源摘要分槽，以 `--data-dir` 对接独立组件。实际连接、锁、凭据依当前实例正常生成和验证。 |
+| `templates/docs/` | 已有 PROJECT、PLAN、ARCHITECTURE、STANDARDS 通用 Markdown 起点。 | 同一受管资源入口按版本与实际字节验证。PM 在授权写入时选择所需模板，项目自行保存文档、填入事实并校验相对链接。 |
+| `standards/docs/` | 从同一发行来源提供的通用文档撰写、索引、链接及验收更新规则。 | [文档资源入口](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md#定位通用文档资源)按实际需要独立准备规则组和模板组。规则分页从已核验的共享版本读正文，以对应物理包的逻辑路径解析相对链接。明确全文及新实例读取义务继续执行。 |
+| `skills/` | 核验来源、版本、字节、许可证与通知后的可共享只读参考资源。 | 由固定 Skill 查询入口验证、分页和消费。原生发现、调用名、完整 Skill 正文、角色预载、Adapter 与脚本保持物理插件来源。共享目录不参与技能自动发现、执行或用户覆盖。 |
+
+3.1.3 的任务池迁移以已知系统临时路径和可验证原件为依据。原件缺失、身份不符、内容冲突或中断待核时，保留不确定占用并报告可定位的原因。恢复和重试沿现行 CAS、目录锁及原生回执。普通临时工作资料继续按请求管理和回收；需要原件或链接时先核对其保留条件。
+
+同一物理原件用不同路径拼写访问时，只有源节点能核对为同一个文件才复用登记。旧临时目录清除后使用登记原定位继续恢复。退役回执引用的必要原生证据与证据摘要一并保全。新索引启用后发现旧版同会话新增或改写的索引时，报告冲突并保留名额，待核实两边记录再继续准入。
+
+历史用户级原型包和组件原件在原路径保留。读取只定位请求涉及的已知路径并执行原验证。迁移遇到冲突时保留证据和现行权威，成功发布前后分别核查可恢复性。旧服务的连接记录、锁和凭据归其原实例，新的来源槽通过实际握手取得新的运行证据。
+
+具体产品 HTML、项目级样式、规范、需求及可协作的验收证据归项目。旧项目继续使用自己已验证的页面及依赖。交付与评审外壳取对应物理包或不可变评审包中经过版本与摘要核对的资源。宿主管理的插件安装登记、Hook 信任、原生 Agent 定义、授权和会话历史归宿主。
+
+共享资料仅在实际消费者需要时发布。同版本且同内容可复用，版本或摘要不同的发布结果可并存。原生入口及离线发行所需的原件继续随包交付。同一实例只复用同物理来源、同版本且仍完整可用的适用正文；截断、压缩或范围变化时补齐所需范围，显式全文及重读义务继续有效。
+
+真实模型与推理字段仍由独立组件按宿主支持的格式写入实际原生定义。派发偏好使用各宿主有效配置根下唯一的 `native-agent-config/dispatch-preferences.json`。配置写方和插件只读投影按[共享偏好合同](../native_config/preference_contract.py)核对同一位置，不建立第二份偏好。组件自身独立发行的默认目录由其发行合同维护。
+
+Windows 插件发行当前暂停。未来用户目录下相同命名对应 `%USERPROFILE%\.xy-workflow`；点号前缀与 Windows 的隐藏文件属性分别处理。
+
+定位相关操作可查 [PM 持续接单与恢复](../platforms/shared/skills/xy-workflow/references/dispatch.md#continuous-intake-dispatch)、[原型及静态交付](../platforms/shared/skills/xy-ui-design/references/prototype-canvas.md)、[原型反馈与历史回执](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)、[本机配置](agent-configuration.md)和[候选验证](development.md#验证与证据)。验收记录应绑定实际项目、宿主、插件物理来源及版本、所用隔离根和原始结果。
+
 ## 关键调用链
 
 ### 方案确定后哪些任务可以开始

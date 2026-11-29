@@ -6,12 +6,13 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from lib import task_graph_records as records
+from lib import task_graph_records as records, task_pool
 from lib.agent_continuation import active, continuation
 from lib.task_graph import TaskGraphError, Task, validate_graph
 from lib.task_graph_cli import _execute, export_task_pack, pack_snapshot, replace_pack_task
@@ -120,6 +121,43 @@ class TaskSettlementTest(unittest.TestCase):
                                  "--patch", "-"], input=json.dumps(patch), cwd=cwd, env=environment,
                                 text=True, capture_output=True, check=False, timeout=60)
         return result, before
+
+    def test_settlement_after_scratch_reset_keeps_exact_result_receipts(self):
+        payload, _ = self.fixture(light=True)
+        task = payload["task"]
+        work = Path(records.scratch_workspace(self.root, task["request_id"])["scratch_dir"])
+        logical = work / "original.json"
+        self.source.rename(logical)
+        initial = records.digest(logical.read_bytes())
+        pm = "codex:settlement-recovery"
+        task_pool.register(self.root, pm, str(logical), initial, None)
+        shutil.rmtree(work)
+        self.assertFalse(logical.exists())
+
+        verification = Path(records.scratch_workspace(self.root, "settlement-result")["scratch_dir"])
+        self.accepted = self.accepted.rename(verification / self.accepted.name)
+        self.evidence = self.evidence.rename(verification / self.evidence.name)
+        accepted, evidence = self.accepted.read_bytes(), self.evidence.read_bytes()
+        command = [*PYTHON, str(PACK / "lib/task_graph_cli.py"), "update", "--root", str(self.root),
+                   "--input", str(logical), "--expect-sha256", initial, "--patch", "-"]
+        self_reference = self.settlement_patch(task)
+        self_reference["tasks"]["api"]["settle"]["verification"][0]["evidence"] = {
+            "path": str(logical), "sha256": initial,
+        }
+        rejected = subprocess.run(command, input=json.dumps(self_reference), capture_output=True, text=True, timeout=60)
+        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("physically independent", rejected.stderr)
+        self.assertEqual(initial, records.digest(records.read_record(logical)))
+        settled = subprocess.run(command, input=json.dumps(self.settlement_patch(task)), capture_output=True,
+                                 text=True, timeout=60)
+        self.assertEqual(0, settled.returncode, settled.stdout + settled.stderr)
+        shutil.rmtree(verification)
+        self.assertEqual((accepted, evidence), (records.read_record(self.accepted), records.read_record(self.evidence)))
+        view = task_pool.view(self.root, pm, path=str(logical), query=None, capacity=None)
+        self.assertEqual([], view["errors"])
+        row, = view["tasks"]
+        self.assertEqual(("RESULT_VERIFIED", False), (row["state"], row["active"]))
+        self.assertEqual(json.loads(settled.stdout)["sha256"], records.digest(records.read_record(logical)))
 
     def test_both_result_types_settle_full_and_light_release_only_owned_activity(self):
         for kind in ("read_only", "evidence"):

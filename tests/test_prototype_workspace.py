@@ -19,12 +19,14 @@ from unittest import mock
 from urllib.parse import quote
 
 from lib.documents import validate_prototype_workspace as validator_module
+from lib.documents.prototype_templates import resolve_resources
 
 
 PACK = Path(__file__).resolve().parents[1]
 VALIDATOR = PACK / "lib/documents/validate_prototype_workspace.py"
 TEMPLATE_ROOT = PACK / "templates/prototype"
 PROTOTYPE_RELATIVE = Path("docs/standards/prototype")
+NEW_PAGE_TEMPLATE_NAMES = ("page.html", "prototype.css")
 MANDATORY_SECTIONS = (
     "purpose",
     "navigation",
@@ -478,36 +480,78 @@ class PrototypeWorkspaceValidatorTest(unittest.TestCase):
             self.assertNotIn("data-contract-section", attrs,
                              "真实五段由当前child投影，工具模板不能复制一份业务契约")
 
-    def test_new_page_template_passes_existing_validator_without_mutation(self) -> None:
-        """两种显示模式都兼容现有路径／控件／契约校验，不为模板变化增加验证门禁。"""
-        for mode in ("responsive", "fixed"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory(
-                prefix="prototype-template-shell-"
-            ) as temporary:
-                project = write_valid_project(Path(temporary))
-                shutil.copy2(TEMPLATE_ROOT / "page.html", self.page(project))
-                shutil.copy2(TEMPLATE_ROOT / "prototype.css", self.prototype(project) / "prototype.css")
-                # 明确移除业务目录索引并不复制通用工具，验证新页的真实standalone合同；
-                # 旧validate_workspace严格入口仍由其余原场景单独保护。
-                (self.prototype(project) / "index.html").unlink()
-                if mode == "fixed":
-                    # 按模板声明的扩展点切换为一个测试窗口，不把该尺寸写成项目默认规范。
-                    self.replace_once(self.page(project), 'data-prototype-display="responsive"',
-                                      'data-prototype-display="fixed"')
-                    self.replace_once(self.page(project), '<div class="prototype-frame">',
-                                      '<div class="prototype-frame" '
-                                      'style="--prototype-frame-width: 1200px; '
-                                      '--prototype-frame-height: 800px;">')
-                    self.replace_once(self.page(project), 'aria-label="当前页面原型">',
-                                      'aria-label="当前页面原型" tabindex="0">')
-                    # 校验器只做结构静态验证；同步夹具描述也不能替代真实任务的语义审查。
-                    self.replace_once(self.page(project), '· 响应式内容区 ·',
-                                      '· 固定预览：1200 × 800 CSS px ·')
-                before = tree_snapshot(project)
-                result = validator_module.validate_workspace(project.resolve(), PROTOTYPE_RELATIVE.as_posix(),
-                    standalone=True, pages=["settings.html"], adapter="project.yaml")
-                self.assertEqual(1, len(result["pages"]))
-                self.assertEqual(before, tree_snapshot(project))
+    def test_new_pages_share_one_template_pair_and_keep_project_styles_and_sources(self) -> None:
+        """两个物理项目使用同一版本新页起点，各自交付时继续使用原静态路径。"""
+        with tempfile.TemporaryDirectory(prefix="prototype-template-projects-") as temporary:
+            fixture = Path(temporary).resolve()
+            home = fixture / "isolated-home"
+            home.mkdir()
+            assets = {name: (TEMPLATE_ROOT / name).read_bytes() for name in NEW_PAGE_TEMPLATE_NAMES}
+            version = (PACK / "product/PLUGIN_VERSION").read_text(encoding="ascii").strip()
+            published = resolve_resources("templates", "prototype", version, assets, provision=True, home=home)
+            first_project = None
+            for mode in ("responsive", "fixed"):
+                with self.subTest(mode=mode):
+                    project = write_valid_project(fixture / mode)
+                    receipt = resolve_resources("templates", "prototype", version, assets, provision=False, home=home)
+                    self.assertEqual(published, receipt)
+                    page_template = Path(receipt["assets"]["page.html"]["path"])
+                    css_template = Path(receipt["assets"]["prototype.css"]["path"])
+                    self.page(project).write_bytes(page_template.read_bytes())
+                    local_css = self.prototype(project) / "prototype.css"
+                    if mode == "responsive":
+                        # 设计入口已有兼容 CSS 时保留项目版本，而非改为全局绝对依赖。
+                        expected_css = css_template.read_bytes() + b"\n/* project-specific responsive style */\n"
+                        local_css.write_bytes(expected_css)
+                    else:
+                        local_css.unlink()
+                        expected_css = css_template.read_bytes()
+                        local_css.write_bytes(expected_css)
+
+                    # 明确移除业务索引并保留相对 CSS；工具壳和旧工作区由原场景验证。
+                    (self.prototype(project) / "index.html").unlink()
+                    self.replace_once(self.page(project), "<title>页面原型</title>",
+                                      f"<title>{mode} project title</title>")
+                    if mode == "fixed":
+                        self.replace_once(self.page(project), 'data-prototype-display="responsive"',
+                                          'data-prototype-display="fixed"')
+                        self.replace_once(self.page(project), '<div class="prototype-frame">',
+                                          '<div class="prototype-frame" '
+                                          'style="--prototype-frame-width: 1200px; '
+                                          '--prototype-frame-height: 800px;">')
+                        self.replace_once(self.page(project), 'aria-label="当前页面原型">',
+                                          'aria-label="当前页面原型" tabindex="0">')
+                        self.replace_once(self.page(project), '· 响应式内容区 ·',
+                                          '· 固定预览：1200 × 800 CSS px ·')
+                    before = tree_snapshot(project)
+                    result = validator_module.validate_workspace(
+                        project, PROTOTYPE_RELATIVE.as_posix(),
+                        standalone=True, pages=["settings.html"], adapter="project.yaml",
+                    )
+                    self.assertEqual(1, len(result["pages"]))
+                    self.assertEqual(expected_css, local_css.read_bytes())
+                    self.assertEqual(before, tree_snapshot(project))
+                    if first_project is None:
+                        first_project = (project, before)
+                    else:
+                        self.assertEqual(first_project[1], tree_snapshot(first_project[0]))
+            for name, asset in published["assets"].items():
+                self.assertEqual(assets[name], Path(asset["path"]).read_bytes())
+
+    def test_template_versions_and_changed_pairs_have_distinct_locations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prototype-template-versions-") as temporary:
+            home = Path(temporary).resolve()
+            initial = {name: (TEMPLATE_ROOT / name).read_bytes() for name in NEW_PAGE_TEMPLATE_NAMES}
+            changed = {**initial, "prototype.css": initial["prototype.css"] + b"\n/* changed pair */\n"}
+            prior = resolve_resources("templates", "prototype", "3.1.3", initial, provision=True, home=home)
+            new_version = resolve_resources("templates", "prototype", "3.1.4", initial, provision=True, home=home)
+            candidate = resolve_resources("templates", "prototype", "3.1.4", changed, provision=True, home=home)
+            self.assertEqual(prior["sha256"], new_version["sha256"])
+            self.assertNotEqual(new_version["sha256"], candidate["sha256"])
+            for name in NEW_PAGE_TEMPLATE_NAMES:
+                paths = {receipt["assets"][name]["path"] for receipt in (prior, new_version, candidate)}
+                self.assertEqual(3, len(paths))
+            self.assertEqual(prior, resolve_resources("templates", "prototype", "3.1.3", initial, provision=False, home=home))
 
     def test_minimal_valid_workspace_passes_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prototype-valid-") as temporary:

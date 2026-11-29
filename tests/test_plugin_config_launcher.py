@@ -103,6 +103,79 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.assertEqual((code, response["code"]), (2, "preparation_confirmation_required"))
         self.assertFalse(self.root.exists())
 
+    def run_at_isolated_home(self, *args, invoke=None):
+        return launcher.run([*args, "--host", "codex", "--project", str(self.project), "--home", str(self.home)],
+                            descriptor_path=self.descriptor, invoke=invoke or self.fake_command)
+
+    def test_verified_legacy_inventory_stays_readable_and_retries_without_copying_runtime(self):
+        legacy = self.home / ".local/share/agent-workflow/components/native-agent-config"
+        storage = self.home / ".xy-workflow"
+        current = storage / "components/native-agent-config"
+        old_target = store.prepare(legacy, self.data, self.artifact)
+        old_state = legacy / "state/codex" / self.version / "source-legacy" / "console"
+        old_state.mkdir(parents=True)
+        (old_state / "connection.json").write_text("isolated legacy connection sentinel")
+        (old_state / "launch.lock").touch()
+        before = self.snapshot()
+
+        for action in ("status", "doctor"):
+            result, code = self.run_at_isolated_home(action)
+            self.assertEqual((0, "stopped"), (code, result["state"]), result)
+            self.assertIn("legacy_inventory_migration_available", result["diagnostics"])
+            self.assertEqual(str(old_target / "scripts/agent_config.sh"), self.calls[-1][0][1])
+        result, code = self.run_at_isolated_home("open")
+        self.assertEqual((2, "preparation_required"), (code, result["state"]))
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse(storage.exists())
+
+        original_replace = os.replace
+        def interrupt(source, destination, *args, **kwargs):
+            if Path(destination) == current / "registry.json":
+                raise OSError(errno.ENOSPC, "fixture interruption")
+            return original_replace(source, destination, *args, **kwargs)
+        with patch.object(os, "replace", side_effect=interrupt):
+            result, code = self.run_at_isolated_home("open", "--prepare", "--no-browser")
+        self.assertEqual((1, "component_command_failed"), (code, result["code"]))
+        self.assertFalse((current / "registry.json").exists())
+        target = current / "versions" / store.directory_name(self.data)
+        inode = target.stat().st_ino
+
+        result, code = self.run_at_isolated_home("open", "--prepare", "--no-browser")
+        self.assertEqual((0, "ready"), (code, result["state"]), result)
+        self.assertEqual(target, store.installed(current, self.data))
+        self.assertEqual(inode, target.stat().st_ino)
+        command = self.calls[-1][0]
+        source = str(ROOT.resolve())
+        self.assertEqual(source, command[command.index("--preparation-source") + 1])
+        stamp = "source-" + hashlib.sha256(source.encode()).hexdigest()
+        state = storage / "state/native-agent-config/codex" / self.version / stamp
+        self.assertEqual(str(state), command[command.index("--data-dir") + 1])
+        self.assertEqual(0o700, stat.S_IMODE(state.stat().st_mode))
+        self.assertEqual([], list(state.iterdir()))  # 连接及锁由独立组件按正常握手创建。
+        self.assertFalse((current / "state").exists())
+        self.assertEqual(0o700, stat.S_IMODE(storage.stat().st_mode))
+        after = self.snapshot()
+        relative_legacy = legacy.relative_to(self.base).as_posix()
+        self.assertEqual({name: value for name, value in before.items() if name.startswith(relative_legacy)},
+                         {name: value for name, value in after.items() if name.startswith(relative_legacy)})
+
+    def test_same_version_independently_valid_legacy_inventory_conflict_is_readonly(self):
+        legacy = self.home / ".local/share/agent-workflow/components/native-agent-config"
+        current = self.home / ".xy-workflow/components/native-agent-config"
+        store.prepare(legacy, self.data, self.artifact)
+        other = self.base / "other-release.zip"
+        other.write_bytes(self.artifact.read_bytes())
+        with zipfile.ZipFile(other, "a") as archive:
+            archive.comment = b"same version with a distinct archive digest"
+        data = {**self.data, "artifact": {**self.data["artifact"], "sha256": hashlib.sha256(other.read_bytes()).hexdigest()}}
+        store.prepare(current, data, other)
+        before = self.snapshot()
+        for action in ("status", "doctor"):
+            result, code = self.run_at_isolated_home(action)
+            self.assertEqual((1, "legacy_inventory_conflict"), (code, result["code"]))
+        self.assertFalse(self.calls)
+        self.assertEqual(before, self.snapshot())
+
     def test_public_receipt_only_projects_documented_preparation_fields(self):
         args = launcher.arguments(["open", "--host", "codex"])
         response = launcher.receipt(args, self.data, "ready", "ready")

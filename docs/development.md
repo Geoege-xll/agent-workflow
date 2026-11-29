@@ -100,6 +100,16 @@ Codex 七角色的完整原生定义只由同源角色生成到插件非发现�
 
 反馈入口复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。历史`prepare`及feedback2／3／4继续按原协议只读消费，不替代当前`prepare-delivery → open`路线；`validate`严格复核来源后输出精简修订输入，不产生需求或批准。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
 
+## 任务池持久恢复
+
+三端同一运行账户使用 `~/.xy-workflow/task-pools/`。项目目录按物理路径定位，并核对该路径当前文件系统节点。PM 槽包含宿主和会话身份摘要。验证可以在可信启动环境设置 `AWF_TASK_POOL_STATE_HOME`，指向预先创建的私有绝对目录。它适用于当前进程和继承环境的子进程。
+
+`task_pool_cli.py recover --root <project-root> --pm-id <host:session>` 可在旧临时目录仍完整时检查并迁移该 PM 的 3.1.3 登记。常规只读查询不会迁移。已接受的原索引与原文件仍留在原位。确实在临时交接目录的原件启用新持久权威，其他已登记原件继续由原位置提供。缺失或冲突的登记项保留占用并阻断准入，恢复源后重新运行同一命令。完整旧登记在迁移前已被系统清理时，必须依靠另外留存的真实原件与登记资料核对，不能根据空目录重造历史。
+
+派发回执内的 `target.record` 仍是精确任务定位，可直接用于原有 task、update、bind 和收口。对临时原件，查询返回的 `storage_path` 可定位核验用的当前权威字节。直接编辑旧文件或持久文件会绕开协议。现有 update 按原定位和期望 SHA 执行，且后续交接仍需真实宿主创建与绑定证据。领取后若原回包丢失，用 `claim-receipt --record <record> --request-id <request> --task-id <task>` 加当前项目与 PM 参数重取仍在途的原回执。仍在途的 3.1.3 原回执可以显式提供给 `recover --receipt <path>` 核对和保全。
+
+现有 scratch 清理检查继续复核登记、当前收口和明确引用的证据。验证日志及交付原件仍按验收合同留存。隔离验收可清理专用可重建临时文件，再由新进程复核持久池中的状态及字节，不使用实际用户池。
+
 ## 验证与证据
 
 指定计划可独立做只读机械校验，无需 `PROJECT.md` 或项目配置；路径相对实际项目根，也可使用根内绝对路径：

@@ -159,6 +159,31 @@ class PluginWorkflowContractTest(unittest.TestCase):
                                              (root / "skills" / skill / reference.relative_to(original.parent)).read_bytes())
                 self.assertEqual([], policy.validate_business_confirmation_pack(root, host))
 
+    def test_native_start_routes_and_packaged_guide_use_current_sources(self):
+        version = (PACK / "product/PLUGIN_VERSION").read_text(encoding="ascii").strip()
+        guide_source = (PACK / "plugins/PLUGIN.md").read_bytes()
+        for host, root in self.installed.items():
+            with self.subTest(host=host):
+                guide = (root / "PLUGIN.md").read_bytes()
+                self.assertTrue(guide.startswith(f"# xy-workflow {version}\n\n本包为 `xy-workflow {version}`".encode()))
+                self.assertEqual(guide, (root / "README.md").read_bytes())
+                sources = json.loads((root / "sources.json").read_bytes())
+                projection = sources["projections"]["PLUGIN.md"]
+                self.assertEqual(hashlib.sha256(guide_source).hexdigest(), projection["source_sha256"])
+                self.assertEqual(hashlib.sha256(guide).hexdigest(), projection["projection_sha256"])
+                self.assertEqual(hashlib.sha256((root / "product/PLUGIN_VERSION").read_bytes()).hexdigest(),
+                                 projection["dependencies"]["product/PLUGIN_VERSION"])
+
+        claude = self.installed["claude"]
+        pm = (claude / "agents/pm.md").read_text(encoding="utf-8")
+        self.assertEqual(1, pm.count("Use `skills/xy-workflow/SKILL.md`"))
+        self.assertIn("If invoked as a Worker", pm)
+        agy = self.installed["antigravity"]
+        rules = (agy / "rules/AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("pool handoff", rules)
+        self.assertIn("dispatch_marker", rules)
+        self.assertNotIn("read_file", rules)
+
     def test_selected_skill_consumers_preserve_native_workflow_boundaries(self):
         """消费已构建三端的真实接入文字，锁定自动/显式入口与默认原型权限边界。"""
         for host, root in self.installed.items():

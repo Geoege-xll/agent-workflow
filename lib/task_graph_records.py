@@ -82,8 +82,24 @@ def decode(body: bytes | str) -> Any:
     return json.loads(text, object_pairs_hook=_unique_object)
 
 
-def read_record(path: Path) -> bytes:
-    body = read_file(path.absolute())
+def record_path(path: Path, *, root: Path | None = None) -> Path:
+    """获取当前权威的物理定位；调用方仍用原定位标识任务和回执。"""
+    from lib.task_pool import record_storage
+
+    return record_storage(path.absolute(), root=root)
+
+
+def same_record(left: Path, right: Path) -> bool:
+    if str(left) == str(right):
+        return True
+    try:
+        return record_path(left).samefile(record_path(right))
+    except FileNotFoundError:
+        return False
+
+
+def read_record(path: Path, *, root: Path | None = None) -> bytes:
+    body = read_file(record_path(path, root=root))
     if body is None:
         raise TaskGraphError(f"missing record: {path}")
     return body
@@ -127,10 +143,15 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
     手工编辑应暂停此文件的自动更新。已检测冲突拒写，但非协作写者在最后检查
     与替换间的竞态不在保证范围内，也不承诺文件系统断电后的事务持久性。
     """
-    path = path.absolute()
-    initial = read_file(path)  # 取锁前也先核对记录节点，成员登记与所有旧 CAS 使用相同的目录锁。
+    from lib.task_pool import original_locator, published_record_path
     from lib.shared_solution_records import publication
-    with publication(path, initial, body):
+
+    logical = original_locator(path.absolute(), root=root)
+    path = published_record_path(logical, root=root)
+    initial = read_file(path)
+    with publication(logical, initial, body, physical=path):
+        if published_record_path(logical, root=root) != path:
+            raise TaskGraphError(f"record authority changed during publication: {logical}")
         before = read_file(path)
         actual = "missing" if before is None else digest(before)
         if expected != actual:
@@ -174,7 +195,7 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                         policy.guard_public_update(older, {"set": newer})
         validate_new_settlement_sources(path, before, body, read=read_record, decode=decode)
         from lib.foundation_qa import validate_publication
-        validate_publication(path, before, body, root=root)
+        validate_publication(logical, before, body, root=root)
         if task_update:
             proofs = {key: ops["rework_from_qa"] for key, ops in task_update.get("tasks", {}).items()
                       if "rework_from_qa" in ops}
@@ -188,6 +209,10 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                         return_writer_for_rework(original, copy.deepcopy(task), proofs[task["id"]], root=root)
 
         recheck_visual_publication(before, body, root)
+        if root is not None and task_update and before is not None:
+            from lib.task_pool import preserve_receipts
+
+            preserve_receipts(root, logical, decode(body), decode(before))
         mode = identity[2] if identity else 0o600
         descriptor, raw = tempfile.mkstemp(prefix=f".{path.name}.workflow-", dir=path.parent)
         temporary = Path(raw)
@@ -200,6 +225,9 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
             if read_file(path) != before or (identity is not None and _identity(path) != identity):
                 raise TaskGraphError(f"record changed before publication: {path}")
             os.replace(temporary, path)
+            if logical != path:
+                with _scratch_directory(path.parent) as parent:
+                    os.fsync(parent)
         finally:
             temporary.unlink(missing_ok=True)
     return True
@@ -768,6 +796,43 @@ def scratch_workspace(root: Path, request_id: str | None = None, *, handoff: Han
     }
 
 
+def write_scratch_receipt(
+    root: Path, request_id: str, destination: str, body: bytes, *, handoff: HandoffPolicy = SYSTEM_HANDOFF,
+) -> None:
+    """Atomically create a new JSON receipt in this request's existing physical scratch slot."""
+    import secrets
+    from lib.task_pool import published_record_path
+
+    base = handoff.current_base(root)
+    expected_slot = _validated_scratch_slot(request_id)
+    path = Path(destination)
+    if not path.is_absolute() or str(path) != destination or not path.is_relative_to(base):
+        raise TaskGraphError("receipt must be an absolute physical request scratch path")
+    parts = path.relative_to(base).parts
+    if (len(parts) != 2 or parts[0] != expected_slot
+            or path.suffix != ".json" or path.name.startswith(".")):
+        raise TaskGraphError("receipt must be a new .json file directly in the selected request scratch slot")
+
+    with _scratch_base_directory(base) as parent, _scratch_directory(expected_slot, parent=parent) as slot:
+        directory_info = os.fstat(slot)
+        if directory_info.st_uid != os.getuid() or stat.S_IMODE(directory_info.st_mode) & 0o077:
+            raise TaskGraphError("receipt requires a private request scratch slot owned by the current user")
+        if published_record_path(path, root=root) != path:
+            raise TaskGraphError("receipt path is reserved by a registered durable original")
+        temporary = ".receipt-" + secrets.token_hex(12)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(temporary, flags, 0o600, dir_fd=slot)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Exclusive publication keeps an existing receipt or other request file untouched.
+            os.link(temporary, path.name, src_dir_fd=slot, dst_dir_fd=slot, follow_symlinks=False)
+        finally:
+            os.unlink(temporary, dir_fd=slot)
+
+
 SCRATCH_SAMPLE_LIMIT = 20
 
 
@@ -1059,4 +1124,3 @@ def cleanup_scratch(root: Path, request_id: str | None = None, *, remove_all: bo
             return {**report, "status": "applied", "cleaned": exists}
     except (OSError, ValueError) as exc:
         raise ScratchCleanupError(exc, report) from exc
-

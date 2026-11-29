@@ -10,13 +10,15 @@ if not __package__:
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 from lib import task_graph_records as records, task_pool
-from lib.agent_continuation import HOSTS
+from lib.agent_continuation import HOSTS, validate_reference
 from lib.dispatch_admission_cli import _project_directory
-from lib.hosts.factory import dispatch_policy, packaged_host
+from lib.hosts.factory import dispatch_policy, handoff_policy, packaged_host
+from lib.safe_text import read_file
 from lib.task_graph import TaskGraphError
 
 
@@ -30,12 +32,86 @@ def _capacity(args) -> dict | None:
     return result
 
 
+_OBSERVED_TASK_FIELDS = (
+    "record", "request_id", "task_id", "agent_alias", "sha256", "state", "active",
+    "agent_ref", "agent_retired", "task_revision", "revision_acknowledged", "revision_result_recorded",
+)
+_ADMISSION_SLOT_FIELDS = (
+    "active_subagents", "active_writers", "unbound_claims", "remaining_subagent_slots", "remaining_writer_slots",
+)
+
+
+def _pool_view(root: Path, args) -> dict:
+    capacity = _capacity(args)
+    if args.display == "full":
+        if args.request_id is not None or args.receipt is not None or args.known_fingerprint is not None:
+            raise TaskGraphError("request-id, receipt and known-fingerprint require --display concise")
+        return task_pool.view(root, args.pm_id, path=args.record, query=args.query, capacity=capacity)
+    if args.request_id is None or args.receipt is None:
+        raise TaskGraphError("--display concise requires --request-id and a new --receipt in that request scratch")
+    if args.known_fingerprint is not None and not re.fullmatch(r"[a-f0-9]{64}", args.known_fingerprint):
+        raise TaskGraphError("known-fingerprint must be a lowercase SHA-256")
+
+    plugin_root = Path(__file__).resolve().parents[1]
+    source_body = read_file(plugin_root / "sources.json")
+    if source_body is None:
+        raise TaskGraphError("--display concise requires the packaged workflow helper; use full view in a source checkout")
+    source = json.loads(source_body)
+    if not isinstance(source, dict):
+        raise TaskGraphError("invalid packaged workflow source manifest")
+    host = packaged_host(plugin_root, provenance=source)
+    pm_host, _, native_pm = args.pm_id.partition(":")
+    if pm_host != host:
+        raise TaskGraphError("observation receipt requires the PM identity of the packaged host")
+    validate_reference({"host": pm_host, "agent_id": native_pm}, "observation PM identity")
+    result = task_pool.view(root, args.pm_id, path=args.record, query=args.query, capacity=capacity)
+    body = (json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    raw_digest = records.digest(body)
+    scope = {"host": host, "project": str(root), "pm_id": args.pm_id, "request_id": args.request_id,
+             "record": args.record, "query": args.query, "capacity": capacity}
+    project_identity = root.stat()
+    fingerprint = records.digest(json.dumps(
+        {"schema_version": 1, "scope": scope, "receipt_sha256": raw_digest,
+         "project_node": [project_identity.st_dev, project_identity.st_ino],
+         "plugin_root": str(plugin_root),
+         "plugin_version": source["plugin_version"], "sources_sha256": records.digest(source_body)},
+        ensure_ascii=False, sort_keys=True,
+    ).encode("utf-8"))
+    task_pool.write_observation_receipt(root, args.pm_id, args.request_id, args.receipt, body,
+                                        handoff=handoff_policy(host))
+    metadata = {"fingerprint": fingerprint, "receipt": {"path": args.receipt, "sha256": raw_digest, "exit_code": 0}}
+
+    if result["errors"]:
+        return {**result, **metadata, "status": "diagnostics", "scope": scope}
+    if args.known_fingerprint == fingerprint:
+        return {"schema_version": 1, "status": "unchanged", **metadata}
+    observed_scope = {"host": host}
+    if capacity is not None:
+        observed_scope["host_available_subagents"] = capacity["host_available_subagents"]
+    concise = {"schema_version": 1, "status": "observed", **metadata,
+               "scope": observed_scope,
+               "registered_records": result["registered_records"],
+               "tasks": [{key: row[key] for key in _OBSERVED_TASK_FIELDS if row.get(key) is not None}
+                         for row in result["tasks"]]}
+    if "admission" in result:
+        admission = result["admission"]
+        concise["admission"] = {**{key: admission[key] for key in _ADMISSION_SLOT_FIELDS},
+                                "candidate_count": len(admission["candidates"]),
+                                "waiting_count": len(admission["waiting"])}
+    return concise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", required=True, help="当前项目的绝对物理根")
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
+    recover = sub.add_parser("recover", parents=[common], help="核对并持久恢复原登记，不领取任务")
+    recover.add_argument("--receipt", type=Path, help="可选的仍在途的 3.1.3 原领取回执")
+    replay = sub.add_parser("claim-receipt", parents=[common], help="取回尚未绑定的原领取回执")
+    for field in ("record", "request-id", "task-id"):
+        replay.add_argument("--" + field, required=True)
     reg = sub.add_parser("register", parents=[common], help="登记一份原图或 Light 单包；可用最新 SHA 显式扩员")
     reg.add_argument("--title", help="可选短标题，最多 120 字")
     archive = sub.add_parser("archive", parents=[common], help="解除已全部终结的原记录登记，保留原件")
@@ -50,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     view = sub.add_parser("view", aliases=["status"], parents=[common], help="读取当前原件，查看记录与任务")
     view.add_argument("--query", help="标题、目标、请求、任务 ID 或别名关键字")
     view.add_argument("--record", help="只显示所选记录中的任务")
+    view.add_argument("--display", choices=("full", "concise"), default="full",
+                      help="concise 返回模型观察并保存原格式回执")
+    view.add_argument("--request-id", help="concise 所用回执目录对应的当前 PM 已登记请求")
+    view.add_argument("--receipt", help="在现有请求临时目录保存原格式回执的绝对新文件路径")
+    view.add_argument("--known-fingerprint", help="当前实例仍完整掌握的同范围上次观察 SHA-256")
     release = sub.add_parser("release", parents=[common], help="用原领取回执与宿主结果保留或释放名额")
     release.add_argument("--receipt", type=Path, required=True)
     release.add_argument("--outcome", choices=["definitely_not_created", "unknown"], required=True)
@@ -77,7 +158,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = _project_directory(args.root)
         if args.command in ("view", "status"):
-            result = task_pool.view(root, args.pm_id, path=args.record, query=args.query, capacity=_capacity(args))
+            result = _pool_view(root, args)
+        elif args.command == "recover":
+            receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
+            result = task_pool.recover(root, args.pm_id, receipt)
+        elif args.command == "claim-receipt":
+            result = task_pool.claim_receipt(root, args.pm_id, {"record": args.record, "request_id": args.request_id,
+                                                              "task_id": args.task_id})
         elif args.command == "register":
             result = task_pool.register(root, args.pm_id, args.record, args.expect_sha256, args.title)
         elif args.command == "archive":
@@ -125,7 +212,10 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    compact_success = (args.command in ("view", "status") and args.display == "concise"
+                       and result["status"] in ("observed", "unchanged"))
+    separators = (",", ":") if compact_success else None
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=separators))
     return 0
 
 

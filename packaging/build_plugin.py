@@ -362,18 +362,12 @@ def render_main_context(body: bytes, host: str, envelope_source: str) -> bytes:
     if host == "antigravity":
         # AGY 始终加载 rules/AGENTS.md。明确只有配置维护依赖显式调用，
         # 否则宿主容易把通用开头理解成业务开发必须先由用户手动调用 Skill。
-        body = body.replace(b"Use the host's actual Skill invocation event or a complete command",
-                            b"For maintenance, require the host's actual Skill invocation event or a complete command")
         body = body.replace(b"**Delegated work.**", (
-            "用户用自然语言要求实现、制作设计交付物或独立 QA 时，主会话即进入 xy-workflow。"
-            "同一当前范围内的明确授权继续有效。依照既有 Light/Full 门禁，只就缺失的实质决定提问，"
-            "无需用户再次要求启动工作流或派发。需要交接原件时，先通过本包 task_graph_cli.py scratch "
-            "取得当前项目 .awf/agy-requests 下的 scratch_dir，用原生 write_file 写完整包，再用本包 task_pool_cli.py "
-            "claim --register 领取；把实际包路径交给工作者原生 read_file。PM 按职责调用原生 invoke_subagent，"
-            "将本次领取的 dispatch_marker 单独放入初始 Prompt，并用真实子会话回执完成绑定。"
-            "回执缺失或被拒时，保留占用并报告阻塞；PM 不得接手该实例的工作或宣称独立 QA 通过。"
-            "用户明确点名 PM 本人实施当前范围时沿用原有实施者例外；独立 QA 仍须真实 Reviewer。"
-            "保留宿主权限、纯讨论和显式维护分支。"
+            "自然语言委托开发、设计交付或独立 QA 即进入 xy-workflow。"
+            "同范围明确授权继续有效，独立 QA 仍须真实 Reviewer；保留纯讨论和显式维护。\n"
+            "请按宿主派发说明使用 pool handoff 的当前完整 Prompt，"
+            "以原样 dispatch_marker 调用原生 invoke_subagent 并绑定真实回执。\n\n"
+            "**Delegated work.**"
         ).encode("utf-8"))
     return render_maintenance_route(body, host).replace(b"@BUSINESS_ADAPTER@", envelope_source.encode("ascii"))
 
@@ -464,6 +458,16 @@ def render_codex_native_template(role: str, body: bytes, constraints: bytes,
     fields = {"name": role, "description": description, "developer_instructions": instructions}
     return description, ("\n".join(key + " = " + json.dumps(value, ensure_ascii=False)
                                    for key, value in fields.items()) + "\n").encode("utf-8")
+
+
+def render_plugin_guide(body: bytes, version: str) -> bytes:
+    """只同步用户可见的标题与当前版本声明，保留原安装说明和历史版本文字。"""
+    header = re.match(rb"\A# xy-workflow ([^\s]+)\n\n" + "本包为 `xy-workflow ".encode("utf-8")
+                      + rb"\1`", body)
+    if header is None:
+        raise ValueError("plugin guide must start with consistent version declarations")
+    new_header = header[0].replace(header[1], version.encode("ascii"))
+    return new_header + body[header.end():]
 
 
 def payload(source: Path, host: str) -> dict[str, bytes]:
@@ -571,7 +575,14 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
     }
     copy("plugins/PLUGIN.md", "PLUGIN.md")
     copy("plugins/INSTALL.md", "INSTALL.md")
-    result["README.md"] = result["PLUGIN.md"]
+    guide = render_plugin_guide(result["PLUGIN.md"], version)
+    for target in ("PLUGIN.md", "README.md"):
+        result[target] = guide
+        projections[target] = {
+            "source": "plugins/PLUGIN.md", "transform": "plugin-guide-version-v1",
+            "source_sha256": source_files["plugins/PLUGIN.md"], "projection_sha256": digest(guide),
+            "dependencies": {"product/PLUGIN_VERSION": source_files["product/PLUGIN_VERSION"]},
+        }
     # 完整适配仍随包交付给独立实例，原生角色也保留其权限边界。核心 Skill
     # 只引用本宿主的适配文件；通过来源记录可核对链接实际指向的包内字节。
     envelope_source = profile["resource_context_source"]

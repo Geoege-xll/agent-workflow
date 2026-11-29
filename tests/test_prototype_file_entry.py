@@ -5,6 +5,7 @@ import os
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,7 +14,7 @@ from lib.documents import prototype_review as review
 from lib.documents import validate_prototype_workspace as workspace
 from lib.documents.prototype_targets import inject_source_targets, capture_targets
 from tests.test_prototype_live import live_fixture
-from tests.test_prototype_workspace import tree_snapshot
+from tests.test_prototype_workspace import bind_requirement_documents, tree_snapshot, write_valid_project
 
 
 class PrototypeFileEntryTest(unittest.TestCase):
@@ -23,6 +24,78 @@ class PrototypeFileEntryTest(unittest.TestCase):
 
     def prepare(self, pages=None):
         return entry.prepare_delivery(self.project, "project.yaml", pages or [self.page], data_dir=self.data)
+
+    def test_historical_mount_and_live_reference_use_their_own_verified_data(self):
+        from lib.documents.prototype_feedback import validate_feedback
+        from lib.documents.prototype_live import capture_live, register_live
+        from lib.documents.prototype_service import open_service, service_status, stop_service
+        from urllib.request import urlopen
+
+        with tempfile.TemporaryDirectory(prefix="prototype-old-mount-") as directory:
+            base = Path(directory).resolve()
+            project = write_valid_project(base / "project").resolve()
+            bind_requirement_documents(project)
+            page = project / self.page
+            page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>"))
+            legacy = base / "legacy-review-root"
+            current = base / "home" / ".xy-workflow" / "prototype-reviews"
+            args = (project, "project.yaml", "docs/plans/settings.md", "preserved-history", [self.page])
+            # 3.1.3 与当前候选格式5使用同一工具资产闭包，版本仍参与内容身份。
+            _, old_assets = review.capture_tool(format_version=5)
+            version = b"3.1.3\n"
+            old_assets["tool/version.txt"] = version
+            old_tool = {"version": "3.1.3", "payload_sha256": review._payload(
+                version, {name: old_assets["tool/" + name] for name in review.LIVE_TOOL_ASSETS}, format_version=5)}
+            with mock.patch.object(review, "capture_tool", return_value=(old_tool, old_assets)):
+                entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=legacy)
+            old_context, _, _, _ = capture_live(*args, tool=old_tool)
+            register_live(project, old_context, data_dir=legacy)
+            value = {"schema_version": 5, "review": {key: old_context[key] for key in ("request_id", "review_id")},
+                     "anchors": [], "items": []}
+            mount = page.parent / entry.MOUNT
+            old_link = os.readlink(mount)
+
+            with (mock.patch.object(review, "default_data_dir", return_value=current),
+                  mock.patch.object(review, "legacy_data_dir", return_value=legacy)):
+                source_fd = workspace._open_root(page.parent, "历史交付路径")
+                try:
+                    catalog = entry.verify_mount(source_fd, project, str(Path(self.page).parent), expected_data_dir=legacy)
+                finally:
+                    os.close(source_fd)
+                self.assertEqual(old_tool, catalog["tool"])
+                self.assertEqual([self.page], [row["path"] for row in catalog["pages"]])
+                old_assets_path = Path(old_link) / "assets"
+                self.assertEqual(version, (old_assets_path / "version.txt").read_bytes())
+                old_tool_root = old_assets_path.resolve()
+                self.assertEqual("current", validate_feedback(project, "project.yaml", value)["status"])
+                self.assertEqual("stopped", service_status(project, args[3])["status"])
+                self.assertFalse(current.exists())
+                with self.assertRaises(entry.PreparationError):
+                    entry.require_prepared(project, "project.yaml", [self.page], data_dir=current)
+                with self.assertRaises(ValueError):
+                    validate_feedback(project, "project.yaml", value, data_dir=current)
+                with self.assertRaisesRegex(entry.PreparationError, "工具版本已更新"):
+                    entry.require_prepared(project, "project.yaml", [self.page])
+                entry.prepare_delivery(project, "project.yaml", [self.page])
+                catalog, saved_root = entry.prepared_delivery(project, "project.yaml", [self.page])
+                self.assertEqual(legacy, saved_root)
+                self.assertNotEqual(old_tool, catalog["tool"])
+                self.assertEqual(version, (old_tool_root / "version.txt").read_bytes())
+                try:
+                    opened = open_service(*args)
+                    self.assertEqual("ready", service_status(project, args[3])["status"])
+                    with urlopen(opened["http_delivery_url"], timeout=3) as result:
+                        self.assertEqual(200, result.status)
+                    self.assertTrue(open_service(*args)["reused"])
+                    self.assertEqual("current", validate_feedback(project, "project.yaml", value)["status"])
+                finally:
+                    stop_service(project, args[3])
+                self.assertEqual("stopped", service_status(project, args[3])["status"])
+            self.assertEqual(old_link, os.readlink(mount))
+            self.assertTrue((Path(old_link) / "catalog.js").is_file())
+            identity = old_context["project_id"]
+            self.assertFalse((legacy / identity / args[3] / "live" / "connection.json").exists())
+            self.assertFalse((current / identity / "delivery").exists())
 
     def test_exact_tag_ignores_comment_example_and_preserves_original_source_keys(self):
         body = ('<!doctype html><html><head><!--' + entry.ENTRY + '-->' + entry.ENTRY + '</head><body><main data-prototype-page-content><p>中文匿名节点</p></main></body></html>').encode()

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -225,6 +226,71 @@ class SelectedSkillsTest(unittest.TestCase):
         for offset, length in ((-1, 12000), (len(body) + 1, 12000), (0, 0), (0, 16001), (body.index("中".encode()) + 1, 4)):
             with self.subTest(offset=offset, length=length), self.assertRaises(ValueError):
                 selected.read_selected_chunk(self.fixture, "grilling", offset, length)
+
+    def test_shared_impeccable_reference_read_recovers_only_missing_groups(self):
+        home = self.root / "home"
+        home.mkdir(mode=0o700)
+        version_file = self.fixture / "product" / "PLUGIN_VERSION"
+        version_file.parent.mkdir()
+        version_file.write_text("3.1.4\n", encoding="ascii")
+        item = selected.locked_dependency(self.fixture, "impeccable", None)
+        reference = selected.SHARED_IMPECCABLE_REFERENCE
+        source = f"{selected.VENDOR}/impeccable/{selected.IMPECCABLE_ROOT}/{reference}"
+        original = self.original_files[source]
+
+        def read(offset=0, length=12000):
+            return selected.read_selected_chunk(self.fixture, "xy-impeccable", offset, length,
+                                                reference=reference, shared_home=home)
+
+        def locate(provision=False):
+            return selected._resolve_shared_reference(self.fixture, item, provision=provision,
+                                                       verify_source=None, home=home)[0]
+
+        missing = locate()
+        self.assertEqual("not_provisioned", missing["status"])
+        self.assertEqual("packaged", read()["storage"]["kind"])
+        self.assertFalse((home / ".xy-workflow").exists())
+        published = locate(provision=True)
+        self.assertEqual(published, locate(provision=True))
+        physical = Path(published["reference"]["shared_path"])
+        self.assertTrue(physical.is_relative_to(home / ".xy-workflow" / "skills"))
+        self.assertEqual("b49177d32788f2dc585c42831d845dacf1ebed2c", published["upstream"]["commit"])
+        self.assertEqual(self.original_files[f"{selected.VENDOR}/impeccable/LICENSE"],
+                         Path(published["assets"]["LICENSE"]["path"]).read_bytes())
+        self.assertEqual(self.original_files[f"{selected.VENDOR}/impeccable/NOTICE.md"],
+                         Path(published["assets"]["NOTICE.md"]["path"]).read_bytes())
+        pages, offset = [], 0
+        while True:
+            page = read(offset, 4096)
+            self.assertEqual((source, hashlib.sha256(original).hexdigest(), offset, len(original)),
+                             (page["path"], page["sha256"], page["offset"], page["total_bytes"]))
+            self.assertEqual(("shared", str(physical), "3.1.4"),
+                             (page["storage"]["kind"], page["storage"]["physical_path"],
+                              page["storage"]["plugin_version"]))
+            pages.append(page["content"].encode())
+            offset = page["next_offset"]
+            if page["eof"]:
+                break
+        self.assertEqual(original, b"".join(pages))
+
+        version_file.write_text("3.1.5\n", encoding="ascii")
+        self.assertEqual("packaged", read()["storage"]["kind"])
+        peer = locate(provision=True)
+        self.assertNotEqual(physical, Path(peer["reference"]["shared_path"]))
+        self.assertEqual(original, physical.read_bytes())
+
+        version_file.write_text("3.1.4\n", encoding="ascii")
+        physical.chmod(0o600)
+        physical.write_bytes(b"x" * len(original))
+        physical.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, "content mismatch"):
+            read()
+        with self.assertRaisesRegex(ValueError, "content mismatch"):
+            locate(provision=True)
+        shutil.rmtree(physical.parent)
+        self.assertEqual("packaged", read()["storage"]["kind"])
+        self.assertEqual(published, locate(provision=True))
+        self.assertEqual(original, physical.read_bytes())
 
     def test_playwright_archives_require_exact_graph_integrity_and_full_inventory(self):
         expected_item = copy.deepcopy(self.original_lock["dependencies"]["playwright-cli"])

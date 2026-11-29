@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 
 from lib.safe_text import read_file
 from lib.solution_confirmation import EXECUTING_OR_DELIVERED, decision_gates
@@ -41,11 +40,12 @@ def _private_record_directory(directory):
 
 
 def _read_groups(file, key):
-    from lib.task_graph_records import decode
-    body = read_file(file)
+    from lib.task_graph_records import decode, record_path
+    stored = record_path(file)
+    body = read_file(stored)
     if body is None:
         return []
-    info = file.lstat()
+    info = stored.lstat()
     if info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise TaskGraphError(f"unsafe shared solution membership permissions: {file}")
     data = decode(body)
@@ -62,33 +62,51 @@ def _read_groups(file, key):
 
 
 def _same_record(path, name):
-    if str(path) == name:
-        return True
-    try:
-        return path.samefile(name)
-    except FileNotFoundError:
-        return False
+    from lib.task_graph_records import same_record
+
+    return same_record(path, Path(name))
 
 
 def members(path, key):
     """只探测输入记录祖先中该请求/事项的固定文件名，无目录枚举或项目发现。"""
+    from lib.task_graph_records import record_path
+    from lib.task_pool import original_locator
+
+    path = original_locator(path.absolute())
     found = set()
     name = _filename(key)
     for directory in path.absolute().parents:
         file = directory / name
         # 不打开任意同目录资料；遇到损坏链接由安全读取器明确拒绝。
-        if not file.exists() and not file.is_symlink():
+        stored = record_path(file)
+        if not stored.exists() and not stored.is_symlink():
             continue
-        if not _private_record_directory(directory):
+        if not _private_record_directory(stored.parent):
             # 系统公共临时目录可能出现其他用户的同名文件。曾由本用户登记的文件若
             # 已失去目录保护，则拒绝把它静默降级为未登记的单包。
-            if file.lstat().st_uid == os.getuid():
+            if stored.lstat().st_uid == os.getuid():
                 raise TaskGraphError(f"shared solution membership directory permissions changed: {directory}")
             continue
         for group in _read_groups(file, key):
             if any(_same_record(path, entry) for entry in group):
                 found.update(map(Path, group))
     return found
+
+
+def preserve_memberships(root, path, tasks):
+    """保留登记时仍需要的原共享决定关系，沿用路径组校验并保持实际旧字节。"""
+    from lib.task_graph_records import digest, read_record, record_path
+    from lib.task_pool import _temporary_original, preserve_original
+
+    for key in {key for task in tasks for key in decision_keys(task)}:
+        name = _filename(key)
+        for directory in path.parents:
+            file = directory / name
+            if not _temporary_original(root, file, ancestor=True) or record_path(file) != file:
+                continue
+            if any(_same_record(path, entry) for group in _read_groups(file, key) for entry in group):
+                # 登记已持原件发布锁；共享成员更新必须同时取得这把锁。
+                preserve_original(root, file, digest(read_record(file)))
 
 
 @contextmanager
@@ -111,7 +129,12 @@ def bind(views, selected=None):
     首次登记和扩员都会在所有原记录目录锁内重新检查输入 SHA。成员文件只含路径，
     因此中途失败最多保留已完整登记的事项，不会部分撤回批准或写入 RUNNING。
     """
-    from lib.task_graph_records import digest, read_record
+    from lib.task_graph_records import digest, read_record, record_path
+    from lib.task_pool import _store_bytes, _temporary_original, preserve_original
+
+    if not views:
+        return 0
+    root = Path(views[0].project_root)
     by_key = defaultdict(set)
     for view in views:
         for task in view.tasks:
@@ -130,10 +153,19 @@ def bind(views, selected=None):
         if len(paths) < 2:
             continue
         directory = Path(os.path.commonpath([path.parent for path in paths]))
-        if directory == Path(directory.anchor) or not _private_record_directory(directory):
-            raise TaskGraphError("shared solution records require a user-owned common record directory without group/world write access")
         file = directory / _filename(key)
-        with _locked_directories({directory, *(path.parent for path in paths)}):
+        storage = record_path(file)
+        transient = _temporary_original(root, file, ancestor=True)
+        if directory == Path(directory.anchor) or (not transient and not _private_record_directory(directory)):
+            raise TaskGraphError("shared solution records require a user-owned common record directory without group/world write access")
+        directories = {record_path(path).parent for path in paths}
+        if storage != file or not transient:
+            directories.add(storage.parent)
+        elif directory.exists():
+            if not _private_record_directory(directory):
+                raise TaskGraphError("unsafe shared solution membership directory")
+            directories.add(directory)
+        with _locked_directories(directories):
             for view in views:
                 if Path(view.path) in paths and digest(read_record(Path(view.path))) != view.sha256:
                     raise TaskGraphError("record fingerprint changed during shared solution binding")
@@ -148,15 +180,15 @@ def bind(views, selected=None):
                 continue
             groups = [group for group in groups if group not in intersecting] + [chosen]
             body = json.dumps({"schema_version": 1, "decision": key, "groups": groups}, ensure_ascii=False).encode()
-            fd, raw = tempfile.mkstemp(prefix=".xy-solution-publish-", dir=directory)
-            try:
-                with os.fdopen(fd, "wb") as out:
-                    out.write(body)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.replace(raw, file)
-            finally:
-                Path(raw).unlink(missing_ok=True)
+            if transient and storage == file:
+                before = read_file(file)
+                if before is None:
+                    preserve_original(root, file, digest(body), initial=body)
+                    count += 1
+                    continue
+                preserve_original(root, file, digest(before))
+                storage = record_path(file)
+            _store_bytes(storage, body)
             count += 1
     return count
 
@@ -219,9 +251,9 @@ def filter_ready(path, tasks, eligible):
 
 
 @contextmanager
-def publication(path, before, after):
+def publication(path, before, after, *, physical):
     """登记/发布共享原目录锁。先定位锁集合，再在锁内重查，拒绝预读后出现的成员。"""
-    from lib.task_graph_records import decode
+    from lib.task_graph_records import decode, record_path
     try:
         old, new = decode(before) if before else {}, decode(after)
     except ValueError:
@@ -250,7 +282,7 @@ def publication(path, before, after):
     # 一个独立 Writer 的领取也不因此依赖邻居的文件或目录。
     mapping = {key: members(path, key) for key in keys}
     peers = {peer for group in mapping.values() for peer in group}
-    with _locked_directories({path.parent, *(peer.parent for peer in peers)}):
+    with _locked_directories({physical.parent, *(record_path(peer).parent for peer in peers)}):
         if mapping != {key: members(path, key) for key in keys}:
             raise TaskGraphError("shared solution membership changed during publication; refresh and retry")
         if peers:

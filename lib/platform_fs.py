@@ -22,3 +22,18 @@ def publish_exclusive(source: Path, target: Path) -> None:
     """Publish a temporary regular file without replacing a concurrent target."""
     os.link(source, target, follow_symlinks=False)
     os.unlink(source)
+
+def user_storage_root(home: Path | None = None) -> Path:
+    """定位当前运行用户的统一数据根，测试可显式提供隔离 home。此函数不读写数据目录。"""
+    if home is None:
+        if os.name == "posix":
+            import pwd
+
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        else:
+            home = Path.home()
+    else:
+        home = Path(home)
+    if not home.is_absolute() or ".." in home.parts:
+        raise ValueError("user storage requires an absolute home directory")
+    return home / ".xy-workflow"

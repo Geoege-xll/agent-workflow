@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
+import os
 import runpy
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
-import zipfile
 
 from lib.skills.role_skills import CORE_SKILLS, ROLE_SKILLS, SELECTED_SKILLS
 from tests.test_plugin_delivery import PACK, builder, isolated_environment
@@ -27,8 +30,7 @@ class PluginMaintenanceContractTest(unittest.TestCase):
             archive = builder.build(PACK, cls.root / "archives", host)
             target = cls.root / host
             target.mkdir()
-            with zipfile.ZipFile(archive) as package:
-                package.extractall(target)
+            builder.unpack_archive(archive, target)
             cls.installed[host] = target
 
     @classmethod
@@ -222,10 +224,121 @@ print(json.dumps({"report": report, "exit": status, "calls": calls}))
                     # 生命周期状态绑定组件版本与物理来源，不与项目配置根混同。
                     version = value["report"]["component"]["version"]
                     source_identity = "source-" + hashlib.sha256(str(root.resolve()).encode()).hexdigest()
-                    self.assertEqual(str(absent / "state" / host / version / source_identity),
-                                     command[command.index("--data-dir") + 1])
+                    state = absent / "state" / host / version / source_identity
+                    self.assertEqual(str(state), command[command.index("--data-dir") + 1])
                     self.assertFalse(value["calls"][0]["shell"])
-                    self.assertFalse(absent.exists())
+                    if action == "open":
+                        self.assertTrue(state.is_dir())
+                        self.assertEqual([], list(state.iterdir()))
+                    else:
+                        self.assertFalse(absent.exists())
+
+    def test_real_launchers_share_inventory_keep_distinct_state_and_use_host_preferences(self):
+        from native_config.server import read_connection
+
+        home = self.root / "maintenance-home"
+        home.mkdir()
+        # 已启动过的 Claude 宿主有自己的配置根。保留这个前置条件，让本用例
+        # 验证插件来源与偏好读写，首次创建的仍是该宿主中的偏好文件。
+        (home / ".claude").mkdir(mode=0o700)
+        storage = home / ".xy-workflow"
+        inventory = storage / "components/native-agent-config"
+        artifact = runpy.run_path(str(PACK / "packaging/build_agent_config.py"))["build"](PACK, self.root / "maintenance-component")
+        component = self.installed["codex"] / "plugins/maintenance/component.json"
+        self.assertEqual(json.loads(component.read_bytes())["artifact"]["sha256"], artifact["sha256"])
+        preferences = {"codex": (".codex", {"model": "gpt-6", "effort": "high"}),
+                       "claude": (".claude", {"model": "opus", "effort": "high"}),
+                       "antigravity": (".gemini/config", {"model": "flash"})}
+        owned_services = []
+
+        def cleanup_service(runtime, pid):
+            connection = runtime / "connection.json"
+            if connection.is_file() and read_connection(runtime)["pid"] == pid:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                deadline = time.monotonic() + 5
+                while connection.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+
+        def launch(root, host, action, *extra, expected=0):
+            result = subprocess.run(
+                ["bash", str(root / "plugins/maintenance/launcher.sh"), action, "--host", host, "--home", str(home), *extra],
+                cwd=self.root, env=isolated_environment(home), capture_output=True, text=True, timeout=32)
+            self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        def snapshot(root):
+            return {str(path.relative_to(root)): (path.stat().st_mode, path.stat().st_mtime_ns,
+                    path.read_bytes() if path.is_file() else None) for path in root.rglob("*")}
+
+        try:
+            for host, (config_root, expected) in preferences.items():
+                with self.subTest(host=host):
+                    root = self.installed[host]
+                    descriptor = json.loads((root / "plugins/maintenance/component.json").read_bytes())
+                    source = "source-" + hashlib.sha256(str(root.resolve()).encode()).hexdigest()
+                    runtime = storage / "state/native-agent-config" / host / descriptor["version"] / source / "console"
+                    before = snapshot(home)
+                    if host == "codex":
+                        self.assertEqual("preparation_required", launch(root, host, "status", expected=2)["state"])
+                        self.assertEqual(before, snapshot(home))
+                        self.assertFalse(storage.exists())
+                        options = ("--prepare", "--artifact", artifact["artifact"])
+                    else:
+                        self.assertEqual("stopped", launch(root, host, "status")["state"])
+                        self.assertEqual(before, snapshot(home))
+                        options = ()
+                    opened = launch(root, host, "open", "--no-browser", *options)
+                    record = read_connection(runtime)
+                    owned_services.append((runtime, record["pid"]))
+                    self.assertEqual("ready", opened["state"])
+                    self.assertTrue(Path(opened["launch_file"]).is_relative_to(runtime))
+                    before = snapshot(home)
+                    for action in ("status", "doctor"):
+                        result = launch(root, host, action)
+                        self.assertEqual(opened["console_url"], result["console_url"])
+                        self.assertIsNone(result["launch_file"])
+                    self.assertEqual(before, snapshot(home))
+
+                    def request(method, route, body=None):
+                        port = record["port"]
+                        client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                        try:
+                            client.request(method, route, body=json.dumps(body) if body is not None else None,
+                                           headers={"Authorization": "Bearer " + record["token"],
+                                                    "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
+                            response = client.getresponse()
+                            self.assertEqual(200, response.status)
+                            return json.loads(response.read())
+                        finally:
+                            client.close()
+
+                    host_preference = home / config_root / "native-agent-config/dispatch-preferences.json"
+                    self.assertFalse(host_preference.exists())
+                    context = request("GET", "/api/context?host=" + host)
+                    defaults = next(row for row in context["dispatch_preferences"]["targets"] if row["target"] == "*")
+                    self.assertEqual({}, defaults["overrides"])
+                    preview = request("POST", "/api/preview", {"host": host, "revision": context["revision"],
+                        "dispatch_preferences": {"edits": {"*": expected}}})
+                    self.assertEqual(expected, {row["field"]: row["after"] for row in preview["changes"]})
+                    applied = request("POST", "/api/apply", {"preview_id": preview["preview_id"]})
+                    self.assertTrue(applied["saved"], (applied.get("error_type"), applied["results"]))
+                    self.assertTrue(host_preference.is_file())
+                    reader = subprocess.run(
+                        ["bash", str(root / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(root / "plugins/source_pack.py"),
+                         "dispatch-preferences", "--host", host, "--agent", "*", "--home", str(home)],
+                        cwd=self.root, env=isolated_environment(home), capture_output=True, text=True, timeout=10)
+                    self.assertEqual(0, reader.returncode, reader.stdout + reader.stderr)
+                    self.assertEqual(expected, json.loads(reader.stdout)["preferences"])
+            self.assertEqual({"artifacts", "prepare.lock", "registry.json", "versions"},
+                             {path.name for path in inventory.iterdir()})
+            self.assertEqual(1, len(list((inventory / "versions").iterdir())))
+            self.assertEqual([], list(storage.rglob("dispatch-preferences.json")))
+        finally:
+            for runtime, pid in reversed(owned_services):
+                cleanup_service(runtime, pid)
 
     def test_detached_rebind_previews_then_applies_only_the_confirmed_user_definition(self):
         # 组件与插件分别从当前源码离线构建。只用测试专用 home/组件目录；不启动控制台，

@@ -5,11 +5,13 @@ import copy
 from contextlib import contextmanager
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from lib import foundation_qa, task_graph_records as records
 from lib.task_graph_cli import _execute, _verify_ui_scope, export_task_pack
@@ -872,6 +874,49 @@ class FoundationQATest(unittest.TestCase):
         Path(refs["handoff"]["path"]).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "unchanged independent"):
             records.publish(target, after, records.digest(before))
+
+    def test_foundation_receipt_after_legacy_scratch_is_removed(self):
+        from lib import task_pool
+
+        started = self.start(self.source)
+        before = json.dumps(started).encode()
+        expected = records.digest(before)
+        pm = "codex:foundation-recovery"
+        key = records.digest(pm.encode())
+        with tempfile.TemporaryDirectory(prefix="foundation-legacy-") as scratch, patch.object(tempfile, "tempdir", scratch):
+            folder = Path(records.scratch_workspace(self.root, started["request_id"])["scratch_dir"])
+            logical = folder / "original.json"
+            logical.write_bytes(before)
+            index = task_pool._legacy_index(self.root, key)
+            index.parent.parent.mkdir(mode=0o700)
+            index.parent.mkdir(mode=0o700)
+            entry = {**task_pool._snapshot(self.root, str(logical)).binding, "title": None}
+            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": {str(logical): entry}})
+            self.assertEqual("recovered", task_pool.recover(self.root, pm)["status"])
+            shutil.rmtree(folder)
+            index.unlink()
+        self.assertFalse(logical.exists())
+
+        _, _, sources = self.evidence(started)
+        accepted = self.update(started, "qa", {"accept_foundation": sources})
+        receipt = accepted["tasks"][2]["foundation_receipt"]
+        changed = copy.deepcopy(accepted)
+        changed["tasks"][2]["foundation_receipt"]["handoff"] = {
+            "path": str(records.record_path(logical)), "sha256": expected,
+        }
+        with self.assertRaisesRegex(ValueError, "unchanged independent"):
+            records.publish(logical, json.dumps(changed).encode(), expected, root=self.root)
+        handoff_path = Path(sources["handoff"]["path"])
+        handoff_bytes = handoff_path.read_bytes()
+        handoff_path.unlink()
+        with self.assertRaisesRegex(ValueError, "missing record"):
+            records.publish(logical, json.dumps(accepted).encode(), expected, root=self.root)
+        self.assertEqual(before, records.read_record(logical))
+        handoff_path.write_bytes(handoff_bytes)
+        records.publish(logical, json.dumps(accepted).encode(), expected, root=self.root)
+        saved = records.decode(records.read_record(logical))
+        self.assertEqual(receipt, saved["tasks"][2]["foundation_receipt"])
+        self.assertTrue(foundation_qa.valid_receipt(saved, saved["tasks"][2], root=self.root))
 
     def test_actual_cli_export_update_and_admission_preserve_stage_boundary(self):
         """跨真实进程跑现有入口，证明派发聚合不会在临时read_only投影中丢失阶段门禁。"""

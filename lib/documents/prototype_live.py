@@ -76,7 +76,13 @@ def register_live(root, context, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     check_context(context, compact_source="live")
     value = {"schema_version": 5, "kind": "live", "context": context}
-    with live_directory(context, data_dir, create=True) as (_, fd), review._lock(fd):
+    current_dir, *legacy_dirs = review.review_data_dirs(data_dir)
+    identity = {key: context[key] for key in ("project_id", "request_id", "review_id")}
+    for directory in legacy_dirs:
+        historical = _read_live_metadata(identity, directory)
+        if historical is not None and historical != context:
+            raise FeedbackError("当前与历史评审记录冲突；请核对原件")
+    with live_directory(context, current_dir, create=True) as (_, fd), review._lock(fd):
         try:
             old = read_json(fd, "metadata.json", review.MAX_MANIFEST_BYTES)
         except FileNotFoundError:
@@ -85,18 +91,27 @@ def register_live(root, context, *, data_dir=None):
             if old != value: raise FeedbackError("活动原稿元数据与修订不一致")
 
 
-def resolve_live(root, reference, *, data_dir=None):
-    reference = check_review_reference(reference)
-    review.require_external_data_dir(root, data_dir)
-    identity = {"project_id": review.project_id(Path(root)), **reference}
-    with live_directory(identity, data_dir) as (_, fd):
+def _read_live_metadata(identity, data_dir):
+    with review._optional_saved_directory(live_directory(identity, data_dir)) as directory:
+        if directory is None:
+            return None
+        _, fd = directory
         value = review._closed_json(review._read_at(fd, "metadata.json", review.MAX_MANIFEST_BYTES))
     _object(value, {"schema_version", "kind", "context"}, "活动原稿元数据")
     if type(value["schema_version"]) is not int or value["schema_version"] != 5 or value["kind"] != "live":
         raise FeedbackError("短引用不是活动原稿5")
     context = check_context(value["context"], compact_source="live")
-    if any(context[key] != identity[key] for key in identity): raise FeedbackError("活动原稿不属于当前项目或修订")
+    if any(context[key] != identity[key] for key in identity):
+        raise FeedbackError("活动原稿不属于当前项目或修订")
     return context
+
+
+def resolve_live(root, reference, *, data_dir=None):
+    reference = check_review_reference(reference)
+    review.require_external_data_dir(root, data_dir)
+    identity = {"project_id": review.project_id(Path(root)), **reference}
+    # 历史短回执只读精确修订元数据。连接、锁和未完成草稿留在原来的实例。
+    return review._read_saved_review(lambda directory: _read_live_metadata(identity, directory), data_dir)
 
 
 def require_current(root, context):

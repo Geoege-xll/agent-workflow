@@ -100,7 +100,8 @@ class QAHandoffValidationTest(unittest.TestCase):
 
     def invoke(self, payload: dict[str, object] | bytes, *, task_pack_body: bytes | None = None,
                env: dict[str, str] | None = None, stdin: bool = False,
-               command: str = "validate", host: str | None = None) -> subprocess.CompletedProcess[str]:
+               command: str = "validate", host: str | None = None,
+               summary: bool = False) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory(prefix="qa-handoff-") as raw:
             root = Path(raw).resolve()
             current_pack = root / "qa-task-pack.json"
@@ -109,6 +110,8 @@ class QAHandoffValidationTest(unittest.TestCase):
             args = [sys.executable, str(self.cli), command, "--task-pack", str(current_pack)]
             if host is not None:
                 args.extend(("--host", host))
+            if summary:
+                args.append("--summary")
             if not stdin:
                 source = root / "handoff.json"
                 source.write_bytes(body)
@@ -123,6 +126,28 @@ class QAHandoffValidationTest(unittest.TestCase):
                 result = self.invoke(self.payload, stdin=stdin)
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertEqual({"status": "valid"}, json.loads(result.stdout))
+
+    def test_summary_reports_valid_pass_and_fail_without_repeating_the_receipt(self) -> None:
+        failed = copy.deepcopy(self.payload)
+        failed["audit_result"] = "FAIL"
+        failed["standards_policy_coverage"]["rule_checks"][0]["disposition"] = "fail"
+        for payload in (self.payload, failed):
+            with self.subTest(audit_result=payload["audit_result"]):
+                result = self.invoke(payload, summary=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual({
+                    "status": "valid",
+                    "audit_result": payload["audit_result"],
+                    "task_pack_sha256": hashlib.sha256(self.task_pack_body).hexdigest(),
+                    "handoff": result.args[result.args.index("--input") + 1],
+                }, json.loads(result.stdout))
+
+        wrong_scope = copy.deepcopy(self.payload)
+        wrong_scope["handoff_ref"]["task_pack_sha256"] = "0" * 64
+        rejected = self.invoke(wrong_scope, summary=True)
+        self.assertEqual(2, rejected.returncode)
+        self.assertEqual("", rejected.stdout)
+        self.assertIn("original-byte SHA-256", rejected.stderr)
 
     def test_light_solution_review_checks_authoritative_writer_and_legacy_gate(self):
         """Light 单包直接核对已批准正文；旧记录无来源时只展示真实的批准门。"""

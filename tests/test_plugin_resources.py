@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -11,8 +12,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from lib.documents import prototype_templates
 from lib.standard_paths import BUILTIN_STANDARD_SOURCES
+from tests.test_plugin_delivery import builder
 
 
 PACK = Path(__file__).resolve().parents[1]
@@ -363,6 +367,340 @@ class PluginResourcesTest(unittest.TestCase):
             "from lib.documents.context_read import read_page\n"
             "read_page(Path('linked-leaf.md'), root=Path.cwd())\n", "安全读取要求",
         )
+
+
+class SharedResourceEntryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="awf-shared-resource-entry-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.fixture = Path(temporary.name).resolve()
+        cls.installed = {}
+        for host in builder.HOSTS:
+            installed = cls.fixture / host
+            installed.mkdir()
+            builder.unpack_archive(builder.build(PACK, cls.fixture / "packages", host), installed)
+            cls.installed[host] = installed
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=self.fixture, prefix="case-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.home = self.root / "isolated-account"
+        self.home.mkdir()
+        self.template_root = self.home / ".xy-workflow/templates/prototype"
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.environment = {key: value for key, value in os.environ.items()
+                            if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
+
+    def invoke(self, host, *args, environment=None):
+        install = self.installed[host]
+        # CLI 合同不接收路径覆盖。测试只替换隔离子进程的运行账户查询，调用实际发行入口。
+        script = (
+            "import pwd, runpy, sys\n"
+            "from types import SimpleNamespace\n"
+            "home, entry = sys.argv[1:3]\n"
+            "pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=home)\n"
+            "sys.argv = [entry, *sys.argv[3:]]\n"
+            "runpy.run_path(entry, run_name='__main__')\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", "-c", script, str(self.home),
+             str(install / "plugins/source_pack.py"), *args],
+            cwd=self.project, env=self.environment if environment is None else environment,
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+
+    def receipt(self, host, action, command="prototype-templates", *arguments):
+        result = self.invoke(host, command, action, *arguments)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_safe_existing_shared_root_stays_visible_with_private_resource_subdirectories(self):
+        storage = self.home / ".xy-workflow"
+        storage.mkdir()
+        storage.chmod(0o755)
+        sibling = storage / "local-candidates"
+        sibling.mkdir()
+        candidate = sibling / "example.txt"
+        candidate.write_bytes(b"unrelated isolated fixture")
+        self.assertEqual("not_provisioned", self.receipt("codex", "locate")["status"])
+        self.assertEqual({sibling}, set(storage.iterdir()))
+
+        for command in ("prototype-templates", "document-resources"):
+            with self.subTest(command=command):
+                self.assertEqual("ready", self.receipt("codex", "provision", command)["status"])
+                self.assertEqual("ready", self.receipt("claude", "locate", command)["status"])
+                self.assertEqual(0o755, storage.stat().st_mode & 0o777)
+                self.assertEqual(b"unrelated isolated fixture", candidate.read_bytes())
+        for managed in (storage / "templates", self.template_root, storage / "standards/docs"):
+            self.assertEqual(0o700, managed.stat().st_mode & 0o777)
+        self.template_root.chmod(0o755)
+        result = self.invoke("codex", "prototype-templates", "locate")
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertIn("unsafe owner or permissions for shared resource directory: prototype", result.stderr)
+
+    def test_shared_root_open_to_group_or_other_writes_is_rejected_without_changes(self):
+        storage = self.home / ".xy-workflow"
+        storage.mkdir()
+        for mode in (0o775, 0o757):
+            storage.chmod(mode)
+            for action in ("locate", "provision"):
+                with self.subTest(mode=oct(mode), action=action):
+                    result = self.invoke("codex", "prototype-templates", action)
+                    self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                    self.assertIn("unsafe owner or permissions for shared resource directory: .xy-workflow",
+                                  result.stderr)
+                    self.assertEqual(mode, storage.stat().st_mode & 0o777)
+                    self.assertEqual([], list(storage.iterdir()))
+
+    def test_three_physical_packages_share_only_the_verified_pair(self):
+        missing = self.receipt("codex", "locate")
+        self.assertEqual("not_provisioned", missing["status"])
+        self.assertFalse((self.home / ".xy-workflow").exists())
+        published = self.receipt("claude", "provision")
+        self.assertEqual("ready", published["status"])
+        self.assertEqual(missing["pair_sha256"], published["pair_sha256"])
+        self.assertEqual({"page.html", "prototype.css"}, set(published["assets"]))
+        for host, package in self.installed.items():
+            with self.subTest(host=host):
+                current = self.receipt(host, "locate")
+                self.assertEqual(host, current["host"])
+                self.assertEqual(str(package), current["plugin_root"])
+                self.assertEqual(published["plugin_version"], current["plugin_version"])
+                self.assertEqual(published["pair_sha256"], current["pair_sha256"])
+                self.assertEqual(published["assets"], current["assets"])
+                for name, asset in current["assets"].items():
+                    self.assertEqual(
+                        self.template_root / (current["plugin_version"] + "-" + current["pair_sha256"]) / name,
+                        Path(asset["path"]),
+                    )
+                    expected = (package / "templates/prototype" / name).read_bytes()
+                    self.assertEqual(expected, Path(asset["path"]).read_bytes())
+                    self.assertEqual(hashlib.sha256(expected).hexdigest(), asset["sha256"])
+        self.assertEqual(published["assets"], self.receipt("antigravity", "provision")["assets"])
+        self.assertEqual([], list(self.project.iterdir()))
+
+    def test_shared_slot_rejects_links_extra_nodes_and_conflicts(self):
+        published = self.receipt("codex", "provision")
+        page = Path(published["assets"]["page.html"]["path"])
+        original = page.read_bytes()
+        page.unlink()
+        decoy = self.project / "page.html"
+        decoy.write_bytes(original)
+        for kind in ("symlink", "hardlink", "fifo", "corrupt"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    page.symlink_to(decoy)
+                elif kind == "hardlink":
+                    os.link(decoy, page)
+                elif kind == "fifo":
+                    os.mkfifo(page)
+                else:
+                    page.write_bytes(b"x" + original[1:])
+                    page.chmod(0o400)
+                for action in ("locate", "provision"):
+                    result = self.invoke("claude", "prototype-templates", action)
+                    self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                    self.assertIn("共享资源文件" if kind != "corrupt" else "content mismatch", result.stderr)
+                    self.assertEqual("", result.stdout)
+                self.assertEqual(original, decoy.read_bytes())
+                page.unlink()
+        page.write_bytes(original)
+        page.chmod(0o400)
+        (page.parent / "extra.js").touch()
+        result = self.invoke("antigravity", "prototype-templates", "locate")
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertIn("unexpected files", result.stderr)
+
+    def test_missing_root_link_source_mismatch_and_extra_arguments_cannot_publish(self):
+        for args in ((), ("locate", "--home", str(self.home)), ("provision", str(self.project))):
+            result = self.invoke("codex", "prototype-templates", *args)
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertIn("requires exactly locate or provision", result.stderr)
+        wrong = self.invoke("codex", "prototype-templates", "provision",
+                            environment={**self.environment, PLUGIN_ENV: str(self.installed["claude"])})
+        self.assertEqual(2, wrong.returncode, wrong.stdout + wrong.stderr)
+        self.assertIn("conflicts with this physical installation", wrong.stderr)
+        self.assertFalse((self.home / ".xy-workflow").exists())
+        (self.home / ".xy-workflow").symlink_to(self.project, target_is_directory=True)
+        for action in ("provision", "locate"):
+            result = self.invoke("codex", "prototype-templates", action)
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertIn("no-follow directory", result.stderr)
+        self.assertEqual([], list(self.project.iterdir()))
+
+    def test_packaged_tampering_is_rejected_even_after_valid_publication(self):
+        published = self.receipt("antigravity", "provision")
+        asset = self.installed["antigravity"] / "templates/prototype/prototype.css"
+        original = asset.read_bytes()
+        self.addCleanup(asset.write_bytes, original)
+        asset.write_bytes(b"package-local decoy")
+        result = self.invoke("antigravity", "prototype-templates", "locate")
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertIn("source digest mismatch: templates/prototype/prototype.css", result.stderr)
+        self.assertEqual(original, Path(published["assets"]["prototype.css"]["path"]).read_bytes())
+
+    def test_concurrent_provision_never_observes_an_incomplete_pair(self):
+        with ThreadPoolExecutor(max_workers=len(self.installed)) as executor:
+            results = list(executor.map(
+                lambda host: self.invoke(host, "prototype-templates", "provision"), self.installed,
+            ))
+        for result in results:
+            if result.returncode:
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn("being provisioned", result.stderr)
+            else:
+                self.assertEqual("ready", json.loads(result.stdout)["status"])
+        self.assertTrue(any(result.returncode == 0 for result in results))
+        self.assertEqual(1, len(list(self.template_root.iterdir())))
+        self.assertEqual("ready", self.receipt("claude", "locate")["status"])
+
+
+    def test_document_resources_share_markdown_and_follow_canonical_rule_links(self):
+        command = "document-resources"
+        storage = self.home / ".xy-workflow"
+        missing = self.receipt("codex", "locate", command, "standards")
+        self.assertEqual("not_provisioned", missing["status"])
+        self.assertNotIn("templates", missing)
+        self.assertFalse(storage.exists())
+        malformed = self.invoke("codex", command, "provision", "--path", str(self.project))
+        self.assertEqual(2, malformed.returncode, malformed.stdout + malformed.stderr)
+        self.assertFalse(storage.exists())
+
+        lifecycle = missing["standards"]["assets"]["plan-lifecycle.md"]
+        pager = (
+            "helper", "--project", str(self.project), "lib/documents/context_read.py",
+            lifecycle["logical_path"], "--expect-sha256", lifecycle["sha256"],
+        )
+        bundled = self.invoke("codex", *pager, "--limit", "250")
+        self.assertEqual(0, bundled.returncode, bundled.stdout + bundled.stderr)
+        self.assertEqual(lifecycle["source_path"], json.loads(bundled.stdout)["path"])
+        required = self.invoke("codex", *pager, "--require-shared-rule")
+        self.assertEqual(2, required.returncode, required.stdout + required.stderr)
+        self.assertIn("共享文档规则尚未准备", required.stderr)
+        self.assertFalse(storage.exists())
+
+        published = self.receipt("codex", "provision", command, "standards")
+        self.assertEqual("ready", published["status"])
+        self.assertFalse((storage / "templates").exists())
+        self.assertEqual({"document-quality.md", "requirements-markdown.md", "plan-lifecycle.md", "closeout.md"},
+                         set(published["standards"]["assets"]))
+        for host, package in self.installed.items():
+            with self.subTest(host=host):
+                current = self.receipt(host, "locate", command, "standards")
+                self.assertEqual("ready", current["status"])
+                self.assertEqual(host, current["host"])
+                self.assertEqual(str(package), current["plugin_root"])
+                self.assertEqual(published["plugin_version"], current["plugin_version"])
+                self.assertEqual(published["standards"]["sha256"], current["standards"]["sha256"])
+                rules = current["standards"]["assets"]
+                for name, asset in rules.items():
+                    self.assertEqual(published["standards"]["assets"][name]["path"], asset["path"])
+                    source = package / asset["logical_path"]
+                    self.assertEqual(source, Path(asset["source_path"]))
+                    body = source.read_bytes()
+                    self.assertEqual(body, Path(asset["path"]).read_bytes())
+                    self.assertEqual(hashlib.sha256(body).hexdigest(), asset["sha256"])
+                requirements = rules["requirements-markdown.md"]
+                link = "../../xy-workflow/references/plan-lifecycle.md"
+                self.assertIn(link, Path(requirements["path"]).read_text(encoding="utf-8"))
+                linked_rule = rules["plan-lifecycle.md"]
+                self.assertEqual(Path(linked_rule["source_path"]),
+                                 (Path(requirements["source_path"]).parent / link).resolve())
+                first = self.invoke(host, *pager, "--require-shared-rule", "--limit", "250")
+                self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+                first_page = json.loads(first.stdout)
+                self.assertEqual(linked_rule["path"], first_page["path"])
+                self.assertEqual(linked_rule["logical_path"], first_page["logical_path"])
+                self.assertEqual(linked_rule["source_path"], first_page["source_path"])
+                self.assertEqual(linked_rule["sha256"], first_page["sha256"])
+                self.assertFalse(first_page["eof"])
+                rest = self.invoke(host, *pager, "--require-shared-rule", "--offset",
+                                   str(first_page["next_offset"]), "--limit", "24000")
+                self.assertEqual(0, rest.returncode, rest.stdout + rest.stderr)
+                rest_page = json.loads(rest.stdout)
+                self.assertEqual(linked_rule["path"], rest_page["path"])
+                self.assertTrue(rest_page["eof"])
+                source_body = Path(linked_rule["source_path"]).read_bytes()
+                self.assertEqual(source_body, (first_page["text"] + rest_page["text"]).encode("utf-8"))
+
+        path = Path(published["standards"]["assets"]["plan-lifecycle.md"]["path"])
+        damaged = b"x" + path.read_bytes()[1:]
+        path.chmod(0o600)
+        path.write_bytes(damaged)
+        path.chmod(0o400)
+        for action in ("locate", "provision"):
+            result = self.invoke("antigravity", command, action, "standards")
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertIn("content mismatch: plan-lifecycle.md", result.stderr)
+        for suffix in ((), ("--require-shared-rule",)):
+            result = self.invoke("claude", *pager, *suffix)
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertIn("content mismatch: plan-lifecycle.md", result.stderr)
+        self.assertEqual(damaged, path.read_bytes())
+        path.unlink()
+        incomplete = self.invoke("antigravity", *pager)
+        self.assertEqual(2, incomplete.returncode, incomplete.stdout + incomplete.stderr)
+        self.assertIn("resource set is incomplete", incomplete.stderr)
+
+    def test_document_rule_reads_only_the_exact_version_and_group_content(self):
+        published = self.receipt("codex", "provision", "document-resources", "standards")
+        assets = published["standards"]["assets"]
+        selected = assets["document-quality.md"]
+        sources = {asset["logical_path"]: asset["sha256"] for asset in assets.values()}
+        version = published["plugin_version"]
+        logical = selected["logical_path"]
+        storage = self.home / ".xy-workflow"
+        with patch.object(prototype_templates, "user_storage_root", return_value=storage):
+            current = prototype_templates.read_document_rule(logical, version, sources)
+            self.assertEqual((Path(selected["path"]), Path(selected["source_path"]).read_bytes()), current)
+            self.assertIsNone(prototype_templates.read_document_rule(logical, "999.0.1", sources))
+            moved_sources = {**sources, assets["closeout.md"]["logical_path"]: "a" * 64}
+            self.assertIsNone(prototype_templates.read_document_rule(logical, version, moved_sources))
+        self.assertEqual({Path(selected["path"]).parent}, set((storage / "standards/docs").iterdir()))
+
+    def test_shared_markdown_projects_keep_separate_facts_links_and_history(self):
+        templates = self.receipt("codex", "provision", "document-resources", "templates")["templates"]["assets"]
+        self.assertEqual({"PROJECT.md", "PLAN.md", "ARCHITECTURE.md", "STANDARDS.md"}, set(templates))
+        self.assertFalse((self.home / ".xy-workflow/standards").exists())
+        for host in ("claude", "antigravity"):
+            located = self.receipt(host, "locate", "document-resources", "templates")
+            self.assertEqual("ready", located["status"])
+            self.assertEqual(templates.keys(), located["templates"]["assets"].keys())
+            for name, asset in located["templates"]["assets"].items():
+                self.assertEqual(templates[name]["path"], asset["path"])
+                body = Path(asset["source_path"]).read_bytes()
+                self.assertEqual(body, Path(asset["path"]).read_bytes())
+                self.assertEqual(hashlib.sha256(body).hexdigest(), asset["sha256"])
+        project_template = Path(templates["PROJECT.md"]["path"])
+        plan_template = Path(templates["PLAN.md"]["path"])
+        project_source = project_template.read_text(encoding="utf-8")
+        plan_source = plan_template.read_text(encoding="utf-8")
+        snapshots = {}
+        for host, name in (("claude", "alpha"), ("antigravity", "beta")):
+            project = self.root / name
+            plans = project / "docs/plans"
+            plans.mkdir(parents=True)
+            index = project / "docs/PROJECT.md"
+            plan = plans / "topic.md"
+            historical = plans / "history.md"
+            historical.write_text(f"# Historical facts for {name}\n", encoding="utf-8")
+            index.write_text(project_source.replace("{{PROJECT_NAME}}", name) +
+                             "\n- [Current topic](plans/topic.md#需求与验收)\n", encoding="utf-8")
+            plan.write_text(plan_source.replace("stable-topic-id", name) +
+                            "\n[Historical facts](history.md)\n", encoding="utf-8")
+            snapshots.update({path: path.read_bytes() for path in (index, plan, historical)})
+            validation = self.invoke(
+                host, "helper", "--project", str(project), "lib/validate_project_docs.py",
+                "--root", str(project), "--document", "docs/PROJECT.md", "--document", "docs/plans/topic.md",
+            )
+            self.assertEqual(0, validation.returncode, validation.stdout + validation.stderr)
+            for path, before in snapshots.items():
+                self.assertEqual(before, path.read_bytes())
+        self.assertEqual(project_source, project_template.read_text(encoding="utf-8"))
+        self.assertEqual(plan_source, plan_template.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

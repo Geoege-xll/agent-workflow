@@ -343,6 +343,52 @@ class PluginDeliveryTest(unittest.TestCase):
         self.assertFalse((self.root / "hook-home").exists())
         self.assertTrue(metadata["hook_trust_required"])
 
+    def test_codex_session_start_exposes_only_current_root_identity(self):
+        root = self.installed["codex"]
+        command = ["bash", str(root / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                   str(root / "hooks/session_start.py")]
+        env = isolated_environment(self.root / "hook-home")
+        session_id = "01a22506-2713-7550-bc68-97093b6550ed"
+        env["CODEX_THREAD_ID"] = session_id
+        transcript = self.root / "session-start-transcript.jsonl"
+        transcript.write_text("unrelated history must not be routed to the model", encoding="utf-8")
+        event = {"hook_event_name": "SessionStart", "source": "startup", "session_id": session_id,
+                 "transcript_path": str(transcript), "cwd": str(self.root),
+                 "model": "fixture-model", "permission_mode": "default"}
+
+        def context(payload):
+            result = subprocess.run(command, cwd=self.root, env=env, input=payload,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(0, result.returncode, result.stderr)
+            output = json.loads(result.stdout)["hookSpecificOutput"]
+            self.assertEqual("SessionStart", output["hookEventName"])
+            return output["additionalContext"]
+
+        baseline = context("")
+        identity = f"Current Codex PM task-pool identity: codex:{session_id}\n\n"
+        for source in ("startup", "resume", "clear", "compact"):
+            with self.subTest(source=source):
+                current = context(json.dumps({**event, "source": source}))
+                self.assertEqual(1, current.count(identity))
+                self.assertEqual(baseline, current.replace(identity, "", 1))
+
+        rejected = {
+            "legacy": '{"source":"startup"}',
+            "malformed": "{",
+            "non_object": "[]",
+            "other_event": json.dumps({**event, "hook_event_name": "PreToolUse"}),
+            "subagent": json.dumps({**event, "hook_event_name": "SubagentStart", "agent_id": session_id}),
+            "mixed_envelope": json.dumps({**event, "agent_type": "xy-backend"}),
+            "fork": json.dumps({**event, "source": "fork"}),
+            "invalid_id": json.dumps({**event, "session_id": "not-a-session"}),
+            "nil_id": json.dumps({**event, "session_id": "00000000-0000-0000-0000-000000000000"}),
+            "duplicate_id": json.dumps(event)[:-1] + f',"session_id":"{session_id}"}}',
+            "oversized": json.dumps({**event, "model": "x" * 20_000}),
+        }
+        for name, payload in rejected.items():
+            with self.subTest(rejected=name):
+                self.assertEqual(baseline, context(payload))
+
     def test_antigravity_preserves_authority_with_its_recorded_adapter_and_native_body_budget(self):
         # 原生 CLI 已证明旧通用适配会让主技能超过 24KB；核对每个实际发现技能
         # 的完整源正文、真实适配来源和字节预算，不能靠删掉流程末尾通过校验。

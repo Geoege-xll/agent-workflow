@@ -6,6 +6,7 @@ import copy
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -13,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import uuid4
 
+from lib.task_graph_records import record_path
 from tests.test_conversation_scope import project_files
 from tests.test_dispatch_admission import plugin_helper
 from tests.test_plugin_delivery import PACK, builder, isolated_environment
@@ -33,11 +36,11 @@ CAPACITY = ("--configured-subagents", "2", "--configured-writers", "2", "--host-
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(record_path(path).read_bytes()).hexdigest()
 
 
 def task_in(path):
-    value = json.loads(path.read_bytes())
+    value = json.loads(record_path(path).read_bytes())
     return value["task"] if "task" in value else value["tasks"][0]
 
 
@@ -68,7 +71,10 @@ class PackagedTaskPoolTest(unittest.TestCase):
         (self.project / "src/fixture.txt").write_text("既有项目内容", encoding="utf-8")
         # 系统 scratch 也放入这一个夹具，以便断言纯讨论没有建立索引或写入其他文件。
         self.env = isolated_environment(self.workspace)
-        self.env["TMPDIR"] = str(self.workspace)
+        self.state = self.workspace / "pool-state"
+        self.state.mkdir(mode=0o700)
+        self.env.update(TMPDIR=str(self.workspace), AWF_TASK_POOL_STATE_HOME=str(self.state))
+        self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
         self.agy_pm = "antigravity:" + str(uuid4())
 
     def invoke(self, host, helper, *args, value=None, code=0):
@@ -153,6 +159,82 @@ class PackagedTaskPoolTest(unittest.TestCase):
         path.write_text("".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries))
         return path
 
+    def test_packaged_pm_isolation_and_shared_data_root_after_scratch_removal(self):
+        project = self.project
+        requests, stores = {}, {}
+        for host in self.plugins:
+            request = "isolation-" + host
+            scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", project, "--request-id", request)["scratch_dir"])
+            source = graph()
+            source.update(request_id=request, active_paths=[], active_semantic_locks=[])
+            for item in source["tasks"]:
+                item["request_id"] = request
+            record = scratch / "record.json"
+            record.write_text(json.dumps(source), encoding="utf-8")
+            registered = self.pool(host, "register", "--record", record, "--expect-sha256", digest(record))
+            stores[host] = Path(registered["storage_path"])
+            self.assertTrue(stores[host].is_relative_to(self.state))
+            requests[host] = record
+            shutil.rmtree(scratch)
+        index, = self.state.glob("projects/*")
+        self.assertEqual(len(self.plugins), len(list(index.glob("*/index.json"))))
+        for host, record in requests.items():
+            recovered = self.pool(host, "view")
+            self.assertEqual([], recovered["errors"])
+            self.assertEqual({str(record)}, {row["record"] for row in recovered["tasks"]})
+        # 复用同一原生 PM 字符串，换一个实际项目目录后仍得到空池。
+        self.project = self.workspace / "different-clone"
+        shutil.copytree(project, self.project, ignore=shutil.ignore_patterns(".awf"))
+        for host in self.plugins:
+            self.assertEqual(0, self.pool(host, "view")["registered_records"])
+        request = "isolation-antigravity"
+        scratch = Path(self.invoke("antigravity", GRAPH, "scratch", "--root", self.project,
+                                   "--request-id", request)["scratch_dir"])
+        source = graph()
+        source.update(request_id=request, active_paths=[], active_semantic_locks=[])
+        for item in source["tasks"]:
+            item["request_id"] = request
+        counterpart = scratch / requests["antigravity"].name
+        counterpart.write_text(json.dumps(source), encoding="utf-8")
+        mode = project.stat().st_mode & 0o777
+        project.chmod(0)
+        try:
+            registration = self.pool("antigravity", "register", "--record", counterpart,
+                                     "--expect-sha256", digest(counterpart))
+            self.assertNotEqual(stores["antigravity"].parent.parent, Path(registration["storage_path"]).parent.parent)
+            self.assertEqual(1, self.pool("antigravity", "view")["registered_records"])
+        finally:
+            project.chmod(mode)
+        self.project = project
+        for host in self.plugins:
+            self.assertEqual(1, self.pool(host, "view")["registered_records"])
+
+    def test_packaged_resource_commands_scope_provision_to_the_current_pm(self):
+        for host in ("codex", "antigravity"):
+            plugin = self.plugins[host]
+            prefix = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                      str(plugin / "plugins/source_pack.py")]
+            if host == "codex":
+                pm = self.codex_rollout("main-session")
+                child = self.codex_rollout("review-thread", agent_path="/root/review")
+
+                def decision(log, command, *, child_request=False):
+                    return self.codex_hook(log, "Bash", command, actor="review-thread" if child_request else None)
+            else:
+                _, pm, child = self.claim_agy_design()
+
+                def decision(log, command, *, child_request=False):
+                    return self.hook_decision(log, "run_command", {"CommandLine": command})
+            for resource in (("prototype-templates",), ("document-resources",), ("selected-skills", "shared-reference")):
+                with self.subTest(host=host, resource=resource):
+                    locate = shlex.join([*prefix, *resource, "locate"])
+                    provision = shlex.join([*prefix, *resource, "provision"])
+                    self.assertEqual("allow", decision(child, locate, child_request=True))
+                    self.assertEqual("allow", decision(pm, provision))
+                    self.assertEqual("deny", decision(child, provision, child_request=True))
+                    self.assertEqual("deny", decision(pm, provision + " --target arbitrary"))
+                    self.assertEqual("deny", decision(pm, provision + " > src/fixture.txt"))
+
     def test_codex_write_ownership_uses_current_native_task_and_user_item(self):
         host, request = "codex", "guarded"
         path = self.register(host, request, request, light=True, owned="src/fixture.txt")
@@ -193,6 +275,16 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertEqual("deny", self.codex_hook(child, "apply_patch", move, actor="writer-thread"))
         self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="review-thread"))
         self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="writer-thread"))
+
+        # 原生 Hook 与工具若继承不同任务池根，其他池的同一 Writer 绑定不能授予权限。
+        hook_state = self.workspace / "separate-hook-pool"
+        hook_state.mkdir(mode=0o700)
+        with mock.patch.dict(self.env, {"AWF_TASK_POOL_STATE_HOME": str(hook_state)}):
+            self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
+            self.assertEqual("deny", self.codex_hook(child, "Bash", compile_command, actor="writer-thread"))
+            self.assertEqual("allow", self.codex_hook(child, "Bash", "git status --short", actor="writer-thread"))
+        self.assertEqual([], list(hook_state.iterdir()))
+        self.assertEqual("allow", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
 
         pm = self.codex_rollout("main-session", user="请 PM 本人直接修改 src/fixture.txt")
         self.assertEqual("allow", self.codex_hook(pm, "apply_patch", patch))
@@ -776,7 +868,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         # command. The synthetic Inbox receipt is a native result locator, not proof of success.
         evidence = f"{check} exit {worker_check.returncode} native log ran 2 tests"
         source = f"native-inbox:{child}/light-result"
-        pool_root, = (self.workspace / "agent-workflow-request-scratch").glob("*/task-pools")
+        pool_root, = self.state.glob("projects/*")
         sibling = pool_root / hashlib.sha256(("antigravity:" + str(uuid4())).encode()).hexdigest()
         sibling.mkdir(mode=0o700)
         refused = self.hook_decision(parent_log, "write_file", {"Path": str(scratch / "writer-result.json")},
@@ -862,7 +954,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         result = self.host_delivery(host, parent, POOL, *completion, *latest, "--revision", revision)
         self.assertEqual(("BUILD_VERIFIED", False), (result["state"], result["active"]))
         self.assertEqual({**proof, "source": "native-inbox:current"}, task_in(record)["revision_result"])
-        completed = json.loads(record.read_bytes())
+        completed = json.loads(record_path(record).read_bytes())
         self.assertEqual(original["approved_gates"], completed["approved_gates"])
         self.assertEqual(original["tasks"][1:], completed["tasks"][1:])
 
@@ -1514,12 +1606,13 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 page = self.project / PROTOTYPE_RELATIVE / "settings.html"
                 relative = page.relative_to(self.project).as_posix()
                 request = "req-design"
-                # prepare/open 走用户的默认数据位置；只为本例子进程提供独立家目录。
-                home = self.workspace / host / "home"
-                home.mkdir()
-                self.env.update(HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"))
+                # 按真实 CLI 的测试入口选择专用状态目录，不解析或访问实际账户的默认数据。
+                data_dir = self.workspace / (host + "-prototype-reviews")
+                data_dir.mkdir(mode=0o700)
+
                 def feedback(action, *options):
-                    return self.host_delivery(host, None, FEEDBACK, action, "--root", self.project, *options)
+                    return self.host_delivery(host, None, FEEDBACK, action, "--root", self.project,
+                                              "--data-dir", data_dir, *options)
 
                 selected = ("--adapter", "project.yaml", "--pages", relative)
                 identity = ("--request-id", request)
@@ -1539,7 +1632,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                     self.assertEqual("stopped", feedback("status", *identity)["status"])
                 finally:
                     # 即使 HTTP 断言失败，夹具所有者仍回收刚创建的本机进程。
-                    self.invoke(host, FEEDBACK, "stop", "--root", self.project, *identity)
+                    self.invoke(host, FEEDBACK, "stop", "--root", self.project, "--data-dir", data_dir, *identity)
 
     def accept_host_candidate(self, host, candidate, scratch):
         from tests.test_qa_handoff import handoff_ref
@@ -1574,7 +1667,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                     "handoff": {"path": str(handoff), "sha256": digest(handoff)}}
         self.invoke(host, GRAPH, "update", "--input", graph_path, "--expect-sha256", digest(graph_path),
                     "--patch", "-", value={"tasks": {"qa": {"accept_request": accepted}}})
-        candidate.payload.update(task_graph=json.loads(graph_path.read_bytes()), qa_task_pack=str(qa_pack))
+        candidate.payload.update(task_graph=json.loads(record_path(graph_path).read_bytes()), qa_task_pack=str(qa_pack))
         qa = next(task for task in candidate.payload["task_graph"]["tasks"] if task["id"] == "qa")
         self.assertEqual(("QA_PASSED", accepted["task_pack"]), (qa["state"], qa["request_receipt"]["task_pack"]))
         return parent, reviewer

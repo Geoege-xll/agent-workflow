@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from lib.documents import prototype_feedback as feedback
 from lib.documents import prototype_review as review
@@ -82,6 +82,53 @@ class PrototypeReviewTest(unittest.TestCase):
         source[next(page["path"] for page in context["pages"])] += b"changed"
         with self.assertRaises(ValueError):
             review.validate_bundle(context, data_dir=self.data, source_files=source, navigation=fixture["navigation"], format_version=3)
+
+    def test_historical_link_and_short_reference_stay_valid_during_lazy_publication(self):
+        args = (self.project, "project.yaml", "docs/plans/settings.md", "history-storage", [self.page])
+        old = feedback.prepare_review(*args, data_dir=self.data)
+        old_path = Path(old["bundle_path"])
+        old_url_path = Path(unquote(urlsplit(old["review_url"]).path))
+        self.assertEqual(old_path / "index.html", old_url_path)
+        before = tree_snapshot(self.data)
+        home_root = self.base / "isolated-home" / ".xy-workflow"
+        envelope = {"schema_version": 4,
+                    "review": {key: old["context"][key] for key in ("request_id", "review_id")},
+                    "anchors": [], "items": []}
+
+        with (mock.patch.object(review, "user_storage_root", return_value=home_root),
+              mock.patch.object(review, "legacy_data_dir", return_value=self.data)):
+            self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
+            self.assertFalse(home_root.exists())
+            with self.assertRaisesRegex(ValueError, "没有找到精确"):
+                feedback.validate_feedback(*args[:2], envelope, data_dir=review.default_data_dir())
+            with mock.patch.object(review, "_write_at", side_effect=OSError("fixture interruption")):
+                with self.assertRaisesRegex(OSError, "fixture interruption"):
+                    feedback.prepare_review(*args)
+            self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
+            self.assertEqual(before, tree_snapshot(self.data))
+            new = feedback.prepare_review(*args)
+            self.assertFalse(new["reused"])
+            new_path = Path(new["bundle_path"])
+            self.assertTrue(new_path.is_relative_to(home_root / "prototype-reviews"))
+            self.assertEqual(old_url_path.read_bytes(), (new_path / "index.html").read_bytes())
+            self.assertTrue(feedback.prepare_review(*args)["reused"])
+            self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
+
+            # 第二份完整清单声明同一身份却指向不同派生字节。精确短引用必须报冲突，
+            # 不能仅因另一根仍能打开而接受篡改的副本。
+            changed = new_path / "project" / self.page
+            manifest = new_path / "manifest.json"
+            value = json.loads(manifest.read_bytes())
+            body = changed.read_bytes() + b"changed"
+            row = next(item for item in value["files"] if item["path"] == "project/" + self.page)
+            row.update(size=len(body), sha256=review.digest(body))
+            for path, content in ((changed, body), (manifest, review.json_bytes(value))):
+                path.chmod(0o600)
+                path.write_bytes(content)
+                path.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "记录冲突"):
+                feedback.validate_feedback(*args[:2], envelope)
+        self.assertEqual(before, tree_snapshot(self.data))
 
     def test_standalone_selected_page_has_no_index_or_tool_requirement(self):
         (self.prototype / "index.html").unlink()

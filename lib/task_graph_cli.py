@@ -2298,7 +2298,7 @@ def is_standalone_prototype(payload: dict) -> bool:
 
 
 def publish_task_update(path, root, payload, body, expected, patch, *, pool_operation=False,
-                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None):
+                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None):
     """公开更新与持锁准入共用同一次原记录语义、校验与 CAS 发布。
 
     调用方提供刚读到的原字节，在持有项目/池锁的调用中也必须再次比对目标 SHA。
@@ -2355,8 +2355,11 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         updated[FIELD] = {**payload.get(FIELD, {}), task_id: receipt}
         _execute("validate", updated, root=root)
     new_body = body if updated == payload else (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    new_sha = records.digest(new_body)
+    if prepare is not None:
+        prepare(new_sha)
     changed = records.publish(path, new_body, expected, root=root, task_update=patch)
-    return {"updated": changed, "sha256": records.digest(new_body)}
+    return {"updated": changed, "sha256": new_sha}
 
 
 def _record_command(args: argparse.Namespace) -> dict[str, Any]:
@@ -2402,11 +2405,12 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
             from .task_graph_init import initialize
         else:
             from task_graph_init import initialize
-        body = records.read_record(args.input) if args.input else sys.stdin.buffer.read()
+        body = records.read_record(args.input, root=args.root) if args.input else sys.stdin.buffer.read()
         return initialize(records.decode(body), args.root, args.output,
                           lambda command, graph: _execute(command, graph, root=args.root),
                           input_path=args.input, input_body=body)
-    body = records.read_record(args.input) if args.input else sys.stdin.buffer.read()
+    root = project_root(args.root)
+    body = records.read_record(args.input, root=root) if args.input else sys.stdin.buffer.read()
     payload = records.decode(body)
     if args.command == "fingerprints":
         if args.root is None or any((args.patch, args.output, args.task_id, args.expect_sha256)):
@@ -2434,7 +2438,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
             raise TaskGraphError("graph fingerprint differs from --expect-sha256")
         patch_body = sys.stdin.buffer.read() if args.patch == "-" else records.read_record(Path(args.patch))
         patch = records.decode(patch_body)
-        return publish_task_update(args.input, args.root, payload, body, args.expect_sha256, patch,
+        return publish_task_update(args.input, root, payload, body, args.expect_sha256, patch,
                                    policy=dispatch_policy())
     if any((args.patch, args.select)):
         raise TaskGraphError("task accepts only --input, --task-id and explicit output options")
@@ -2499,7 +2503,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.source and args.output.resolve() == args.source.resolve():
         raise TaskGraphError("QA export must preserve its original Light Writer")
     if (args.output.resolve() == args.input.resolve()
-            or (args.output.exists() and args.output.samefile(args.input)) or not args.expect_sha256):
+            or records.same_record(args.output, args.input) or not args.expect_sha256):
         raise TaskGraphError("task output must differ from graph and requires --expect-sha256 (or missing)")
     new_body = (json.dumps(exported, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if records.read_record(args.input) != body:

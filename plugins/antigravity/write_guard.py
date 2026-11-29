@@ -219,7 +219,8 @@ class Access:
             registered = self.registered_records
         except task_pool.MissingPoolIndex as exc:
             raise GuardRefusal(DENY_MISSING_POOL_INDEX) from exc
-        if path not in registered:
+        if (path not in registered and not path.is_relative_to(task_pool.state_home())
+                and task_pool.record_storage(path) == path):
             try:
                 target = path.stat()
             except FileNotFoundError:
@@ -248,6 +249,13 @@ class Access:
                             and (base / parts[0]).is_dir() and not any(p.startswith(".") for p in parts)
                             and path.suffix in {".json", ".jsonl", ".md", ".txt", ".log", ".patch", ".diff"})
         return False
+
+    def pool_record(self, raw, project):
+        path = physical(raw, project)
+        if self.parent:
+            return False
+        return (self.scratch_file(path, project) and task_pool.record_storage(path, root=project) == path
+                or task_pool.may_use_record(project, "antigravity:" + self.current, path))
 
     def project_input(self, raw, project, *, scratch=False):
         # 只读 helper 也必须读当前调用选定的项目；明确登记的输入才可读取

@@ -9,10 +9,15 @@ cd -- "${PACK_DIR}"
 exec bash "${PACK_DIR}/lib/python_runtime.sh" -B -X utf8 - "$@" <<'PY'
 import argparse
 import importlib
+import os
 from pathlib import Path
+import pwd
 import re
 import shutil
+import stat
 import sys
+import tempfile
+import unicodedata
 import unittest
 
 # stdin 启动的 Python 以空串表示实时 cwd。把它替换为上方已切入的物理源包根，
@@ -69,6 +74,7 @@ def make_parser():
                 "节点：tests.test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
                 "      bash scripts/test_workflow.sh tests.test_task_graph_init\n"
+                "任务池状态默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -122,6 +128,51 @@ def main():
     if not args.selectors:
         parser.print_help()
         return 0
+    variable = "AWF_TASK_POOL_STATE_HOME"
+    override = os.environ.get(variable)
+    if override is not None:
+        try:
+            validate_pool_override(override)
+        except ValueError as error:
+            parser.error(f"{variable} {error}")
+        return run_selected(args, parser)
+    # 私有父目录避免将状态根直接放在可能由其他用户共享的系统临时目录下。
+    # 在导入测试前设置，测试及其子进程共用状态，只有创建者负责回收。
+    with tempfile.TemporaryDirectory(prefix="awf-workflow-tests-") as directory:
+        state_home = Path(directory).resolve() / "task-pools"
+        state_home.mkdir(mode=0o700)
+        os.environ[variable] = str(state_home)
+        return run_selected(args, parser)
+
+
+def validate_pool_override(value):
+    root = Path(value)
+    if root.anchor != "/" or str(root) != value or ".." in root.parts:
+        raise ValueError("需要物理绝对目录")
+    # 使用生产规则所依据的实际账户主目录，按 macOS 的常见路径等价形式排除正式树。
+    # 先进行路径比较，无须探测正式状态的存在性。
+    comparison = Path(unicodedata.normalize("NFD", value).casefold())
+    account_home = pwd.getpwuid(os.getuid()).pw_dir
+    protected = Path(unicodedata.normalize("NFD", account_home).casefold()) / ".xy-workflow"
+    if comparison.is_relative_to(protected) or protected.is_relative_to(comparison):
+        raise ValueError("必须位于实际用户状态树之外")
+    if root.is_relative_to(Path.cwd()):
+        raise ValueError("必须位于项目之外")
+    # 逐层 lstat，不进入符号链接指向的树。生产入口仍对每次打开校验目录权属。
+    for component in (*reversed(root.parents), root):
+        try:
+            info = component.lstat()
+        except OSError as error:
+            raise ValueError("需要已创建且可访问的目录") from error
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("目录路径不能包含符号链接或非目录组件")
+        if component == root and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise ValueError("需要当前用户所有的私有目录")
+        if component == root.parent and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise ValueError("需要当前用户所有且不可由其他用户写入的父目录")
+
+
+def run_selected(args, parser):
     targets = []
     for selector in args.selectors:
         if selector == "full":

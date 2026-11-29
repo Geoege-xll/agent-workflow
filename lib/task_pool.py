@@ -1,4 +1,4 @@
-"""PM 私有的原记录索引。登记只保存定位和身份；每次查询、准入、归档都读取原件。"""
+"""PM 私有的持久任务池。占用和业务状态始终从当前权威原件取得。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import tempfile
 import unicodedata
 
@@ -16,11 +18,14 @@ from lib import shared_solution_records as solutions
 from lib import task_graph_records as records
 from lib.agent_continuation import active, validate_reference
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy, reject_unexpected_marker
-from lib.hosts.handoff import project_scratch_base
-from lib.platform_fs import directory_lock
-from lib.safe_text import read_file
+from lib.hosts.handoff import HandoffPolicy, SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base
+from lib.platform_fs import directory_lock, user_storage_root
+from lib.safe_text import open_file, read_file
 from lib.task_graph import TaskGraphError, delivery_complete
 from lib.task_sources import validate_task_source
+
+
+STATE_HOME_ENV = "AWF_TASK_POOL_STATE_HOME"
 
 
 MAX_RECORDS = 128  # 与跨请求准入的单次显式记录清单上限一致。
@@ -51,16 +56,363 @@ def _private(fd: int) -> None:
         raise TaskGraphError("task pool requires a private directory owned by the current user")
 
 
+def state_home() -> Path:
+    """三端采用同一用户级目录。隔离执行可由启动环境选定已创建的专用私有根。"""
+    override = os.environ.get(STATE_HOME_ENV)
+    if override is not None:
+        base = Path(override)
+        if not base.is_absolute() or str(base) != override or ".." in base.parts:
+            raise TaskGraphError("task pool state override requires a physical absolute directory")
+        return base
+    return user_storage_root() / "task-pools"
+
+
+def is_storage_path(path: Path) -> bool:
+    """检查持久根的真实祖先节点，阻止用 APFS 别名直写存储文件。"""
+    base = state_home()
+    if path.is_relative_to(base):
+        return True
+    if len(path.parts) < len(base.parts):
+        return False
+    ancestor = Path(*path.parts[:len(base.parts)])
+    if unicodedata.normalize("NFD", str(ancestor)).casefold() != unicodedata.normalize("NFD", str(base)).casefold():
+        return False
+    try:
+        return os.path.samestat(ancestor.lstat(), base.lstat())
+    except FileNotFoundError:
+        return False
+
+
 @contextmanager
-def _pool_directory(base: Path, *, create: bool):
+def _state_directory(path: Path, *, create: bool):
+    """逐层固定父目录；目录树不接受符号链接、共享写入或不匹配的覆盖根。"""
+    base = state_home()
+    if not path.is_relative_to(base) or ".." in base.parts:
+        raise TaskGraphError("task pool state path escapes its configured root")
     with ExitStack() as stack:
-        parent = stack.enter_context(records._scratch_base_directory(base, create=create))
+        parent = stack.enter_context(records._scratch_directory(base.anchor))
+        current = Path(base.anchor)
+        for part in path.parts[1:]:
+            current /= part
+            may_create = create and (STATE_HOME_ENV not in os.environ or current != base and current.is_relative_to(base))
+            parent = stack.enter_context(records._scratch_directory(part, parent=parent, create=may_create))
+            facts = os.fstat(parent)
+            if current.is_relative_to(base):
+                _private(parent)
+            elif current == base.parent and (facts.st_uid != os.getuid() or facts.st_mode & 0o022):
+                raise TaskGraphError("unsafe task pool state parent")
+        yield parent
+
+
+def _project_pool(root: Path) -> Path:
+    base = state_home()
+    if base.is_relative_to(root):
+        raise TaskGraphError("task pool state must be outside the project")
+    return base / "projects" / records.digest(str(root).encode("utf-8"))
+
+
+@contextmanager
+def _legacy_pools(base: Path):
+    with ExitStack() as stack:
+        parent = stack.enter_context(records._scratch_base_directory(base))
         _private(parent)
         container = stack.enter_context(records._scratch_directory(base.parent))
         _private(container)
-        pools = stack.enter_context(records._scratch_directory("task-pools", parent=parent, create=create))
+        pools = stack.enter_context(records._scratch_directory("task-pools", parent=parent))
         _private(pools)
         yield pools
+
+
+def _managed_locator(root: Path, path: Path, *, ancestor: bool = False) -> bool:
+    agy = root / ".awf/agy-requests"
+    if path.is_relative_to(agy):
+        rest = path.relative_to(agy).parts
+        return ancestor or len(rest) >= 2 and SCRATCH_SLOT_RE.fullmatch(rest[0]) is not None
+    project_slot = project_scratch_base(root).name
+    parts = path.parts
+    for offset in range(1, len(parts) - 1):
+        if parts[offset:offset + 2] == (SCRATCH_ROOT_NAME, project_slot):
+            rest = parts[offset + 2:]
+            return ancestor or len(rest) >= 2 and SCRATCH_SLOT_RE.fullmatch(rest[0]) is not None
+    return False
+
+
+def _scratch_spelling(path: Path) -> bool:
+    return any(part.casefold() in {SCRATCH_ROOT_NAME, ".awf"} for part in path.parts)
+
+
+def _physical_scratch_name(path: Path) -> Path:
+    # 文件有时尚未生成（例如共享方案标记）。只采用最近存在父目录的内核名称，
+    # 保留缺失后缀原拼写；不推测该目录下两个不存在的名字是别名。
+    for current in (path, *path.parents):
+        try:
+            physical = dispatch.physical_name(current, directory=current != path)
+        except FileNotFoundError:
+            continue
+        return physical / path.relative_to(current)
+    raise TaskGraphError(f"physical scratch name is unavailable: {path}")
+
+
+def _temporary_original(root: Path, path: Path, *, ancestor: bool = False) -> bool:
+    """核对真实管理目录；旧索引迁移不要求当前 TMPDIR 与旧路径相同。"""
+    return _managed_locator(root, path, ancestor=ancestor) or (
+        _scratch_spelling(path) and _managed_locator(root, _physical_scratch_name(path), ancestor=ancestor))
+
+
+def _original_bucket(path: Path) -> Path | None:
+    # 按工作流生成的 ASCII 槽分组。原件键仍使用完整路径字节，不随 Python
+    # 使用的 Unicode 版本变化。组内仍要求物理身份匹配，绝不据名称合并现有文件。
+    parts = tuple(part.casefold() for part in path.parts)
+    for position, part in enumerate(parts[:-2]):
+        following = parts[position + 2]
+        request = following if SCRATCH_SLOT_RE.fullmatch(following) else "shared"
+        if part == SCRATCH_ROOT_NAME:
+            match = re.search(r"-([0-9a-f]{12})\Z", parts[position + 1])
+            if match is not None:
+                return state_home() / "originals" / match[1] / request
+        if part == ".awf" and parts[position + 1] == "agy-requests":
+            project = dispatch._absolute(str(Path(*path.parts[:position])), directory=True)
+            device, inode = _node(project)
+            # AGY 同名请求槽可能来自不同克隆。先按实际项目节点隔离，
+            # 避免另一个项目的失联原件影响当前项目的别名查询。
+            return state_home() / "originals" / "antigravity" / f"{device:x}-{inode:x}" / request
+    return None
+
+
+def _original_slot(bucket: Path, path: Path) -> Path:
+    return bucket / records.digest(str(path).encode("utf-8"))
+
+
+def _private_body(path: Path) -> bytes | None:
+    body = read_file(path)
+    if body is not None:
+        info = path.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise TaskGraphError(f"task pool file must be private: {path}")
+    return body
+
+
+def _original_metadata(slot: Path) -> dict | None:
+    try:
+        with _state_directory(slot, create=False) as descriptor:
+            body = _private_body(slot / "binding.json")
+            if body is None:
+                raise TaskGraphError(f"missing durable original binding: {slot}")
+            binding = records.decode(body)
+            dispatch._object(binding, {"source", "physical_source", "source_parent", "source_sha256",
+                                       "project", "project_node", "slot_node"}, "durable original binding")
+            if not isinstance(binding["source"], str) or not isinstance(binding["physical_source"], str):
+                raise TaskGraphError(f"invalid durable original locator: {slot}")
+            source = Path(binding["source"])
+            if (not source.is_absolute() or str(source) != binding["source"] or ".." in source.parts
+                    or _original_bucket(source) != slot.parent or _original_slot(slot.parent, source) != slot
+                    or binding["slot_node"] != _node(slot)
+                    or os.fstat(descriptor).st_ino != binding["slot_node"][1]):
+                raise TaskGraphError(f"durable original source or slot identity changed: {slot}")
+            return binding
+    except FileNotFoundError:
+        # 只将未创建的槽解释为尚未迁移。槽打开后的丢失不允许退回旧文件。
+        if os.path.lexists(slot):
+            raise
+        return None
+
+
+def _source_node(path: Path) -> tuple[int, int] | None:
+    try:
+        dispatch._absolute(str(path))
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino:
+        raise TaskGraphError(f"unsafe original source: {path}")
+    return info.st_dev, info.st_ino
+
+
+def _file_sha256(path: Path) -> str:
+    anchor = Path(path.anchor)
+    return records.file_digest(anchor, path.relative_to(anchor).as_posix())
+
+
+def _original_binding(path: Path, *, root: Path | None = None) -> tuple[Path, dict] | None:
+    """用已登记原拼写或仍可核实的同节点别名定位唯一持久原件。"""
+    bucket = _original_bucket(path)
+    if bucket is None:
+        return None
+    slot = _original_slot(bucket, path)
+    binding = _original_metadata(slot)
+    if binding is None:
+        try:
+            with _state_directory(slot.parent, create=False) as directory:
+                names = os.listdir(directory)
+        except FileNotFoundError:
+            return None
+        if not names:
+            return None
+        node = _source_node(path)
+        for name in names:
+            if not re.fullmatch(r"[0-9a-f]{64}", name):
+                raise TaskGraphError(f"invalid durable original slot: {slot.parent}")
+            candidate = slot.parent / name
+            other = _original_metadata(candidate)
+            if other is None:
+                raise TaskGraphError(f"durable original slot disappeared: {candidate}")
+            other_source = Path(other["source"])
+            other_node = _source_node(other_source)
+            if node is None and other_node is None and (
+                    unicodedata.normalize("NFD", str(path)).casefold()
+                    == unicodedata.normalize("NFD", str(other_source)).casefold()):
+                raise TaskGraphError(f"cannot verify missing original alias; use the registered locator: {path}")
+            if node is not None and node == other_node:
+                if binding is not None:
+                    raise TaskGraphError(f"multiple durable authorities for one physical original: {path}")
+                slot, binding = candidate, other
+        if binding is None:
+            return None
+    source = Path(binding["source"])
+    physical = Path(binding["physical_source"])
+    project = dispatch._project_directory(binding["project"])
+    if ((root is not None and project != root) or binding["project_node"] != _node(project)
+            or not physical.is_absolute() or str(physical) != binding["physical_source"]
+            or ".." in physical.parts or not _managed_locator(project, physical, ancestor=True)):
+        raise TaskGraphError(f"durable original project or directory identity changed: {path}")
+    sha = binding["source_sha256"]
+    if sha is not None:
+        dispatch._sha(sha)
+    if _source_node(source) is not None and (
+            _node(source.parent) != binding["source_parent"] or _file_sha256(source) != sha):
+        raise TaskGraphError(f"legacy original conflicts with the durable authority: {path}")
+    return slot, binding
+
+
+def record_storage(path: Path, *, root: Path | None = None) -> Path:
+    """返回当前文件身份。持久原件缺失时由读取或发布 CAS 明确报错。"""
+    resolved = _original_binding(path, root=root)
+    if resolved is None:
+        return path
+    target = resolved[0] / "record"
+    try:
+        info = target.lstat()
+    except FileNotFoundError as exc:
+        raise TaskGraphError(f"missing durable registered original: {path}") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise TaskGraphError(f"unsafe durable registered original: {path}")
+    return target
+
+
+def original_locator(path: Path, *, root: Path | None = None) -> Path:
+    """返回经核对的原拼写，供回执和共享方案仍使用登记时的定位。"""
+    resolved = _original_binding(path, root=root)
+    return Path(resolved[1]["source"]) if resolved is not None else path
+
+
+def published_record_path(path: Path, *, root: Path | None) -> Path:
+    """固定协作发布目的地，阻止旧定位或持久槽被当作新的任意输出。"""
+    if is_storage_path(path):
+        raise TaskGraphError("publish the registered original using its logical record locator")
+    stored = record_storage(path, root=root)
+    if stored == path and root is not None and _temporary_original(root, path):
+        for index in _inventories(root):
+            name = _registered_name(index["records"], str(path))
+            if name is not None:
+                _verify_persisted_entry(root, name, index["records"][name])
+    return stored
+
+
+def preserve_original(root: Path, path: Path, expected: str, *, initial: bytes | None = None) -> None:
+    """持协作锁安装唯一权威。新共享方案标记没有旧文件，其他输入必须匹配实际旧 SHA。"""
+    bucket = _original_bucket(path)
+    if bucket is None:
+        raise TaskGraphError(f"original is outside the managed scratch scope: {path}")
+    target = _original_slot(bucket, path)
+    # 发布新槽时按重名候选目录串行化。来自两份任务的证据别名也复用同一份原件。
+    with (_state_directory(target.parent, create=True) as directory,
+          directory_lock(target.parent, "durable-original", blocking=True)):
+        stored = record_storage(path, root=root)
+        if stored != path:
+            if _file_sha256(stored) != expected:
+                raise TaskGraphError(f"durable original changed before recovery: {path}")
+            return
+        physical = _physical_scratch_name(path)
+        if not _managed_locator(root, physical, ancestor=True):
+            raise TaskGraphError(f"original is outside the managed scratch scope: {path}")
+        source_node = _source_node(path)
+        source_parent = None
+        if source_node is not None:
+            source_info = path.lstat()
+            parent_info = path.parent.lstat()
+            if source_info.st_uid != os.getuid() or parent_info.st_uid != os.getuid() or parent_info.st_mode & 0o022:
+                raise TaskGraphError(f"original identity or owner changed before durable recovery: {path}")
+            source_parent = _node(path.parent)
+        with _state_directory(state_home() / "staging", create=True):
+            with tempfile.TemporaryDirectory(prefix="original-", dir=state_home() / "staging") as stage:
+                staged = Path(stage)
+                record = staged / "record"
+                if source_node is None:
+                    if initial is None:
+                        raise TaskGraphError(f"missing original during durable recovery: {path}")
+                    _store_bytes(record, initial)
+                else:
+                    # 原生退役证据可能是大型二进制。与证据验证相同，安全打开且
+                    # 流式复制，核对原记录声明的实际字节摘要，不作文本解码。
+                    with open_file(path) as source:
+                        if source is None:
+                            raise TaskGraphError(f"missing original during durable recovery: {path}")
+                        fd = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        with os.fdopen(fd, "wb") as out:
+                            shutil.copyfileobj(source, out)
+                            out.flush()
+                            os.fsync(out.fileno())
+                if (_file_sha256(record) != expected or _source_node(path) != source_node
+                        or source_parent is not None and
+                        (_node(path.parent) != source_parent or _file_sha256(path) != expected)):
+                    raise TaskGraphError(f"original identity or bytes changed during durable recovery: {path}")
+                _save(staged / "binding.json", {"source": str(path), "physical_source": str(physical),
+                                                 "source_parent": source_parent,
+                                                 "source_sha256": expected if source_node is not None else None,
+                                                 "project": str(root), "project_node": _node(root),
+                                                 "slot_node": _node(staged)})
+                _sync_directory(staged)
+                os.rename(stage, target.name, dst_dir_fd=directory)
+                os.fsync(directory)
+
+
+def _receipt_references(value):
+    if isinstance(value, dict):
+        if set(value) == {"path", "sha256"}:
+            yield value
+        else:
+            for child in value.values():
+                yield from _receipt_references(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _receipt_references(child)
+
+
+def _record_receipt_sources(payload: dict):
+    from lib.task_settlement import SETTLEMENT_PREFIX
+
+    yields = [receipt for receipt in payload.get("native_closeout", {}).values()]
+    for task in [payload["task"]] if "task" in payload else payload.get("tasks", []):
+        yields.extend(task[field] for field in ("request_receipt", "foundation_receipt") if field in task)
+        for item in task.get("acceptance_evidence", []):
+            if (task.get("state") == "RESULT_VERIFIED" and task.get("task_type") in {"read_only", "evidence"}
+                    and isinstance(item, str) and item.startswith(SETTLEMENT_PREFIX)):
+                yields.append(records.decode(item[len(SETTLEMENT_PREFIX):]))
+    return {(value["path"], value["sha256"]) for receipt in yields for value in _receipt_references(receipt)}
+
+
+def preserve_receipts(root: Path, original: Path, after: dict, before: dict | None = None) -> None:
+    """只保全现有结算、QA 或退役所需字节引用，保留独立文件和已登记 SHA。"""
+    from lib.task_closeout import evidence_path
+
+    previous = _record_receipt_sources(before) if before is not None else set()
+    for name, sha in _record_receipt_sources(after) - previous:
+        path = evidence_path({"path": name, "sha256": sha})
+        if not _temporary_original(root, path):
+            continue
+        if records.same_record(path, original):
+            raise TaskGraphError("recovery receipt must be independent from the original task record")
+        preserve_original(root, path, sha)
 
 
 def _index_scope(root: Path, key: str) -> dict:
@@ -68,14 +420,15 @@ def _index_scope(root: Path, key: str) -> dict:
 
 
 def _read_index(file: Path, scope: dict) -> dict | None:
-    body = read_file(file)
+    body = _private_body(file)
     if body is None:
         return None
-    info = file.lstat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise TaskGraphError("task pool index must be private")
     data = records.decode(body)
-    dispatch._object(data, set(scope) | {"records"}, "task pool index")
+    fields = set(scope) | {"records"}
+    if isinstance(data, dict) and "legacy_sha256" in data:
+        fields.add("legacy_sha256")
+        dispatch._sha(data["legacy_sha256"])
+    dispatch._object(data, fields, "task pool index")
     if (type(data["schema_version"]) is not int or any(data[k] != v for k, v in scope.items())
             or not isinstance(data["records"], dict) or len(data["records"]) > MAX_RECORDS):
         raise TaskGraphError("task pool scope, project identity or index format changed")
@@ -86,6 +439,17 @@ def _read_index(file: Path, scope: dict) -> dict | None:
         if isinstance(entry, dict) and "prototype_claim" in entry:
             fields.add("prototype_claim")
             dispatch._sha(entry["prototype_claim"])
+        if isinstance(entry, dict) and "durable" in entry:
+            fields.add("durable")
+            if type(entry["durable"]) is not bool:
+                raise TaskGraphError("invalid durable original status")
+        if isinstance(entry, dict) and "claims" in entry:
+            fields.add("claims")
+            if not isinstance(entry["claims"], dict) or not isinstance(entry.get("members"), dict):
+                raise TaskGraphError("invalid durable claim receipts")
+            for identifier, receipt in entry["claims"].items():
+                if identifier not in entry["members"] or dispatch.claim_target(receipt)["task_id"] != identifier:
+                    raise TaskGraphError("invalid durable claim receipt target")
         dispatch._object(entry, fields, "registered record")
         if not isinstance(entry["members"], dict) or not entry["members"]:
             raise TaskGraphError("invalid task pool member bindings")
@@ -99,7 +463,7 @@ def _read_index(file: Path, scope: dict) -> dict | None:
     return data
 
 
-def _initialize_index(file: Path, pools: int, scope: dict) -> bool:
+def _initialize_index(file: Path, pools: int, data: dict) -> bool:
     # 在扫描范围外写好空索引，再一次发布整个 PM 槽。初始化锁只协调新槽，
     # 既有槽的锁和原件发布顺序保持不变。
     pool_dir = file.parent.parent
@@ -107,75 +471,208 @@ def _initialize_index(file: Path, pools: int, scope: dict) -> bool:
         try:
             os.stat(file.parent.name, dir_fd=pools, follow_symlinks=False)
         except FileNotFoundError:
-            with tempfile.TemporaryDirectory(prefix=".pool-init-", dir=pool_dir.parent) as staged:
-                _save(Path(staged) / file.name, {**scope, "records": {}})
-                os.rename(staged, file.parent.name, dst_dir_fd=pools)
+            with _state_directory(state_home() / "staging", create=True):
+                with tempfile.TemporaryDirectory(prefix="pool-", dir=state_home() / "staging") as staged:
+                    _save(Path(staged) / file.name, data)
+                    _sync_directory(Path(staged))
+                    os.rename(staged, file.parent.name, dst_dir_fd=pools)
+                    os.fsync(pools)
             return True
     return False
 
 
-@contextmanager
-def _index(root: Path, pm_id: str, *, create: bool):
-    """按项目物理路径和显式 PM 身份定位，不从目录枚举会话或读取任何宿主历史。
+def _legacy_index(root: Path, key: str) -> Path:
+    return project_scratch_base(root) / "task-pools" / key / "index.json"
 
-    锁顺序固定为 PM 槽，再到项目登记屏障（如适用），最后是原件发布锁。
-    锁内只做本地读写和现有校验。退出即解除协作锁，无额外占位或持久运行态。
-    """
+
+@contextmanager
+def _legacy_slot(file: Path):
+    with ExitStack() as stack:
+        try:
+            pools = stack.enter_context(_legacy_pools(file.parent.parent.parent))
+            slot = stack.enter_context(records._scratch_directory(file.parent.name, parent=pools))
+            _private(slot)
+        except FileNotFoundError:
+            yield False
+            return
+        stack.enter_context(directory_lock(file.parent, "pm-task-pool"))
+        yield True
+
+
+def _required_index(file: Path, scope: dict) -> dict:
+    data = _read_index(file, scope)
+    if data is None:
+        raise MissingPoolIndex(f"missing task pool index in existing PM slot; restore {file}")
+    return data
+
+
+def _verify_legacy_index(legacy: Path, durable: dict) -> None:
+    # 旧版进程可能在新槽空白初始化后才登记。两份清单没有共同历史基线，
+    # 此时不能择一继续准入，或把另一份活跃占用当空闲。
+    observed = _private_body(legacy)
+    if "legacy_sha256" not in durable:
+        if observed is not None or os.path.lexists(legacy.parent):
+            raise TaskGraphError(f"unexpected legacy pool overlap with an initialized durable pool: {legacy}")
+    elif observed is not None and records.digest(observed) != durable["legacy_sha256"]:
+        raise TaskGraphError(f"legacy pool inventory changed after recovery: {legacy}")
+
+
+def _recover_legacy_records(root: Path, file: Path, data: dict) -> None:
+    """先公布完整登记清单，再逐一验证旧原件。中断与缺失都保留原请求占用。"""
+    pending = [(Path(name), entry) for name, entry in data["records"].items()
+               if entry.get("durable") is False]
+    if not pending:
+        return
+    with directory_lock(root, "project-task-pool-inventory"):
+        updated = False
+        for path, entry in pending:
+            try:
+                # 协作写者均与旧发布路径共享此锁。已迁移一半时持有新权威的锁。
+                stored = record_storage(path, root=root)
+                with solutions._locked_directories({stored.parent}):
+                    snap = _snapshot(root, str(path))
+                    _check_binding(entry, snap)
+                    solutions.preserve_memberships(root, path, snap.tasks)
+                    preserve_receipts(root, path, snap.source)
+                    preserve_original(root, path, snap.descriptor["sha256"])
+            except (ValueError, OSError):
+                # 查询用原定位给出可复核原因。即使一条坏记录也不能在索引中当作空闲。
+                continue
+            entry["durable"] = True
+            updated = True
+        if updated:
+            _save(file, data)
+
+
+@contextmanager
+def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
+    """锁顺序为 PM 槽、旧 PM 槽、项目登记屏障、原件；查询不分配或改写数据。"""
     validate_task_source({}, root=root)
     _text(pm_id, "pm-id", 256)
     if any(ch.isspace() for ch in pm_id):
         raise TaskGraphError("pm-id must be a stable identifier without whitespace")
     key = records.digest(pm_id.encode("utf-8"))
-    base = project_scratch_base(root)
-    file = base / "task-pools" / key / "index.json"
+    file = _project_pool(root) / key / "index.json"
+    legacy = _legacy_index(root, key)
     scope = _index_scope(root, key)
+    empty = {**scope, "records": {}}
     with ExitStack() as stack:
-        # 新项目的首次只读查询不能创建 scratch；仅在明确 register 时分配目录。
         try:
-            pools = stack.enter_context(_pool_directory(base, create=create))
-            new_slot = create and _initialize_index(file, pools, scope)
-            slot = stack.enter_context(records._scratch_directory(key, parent=pools))
-            _private(slot)
+            slot = stack.enter_context(_state_directory(file.parent, create=False))
         except FileNotFoundError:
-            if create:
-                raise
-            yield file, {**scope, "records": {}}
-            return
-        # 首次登记等待并发读取释放短锁；已有槽的操作仍按既有忙错误返回。
+            old_exists = stack.enter_context(_legacy_slot(legacy))
+            original = _required_index(legacy, scope) if old_exists else empty
+            if not create and not (recover and old_exists):
+                yield legacy, original
+                return
+            if old_exists:
+                original["legacy_sha256"] = records.digest(_private_body(legacy))
+                for path, entry in original["records"].items():
+                    if _temporary_original(root, Path(path)):
+                        entry["durable"] = False
+            pools = stack.enter_context(_state_directory(file.parent.parent, create=True))
+            new_slot = _initialize_index(file, pools, original)
+            slot = stack.enter_context(_state_directory(file.parent, create=False))
+        else:
+            new_slot = False
         stack.enter_context(directory_lock(file.parent, "pm-task-pool", blocking=new_slot))
-        data = _read_index(file, scope)
-        if data is None:
-            raise MissingPoolIndex("missing task pool index in existing PM slot; restore the registered inventory")
+        data = _required_index(file, scope)
+        _verify_legacy_index(legacy, data)
+        if recover or create:
+            _recover_legacy_records(root, file, data)
         yield file, data
 
 
+def has_task_pool(root: Path) -> bool:
+    """守卫在适配器有改动时仍识别已存在的持久及旧任务池。"""
+    base = state_home()
+    return (not base.is_relative_to(root) and os.path.lexists(_project_pool(root))
+            or os.path.lexists(project_scratch_base(root) / "task-pools"))
+
+
+@contextmanager
+def admission_lock(root: Path):
+    """固定同一物理项目的短准入锁，清理请求临时目录不会换锁节点。"""
+    lock = _project_pool(root) / ".admission"
+    with _state_directory(lock, create=True), directory_lock(lock, "dispatch-admission"):
+        yield
+
+
+def _inventories(root: Path):
+    """读取原子索引清单；持久槽覆盖旧槽，其他 PM 的旧登记继续受保护。"""
+    durable = {}
+    project = _project_pool(root)
+    for directory, open_directory in (
+        (project, lambda: _state_directory(project, create=False)),
+        (project_scratch_base(root) / "task-pools", lambda: _legacy_pools(project_scratch_base(root))),
+    ):
+        with ExitStack() as stack:
+            try:
+                pools = stack.enter_context(open_directory())
+            except FileNotFoundError:
+                continue
+            for key in os.listdir(pools):
+                if key == ".admission" and directory == project:
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}", key):
+                    raise TaskGraphError("invalid task pool slot")
+                file = directory / key / "index.json"
+                if directory != project and key in durable:
+                    _verify_legacy_index(file, durable[key])
+                    continue
+                with records._scratch_directory(key, parent=pools) as slot:
+                    _private(slot)
+                    data = _required_index(file, _index_scope(root, key))
+                    if directory == project:
+                        _verify_legacy_index(_legacy_index(root, key), data)
+                        durable[key] = data
+                    yield data
+
+
 def _registered_inventory(root: Path) -> dict[Path, set[str]]:
-    """从现有索引读取同一项目所有 PM 中的原件定位及请求归属。"""
+    """读取同一物理项目各 PM 的原件定位及请求归属。"""
     root = dispatch._project_directory(str(root))
-    base = project_scratch_base(root)
     found: dict[Path, set[str]] = {}
-    with ExitStack() as stack:
-        try:
-            pools = stack.enter_context(_pool_directory(base, create=False))
-        except FileNotFoundError:
-            return found
-        # 索引采用原子替换。这里只读取已有定位，不核对原件状态、不新建池，
-        # 也不持有另一个 PM 的锁去等待文件工具。损坏或缺失的既有索引必须拒绝。
-        for key in os.listdir(pools):
-            if not re.fullmatch(r"[0-9a-f]{64}", key):
-                raise TaskGraphError("invalid task pool slot")
-            with records._scratch_directory(key, parent=pools) as slot:
-                _private(slot)
-                data = _read_index(base / "task-pools" / key / "index.json", _index_scope(root, key))
-                if data is None:
-                    raise MissingPoolIndex("missing task pool index in existing PM slot; restore the registered inventory")
-                for path, entry in data["records"].items():
-                    found.setdefault(Path(path), set()).update(member["request"] for member in entry["members"].values())
+    for data in _inventories(root):
+        for path, entry in data["records"].items():
+            found.setdefault(Path(path), set()).update(member["request"] for member in entry["members"].values())
     return found
 
 
 def registered_record_paths(root: Path) -> frozenset[Path]:
     return frozenset(_registered_inventory(root))
+
+
+def may_use_record(root: Path, pm_id: str, path: Path) -> bool:
+    """只供原生守卫核对缺失旧定位的归属；没有任何写入许可副作用。"""
+    with _index(root, pm_id, create=False) as (_, data):
+        return _registered_name(data["records"], str(path)) is not None
+
+
+def write_observation_receipt(root: Path, pm_id: str, request_id: str, destination: str,
+                              body: bytes, *, handoff: HandoffPolicy) -> None:
+    """仅为当前 PM 独占登记的请求写入新的观察回执。归属或定位不明确时拒绝发布。"""
+    root = dispatch._project_directory(str(root))
+    # 沿用登记与归档的锁顺序，把同项目各 PM 的归属核对和回执发布放在同一屏障内。
+    # 只依赖已校验索引中的成员，原件缺失时仍可在同一请求槽保全完整诊断。
+    with _index(root, pm_id, create=False) as (_, current), directory_lock(root, "project-task-pool-inventory"):
+        owners = set()
+        reserved = False
+        destination_name = unicodedata.normalize("NFD", destination).casefold()
+        for index in _inventories(root):
+            for name, entry in index["records"].items():
+                if any(member["request"] == request_id for member in entry["members"].values()):
+                    owners.add(index["pm"])
+                # 尚未迁移的旧索引可能只剩定位。保留原拼写和不能排除的缺失别名供恢复使用。
+                if unicodedata.normalize("NFD", name).casefold() == destination_name:
+                    reserved = True
+        if current["pm"] not in owners:
+            raise TaskGraphError("observation receipt requires a request registered in this project and PM pool")
+        if len(owners) != 1:
+            raise TaskGraphError("observation receipt request ownership overlaps another PM pool")
+        if reserved:
+            raise TaskGraphError("receipt path is reserved by a registered original")
+        records.write_scratch_receipt(root, request_id, destination, body, handoff=handoff)
 
 
 def require_registered_scratch_keeps(target: Path, keep: tuple[str, ...], originals) -> None:
@@ -213,7 +710,8 @@ def require_registered_scratch_keeps(target: Path, keep: tuple[str, ...], origin
 
 def _record_directories(root, originals):
     # 项目根的 inode 已作为登记屏障；原件位于项目根时不能再次取得同一把锁。
-    return {path.parent for path in originals if not path.parent.samefile(root)}
+    directories = {record_storage(path, root=root).parent for path in originals}
+    return {directory for directory in directories if not directory.samefile(root)}
 
 
 @contextmanager
@@ -226,18 +724,28 @@ def _cleanup_inventory(root):
             yield registered
 
 
+def _sync_directory(path: Path) -> None:
+    with records._scratch_directory(path) as descriptor:
+        os.fsync(descriptor)
+
+
 def _save(file: Path, data: dict) -> None:
     """持池目录协作锁原子替换完整定位表。异常只移除本次创建的私有临时文件。"""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(body) > MAX_INDEX_BYTES:
         raise TaskGraphError("task pool index exceeds its safe read limit; archive terminal records first")
-    fd, name = tempfile.mkstemp(dir=file.parent, prefix=".index-")
+    _store_bytes(file, body)
+
+
+def _store_bytes(file: Path, body: bytes) -> None:
+    fd, name = tempfile.mkstemp(dir=file.parent, prefix=".pool-write-")
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(body)
             out.flush()
             os.fsync(out.fileno())
         os.replace(name, file)
+        _sync_directory(file.parent)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -268,7 +776,8 @@ def _snapshot(root: Path, path: str, expected: str | None = None) -> Snapshot:
     绑定原记录所在目录节点、图/包与请求、原任务成员身份及物理执行根。状态、合同正文、
     证据等只属于本次快照；即便有旧标题可显示，也不能用索引补齐缺失记录的执行事实。
     """
-    file = dispatch._absolute(path)
+    file = dispatch.record_locator(path, root=root)
+    stored = record_storage(file, root=root)
     body = records.read_record(file)
     sha = records.digest(body)
     if expected is not None and sha != dispatch._sha(expected):
@@ -289,7 +798,9 @@ def _snapshot(root: Path, path: str, expected: str | None = None) -> Snapshot:
             "module": task["module"], "type": task["task_type"], "level": task["workflow_level"],
             "root": str(execution), "node": _node(execution),
         }
-    binding = {"parent_node": _node(file.parent), "kind": "light" if "task" in payload else "graph",
+    binding = {"parent_node": (_original_binding(file, root=root)[1]["source_parent"]
+                               if stored != file else _node(file.parent)),
+               "kind": "light" if "task" in payload else "graph",
                "request": payload.get("request_id"), "members": members}
     return Snapshot(binding, {"path": path, "sha256": sha, "execution_roots": roots}, tasks,
                     set(payload.get("approved_gates", [])),
@@ -312,13 +823,32 @@ def _require_entry(entries: dict, path: str) -> dict:
     return entries[path]
 
 
+def _registered_name(entries: dict, path: str) -> str | None:
+    if path in entries:
+        return path
+    if not entries:
+        return None
+    try:
+        original = dispatch.record_locator(path)
+    except FileNotFoundError:
+        return None
+    return next((name for name in entries if records.same_record(Path(name), original)), None)
+
+
+def _required_name(entries: dict, path: str) -> str:
+    name = _registered_name(entries, path)
+    if name is None:
+        raise TaskGraphError("record is not registered in this project and PM pool")
+    return name
+
+
 def register(root: Path, pm_id: str, path: str, expected: str, title: str | None, *,
              dispatch_target: dict | None = None, policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
     if dispatch_target:
         policy.check_pool_claim()
     if title is not None:
         _text(title, "title", 120)
-    path = str(dispatch._absolute(path))
+    path = str(dispatch.record_locator(path, root=root))
     snap = _snapshot(root, path, expected)
     if dispatch_target is not None:
         # 快捷派发只为已取得所需批准的实际目标登记。登记已有记录以供恢复的
@@ -334,27 +864,30 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
             raise TaskGraphError("dispatch target requires current approvals before registration")
     with _index(root, pm_id, create=True) as (file, data), directory_lock(root, "project-task-pool-inventory"):
         entries = data["records"]
+        path = _registered_name(entries, path) or path
         if path in entries:
             _check_binding(entries[path], snap, extend=True)
         else:
             if len(entries) >= MAX_RECORDS:
                 raise TaskGraphError("task pool reached its record limit; archive terminal records first")
-            for name in entries:
-                try:
-                    if Path(path).samefile(name):
-                        raise TaskGraphError("this physical record is already registered under another name")
-                except FileNotFoundError:
-                    continue
         entry = {**entries.get(path, {}), **snap.binding,
                  "title": title if title is not None else entries.get(path, {}).get("title")}
         # 登记 CAS 与原件发布共用其父目录锁；旧观察在拿锁之前失效时，不发布登记。
         with solutions._locked_directories(_record_directories(root, (Path(path),))):
             if records.digest(records.read_record(Path(path))) != expected:
                 raise TaskGraphError("record fingerprint changed during registration")
+            if _temporary_original(root, Path(path)):
+                solutions.preserve_memberships(root, Path(path), snap.tasks)
+                preserve_receipts(root, Path(path), snap.source)
+                preserve_original(root, Path(path), expected)
+                entry["durable"] = True
             if entries.get(path) != entry:
                 entries[path] = entry
                 _save(file, data)
-        return {"status": "registered", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
+        result = {"status": "registered", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
+        if entry.get("durable"):
+            result["storage_path"] = str(record_storage(Path(path), root=root))
+        return result
 
 
 def _terminal(task: dict) -> bool:
@@ -385,15 +918,17 @@ def _archive_peers(root: Path, entries: dict, target: Snapshot) -> list[Snapshot
             if _terminal(task):
                 continue
             for key in solutions.decision_keys(task):
-                if key in keys or any(path.samefile(member) for member in solutions.members(Path(name), key)):
+                if key in keys or any(records.same_record(path, member) for member in solutions.members(Path(name), key)):
                     raise TaskGraphError("another unfinished task still requires this shared solution record")
     return peers
 
 
 def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
     from lib.task_closeout import full_qa_blocker
-    with _index(root, pm_id, create=False) as (file, data), directory_lock(root, "project-task-pool-inventory"):
-        entry = _require_entry(data["records"], path)
+    with _index(root, pm_id, create=False, recover=True) as (file, data), directory_lock(root, "project-task-pool-inventory"):
+        path = _required_name(data["records"], path)
+        entry = data["records"][path]
+        _verify_persisted_entry(root, path, entry)
         snap = _snapshot(root, path, expected)
         _check_binding(entry, snap)
         if snap.external_occupancy or not all(_terminal(task) for task in snap.tasks):
@@ -419,6 +954,14 @@ def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
         return {"status": "archived", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
 
 
+def _verify_persisted_entry(root: Path, path: str, entry: dict) -> None:
+    if entry.get("durable") is False:
+        _check_binding(entry, _snapshot(root, path))
+        raise TaskGraphError(f"registered original recovery is incomplete; recover {path}")
+    if entry.get("durable") is True and record_storage(Path(path), root=root) == Path(path):
+        raise TaskGraphError(f"missing durable registered original binding: {path}")
+
+
 def _read_pool(root: Path, entries: dict, *, selected: str | None = None) -> tuple[list[Snapshot], list[dict]]:
     snapshots, errors = [], []
     total = 0
@@ -426,6 +969,7 @@ def _read_pool(root: Path, entries: dict, *, selected: str | None = None) -> tup
         if selected is not None and selected != path:
             continue
         try:
+            _verify_persisted_entry(root, path, entry)
             snap = _snapshot(root, path)
             _check_binding(entry, snap)
             total += snap.size
@@ -516,9 +1060,10 @@ def finish_closeout(root, pm_id, target, expected, observation, *, installed=Non
     receipt = records.decode(records.read_record(observation))
     if not isinstance(receipt, dict) or not isinstance(receipt.get("preservation"), dict):
         raise TaskGraphError("closeout requires a native terminal observation and preservation receipt")
-    proof = dispatch._absolute(receipt["preservation"].get("path"))
-    path = dispatch._absolute(target["record"])
-    with _index(root, pm_id, create=False) as (_, data):
+    proof = dispatch.record_locator(receipt["preservation"].get("path"), root=root, allow_storage=True)
+    path = dispatch.record_locator(target["record"], root=root)
+    with _index(root, pm_id, create=False, recover=True) as (_, data):
+        path = Path(_required_name(data["records"], str(path)))
         snapshots = _closeout_snapshots(root, data)
         plan = task_closeout.plan(root, pm_id, snapshots, target["request_id"], proof, installed=installed)
         matching = [item for item in plan["targets"]
@@ -526,7 +1071,7 @@ def finish_closeout(root, pm_id, target, expected, observation, *, installed=Non
         if not matching or matching[0]["sha256"] != dispatch._sha(expected):
             raise TaskGraphError("closeout target is no longer eligible at this record SHA")
         task_closeout.terminal(receipt, matching[0]["agent_ref"], plan["preservation"])
-        if Path(receipt["native_evidence"]["path"]).samefile(path):
+        if records.same_record(Path(receipt["native_evidence"]["path"]), path):
             raise TaskGraphError("native closeout evidence must be independent from the task original")
         body = records.read_record(path)
         patch = {"tasks": {target["task_id"]: {"set": {"agent_retired": True}}}}
@@ -537,7 +1082,7 @@ def finish_closeout(root, pm_id, target, expected, observation, *, installed=Non
 
 
 def _cleanup_originals(registered):
-    return [(path, records.decode(records.read_record(path))) for path in sorted(registered)]
+    return [(record_storage(path), records.decode(records.read_record(path))) for path in sorted(registered)]
 
 
 def cleanup_unregistered(root, request_id, *, remove_all, dry_run, keep, expected, handoff):
@@ -557,7 +1102,7 @@ def cleanup_unregistered(root, request_id, *, remove_all, dry_run, keep, expecte
             target = handoff.cleanup_base(root, slot) / slot
             if task_closeout.keep_scratch(target, _cleanup_originals(registered), ()):
                 raise TaskGraphError("scratch is referenced by a registered task original")
-            require_registered_scratch_keeps(target, (), registered)
+            require_registered_scratch_keeps(target, (), (record_storage(path) for path in registered))
         return records.cleanup_scratch(root, request_id, remove_all=remove_all, dry_run=dry_run,
                                        keep=keep, expected=expected, handoff=handoff)
 
@@ -570,7 +1115,7 @@ def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff
     task_closeout.closeout_host(pm_id, installed)
     slot = validated_scratch_slot(request_id)
     target = handoff.cleanup_base(root, slot) / slot
-    with _index(root, pm_id, create=False) as (_, data), _cleanup_inventory(root) as registered:
+    with _index(root, pm_id, create=False, recover=True) as (_, data), _cleanup_inventory(root) as registered:
         snapshots = _closeout_snapshots(root, data)
         rows = task_closeout.request_tasks(snapshots, request_id)
         blocker = task_closeout.accepted(root, rows)
@@ -579,7 +1124,7 @@ def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff
         if any(task.get("agent_ref") and not task_closeout.retired(snap, task) for snap, task in rows):
             raise TaskGraphError("request cannot be cleaned before accepted instances are retired")
         originals = _cleanup_originals(registered)
-        selected = {Path(snap.descriptor["path"]) for snap, _ in rows}
+        selected = {record_storage(Path(snap.descriptor["path"])) for snap, _ in rows}
         for path, source in originals:
             requests = {task["request_id"] for task in dispatch.authoritative_tasks(source)}
             inside = task_closeout.relative_under(path, target) is not None
@@ -587,7 +1132,7 @@ def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff
                     or request_id in requests and path not in selected):
                 raise TaskGraphError("scratch request ownership overlaps another registered original")
         kept = task_closeout.keep_scratch(target, originals, records._scratch_keep_paths(keep))
-        require_registered_scratch_keeps(target, kept, registered)
+        require_registered_scratch_keeps(target, kept, (record_storage(path) for path in registered))
         return records.cleanup_scratch(root, request_id, dry_run=dry_run, keep=kept,
                                        expected=expected, handoff=handoff)
 
@@ -602,7 +1147,8 @@ def registered_delivery(root: Path, pm_id: str, graph: dict):
         if not isinstance(request, str) or len(matches) != 1:
             raise TaskGraphError("delivery requires this PM's unique registered request graph")
         path, entry = matches[0]
-        with records._publication_lock(Path(path)):
+        with records._publication_lock(record_storage(Path(path), root=root)):
+            _verify_persisted_entry(root, path, entry)
             snap = _snapshot(root, path)
             _check_binding(entry, snap)
             # 对象字段顺序可以不同；JSON 类型必须相同，不能照 Python 相等规则把 true 当作 1。
@@ -618,10 +1164,11 @@ def _manifest(root, snapshots, capacity):
 
 def check_handoff(root: Path, pm_id: str, original: Path, expected: str) -> None:
     """将本次导出的真实原件与池内冻结的领取版本对应；同字节复制品也不能借用回执。"""
-    path = str(dispatch._absolute(str(original.absolute())))
+    path = str(dispatch.record_locator(str(original.absolute()), root=root))
     root = dispatch._project_directory(str(root))
     with _index(root, pm_id, create=False) as (_, data):
-        entry = _require_entry(data["records"], path)
+        path = _required_name(data["records"], path)
+        entry = data["records"][path]
         snap = _snapshot(root, path, expected)
         _check_binding(entry, snap)
         if not entry.get("prototype_claim") or entry["prototype_claim"] != snap.tasks[0].get("claim_basis_sha256"):
@@ -637,8 +1184,8 @@ def bind(root: Path, pm_id: str, receipt: dict, reference: dict, *,
     """
     target = dispatch.claim_target(receipt)
     validate_reference(reference)
-    path = str(dispatch._absolute(target["record"]))
-    with _index(root, pm_id, create=False) as (_, data):
+    path = str(dispatch.record_locator(target["record"], root=root))
+    with _index(root, pm_id, create=False, recover=True) as (_, data):
         _require_entry(data["records"], path)
         snapshots, errors = _read_pool(root, data["records"])
         if errors:
@@ -728,8 +1275,9 @@ def complete_agy_writer(root: Path, pm_id: str, target: dict, expected: str, age
     evidence = _text(evidence, "accepted verification evidence", 4096)
     reference = {"host": "antigravity", "agent_id": agent_id}
     path = target["record"]
-    with _index(root, pm_id, create=False) as (_, data):
-        entry = _require_entry(data["records"], path)
+    with _index(root, pm_id, create=False, recover=True) as (_, data):
+        path = _required_name(data["records"], path)
+        entry = data["records"][path]
         snap = _snapshot(root, path, expected)
         _check_binding(entry, snap)
         task = _selected_task(snap, target)
@@ -765,7 +1313,7 @@ def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacit
     with _index(root, pm_id, create=False) as (_, data):
         entries = data["records"]
         if path:
-            _require_entry(entries, path)
+            path = _required_name(entries, path)
         # 带容量时即使筛了单条也对完整池计算。筛选只影响返回的任务行，不能从
         # 资源占用中漏掉另一个原图或同一请求的其他成员。
         snapshots, errors = _read_pool(root, entries, selected=path if capacity is None else None)
@@ -783,6 +1331,8 @@ def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacit
                 row = {"record": location, "request_id": task["request_id"], "task_id": task["id"],
                        "title": title, "goal": task.get("goal"), "agent_alias": task["agent_alias"],
                        "sha256": snap.descriptor["sha256"], "state": task["state"], "active": active(task)}
+                if entries[location].get("durable"):
+                    row["storage_path"] = str(record_storage(Path(location), root=root))
                 row.update({k: task[k] for k in ("agent_ref", "task_revision", "agent_retired") if k in task})
                 if "task_revision" in task:
                     # 自然语言进度应区分“已登记修改”和“原实例已确认新版本”。
@@ -801,17 +1351,73 @@ def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacit
         return result
 
 
+def _matches_claim(root: Path, pm_id: str, task: dict, receipt: dict) -> bool:
+    if (not active(task) or task.get("agent_ref") or task.get("agent_retired")
+            or task.get("claim_basis_sha256") != receipt["previous_sha256"]
+            or task.get("claim_prior_state") != receipt["prior_state"]):
+        return False
+    reject_unexpected_marker(task, receipt)
+    claim = task.get("antigravity_claim")
+    if claim is not None:
+        from lib.hosts.antigravity_dispatch import dispatch_marker
+
+        return ("antigravity:" + claim["parent"] == pm_id
+                and receipt.get("dispatch_marker") == dispatch_marker(root, receipt["target"],
+                                                                       receipt["previous_sha256"], claim))
+    return True
+
+
+def recover(root: Path, pm_id: str, receipt: dict | None = None) -> dict:
+    """显式迁移已有登记，返回现有查询的完整诊断，不会领取或启动宿主任务。"""
+    with _index(root, pm_id, create=False, recover=True) as (file, data):
+        snapshots, errors = _read_pool(root, data["records"])
+        if receipt is not None and not errors:
+            target = dispatch.claim_target(receipt)
+            entry = _require_entry(data["records"], target["record"])
+            snap = next(snap for snap in snapshots if snap.descriptor["path"] == target["record"])
+            task = _selected_task(snap, target)
+            if not _matches_claim(root, pm_id, task, receipt):
+                raise TaskGraphError("legacy receipt does not match the current unbound claim")
+            claims = entry.setdefault("claims", {})
+            previous = claims.get(task["id"])
+            if previous is not None and previous != receipt:
+                raise TaskGraphError("legacy receipt conflicts with the preserved original claim")
+            if previous is None:
+                claims[task["id"]] = receipt
+                _save(file, data)
+        status = "blocked" if errors else "recovered" if file.is_file() else "absent"
+        return {"status": status, "registered_records": len(data["records"]), "errors": errors}
+
+
+def claim_receipt(root: Path, pm_id: str, target: dict) -> dict:
+    """重取当前未绑定领取的原回执；磁盘准备项必须与已发布任务的领取身份吻合。"""
+    path = target["record"]
+    with _index(root, pm_id, create=False) as (_, data):
+        path = _required_name(data["records"], path)
+        target = {**target, "record": path}
+        entry = data["records"][path]
+        _verify_persisted_entry(root, path, entry)
+        snap = _snapshot(root, path)
+        _check_binding(entry, snap)
+        task = _selected_task(snap, target)
+        receipt = entry.get("claims", {}).get(target["task_id"])
+        if (receipt is None or dispatch.claim_target(receipt) != target
+                or not _matches_claim(root, pm_id, task, receipt)):
+            raise TaskGraphError("current unbound claim has no recoverable original receipt")
+        return receipt
+
+
 def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dict | None = None,
             expected: str | None = None, receipt: dict | None = None, outcome: str | None = None,
             policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
     if command == "claim":
         policy.check_pool_claim()
-    with _index(root, pm_id, create=False) as (file, data):
+    with _index(root, pm_id, create=False, recover=True) as (file, data):
         entries = data["records"]
         if not entries:
             raise TaskGraphError("no registered records in this project and PM pool")
         if target:
-            _require_entry(entries, target["record"])
+            target = {**target, "record": _required_name(entries, target["record"])}
         snapshots, errors = _read_pool(root, entries)
         if errors:
             raise TaskGraphError(f"pool admission requires every registered original: {errors}")
@@ -828,5 +1434,10 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             entries[path]["prototype_claim"] = previous_sha
             _save(file, data)
 
+        def prepare_claim(prepared):
+            selected = prepared["target"]
+            entries[selected["record"]].setdefault("claims", {})[selected["task_id"]] = prepared
+            _save(file, data)
+
         return dispatch.admission(command, _manifest(root, snapshots, capacity), target, receipt, outcome,
-                                  freeze_prototype=freeze_prototype, policy=policy)
+                                  freeze_prototype=freeze_prototype, prepare_claim=prepare_claim, policy=policy)

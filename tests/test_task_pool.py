@@ -5,6 +5,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,11 @@ class TaskPoolTest(unittest.TestCase):
                          "--host-available-subagents", "2"]
         # 子进程各自启动、退出，只共享当前测试所属的系统 scratch，绝不碰宿主 PM 的索引。
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_WORKFLOW_")}
-        self.env.update(TMPDIR=str(self.work), PYTHONDONTWRITEBYTECODE="1")
+        self.state = self.work / "state"
+        self.state.mkdir(mode=0o700)
+        self.env.update(TMPDIR=str(self.work), PYTHONDONTWRITEBYTECODE="1",
+                        AWF_TASK_POOL_STATE_HOME=str(self.state))
+        self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
 
     def call(self, args, *, expect=0, pm=None, project=None):
         raw = subprocess.run([sys.executable, "-B", str(PACK / "lib/task_pool_cli.py"), *args,
@@ -74,7 +79,7 @@ class TaskPoolTest(unittest.TestCase):
         dest.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
     def sha(self, path):
-        return digest(path.read_bytes())
+        return digest(task_graph_records.read_record(path))
 
     def reg(self, path, *extra, expect=0):
         return self.call(["register", "--record", str(path), "--expect-sha256", self.sha(path), *extra], expect=expect)
@@ -240,6 +245,38 @@ class TaskPoolTest(unittest.TestCase):
                 self.assertEqual(files, {path.name: path.read_bytes() for path in folder.iterdir()})
                 self.assertEqual(b"separate slot", outside.read_bytes())
 
+    def test_full_qa_receipt_is_published_and_reloaded_after_scratch_has_been_cleared(self):
+        from lib.foundation_qa import current_request_receipt
+        from tests.test_foundation_qa import FoundationQATest
+
+        fixture = FoundationQATest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.root = fixture.root
+        source = fixture.start(fixture.freeze(fixture.ordinary_source()))
+        request = source["request_id"]
+        scratch = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = scratch / "graph.json"
+        self.write(original, source)
+        registered = self.reg(original)
+        shutil.rmtree(scratch)
+
+        _, _, references = fixture.evidence(source, "recover-qa")
+        receipt_slot = Path(self.graph_call("scratch", "--request-id", "recover-qa")["scratch_dir"])
+        for ref in references.values():
+            prior = Path(ref["path"])
+            ref["path"] = str(prior.rename(receipt_slot / prior.name))
+        accepted = self.graph_call("update", "--input", str(original), "--expect-sha256", registered["sha256"],
+                                   "--patch", "-", patch={"tasks": {"qa": {"accept_request": references}}})
+        shutil.rmtree(receipt_slot)
+        self.assertFalse(original.exists())
+        self.assertTrue(all(not Path(ref["path"]).exists() for ref in references.values()))
+        row = next(item for item in self.call(["view"])["tasks"] if item["task_id"] == "qa")
+        self.assertEqual(("QA_PASSED", accepted["sha256"], False), (row["state"], row["sha256"], row["active"]))
+        persisted = task_graph_records.decode(task_graph_records.read_record(original))
+        qa = next(item for item in persisted["tasks"] if item["id"] == "qa")
+        self.assertTrue(current_request_receipt(persisted, qa, root=self.root))
+
     def test_two_full_closeouts_preserve_current_qa_contract_and_allow_cleanup(self):
         from lib.foundation_qa import current_request_receipt
         from lib.solution_confirmation import bind_decisions, decision_gates
@@ -295,15 +332,15 @@ class TaskPoolTest(unittest.TestCase):
                                 "--record", str(reference(original)), "--expect-sha256", selected["sha256"],
                                 "--evidence", str(terminal)])
             self.assertEqual("closed", result["status"])
-            reached = json.loads(original.read_bytes())
+            reached = json.loads(task_graph_records.read_record(reference(original)))
             self.assertEqual({gate: "user:fixture-current-decision"}, reached["solution_approval_sources"])
             self.assertEqual(refs["handoff"], reached["tasks"][2]["request_receipt"]["handoff"])
             self.assertTrue(current_request_receipt(reached, reached["tasks"][2], root=self.root))
             self.assertEqual([task.get("acceptance_evidence") for task in source["tasks"]],
                              [task.get("acceptance_evidence") for task in reached["tasks"]])
-        # CAS 原子发布可能采纳登记时的拼写，从磁盘枚举这份最终原件的实际名字。
+        # 已迁移的任务图使用持久权威恢复。预览继续保留原始交付及显式证据。
         preserved = {file.relative_to(folder).as_posix(): file.read_bytes() for file in saved.iterdir()
-                     if folded or file.name != delivered.name.swapcase()}
+                     if file != original and (folded or file.name != delivered.name.swapcase())}
         keep_name = "eVIDENCE/" + explicit.name.swapcase() if folded else explicit.relative_to(folder).as_posix()
         if not folded:
             rejected = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request,
@@ -314,10 +351,10 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(set(preserved), set(scan["kept_files"]))
         self.assertIn(unused.name, scan["candidate_sample"])
         self.graph_call(*cleanup, "--expect-sha256", scan["snapshot_sha256"])
-        self.assertFalse(unused.exists())
+        self.assertFalse(unused.exists() or original.exists())
         self.assertEqual(preserved, {file.relative_to(folder).as_posix(): file.read_bytes()
                                      for file in saved.iterdir()})
-        after_cleanup = json.loads(original.read_bytes())
+        after_cleanup = json.loads(task_graph_records.read_record(reference(original)))
         self.assertTrue(current_request_receipt(after_cleanup, after_cleanup["tasks"][2], root=self.root))
         self.assertEqual("ready", self.call(["closeout", "--request-id", request])["status"])
         revised = fixture.update(reached, source["tasks"][0]["id"],
@@ -399,6 +436,226 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(("blocked", "unique_request_qa_required", []),
                          (result["status"], result["reason"], result["targets"]))
 
+    def test_cleared_scratch_restores_pending_receipt_binding_current_cas_and_capacity(self):
+        request = "durable-running"
+        scratch = self.graph_call("scratch", "--request-id", request)
+        original = Path(scratch["scratch_dir"]) / (request + ".json")
+        self.record(request).rename(original)
+        frozen_source = original.read_bytes()
+        registered = self.reg(original)
+        durable = Path(registered["storage_path"])
+        self.assertTrue(durable.is_relative_to(self.state))
+        next_record = self.record("next-eligible", path="src/two")
+        self.reg(next_record)
+        claim = self.claim(original)
+        self.assertEqual(frozen_source, original.read_bytes())
+        self.assertEqual(claim["claimed_sha256"], self.sha(durable))
+
+        cleared = subprocess.run([sys.executable, "-B", "-c",
+                                  "import shutil, sys; shutil.rmtree(sys.argv[1])",
+                                  scratch["project_scratch_root"]], env=self.env, capture_output=True)
+        self.assertEqual(0, cleared.returncode, cleared.stderr)
+        self.assertFalse(original.exists())
+        view = self.call(["status", *self.capacity])
+        self.assertEqual(([], 1, 1), (view["errors"], view["admission"]["active_writers"],
+                                      view["admission"]["unbound_claims"]))
+        self.assertFalse(Path(scratch["project_scratch_root"]).exists())
+
+        replay = ["claim-receipt", "--record", str(original), "--request-id", request, "--task-id", request]
+        self.assertEqual(claim, self.call(replay))
+        receipt = self.work / "recovered-claim.json"
+        self.write(receipt, self.call(replay))
+        release = ["release", "--receipt", str(receipt), *self.capacity, "--outcome"]
+        self.assertEqual("retained", self.call([*release, "unknown"])["status"])
+        self.assertEqual("released", self.call([*release, "definitely_not_created"])["status"])
+        self.call(replay, expect=2)
+        latest = self.claim(original)
+        self.write(receipt, self.call(replay))
+        self.assertEqual(latest, self.call(replay))
+        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "native-fixture"])
+        update = ("update", "--input", str(original), "--patch", "-", "--expect-sha256")
+        patch = {"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}}
+        self.assertIn("fingerprint", self.graph_call(*update, latest["claimed_sha256"], code=2, patch=patch)["error"])
+        complete = self.graph_call(*update, bound["sha256"], patch=patch)
+        self.assertEqual(complete["sha256"], self.sha(durable))
+        self.assertFalse(original.exists())
+        self.assertEqual("claimed", self.claim(next_record)["status"])
+
+    def test_legacy_partial_recovery_keeps_unknown_occupancy_and_is_repeatable(self):
+        from lib.hosts.handoff import project_scratch_base
+
+        request = "old-running"
+        scratch = self.graph_call("scratch", "--request-id", request)
+        original = Path(scratch["scratch_dir"]) / (request + ".json")
+        self.record(request, state="RUNNING").rename(original)
+        peer = Path(scratch["scratch_dir"]) / "peer.json"
+        self.record("peer", path="src/two").rename(peer)
+        source, peer_body = original.read_bytes(), peer.read_bytes()
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            legacy = project_scratch_base(self.root) / "task-pools"
+            key = digest(self.pm.encode())
+            index = legacy / key / "index.json"
+            legacy.mkdir(mode=0o700)
+            index.parent.mkdir(mode=0o700)
+            entries = {str(path): {**task_pool._snapshot(self.root, str(path)).binding, "title": None}
+                       for path in (original, peer)}
+            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": entries})
+        index_body = index.read_bytes()
+        peer.unlink()
+        interrupted = self.call(["recover"])
+        self.assertEqual(("blocked", 2), (interrupted["status"], interrupted["registered_records"]))
+        self.assertEqual([str(peer)], [row["record"] for row in interrupted["errors"]])
+        self.assertIsNone(self.call(["view", *self.capacity])["admission"])
+        self.assertEqual(index_body, index.read_bytes())
+        self.assertEqual(source, original.read_bytes())
+        peer.write_bytes(peer_body)
+        first = self.call(["recover"])
+        self.assertEqual("recovered", first["status"])
+        self.assertEqual(first, self.call(["recover"]))
+        self.assertEqual(peer_body, peer.read_bytes())
+        self.assertEqual(index_body, index.read_bytes())
+        for path in (original, peer):
+            path.unlink()
+        index.unlink()
+        view = self.call(["view", *self.capacity])
+        self.assertEqual(([], 2, 1), (view["errors"], view["registered_records"], view["admission"]["active_writers"]))
+
+    def test_durable_authority_uses_verified_case_aliases_and_keeps_distinct_files(self):
+        request = "case-proof"
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = folder / "Task.json"
+        self.record(request).rename(original)
+        leaf_alias = original.with_name("task.json")
+        folded = leaf_alias.exists()
+        print(f"\ncase-authority probe: case_alias={folded}", flush=True)
+        if not folded:
+            self.record("separate-task", path="src/two").rename(leaf_alias)
+            first = self.reg(original)
+            second = self.reg(leaf_alias)
+            self.assertNotEqual(first["storage_path"], second["storage_path"])
+            self.assertEqual({str(original), str(leaf_alias)}, {row["record"] for row in self.call(["view"])["tasks"]})
+            return
+        self.assertTrue(original.samefile(leaf_alias))
+        alias = folder.with_name(folder.name.upper()) / leaf_alias.name
+        self.assertTrue(alias.samefile(original))
+        frozen = original.read_bytes()
+        first = self.reg(original)
+        second = self.reg(alias)
+        self.assertEqual(first, second)
+        query = ["view", "--record", str(alias), *self.capacity]
+        selected = self.call(query)
+        self.assertEqual((1, str(original)), (selected["registered_records"], selected["tasks"][0]["record"]))
+        claim = self.claim(alias, request=request, task_id=request)
+        self.assertEqual(str(original), claim["target"]["record"])
+        self.assertEqual("RUNNING", self.call(query)["tasks"][0]["state"])
+        receipt = self.work / "case-claim.json"
+        self.write(receipt, claim)
+        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "case-fixture"])
+        update = ("update", "--input", str(alias), "--patch", "-", "--expect-sha256")
+        patch = {"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}}
+        completed = self.graph_call(*update, bound["sha256"], patch=patch)
+        self.assertEqual(frozen, original.read_bytes())
+        self.assertEqual(completed["sha256"], self.sha(original))
+        durable = Path(first["storage_path"])
+        state_alias = self.state.with_name(self.state.name.upper())
+        aliased_storage = state_alias / durable.relative_to(self.state)
+        self.assertTrue(aliased_storage.samefile(durable))
+        denied = self.graph_call("update", "--input", str(aliased_storage), "--patch", "-",
+                                 "--expect-sha256", completed["sha256"], patch=patch, code=2)
+        self.assertIn("logical record locator", denied["error"])
+        self.assertIn("use the original registered record locator", self.call(
+            ["view", "--record", str(aliased_storage)], expect=2)["error"])
+        sibling = folder / "other-task.json"
+        self.record("case-sibling", path="src/two").rename(sibling)
+        self.assertFalse(sibling.samefile(original))
+        self.assertNotEqual(first["storage_path"], self.reg(sibling)["storage_path"])
+        self.assertEqual(2, self.call(["view"])["registered_records"])
+        shutil.rmtree(folder)
+        row, = self.call(["view", "--record", str(original)])["tasks"]
+        self.assertEqual(("BUILD_VERIFIED", completed["sha256"]), (row["state"], row["sha256"]))
+        self.assertIn("missing original alias", self.call(query, expect=2)["error"])
+        self.assertIn("missing original alias", self.graph_call(*update, completed["sha256"], patch=patch, code=2)["error"])
+
+    def test_late_legacy_overlap_preserves_both_inventories_and_blocks_admission(self):
+        from lib.hosts.handoff import project_scratch_base
+
+        current = self.record("durable")
+        self.reg(current)
+        other = self.record("legacy-active", state="RUNNING", path="src/two")
+        self.graph_call("scratch", "--request-id", "legacy-overlap")
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            legacy = project_scratch_base(self.root) / "task-pools"
+            key = digest(self.pm.encode())
+            index = legacy / key / "index.json"
+            index.parent.mkdir(mode=0o700, parents=True)
+            entry = {**task_pool._snapshot(self.root, str(other)).binding, "title": None}
+            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": {str(other): entry}})
+        original_index = index.read_bytes()
+        for command in (["view", *self.capacity], ["recover"]):
+            result = self.call(command, expect=2)
+            self.assertIn("unexpected legacy pool overlap", result["error"])
+        result = self.claim(current, expect=2)
+        self.assertIn("unexpected legacy pool overlap", result["error"])
+        result = self.graph_call("cleanup-scratch", "--all", "--dry-run", code=2)
+        self.assertIn("unexpected legacy pool overlap", result["error"])
+        self.assertEqual(original_index, index.read_bytes())
+        self.assertEqual("READY", json.loads(current.read_bytes())["task"]["state"])
+        self.assertEqual("RUNNING", json.loads(other.read_bytes())["task"]["state"])
+
+    def test_closeout_retains_independent_binary_evidence_after_scratch_is_cleared(self):
+        request = "native-terminal"
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = folder / "record.json"
+        self.record(request).rename(original)
+        self.reg(original)
+        receipt = self.work / "native-claim.json"
+        self.write(receipt, self.claim(original, request=request, task_id=request))
+        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "retire-fixture"])
+        self.graph_call("update", "--input", str(original), "--expect-sha256", bound["sha256"], "--patch", "-",
+                        patch={"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}})
+        delivered = self.work / "delivered.log"
+        delivered.write_bytes(b"durable closeout deliverable")
+        proof = folder / "proof.json"
+        self.write(proof, [{"path": str(delivered), "sha256": self.sha(delivered)}])
+        plan = self.call(["closeout", "--request-id", request, "--preservation", str(proof)])
+        target, = plan["targets"]
+        native = folder / "native.bin"
+        native_body = b"\xff\x00" * (3 * 1024 * 1024)
+        native.write_bytes(native_body)
+        observation = folder / "observation.json"
+        self.write(observation, {"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "retired",
+                                 "native_evidence": {"path": str(native), "sha256": digest(native_body)},
+                                 "preservation": plan["preservation"]})
+        result = self.call(["finish-closeout", "--request-id", request, "--task-id", request,
+                            "--record", str(original), "--expect-sha256", target["sha256"],
+                            "--evidence", str(observation)])
+        self.assertEqual("retired", result["status"])
+        shutil.rmtree(folder)
+        status = self.call(["closeout", "--request-id", request])
+        self.assertEqual(("ready", []), (status["status"], status["targets"]))
+        preview = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request, "--dry-run")
+        self.assertEqual((False, 0), (preview["exists"], preview["planned_files"]))
+        durable = task_graph_records.record_path(native)
+        self.assertNotEqual(native, durable)
+        self.assertEqual(digest(native_body), task_graph_records.file_digest(durable.parent, durable.name))
+
+    def test_authority_refuses_legacy_conflict_and_missing_durable_bytes(self):
+        request = "old-locator"
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        source = folder / (request + ".json")
+        self.record(request).rename(source)
+        original = source.read_bytes()
+        durable = Path(self.reg(source)["storage_path"])
+        source.write_bytes(b"{}")
+        error = self.call(["view", *self.capacity])
+        self.assertIn("conflicts", error["errors"][0]["error"])
+        self.assertIsNone(error["admission"])
+        source.write_bytes(original)
+        durable.unlink()
+        error = self.call(["view", *self.capacity])
+        self.assertIn("missing durable registered original", error["errors"][0]["error"])
+        self.assertIsNone(error["admission"])
+
     def test_recovery_query_isolation_and_wholly_terminal_archive(self):
         a = self.record("shipping", request="order", level="Full")
         b = self.record("returns", request="order", state="FAILED")
@@ -416,7 +673,7 @@ class TaskPoolTest(unittest.TestCase):
         other = self.work / "other"
         other.mkdir()
         self.assertEqual([], self.call(["view"], project=other)["tasks"])
-        pool_file, = (self.work / "agent-workflow-request-scratch").glob("*/task-pools/*/index.json")
+        pool_file, = self.state.glob("projects/*/*/index.json")
         index = json.loads(pool_file.read_bytes())
         self.assertEqual(0, pool_file.stat().st_mode & 0o077)
         self.assertNotIn("state", str(index))
@@ -500,7 +757,7 @@ class TaskPoolTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "已登记任务原件需要核对"):
                 task_pool.registered_tasks(self.root, self.pm)
             record.write_bytes(original)
-            index, = (self.work / "agent-workflow-request-scratch").glob("*/task-pools/*/index.json")
+            index, = self.state.glob("projects/*/*/index.json")
             index.unlink()
             with self.assertRaisesRegex(ValueError, "missing task pool index"):
                 task_pool.registered_tasks(self.root, self.pm)
