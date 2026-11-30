@@ -316,23 +316,45 @@ class PluginConfigLauncherTest(unittest.TestCase):
         return Path(report["artifact"]), report["version"]
 
     def retain_historical_release(self):
-        """重建真实 alpha4 的 30 成员／29 BUILD 项形态，模拟旧安装器已经发布的库存。
+        """按真实 alpha.4 的 30 成员和 29 项 BUILD 名录模拟旧安装库存。
 
-        当前构建器已强制加入身份合同，不能再用当前 prepare 安装旧形态来布置前置状态。
-        这里仅保留当时封闭的文件集合、原始 ZIP 和登记；旧源码不会作为运行入口执行，
-        因此回归不依赖开发者本机库存、历史下载或 CI 工作区之外的文件。
+        名录来自正式 ZIP d6a1f370df4c0015eda0a2ae3c06e57c537ec586ab031bc134dbaf435f473851。
+        夹具用当前同名文件构造自洽的旧形态 ZIP 和登记。旧组件不作为运行入口执行，
+        回归可离线验证旧库存保全及当前 ABI 拒绝。
         """
         version = "0.1.0-alpha.4"
-        # 0.1.3 增加的会话模块与两个页面脚本，以及 0.1.4 新增的原生准备
-        # 模块，以及后来加入的共享主题与许可，都不属于 alpha.4 的发行闭包，
-        # 不能随当前源码倒灌进历史库存。BUILD 继续重建历史四字段，不扩展格式。
-        # 显式剔除新资源来恢复历史形态，保留下方 30／29 的旧合同；不能把
-        # 当前构建器持续增加的资源倒灌进历史库存，或通过放宽数量断言造绿。
-        current_only = {"native_config/browser_sessions.py", "native_config/web/connection.js",
-                        "native_config/web/native-definitions.js", "native_config/preparation.py",
-                        "templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt"}
-        bodies = {name: body for name, body in self.bodies.items()
-                  if name != "BUILD.json" and not name.startswith("product/") and name not in current_only}
+        historical_files = (
+            "README.md",
+            "native_config/VERSION",
+            "native_config/__init__.py",
+            "native_config/__main__.py",
+            "native_config/activation.py",
+            "native_config/activation_codecs.py",
+            "native_config/adapters.py",
+            "native_config/agy_models.py",
+            "native_config/catalog.py",
+            "native_config/claude_models.py",
+            "native_config/cli.py",
+            "native_config/codecs.py",
+            "native_config/codex_models.py",
+            "native_config/commands.py",
+            "native_config/contracts.py",
+            "native_config/inventory.py",
+            "native_config/mcp.py",
+            "native_config/preference_contract.py",
+            "native_config/preferences.py",
+            "native_config/server.py",
+            "native_config/service.py",
+            "native_config/storage.py",
+            "native_config/version_probe.py",
+            "native_config/web/console.css",
+            "native_config/web/console.js",
+            "native_config/web/index.html",
+            "scripts/agent_config.py",
+            "scripts/agent_config.sh",
+            "scripts/python_runtime.sh",
+        )
+        bodies = {name: self.bodies[name] for name in historical_files}
         bodies["native_config/VERSION"] = (version + "\n").encode("ascii")
         manifest = {"name": store.PRODUCT, "version": version, "third_party_dependencies": [],
                     "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}}
