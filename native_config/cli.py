@@ -154,9 +154,29 @@ def serve(data_dir, host="codex", project=None, *, home=None, preparation_source
     return 0
 
 
+def candidate_parser(commands):
+    group = commands.add_parser("candidate", help="只读核验候选或验证组件自建临时目录的登记与恢复")
+    actions = group.add_subparsers(dest="candidate_action", required=True)
+    for kind in ("preview", "observe", "trial-create", "trial-register", "trial-restore", "trial-close"):
+        action = actions.add_parser(kind, allow_abbrev=False)
+        if kind in ("preview", "observe", "trial-create"):
+            action.add_argument("--candidate-dir", type=Path, required=True)
+            action.add_argument("--manifest-sha256", required=True)
+            for host in HOSTS:
+                action.add_argument("--" + host + "-project", type=Path, required=True)
+        if kind in ("trial-register", "trial-restore", "trial-close"):
+            action.add_argument("--transaction", required=True)
+        if kind == "observe":
+            action.add_argument("--claude-home", type=Path, required=True, help="供官方只读列表查询使用的明确用户根")
+        if kind not in ("preview", "observe"):
+            action.add_argument("--confirm", required=True, help="上一阶段返回的预览或事务摘要")
+
+
+
 def parser():
     result = argparse.ArgumentParser(description="独立三平台原生 Agent 配置服务（Python 3.11+）")
     commands = result.add_subparsers(dest="command", required=True)
+    candidate_parser(commands)
     for command in ("console", "serve", "list", "resolve", "mcp", "open", "status", "doctor", "rebind"):
         sub = commands.add_parser(command)
         sub.add_argument("--data-dir", type=Path, default=None)
@@ -181,6 +201,11 @@ def parser():
 def main(argv=None):
     argument_parser = parser()
     args = argument_parser.parse_args(argv)
+    if args.command == "candidate":
+        from .candidate_maintenance import execute as candidate_command
+        result, code = candidate_command(args)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return code
     if args.command in {"open", "status", "doctor", "rebind"}:
         from .commands import execute
         result, exit_code = execute(args.command, args.data_dir or default_data_dir(), args.host,

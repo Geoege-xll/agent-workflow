@@ -1,6 +1,7 @@
 """Replay the focus-only receipt sequence observed in Antigravity App 2.36.0."""
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -76,6 +77,51 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
             self.workspace, self.target, task, self.claim_receipt,
             {"host": "antigravity", "agent_id": self.child}, lambda: self.workspace,
         )
+
+    def test_qa_claim_and_creation_prompt_forward_the_selected_original(self):
+        from lib import dispatch_admission_cli, task_graph_cli, task_graph_records, task_pool
+        from tests.test_scheduler_boundaries import v2_task
+
+        source = graph()
+        writer = source["tasks"][0]
+        writer["state"] = "BUILD_VERIFIED"
+        qa = v2_task({"id": "qa", "request_id": writer["request_id"], "task_type": "qa", "state": "DECLARED",
+                      "depends_on": [], "blocks": [], "gates": [], "owned_paths": [], "semantic_locks": []})
+        source["tasks"].append(qa)
+        self.record.write_text(json.dumps(source), encoding="utf-8")
+        body = self.record.read_bytes()
+        target = {**self.target, "task_id": qa["id"]}
+        descriptor = {"path": str(self.record), "sha256": task_graph_records.digest(body),
+                      "execution_roots": {task["id"]: str(self.workspace) for task in source["tasks"]}}
+        manifest = {"schema_version": 1, "project_root": str(self.workspace), "records": [descriptor],
+                    "capacity": {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}}
+        state = self.workspace.parent / "state"
+        state.mkdir(mode=0o700)
+        self.enterContext(mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(state)}))
+        # 真实领取在原图尚无冻结范围时拒绝，保持原字节；同时核对传给共享检查的来源。
+        with mock.patch.object(task_graph_cli, "export_task_pack", wraps=task_graph_cli.export_task_pack) as export:
+            with self.assertRaises(TaskGraphError):
+                dispatch_admission_cli.admission("claim", manifest, target, policy=self.policy)
+            export.assert_called_once_with(source, qa["id"], root=self.workspace, require_current_qa=True,
+                                           record_path=self.record)
+        self.assertEqual(body, self.record.read_bytes())
+
+        with mock.patch.object(task_graph_cli, "export_current_task_pack",
+                               wraps=task_graph_cli.export_current_task_pack) as export:
+            prompt = antigravity_dispatch.initial_prompt(self.workspace, target, self.marker)
+            export.assert_called_once_with(source, qa["id"], root=self.workspace, record_path=self.record)
+        self.assertEqual(qa["id"], json.loads(prompt.rsplit("\n", 1)[-1])["task"]["id"])
+
+    def test_ready_reads_the_original_and_rejects_a_different_snapshot(self):
+        from lib.dispatch_admission_cli import _query
+
+        source = graph()
+        self.record.write_text(json.dumps(source), encoding="utf-8")
+        self.assertEqual({"ready": ["api"]}, _query(source, self.workspace, "ready", record_path=self.record))
+        projected = {**source, "capacity": 0}
+        self.assertEqual({"ready": []}, _query(projected, self.workspace, "ready"))
+        with self.assertRaisesRegex(TaskGraphError, "snapshot differs"):
+            _query(projected, self.workspace, "ready", record_path=self.record)
 
     def test_app_focus_then_create_accepts_adjacent_ack_and_receipt(self):
         self.write(self.app, self.plan, self.ack, self.receipt(self.app))

@@ -82,6 +82,8 @@ agy plugin install /absolute/new-output-directory/local/antigravity/xy-workflow
 
 CI 验证作业与发布作业分离，只有专用发布 job 获得写权限。正式 Git 分发与官方公开目录审查分别判断，渠道名不授予额外权限。实际分支与安装发现应在发布后分别核对，并与源码 SHA、artifact 和载荷摘要对应；设计与验收见[远程安装计划](archive/plugin-remote-install.md)。
 
+发布作业在 `RUNNER_TEMP` 下为每次候选下载创建独立目录，下载 ZIP 和解压副本在步骤成功或失败退出时一并清理。发布 JSON 回执与 GitHub 作业摘要存放在候选目录外，CI 原始候选附件和正式包按发行流程保留。用 `bash scripts/test_workflow.sh tests.test_plugin_source_publication` 可在临时本地 Git 仓库复现发布与清理检查。
+
 独立工具的源码命令、HTTP 生命周期、包结构和恢复资料边界见[原生配置说明](agent-configuration.md)。组件发行描述只登记实际发布且下载校验过的资产，不猜测 URL，不把本地构建成功写成公开稳定发行。
 
 两个产品分别版本化：先消费独立组件同 SHA 成功 CI 的原始包正式发布，实际下载核验后由唯一 `build_config_distribution.py` 生成 `published` 描述，再由最终插件 CI 固定绑定。最终候选的 Native ZIP 必须与已发布正式包同字节，之后才能发布插件及三个 stable 来源；同一版本不得重绑不同字节。Native `0.1.5` 的正式来源确定后，其源码与独立包 README 即保持发行冻结；后者来源于 `packaging/build_agent_config.py` 内的 `README` 常量，不得以同版本修改载荷。既有 `0.1.4` 发行资产保持原样。
@@ -113,6 +115,15 @@ Codex 七角色的完整原生定义只由同源角色生成到插件非发现�
 三端同一运行账户使用 `~/.xy-workflow/task-pools/`。项目目录按物理路径定位，并核对该路径当前文件系统节点。PM 槽包含宿主和会话身份摘要。验证可以在可信启动环境设置 `AWF_TASK_POOL_STATE_HOME`，指向预先创建的私有绝对目录。它适用于当前进程和继承环境的子进程。
 
 `task_pool_cli.py recover --root <project-root> --pm-id <host:session>` 可在旧临时目录仍完整时检查并迁移该 PM 的 3.1.3 登记。常规只读查询不会迁移。已接受的原索引与原文件仍留在原位。确实在临时交接目录的原件启用新持久权威，其他已登记原件继续由原位置提供。缺失或冲突的登记项保留占用并阻断准入，恢复源后重新运行同一命令。完整旧登记在迁移前已被系统清理时，必须依靠另外留存的真实原件与登记资料核对，不能根据空目录重造历史。
+
+旧项目可能残留没有索引的空 PM 槽。这类槽会阻断全项目登记扫描。此处的空槽预览、隔离和回退仅在 Codex 原生 PM 的受管终端支持。先核对原会话已停止使用该槽，且没有要恢复的登记、原件或活动占用。使用报错给出的精确 SHA-256 槽名，沿同一已安装包的 `source_pack.py helper --project <project-root> lib/task_pool_cli.py` 调用。每次只操作一个槽。
+
+```text
+recover --root <project-root> --pm-id codex:<session> --legacy-empty-slot <slot-sha256> --legacy-empty-preview
+recover --root <project-root> --pm-id codex:<session> --legacy-empty-slot <slot-sha256> --legacy-empty-confirm <preview-sha256>
+```
+
+预览只读。确认时重新核对物理目录、用户归属、槽锁、项目登记锁和预览指纹。任何目录条目、最近五分钟内的修改或同名持久槽都会阻止隔离。命令将空槽整体移到同一系统临时根内、请求清理范围之外的项目专用私有目录。隔离回执保留源路径、目标路径和目录节点。系统可能回收临时目录。隔离仍在时，可在上述两条命令都加 `--restore`，先获取新的回退预览，再用它的指纹将目录移回空缺的原位置。恢复旧槽后会重新触发缺失索引检查。需要恢复登记、原件或在途回执时，使用相应原件和常规 `recover` 入口。
 
 派发回执内的 `target.record` 仍是精确任务定位，可直接用于原有 task、update、bind 和收口。对临时原件，查询返回的 `storage_path` 可定位核验用的当前权威字节。直接编辑旧文件或持久文件会绕开协议。现有 update 按原定位和期望 SHA 执行，且后续交接仍需真实宿主创建与绑定证据。领取后若原回包丢失，用 `claim-receipt --record <record> --request-id <request> --task-id <task>` 加当前项目与 PM 参数重取仍在途的原回执。仍在途的 3.1.3 原回执可以显式提供给 `recover --receipt <path>` 核对和保全。
 

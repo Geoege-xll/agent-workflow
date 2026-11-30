@@ -129,7 +129,7 @@ resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapt
 
 ## 安装后的模型配置入口
 
-维护 Skill 名为 `xy-config`，省略动作即 open。Claude 使用 `/xy-workflow:xy-config`；Codex 在原生 `/skills` 或 `$` 选择器中选择实际发现的插件 Skill；AGY 当前载荷使用 `/xy-config`，以实际发现项为准。可加 `status` 或 `doctor` 只读检查。在 Codex 中显式调用 `xy-config rebind` 可预览当前项目范围内的用户级受管角色更新，核对候选并确认本次预览后才会写入。
+维护 Skill 名为 `xy-config`，省略动作即 open。Claude 使用 `/xy-workflow:xy-config`；Codex 在原生 `/skills` 或 `$` 选择器中选择实际发现的插件 Skill；AGY 当前载荷使用 `/xy-config`，以实际发现项为准。可加 `status` 或 `doctor` 只读检查。Codex 也识别主会话当前用户的完整 `$xy-workflow:xy-config doctor` 命令（包括整条命令的单个 Markdown 内联代码写法）。在 Codex 中显式调用 `xy-config rebind` 可预览当前项目范围内的用户级受管角色更新，核对候选并确认本次预览后才会写入。
 
 平台由当前插件构建固定，项目来自会话明确的绝对目录；已知唯一项目必须传递，未明确项目才进入用户级。插件物理资源目录与本地项目目录分开，不能用 AGY 项目 ID/name 推导文件路径。
 

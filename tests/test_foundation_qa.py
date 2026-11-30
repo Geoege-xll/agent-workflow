@@ -328,6 +328,113 @@ class FoundationQATest(unittest.TestCase):
         self.assertNotEqual(fixed_scope, updated_pack["task"]["qa_scope_ref"])
         self.assertEqual("QA_PASSED", self.update(resumed, "qa", {"accept_request": new_refs})["tasks"][2]["state"])
 
+    def test_supplemental_writer_uses_same_pool_original_and_accepted_untracked_bytes(self):
+        from lib import task_pool
+        from lib.delivery.review_target import compare_target
+        from lib.delivery.worktree_cli import git, head
+
+        area = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        state = area / "state"
+        state.mkdir(mode=0o700)
+        self.enterContext(patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(state), "TMPDIR": str(area)}))
+        self.enterContext(patch.object(tempfile, "tempdir", str(area)))
+        source = self.start(self.ordinary_source())
+        request = source["request_id"]
+        slot = Path(records.scratch_workspace(self.root, request)["scratch_dir"])
+        pm = "codex:supplemental-review"
+        qa_path = area / "review.json"
+        side_path = area / "side.json"
+        writer_ref = {"host": "codex", "agent_id": "supplemental-writer"}
+        extra = "src/extra.py"
+        git(self.root, "init", "-b", "main")
+        git(self.root, "config", "user.name", "QA Fixture")
+        git(self.root, "config", "user.email", "fixture@example.invalid")
+        git(self.root, "add", "--", "src", "docs", "platforms")
+        git(self.root, "commit", "-m", "fixture baseline")
+        (self.root / extra).write_bytes(b"untracked supplemental bytes\n")
+        self.assertEqual(b"?? src/extra.py\n", git(self.root, "status", "--porcelain=v1", "--", extra))
+        files = {extra: records.digest((self.root / extra).read_bytes())}
+
+        def reference(path):
+            return {"path": str(path), "sha256": records.digest(path.read_bytes())}
+
+        def register(path, value):
+            path.write_text(json.dumps(value), encoding="utf-8")
+            task_pool.register(self.root, pm, str(path), reference(path)["sha256"], None)
+
+        # 两份登记原件保留独立身份；附加 Writer 的原领取、构建回执和输出都是本夹具可重读的字节。
+        side = _builtin_standards_payload()
+        side["request_id"] = request
+        writer = side["tasks"][0]
+        writer.update(id="extra", request_id=request, agent_alias="fixture-extra", owned_paths=[extra],
+                      state="BUILD_VERIFIED", agent_ref=writer_ref, claim_basis_sha256="a" * 64,
+                      claim_prior_state="DECLARED", goal="验证补充模块", input_contracts=["已确认的实现范围"],
+                      output_contracts=["可运行的补充模块"], verification_commands=["build-and-smoke"],
+                      acceptance_evidence=[])
+        for document in writer["controlled_document_access"]["documents"]:
+            document["applies_to"] = [extra]
+        log = slot / "supplemental-build.log"
+        log.write_bytes(b"fixture build output\n")
+        receipt = slot / "supplemental-build.json"
+        receipt.write_text(json.dumps({"schema_version": 1, "request_id": request, "task_id": writer["id"],
+            "agent_ref": writer_ref, "revision": None, "claim_basis_sha256": writer["claim_basis_sha256"],
+            "files": files, "checks": [{"command": writer["verification_commands"][0],
+                                        "exit_code": 0, "output": reference(log)}]}), encoding="utf-8")
+        writer["acceptance_evidence"].append("Build verification receipt: " + json.dumps(reference(receipt)))
+        register(qa_path, source)
+        register(side_path, side)
+
+        def invoke(path, operation=None, *, success=True):
+            command = [sys.executable, "-B", str(REPO / "lib/task_graph_cli.py")]
+            if operation is None:
+                command.extend(["task", "--task-id", "qa"])
+            else:
+                command.extend(["update", "--expect-sha256", reference(path)["sha256"], "--patch", "-"])
+            result = subprocess.run([*command, "--root", str(self.root), "--input", str(path)], cwd=self.root,
+                                    input=json.dumps({"tasks": {"qa": operation}}) if operation else None,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(0 if success else 2, result.returncode, result.stdout + result.stderr)
+            return json.loads(result.stdout) if success else result.stderr
+
+        tip = head(self.root)
+        full_patch = git(self.root, "diff", "--no-index", "--binary", "--no-ext-diff", "--no-textconv",
+                         "--", os.devnull, extra, allowed=(1,))
+        scope_ref = {"repositories": [{"path": ".", "base_revision": tip, "head_revision": tip,
+                      "changed_paths": [extra], "diff_fingerprint": records.digest(full_patch)}]}
+        invoke(qa_path, {"freeze_qa_scope": scope_ref})
+        pack = invoke(qa_path)
+        native = compare_target(pack["task"], {}, {"kind": "uncommitted", "repository": "."}, self.root)
+        self.assertEqual("needs-evidence", native["status"])
+        self.assertEqual([extra], native["observed"]["changed_paths"])
+        proof, = pack["qa_supplemental_writers"]
+        self.assertEqual((writer["id"], writer_ref, None, files, reference(side_path)),
+                         (proof["task_id"], proof["agent_ref"], proof["revision"], proof["files"], proof["record"]))
+        self.assertIn(reference(receipt), proof["evidence"])
+        self.assertIn(reference(log), proof["evidence"])
+        self.assertEqual([], pack["task"]["owned_paths"])
+        self.assertEqual(source["tasks"][2]["agent_ref"], pack["task"]["agent_ref"])
+        clone_path = area / "unregistered-copy.json"
+        clone_path.write_bytes(qa_path.read_bytes())
+        invoke(clone_path, success=False)
+
+        pack_path = slot / "supplemental-review-pack.json"
+        handoff_path = slot / "supplemental-review-handoff.json"
+        pack_path.write_text(json.dumps(pack), encoding="utf-8")
+        handoff_path.write_text(json.dumps(handoff(pack, pack_path.read_bytes())), encoding="utf-8")
+        accept = {"accept_request": {"task_pack": reference(pack_path), "handoff": reference(handoff_path)}}
+        original = qa_path.read_bytes()
+        for target in (log, receipt, self.root / extra):
+            with self.subTest(replaced=target.name):
+                before = target.read_bytes()
+                target.write_bytes(before + b"changed")
+                invoke(qa_path, accept, success=False)
+                self.assertEqual(original, qa_path.read_bytes())
+                target.write_bytes(before)
+        invoke(qa_path, accept)
+        accepted = records.decode(qa_path.read_bytes())
+        self.assertTrue(foundation_qa.current_request_receipt(accepted, accepted["tasks"][2], root=self.root,
+                                                             record_path=qa_path))
+
     def test_ordinary_required_prototype_uses_page_dependency_fingerprint(self):
         from tests.test_prototype_workspace import PROTOTYPE_RELATIVE, write_valid_project
 

@@ -91,7 +91,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - name: Download and verify the immutable candidate artifact
+      - name: Verify the immutable candidate and publish the three official Git sources atomically
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.verify-candidate.outputs.artifact-id }}
@@ -100,7 +100,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/candidate.zip"
+          # 本步骤独占下载和解压目录；任一阶段失败时只清理这些可重建副本。
+          candidate_work="$(mktemp -d "$RUNNER_TEMP/awf-release-candidate.XXXXXXXX")"
+          trap 'rm -rf -- "$candidate_work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$candidate_work/candidate.zip"
+          (
+          export RUNNER_TEMP="$candidate_work"
           python3 - <<'PY'
           import hashlib, os, stat, zipfile
           from pathlib import Path, PurePosixPath
@@ -121,16 +128,11 @@ jobs:
                       raise SystemExit("候选附件含不安全路径或符号链接")
               archive.extractall(root / "awf-verified-candidate")
           PY
-      - name: Publish the three official release Git sources atomically
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
+          )
           # 凭证只由 runner 上的 gh credential helper 读取；不进入 remote URL、JSON 或提交。
           gh auth setup-git --hostname github.com
           python3 -B -X utf8 packaging/publish_plugin_sources.py \
-            --candidate-dir "$RUNNER_TEMP/awf-verified-candidate" \
+            --candidate-dir "$candidate_work/awf-verified-candidate" \
             --source-revision "$GITHUB_SHA" \
             --repository Geoege-xll/agent-workflow \
             --remote https://github.com/Geoege-xll/agent-workflow.git \

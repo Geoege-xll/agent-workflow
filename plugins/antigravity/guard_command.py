@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import json
 import shlex
+import stat
+import sys
 
 from lib.safe_text import open_file
 
@@ -39,6 +41,84 @@ POOL_FLAGS = {"--root", "--pm-id", "--record", "--receipt", "--request-id", "--t
               "--expect-sha256", "--configured-subagents", "--configured-writers", "--host-available-subagents",
               "--query", "--title", "--register", "--outcome", "--display", "--known-fingerprint"}
 
+CONTAINER_EXECUTABLES = {"container", "/opt/homebrew/bin/container", "/usr/local/bin/container"}
+
+# 只接受能与实际 Shell 字面 argv 一一对应的直写字符和完整引号。
+# 不让引号例外覆盖拼接命令、重定向、参数/命令替换或产品写入口。
+_LITERAL_WORD = r"""(?:[A-Za-z0-9_./,:@%+=-]|'[^'\x00\r\n$\x60]*'|"[^"\\\x00\r\n$\x60!]*")+"""
+_LITERAL_READ = re.compile(rf"[ \t]*{_LITERAL_WORD}(?:[ \t]+{_LITERAL_WORD})*[ \t]*")
+
+
+_PLUGIN_ACTIONS = {
+    "codex": {("plugin", "marketplace", "add"), ("plugin", "add")},
+    "claude": {("plugin", "marketplace", "add"), ("plugin", "install"), ("plugin", "enable")},
+    "agy": {("plugin", "install"), ("plugin", "enable")},
+}
+_PLUGIN_PREFLIGHT = ("xy-workflow: the host CLI can initialize or refresh state during this query. "
+                     "On macOS read a local manifest with /usr/bin/plutil -extract name raw -o - -- "
+                     "<absolute-manifest-path>.")
+_PLUGIN_MAINTENANCE = ("xy-workflow: register or enable plugins through the host's native plugin management. "
+                       "For a local candidate, preview it with packaging/candidate_registration.py. "
+                       "Applying a change requires native host authorization.")
+
+
+def host_plugin_refusal(line):
+    """只给已知宿主操作分流拒绝信息。程序名和用户提供的来源都不能授权登记。"""
+    if not isinstance(line, str) or "plugin" not in line or not _LITERAL_READ.fullmatch(line):
+        return None
+    program, *arguments = shlex.split(line)
+    host = Path(program).name
+    actions = _PLUGIN_ACTIONS.get(host)
+    if not actions:
+        return None
+    cask = {"codex": "codex", "claude": "claude-code"}.get(host)
+    cask_tail = "bin/codex" if host == "codex" else "claude"
+    if (program not in {host, "/opt/homebrew/bin/" + host, "/usr/local/bin/" + host}
+            and not (cask and re.fullmatch(rf"/opt/homebrew/Caskroom/{cask}/[0-9]+(?:\.[0-9]+)+/{cask_tail}", program))):
+        return None
+    args = tuple(arguments)
+    queries = {("plugin", "list")}
+    if host != "agy":
+        queries.add(("plugin", "marketplace", "list"))
+    if args in queries or args[-1:] == ("--json",) and args[:-1] in queries:
+        return _PLUGIN_PREFLIGHT
+    if args[-1:] in {("--help",), ("-h",)}:
+        return _PLUGIN_PREFLIGHT if args[:-1] in actions | queries | {("plugin",)} else None
+    if any(args[:len(action)] == action and len(args) > len(action)
+           and not args[len(action)].startswith("-") for action in actions):
+        return _PLUGIN_MAINTENANCE
+    return None
+
+
+def local_manifest_query(line):
+    # plutil 可以就地转换。只认系统绝对入口、一个标量字段、stdout 和单个物理清单。
+    # 宿主 CLI 的 help/list 也可能维护缓存；读取发行清单无需启动宿主。
+    if sys.platform != "darwin" or not _LITERAL_READ.fullmatch(line):
+        return False
+    words = shlex.split(line)
+    if (len(words) != 8 or words[:2] != ["/usr/bin/plutil", "-extract"]
+            or words[3:7] != ["raw", "-o", "-", "--"]):
+        return False
+    key, path = words[2], Path(words[7])
+    if not path.is_absolute() or str(path) != words[7] or ".." in path.parts:
+        return False
+    if path.parts[-3:] == (".agents", "plugins", "marketplace.json"):
+        keys = {"name", "plugins.0.name", "plugins.0.source.path"}
+    elif path.parts[-2:] == (".claude-plugin", "marketplace.json"):
+        keys = {"name", "plugins.0.name", "plugins.0.source"}
+    elif path.name == "plugin.json" and path.parent.name in {
+            ".codex-plugin", ".claude-plugin", ".antigravity-plugin"}:
+        keys = {"name", "version"}
+    else:
+        return False
+    if key not in keys or any(parent.is_symlink() for parent in path.parents):
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
 
 def flags_ok(args, flags):
     for word in args:
@@ -54,6 +134,9 @@ def flags_ok(args, flags):
 
 def read_command(words, access, cwd):
     cmd, *args = words
+    if cmd in CONTAINER_EXECUTABLES:
+        # Apple Container 的状态查询不运行容器内命令，也不接受额外选项。
+        return args in (["ls"], ["list"], ["system", "status"])
     if cmd == "find":
         # 查找入口先消费普通起点，再逐个核定只读谓词的参数个数。
         # 常用 -name 的通配模式只能以引号传入；执行、删除或写清单的谓词不在集合内。
@@ -84,6 +167,8 @@ def read_command(words, access, cwd):
             # 只以宿主已核对的终端 Cwd 解释相对路径。
             access.workspace_directory(args[1], base=cwd)
             args = args[2:]
+        if args[:1] == ["worktree"]:
+            return args in (["worktree", "list"], ["worktree", "list", "--porcelain"])
         if args[:1] == ["show"]:
             # partial clone 缺对象时，show 也可能抓取远程并写入对象库。
             # 要求调用者显式关闭抓取和展示外部程序；旧 Git 不识别此开关会直接报错。
@@ -306,6 +391,14 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
             return False
         output = project / values["--output"]
         return access.scratch_file(output) and access.can_write(str(output), project)
+    if helper == "lib/task_pool_cli.py" and action == "supplement-qa-standards":
+        required = {"--root", "--pm-id", "--request-id", "--record", "--task-id", "--expect-sha256", "--evidence"}
+        values = options(rest, required)
+        return (not access.parent and not redirected and values.keys() == required
+                and values["--pm-id"] == "antigravity:" + access.current
+                and access.project_root(values["--root"], expected=project)
+                and access.pool_record(values["--record"], project)
+                and access.scratch_file(project / values["--evidence"], project))
     if helper == "lib/task_pool_cli.py" and action in {"closeout", "finish-closeout"}:
         required = {"--root", "--pm-id", "--request-id"}
         if action == "finish-closeout":
@@ -362,6 +455,42 @@ def packaged_helper(words, access, plugin, cwd, *, redirected=False):
     return additional_read_helper(helper, (action, *rest), access, project)
 
 
+def project_selectors(values, pattern):
+    return all(re.fullmatch(pattern, value) and
+               all(part not in {"", ".", ".."} for part in value.split("/")) for value in values)
+
+
+def maven_runner(args):
+    # Maven 允许项目自定义测试属性，逐 argv 的任务登记仍决定实际可用值。只接受单个
+    # 构建阶段，禁止附带插件目标、设置其他项目的 POM 或改写 Maven 启动位置／扩展。
+    goals = {"compile", "test-compile", "test", "package", "verify"}
+    switches = {"-am", "--also-make", "-B", "--batch-mode", "-q", "--quiet", "-o", "--offline",
+                "-e", "--errors", "-ntp", "--no-transfer-progress", "-U", "--update-snapshots"}
+    runtime_properties = {"maven.home", "maven.multiModuleProjectDirectory", "java.home", "java.class.path",
+                          "user.home", "user.dir"}
+    goal = None
+    projects = None
+    values = iter(args)
+    for value in values:
+        if value in goals and goal is None:
+            goal = value
+        elif value in {"-pl", "--projects"} and projects is None:
+            projects = next(values, "").split(",")
+            if not project_selectors(projects, r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]*|[A-Za-z0-9_][A-Za-z0-9_./-]*)"):
+                return False
+        elif value not in switches:
+            prop = re.fullmatch(r"-D([A-Za-z0-9_][A-Za-z0-9_.-]*)(?:=.*)?", value)
+            if (not prop or prop[1] in runtime_properties or prop[1].startswith(("exec.", "maven.ext."))):
+                return False
+    return goal is not None
+
+
+def web_unit_targets(args):
+    if args[:1] == ["--"]:
+        args = args[1:]
+    return project_selectors(args, r"[A-Za-z0-9_][A-Za-z0-9_.@+/-]*")
+
+
 def check_runner(words):
     # 构建/测试会运行项目代码。仅接受原件逐字登记的常规运行器形态，禁用解释器
     # 内联程序、任意脚本、命令替换与附加重定向；宿主自己的沙箱／许可仍然生效。
@@ -373,12 +502,20 @@ def check_runner(words):
         return (args[:2] in (["-m", "unittest"], ["-m", "pytest"]) or len(args) == 1 and
                 bool(re.fullmatch(r"(?:[\w./-]+/)?(?:test[\w.-]*|[\w.-]+_test)\.py", args[0])))
     if cmd in {"npm", "pnpm", "yarn"}:
-        return args[0] in {"test", "build", "lint", "typecheck"} or args[:1] == ["run"] and args[1:2] in (
-            ["test"], ["build"], ["lint"], ["typecheck"])
+        script = args[1:] if args[:1] == ["run"] else args
+        if script[:1] == ["test:unit"]:
+            return web_unit_targets(script[1:])
+        if cmd == "pnpm":
+            vitest = args[1:] if args[:1] == ["exec"] else args
+            if vitest[:2] == ["vitest", "run"]:
+                return len(vitest) > 2 and web_unit_targets(vitest[2:]) and vitest[2:] != ["--"]
+        return bool(script and script[0] in {"test", "build", "lint", "typecheck"})
+    if cmd == "mvn":
+        return maven_runner(args)
     if cmd == "bash":
         return bool(re.fullmatch(r"(?:\./)?scripts/(?:test|check|build)[\w.-]*\.sh", args[0]))
     return (cmd, args[0]) in {("cargo", "test"), ("cargo", "check"), ("go", "test"), ("swift", "test"),
-                               ("mvn", "test"), ("node", "--test"), ("make", "test")}
+                               ("node", "--test"), ("make", "test")}
 
 
 def maintenance_allowed(words, access, plugin):
@@ -443,16 +580,25 @@ def command_allowed(args, access, plugin):
     line = args.get("CommandLine")
     raw_cwd = args.get("Cwd")
     cwd = access.cwd if raw_cwd in (None, "") else access.workspace_directory(raw_cwd)
+    refusal = host_plugin_refusal(line)
+    if refusal:
+        access.refusal = refusal
+        return False
     return shell_allowed(line, cwd, access, plugin)
 
 
 def shell_allowed(line, cwd, access, plugin, *, helper=packaged_helper, maintenance=maintenance_allowed,
                   read_only=False):
     """解析有限的 shell 命令形态；宿主事件适配和身份权限由调用者分别处理。"""
-    # 仅识别无二次解释的独立命令。保守地先排除变量/替换/多行/控制符，即使它们
-    # 出现在引号中；需要复杂文本的任务包和计划用原生 write_file 保留原始字节。
-    if not isinstance(line, str) or any(ch in line for ch in "\n\r\0$`;<(){}!~"):
+    if not isinstance(line, str):
         return False
+    if line.lstrip().startswith("/usr/bin/plutil "):
+        return not read_only and local_manifest_query(line)
+    if any(ch in line for ch in "\n\r\0$`;<(){}!~"):
+        # 正则与排除 glob 的元字符可以来自完整字面引号；该分支的成功只授予单条已知读命令。
+        # read_only 由 Codex 的多行批次逐行调用；新例外限于独立命令。
+        return bool(not read_only and _LITERAL_READ.fullmatch(line)
+                    and read_command(shlex.split(line, comments=False), access, cwd))
     # 只读查询可以在整个命令末尾原样丢弃 stderr。其它描述符、路径、前置
     # 或中间重定向不借该例外通过；移除尾部后仍对完整查询逐段核验。
     silent_stderr = re.search(r"[ \t]+2>/dev/null[ \t]*\Z", line)

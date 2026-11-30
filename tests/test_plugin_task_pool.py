@@ -129,7 +129,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                            expected or row["sha256"], "--patch", "-", code=code,
                            value={"tasks": {row["task_id"]: operation}})
 
-    def codex_hook(self, transcript, tool, command, *, actor=None, turn="current", cwd=None):
+    def codex_hook(self, transcript, tool, command, *, actor=None, turn="current", cwd=None, details=False):
         plugin = self.plugins["codex"]
         hooks = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]
         handler = hooks["PreToolUse"][0]["hooks"][0]["command"].replace("${PLUGIN_ROOT}", str(plugin))
@@ -141,8 +141,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
         raw = subprocess.run(shlex.split(handler), input=json.dumps(event), env=self.env, cwd=self.workspace,
                              capture_output=True, text=True, timeout=15)
         self.assertEqual(0, raw.returncode, raw.stderr)
-        output = json.loads(raw.stdout)
-        return output.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+        output = json.loads(raw.stdout).get("hookSpecificOutput", {})
+        return output if details else output.get("permissionDecision", "allow")
 
     def codex_rollout(self, name, *, agent_path=None, user=None, item_type="UserMessage", cwd=None):
         path = self.workspace / (name + ".jsonl")
@@ -235,6 +235,177 @@ class PackagedTaskPoolTest(unittest.TestCase):
                     self.assertEqual("deny", decision(pm, provision + " --target arbitrary"))
                     self.assertEqual("deny", decision(pm, provision + " > src/fixture.txt"))
 
+    def test_packaged_shell_accepts_only_literal_read_exceptions(self):
+        allowed = (
+            "rg -n '^(def |class )' lib/delivery/worktree_cli.py",
+            'rg -n "^(def |class )" lib/delivery/worktree_cli.py',
+            "rg --files --hidden -g '!.git/**'",
+            "git worktree list", "git worktree list --porcelain",
+        )
+        denied = (
+            "rg -n '^(def |class )' lib/delivery/worktree_cli.py > src/fixture.txt",
+            "rg --files --hidden -g '!.git/**' && git worktree list",
+            "rg --files --hidden -g '!.git/**'\npwd",
+            "rg -n '^(def |class )' lib/delivery/worktree_cli.py | wc -l",
+            'rg -n "$(printf safe)" lib/delivery/worktree_cli.py',
+            "rg -n '$(printf safe)' lib/delivery/worktree_cli.py",
+            "rg -n $(printf safe) lib/delivery/worktree_cli.py",
+            'rg -n "`printf safe`" lib/delivery/worktree_cli.py',
+            "rg --pre 'cat' '^(def |class )' lib/delivery/worktree_cli.py",
+            "git worktree add other", "git worktree remove other",
+            "git worktree list --porcelain extra",
+        )
+        for host in ("codex", "antigravity"):
+            if host == "codex":
+                parent = self.codex_rollout("main-session")
+                child = self.codex_rollout("read-thread", agent_path="/root/read")
+            else:
+                _, parent, child = self.claim_agy_design()
+            for commands, expected in ((allowed, "allow"), (denied, "deny")):
+                for command in commands:
+                    with self.subTest(host=host, command=command):
+                        if host == "codex":
+                            results = (self.codex_hook(parent, "Bash", command),
+                                       self.codex_hook(child, "Bash", command, actor="read-thread"))
+                        else:
+                            results = tuple(self.hook_decision(log, "run_command", {"CommandLine": command})
+                                            for log in (parent, child))
+                        self.assertEqual((expected, expected), results)
+
+    def test_packaged_host_registration_preflight_and_maintenance(self):
+        # 现有夹具已解出三份真实插件；只补两个最小市场索引以覆盖两端不同的 source 字段。
+        codex_market = self.project / ".agents/plugins/marketplace.json"
+        claude_market = self.project / ".claude-plugin/marketplace.json"
+        for path, source in ((codex_market, {"source": "local", "path": "./plugins/xy-workflow"}),
+                             (claude_market, "./plugins/xy-workflow")):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"name": "test-market", "plugins": [{"source": source}]}))
+        plugin_manifests = [self.plugins[host] / f".{host}-plugin/plugin.json" for host in self.plugins]
+        unrelated = self.project / "other.json"
+        unrelated.write_text('{"name":"other"}')
+        link = self.project / "linked"
+        link.symlink_to(self.project, target_is_directory=True)
+        linked_market = link / ".claude-plugin/marketplace.json"
+        linked_manifest = self.project / ".claude-plugin/plugin.json"
+        linked_manifest.symlink_to(unrelated)
+
+        def extract(path, key):
+            return shlex.join(["/usr/bin/plutil", "-extract", key, "raw", "-o", "-", "--", str(path)])
+
+        queries = [(extract(codex_market, "plugins.0.source.path"), "./plugins/xy-workflow"),
+                   (extract(claude_market, "plugins.0.source"), "./plugins/xy-workflow"),
+                   *((extract(path, "name"), "xy-workflow") for path in plugin_manifests)]
+        # 系统工具仅在 macOS 有可核实的固定入口；在其他系统拒绝同名路径。
+        if sys.platform == "darwin":
+            for command, expected in queries:
+                result = subprocess.run(shlex.split(command), capture_output=True, text=True, check=True)
+                self.assertEqual(expected, result.stdout.rstrip("\n"))
+
+        query = extract(codex_market, "name")
+        denied = (query.replace("/usr/bin/plutil", "plutil"), query.replace("-o -", "-o other.json"),
+                  query + " > other.json", query + " | cat", query + "\npwd",
+                  extract(claude_market, "plugins.0.source.path"), extract(unrelated, "name"),
+                  extract(linked_market, "name"), extract(linked_manifest, "name"))
+        help_and_list = ("codex plugin --help", "codex plugin marketplace add --help", "codex plugin add --help",
+                         "claude plugin marketplace add --help", "claude plugin install --help",
+                         "claude plugin enable --help", "codex plugin marketplace list --json",
+                         "/opt/homebrew/bin/claude plugin list --json")
+        changes = ("codex plugin marketplace add /candidate", "codex plugin add xy-workflow@xy-workflow-local",
+                   "/opt/homebrew/bin/claude plugin marketplace add /candidate",
+                   "claude plugin install xy-workflow@xy-workflow-local --scope user",
+                   "agy plugin install /candidate", "agy plugin enable xy-workflow")
+        pm = self.codex_rollout("main-session")
+        reviewer = self.codex_rollout("review-thread", agent_path="/root/review")
+        _, agy_pm, agy_child = self.claim_agy_design()
+        for host in ("codex", "antigravity"):
+            def decision(command, *, child=False):
+                if host == "codex":
+                    value = self.codex_hook(reviewer if child else pm, "Bash", command, details=True,
+                                            actor="review-thread" if child else None)
+                    return value.get("permissionDecision", "allow"), value.get("permissionDecisionReason", "")
+                value = self.hook_decision(agy_child if child else agy_pm, "run_command",
+                                           {"CommandLine": command}, with_reason=True)
+                return value["decision"], value.get("reason", "")
+
+            for command, _ in queries:
+                with self.subTest(host=host, query=command):
+                    self.assertEqual("allow" if sys.platform == "darwin" else "deny", decision(command)[0])
+            for command in denied:
+                with self.subTest(host=host, denied=command):
+                    self.assertEqual("deny", decision(command)[0])
+            for commands, reason in ((help_and_list, "/usr/bin/plutil"), (changes, "candidate_registration.py")):
+                for command in commands:
+                    with self.subTest(host=host, command=command):
+                        outcome, message = decision(command)
+                        self.assertEqual("deny", outcome)
+                        self.assertIn(reason, message)
+            self.assertEqual("allow" if sys.platform == "darwin" else "deny", decision(query, child=True)[0])
+            self.assertIn("candidate_registration.py", decision(changes[0], child=True)[1])
+            for unknown in ("codex plugin unrecognized", "/project/bin/codex plugin add source"):
+                outcome, message = decision(unknown)
+                self.assertEqual("deny", outcome)
+                self.assertNotIn("candidate_registration.py", message)
+                self.assertNotIn("/usr/bin/plutil", message)
+
+    def test_claude_packaged_observer_leaves_unregistered_project_and_stdout_untouched(self):
+        plugin = self.plugins["claude"]
+        declaration = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]
+        self.assertIn("PostToolUse", declaration)
+        self.assertIn("Stop", declaration)
+        self.assertEqual("^(Agent|Task)$", declaration["PostToolUse"][0]["matcher"])
+        def snapshot():
+            return {str(path) for path in self.workspace.rglob("*")}
+        before = snapshot()
+        raw = {"cwd": str(self.project), "session_id": "unregistered-observer",
+               "hook_event_name": "Stop", "last_assistant_message": "private body",
+               "background_tasks": [], "session_crons": []}
+        result = subprocess.run(["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                                 str(plugin / "lib/task_pool_cli.py"), "observe-claude"], cwd=self.project,
+                                env=self.env, input=json.dumps(raw), capture_output=True, text=True, timeout=30)
+        self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+        self.assertEqual(before, snapshot())
+
+    def test_codex_project_role_reuses_the_exact_candidate_template(self):
+        from native_config.preparation import load
+
+        plugin = self.plugins["codex"]
+        source = load(plugin)
+        candidate, = (entry for entry in source.candidates if entry.name == "xy-backend")
+        # 夹具只写隔离项目的角色路径。原生发现和实际启动由宿主验收另行取证。
+        roles = self.project / ".codex/agents"
+        roles.mkdir(parents=True)
+        local_role = roles / "xy-backend.toml"
+        with local_role.open("xb") as stream:
+            stream.write(candidate.body)
+        self.assertEqual(plugin.resolve(), source.root)
+        self.assertEqual(candidate.body, local_role.read_bytes())
+        manifest = json.loads((plugin / "sources.json").read_bytes())
+        self.assertEqual(manifest["payload_sha256"]["native-agent-templates/codex/xy-backend.toml"],
+                         candidate.template_sha256)
+        self.assertIn(str(source.root).encode(), candidate.body)
+        self.assertNotIn(b"__XY_WORKFLOW_PLUGIN_ROOT__", candidate.body)
+
+    def test_codex_writer_can_create_only_direct_missing_owned_leaf_parent(self):
+        host, request = "codex", "new-leaf"
+        owned = "src/owned-parent/leaf.py"
+        self.register(host, request, request, light=True, owned=owned)
+        receipt = self.workspace / "new-leaf-claim.json"
+        receipt.write_text(json.dumps(self.claim(host, self.locate(host, request))))
+        actor, agent = "leaf-writer-thread", "/root/leaf-writer"
+        self.pool(host, "bind", "--host", host, "--agent-id", agent, "--receipt", receipt)
+        writer = self.codex_rollout(actor, agent_path=agent)
+        reviewer = self.codex_rollout("leaf-review-thread", agent_path="/root/review")
+        self.assertEqual("allow", self.codex_hook(writer, "Bash", "mkdir src/owned-parent", actor=actor))
+        for command in ("mkdir src/other-parent", "mkdir -p src/owned-parent/sibling",
+                        "mkdir src/owned-parent src/other-parent"):
+            self.assertEqual("deny", self.codex_hook(writer, "Bash", command, actor=actor))
+        self.assertEqual("deny", self.codex_hook(reviewer, "Bash", "mkdir src/owned-parent",
+                                                 actor="leaf-review-thread"))
+        external = self.workspace / "unowned"
+        external.mkdir()
+        (self.project / "src/owned-parent").symlink_to(external, target_is_directory=True)
+        self.assertEqual("deny", self.codex_hook(writer, "Bash", "mkdir src/owned-parent", actor=actor))
+
     def test_codex_write_ownership_uses_current_native_task_and_user_item(self):
         host, request = "codex", "guarded"
         path = self.register(host, request, request, light=True, owned="src/fixture.txt")
@@ -276,6 +447,19 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="review-thread"))
         self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="writer-thread"))
 
+        ambient = self.workspace / "ambient-project"
+        ambient.mkdir()
+        (ambient / "project.yaml").write_text(ADAPTER, encoding="utf-8")
+        absolute_patch = patch.replace("src/fixture.txt", str(self.project / "src/fixture.txt"))
+        cross_patch = absolute_patch.replace("*** End Patch", f"*** Add File: {ambient}/src/peer.txt\n+x\n*** End Patch")
+        self.assertEqual("allow", self.codex_hook(child, "apply_patch", absolute_patch,
+                                                 actor="writer-thread", cwd=ambient))
+        self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread", cwd=ambient))
+        self.assertEqual("deny", self.codex_hook(child, "apply_patch", cross_patch,
+                                                actor="writer-thread", cwd=ambient))
+        self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", absolute_patch,
+                                                actor="review-thread", cwd=ambient))
+
         # 原生 Hook 与工具若继承不同任务池根，其他池的同一 Writer 绑定不能授予权限。
         hook_state = self.workspace / "separate-hook-pool"
         hook_state.mkdir(mode=0o700)
@@ -299,23 +483,121 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertNotEqual(before, path.read_bytes())
         self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
 
-    def test_packaged_closeout_keeps_evidence_and_uses_scratch_snapshot(self):
-        host, request = "codex", "closing"
+    def test_codex_hook_distinguishes_scoped_verification_and_shell_forms(self):
+        host, request = "codex", "guard-runners"
+        path = self.register(host, request, request, light=True)
+        probe = ("container exec shared-postgres pg_isready --dbname "
+                 "'host=127.0.0.1 hostaddr=127.0.0.1 port=5432 dbname=mtshop'")
+        registered = ["mvn test -Dsurefire.failIfNoSpecifiedTests=false",
+                      "mvn -pl mtshop-server -am -DskipTests package",
+                      "pnpm run test:unit", "pnpm exec vitest run src/cart.test.ts", probe]
+        unsupported = ["mvn test deploy", "mvn -pl ../other package", "mvn -Dmaven.ext.class.path=other.jar test",
+                       "pnpm exec vitest run --config other.ts", "container system stop",
+                       "container exec shared-postgres psql --dbname mtshop",
+                       probe.replace("hostaddr=127.0.0.1", "hostaddr=192.0.2.1")]
+        source = json.loads(path.read_bytes())
+        source["task"]["verification_commands"] = registered + unsupported
+        path.write_text(json.dumps(source))
+        pm = self.codex_rollout("main-session", user="复测当前模块")
+        writer = self.codex_rollout("runner-thread", agent_path="/root/guard-runners")
+        qa = self.codex_rollout("qa-thread", agent_path="/root/qa")
+        for command in ("container ls", "/opt/homebrew/bin/container ls", "container system status"):
+            with self.subTest(read=command):
+                self.assertEqual("allow", self.codex_hook(qa, "Bash", command, actor="qa-thread"))
+
+        before = self.codex_hook(writer, "Bash", registered[1], actor="runner-thread", details=True)
+        self.assertIn("requires the current bound Writer", before["permissionDecisionReason"])
+        claim = self.workspace / "runner-claim.json"
+        claim.write_text(json.dumps(self.claim(host, self.locate(host, request))))
+        self.pool(host, "bind", "--host", host, "--agent-id", "/root/guard-runners", "--receipt", claim)
+        for command in registered:
+            with self.subTest(registered=command):
+                self.assertEqual("allow", self.codex_hook(writer, "Bash", command, actor="runner-thread"))
+                self.assertEqual("allow", self.codex_hook(pm, "Bash", command))
+                self.assertEqual("deny", self.codex_hook(qa, "Bash", command, actor="qa-thread"))
+
+        for command in unsupported:
+            with self.subTest(unsupported=command):
+                outcome = self.codex_hook(writer, "Bash", command, actor="runner-thread", details=True)
+                self.assertEqual("deny", outcome["permissionDecision"])
+                self.assertIn("shell command form", outcome["permissionDecisionReason"])
+        outcome = self.codex_hook(pm, "Bash", "pnpm test:unit", details=True)
+        self.assertEqual("deny", outcome["permissionDecision"])
+        self.assertIn("exact verification command is not registered", outcome["permissionDecisionReason"])
+        outcome = self.codex_hook(pm, "Bash", registered[1], cwd=self.project / "src", details=True)
+        self.assertEqual("deny", outcome["permissionDecision"])
+        self.assertIn("execution root or module", outcome["permissionDecisionReason"])
+
+        outcome = self.codex_hook(writer, "Bash", "touch src/unowned", actor="runner-thread", details=True)
+        self.assertIn("outside the current Writer", outcome["permissionDecisionReason"])
+        path.write_text("{")
+        outcome = self.codex_hook(writer, "Bash", registered[1], actor="runner-thread", details=True)
+        self.assertIn("registered task pool could not be read", outcome["permissionDecisionReason"])
+        self.assertNotIn(str(path), outcome["permissionDecisionReason"])
+
+    def test_codex_doctor_accepts_only_an_exact_current_user_invocation(self):
+        runner = ["bash", str(self.plugins["codex"] / "plugins/maintenance/launcher.sh")]
+        scope = ["--host", "codex", "--project", str(self.project)]
+        doctor = shlex.join([*runner, "doctor", *scope])
+        for message in ("$xy-workflow:xy-config doctor", "`$xy-workflow:xy-config doctor`\n"):
+            pm = self.codex_rollout("main-session", user=message)
+            self.assertEqual("allow", self.codex_hook(pm, "Bash", doctor))
+            self.assertEqual("deny", self.codex_hook(pm, "Bash", doctor, turn="old"))
+            self.assertEqual("deny", self.codex_hook(pm, "Bash", doctor + " --prepare"))
+        for message, item_type in (("示例 `$xy-workflow:xy-config doctor`", "UserMessage"),
+                                   ("`$xy-workflow:xy-config doctor`", "HookPrompt")):
+            pm = self.codex_rollout("main-session", user=message, item_type=item_type)
+            outcome = self.codex_hook(pm, "Bash", doctor, details=True)
+            self.assertIn("exact current user invocation", outcome["permissionDecisionReason"])
+        for action in ("open", "rebind"):
+            pm = self.codex_rollout("main-session", user=f"`$xy-workflow:xy-config {action}`")
+            self.assertEqual("deny", self.codex_hook(pm, "Bash", shlex.join([*runner, action, *scope])))
+        child = self.codex_rollout("maintenance-thread", agent_path="/root/maintenance",
+                                   user="$xy-workflow:xy-config doctor")
+        self.assertEqual("deny", self.codex_hook(child, "Bash", doctor, actor="maintenance-thread"))
+
+    def test_codex_legacy_empty_recovery_hook_requires_the_exact_pm_command(self):
+        pm = self.codex_rollout("main-session", user="检查旧任务池")
+        child = self.codex_rollout("recovery-thread", agent_path="/root/recovery")
+        plugin = self.plugins["codex"]
+        prefix = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                  str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project), POOL, "recover",
+                  "--root", str(self.project), "--pm-id", "codex:main-session", "--legacy-empty-slot", "a" * 64]
+        for action in (["--legacy-empty-preview"], ["--legacy-empty-confirm", "b" * 64],
+                       ["--legacy-empty-preview", "--restore"]):
+            command = shlex.join([*prefix, *action])
+            self.assertEqual("allow", self.codex_hook(pm, "Bash", command))
+            self.assertEqual("deny", self.codex_hook(child, "Bash", command, actor="recovery-thread"))
+        for invalid in ([], ["--legacy-empty-confirm", "no-digest"],
+                        ["--legacy-empty-preview", "--legacy-empty-confirm", "b" * 64],
+                        ["--legacy-empty-preview", "--receipt", str(self.workspace / "receipt.json")]):
+            self.assertEqual("deny", self.codex_hook(pm, "Bash", shlex.join([*prefix, *invalid])))
+
+    def test_packaged_closeout_keeps_evidence_and_retries_same_request(self):
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                self.check_packaged_closeout(host)
+
+    def check_packaged_closeout(self, host):
+        request = host + "-closing"
         original = self.register(host, request, request, light=True)
-        pm = "codex:main-session"
+        pm = host + ":main-session"
         report = self.pool(host, "closeout", "--request-id", request)
         self.assertEqual("request_contains_unaccepted_work", report["reason"])
-        receipt_path = self.workspace / "claim.json"
+        receipt_path = self.workspace / (host + "-claim.json")
         receipt_path.write_text(json.dumps(self.claim(host, self.locate(host, request))))
-        agent = {"host": host, "agent_id": "/root/closing"}
+        agent = {"host": host, "agent_id": "candidate-thread-id" if host == "codex" else "/root/closing"}
         self.pool(host, "bind", "--host", host, "--agent-id", agent["agent_id"], "--receipt", receipt_path)
         self.update(host, self.locate(host, request), {"set": {"state": "BUILD_VERIFIED"}})
 
         scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", self.project, "--request-id", request)["scratch_dir"])
         proof, log, unused = (scratch / name for name in ("preserved.json", "native.log", "regenerable.txt"))
-        log.write_text("verified native close and delivery evidence")
-        deliverable = self.workspace / "actual-result.bin"
-        deliverable.write_bytes(b"\xff\xfe" * 100)
+        if host == "codex":
+            log.write_text(json.dumps({"method": "thread/closed", "params": {"threadId": agent["agent_id"]}}))
+        else:
+            log.write_text("verified native close and delivery evidence")
+        deliverable = self.workspace / (host + "-actual-result.bin")
+        deliverable.write_bytes(bytes((255, 254)) * 100)
         unused.write_text("temporary output")
         proof.write_text(json.dumps([{"path": str(path), "sha256": digest(path)} for path in (log, deliverable)]))
         preview = self.pool(host, "closeout", "--request-id", request, "--preservation", proof)
@@ -331,29 +613,58 @@ class PackagedTaskPoolTest(unittest.TestCase):
         evidence.write_text(json.dumps({**observation, "agent_ref": {"host": host, "agent_id": "different"}}))
         self.assertIn("exact native ID", self.pool(host, "finish-closeout", *args, code=2)["error"])
         evidence.write_text(json.dumps(observation))
-        out = self.pool(host, "finish-closeout", *args)
-        self.assertEqual(("closed", True), (out["status"], out["agent_retired"]))
 
+        if host == "codex":
+            for native in ({"method": "thread/status/changed",
+                            "params": {"threadId": agent["agent_id"], "status": {"type": "notLoaded"}}},
+                           {"id": 1, "result": {"status": "unsubscribed"}},
+                           {"method": "thread/closed", "params": {"threadId": "foreign-thread"}},
+                           {"method": "turn/completed",
+                            "params": {"threadId": agent["agent_id"], "turn": {"id": "turn", "status": "completed"}}}):
+                other_event = scratch / "other-event.json"
+                other_event.write_text(json.dumps(native))
+                evidence.write_text(json.dumps({**observation,
+                                                "native_evidence": {"path": str(other_event), "sha256": digest(other_event)}}))
+                rejected = self.pool(host, "finish-closeout", *args)
+                self.assertEqual({"status": "deferred", "reason": "native_terminal_unconfirmed"}, rejected["cleanup"])
+                self.assertFalse(rejected["updated"])
+                self.assertTrue(unused.is_file())
+            evidence.write_text(json.dumps(observation))
+            plugin = self.plugins[host]
+            command = shlex.join(map(str, (
+                "bash", plugin / "lib/python_runtime.sh", "-B", "-X", "utf8",
+                plugin / "plugins/source_pack.py", "helper", "--project", self.project, POOL,
+                "finish-closeout", "--root", self.project, "--pm-id", pm, *args,
+            )))
+            parent = self.codex_rollout("main-session", user="已确认本请求的验收和证据保全")
+            child = self.codex_rollout("writer-thread", agent_path=agent["agent_id"])
+            self.assertEqual("allow", self.codex_hook(parent, "Bash", command))
+            self.assertEqual("deny", self.codex_hook(child, "Bash", command, actor="writer-thread"))
+            self.assertEqual("deny", self.codex_hook(parent, "Bash", command.replace(pm, "codex:other")))
+
+        overlap = self.workspace / (host + "-second-original.json")
+        other = json.loads(original.read_bytes())
+        other["task"].pop("agent_ref")
+        overlap.write_text(json.dumps(other))
+        self.invoke(host, POOL, "register", "--root", self.project, "--pm-id", host + ":other",
+                    "--record", overlap, "--expect-sha256", digest(overlap))
+        out = self.pool(host, "finish-closeout", *args)
+        self.assertEqual(("closed", True, "failed"), (out["status"], out["agent_retired"], out["cleanup"]["status"]))
+        self.assertIn("scratch request ownership", out["cleanup"]["error"])
+        self.assertTrue(unused.is_file())
+
+        self.invoke(host, POOL, "archive", "--root", self.project, "--pm-id", host + ":other",
+                    "--record", overlap, "--expect-sha256", digest(overlap))
         command = ("cleanup-scratch", "--root", self.project, "--pm-id", pm, "--request-id", request)
         scan = self.invoke(host, GRAPH, *command, "--dry-run")
-        self.assertEqual({"native.log", "preserved.json"}, set(scan["kept_files"]))
         unused.write_text("changed since scan")
         self.invoke(host, GRAPH, *command, "--expect-sha256", scan["snapshot_sha256"], code=2)
-        scan = self.invoke(host, GRAPH, *command, "--dry-run")
-        overlap = self.workspace / "second-original.json"
-        other = json.loads(original.read_bytes())
-        other.pop("native_closeout")
-        other["task"].pop("agent_ref")
-        other["task"].pop("agent_retired")
-        overlap.write_text(json.dumps(other))
-        self.invoke(host, POOL, "register", "--root", self.project, "--pm-id", "codex:other",
-                    "--record", overlap, "--expect-sha256", digest(overlap))
-        refusal = self.invoke(host, GRAPH, *command, "--expect-sha256", scan["snapshot_sha256"], code=2)
-        self.assertIn("scratch request ownership", refusal["error"])
-        self.invoke(host, POOL, "archive", "--root", self.project, "--pm-id", "codex:other",
-                    "--record", overlap, "--expect-sha256", digest(overlap))
-        self.invoke(host, GRAPH, *command, "--expect-sha256", scan["snapshot_sha256"])
-        self.assertTrue(original.is_file() and log.is_file() and proof.is_file())
+
+        result = self.pool(host, "finish-closeout", *args)
+        self.assertEqual((False, out["sha256"], "applied"),
+                         (result["updated"], result["sha256"], result["cleanup"]["status"]))
+        self.assertTrue(original.is_file() and log.is_file() and proof.is_file() and evidence.is_file())
+        self.assertEqual(bytes((255, 254)) * 100, deliverable.read_bytes())
         self.assertFalse(unused.exists())
 
     def test_packaged_projection_checks_evidence_bytes_on_every_host(self):
@@ -1597,7 +1908,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertIn("before accepted instances are retired", result["error"])
 
         native_log = record.with_name("native-end.log")
-        native_log.write_text("fixture native result preserved, instance no longer reused")
+        native_log.write_text("fixture native result preserved and exact instance stopped")
         proof = record.with_name("preserved.json")
         evidence = {"path": str(native_log), "sha256": digest(native_log)}
         proof.write_text(json.dumps([evidence]))
@@ -1605,17 +1916,14 @@ class PackagedTaskPoolTest(unittest.TestCase):
         plan = self.host_delivery(host, pm, POOL, "closeout", *scope, "--preservation", proof)
         target, = plan["targets"]
         terminal = record.with_name("terminal.json")
-        terminal.write_text(json.dumps({"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "retired",
+        terminal.write_text(json.dumps({"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "stopped",
                                         "native_evidence": evidence, "preservation": plan["preservation"]}))
         finished = self.host_delivery(host, pm, POOL, "finish-closeout", *scope, "--record", record,
                                       "--task-id", task["id"], "--expect-sha256", target["sha256"],
                                       "--evidence", terminal)
-        self.assertEqual("retired", finished["status"])
-        preview = self.host_delivery(host, pm, GRAPH, *scoped, "--dry-run")
-        result = self.host_delivery(host, pm, GRAPH, *scoped, "--expect-sha256", preview["snapshot_sha256"])
-        self.assertEqual("applied", result["status"])
+        self.assertEqual(("stopped", "applied"), (finished["status"], finished["cleanup"]["status"]))
         self.assertFalse(patch.exists())
-        self.assertTrue(native_log.is_file() and proof.is_file())
+        self.assertTrue(native_log.is_file() and proof.is_file() and terminal.is_file())
         self.assertEqual(finished["sha256"], digest(record))
 
 

@@ -201,7 +201,7 @@ def _authority_digest(root: Path, relative: str) -> str:
 
 
 def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dict, *,
-                         root: Path | None = None, require_current: bool = False) -> tuple[str, str]:
+                         root: Path | None = None, require_current: bool = False, supplements=()) -> tuple[str, str]:
     """绑定图中可归因的证据、实际文件与权威，只在正式接收时要求全部权威仍有效。"""
     from lib.task_sources import project_root
 
@@ -257,6 +257,17 @@ def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dic
             if content[relative] != [previous[1], 0]:
                 raise TaskGraphError("projected document changed during QA verification")
             content[relative] = [previous[0], 0]
+    if pack.get("qa_supplemental_writers", ()) != (supplements or ()):
+        raise TaskGraphError("supplemental Writer evidence differs from the current registered projection")
+    if supplements:
+        # 原生 diff 的未跟踪提示不含文件内容；仍从工作副本读取每个普通文件，
+        # 将整份字节、执行位及受管原件/构建证据引用一起绑定到本轮独立审查。
+        for row in supplements:
+            for path, expected in row["files"].items():
+                actual = content.get(path)
+                if actual is None or actual[0] != expected:
+                    raise TaskGraphError(f"supplemental Writer file differs from its accepted build evidence: {path}")
+        projection["qa_supplemental_writers"] = supplements
     contract = pack["standards_contract"]
     authorities = {contract["index_path"]: {contract["index_fingerprint"]}}
     documents = [doc for task in [qa, *writers]
@@ -310,15 +321,78 @@ def _frozen_scope_paths(scope_ref: Any) -> tuple[str, ...]:
     return _validate_scope({"scope_ref": scope_ref})
 
 
-def verify_frozen_scope(qa: dict, writers: list[dict], scope_fingerprint: str, *, freezing: bool) -> None:
+def _outside_writer_paths(qa: dict, writers: list[dict]) -> set[str]:
     from lib.task_graph_cli import _is_within
+    owned = [path for writer in writers for path in writer["owned_paths"]]
+    return {path for path in _frozen_scope_paths(qa["qa_scope_ref"])
+            if not any(_is_within(path, boundary) for boundary in owned)}
+
+
+def validate_supplements(qa: dict, rows: list[dict]) -> set[str]:
+    """独立交接包只校验结构和冻结路径；原件登记及交付真实性由导出时的任务池验证。"""
+    from lib.agent_continuation import validate_reference
+    if (not is_ordinary_reviewer(qa) or not qa.get("agent_ref") or "qa_scope_ref" not in qa
+            or not isinstance(rows, list) or not rows):
+        raise TaskGraphError("supplemental Writer evidence requires a bound ordinary Full Reviewer and frozen scope")
+    scope = set(_frozen_scope_paths(qa["qa_scope_ref"]))
+    paths, tasks, identities = set(), set(), {(qa["agent_ref"]["host"], qa["agent_ref"]["agent_id"])}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"record", "task_id", "agent_ref", "revision", "files", "evidence"}:
+            raise TaskGraphError("supplemental Writer evidence has missing or unsupported fields")
+        _reference(row["record"])
+        ref = validate_reference(row["agent_ref"])
+        identity = (ref["host"], ref["agent_id"])
+        task_id = row["task_id"]
+        if (not isinstance(task_id, str) or not task_id.strip() or task_id == qa["id"] or task_id in tasks
+                or identity in identities
+                or row["revision"] is not None and (type(row["revision"]) is not int or row["revision"] < 1)):
+            raise TaskGraphError("supplemental Writer evidence requires a distinct original Writer and current revision")
+        if not isinstance(row["evidence"], list) or not row["evidence"]:
+            raise TaskGraphError("supplemental Writer requires independently readable build evidence")
+        for reference in row["evidence"]:
+            _reference(reference)
+        files = row["files"]
+        if (not isinstance(files, dict) or not files or not files.keys() <= scope
+                or paths.intersection(files) or not all(_sha(digest) for digest in files.values())):
+            raise TaskGraphError("supplemental Writer evidence must bind distinct exact frozen files and byte hashes")
+        tasks.add(task_id)
+        identities.add(identity)
+        paths.update(files)
+    return paths
+
+
+def review_supplements(payload: dict, qa: dict, writers: list[dict], *, root: Path | None = None,
+                       record_path: Path | None = None, standards_contract: dict | None = None) -> list[dict]:
+    """单原件沿用原冻结边界；越出原 Writer 闭包的文件只能从同请求的正式池原件取得证明。"""
+    if ("qa_scope_ref" not in qa or not is_ordinary_reviewer(qa)
+            or qa["request_id"] in payload.get("worktree_integrations", {})):
+        return []
+    paths = _outside_writer_paths(qa, writers)
+    if not paths:
+        return []
+    if not qa.get("agent_ref"):
+        raise TaskGraphError("frozen QA changed path is outside the reviewed Writer closure")
+    from lib.task_pool import registered_qa_supplements
+    from lib.task_sources import project_root
+    rows = registered_qa_supplements(project_root(root), qa, sorted(paths), record_path=record_path,
+                                    reviewed_standards=standards_contract)
+    if not rows or validate_supplements(qa, rows) != paths:
+        raise TaskGraphError("frozen QA changed path is outside the reviewed Writer closure")
+    if any(row["task_id"] == task["id"] or row["agent_ref"] == task.get("agent_ref")
+           for row in rows for task in payload["tasks"]):
+        raise TaskGraphError("supplemental Writer identity overlaps the original graph")
+    return rows
+
+
+def verify_frozen_scope(qa: dict, writers: list[dict], scope_fingerprint: str, *, freezing: bool,
+                        supplements=()) -> None:
     scope_ref = qa.get("qa_scope_ref")
     if scope_ref is None or (not freezing and "qa_scope_fingerprint" not in qa):
         raise TaskGraphError("ordinary request QA requires a PM-frozen qa_scope_ref")
     if not freezing and qa["qa_scope_fingerprint"] != scope_fingerprint:
         raise TaskGraphError("PM-frozen QA scope is stale; freeze the current Writer scope before review")
-    owned = [relative for task in writers for relative in task["owned_paths"]]
-    if any(not any(_is_within(path, boundary) for boundary in owned) for path in _frozen_scope_paths(scope_ref)):
+    supplemental_paths = validate_supplements(qa, supplements) if supplements else set()
+    if _outside_writer_paths(qa, writers) != supplemental_paths:
         raise TaskGraphError("frozen QA changed path is outside the reviewed Writer closure")
 
 
@@ -559,7 +633,8 @@ def _finding_matches_writer(payload: dict, pack: dict, finding: dict, writer: di
     return owners == [writer["id"]]
 
 
-def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: Path | None = None) -> None:
+def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: Path | None = None,
+                             record_path: Path | None = None) -> None:
     """原 Writer 已构建交付后，仅允许当前独立 QA 正式 FAIL 中归属此路径的阻断项返工。"""
     from lib import task_graph_records as records
     from lib.task_graph_cli import task_pack_with_review_scope, _safe_relative_path, _is_within
@@ -581,7 +656,7 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     if (not isinstance(pack, dict) or _json_digest(pack) != qa["qa_failed_pack_fingerprint"]
             or writer["id"] not in pack.get("qa_checkpoint", {}).get("writer_ids", [])):
         raise TaskGraphError("writer rework requires the exact original failed QA pack and reviewed Writer")
-    _, current_scope = task_pack_with_review_scope(payload, qa["id"], root=root, require_current_qa=True)
+    _, current_scope = task_pack_with_review_scope(payload, qa["id"], root=root, record_path=record_path, require_current_qa=True)
     if current_scope != qa["qa_result_scope"]:
         raise TaskGraphError("failed QA no longer describes the current Writer scope")
     handoff = decode_handoff_json(bodies["handoff"])
@@ -623,7 +698,8 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     writer["state"] = "DECLARED"
 
 
-def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | None = None) -> dict:
+def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | None = None,
+           record_path: Path | None = None) -> dict:
     """读取当前原字节包/结论，验证唯一 Reviewer 和范围，再产生受保护记录字段。"""
     from lib import task_graph_records as records
     from lib.task_graph_cli import export_task_pack, _execute
@@ -638,7 +714,7 @@ def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | N
         raise TaskGraphError("checkpoint acceptance requires task_pack and handoff byte references")
     bodies = _evidence_bytes(operation)
     pack = records.decode(bodies["task_pack"])
-    current = export_task_pack(payload, qa["id"], root=root, require_current_qa=True)
+    current = export_task_pack(payload, qa["id"], root=root, require_current_qa=True, record_path=record_path)
     if pack != current or pack.get("qa_checkpoint", {}).get("kind") != kind:
         raise TaskGraphError("QA task pack differs from the current checkpoint")
     candidate = copy.deepcopy(payload)
@@ -700,7 +776,7 @@ def _historical_integration(payload: dict, qa: dict, handoff: dict, *, root: Pat
     return True
 
 
-def current_request_receipt(payload: dict, qa: dict, *, root: Path | None = None) -> bool:
+def current_request_receipt(payload: dict, qa: dict, *, root: Path | None = None, record_path: Path | None = None) -> bool:
     """历史无绑定 PASS 只供查看；有回执也必须是同一 Reviewer、当前范围及原证据字节。"""
     from lib import task_graph_records as records
     from lib.delivery.native_handoff import decode_handoff_json
@@ -755,8 +831,9 @@ def current_request_receipt(payload: dict, qa: dict, *, root: Path | None = None
             return False
         if "foundation_task_id" in qa and not valid_receipt(payload, qa, root=root):
             return False
-        current = export_task_pack(payload, qa["id"], root=root, require_current_qa=True)
-        if receipt["scope_fingerprint"] != current["qa_checkpoint_fingerprint"]:
+        current = export_task_pack(payload, qa["id"], root=root, require_current_qa=True, record_path=record_path)
+        if (receipt["scope_fingerprint"] != current["qa_checkpoint_fingerprint"]
+                or pack.get("qa_supplemental_writers") != current.get("qa_supplemental_writers")):
             return False
         return True
     except (OSError, ValueError, KeyError):
@@ -791,9 +868,16 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
         if (is_full_reviewer(task) and task.get("state") == "QA_PASSED"
                 and previous_task.get("state") != "QA_PASSED" and not request):
             raise TaskGraphError("new Full request QA_PASSED requires accept_request evidence")
+        if (is_ordinary_reviewer(task) and "qa_scope_ref" in task and task.get("qa_scope_fingerprint")
+                and task.get("qa_scope_fingerprint") != previous_task.get("qa_scope_fingerprint")
+                and _outside_writer_paths(task, request_writers(current, task))):
+            # 冻结和签回均在正式发布锁内重读补充 Writer 的回执与文件。
+            # 计算冻结结果以后替换了原件或输出时，这次 CAS 必须保留旧图。
+            from lib.task_graph_cli import export_task_pack
+            export_task_pack(current, task["id"], root=root, require_current_qa=True, record_path=target)
         if task.get("qa_projection") and task["qa_projection"] != previous_task.get("qa_projection"):
             # 在 CAS 锁内再次校验原回执、文档输入/输出和其余受审合同，阻断校验后替换。
-            if request != previous_task.get("request_receipt") or not current_request_receipt(current, task, root=root):
+            if request != previous_task.get("request_receipt") or not current_request_receipt(current, task, root=root, record_path=target):
                 raise TaskGraphError("QA projection or original receipt changed before publication")
         if request and request != previous_task.get("request_receipt"):
             for field in SHA_FIELDS:
@@ -805,9 +889,9 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
                 # 锁内按发布前权威图重走一次完整验收。只比较文件摘要无法发现读取与
                 # 落盘之间代码／集成变化，也无法证明写入者确实提交了正式 PASS。
                 accepted = accept(previous, previous_task, {field: request[field] for field in SHA_FIELDS},
-                                  kind="request", root=root)
+                                  kind="request", root=root, record_path=target)
                 if (task["state"] != accepted["state"] or request != accepted["request_receipt"]
-                        or not current_request_receipt(current, task, root=root)):
+                        or not current_request_receipt(current, task, root=root, record_path=target)):
                     raise TaskGraphError("request QA scope changed before receipt publication")
         receipt = task.get("foundation_receipt")
         if not receipt or receipt == old.get(task["id"], {}).get("foundation_receipt"):

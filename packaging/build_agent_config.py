@@ -46,6 +46,40 @@ bash <解压根>/scripts/agent_config.sh list --host claude
 bash <解压根>/scripts/agent_config.sh resolve --host codex --role <list返回的AgentID>
 ```
 
+
+## 三端冻结候选
+
+`candidate preview` 核对固定清单、七份 ZIP、三端身份和当前项目中可观察的文件，
+为每端输出待审请求。以下命令中的路径均为单独选择的物理绝对路径。清单 SHA-256
+由操作者独立取得。项目和候选四个目录须彼此独立。
+
+```sh
+bash <解压根>/scripts/agent_config.sh candidate preview --candidate-dir <冻结目录> --manifest-sha256 <清单摘要> --codex-project <Codex项目> --claude-project <Claude项目> --antigravity-project <Antigravity项目>
+```
+
+`candidate observe` 接受同一组参数，另加 `--claude-home <用户根>`。该动作在指定项目中
+从本机固定的 Claude Code CLI 查询市场与插件列表，并核对登记路径的原生清单。Codex
+和 Antigravity 的文件观察、Claude 的登记字段、宿主信任和真实会话运行各自单列。
+安装、启停和 Hook 审阅交给各端正式管理入口。清单摘要用于固定内容。
+
+临时验证在组件新建的私有系统临时目录执行。将上例的 `preview` 改为 `trial-create`，
+保留原参数并加上 `--confirm <preview_sha256>`。复制开始前在 stderr 输出含 close_receipt 的中断恢复凭据。成功后返回临时目录、随机事务 ID 与确认摘要。
+使用同一事务执行以下两个步骤。中断后可用同一组参数重试或恢复，文件冲突会指出涉及的端。
+
+```sh
+bash <解压根>/scripts/agent_config.sh candidate trial-register --transaction <事务ID> --confirm <确认摘要>
+bash <解压根>/scripts/agent_config.sh candidate trial-restore --transaction <事务ID> --confirm <确认摘要>
+```
+
+三端临时登记各有一个磁盘记录和一份惰性 ZIP。Codex 记录采用真实 TOML 启停格式，
+Claude 与 Antigravity 记录包含模拟范围标志。恢复会把原登记文件放回原位，回读其 inode 和内容摘要，随后自动回收本次三份 ZIP 和私有目录，
+结果保留在该次命令的 JSON 回执中。遇到第三方内容或文件变化时，JSON 会给出涉及的平台和保留原因。
+临时验证全程不会执行 ZIP 内容。创建或收口中断时，可用最后一条创建凭据中的 ID 和 close_receipt 重试清理。
+
+```sh
+bash <解压根>/scripts/agent_config.sh candidate trial-close --transaction <事务ID> --confirm <close_receipt>
+```
+
 网页入口输出包含片段令牌的本地 URL；console 默认尝试打开浏览器，--no-browser 仅输出。
 0.1.3 首次连接后清除入口片段，以服务签发的短期派生会话恢复普通刷新及原平台／范围／
 项目；原入口令牌不写浏览器存储。派生凭据按精确 origin 绑定且有过期与容量上限；

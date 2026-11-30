@@ -83,6 +83,53 @@ class StandalonePackageTest(unittest.TestCase):
                 "--data-dir", str(self.state), "--home", str(self.home), "--host", "codex",
                 "--project", str(self.project), *extra]
 
+    def test_detached_candidate_trial_with_seven_production_archives(self):
+        candidate = self.base / "frozen"
+        build = subprocess.run([sys.executable, "-B", str(ROOT / "packaging/build_candidates.py"),
+                                "--source", str(ROOT), "--output-dir", str(candidate)], cwd=self.base,
+                               capture_output=True, text=True, timeout=300)
+        self.assertEqual(0, build.returncode, build.stderr)
+        manifest_bytes = (candidate / "candidate-manifest.json").read_bytes()
+        manifest = json.loads(manifest_bytes)
+        self.assertEqual(len(manifest["artifacts"]), 7)
+        component = next(row for row in manifest["artifacts"] if row["kind"] == "standalone")
+        installed = self.base / "detached-candidate-component"
+        with zipfile.ZipFile(candidate / component["path"]) as archive:
+            archive.extractall(installed)
+        projects = {host: self.base / ("trial-project-" + host) for host in ("codex", "claude", "antigravity")}
+        inputs = ["--candidate-dir", str(candidate), "--manifest-sha256", hashlib.sha256(manifest_bytes).hexdigest()]
+        for host, path in projects.items():
+            path.mkdir()
+            (path / "session-sentinel").write_bytes(b"preserve")
+            inputs.extend(["--" + host + "-project", str(path)])
+
+        def call(action, *arguments):
+            result = subprocess.run(["bash", str(installed / "scripts/agent_config.sh"), "candidate", action, *arguments],
+                                    cwd=self.base, capture_output=True, text=True, timeout=120)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        preview = call("preview", *inputs)
+        self.assertEqual(preview["status"], "pending_native_review")
+        self.assertEqual(preview["requests"]["codex"]["pending_hook_events"], ["SessionStart", "PreToolUse", "Stop"])
+        for host, request in preview["requests"].items():
+            for kind, archive in request["archives"].items():
+                item = next(row for row in manifest["artifacts"] if row.get("host") == host and row["kind"] == kind)
+                self.assertEqual(archive["sha256"], item["sha256"])
+        trial = call("trial-create", *inputs, "--confirm", preview["preview_sha256"])
+        root = Path(trial["trial_root"])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        handle = ["--transaction", trial["transaction"], "--confirm", trial["confirm"]]
+        self.assertEqual(set(call("trial-register", *handle)["states"].values()), {"candidate"})
+        restored = call("trial-restore", *handle)
+        self.assertEqual(restored["cleanup"], "trial_closed", restored)
+        self.assertFalse(root.exists())
+        self.assertFalse(root.with_name(root.name + ".closing").exists())
+        self.assertFalse(restored["runtime_verified"])
+        for path in projects.values():
+            self.assertEqual([p.name for p in path.iterdir()], ["session-sentinel"])
+            self.assertEqual((path / "session-sentinel").read_bytes(), b"preserve")
+
     def test_detached_preference_reader_matches_source_for_all_hosts(self):
         installed = self.unpack()
         relative = "native_config/preference_contract.py"

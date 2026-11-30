@@ -232,5 +232,168 @@ if mode == "extra":
         self.assertEqual(native["sha256"], manifest["maintenance_component"]["artifact_sha256"])
 
 
+
+class CandidateRegistrationTest(unittest.TestCase):
+    """通过真实 CLI 读取两层 ZIP、目录和宿主清单。所有状态均限于本例临时目录。"""
+
+    def setUp(self):
+        from unittest.mock import patch
+
+        self.temporary = tempfile.TemporaryDirectory(prefix="candidate-registration-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.candidate = self.root / "frozen candidate"
+        self.projects = {host: self.root / host for host in ("codex", "claude", "antigravity")}
+        for directory in self.projects.values():
+            directory.mkdir()
+            (directory / "old-evidence").write_bytes(b"preserve")
+        with patch.object(sys, "path", [str(ROOT / "packaging"), *sys.path]):
+            import build_plugin
+            from build_candidates import validate_component_binding
+            from publish_plugin_sources import MANIFEST
+        self.builder = build_plugin
+        self.bind = validate_component_binding
+        self.manifests = MANIFEST
+
+    def freeze(self, *, missing_resource=None, extra_hook=False):
+        from product.command_identity import load_identity
+
+        builder = self.builder
+        workflow_version, native_version = "3.1.4", "0.1.8"
+        identity = load_identity(ROOT)
+        rows = []
+        native = self.candidate / "native" / ("native-agent-config-" + native_version + ".zip")
+        native.parent.mkdir(parents=True)
+        native_files = {"product/command_identity.json": (ROOT / "product/command_identity.json").read_bytes()}
+        native_files["BUILD.json"] = builder.json_bytes({"name": "native-agent-config", "version": native_version,
+            "files": {p: builder.digest(v) for p, v in native_files.items()}})
+        builder.write_archive(native_files, native)
+        rows.append({"path": native.relative_to(self.candidate).as_posix(), "kind": "standalone",
+                     "product": "native-config", "version": native_version, "sha256": builder.digest(native.read_bytes())})
+        descriptor = builder.json_bytes({"schema_version": 1, "product": "native-agent-config", "version": native_version,
+            "channel": "stable", "cli_protocol": 1, "service_protocol": 2, "release_status": "unpublished",
+            "artifact": {"name": native.name, "sha256": rows[0]["sha256"], "url": ""}})
+        workflow = self.candidate / "workflow"
+        workflow.mkdir()
+        for host in self.projects:
+            template = (ROOT / "plugins" / host / "plugin.json.in").read_text()
+            native_manifest = template.replace("@PLUGIN_VERSION@", workflow_version).replace("@PLUGIN_NAME@", identity["plugin_name"])
+            files = {p: (host + " fixture").encode() for p in builder.HOST_RESOURCE_TARGETS[host]}
+            files.update({self.manifests[host]: native_manifest.encode(), "lib/python_runtime.sh": b"fixture\n",
+                          "product/command_identity.json": native_files["product/command_identity.json"],
+                          "plugins/maintenance/component.json": descriptor})
+            if host == "codex":
+                hooks = json.loads((ROOT / "plugins/codex/hooks/hooks.json").read_bytes())
+                if extra_hook:
+                    hooks["hooks"]["PreToolUse"].append(hooks["hooks"]["Stop"][0])
+                files["hooks/hooks.json"] = builder.json_bytes(hooks)
+            if missing_resource and missing_resource[0] == host:
+                del files[missing_resource[1]]
+            files["sources.json"] = builder.json_bytes({"schema_version": 1, "host": host, "product": "workflow-core",
+                "plugin_name": identity["plugin_name"], "plugin_version": workflow_version, "source_files": {},
+                "payload_sha256": {p: builder.digest(v) for p, v in files.items()}})
+            archive = workflow / f"xy-workflow-{host}-{workflow_version}.zip"
+            builder.write_archive(files, archive)
+            builder.local_source(archive, workflow, host)
+            for kind, path in (("plugin", archive), ("local-source", archive.with_name(archive.stem + "-local-source.zip"))):
+                rows.append({"path": path.relative_to(self.candidate).as_posix(), "kind": kind, "host": host,
+                             "product": "workflow", "version": workflow_version, "sha256": builder.digest(path.read_bytes())})
+        self.record = {"schema_version": 1, "status": "BUILD_VERIFIED", "runtime_verified": False, "channel": "stable",
+            "versions": {"workflow": workflow_version, "native-config": native_version},
+            "source": {"dirty": True, "revision": "a" * 40, "tree_sha256": "b" * 64}, "artifacts": rows,
+            "maintenance_component": self.bind(descriptor, native, native_version)}
+        self.pin = self.save_manifest()
+
+    def save_manifest(self):
+        body = self.builder.json_bytes(self.record)
+        (self.candidate / "candidate-manifest.json").write_bytes(body)
+        return hashlib.sha256(body).hexdigest()
+
+    def invoke(self, *, pin=None):
+        args = [sys.executable, "-B", str(ROOT / "packaging/candidate_registration.py"),
+                "--candidate-dir", str(self.candidate), "--manifest-sha256", pin or self.pin]
+        for host, directory in self.projects.items():
+            args.extend(["--" + host + "-project", str(directory)])
+        return subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=20)
+
+    def rejected(self, message, **kwargs):
+        result = self.invoke(**kwargs)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("", result.stdout)
+        rejection = json.loads(result.stderr)
+        self.assertEqual("rejected", rejection["status"])
+        self.assertIn(message, rejection["error"])
+
+    def test_verified_sources_supply_native_inputs_and_keep_maintenance_pending(self):
+        from scripts.verify_claude_candidate import read_pin
+
+        self.freeze()
+        result = self.invoke()
+        self.assertEqual(0, result.returncode, result.stderr)
+        pending = json.loads(result.stdout)
+        self.assertEqual("pending_independent_maintenance", pending["status"])
+        self.assertEqual(self.pin, pending["manifest_sha256"])
+        self.assertTrue(pending["source"]["dirty"])
+        for key in ("installation_verified", "native_trust_verified", "runtime_verified"):
+            self.assertIs(False, pending[key])
+        requests = {request["host"]: request for request in pending["requests"]}
+        self.assertEqual(set(self.projects), set(requests))
+        for host, request in requests.items():
+            self.assertEqual(str(self.projects[host]), request["test_project"])
+            self.assertEqual(hashlib.sha256(Path(request["plugin_archive"]).read_bytes()).hexdigest(), request["plugin_sha256"])
+            self.assertEqual(self.candidate / "workflow" / "local" / host,
+                             Path(request["plugin_root"]).parents[1] if host != "antigravity" else Path(request["install_folder"]).parent)
+            self.assertEqual([self.projects[host] / "old-evidence"], list(self.projects[host].iterdir()))
+            if host in ("codex", "claude"):
+                self.assertEqual("xy-workflow@xy-workflow-local", request["plugin_id"])
+                self.assertEqual("xy-workflow-local", json.loads(Path(request["marketplace_manifest"]).read_bytes())["name"])
+        # 真正的独立 Claude 核验器可读取这些字段。只将普通 pin 数据交给解析函数。
+        codex = requests["codex"]
+        codex_target = codex["registration_target"]
+        self.assertEqual(str(self.projects["codex"] / ".codex/config.toml"), codex_target["config"])
+        self.assertEqual({"xy-workflow@xy-workflow": {"enabled": False}, "xy-workflow@xy-workflow-local": {"enabled": True}},
+                         codex_target["plugins"])
+        self.assertEqual(["SessionStart", "PreToolUse", "Stop"], codex["native_review"]["events"])
+        self.assertEqual(str(self.projects["antigravity"] / ".agents/plugins/xy-workflow"),
+                         requests["antigravity"]["registration_target"]["plugin_directory"])
+        claude = requests["claude"]
+        self.assertEqual("user", claude["registration_target"]["scope"])
+        self.assertTrue(claude["native_review"]["requires_expiring_candidate_receipt"])
+        (self.root / "pin.json").write_text(json.dumps(claude["candidate_pin"]))
+        self.assertEqual(claude["plugin_sha256"], read_pin(self.root)["sha256"])
+        self.assertEqual(claude["marketplace_path"], read_pin(self.root)["marketplace_path"])
+
+    def test_stale_pin_changed_archive_or_unmatched_local_source_is_rejected(self):
+        self.freeze()
+        self.rejected("SHA-256", pin="0" * 64)
+        row = next(r for r in self.record["artifacts"] if r.get("host") == "codex" and r["kind"] == "local-source")
+        path = self.candidate / row["path"]
+        self.builder.write_archive({"wrong-market": b"old plugin"}, path)
+        self.rejected("归档与冻结清单摘要不符")
+        row["sha256"] = self.builder.digest(path.read_bytes())
+        self.rejected("本地源与精确插件包不一致", pin=self.save_manifest())
+
+    def test_directory_drift_and_ambiguous_target_are_rejected(self):
+        self.freeze()
+        project = self.projects["codex"]
+        self.projects["codex"] = self.candidate / "workflow"
+        self.rejected("重叠")
+        self.projects["codex"] = project
+        (project / ".codex").symlink_to(self.root, target_is_directory=True)
+        self.rejected("登记目标路径含链接")
+        (project / ".codex").unlink()
+        plugin = self.candidate / "workflow/local/claude/plugins/xy-workflow"
+        (plugin / "lib/python_runtime.sh").chmod(0o644)
+        self.rejected("执行位或内容不符")
+
+    def test_extra_action_in_a_reviewed_hook_event_is_rejected(self):
+        self.freeze(extra_hook=True)
+        self.rejected("Hook 声明不匹配")
+
+    def test_missing_native_resource_fails_even_when_archives_and_directories_match(self):
+        self.freeze(missing_resource=("antigravity", "rules/AGENTS.md"))
+        self.rejected("缺少宿主发现资源")
+
+
 if __name__ == "__main__":
     unittest.main()

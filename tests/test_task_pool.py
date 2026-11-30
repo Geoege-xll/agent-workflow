@@ -277,7 +277,7 @@ class TaskPoolTest(unittest.TestCase):
         qa = next(item for item in persisted["tasks"] if item["id"] == "qa")
         self.assertTrue(current_request_receipt(persisted, qa, root=self.root))
 
-    def test_two_full_closeouts_preserve_current_qa_contract_and_allow_cleanup(self):
+    def test_final_full_closeout_automatically_preserves_current_qa_contract(self):
         from lib.foundation_qa import current_request_receipt
         from lib.solution_confirmation import bind_decisions, decision_gates
         from tests.test_foundation_qa import FoundationQATest
@@ -308,15 +308,16 @@ class TaskPoolTest(unittest.TestCase):
         def reference(path):
             return other / path.name.swapcase() if folded else path
 
-        original, delivered, manifest, native, explicit = (saved / name for name in (
-            "Graph.json", "Result.log", "Proof.json", "Native.log", "Kept.bin"))
+        original, delivered, manifest, explicit = (saved / name for name in (
+            "Graph.json", "Result.log", "Proof.json", "Kept.bin"))
+        native = {task["id"]: saved / f"{task['id']}-Native.json" for task in (writer, source["tasks"][2])}
         unused, terminal = folder / "regenerable.txt", folder / "terminal.json"
         self.write(original, source)
         delivered.write_bytes(b"verified result")
-        native.write_bytes(b"observed native closure")
         explicit.write_bytes(b"manually retained")
         unused.write_text("regenerable artifact")
-        self.write(manifest, [{"path": str(reference(delivered)), "sha256": self.sha(delivered)}])
+        self.write(manifest, [{"path": str(reference(path)), "sha256": self.sha(path)}
+                              for path in (delivered, explicit)])
         self.reg(reference(original))
         if not folded:
             # 在敏感卷上，这两个仅拼写不同的普通文件必须保持独立。
@@ -325,35 +326,39 @@ class TaskPoolTest(unittest.TestCase):
             plan = self.call(["closeout", "--request-id", request, "--preservation", str(reference(manifest))])
             self.assertEqual("ready", plan["status"], plan.get("reason"))
             selected = next(target for target in plan["targets"] if target["task_id"] == task_id)
+            observed = native[task_id]
+            self.write(observed, {"method": "thread/closed", "params": {"threadId": selected["agent_ref"]["agent_id"]}})
             self.write(terminal, {"schema_version": 1, "agent_ref": selected["agent_ref"], "outcome": "closed",
-                                  "native_evidence": {"path": str(reference(native)), "sha256": self.sha(native)},
+                                  "native_evidence": {"path": str(reference(observed)), "sha256": self.sha(observed)},
                                   "preservation": plan["preservation"]})
-            result = self.call(["finish-closeout", "--request-id", request, "--task-id", task_id,
-                                "--record", str(reference(original)), "--expect-sha256", selected["sha256"],
-                                "--evidence", str(terminal)])
+            finish = ["finish-closeout", "--request-id", request, "--task-id", task_id,
+                      "--record", str(reference(original)), "--expect-sha256", selected["sha256"],
+                      "--evidence", str(terminal)]
+            result = self.call(finish)
             self.assertEqual("closed", result["status"])
+            if task_id == "qa":
+                self.assertEqual("applied", result["cleanup"]["status"])
+                self.assertFalse(unused.exists())
+                self.assertTrue(original.is_file() and terminal.is_file())
+            else:
+                self.assertEqual({"status": "deferred", "reason": "native_terminal_unconfirmed"},
+                                 result["cleanup"])
+                self.assertTrue(unused.is_file())
             reached = json.loads(task_graph_records.read_record(reference(original)))
             self.assertEqual({gate: "user:fixture-current-decision"}, reached["solution_approval_sources"])
             self.assertEqual(refs["handoff"], reached["tasks"][2]["request_receipt"]["handoff"])
             self.assertTrue(current_request_receipt(reached, reached["tasks"][2], root=self.root))
             self.assertEqual([task.get("acceptance_evidence") for task in source["tasks"]],
                              [task.get("acceptance_evidence") for task in reached["tasks"]])
-        # 已迁移的任务图使用持久权威恢复。预览继续保留原始交付及显式证据。
-        preserved = {file.relative_to(folder).as_posix(): file.read_bytes() for file in saved.iterdir()
-                     if file != original and (folded or file.name != delivered.name.swapcase())}
-        keep_name = "eVIDENCE/" + explicit.name.swapcase() if folded else explicit.relative_to(folder).as_posix()
-        if not folded:
-            rejected = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request,
-                                       "--keep", "Evidence/" + explicit.name.swapcase(), "--dry-run", code=2)
-            self.assertIn("scratch keep path", rejected["error"])
-        cleanup = ("cleanup-scratch", "--pm-id", self.pm, "--request-id", request, "--keep", keep_name)
-        scan = self.graph_call(*cleanup, "--dry-run")
-        self.assertEqual(set(preserved), set(scan["kept_files"]))
-        self.assertIn(unused.name, scan["candidate_sample"])
-        self.graph_call(*cleanup, "--expect-sha256", scan["snapshot_sha256"])
-        self.assertFalse(unused.exists() or original.exists())
-        self.assertEqual(preserved, {file.relative_to(folder).as_posix(): file.read_bytes()
-                                     for file in saved.iterdir()})
+        # 重放最后一次已登记观察，不改变已验收原件，不再删除任何文件。
+        replay = self.call(finish)
+        self.assertEqual((False, result["sha256"], "applied", 0),
+                         (replay["updated"], replay["sha256"], replay["cleanup"]["status"],
+                          replay["cleanup"]["removed_files"]))
+        self.assertEqual({original.name, manifest.name, delivered.name, explicit.name, *(path.name for path in native.values())},
+                         {file.name for file in saved.iterdir()})
+        self.assertEqual(b"verified result", delivered.read_bytes())
+        self.assertEqual(b"manually retained", explicit.read_bytes())
         after_cleanup = json.loads(task_graph_records.read_record(reference(original)))
         self.assertTrue(current_request_receipt(after_cleanup, after_cleanup["tasks"][2], root=self.root))
         self.assertEqual("ready", self.call(["closeout", "--request-id", request])["status"])
@@ -480,6 +485,99 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(complete["sha256"], self.sha(durable))
         self.assertFalse(original.exists())
         self.assertEqual("claimed", self.claim(next_record)["status"])
+
+    def legacy_empty_slot(self, pm="codex:previous", *, old=True):
+        scratch = self.graph_call("scratch", "--request-id", "legacy-operations")
+        slot = Path(scratch["project_scratch_root"]) / "task-pools" / digest(pm.encode())
+        slot.parent.mkdir(mode=0o700, exist_ok=True)
+        slot.mkdir(mode=0o700)
+        if old:
+            os.utime(slot, (1, 1))
+        return slot
+
+    def test_legacy_empty_slot_can_be_isolated_and_restored_without_changing_registered_records(self):
+        registered = self.record("durable")
+        self.reg(registered)
+        slot = self.legacy_empty_slot()
+        node = slot.stat().st_ino
+        recover = ["recover", "--legacy-empty-slot", slot.name]
+        preview = [*recover, "--legacy-empty-preview"]
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with self.assertRaisesRegex(task_pool.MissingPoolIndex, "--legacy-empty-preview"):
+                task_pool.registered_record_paths(self.root)
+            observation = self.call(preview)
+            self.assertEqual("preview", observation["status"])
+            quarantine = Path(observation["target"])
+            self.assertTrue(slot.is_dir())
+            self.assertFalse(quarantine.parent.exists())
+            confirm = [*recover, "--legacy-empty-confirm", observation["preview_sha256"]]
+            denied = self.call(confirm, pm="codex:other-observer", expect=2)
+            self.assertIn("preview changed", denied["error"])
+            self.assertEqual("isolated", self.call(confirm)["status"])
+            self.assertFalse(slot.exists())
+            self.assertEqual(node, quarantine.stat().st_ino)
+            self.assertEqual([], list(quarantine.iterdir()))
+            self.assertEqual(frozenset({registered}), task_pool.registered_record_paths(self.root))
+            self.assertTrue(registered.is_file())
+            reverse = self.call([*preview, "--restore"])
+            self.assertEqual("restored", self.call(
+                [*recover, "--legacy-empty-confirm", reverse["preview_sha256"], "--restore"])["status"])
+            self.assertFalse(quarantine.exists())
+            self.assertEqual(node, slot.stat().st_ino)
+            with self.assertRaises(task_pool.MissingPoolIndex):
+                task_pool.registered_record_paths(self.root)
+
+    def test_legacy_empty_slot_preview_rejects_uncertain_slots(self):
+        from lib.platform_fs import directory_lock
+
+        durable = self.record("current")
+        self.reg(durable)
+        occupied = self.legacy_empty_slot()
+        evidence = occupied / "audit.log"
+        evidence.write_text("retained evidence")
+        recent = self.legacy_empty_slot("codex:recent", old=False)
+        duplicate = self.legacy_empty_slot(self.pm)
+        locked = self.legacy_empty_slot("codex:busy")
+        linked = occupied.parent / digest(b"codex:linked")
+        linked.symlink_to(locked, target_is_directory=True)
+        invalid = occupied.parent / digest(b"codex:incorrect").upper()
+        absent = occupied.parent / digest(b"codex:missing")
+        with directory_lock(locked, "pm-task-pool"):
+            for slot, message in ((occupied, "contains an index or other evidence"), (recent, "last five minutes"),
+                                  (duplicate, "durable task pool slot already exists"), (locked, "unavailable"),
+                                  (linked, None), (invalid, "one lowercase SHA-256"),
+                                  (absent, "does not exist at its exact locator")):
+                with self.subTest(slot=slot.name):
+                    error = self.call(["recover", "--legacy-empty-slot", slot.name, "--legacy-empty-preview"],
+                                      expect=2)["error"]
+                    if message is not None:
+                        self.assertIn(message, error)
+        self.assertEqual("retained evidence", evidence.read_text())
+        self.assertTrue(linked.is_symlink())
+        self.assertTrue(recent.is_dir())
+        self.assertTrue(duplicate.is_dir())
+        self.assertTrue(locked.is_dir())
+
+    def test_legacy_empty_slot_confirmation_rechecks_inode_contents_and_project_lock(self):
+        from lib.platform_fs import directory_lock
+
+        slot = self.legacy_empty_slot()
+        recover = ["recover", "--legacy-empty-slot", slot.name]
+        preview = [*recover, "--legacy-empty-preview"]
+        observation = self.call(preview)
+        confirm = [*recover, "--legacy-empty-confirm", observation["preview_sha256"]]
+        with directory_lock(self.root, "project-task-pool-inventory"):
+            self.assertIn("unavailable", self.call(confirm, expect=2)["error"])
+        (slot / "index.json").write_text("{}")
+        self.assertIn("contains an index or other evidence", self.call(confirm, expect=2)["error"])
+        self.assertEqual("{}", (slot / "index.json").read_text())
+        (slot / "index.json").unlink()
+        slot.rename(self.work / "retained-slot")
+        slot.mkdir(mode=0o700)
+        os.utime(slot, (1, 1))
+        self.assertIn("preview changed", self.call(confirm, expect=2)["error"])
+        self.assertTrue(slot.is_dir())
+        self.assertFalse(Path(observation["target"]).parent.exists())
 
     def test_legacy_partial_recovery_keeps_unknown_occupancy_and_is_repeatable(self):
         from lib.hosts.handoff import project_scratch_base
@@ -630,14 +728,484 @@ class TaskPoolTest(unittest.TestCase):
                             "--record", str(original), "--expect-sha256", target["sha256"],
                             "--evidence", str(observation)])
         self.assertEqual("retired", result["status"])
+        self.assertEqual({"status": "deferred", "reason": "native_terminal_unconfirmed"}, result["cleanup"])
+        self.assertTrue(native.is_file() and observation.is_file() and proof.is_file())
+        preview = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request, "--dry-run")
+        self.assertEqual("preview", preview["status"])
+
+        # 同一原任务稍后能凭更强原生证据补登记，旧退役观察及其原始证据继续可核对。
+        prior = json.loads(task_graph_records.read_record(original))["native_closeout"][request]
+        updated_plan = self.call(["closeout", "--request-id", request, "--preservation", str(proof)])
+        confirmed_target, = updated_plan["targets"]
+        self.assertEqual(("retired", target["agent_ref"]),
+                         (confirmed_target["recorded_outcome"], confirmed_target["agent_ref"]))
+        actual, confirmation, transient = (folder / name for name in ("stopped.log", "confirmed.json", "temp.txt"))
+        self.write(actual, {"method": "turn/completed", "params": {"threadId": target["agent_ref"]["agent_id"],
+                                                                  "turn": {"id": "verified-turn", "status": "interrupted"}}})
+        transient.write_text("only needed while active")
+        stronger = {**prior, "outcome": "stopped", "native_evidence": {"path": str(actual), "sha256": self.sha(actual)}}
+        self.write(confirmation, stronger)
+        args = ["finish-closeout", "--request-id", request, "--task-id", request, "--record", str(original),
+                "--evidence", str(confirmation), "--expect-sha256"]
+        stale = self.call([*args, target["sha256"]], expect=2)
+        self.assertIn("no longer eligible", stale["error"])
+        confirmed = self.call([*args, confirmed_target["sha256"]])
+        self.assertEqual(("stopped", "applied"), (confirmed["status"], confirmed["cleanup"]["status"]))
+        self.assertFalse(transient.exists())
+        source = json.loads(task_graph_records.read_record(original))
+        self.assertEqual({**prior, "confirmation": stronger}, source["native_closeout"][request])
+        self.assertTrue(actual.is_file() and native.is_file() and confirmation.is_file())
+        # 即使槽被宿主从外部回收，权威中的原件和独立二进制证据仍可核对。
         shutil.rmtree(folder)
         status = self.call(["closeout", "--request-id", request])
         self.assertEqual(("ready", []), (status["status"], status["targets"]))
-        preview = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request, "--dry-run")
-        self.assertEqual((False, 0), (preview["exists"], preview["planned_files"]))
         durable = task_graph_records.record_path(native)
         self.assertNotEqual(native, durable)
         self.assertEqual(digest(native_body), task_graph_records.file_digest(durable.parent, durable.name))
+
+    def test_supplement_qa_standards_only_adds_rules_from_the_original_fail(self):
+        from lib.foundation_qa import _json_digest
+        from lib.task_graph_cli import task_pack_with_review_scope, export_task_pack
+        from tests.test_foundation_qa import FoundationQATest, handoff
+
+        fixture = FoundationQATest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.root = fixture.root
+        source = fixture.start(fixture.freeze(fixture.ordinary_source()))
+        pack, scope = task_pack_with_review_scope(source, "qa", root=fixture.root, require_current_qa=True)
+        body = json.dumps(pack, ensure_ascii=False).encode()
+        failure = handoff(pack, body)
+        failure["audit_result"] = "FAIL"
+        failure["review_details"] = {"findings": [
+            {"severity": "P1", "blocking": True, "owner_role": "pm", "detail": "漏派已适用工程条款",
+             "evidence_refs": ["diff:current"], "next_step": "由原 Reviewer 按补录条款复查"}], "verification": []}
+        coverage = failure["standards_policy_coverage"]
+        leaf = next(row for row in pack["standards_contract"]["leaves"] if row["domain"] == "engineering")
+        rule = "eng-common-009"
+        self.assertNotIn(rule, coverage["task_pack_rule_ids"])
+        changed_path = coverage["path_checks"][0]
+        changed_path["applicable_rule_ids"] = [*changed_path["applicable_rule_ids"], rule]
+        coverage["rule_checks"].append({"rule_id": rule, "source_path": leaf["path"], "source_anchor": rule,
+                                        "source_fingerprint": leaf["content_fingerprint"], "severity": "hard",
+                                        "domain": "engineering", "disposition": "pass",
+                                        "affected_paths": [changed_path["path"]], "evidence_refs": ["diff:current"],
+                                        "not_applicable_reason": "", "exception_ref": ""})
+        reviewer = next(task for task in source["tasks"] if task["id"] == "qa")
+        reviewer.update(state="FAILED", qa_failed_pack_fingerprint=_json_digest(pack), qa_result_scope=scope)
+        before = copy.deepcopy(source)
+        record = fixture.root / "authority.json"
+        self.write(record, source)
+        self.call(["register", "--record", str(record), "--expect-sha256", self.sha(record)], project=fixture.root)
+        raw_pack, raw_fail, refs = (self.work / name for name in ("failed-pack.json", "failed-handoff.json", "refs.json"))
+        raw_pack.write_bytes(body)
+        self.write(raw_fail, failure)
+        references = {key: {"path": str(path), "sha256": self.sha(path)}
+                      for key, path in (("task_pack", raw_pack), ("handoff", raw_fail))}
+        self.write(refs, references)
+        command = ["supplement-qa-standards", "--request-id", reviewer["request_id"], "--task-id", reviewer["id"],
+                   "--record", str(record), "--evidence", str(refs), "--expect-sha256"]
+        unowned = self.call([*command, self.sha(record)], project=fixture.root, pm="codex:other-pm", expect=2)
+        self.assertIn("registered", unowned["error"])
+        added = self.call([*command, self.sha(record)], project=fixture.root)
+        self.assertTrue(added["updated"])
+        updated = json.loads(task_graph_records.read_record(record))
+        now = next(task for task in updated["tasks"] if task["id"] == "qa")
+        for key in ("state", "agent_ref", "qa_failed_pack_fingerprint", "qa_result_scope", "owned_paths", "semantic_locks"):
+            self.assertEqual(reviewer[key], now[key])
+        self.assertEqual(before["approved_gates"], updated["approved_gates"])
+        self.assertEqual(before["tasks"][:-1], updated["tasks"][:-1])
+        after = export_task_pack(updated, reviewer["id"], root=fixture.root)
+        seen = {rule_id for item in after["standards_contract"]["leaves"] for rule_id in item["rule_ids"]}
+        self.assertEqual(set(coverage["task_pack_rule_ids"]) | {rule}, seen)
+        self.assertIn(references["handoff"]["sha256"], now["acceptance_evidence"][-1])
+        replay = self.call([*command, self.sha(record)], project=fixture.root, expect=2)
+        self.assertIn("remaining omitted", replay["error"])
+
+    def test_claude_manual_evidence_does_not_replace_the_native_observation_batch(self):
+        self.pm = "claude:current-session"
+        for source_kind in ("foreground", "background", "task-panel"):
+            with self.subTest(source_kind=source_kind):
+                self.check_claude_completion(source_kind)
+
+    def check_claude_completion(self, source_kind):
+        background = source_kind == "background"
+        interactive = source_kind == "task-panel"
+        request = "claude-" + source_kind
+        session = self.pm.partition(":")[2]
+        agent = f"{request}-agent"
+        reference = {"host": "claude", "agent_id": agent}
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = self.record(request, state="BUILD_VERIFIED")
+        source = json.loads(original.read_bytes())
+        source["task"]["agent_ref"] = reference
+        self.write(original, source)
+        self.reg(original)
+
+        def evidence(name, document):
+            path = folder / name
+            if isinstance(document, str):
+                path.write_text(document, encoding="utf-8")
+            else:
+                self.write(path, document)
+            return {"path": str(path), "sha256": self.sha(path)}
+
+        transient = folder / "temporary.txt"
+        transient.write_text("rebuildable output")
+        delivered = evidence("result.json", {"verified": True})
+        proof = folder / "proof.json"
+        self.write(proof, [delivered])
+        observation = folder / "observation.json"
+        plan_args = ["closeout", "--request-id", request, "--preservation", str(proof)]
+        plan = self.call(plan_args)
+        target, = plan["targets"]
+        args = ["finish-closeout", "--request-id", request, "--task-id", request, "--record", str(original),
+                "--evidence", str(observation), "--expect-sha256"]
+        base = {"schema_version": 1, "agent_ref": reference, "preservation": plan["preservation"]}
+
+        if background:
+            retired_native = evidence("retired.json", {"manual_retirement": agent})
+            retired = {**base, "outcome": "retired", "native_evidence": retired_native}
+            self.write(observation, retired)
+            outcome = self.call([*args, target["sha256"]])
+            self.assertEqual("native_terminal_unconfirmed", outcome["cleanup"]["reason"])
+            target, = self.call(plan_args)["targets"]
+            self.assertEqual("retired", target["recorded_outcome"])
+
+        active = {"session_id": session, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []}
+        agent_event = {"session_id": session, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                       "tool_use_id": "call-id", "tool_response": {"status": "completed", "agentId": agent}}
+        details = {"pm_id": self.pm, "completion_observed_ns": 100, "inventory_observed_ns": 200,
+                   "inventory_evidence": evidence("inventory.json", active)}
+        finished = agent_event
+        if interactive:
+            finished = f"Agent {agent} completed"
+            details["inventory_evidence"] = evidence("task-panel.txt", "Current tasks\nNo background work")
+            details["task_panel"] = {"complete": True, "background_tasks": [],
+                                     "cron_evidence": evidence("cron-list.json", {"jobs": []})}
+        if background:
+            launch = {**agent_event, "tool_response": {"status": "async_launched", "agentId": agent}}
+            details["launch_evidence"] = evidence("launch.json", launch)
+            finished = {"type": "system", "subtype": "task_notification", "task_id": "background-tool-task",
+                        "status": "completed", "session_id": session, "tool_use_id": "call-id"}
+
+        native = evidence("completion.json", finished)
+        receipt = {**base, "outcome": "completed", "native_evidence": native, "claude_completion": details}
+        if background:
+            wrong_notice = evidence("unrelated-notice.json", {**finished, "tool_use_id": "different-call"})
+            self.write(observation, {**receipt, "native_evidence": wrong_notice})
+            error = self.call([*args, target["sha256"]], expect=2)
+            self.assertIn("linked completion notification", error["error"])
+        elif interactive:
+            for wrong_text in (f"Agent {agent} running\nAgent another-id completed",
+                               f"Agent {agent} running, Agent another-id completed",
+                               f"Agent {agent} not completed"):
+                wrong_result = evidence("unrelated-result.txt", wrong_text)
+                self.write(observation, {**receipt, "native_evidence": wrong_result})
+                error = self.call([*args, target["sha256"]], expect=2)
+                self.assertIn("exact native Agent result", error["error"])
+            panel = details["task_panel"]
+            scheduled = evidence("scheduled.json", {"jobs": [{"id": "active-schedule"}]})
+            for blocked_panel in ({**panel, "complete": False}, {**panel, "cron_evidence": scheduled}):
+                self.write(observation, {**receipt, "claude_completion": {**details, "task_panel": blocked_panel}})
+                result = self.call([*args, target["sha256"]])
+                self.assertEqual({"status": "deferred", "reason": "claude_native_observation_unavailable"},
+                                 result["cleanup"])
+                self.assertFalse(result["updated"])
+                self.assertTrue(transient.is_file())
+        else:
+            for invalid in ({**active, "hook_event_name": "SubagentStop", "agent_id": agent},
+                            {**agent_event, "tool_response": {"status": "completed", "agentId": "foreign-agent"}}):
+                wrong_result = evidence("unrelated-result.json", invalid)
+                self.write(observation, {**receipt, "native_evidence": wrong_result})
+                error = self.call([*args, target["sha256"]], expect=2)
+                self.assertIn("exact native Agent result", error["error"])
+            for inventory in ({"session_id": session, "hook_event_name": "Stop", "background_tasks": []},
+                              {**active, "background_tasks": [{"id": "shell", "type": "shell", "status": "running"}]},
+                              {**active, "background_tasks": [{"id": "mcp", "type": "MCP task", "status": "running"}]},
+                              {**active, "session_crons": [{"id": "schedule"}]}):
+                with self.subTest(inventory=inventory):
+                    blocked = {**details, "inventory_evidence": evidence("blocked.json", inventory)}
+                    self.write(observation, {**receipt, "claude_completion": blocked})
+                    result = self.call([*args, target["sha256"]])
+                    self.assertEqual({"status": "deferred", "reason": "claude_native_observation_unavailable"},
+                                     result["cleanup"])
+                    self.assertFalse(result["updated"])
+                    self.assertTrue(transient.is_file())
+
+        self.write(observation, receipt)
+        result = self.call([*args, target["sha256"]])
+        self.assertEqual({"status": "deferred", "reason": "claude_native_observation_unavailable"},
+                         result["cleanup"])
+        self.assertFalse(result["updated"])
+        self.assertTrue(transient.is_file())
+
+    def test_claude_automatic_closeout_uses_exact_one_shot_native_batch(self):
+        self.pm = "claude:current-session"
+        request = "claude-hook-batch"
+        agent = "claude-worker-id"
+        reference = {"host": "claude", "agent_id": agent}
+        original = self.record(request, state="BUILD_VERIFIED")
+        source = json.loads(original.read_bytes())
+        source["task"]["agent_ref"] = reference
+        self.write(original, source)
+        self.reg(original)
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        transient = folder / "temporary.txt"
+        transient.write_text("rebuildable")
+        delivered = self.work / "accepted.txt"
+        delivered.write_text("preserve delivery")
+        proof = folder / "proof.json"
+        self.write(proof, [{"path": str(delivered), "sha256": self.sha(delivered)}])
+        target = {"record": str(original), "request_id": request, "task_id": request}
+        base_event = {"cwd": str(self.root), "session_id": "current-session"}
+        completed = {**base_event, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                     "tool_use_id": "actual-call", "tool_input": {"prompt": "private body"},
+                     "tool_response": {"status": "completed", "agentId": agent, "content": ["private body"]}}
+        stop = {**base_event, "hook_event_name": "Stop", "last_assistant_message": "private body",
+                "background_tasks": [], "session_crons": []}
+        observation = folder / "terminal.json"
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            arm = task_pool.arm_claude_observation(self.root, self.pm, target, self.sha(original))
+            initial_files = set(folder.iterdir())
+            other_project = self.work / "unregistered-project"
+            other_project.mkdir()
+            task_pool.observe_claude({**completed, "session_id": "not-registered"})
+            task_pool.observe_claude({**stop, "cwd": str(other_project)})
+            task_pool.observe_claude(stop)
+            self.assertEqual(initial_files, set(folder.iterdir()))
+            self.assertEqual([], list(other_project.iterdir()))
+            self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, target)["status"])
+            task_pool.observe_claude(completed)
+            task_pool.observe_claude({key: val for key, val in stop.items() if key != "session_crons"})
+            incomplete = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual("observed", incomplete["status"])
+            self.assertEqual(arm["batch_id"], incomplete["claude_completion"]["batch_id"])
+            plan = task_pool.closeout(self.root, self.pm, request, proof)
+            base = {"schema_version": 1, "agent_ref": reference, "outcome": "completed",
+                    "preservation": plan["preservation"]}
+
+            def finish(evidence, *, expected=None):
+                receipt = {**base, **{key: evidence[key] for key in ("native_evidence", "claude_completion")}}
+                self.write(observation, receipt)
+                return task_pool.finish_closeout(self.root, self.pm, target, expected or self.sha(original),
+                                                 observation, installed="claude")
+
+            inactive = finish(incomplete)
+            self.assertEqual("claude_background_not_clear", inactive["cleanup"]["reason"])
+            task_pool.observe_claude({**stop, "background_tasks": [{"id": "shell", "command": "private body"}]})
+            occupied = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual("claude_native_observation_unavailable", finish(incomplete)["cleanup"]["reason"])
+            self.assertEqual("claude_background_not_clear", finish(occupied)["cleanup"]["reason"])
+            self.assertTrue(transient.is_file())
+
+            task_pool.observe_claude(stop)
+            fresh = task_pool.claude_observation(self.root, self.pm, target)
+            raw_evidence = [fresh["native_evidence"], fresh["claude_completion"]["inventory_evidence"]]
+            for item in raw_evidence:
+                self.assertNotIn(b"private body", Path(item["path"]).read_bytes())
+            expected = self.sha(original)
+            applied = finish(fresh, expected=expected)
+            self.assertEqual(("completed", "applied"), (applied["status"], applied["cleanup"]["status"]))
+            self.assertFalse(transient.exists())
+            with task_pool._index(self.root, self.pm, create=False) as (index, _):
+                self.assertFalse(index.with_name(task_pool.CLAUDE_OBSERVER_FILE).exists())
+            transient.write_text("new work after proof was consumed")
+            retried = finish(fresh, expected=expected)
+            self.assertEqual("claude_native_observation_unavailable", retried["cleanup"]["reason"])
+            self.assertTrue(transient.is_file())
+            self.assertTrue(all(Path(item["path"]).is_file() for item in raw_evidence))
+
+    def test_claude_background_closeout_binds_raw_notification_and_later_empty_inventory(self):
+        self.pm = "claude:current-session"
+        request = "claude-background-sdk"
+        agent = "native-child-agent"
+        reference = {"host": "claude", "agent_id": agent}
+        original = self.record(request, state="BUILD_VERIFIED")
+        source = json.loads(original.read_bytes())
+        source["task"]["agent_ref"] = reference
+        self.write(original, source)
+        self.reg(original)
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        target = {"record": str(original), "request_id": request, "task_id": request}
+        base = {"cwd": str(self.root), "session_id": "current-session"}
+        launch = {**base, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "tool-launch",
+                  "tool_response": {"status": "async_launched", "agentId": agent}}
+        stop = {**base, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []}
+        receipt = {"type": "system", "subtype": "task_notification", "session_id": "current-session",
+                   "uuid": "11044a16-fddc-4697-a25d-28f8d01cb949", "task_id": "distinct-backend-task",
+                   "tool_use_id": "tool-launch", "status": "completed", "summary": "raw native result"}
+        native, proof, terminal, transient = (folder / name for name in ("notice.json", "proof.json", "terminal.json", "temp.txt"))
+        transient.write_text("remove only with current native evidence")
+        delivered = self.work / "background-result.txt"
+        delivered.write_text("preserved result")
+        self.write(proof, [{"path": str(delivered), "sha256": self.sha(delivered)}])
+
+        def notify(event):
+            self.write(native, event)
+            ref = {"path": str(native), "sha256": self.sha(native)}
+            return ref, task_pool.record_claude_notification(self.root, self.pm, target, ref)
+
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            arm = task_pool.arm_claude_observation(self.root, self.pm, target, self.sha(original))
+            task_pool.observe_claude(launch)
+            task_pool.observe_claude(stop)
+            for inconsistent in ({"session_id": "different-parent"}, {"tool_use_id": "different-tool"}):
+                _, result = notify({**receipt, **inconsistent})
+                self.assertEqual("deferred", result["status"])
+            raw, registered = notify(receipt)
+            self.assertEqual(("recorded", arm["batch_id"]), (registered["status"], registered["batch_id"]))
+            self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, target)["status"])
+            task_pool.observe_claude({**stop, "session_crons": [{"id": "still-running"}]})
+            occupied = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual(raw, occupied["native_evidence"])
+            plan = task_pool.closeout(self.root, self.pm, request, proof)
+
+            def finish(evidence):
+                self.write(terminal, {"schema_version": 1, "agent_ref": reference, "outcome": "completed",
+                                      "preservation": plan["preservation"], "native_evidence": evidence["native_evidence"],
+                                      "claude_completion": evidence["claude_completion"]})
+                return task_pool.finish_closeout(self.root, self.pm, target, self.sha(original), terminal, installed="claude")
+
+            self.assertEqual("claude_background_not_clear", finish(occupied)["cleanup"]["reason"])
+            self.assertTrue(transient.is_file())
+            task_pool.observe_claude(stop)
+            clear = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual(clear["claude_completion"]["batch_id"], registered["batch_id"])
+            for key in ("launch_evidence", "inventory_evidence"):
+                self.assertNotIn(b"raw native result", Path(clear["claude_completion"][key]["path"]).read_bytes())
+            original_bytes = native.read_bytes()
+            native.write_bytes(original_bytes + b"\n")
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                finish(clear)
+            self.assertTrue(transient.is_file())
+            native.write_bytes(original_bytes)
+            applied = finish(clear)
+            self.assertEqual(("completed", "applied"), (applied["status"], applied["cleanup"]["status"]))
+            self.assertFalse(transient.exists())
+            self.assertEqual(original_bytes, native.read_bytes())
+
+    def test_claude_independent_batches_for_two_children_and_ambiguous_unbound_claims(self):
+        self.pm = "claude:current-session"
+        request = "two-claude-children"
+        base = {"cwd": str(self.root), "session_id": "current-session"}
+        stop = {**base, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []}
+
+        def completion(agent):
+            return {**base, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "call-" + agent,
+                    "tool_response": {"status": "completed", "agentId": agent}}
+
+        def target(name, *, bound):
+            original = self.record(name, request=request, state="BUILD_VERIFIED" if bound else "RUNNING",
+                                   path=f"src/{name}")
+            source = json.loads(original.read_bytes())
+            if bound:
+                source["task"]["agent_ref"] = {"host": "claude", "agent_id": name}
+            else:
+                source["task"].update(claim_basis_sha256="a" * 64, claim_prior_state="READY")
+            self.write(original, source)
+            self.reg(original)
+            return {"record": str(original), "request_id": request, "task_id": name}
+
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            first = target("first", bound=True)
+            second = target("second", bound=True)
+            armed = [task_pool.arm_claude_observation(self.root, self.pm, selected, self.sha(Path(selected["record"])))
+                     for selected in (first, second)]
+            self.assertNotEqual(armed[0]["batch_id"], armed[1]["batch_id"])
+            task_pool.observe_claude(completion("first"))
+            task_pool.observe_claude(stop)
+            before = task_pool.claude_observation(self.root, self.pm, first)
+            task_pool.observe_claude(completion("first"))
+            self.assertEqual(before, task_pool.claude_observation(self.root, self.pm, first))
+            self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, second)["status"])
+            task_pool.observe_claude(completion("second"))
+            task_pool.observe_claude(stop)
+            self.assertEqual([item["batch_id"] for item in armed], [
+                task_pool.claude_observation(self.root, self.pm, selected)["claude_completion"]["batch_id"]
+                for selected in (first, second)])
+            unresolved = [target(name, bound=False) for name in ("unbound-one", "unbound-two")]
+            for selected in unresolved:
+                task_pool.arm_claude_observation(self.root, self.pm, selected, self.sha(Path(selected["record"])))
+            files = set(folder.iterdir())
+            other_project = self.work / "unregistered-project"
+            other_project.mkdir()
+            task_pool.observe_claude({**completion("foreign"), "cwd": str(other_project)})
+            task_pool.observe_claude(completion("ambiguous"))
+            task_pool.observe_claude(stop)
+            self.assertEqual(files, set(folder.iterdir()))
+            self.assertEqual([], list(other_project.iterdir()))
+            for selected in unresolved:
+                self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, selected)["status"])
+
+    def test_named_codex_child_needs_the_original_parent_and_thread_binding(self):
+        from lib.task_closeout import codex_terminal_observed
+
+        root_agent = {"host": "codex", "agent_id": "/root/worker"}
+        event, identity = (self.work / name for name in ("codex-close.json", "codex-child-meta.json"))
+        self.write(event, {"method": "thread/closed", "params": {"threadId": "native-child-thread"}})
+        terminal = {"outcome": "closed", "native_evidence": {"path": str(event), "sha256": self.sha(event)}}
+        self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id=self.pm))
+        spawn = {"parent_thread_id": "conversation-A", "depth": 1, "agent_path": "/root/worker"}
+        self.write(identity, {"type": "session_meta", "payload": {"id": "native-child-thread", "agent_path": "/root/worker",
+                    "source": {"subagent": {"thread_spawn": spawn}}}})
+        terminal["codex_agent_evidence"] = {"path": str(identity), "sha256": self.sha(identity)}
+        self.assertTrue(codex_terminal_observed(terminal, root_agent, pm_id=self.pm))
+        self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id="codex:another-parent"))
+        identity.write_text("changed evidence")
+        self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id=self.pm))
+
+    def test_automatic_cleanup_revalidates_preservation_and_retries_a_changed_snapshot(self):
+        request = "closeout-retry"
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = self.record(request, state="BUILD_VERIFIED")
+        source = json.loads(original.read_text())
+        source["task"]["agent_ref"] = {"host": "codex", "agent_id": "already-finished"}
+        self.write(original, source)
+        self.reg(original)
+        artifact, delivered, native, proof, observation = (folder / name for name in
+            ("transient.log", "verified.log", "native.log", "proof.json", "observation.json"))
+        artifact.write_text("initial transient")
+        delivered.write_text("verified original bytes")
+        self.write(native, {"method": "turn/completed", "params": {"threadId": "already-finished",
+                                                                  "turn": {"id": "verified-turn", "status": "interrupted"}}})
+        self.write(proof, [{"path": str(delivered), "sha256": self.sha(delivered)}])
+        planned = self.call(["closeout", "--request-id", request, "--preservation", str(proof)])
+        target, = planned["targets"]
+        self.write(observation, {"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "stopped",
+                                 "native_evidence": {"path": str(native), "sha256": self.sha(native)},
+                                 "preservation": planned["preservation"]})
+        args = ["finish-closeout", "--request-id", request, "--task-id", request, "--record", str(original),
+                "--expect-sha256", target["sha256"], "--evidence", str(observation)]
+        direct_target = {"record": str(original), "request_id": request, "task_id": request}
+        cleanup_scratch = task_graph_records.cleanup_scratch
+
+        def racing_cleanup(*args, **kwargs):
+            result = cleanup_scratch(*args, **kwargs)
+            if kwargs["dry_run"]:
+                artifact.write_text("changed after automatic preview")
+            return result
+
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with mock.patch.object(task_graph_records, "cleanup_scratch", side_effect=racing_cleanup):
+                result = task_pool.finish_closeout(self.root, self.pm, direct_target, target["sha256"], observation)
+        self.assertEqual(("stopped", True, "failed"), (result["status"], result["updated"], result["cleanup"]["status"]))
+        self.assertIn("snapshot changed", result["cleanup"]["error"])
+        self.assertTrue(artifact.is_file())
+
+        delivered.write_text("altered after instance closed")
+        changed = self.call(args)
+        self.assertEqual((False, result["sha256"], "failed"),
+                         (changed["updated"], changed["sha256"], changed["cleanup"]["status"]))
+        self.assertIn("fingerprint changed", changed["cleanup"]["error"])
+        self.assertTrue(artifact.is_file())
+        delivered.write_text("verified original bytes")
+        retried = self.call(args)
+        self.assertEqual((False, result["sha256"], "applied"),
+                         (retried["updated"], retried["sha256"], retried["cleanup"]["status"]))
+        self.assertFalse(artifact.exists())
+        self.assertTrue(delivered.is_file() and native.is_file() and proof.is_file() and observation.is_file())
 
     def test_authority_refuses_legacy_conflict_and_missing_durable_bytes(self):
         request = "old-locator"

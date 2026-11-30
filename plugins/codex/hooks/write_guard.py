@@ -12,8 +12,8 @@ import sys
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PLUGIN), str(Path(__file__).resolve().parent)]
 
-from guard_command import (check_runner, options, packaged_helper, shell_allowed,
-                           GRAPH_FLAGS, POOL_FLAGS)
+from guard_command import (check_runner, host_plugin_refusal, options, packaged_helper, shell_allowed,
+                           CONTAINER_EXECUTABLES, GRAPH_FLAGS, POOL_FLAGS)
 from native_event import current_user_message, origin, previous_launcher_result
 from lib import task_pool, task_graph_records as records
 from lib.hosts.factory import packaged_host
@@ -28,6 +28,16 @@ DENIED = ("xy-workflow: managed project write needs the current claimed and boun
           "with approved owned_paths. PM should claim, launch and bind the native Writer. "
           "QA is read-only. For a direct PM exception the current user must name the exact target.")
 UNVERIFIED = "xy-workflow: could not verify the native Codex event, task record, or physical target."
+UNSUPPORTED_COMMAND = "xy-workflow: this shell command form is not supported in a managed project."
+WRITE_PATH_DENIED = "xy-workflow: the write targets are outside the current Writer's approved physical workspace or owned_paths."
+VERIFICATION_IDENTITY = "xy-workflow: verification requires the current bound Writer or the task's main session."
+VERIFICATION_PATH_DENIED = "xy-workflow: run the registered verification from the task's execution root or module."
+VERIFICATION_REQUIRED = ("xy-workflow: this exact verification command is not registered for an applicable "
+                         "Writer task. Check the approved task with PM.")
+POOL_UNAVAILABLE = ("xy-workflow: the registered task pool could not be read or verified. "
+                    "PM should inspect the current project's native task pool before retrying.")
+MAINTENANCE_REQUIRED = ("xy-workflow: maintenance needs the exact current user invocation in the main session "
+                        "and, when applicable, confirmation of that session's preview.")
 ADAPTERS = ("project.yaml", ".awf/project.yaml")
 PROTECTED = {".git", ".agents", ".agent", ".antigravity", ".awf", ".gemini", ".codex", ".claude"}
 MAX_EVENT = 4 * 1024 * 1024
@@ -135,6 +145,7 @@ class Access:
         self.owner = owner
         self.parent = owner.parent if owner else None
         self.current = owner.thread if owner else None
+        self.denial_reason = UNSUPPORTED_COMMAND
 
     @cached_property
     def writer(self):
@@ -200,13 +211,22 @@ class Access:
         return None
 
     def can_write(self, raw, cwd):
+        self.denial_reason = DENIED
         target = physical(raw, cwd)
-        if not self.owner or target.is_relative_to(PLUGIN) or not self.allows_unregistered_write(target):
+        if not self.owner or target.is_relative_to(PLUGIN):
+            return False
+        try:
+            if not self.allows_unregistered_write(target):
+                return False
+            writer = self.writer if self.parent else None
+        except (task_pool.TaskGraphError, OSError):
+            self.denial_reason = POOL_UNAVAILABLE
             return False
         if self.parent:
-            if not self.writer:
+            if not writer:
                 return False
-            root, task = self.writer.execution_root, self.writer.task
+            self.denial_reason = WRITE_PATH_DENIED
+            root, task = writer.execution_root, writer.task
             relative = target.relative_to(root) if target.is_relative_to(root) else None
             if not relative or not relative.parts:
                 return False
@@ -234,6 +254,16 @@ class Access:
         if self.can_write(raw, cwd):
             return True
         target = physical(raw, cwd)
+        if self.parent and self.denial_reason == WRITE_PATH_DENIED and not target.exists() and target.parent.is_dir():
+            # 只允许受管叶文件的缺失直接父目录；文件本身仍走原 Writer/保护/链接校验。
+            writer = self.writer
+            if writer:
+                for owned in writer.task["owned_paths"]:
+                    if owned.endswith("/"):
+                        continue
+                    claimed = physical(owned, writer.execution_root)
+                    if claimed.parent == target and self.can_write(str(claimed), cwd):
+                        return True
         if self.owner and not self.parent:
             for root in self.roots:
                 docs = self._document_layout(root)
@@ -242,23 +272,38 @@ class Access:
         return False
 
     def verification(self, argv, cwd):
-        if not self.owner or not (check_runner(argv) or self.python_compile(argv, cwd)):
+        if not (check_runner(argv) or postgres_readiness_runner(argv) or self.python_compile(argv, cwd)):
             return False
-        if self.parent:
-            candidates = [self.writer] if self.writer else []
-        else:
-            candidates = [task for root in self.roots
-                          for task in task_pool.registered_tasks(root, "codex:" + self.current)]
-        for candidate in candidates:
-            task = candidate.task
-            if (task["task_type"] != "writer" or task["state"] not in {"RUNNING", "BUILD_VERIFIED", "QA_SCOPE_READY"}
-                    or task.get("withdrawal") or cwd not in {candidate.execution_root,
-                                                               candidate.execution_root / task["module"]}):
-                continue
-            for item in task["verification_commands"]:
-                command = item["run"] if isinstance(item, dict) else item
-                if shlex.split(command) == argv:
-                    return True
+        self.denial_reason = VERIFICATION_REQUIRED
+        if not self.owner:
+            self.denial_reason = UNVERIFIED
+            return False
+        try:
+            if self.parent:
+                writer = self.writer
+                if writer is None:
+                    self.denial_reason = VERIFICATION_IDENTITY
+                    return False
+                candidates = [writer]
+            else:
+                candidates = [task for root in self.roots
+                              for task in task_pool.registered_tasks(root, "codex:" + self.current)]
+            for candidate in candidates:
+                task = candidate.task
+                if (task["task_type"] != "writer"
+                        or task["state"] not in {"RUNNING", "BUILD_VERIFIED", "QA_SCOPE_READY"}
+                        or task.get("withdrawal")):
+                    continue
+                for item in task["verification_commands"]:
+                    command = item["run"] if isinstance(item, dict) else item
+                    if shlex.split(command) != argv:
+                        continue
+                    if cwd in {candidate.execution_root, candidate.execution_root / task["module"]}:
+                        return True
+                    self.denial_reason = VERIFICATION_PATH_DENIED
+        except (ValueError, OSError):
+            # 原件、索引或已登记命令不可读时，不能按空任务池处理，也不回显内部路径或命令。
+            self.denial_reason = POOL_UNAVAILABLE
         return False
 
     def python_compile(self, argv, cwd):
@@ -267,6 +312,20 @@ class Access:
             return False
         return all(not path.startswith("-") and (source := physical(path, cwd)).is_relative_to(cwd)
                    and source.suffix == ".py" and source.is_file() for path in argv[3:])
+
+
+def postgres_readiness_runner(argv):
+    # 只在已登记的本地 Apple 容器中执行固定 pg_isready；把 libpq 主机与主机地址
+    # 都限定到容器的同一回环地址，防止继承环境或服务配置改写实际目标。不传 SQL。
+    if (len(argv) != 6 or argv[0] not in CONTAINER_EXECUTABLES or argv[1] != "exec"
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", argv[2])
+            or argv[3:5] != ["pg_isready", "--dbname"]):
+        return False
+    target = re.fullmatch(
+        r"host=(127\.0\.0\.1|::1) hostaddr=\1 port=([0-9]{1,5}) dbname=[A-Za-z_][A-Za-z0-9_-]*",
+        argv[5],
+    )
+    return bool(target and 1 <= int(target[2]) <= 65535)
 
 
 def helper(words, access, plugin, cwd, *, redirected=False):
@@ -294,6 +353,26 @@ def helper(words, access, plugin, cwd, *, redirected=False):
     pm = access.current is not None and not access.parent
     identity = "codex:" + access.current if pm else None
     if name == "lib/task_pool_cli.py":
+        if action == "supplement-qa-standards":
+            required = {"--root", "--pm-id", "--request-id", "--record", "--task-id", "--expect-sha256", "--evidence"}
+            values = options(rest, required)
+            return (pm and not redirected and values.keys() == required and values["--root"] == str(project)
+                    and values["--pm-id"] == identity and access.pool_record(values["--record"], project, identity)
+                    and access.scratch_file(project / values["--evidence"], project))
+        legacy_flags = {"--legacy-empty-slot", "--legacy-empty-preview", "--legacy-empty-confirm", "--restore"}
+        if legacy_flags.intersection(rest):
+            # 旧空槽仅从当前原生 PM 精确预览或复核摘要后处理；正常回执恢复不与此混用。
+            if not pm or action != "recover" or redirected:
+                return False
+            values = options(rest, legacy_flags | {"--root", "--pm-id"},
+                             switches={"--legacy-empty-preview", "--restore"})
+            preview = "--legacy-empty-preview" in values
+            confirmation = values.get("--legacy-empty-confirm")
+            return (values.get("--root") == str(project) and values.get("--pm-id") == identity
+                    and re.fullmatch(r"[a-f0-9]{64}", values.get("--legacy-empty-slot", "")) is not None
+                    and (preview and confirmation is None
+                         or not preview and confirmation is not None
+                         and re.fullmatch(r"[a-f0-9]{64}", confirmation) is not None))
         flags = POOL_FLAGS | {"--request-id", "--evidence", "--preservation"}
         values = options(rest, flags)
         return (pm and action in {"view", "status", "register", "archive", "claim", "release", "bind",
@@ -338,6 +417,7 @@ def helper(words, access, plugin, cwd, *, redirected=False):
 
 
 def maintenance(words, access, plugin):
+    access.denial_reason = MAINTENANCE_REQUIRED
     if not access.owner or access.parent:
         return False
     action = words[2] if len(words) > 2 else ""
@@ -356,7 +436,9 @@ def maintenance(words, access, plugin):
         return False
     message = message.strip()
     if not args:
-        return message in invocations
+        # Codex 选择器可能把当前用户的完整命令保存为单个 Markdown 内联代码片段。
+        # 只为只读 doctor 识别这种等价形式，准备和重绑继续使用原调用和确认回执。
+        return message in invocations or (action == "doctor" and message in {f"`{call}`" for call in invocations})
     if not re.fullmatch(r"(?:(?:我)?(?:确认|同意|允许)(?:本次|这次)?(?:准备(?:配置)?组件|组件准备|重绑|应用)?"
                         r"(?:[，, ]+(?:使用|离线包)\s*.+)?[。！!]?|(?:yes|confirm|approved)[.!]?)",
                         message, re.I):
@@ -394,6 +476,10 @@ def bash_allowed(command, access):
         # 命令逐行解释，仅在每一行都能单独核对为只读时保留常见查询批次。
         return all(shell_allowed(line, access.cwd, access, PLUGIN, read_only=True)
                    for line in command.split("\n") if line.strip())
+    refusal = host_plugin_refusal(command)
+    if refusal:
+        access.denial_reason = refusal
+        return False
     return shell_allowed(command, access.cwd, access, PLUGIN, helper=helper, maintenance=maintenance)
 
 
@@ -428,10 +514,18 @@ def decide(event):
         return {}
     for main in list(projects.values()):
         projects.setdefault(main, main)
-    access = Access(cwd, projects, owner)
+    access_cwd = cwd
+    if is_patch and owner and owner.parent and all(Path(target).is_absolute() for target in targets):
+        # 原生 apply_patch 的 cwd 可能仍停在主树。只有所有绝对目标均已核为同一物理
+        # 树时才在该根核对原生 Writer 绑定；实际写入路径仍逐条按 owned_paths 核对。
+        patch_projects = {project_for(physical(target, cwd)) for target in targets}
+        if len(patch_projects) != 1 or None in patch_projects:
+            return deny(WRITE_PATH_DENIED)
+        access_cwd = next(iter(patch_projects))[0]
+    access = Access(access_cwd, projects, owner)
     allowed = (all(access.can_write(target, cwd) for target in targets) if is_patch
                else bash_allowed(command, access))
-    return {} if allowed else deny(DENIED)
+    return {} if allowed else deny(access.denial_reason)
 
 
 def deny(reason):

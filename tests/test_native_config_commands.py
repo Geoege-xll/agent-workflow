@@ -25,6 +25,155 @@ from native_config.server import (ConsoleLifecycleError, ROOT, configuration_ide
 from native_config.service import ModelService
 
 
+
+class CandidateTrialTest(unittest.TestCase):
+    def setUp(self):
+        from tests.test_candidate_delivery import CandidateRegistrationTest
+        self.fixture = CandidateRegistrationTest()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.freeze()
+        self.arguments = ["--candidate-dir", str(self.fixture.candidate), "--manifest-sha256", self.fixture.pin]
+        for host, path in self.fixture.projects.items():
+            self.arguments.extend(["--" + host + "-project", str(path)])
+
+    def cli(self, action, *arguments, code=0):
+        command = [sys.executable, "-B", str(ROOT / "scripts/agent_config.py"), "candidate", action, *arguments]
+        result = subprocess.run(command, cwd=self.fixture.root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_cross_process_conflict_resume_and_exact_restore(self):
+        import shutil
+        review = self.cli("preview", *self.arguments)
+        self.assertFalse(review["native_trust_verified"])
+        trial = self.cli("trial-create", *self.arguments, "--confirm", review["preview_sha256"])
+        root = Path(trial["trial_root"])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        handle = ["--transaction", trial["transaction"], "--confirm", trial["confirm"]]
+        # 下列文件全部属于刚创建的临时登记。每个 CLI 调用使用新进程。
+        originals = {}
+        for host in self.fixture.projects:
+            target = root / host / "registration"
+            originals[host] = (target.stat().st_ino, target.read_bytes())
+            (root / host / "history-sentinel").write_bytes(b"existing session")
+        changed = root / "claude/registration"
+        changed.write_bytes(b"concurrent change")
+        conflict = self.cli("trial-register", *handle, code=1)
+        self.assertIn("claude", conflict["error"])
+        self.assertEqual(b"concurrent change", changed.read_bytes())
+        self.assertTrue((root / "codex/candidate.zip").is_file())
+        changed.write_bytes(originals["claude"][1])
+        # 模拟进程在 AGY 占有归档副本、保存旧记录之后退出。
+        agy = root / "antigravity"
+        (agy / "reserved.zip").rename(agy / "candidate.zip")
+        (agy / "registration").rename(agy / "stable-record")
+        for attempt in range(2):
+            active = self.cli("trial-register", *handle)
+            self.assertEqual(set(active["states"].values()), {"candidate"})
+            self.assertFalse(active["native_registration_verified"])
+        for host, project in self.fixture.projects.items():
+            path = root / host
+            self.assertNotEqual((path / "registration").read_bytes(), originals[host][1])
+            self.assertEqual((project / "old-evidence").read_bytes(), b"preserve")
+            row = next(item for item in self.fixture.record["artifacts"] if item.get("host") == host and item["kind"] == "plugin")
+            self.assertEqual(hashlib.sha256((path / "candidate.zip").read_bytes()).hexdigest(), row["sha256"])
+        for attempt in range(2):
+            restored = self.cli("trial-restore", *handle)
+            self.assertEqual(set(restored["states"].values()), {"original"})
+            self.assertEqual(restored["cleanup"], "retained")
+            self.assertIn("第三方文件", restored["cleanup_reason"])
+        for host in self.fixture.projects:
+            path = root / host
+            state = path / "registration"
+            self.assertEqual((state.stat().st_ino, state.read_bytes()), originals[host])
+            self.assertFalse((path / "candidate.zip").exists())
+            self.assertEqual((path / "history-sentinel").read_bytes(), b"existing session")
+
+        for host in self.fixture.projects:
+            (root / host / "history-sentinel").unlink()
+        self.assertEqual(self.cli("trial-restore", *handle)["cleanup"], "trial_closed")
+        self.assertFalse(root.exists())
+        self.assertEqual(self.cli("trial-restore", *handle)["status"], "trial_absent")
+        self.assertEqual(self.cli("trial-close", "--transaction", trial["transaction"], "--confirm",
+                                  trial["close_receipt"])["status"], "trial_absent")
+
+    def test_interrupted_copy_close_verifies_partial_bytes_and_preserves_foreign_data(self):
+        from contextlib import redirect_stderr
+        import io
+        import shutil
+        from native_config import candidate_maintenance as maintenance
+        from native_config.cli import parser
+        review = self.cli("preview", *self.arguments)
+        args = parser().parse_args(["candidate", "trial-create", *self.arguments, "--confirm", review["preview_sha256"]])
+        observe = maintenance.object_id
+        def stop_mid_copy(fd, name):
+            observed = observe(fd, name)
+            if name == "reserved.zip" and observed and observed[3] != hashlib.sha256(b"").hexdigest():
+                writer = os.open(name, os.O_WRONLY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    os.ftruncate(writer, 17)
+                finally:
+                    os.close(writer)
+                raise KeyboardInterrupt
+            return observed
+        trace = io.StringIO()
+        with redirect_stderr(trace), mock.patch.object(maintenance, "object_id", side_effect=stop_mid_copy):
+            with self.assertRaises(KeyboardInterrupt):
+                maintenance.execute(args)
+        receipt = json.loads(trace.getvalue().splitlines()[-1])
+        root = Path(receipt["trial_root"])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
+        partial = root / "codex/reserved.zip"
+        prefix = partial.read_bytes()
+        partial.write_bytes(b"unrelated document")
+        self.assertIn("codex", self.cli("trial-close", *handle, code=1)["error"])
+        self.assertEqual(partial.read_bytes(), b"unrelated document")
+        partial.write_bytes(prefix)
+        self.assertEqual(self.cli("trial-close", *handle)["status"], "trial_closed")
+        self.assertFalse(root.exists())
+        self.assertEqual(self.cli("trial-close", *handle)["status"], "trial_absent")
+
+    def test_preview_rejects_archive_target_and_snapshot_drift(self):
+        review = self.cli("preview", *self.arguments)
+        shared = [*self.arguments]
+        shared[shared.index("--claude-project") + 1] = str(self.fixture.projects["codex"])
+        self.assertEqual("rejected", self.cli("preview", *shared, code=1)["status"])
+        config = self.fixture.projects["codex"] / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_text("# new configuration\n")
+        rejected = self.cli("trial-create", *self.arguments, "--confirm", review["preview_sha256"], code=1)
+        self.assertIn("快照", rejected["error"])
+        self.assertEqual("rejected", self.cli("trial-restore", "--transaction", str(config.parent),
+                                              "--confirm", "0" * 64, code=1)["status"])
+        row = self.fixture.record["artifacts"][-1]
+        (self.fixture.candidate / row["path"]).write_bytes(b"wrong archive")
+        self.assertIn("SHA-256", self.cli("preview", *self.arguments, code=1)["error"])
+
+    def test_only_explicit_native_observation_uses_official_queries(self):
+        from native_config.candidate_hosts import observe_claude
+        root = self.fixture.candidate
+        project = self.fixture.projects["claude"]
+        market = root / "workflow/local/claude"
+        source = market / "plugins/xy-workflow"
+        official = [[{"name": "xy-workflow-local", "source": "directory", "path": str(market),
+                      "installLocation": str(market)}],
+                    [{"id": "xy-workflow@xy-workflow-local", "version": "3.1.4", "folderVersion": "3.1.4",
+                      "scope": "user", "enabled": True, "installPath": str(source), "readFromFolder": str(source)}]]
+        manifest = ".claude-plugin/plugin.json"
+        fixture = {manifest: ((source / manifest).read_bytes(), 0o644)}
+        with mock.patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0, json.dumps(rows).encode())
+                                                       for rows in official]) as run:
+            observed = observe_claude(root, project, self.fixture.root, "3.1.4", fixture)
+        self.assertTrue(observed["registration_fields_match"])
+        self.assertTrue(observed["native_manifest_bytes_match"])
+        self.assertFalse(observed["native_trust_verified"])
+        self.assertEqual([call.args[0][1:] for call in run.call_args_list],
+                         [["plugin", "marketplace", "list", "--json"], ["plugin", "list", "--json"]])
+        self.assertTrue(all(call.kwargs["cwd"] == project for call in run.call_args_list))
+
+
 class SafeCommandTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

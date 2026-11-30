@@ -60,6 +60,7 @@ SET_FIELDS = frozenset({
 })
 APPEND_FIELDS = SET_FIELDS - {"state", "controlled_document_access", "agent_ref", "agent_retired", "handoff_assessment", "solution_decisions"}
 COMPLETED_STATES = {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA", "QA_PASSED", "RESULT_VERIFIED"}
+QA_STANDARDS_SUPPLEMENT_PREFIX = "QA standards supplement: "
 
 
 def digest(body: bytes) -> str:
@@ -196,6 +197,12 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
         validate_new_settlement_sources(path, before, body, read=read_record, decode=decode)
         from lib.foundation_qa import validate_publication
         validate_publication(logical, before, body, root=root)
+        if task_update and "supplement_qa_standards" in task_update:
+            proof = task_update["supplement_qa_standards"]
+            if any(same_record(Path(proof[field]["path"]), logical) for field in ("task_pack", "handoff")):
+                raise TaskGraphError("standards supplement requires independent original QA evidence")
+            if decode(body) != _supplement_qa_standards(decode(before), proof, root):
+                raise TaskGraphError("standards supplement changed before publication")
         if task_update:
             proofs = {key: ops["rework_from_qa"] for key, ops in task_update.get("tasks", {}).items()
                       if "rework_from_qa" in ops}
@@ -206,7 +213,7 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                 original = decode(before)
                 for task in original["tasks"]:
                     if task["id"] in proofs:
-                        return_writer_for_rework(original, copy.deepcopy(task), proofs[task["id"]], root=root)
+                        return_writer_for_rework(original, copy.deepcopy(task), proofs[task["id"]], root=root, record_path=logical)
 
         recheck_visual_publication(before, body, root)
         if root is not None and task_update and before is not None:
@@ -356,9 +363,117 @@ def _completed(task: dict[str, Any]) -> bool:
     return task["state"] in COMPLETED_STATES and not _running(task)
 
 
+def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | None) -> dict[str, Any]:
+    """只从当前同一位 Reviewer 的正式 FAIL 推导漏派条款，保留原审批、锁和历史。"""
+    from lib.delivery.native_handoff import decode_handoff_json
+    from lib.delivery.qa_handoff_cli import validate_qa_handoff
+    from lib.foundation_qa import _evidence_bytes, _json_digest, is_full_reviewer
+    from lib.task_graph_cli import _is_within
+    from lib.validate_project_docs import STANDARD_RULE_RE
+
+    fields = {"reviewer_id", "task_pack", "handoff"}
+    if not isinstance(value, dict) or set(value) != fields or root is None:
+        raise TaskGraphError("supplement_qa_standards requires the original Reviewer and two byte references")
+    result = copy.deepcopy(payload)
+    tasks = {task["id"]: task for task in result["tasks"]}
+    qa = tasks.get(value["reviewer_id"]) if isinstance(value["reviewer_id"], str) else None
+    if (not qa or not is_full_reviewer(qa) or qa["state"] != "FAILED" or not qa.get("agent_ref")
+            or qa.get("agent_retired") or not qa.get("qa_failed_pack_fingerprint") or qa.get("request_receipt")):
+        raise TaskGraphError("standards supplement requires the same current independent failed Reviewer")
+    bodies = _evidence_bytes(value)
+    pack = decode(bodies["task_pack"])
+    if not isinstance(pack, dict) or _json_digest(pack) != qa["qa_failed_pack_fingerprint"]:
+        raise TaskGraphError("standards supplement requires the exact latest failed QA pack")
+    handoff = decode_handoff_json(bodies["handoff"])
+    if not isinstance(handoff, dict):
+        raise TaskGraphError("standards supplement requires the original structured FAIL handoff")
+    validate_qa_handoff(handoff, bodies["task_pack"])
+    ref = handoff["handoff_ref"]
+    if (handoff["audit_result"] != "FAIL" or ref["agent_ref"] != qa["agent_ref"]
+            or ref["agent_alias"] != qa["agent_alias"] or ref["request_id"] != qa["request_id"]
+            or ref["task_id"] != qa["id"] or pack.get("qa_checkpoint", {}).get("kind") != "request"
+            or ("qa_scope_ref" in qa and handoff["review_method"]["scope_ref"] != qa["qa_scope_ref"])):
+        raise TaskGraphError("standards supplement requires the same Reviewer's original request FAIL")
+    contract = result["standards_contract"]
+    coverage = handoff["standards_policy_coverage"]
+    if any(coverage[key] != contract[key] for key in ("index_path", "index_fingerprint", "root")):
+        raise TaskGraphError("standards supplement requires the unchanged standards authority")
+    if contract["index_fingerprint"] is not None and document_digest(root, contract["index_path"]) != contract["index_fingerprint"]:
+        raise TaskGraphError("standards supplement index changed since the failed review")
+
+    def identity(path):
+        return builtin_source_path(path) or path
+
+    leaves = {identity(leaf["path"]): leaf for leaf in contract["leaves"]}
+    owners = {rule: source for source, leaf in leaves.items() for rule in leaf["rule_ids"]}
+    access = qa.get("controlled_document_access")
+    if access is None:
+        adapters = {tasks[writer]["controlled_document_access"]["adapter"]
+                    for writer in pack["qa_checkpoint"]["writer_ids"]
+                    if writer in tasks and tasks[writer].get("controlled_document_access")}
+        if len(adapters) != 1:
+            raise TaskGraphError("standards supplement requires one existing reviewed project adapter")
+        access = qa["controlled_document_access"] = {"adapter": adapters.pop(), "documents": []}
+    documents = {identity(doc["path"]): doc for doc in access["documents"]}
+    selected = set(coverage["task_pack_rule_ids"])
+    authenticated_sources = {}
+    missing = []
+    for check in coverage["rule_checks"]:
+        rule = check["rule_id"]
+        if rule in selected or check["disposition"] == "not_applicable":
+            continue
+        source = identity(check["source_path"])
+        leaf = leaves.get(source)
+        if (leaf is None or leaf["domain"] != check["domain"]
+                or leaf["content_fingerprint"] != check["source_fingerprint"]
+                or owners.get(rule, source) != source):
+            raise TaskGraphError("standards supplement must use the same already-declared source for " + rule)
+        if source not in authenticated_sources:
+            builtin = builtin_source_path(source)
+            if builtin is None:
+                raw = read_file(root / source)
+            elif PLUGIN_ENV in os.environ:
+                raw = read_builtin_source(builtin)
+            else:
+                raw = read_file(Path(__file__).resolve().parents[1] / builtin)
+            if raw is None or digest(raw) != leaf["content_fingerprint"]:
+                raise TaskGraphError("standards supplement source bytes changed: " + source)
+            authenticated_sources[source] = STANDARD_RULE_RE.findall(raw.decode("utf-8"))
+        matches = [severity for rule_id, severity in authenticated_sources[source] if rule_id == rule]
+        if matches != [check["severity"]]:
+            raise TaskGraphError("standards supplement rule or severity differs from source: " + rule)
+        doc = documents.get(source)
+        if doc is None:
+            doc = {"path": leaf["path"], "content_fingerprint": leaf["content_fingerprint"], "mode": "targeted",
+                   "reason": "读取原独立审查已列明的漏派适用条款以复核同一请求。",
+                   "rule_ids": [], "sections_or_queries": [], "applies_to": []}
+            documents[source] = doc
+            access["documents"].append(doc)
+        if doc["mode"] == "skip" or doc["content_fingerprint"] != leaf["content_fingerprint"]:
+            raise TaskGraphError("standards supplement cannot replace a skipped or stale Reviewer source")
+        if rule in doc["rule_ids"]:
+            continue
+        if rule not in leaf["rule_ids"]:
+            leaf["rule_ids"].append(rule)
+        doc["rule_ids"].append(rule)
+        if doc["mode"] == "targeted" and check["source_anchor"] not in doc["sections_or_queries"]:
+            doc["sections_or_queries"].append(check["source_anchor"])
+        for path in check["affected_paths"]:
+            if not any(_is_within(path, declared) for declared in doc["applies_to"]):
+                doc["applies_to"].append(path)
+        missing.append(rule)
+    if not missing:
+        raise TaskGraphError("original FAIL does not identify any remaining omitted applicable standards")
+    # 按原证据引用持久保留同轮 FAIL，而不是把补录自身登记成新结论。
+    qa.setdefault("acceptance_evidence", []).append(QA_STANDARDS_SUPPLEMENT_PREFIX + json.dumps(
+        {key: value[key] for key in ("task_pack", "handoff")} | {"rule_ids": sorted(missing)},
+        ensure_ascii=False, sort_keys=True))
+    return result
+
+
 def update(payload: dict[str, Any], patch: Any, root: Path | None,
            validate: Callable[[str, dict[str, Any]], dict[str, Any]], *,
-           record_sha: str | None = None) -> dict[str, Any]:
+           record_sha: str | None = None, original_path: Path | None = None) -> dict[str, Any]:
     """只记录 PM 明示的任务修订或对当前方案的用户批准，不推导依赖、角色与 QA 策略。"""
     patch = _object(patch, "update patch")
     changes = patch.get("tasks", {})
@@ -372,6 +487,12 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             raise TaskGraphError("3.0 settlement rejects central runtime_binding and bridge context")
     # 在验证补丁和刷新文档之前拒绝退役来源。
     validate_task_source(payload, root=root)
+    if "supplement_qa_standards" in patch:
+        if set(patch) != {"supplement_qa_standards"}:
+            raise TaskGraphError("standards supplement must be a separate original-graph update")
+        result = _supplement_qa_standards(payload, patch["supplement_qa_standards"], root)
+        validate("validate", result)
+        return result
     choice_ops = set(patch) & {"approve_solutions", "revoke_solutions", "approve_visuals"}
     if set(patch) - {"tasks", "capacity", "refresh_documents", "integrations"} - choice_ops:
         raise TaskGraphError("update patch supports only tasks, capacity, refresh_documents, integrations, "
@@ -403,7 +524,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                                                  for entry in changes.values()):
                 raise TaskGraphError("rework_from_qa requires a separate Writer rework update")
             from lib.foundation_qa import return_writer_for_rework
-            return_writer_for_rework(payload, task, operations["rework_from_qa"], root=root)
+            return_writer_for_rework(payload, task, operations["rework_from_qa"], root=root, record_path=original_path)
             continue
         intent = task_intent.CONTROL_OPS.intersection(operations)
         if intent:
@@ -434,6 +555,10 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                     or "agent_ref" in fields and "claim_basis_sha256" not in task):
                 raise TaskGraphError("standalone prototype dispatch requires a claim before native binding or delivery")
         full_reviewer = task["task_type"] == "qa" and task["workflow_level"] == "Full"
+        update = operations.get("set")
+        if full_reviewer and task["state"] == "FAILED" and (
+                (isinstance(update, dict) and "controlled_document_access" in update) or "documents" in operations):
+            raise TaskGraphError("failed Reviewer documents require supplement_qa_standards")
         resume = operations == {"set": {"state": "QA"}} or operations == {"set": {"state": "RUNNING"}}
         if full_reviewer and task.get("task_revision") and task.get("qa_result_scope") and resume and task["state"] in {"FAILED", "DECLARED"}:
             if set(patch) != {"tasks"} or len(changes) != 1:
@@ -441,7 +566,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             from lib.task_graph_cli import task_pack_with_review_scope
             # Foundation 与集成工作树使用既有检查点、实际内容及集成证明，不要求
             # 普通单仓才拥有的 freeze_qa_scope。普通冻结过期仍会在这个入口被拒绝。
-            _, scope = task_pack_with_review_scope(payload, task_id, root=root, require_current_qa=True)
+            _, scope = task_pack_with_review_scope(payload, task_id, root=root, require_current_qa=True, record_path=original_path)
             if not task_intent.reopen_changed_review(task, old[task_id], scope):
                 raise TaskGraphError("QA rework requires a changed review scope and its original Reviewer")
         operations = task_intent.ordinary_operations(task, operations)
@@ -454,7 +579,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             from lib.foundation_qa import _json_digest
             # 在 FAILED/PASS 改变图之前保存本轮实际检查点。失败包的语义指纹绑定
             # 原 Reviewer、轮次和审查面；Writer 返工时仍须读取原包字节和正式 FAIL。
-            pack, task["qa_result_scope"] = task_pack_with_review_scope(payload, task_id, root=root)
+            pack, task["qa_result_scope"] = task_pack_with_review_scope(payload, task_id, root=root, record_path=original_path)
             if writer_handoff:
                 task["qa_failed_pack_fingerprint"] = _json_digest(pack)
         if set(operations) - {"set", "append", "documents", "checkpoint", "settle", "accept_foundation",
@@ -466,7 +591,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 raise TaskGraphError("QA checkpoint acceptance must be the only operation for one task")
             from lib.foundation_qa import accept
             operation = next(iter(acceptance))
-            task.update(accept(payload, old[task_id], operations[operation], root=root,
+            task.update(accept(payload, old[task_id], operations[operation], root=root, record_path=original_path,
                                kind="foundation" if operation == "accept_foundation" else "request"))
         if "record_qa_projection" in operations:
             # PM 单独登记验收后的实际差异，不允许同一补丁替换受审合同、批准或回执。
@@ -476,7 +601,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             task["qa_projection"] = copy.deepcopy(operations["record_qa_projection"])
             from lib.qa_projection import verify_projection
             verify_projection(result, task, project_root(root))
-            if not current_request_receipt(result, task, root=root):
+            if not current_request_receipt(result, task, root=root, record_path=original_path):
                 raise TaskGraphError("QA projection does not reproduce the accepted request and exact document delta")
         if "freeze_qa_scope" in operations:
             # PM 必须先固定已见范围，再用独立操作验收回执，避免将自报审查范围
@@ -637,7 +762,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         reopened = (previous_qa["state"] == "QA_PASSED" and qa["state"] != "QA_PASSED"
                     or _running(previous_qa) and not _running(qa) and qa["state"] != "QA_PASSED")
         stale = (qa.get("request_receipt") and qa["state"] == "QA_PASSED"
-                 and not current_request_receipt(result, qa, root=root))
+                 and not current_request_receipt(result, qa, root=root, record_path=original_path))
         # 阶段 PASS 本身是合法检查点迁移；在功能开始后才为最终审查递增轮次。
         if "foundation_task_id" in qa and (not qa.get("foundation_receipt") or not previous_qa.get("foundation_receipt")):
             continue
@@ -654,11 +779,13 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             candidate = {**result, "request_id": qa["request_id"]}
             if not validate("qa-ready", candidate)["qa_ready"]:
                 raise TaskGraphError("freeze_qa_scope requires the current Writer barrier")
-            pack = export_task_pack(result, qa["id"], root=root, require_current_qa=True, freezing_qa_scope=True)
+            pack = export_task_pack(result, qa["id"], root=root, require_current_qa=True,
+                                    freezing_qa_scope=True, record_path=original_path)
             if task_intent.reopen_changed_review(qa, previous_qa, pack["task"]["qa_scope_fingerprint"]):
                 # 在旧修订号下先比实际范围，防止单纯 bump 版本造成“确有返工”的假象；
                 # 仅当范围真实变化才递增，再连同新合同版本原子冻结，复用原 Reviewer。
-                pack = export_task_pack(result, qa["id"], root=root, require_current_qa=True, freezing_qa_scope=True)
+                pack = export_task_pack(result, qa["id"], root=root, require_current_qa=True,
+                                        freezing_qa_scope=True, record_path=original_path)
             qa["qa_scope_fingerprint"] = pack["task"]["qa_scope_fingerprint"]
             if (qa["qa_scope_fingerprint"] != previous_qa.get("qa_scope_fingerprint")
                     and qa.get("qa_review_revision") == previous_qa.get("qa_review_revision")):

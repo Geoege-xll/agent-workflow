@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -438,6 +440,107 @@ class PluginSourcePublicationTest(unittest.TestCase):
         for row in initial["branches"]:
             expected = raced[0] if row["host"] == "claude" else row["commit"]
             self.assertEqual(expected, self.git("rev-parse", row["ref"]))
+
+    def test_workflow_reclaims_candidate_on_download_verification_and_publish_outcomes(self):
+        # 执行 CI 原始 Bash 步骤。只替换 GitHub 附件下载，Git 发布经 file 协议到本用例的临时仓库。
+        workflow = (ROOT / ".github/workflows/publish-plugins.yml").read_text(encoding="utf-8")
+        publish_job = workflow.split("\n  publish:\n", 1)[1]
+        script = textwrap.dedent(publish_job.split("\n        run: |\n", 1)[1].split("\n      - ", 1)[0])
+        candidate = self.make_candidate("stable", version="3.0.1", native_version="0.1.1", channel="stable")
+        artifact = self.root / "candidate.zip"
+        with zipfile.ZipFile(artifact, "w") as archive:
+            for path in sorted(candidate.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(candidate).as_posix())
+        artifact_digest = "sha256:" + publisher.digest(artifact.read_bytes())
+
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        gh = tools / "gh"
+        gh.write_text(
+            '#!/bin/sh\n'
+            'case "$1 $2" in\n'
+            '  "api repos/Geoege-xll/agent-workflow/actions/artifacts/123/zip")\n'
+            '    if [ "$AWF_TEST_PARTIAL_DOWNLOAD" = 1 ]; then\n'
+            '      printf "partial archive"\n'
+            '      exit 41\n'
+            '    fi\n'
+            '    exec cat "$AWF_TEST_ARTIFACT" ;;\n'
+            '  "auth setup-git") [ "$3 $4" = "--hostname github.com" ] ;;\n'
+            '  *) exit 99 ;;\n'
+            'esac\n',
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        runner = self.root / "runner temp"
+        runner.mkdir()
+        summary = runner / "summary.md"
+        summary.write_text("Existing evidence\n", encoding="utf-8")
+        final_zip_name = "native-agent-config-0.1.1.zip"
+        final_zip = runner / final_zip_name
+        final_zip_bytes = (candidate / "native" / final_zip_name).read_bytes()
+        final_zip.write_bytes(final_zip_bytes)
+        receipt = runner / "plugin-publication.json"
+        hook = self.remote / "hooks/update"
+        self.git("config", "core.hooksPath", str(hook.parent))
+        environment = {
+            **os.environ,
+            "PATH": os.pathsep.join((str(tools), os.environ["PATH"])),
+            "GH_TOKEN": "",
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "url." + self.remote.as_uri() + ".insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/Geoege-xll/agent-workflow.git",
+            "GITHUB_REPOSITORY": publisher.REPOSITORY,
+            "GITHUB_SHA": self.revision,
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "RUNNER_TEMP": str(runner),
+            "ARTIFACT_ID": "123",
+            "AWF_TEST_ARTIFACT": str(artifact),
+        }
+        for scenario, expected, diagnostic in (
+            ("partial download", 41, ""),
+            ("wrong digest", 1, "GitHub artifact 摘要不一致"),
+            ("atomic rejection", 1, "fixture rejected Claude"),
+            ("success", 0, ""),
+        ):
+            with self.subTest(scenario=scenario):
+                if scenario == "atomic rejection":
+                    hook.write_text('#!/bin/sh\nif [ "$1" = refs/heads/plugins-claude-stable ]; then\n'
+                                    '  echo "fixture rejected Claude" >&2\n  exit 1\nfi\n', encoding="utf-8")
+                    hook.chmod(0o755)
+                else:
+                    hook.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    env={
+                        **environment,
+                        "ARTIFACT_DIGEST": "sha256:" + "0" * 64 if scenario == "wrong digest" else artifact_digest,
+                        "AWF_TEST_PARTIAL_DOWNLOAD": "1" if scenario == "partial download" else "0",
+                    },
+                )
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                if diagnostic:
+                    self.assertIn(diagnostic, result.stderr)
+                self.assertEqual([], list(runner.glob("awf-release-candidate.*")))
+                self.assertEqual(final_zip_bytes, final_zip.read_bytes())
+                self.assertEqual(artifact_digest, "sha256:" + publisher.digest(artifact.read_bytes()))
+                if expected:
+                    self.assertEqual("", self.refs())
+                    self.assertEqual("Existing evidence\n", summary.read_text(encoding="utf-8"))
+                    if scenario == "atomic rejection":
+                        self.assertEqual(b"", receipt.read_bytes())
+                    else:
+                        self.assertFalse(receipt.exists())
+                else:
+                    record = json.loads(receipt.read_bytes())
+                    self.assertEqual("stable", record["channel"])
+                    self.assertEqual(self.revision, record["source_revision"])
+                    self.assertTrue(record["applied"])
+                    self.assertEqual(3, len(self.refs().splitlines()))
+                    self.assertEqual("Existing evidence\n" + receipt.read_text(encoding="utf-8"),
+                                     summary.read_text(encoding="utf-8"))
 
     def test_atomic_server_rejection_leaves_all_three_refs_absent(self):
         hook = self.remote / "hooks/update"

@@ -6,6 +6,7 @@
   "role_projection": "native-agents",
   "resources": [
     {"source": "plugins/claude/pm.md", "target": "agents/pm.md", "transform": "main-session-entry"},
-    {"source": "plugins/claude/settings.json", "target": "settings.json"}
+    {"source": "plugins/claude/settings.json", "target": "settings.json"},
+    {"source": "plugins/claude/hooks.json", "target": "hooks/hooks.json"}
   ]
 }

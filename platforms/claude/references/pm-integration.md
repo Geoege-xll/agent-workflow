@@ -256,4 +256,33 @@ Use the host-discovered plugin-qualified Skill and Agent names. Check actual inv
 
 
 已验收的实例按[共用收口入口](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例)
-核对当前请求、证据保全和精确原生 ID，再用当前会话实际提供的工具处理。 Claude Code 的 `TaskStop` 可停止当前执行，后续仍可能恢复。只在观察到对应停止结果时登记 `stopped`。
+核对请求、证据保全和精确原生 ID。观察到 `TaskStop` 的对应停止结果时登记 `stopped`。
+普通子 Agent 成功返回后仍可能同 ID 恢复。能证明当前执行完成且后台清单已清时登记 `completed`，
+继续保留原生历史，并按已接受任务的退役标记停止复用。可证实真正关闭时使用 `closed`。
+仅有 `SubagentStop`、泛化任务清单、空面板或子 Agent 自述时维持原有延期。
+
+### Claude 正常完成凭据
+
+在同一已登记请求的物理项目根，由当前 Claude PM 选定精确原件和子任务。请求 scratch 已存在、
+子实例已绑定或正在等待本次领取的首次绑定时，调用 `arm-claude-observation --root <项目>
+--pm-id claude:<会话> --request-id <请求> --record <原件> --task-id <任务> --expect-sha256 <原件SHA>`。
+一次开启只对应一个申请、子任务修订和原领取。前台 Agent 返回后才获知 ID 的场景，先将宿主真实
+返回的 ID 绑定至原任务，再读取这一观察批次。
+
+同一候选自带的 `PostToolUse` 与 `Stop` 由 Claude 原生触发。观察仅保存所需身份、操作结果和
+后台清单的三态摘要（已确认空、有占用、未知），不持久化提示、回复、命令、工具结果正文或转录。
+前台 Agent 的 `PostToolUse.Agent` 成功完成和之后同 PM 的 `Stop` 组成可用批次。后台 Agent 保留
+本批 `async_launched`，再由实际接收 SDK 通知的 PM 把单条原始 `task_notification` 放在当前请求槽。
+以相同项目、PM、请求、原件和任务调用 `record-claude-notification --evidence <通知原件绝对路径>
+--evidence-sha256 <原件SHA>`。通知必须给出同一父会话、同一 `tool_use_id` 和成功结果，后台任务 ID
+可以与 Agent ID 不同。该通知登记后才可使用实际到达的同 PM `Stop`。交互宿主如果只能看到面板、
+`SubagentStop`、`/exit` 或模型转述，保持延期。注册表缺字段、仍有在途任务、存在定时器、原件变化
+或原生信息互相冲突时也保持延期。
+[Agent 原生结果](https://code.claude.com/docs/en/hooks#agent) · [Stop 输入](https://code.claude.com/docs/en/hooks#stop-input) · [SDK 完成通知](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage)
+
+调用 `claude-observation` 并提供相同项目、PM、请求、原件和任务，取得本批原生凭据引用。后台流程同时保留启动、原始通知和最新库存三个摘要。
+把返回的 `native_evidence` 和 `claude_completion` 与同一计划的 `agent_ref`、
+`preservation` 及 `outcome: completed` 写入现有终态观察，再调用 `finish-closeout`。
+若已看到后续运行、清单更改或没有原生回执，继续保留现场。实际删除前在同一登记锁内复核并一次性
+消费库存。自动清理开始后，旧批次可作历史证据，恢复操作须由 PM 按现有人工快照路线核对实际占用。
+根据回包分别报告原生结果与清理状态。

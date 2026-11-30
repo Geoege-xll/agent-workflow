@@ -138,7 +138,7 @@ HOST_RESOURCE_TARGETS = {
               "hooks/hooks.json": "identity", "hooks/session_start.py": "identity",
               "hooks/result_closeout.py": "identity", "hooks/native_event.py": "identity",
               "hooks/write_guard.py": "identity", "hooks/guard_command.py": "identity"},
-    "claude": {"agents/pm.md": "main-session-entry", "settings.json": "identity"},
+    "claude": {"agents/pm.md": "main-session-entry", "settings.json": "identity", "hooks/hooks.json": "identity"},
     "antigravity": {"hooks.json": "identity", "hooks/write_guard.py": "identity",
                     "hooks/guard_command.py": "identity", "rules/AGENTS.md": "main-session-rules",
                     "lib/hosts/antigravity_dispatch.py": "identity", "lib/hosts/antigravity_handoff.py": "identity"},

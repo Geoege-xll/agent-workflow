@@ -13,6 +13,8 @@ from lib.task_settlement import _evidence
 
 
 FIELD = "native_closeout"
+CONFIRMATION = "confirmation"
+CLAUDE_COMPLETION = "claude_completion"
 LEGACY_PREFIX = "Native closeout receipt: "
 
 
@@ -23,8 +25,8 @@ def request_tasks(snapshots, request_id):
     )
 
 
-def full_qa_blocker(root, graph, qa):
-    if not current_request_receipt(graph, qa, root=root):
+def full_qa_blocker(root, graph, qa, *, record_path=None):
+    if not current_request_receipt(graph, qa, root=root, record_path=record_path):
         return "current_request_qa_receipt_required"
     # 原 QA 可先通过。收口和归档都须等冻结时选定的原文档完成有效投影。
     selected = qa.get("qa_projection_baselines", {})
@@ -55,7 +57,8 @@ def accepted(root, rows):
         if qa["state"] != "QA_PASSED" or not qa.get("agent_ref"):
             return "unique_request_qa_required"
         if full:
-            return full_qa_blocker(root, graph.source, qa)
+            path = getattr(graph, "descriptor", {}).get("path")
+            return full_qa_blocker(root, graph.source, qa, record_path=Path(path) if path else None)
     return None
 
 
@@ -135,16 +138,93 @@ def validate_metadata(payload, tasks):
         task = indexed.get(identifier)
         if task is None or task.get("agent_retired") is not True or not task.get("agent_ref"):
             raise TaskGraphError("native closeout metadata requires its exact retired original task")
-        terminal_shape(receipt, task["agent_ref"])
+        history = observations(receipt)
+        for observation in history:
+            terminal_shape(observation, task["agent_ref"])
+        if any(not can_confirm(previous, current) for previous, current in zip(history, history[1:])):
+            raise TaskGraphError("native confirmation must strengthen an earlier observation")
 
 
-def retired(snapshot, task):
+def observations(receipt):
+    # 旧版平面观察仍是原字节证据的权威；后续可核实终态只追加，不覆盖退役历史。
+    history = []
+    while isinstance(receipt, dict) and CONFIRMATION in receipt:
+        if len(history) == 2:
+            raise TaskGraphError("native closeout has too many confirmation steps")
+        history.append({key: value for key, value in receipt.items() if key != CONFIRMATION})
+        receipt = receipt[CONFIRMATION]
+    return (*history, receipt)
+
+
+def can_confirm(previous, current):
+    prior = previous.get("outcome")
+    outcome = current.get("outcome")
+    return (prior == "retired" and outcome in ("stopped", "closed", "completed")
+            or prior == "completed" and outcome in ("stopped", "closed"))
+
+
+def append_confirmation(previous, receipt):
+    history = observations(previous)
+    if not can_confirm(history[-1], receipt):
+        raise TaskGraphError("native closeout metadata for this original task already exists")
+    for observed in reversed(history):
+        receipt = {**observed, CONFIRMATION: receipt}
+    return receipt
+
+
+def retired(snapshot, task, *, pm_id):
     receipt = snapshot.source.get(FIELD, {}).get(task["id"])
     if receipt is None:
         return False
-    terminal(receipt, task["agent_ref"], receipt["preservation"])
-    _evidence(receipt["preservation"], records.read_record, "preservation receipt")
+    for observation in observations(receipt):
+        if not terminal(observation, task["agent_ref"], observation["preservation"], pm_id=pm_id):
+            return False
+        _evidence(observation["preservation"], records.read_record, "preservation receipt")
     return True
+
+
+def cleanup_blocker(root, rows, identity, *, automatic):
+    blocked = accepted(root, rows)
+    if blocked:
+        return blocked
+    instances = [(snap, task) for snap, task in rows if task.get("agent_ref")]
+    references = {(task["agent_ref"]["host"], task["agent_ref"]["agent_id"]) for _, task in instances}
+    if len(references) != len(instances) or identity in references:
+        return "ambiguous_native_identity"
+    if not automatic:
+        # 现有手工预览由 PM 另外确认无活跃使用，沿用已登记退役观察及 --keep 合同。
+        pm_id = ":".join(identity)
+        return None if all(retired(snap, task, pm_id=pm_id) for snap, task in instances) else "native_retirement_unrecorded"
+    # 自动清理没有额外的现场确认；仅退役不能证明原实例已停止写入。
+    for snap, task in instances:
+        receipt = snap.source.get(FIELD, {}).get(task["id"])
+        if receipt is None:
+            return "native_terminal_unconfirmed"
+        terminal_receipt = observations(receipt)[-1]
+        if terminal_receipt["outcome"] == "retired" or not codex_terminal_observed(
+                terminal_receipt, task["agent_ref"], pm_id=":".join(identity)):
+            return "native_terminal_unconfirmed"
+        if terminal_receipt["outcome"] == "completed" and "batch_id" not in terminal_receipt[CLAUDE_COMPLETION]:
+            return "claude_native_observation_unavailable"
+    return None
+
+
+def verify_preservation(rows, *, pm_id):
+    """预览完成后重新核对保全与实际终态字节，避免用已变化的证据开始删除。"""
+    verified = set()
+    for snap, task in rows:
+        if not task.get("agent_ref"):
+            continue
+        receipt = snap.source[FIELD][task["id"]]
+        for observation in observations(receipt):
+            proof = observation["preservation"]
+            if not terminal(observation, task["agent_ref"], proof, pm_id=pm_id):
+                raise TaskGraphError("Claude background clearance is no longer verified")
+            key = (proof["path"], proof["sha256"])
+            if key not in verified:
+                if preservation(evidence_path(proof), rows) != proof:
+                    raise TaskGraphError("preservation receipt changed")
+                verified.add(key)
 
 
 def plan(root, pm_id, snapshots, request_id, proof, *, installed=None):
@@ -159,16 +239,23 @@ def plan(root, pm_id, snapshots, request_id, proof, *, installed=None):
     if not blocked:
         for snap, task in rows:
             ref = task.get("agent_ref")
-            if not ref or retired(snap, task):
+            if not ref:
+                continue
+            recorded = snap.source.get(FIELD, {}).get(task["id"])
+            prior = observations(recorded)[-1]["outcome"] if recorded is not None else None
+            if retired(snap, task, pm_id=pm_id) and (proof is None or prior not in ("retired", "completed")):
                 continue
             if ref["host"] != host:
                 blocked = "foreign_native_identity"
                 break
-            targets.append({
+            target = {
                 "record": snap.descriptor["path"], "sha256": snap.descriptor["sha256"],
                 "task_id": task["id"], "agent_ref": ref,
                 "execution_root": snap.descriptor["execution_roots"][task["id"]],
-            })
+            }
+            if prior is not None:
+                target["recorded_outcome"] = prior
+            targets.append(target)
     if targets and proof is None:
         blocked = blocked or "preservation_required"
     saved = preservation(proof, rows) if not blocked and proof is not None else None
@@ -176,23 +263,280 @@ def plan(root, pm_id, snapshots, request_id, proof, *, installed=None):
             "reason": blocked, "targets": [] if blocked else targets, "preservation": saved}
 
 
+def native_sources(receipt):
+    sources = [receipt["native_evidence"]]
+    if "codex_agent_evidence" in receipt:
+        sources.append(receipt["codex_agent_evidence"])
+    if receipt.get("outcome") == "completed":
+        details = receipt[CLAUDE_COMPLETION]
+        sources.append(details["inventory_evidence"])
+        if "launch_evidence" in details:
+            sources.append(details["launch_evidence"])
+        if "task_panel" in details:
+            sources.append(details["task_panel"]["cron_evidence"])
+    return sources
+
+
 def terminal_shape(receipt, reference):
-    if (not isinstance(receipt, dict)
-            or set(receipt) != {"schema_version", "agent_ref", "outcome", "native_evidence", "preservation"}
-            or type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
-            or receipt["agent_ref"] != reference or receipt["outcome"] not in ("closed", "stopped", "retired")):
+    if not isinstance(receipt, dict):
+        raise TaskGraphError("terminal observation must bind the exact native ID and preservation receipt")
+    fields = {"schema_version", "agent_ref", "outcome", "native_evidence", "preservation"}
+    if receipt.get("outcome") == "completed":
+        fields.add(CLAUDE_COMPLETION)
+    if ("codex_agent_evidence" in receipt and reference["host"] == "codex"
+            and receipt.get("outcome") in ("closed", "stopped")
+            and re.fullmatch(r"/root(?:/[a-zA-Z0-9_.-]+)+", reference["agent_id"])):
+        fields.add("codex_agent_evidence")
+        evidence_path(receipt["codex_agent_evidence"])
+    if (set(receipt) != fields or type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
+            or receipt["agent_ref"] != reference
+            or receipt["outcome"] not in ("closed", "stopped", "retired", "completed")):
         raise TaskGraphError("terminal observation must bind the exact native ID and preservation receipt")
     validate_reference(receipt["agent_ref"])
-    for key in ("native_evidence", "preservation"):
-        evidence_path(receipt[key])
+    evidence_path(receipt["native_evidence"])
+    evidence_path(receipt["preservation"])
+    if receipt["outcome"] != "completed":
+        return
+    details = receipt[CLAUDE_COMPLETION]
+    required = {"pm_id", "completion_observed_ns", "inventory_observed_ns", "inventory_evidence"}
+    if (reference["host"] != "claude" or not isinstance(details, dict)
+            or not required <= set(details) <= required | {"launch_evidence", "task_panel", "batch_id"}
+            or not isinstance(details["pm_id"], str)):
+        raise TaskGraphError("normal completion requires an exact Claude PM and native background inventory")
+    _, owner = closeout_host(details["pm_id"], "claude")
+    completed, inventoried = details["completion_observed_ns"], details["inventory_observed_ns"]
+    if (owner == reference["agent_id"] or type(completed) is not int or type(inventoried) is not int
+            or not 0 < completed < inventoried):
+        raise TaskGraphError("Claude background inventory must follow the exact subagent completion")
+    if "batch_id" in details and (not isinstance(details["batch_id"], str)
+            or re.fullmatch(r"[0-9a-f]{32}", details["batch_id"]) is None
+            or "task_panel" in details):
+        raise TaskGraphError("Claude native observer batch must be an independent exact run")
+    if "task_panel" in details:
+        panel = details["task_panel"]
+        if (not isinstance(panel, dict) or set(panel) != {"complete", "background_tasks", "cron_evidence"}
+                or type(panel["complete"]) is not bool or not isinstance(panel["background_tasks"], list)):
+            raise TaskGraphError("Claude task panel requires an explicit background coverage observation")
+    for source in native_sources(receipt):
+        evidence_path(source)
 
 
-def terminal(receipt, reference, proof):
-    """匹配 PM 已核对的原生回执定位。宿主操作、能力及结果本身仍由当前 PM 核对。"""
+def _claude_event(source):
+    event = records.decode(_evidence(source, records.read_record, "Claude native observation"))
+    if not isinstance(event, dict):
+        raise TaskGraphError("Claude native observation must preserve an original event object")
+    return event
+
+
+def _claude_agent_event(event, owner, agent, status):
+    result = event.get("tool_response")
+    return (event.get("hook_event_name") == "PostToolUse" and event.get("tool_name") in ("Agent", "Task")
+            and event.get("session_id") == owner and event.get("agent_id") is None
+            and isinstance(result, dict) and result.get("agentId") == agent and result.get("status") == status)
+
+
+def claude_hook_projection(event):
+    """仅投影已公开的原生事件身份和清单状态，绝不复制提示、回复、命令或转录。"""
+    if (not isinstance(event, dict) or event.get("agent_id") is not None
+            or not isinstance(event.get("session_id"), str) or not isinstance(event.get("cwd"), str)):
+        return None
+    owner = event["session_id"]
+    validate_reference({"host": "claude", "agent_id": owner})
+    name = event.get("hook_event_name")
+    selected = {"hook_event_name": name, "session_id": owner}
+    if name == "PostToolUse":
+        result, use = event.get("tool_response"), event.get("tool_use_id")
+        if (event.get("tool_name") not in ("Agent", "Task") or not isinstance(result, dict)
+                or not isinstance(use, str) or not use.strip()
+                or result.get("status") not in ("completed", "async_launched")):
+            return None
+        validate_reference({"host": "claude", "agent_id": result.get("agentId")})
+        return {**selected, "tool_name": event["tool_name"], "tool_use_id": use,
+                "tool_response": {"status": result["status"], "agentId": result["agentId"]}}
+    if name == "Stop":
+        # 官方只在后台登记表可用时给出列表。未知与有占用分开保留，均无法清理。
+        def occupancy(field):
+            value = event.get(field)
+            return "unknown" if not isinstance(value, list) else "occupied" if value else "clear"
+
+        return {**selected, "background_tasks": occupancy("background_tasks"),
+                "session_crons": occupancy("session_crons")}
+    return None
+
+
+def claude_notification_matches(notice, launch, owner, agent):
+    """按 SDK 的工具调用关联成功通知，后台 task_id 不作为子实例 ID。"""
+    use = launch.get("tool_use_id")
+    task = notice.get("task_id")
+    return (_claude_agent_event(launch, owner, agent, "async_launched")
+            and notice.get("session_id") == owner
+            and notice.get("type") == "system" and notice.get("subtype") == "task_notification"
+            and notice.get("status") == "completed" and notice.get("reason") is None
+            and isinstance(task, str) and bool(task.strip())
+            and isinstance(use, str) and bool(use.strip()) and notice.get("tool_use_id") == use)
+
+
+def _claude_projected_completion(receipt, reference, owner):
+    details = receipt[CLAUDE_COMPLETION]
+    finished = _claude_event(receipt["native_evidence"])
+    inventory = _claude_event(details["inventory_evidence"])
+    agent = reference["agent_id"]
+    if "launch_evidence" in details:
+        event = _claude_event(details["launch_evidence"])
+        left = inventory.get("completion_sequence")
+        completed = inventory.get("completion_observed_ns")
+        launched = event.get("sequence")
+        linked = (claude_notification_matches(finished, event, owner, agent)
+                  and inventory.get("completion_sha256") == receipt["native_evidence"]["sha256"]
+                  and type(launched) is int and type(left) is int and 0 < launched < left
+                  and type(event.get("observed_ns")) is int and type(completed) is int
+                  and event["observed_ns"] < completed)
+    else:
+        event, left, completed = finished, finished.get("sequence"), finished.get("observed_ns")
+        linked = _claude_agent_event(finished, owner, agent, "completed")
+    right = inventory.get("sequence")
+    return (linked and inventory.get("session_id") == owner and inventory.get("hook_event_name") == "Stop"
+            and inventory.get("agent_id") is None
+            and event.get("batch_id") == inventory.get("batch_id") == details["batch_id"]
+            and isinstance(event.get("scope"), dict) and event["scope"] == inventory.get("scope")
+            and event["scope"].get("pm_id") == details["pm_id"]
+            and type(left) is int and type(right) is int and 0 < left < right
+            and completed == details["completion_observed_ns"]
+            and inventory.get("observed_ns") == details["inventory_observed_ns"]
+            and inventory.get("background_tasks") == "clear" and inventory.get("session_crons") == "clear")
+
+
+def _codex_agent_thread(receipt, agent_id, pm_id):
+    if not agent_id.startswith("/"):
+        return agent_id
+    alias = receipt.get("codex_agent_evidence")
+    if alias is None or pm_id is None:
+        return None
+    _, parent = closeout_host(pm_id, "codex")
+    if records.same_record(evidence_path(alias), evidence_path(receipt["native_evidence"])):
+        return None
+    entry = records.decode(_evidence(alias, records.read_record, "Codex original child session metadata"))
+    if not isinstance(entry, dict) or entry.get("type") != "session_meta" or not isinstance(entry.get("payload"), dict):
+        return None
+    metadata = entry["payload"]
+    source = metadata.get("source")
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+    if (not isinstance(spawn, dict) or spawn.get("parent_thread_id") != parent
+            or type(spawn.get("depth")) is not int or spawn["depth"] != 1
+            or spawn.get("agent_path") != agent_id or metadata.get("agent_path") != agent_id):
+        return None
+    child = validate_reference({"host": "codex", "agent_id": metadata.get("id")})["agent_id"]
+    return child if child != parent and not child.startswith("/") else None
+
+
+def codex_terminal_observed(receipt, reference, *, pm_id=None):
+    """只承认同一线程的 App Server 卸载事件，或以 interrupted 结束的同线程原生执行。"""
+    if reference["host"] != "codex" or receipt["outcome"] not in ("closed", "stopped"):
+        return True
+    try:
+        agent_id = _codex_agent_thread(receipt, reference["agent_id"], pm_id)
+        event = records.decode(_evidence(receipt["native_evidence"], records.read_record, "Codex original terminal event"))
+    except (ValueError, OSError):
+        return False
+    if (not agent_id or not isinstance(event, dict) or "id" in event
+            or not isinstance(event.get("params"), dict) or event["params"].get("threadId") != agent_id):
+        return False
+    if receipt["outcome"] == "closed":
+        return event.get("method") == "thread/closed"
+    turn = event["params"].get("turn")
+    return (event.get("method") == "turn/completed" and isinstance(turn, dict)
+            and isinstance(turn.get("id"), str) and bool(turn["id"].strip()) and turn.get("status") == "interrupted")
+
+
+def _claude_panel_completion(body, owner, agent):
+    """交互 PM 核实当前原生结果。允许明确的 Agent 结果或包含精确 ID 的面板完成文本。"""
+    try:
+        event = records.decode(body)
+    except ValueError:
+        # 用一个完整的原生行绑定 Actor 标签、精确 ID 和紧随该 ID 的成功状态。
+        # 其他行的完成、同一行中的其他实例以及 "not completed" 都不构成成功。
+        row = (rf"[ \t]*(?i:(?:sub)?agent(?:[ \t]*id)?)[ \t]*[:=]?[ \t]+{re.escape(agent)}"
+               r"[ \t]+(?i:done|completed)[.!]?[ \t]*")
+        return any(re.fullmatch(row, line) for line in body.decode("utf-8").splitlines())
+    if not isinstance(event, dict):
+        return False
+    if "hook_event_name" in event:
+        return _claude_agent_event(event, owner, agent, "completed")
+    return (event.get("status") == "completed" and event.get("agentId") == agent
+            and event.get("session_id", owner) == owner)
+
+
+def _claude_panel_clear(details, owner):
+    # /tasks 文本没有稳定序列化格式。PM 必须现场核实面板确有全量覆盖；
+    # 业务 TaskList JSON、转录或仅看见面板没有某一行都不等于后台已清空。
+    panel = details["task_panel"]
+    pane = _evidence(details["inventory_evidence"], records.read_record, "Claude /tasks observation")
+    try:
+        records.decode(pane)
+    except ValueError:
+        if not pane.decode("utf-8").strip():
+            return False
+    else:
+        return False
+    if not panel["complete"] or panel["background_tasks"]:
+        return False
+    cron = _claude_event(panel["cron_evidence"])
+    if "hook_event_name" in cron:
+        if (cron.get("hook_event_name") != "PostToolUse" or cron.get("tool_name") != "CronList"
+                or cron.get("session_id") != owner or cron.get("agent_id") is not None):
+            return False
+        cron = cron.get("tool_response")
+    return isinstance(cron, dict) and cron.get("jobs") == []
+
+
+def _claude_completion_clear(receipt, reference, pm_id):
+    details = receipt[CLAUDE_COMPLETION]
+    if pm_id is not None and details["pm_id"] != pm_id:
+        raise TaskGraphError("Claude completion belongs to a different native PM")
+    _, owner = closeout_host(details["pm_id"], "claude")
+    sources = native_sources(receipt)
+    paths = [evidence_path(source) for source in sources]
+    if (len({source["sha256"] for source in sources}) != len(sources)
+            or any(records.same_record(left, right) for index, left in enumerate(paths)
+                   for right in paths[index + 1:])):
+        raise TaskGraphError("Claude completion and inventory require independent original evidence")
+
+    if "batch_id" in details:
+        return _claude_projected_completion(receipt, reference, owner)
+    agent = reference["agent_id"]
+    if "launch_evidence" in details:
+        finished = _claude_event(receipt["native_evidence"])
+        # 通知中的 task_id 是后台任务 ID；用同一父会话、Agent 发起和 tool_use_id 关联。
+        launch = _claude_event(details["launch_evidence"])
+        success = claude_notification_matches(finished, launch, owner, agent)
+    elif "task_panel" in details:
+        body = _evidence(receipt["native_evidence"], records.read_record, "Claude native completion")
+        success = _claude_panel_completion(body, owner, agent)
+    else:
+        success = _claude_agent_event(_claude_event(receipt["native_evidence"]), owner, agent, "completed")
+    if not success:
+        raise TaskGraphError("Claude completion requires the exact native Agent result or linked completion notification")
+    if "task_panel" in details:
+        return _claude_panel_clear(details, owner)
+
+    inventory = _claude_event(details["inventory_evidence"])
+    if inventory.get("session_id") != owner:
+        raise TaskGraphError("Claude background inventory belongs to a different native PM")
+    # Stop 的两个数组只有注册表可用时才同时出现；缺字段或存在任一可能仍占用的条目时保留现场。
+    return (inventory.get("hook_event_name") == "Stop" and inventory.get("agent_id") is None
+            and inventory.get("background_tasks") == [] and inventory.get("session_crons") == [])
+
+
+def terminal(receipt, reference, proof, *, pm_id=None):
+    """匹配 PM 核对过的原生回执。Claude 正常完成另核对该会话的后台清单。"""
     terminal_shape(receipt, reference)
     if receipt["preservation"] != proof:
         raise TaskGraphError("terminal observation must bind the exact preservation receipt")
+    if receipt["outcome"] == "completed":
+        return _claude_completion_clear(receipt, reference, pm_id)
     verify_evidence(receipt["native_evidence"])
+    return True
 
 
 def _references(value):
@@ -207,18 +551,26 @@ def _references(value):
 
 
 def _preserved_references(source):
-    receipts = list(source.get(FIELD, {}).values())
+    from lib.task_pool import BUILD_VERIFICATION_PREFIX
+
+    receipts = [observation for receipt in source.get(FIELD, {}).values() for observation in observations(receipt)]
     # 早期候选若已写入历史证据，只保全其引用。它不作为本版的退役权威。
     texts = []
     for value in _references(source):
         if value.startswith(LEGACY_PREFIX):
             receipts.append(records.decode(value[len(LEGACY_PREFIX):].encode()))
+        elif value.startswith(BUILD_VERIFICATION_PREFIX):
+            build = records.decode(value[len(BUILD_VERIFICATION_PREFIX):])
+            original = _evidence(build, records.read_record, "supplemental Writer build receipt")
+            texts.append(build["path"])
+            texts.extend(str(verify_evidence(check["output"])) for check in records.decode(original)["checks"])
         else:
             texts.append(value)
     for receipt in receipts:
         proof = receipt["preservation"]
         stored = _evidence(proof, records.read_record, "preservation receipt")
-        texts.extend([receipt["native_evidence"]["path"], proof["path"]])
+        texts.extend(source["path"] for source in native_sources(receipt))
+        texts.append(proof["path"])
         texts.extend(str(verify_evidence(item)) for item in records.decode(stored))
     return texts
 
