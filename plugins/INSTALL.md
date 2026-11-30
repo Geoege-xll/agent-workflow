@@ -1,6 +1,6 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 3.1.4` 和 Native Agent Config `0.1.8`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 3.1.5` 和 Native Agent Config `0.1.9`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
@@ -93,6 +93,10 @@ agy plugin list --json
 ```
 
 AGY 使用 GitHub `tree/分支` URL，不能使用 Claude 的 `#分支` 写法。严格校验与构建继续保护每个 Skill 正文的 24,000 字节上限。安装、登录、模型执行分别判定。
+
+## Antigravity App
+
+按 [Antigravity 官方手动安装说明](https://antigravity.google/docs/plugins#manual-plugin-installation)，将 [正式分发分支](https://github.com/Geoege-xll/agent-workflow/tree/plugins-antigravity-stable) 的完整插件目录放到 `~/.gemini/config/plugins/xy-workflow/`。如果当前目录已经跟踪同一 Git 分发分支，先结束该插件中的活动任务，再从该分支快进更新。重新打开 App，从 Customizations → Installed → XY Workflow 核对版本和启用状态。
 
 ## 检查安装与来源
 

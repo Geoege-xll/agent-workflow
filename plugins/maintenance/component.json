@@ -5,10 +5,10 @@
   "channel": "stable",
   "cli_protocol": 1,
   "service_protocol": 2,
-  "release_status": "unpublished",
+  "release_status": "published",
   "artifact": {
     "name": "native-agent-config-0.1.9.zip",
     "sha256": "47865826352244d7047c237f6c4535a861d91de9b3addcfabf45aee1d99f46e6",
-    "url": ""
+    "url": "https://github.com/Geoege-xll/agent-workflow/releases/download/native-agent-config-v0.1.9/native-agent-config-0.1.9.zip"
   }
 }

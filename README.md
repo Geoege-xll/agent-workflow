@@ -2,7 +2,19 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话持续作为 PM 接收需求，按任务重叠、依赖和容量协调原生子代理，按任务选择需求、方案与原型确认，并组织验证和交付。
 
-本源码为 **xy-workflow 3.1.4**。配套 Native Agent Config 的版本、发行状态和下载摘要见包内组件描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 3.1.5**。配套 Native Agent Config 的版本、发行状态和下载摘要见包内组件描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
+
+## 3.1.5 更新
+
+- 新派发统一使用「模块－角色－可选分工」，例如 `orders-backend` 和 `orders-backend-refunds`。默认名称碰撞会稳定消歧，已登记的历史别名和 QA 身份可继续追溯。
+- Claude 多实例收口保留真实 Hook 的先后顺序。新的停止事件进入队列后，旧的空闲凭据会延期，更新后的父会话清单可用于完成收口。
+- Native Agent Config 的候选试登记可以从创建中断恢复，只清理由事务创建的临时对象，保留外部同名对象。
+
+[xy-workflow 3.1.5 正式发行](https://github.com/Geoege-xll/agent-workflow/releases/tag/v3.1.5) · [Native Agent Config 0.1.9 下载](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.1.9) · [三端安装说明](plugins/INSTALL.md)
+
+正式安装来源：[Codex](https://github.com/Geoege-xll/agent-workflow/tree/plugins-codex-stable) · [Claude Code](https://github.com/Geoege-xll/agent-workflow/tree/plugins-claude-stable) · [Antigravity App](https://github.com/Geoege-xll/agent-workflow/tree/plugins-antigravity-stable)。
+
+## 旧版变化
 
 `3.1.0` 的 Antigravity 原型交付由设计角色制作具体 HTML，经静态校验后直接提供文件链接。用户仍确认具体页，工作流将批准绑定到页面依赖指纹。Codex 和 Claude Code 继续使用本机 HTTP 评审。[原型交付说明](docs/usage.md#原型验证与独立-qa)
 
@@ -67,6 +79,10 @@ claude plugin list --json
 
 安装后开始新会话；用户自有默认设置按客户端规则优先。
 
+### Antigravity App
+
+通过 [App 手动安装入口](plugins/INSTALL.md#antigravity-app) 加载 GitHub 正式分支，在 Customizations → Installed 查看版本。
+
 ### Antigravity CLI
 
 ```bash
@@ -118,7 +134,7 @@ Codex／Claude 提供用户级和项目级工作流启停、恢复继承；AGY �
 | 范围 | 判定依据与边界 |
 | --- | --- |
 | 插件版本与发行 | 工作树版本见 [PLUGIN_VERSION](product/PLUGIN_VERSION)，正式资产与来源见 GitHub Release 和对应 stable 分发记录 |
-| 独立组件 | 正式插件配套 Native `0.1.7`，候选版本和获取方式见[随包组件描述](plugins/maintenance/component.json) |
+| 独立组件 | 本版配套 Native `0.1.9`，候选版本和获取方式见[随包组件描述](plugins/maintenance/component.json) |
 | 原生定义 | Codex 显式打开自动补齐用户级缺失定义，当前项目同名及既有定义保持；文件创建、发现、宿主加载与按名称调用分别核实 |
 | 模型与推理 | 使用实际目录和当前模型能力；目录可见、草稿选择及保存均不证明指定模型已实际运行 |
 | 本机安装与范围 | 以客户端实际列表和安装回执核对版本、载荷、启用与安装范围；不从源码或缓存存在推断 |
