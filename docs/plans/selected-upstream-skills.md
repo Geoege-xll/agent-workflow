@@ -41,7 +41,7 @@
 - REQ-319：同一实例只需取得一次当前宿主适配说明。独立使用核心技能时能可靠定位该说明，三个宿主均保留角色权限与来源验证。桌面 Skill 使用公开原名。
 - REQ-320：按实际所选技能逐文件取回有界正文。输出截断时从上次确认的位置续读，按来源和版本区分已读内容。以四份文件、中途截断及来源变化验证。
 - REQ-321：浏览器取证有缺口时选择 Playwright。需要交付具体 HTML 原型时执行原型验证。纯逻辑与仅维护设计规范的任务按各自需要读取技能。验收覆盖三个宿主的实际发行包和独立 QA。
-- REQ-322：在另一台电脑首次安装 Claude 插件时，使用官方市场与用户级安装，并让该电脑用户一次选择是否保存限定范围的 Auto 来源说明。多个项目和同源重复安装复用这一选择。验收覆盖干净用户目录、已有设置、拒绝、同名不同来源及第二个项目。
+- REQ-322（历史，现行安装流程见[Claude Code 安装说明](../../plugins/INSTALL.md#claude-code)）：在另一台电脑首次安装 Claude 插件时，使用官方市场与用户级安装，并让该电脑用户一次选择是否保存限定范围的 Auto 来源说明。多个项目和同源重复安装复用这一选择。验收覆盖干净用户目录、已有设置、拒绝、同名不同来源及第二个项目。
 - REQ-323：Claude 首次需要运行本地插件工具时，先按官方登记核实安装来源、版本与实际目录。仅需消费精选技能正文时使用已校验的当前来源，避免整包重复扫描。来源变化或权限拒绝后遵循宿主判断。用隔离注册安装的原型委托核对实际行为。
 - REQ-324：三个宿主的 `xy-uiux` 可按需选用 `xy-impeccable`。随包保留官方正式分发的 Markdown 原文、适用参考、Apache-2.0 LICENSE 与 NOTICE.md。按文件验证来源及摘要后分页读取，本入口仅用于离线设计方法；原型沿用既有静态验证。候选删除原 Taste 入口及其资源。
 - 在 3.1.0 开发分支上，设计者仅为具体未决问题查询 UI UX Pro Max 的图表、UX、字体、配色或样式专题。项目规范优先，Impeccable 继续提供主要设计方法。三端按同一参数离线检索，保留默认角色预载与原型静态验收。
@@ -100,7 +100,7 @@ bash lib/python_runtime.sh -B scripts/update_selected_skills.py --dependency ui-
 ## 验收结果与当前已交付行为
 
 - 三端源码候选已通过按需加载的独立验收。每个宿主的 11 个技能入口复用同包适配说明，四份技能文件截断后均可续读至与包内原文一致。Web 角色在缺少浏览器证据时选择 Playwright，设计角色在交付具体 HTML 原型时执行静态验证。包含需求确认和视觉确认的 45 项工作流、启动及读取回归全部通过。[独立回执](../../dist/evidence/selected-upstream-skills/routing-20261119/qa-result.json)
-- Claude 首次安装使用单文件终端入口与官方用户级安装命令。用户自愿确认后，当前电脑的项目共用限定范围的 Auto 来源说明。macOS 上 Claude Code 2.1.311 在空白用户目录安装本地候选，两项目回读同一条说明。9 项针对性用例和原独立 Reviewer 的复验通过，覆盖确认期间来源变更与并发编辑。Linux 原生运行与实际业务会话中的分类器决定仍待现场验证。[首次安装验收](../../dist/evidence/selected-upstream-skills/claude-first-install-20261119/qa-result.json)
+- 历史 REQ-322 验收时，Claude 首次安装使用单文件终端入口与官方用户级安装命令。当时用户自愿确认后，当前电脑的项目共用限定范围的 Auto 来源说明。macOS 上 Claude Code 2.1.311 在空白用户目录安装本地候选，两项目回读同一条说明。9 项针对性用例和原独立 Reviewer 的复验通过，覆盖确认期间来源变更与并发编辑。Linux 原生运行与实际业务会话中的分类器决定仍待现场验证。[首次安装验收](../../dist/evidence/selected-upstream-skills/claude-first-install-20261119/qa-result.json)
 - Grill Me 的两个短 Markdown 在构建时校验并随原生技能入口提供。独立 QA 核对了三宿主的六处正文投影及各自的固定来源。隔离用户安装的 Claude 实际直接加载了 `xy-grilling`，随后通过官方登记核对了市场和插件缓存。宿主仍拒绝从临时缓存执行项目检查，当次原型委托停在该步骤。[真实会话取证摘要](../../dist/evidence/selected-upstream-skills/claude-source-20261119/registered-model-observed.json)
 - 当前候选的 Codex、Claude Code 与 Antigravity 均携带官方原名 `agent-desktop`、许可证和文档。Apple Silicon 与 Intel 的 CLI、helper 文件原字节及执行位通过常规候选、local-source 和暂存发行树核验。Apple Silicon 的 macOS「终端」实际只点击同名相邻条目中的指定对象并回读成功；Intel 完成二进制与包校验，原生运行待验证。
 - 该次验收时，Taste 已改为按任务适用性选择，Claude 已取消无条件预载。定向分段读取的 UTF-8 区间、错误映射和目标来源校验均通过回归；无关依赖缺失仍允许读取选定内容，显式全包校验和缺失执行位拒绝均有效。

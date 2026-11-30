@@ -2,6 +2,15 @@
 
 本文是供评审的设计稿。现状以源码提交 `2828021` 和已发布的 `xy-workflow 3.0.9` 为基准。本次设计针对 Codex、Claude Code 和 Antigravity，目标是复用公共实现，把每端独属的配置与行为收回自己的目录。用户看到的工作流、正式安装入口和发行方式沿用现有方案。当前架构和已发布结果分别以现有文档为准。[当前代码架构](../ARCHITECTURE.md) · [开发与构建手册](../development.md) · [3.0.9 发行记录](stable-product-release.md#309-与-017-发行及本机验收)
 
+### 历史源码
+
+以下设计记录中的 AGY 工具执行前守卫已经退役。当前宿主事件见[宿主 Hook 说明](../../platforms/shared/HOOKS.md)。在仓库内可读取该设计所用提交的两个文件。
+
+```sh
+git show 2828021aa634c1675dd7f60d160aee37461997e2:plugins/antigravity/write_guard.py
+git show 2828021aa634c1675dd7f60d160aee37461997e2:plugins/antigravity/guard_command.py
+```
+
 ## 1. 需要拆开的现有依赖
 
 | 当前代码 | 从调用关系看到的问题 | 设计落点 |
@@ -11,7 +20,7 @@
 | `plugins/antigravity/write_guard.py` | Hook 直接读任务池 `_index` 和 `_read_pool`，也直接取交接目录的内部常量。 | 让 Hook 从公开的只读查询获得任务快照，从同一交接策略获得目录规则。 |
 | `native_config/preference_contract.py` | 一个文件同时处理偏好格式、宿主配置根、模型档位和操作系统文件访问。插件与独立配置组件又共用这份源。 | 先在同一文件内理顺职责及调用方向，保留现有同源投影和加载入口。 |
 
-[构建器](../../packaging/build_plugin.py) · [任务池](../../lib/task_pool.py) · [派发准入](../../lib/dispatch_admission_cli.py) · [AGY Hook](../../plugins/antigravity/write_guard.py) · [偏好合同](../../native_config/preference_contract.py)
+[构建器](../../packaging/build_plugin.py) · [任务池](../../lib/task_pool.py) · [派发准入](../../lib/dispatch_admission_cli.py) · [AGY Hook](#历史源码) · [偏好合同](../../native_config/preference_contract.py)
 
 ## 2. 拟议目录与依赖方向
 
@@ -146,7 +155,7 @@ flowchart LR
 | 交接位置 | 物理项目根、请求 ID 和当前操作。产出当前目录及适用的兼容目录。 | 共用存储操作负责创建、检查和清理。AGY 策略复用现有项目内路径、路径优先级和旧目录兼容。 |
 | Hook 只读查询 | 物理项目根、PM 身份。返回已登记记录的快照，包含记录身份、任务及请求 ID、执行根、状态、角色、所有权、领取凭据和绑定引用。 | 只读打开已存在的索引，一次查询下完成锁内读取。不返回内部索引、文件句柄或写入口。索引缺失、原件损坏与空结果保留可区分的诊断。 |
 
-以 AGY 绑定为例，任务池先核对已登记原件、当前领取和已有实例占用。AGY 实现按当轮凭据核对父会话、子会话、角色、执行根与原生创建日志。任务池随后通过同一记录更新路径登记 `agent_ref`。同轮同 ID 的幂等重试维持原协议。AGY Hook 取到只读快照后释放池锁，再继续原生身份核验与文件判断，保留当前对未绑定实现者、已绑定实现者和 QA 只读角色的处理。[绑定入口](../../lib/task_pool.py) · [原生证据校验](../../lib/hosts/antigravity_dispatch.py) · [Hook 任务核对](../../plugins/antigravity/write_guard.py)
+以 AGY 绑定为例，任务池先核对已登记原件、当前领取和已有实例占用。AGY 实现按当轮凭据核对父会话、子会话、角色、执行根与原生创建日志。任务池随后通过同一记录更新路径登记 `agent_ref`。同轮同 ID 的幂等重试维持原协议。AGY Hook 取到只读快照后释放池锁，再继续原生身份核验与文件判断，保留当前对未绑定实现者、已绑定实现者和 QA 只读角色的处理。[绑定入口](../../lib/task_pool.py) · [原生证据校验](../../lib/hosts/antigravity_dispatch.py) · [Hook 任务核对](#历史源码)
 
 **已有记录格式继续兼容。** 原任务 `schema_version: 2`、领取回执 `schema_version: 1` 和保存过的 `antigravity_claim`、`dispatch_marker`、`agent_ref` 都按原合同解释。公共兼容校验保留 AGY 历史字段的格式和语义，包括父子身份不能相同。读取历史记录只需要这部分数据校验。原生日志解析和新的 AGY 操作从 AGY 实现进入。公开 `update`、覆盖导出、首次绑定、释放和独立 QA 的保护要一起迁移，避免只改 `bind` 时漏掉旁路。移除非 AGY 包里的 AGY 原生校验前，先核对现有脚本和已记录调用方是否直接使用该能力，并为发现的合法调用保留同等的入口行为。[历史字段与控制操作](../../lib/task_intent.py) · [公开更新和导出](../../lib/task_graph_cli.py) · [记录发布保护](../../lib/task_graph_records.py)
 
@@ -177,6 +186,6 @@ flowchart LR
 
 ## 6. 审计增量范围
 
-本次分支一起修复审计已证实的插件问题。AGY 的长提示词派发按本机 1.5.13 实际双日志格式核对。已声明工具调用或回执正文被截断时保留领取，直到同一父会话有完整的连续证据。终端守卫按真实 helper 的动作及参数开放现有流程所需能力，核对工作区、角色和写入范围。拒绝说明区分派发、路径、只读权限和命令限制。普通 Git 写入、远程运维和含义不明确的 PM 授权继续服从原有许可合同。[AGY 派发核验](../../lib/hosts/antigravity_dispatch.py) · [终端守卫](../../plugins/antigravity/guard_command.py)
+本次分支一起修复审计已证实的插件问题。AGY 的长提示词派发按本机 1.5.13 实际双日志格式核对。已声明工具调用或回执正文被截断时保留领取，直到同一父会话有完整的连续证据。终端守卫按真实 helper 的动作及参数开放现有流程所需能力，核对工作区、角色和写入范围。拒绝说明区分派发、路径、只读权限和命令限制。普通 Git 写入、远程运维和含义不明确的 PM 授权继续服从原有许可合同。[AGY 派发核验](../../lib/hosts/antigravity_dispatch.py) · [终端守卫](#历史源码)
 
 ParentsKit 的两期 QA 回执均能核对当前工作区。后续文档投影缺少已确认的主题前像，其中一份原稿也缺少「需求与验收」章节。原主题先按现有格式补齐章节及已确认内容，再用现有 `projection_paths` 冻结计划回写的工作区原稿。两份当前主题已有该章节。这项整改补入现有冻结说明，继续使用原有投影校验。业务代码和子模块的本地交付归 ParentsKit 仓库。[投影校验](../../lib/qa_projection.py) · [QA 范围冻结与回写](../../platforms/shared/skills/xy-workflow/references/runtime-records.md#full-qa-acceptance)

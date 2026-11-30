@@ -337,8 +337,8 @@ class TaskPoolTest(unittest.TestCase):
             result = self.call(finish)
             self.assertEqual("closed", result["status"])
             if task_id == "qa":
-                self.assertEqual("applied", result["cleanup"]["status"])
-                self.assertFalse(unused.exists())
+                self.assertEqual("skipped", result["cleanup"]["status"])
+                self.assertTrue(unused.is_file())
                 self.assertTrue(original.is_file() and terminal.is_file())
             else:
                 self.assertEqual({"status": "deferred", "reason": "native_terminal_unconfirmed"},
@@ -352,11 +352,13 @@ class TaskPoolTest(unittest.TestCase):
                              [task.get("acceptance_evidence") for task in reached["tasks"]])
         # 重放最后一次已登记观察，不改变已验收原件，不再删除任何文件。
         replay = self.call(finish)
-        self.assertEqual((False, result["sha256"], "applied", 0),
+        self.assertEqual((False, result["sha256"], "skipped", 0),
                          (replay["updated"], replay["sha256"], replay["cleanup"]["status"],
                           replay["cleanup"]["removed_files"]))
-        self.assertEqual({original.name, manifest.name, delivered.name, explicit.name, *(path.name for path in native.values())},
-                         {file.name for file in saved.iterdir()})
+        retained = {original.name, manifest.name, delivered.name, explicit.name, *(path.name for path in native.values())}
+        if not folded:
+            retained.add(delivered.name.swapcase())
+        self.assertEqual(retained, {file.name for file in saved.iterdir()})
         self.assertEqual(b"verified result", delivered.read_bytes())
         self.assertEqual(b"manually retained", explicit.read_bytes())
         after_cleanup = json.loads(task_graph_records.read_record(reference(original)))
@@ -750,8 +752,8 @@ class TaskPoolTest(unittest.TestCase):
         stale = self.call([*args, target["sha256"]], expect=2)
         self.assertIn("no longer eligible", stale["error"])
         confirmed = self.call([*args, confirmed_target["sha256"]])
-        self.assertEqual(("stopped", "applied"), (confirmed["status"], confirmed["cleanup"]["status"]))
-        self.assertFalse(transient.exists())
+        self.assertEqual(("stopped", "skipped"), (confirmed["status"], confirmed["cleanup"]["status"]))
+        self.assertTrue(transient.is_file())
         source = json.loads(task_graph_records.read_record(original))
         self.assertEqual({**prior, "confirmation": stronger}, source["native_closeout"][request])
         self.assertTrue(actual.is_file() and native.is_file() and confirmation.is_file())
@@ -1007,7 +1009,8 @@ class TaskPoolTest(unittest.TestCase):
             expected = self.sha(original)
             applied = finish(fresh, expected=expected)
             self.assertEqual(("completed", "applied"), (applied["status"], applied["cleanup"]["status"]))
-            self.assertFalse(transient.exists())
+            self.assertEqual(1, applied["cleanup"]["removed_observation_batches"])
+            self.assertTrue(transient.is_file())
             with task_pool._index(self.root, self.pm, create=False) as (index, _):
                 self.assertFalse(index.with_name(task_pool.CLAUDE_OBSERVER_FILE).exists())
             transient.write_text("new work after proof was consumed")
@@ -1082,7 +1085,8 @@ class TaskPoolTest(unittest.TestCase):
             native.write_bytes(original_bytes)
             applied = finish(clear)
             self.assertEqual(("completed", "applied"), (applied["status"], applied["cleanup"]["status"]))
-            self.assertFalse(transient.exists())
+            self.assertEqual(1, applied["cleanup"]["removed_observation_batches"])
+            self.assertTrue(transient.is_file())
             self.assertEqual(original_bytes, native.read_bytes())
 
     def test_claude_independent_batches_for_two_children_and_ambiguous_unbound_claims(self):
@@ -1156,7 +1160,7 @@ class TaskPoolTest(unittest.TestCase):
         identity.write_text("changed evidence")
         self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id=self.pm))
 
-    def test_automatic_cleanup_revalidates_preservation_and_retries_a_changed_snapshot(self):
+    def test_closeout_skips_unknown_and_open_files_and_replay_does_not_claim_manual_cleanup(self):
         request = "closeout-retry"
         folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
         original = self.record(request, state="BUILD_VERIFIED")
@@ -1178,33 +1182,17 @@ class TaskPoolTest(unittest.TestCase):
                                  "preservation": planned["preservation"]})
         args = ["finish-closeout", "--request-id", request, "--task-id", request, "--record", str(original),
                 "--expect-sha256", target["sha256"], "--evidence", str(observation)]
-        direct_target = {"record": str(original), "request_id": request, "task_id": request}
-        cleanup_scratch = task_graph_records.cleanup_scratch
-
-        def racing_cleanup(*args, **kwargs):
-            result = cleanup_scratch(*args, **kwargs)
-            if kwargs["dry_run"]:
-                artifact.write_text("changed after automatic preview")
-            return result
-
-        with mock.patch.object(tempfile, "tempdir", str(self.work)):
-            with mock.patch.object(task_graph_records, "cleanup_scratch", side_effect=racing_cleanup):
-                result = task_pool.finish_closeout(self.root, self.pm, direct_target, target["sha256"], observation)
-        self.assertEqual(("stopped", True, "failed"), (result["status"], result["updated"], result["cleanup"]["status"]))
-        self.assertIn("snapshot changed", result["cleanup"]["error"])
-        self.assertTrue(artifact.is_file())
-
-        delivered.write_text("altered after instance closed")
-        changed = self.call(args)
-        self.assertEqual((False, result["sha256"], "failed"),
-                         (changed["updated"], changed["sha256"], changed["cleanup"]["status"]))
-        self.assertIn("fingerprint changed", changed["cleanup"]["error"])
-        self.assertTrue(artifact.is_file())
-        delivered.write_text("verified original bytes")
+        with artifact.open("rb") as active:
+            result = self.call(args)
+            self.assertEqual(("stopped", True), (result["status"], result["updated"]))
+            self.assertEqual({"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0},
+                             result["cleanup"])
+            self.assertEqual(b"initial transient", active.read())
+            self.assertTrue(artifact.is_file())
+        artifact.unlink()  # 用户自行清理的文件绝不能计入随后自动重放的删除数。
         retried = self.call(args)
-        self.assertEqual((False, result["sha256"], "applied"),
-                         (retried["updated"], retried["sha256"], retried["cleanup"]["status"]))
-        self.assertFalse(artifact.exists())
+        self.assertFalse(retried["updated"])
+        self.assertEqual(result["cleanup"], retried["cleanup"])
         self.assertTrue(delivered.is_file() and native.is_file() and proof.is_file() and observation.is_file())
 
     def test_authority_refuses_legacy_conflict_and_missing_durable_bytes(self):

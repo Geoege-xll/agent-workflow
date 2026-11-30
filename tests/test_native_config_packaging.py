@@ -111,7 +111,8 @@ class StandalonePackageTest(unittest.TestCase):
 
         preview = call("preview", *inputs)
         self.assertEqual(preview["status"], "pending_native_review")
-        self.assertEqual(preview["requests"]["codex"]["pending_hook_events"], ["SessionStart", "PreToolUse", "Stop"])
+        self.assertEqual(preview["requests"]["codex"]["pending_hook_events"], ["SessionStart", "Stop"])
+        self.assertIsNone(preview["requests"]["antigravity"]["hooks_sha256"])
         for host, request in preview["requests"].items():
             for kind, archive in request["archives"].items():
                 item = next(row for row in manifest["artifacts"] if row.get("host") == host and row["kind"] == kind)

@@ -1624,20 +1624,15 @@ def closeout(root, pm_id, request_id, preservation=None, *, installed=None):
 
 
 def finish_closeout(root, pm_id, target, expected, observation, *, installed=None, handoff=SYSTEM_HANDOFF):
-    """先登记精确实例的终态，再尝试回收该请求的临时文件。"""
+    """先登记精确实例的终态，再消费该请求已使用的一次性状态。"""
     result = _record_closeout(root, pm_id, target, expected, observation, installed=installed)
     if result["status"] == "deferred":
         return result
     # 原件已发布。清理是可重试的后续操作，失败也不能要求 PM 重放宿主停止或关闭。
     try:
-        result["cleanup"] = cleanup_request(
-            root, pm_id, target["request_id"], dry_run=False, keep=(), expected=None,
-            handoff=handoff, installed=installed, automatic_from=observation, automatic_target=target,
-        )
-    except records.ScratchCleanupError as exc:
-        result["cleanup"] = exc.report
+        result["cleanup"] = _finish_temporary_state(root, pm_id, target, observation, installed=installed)
     except (OSError, ValueError) as exc:
-        result["cleanup"] = {"status": "failed", "error": str(exc)}
+        result["cleanup"] = {"status": "deferred", "reason": "temporary_state_unavailable", "error": str(exc)}
     return result
 
 
@@ -1671,6 +1666,8 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
                 if not task_closeout.can_confirm(history[-1], receipt):
                     raise TaskGraphError("closeout already carries a different terminal observation")
             break
+        else:
+            raise TaskGraphError("closeout target is no longer eligible at this record SHA")
         plan = task_closeout.plan(root, pm_id, snapshots, target["request_id"], proof, installed=installed)
         matching = [item for item in plan["targets"]
                     if item["record"] == str(path) and item["task_id"] == target["task_id"]]
@@ -1683,7 +1680,7 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
         reason = None
         if receipt["outcome"] == "completed":
             if "batch_id" not in receipt[task_closeout.CLAUDE_COMPLETION] or _match_claude_batch(
-                    root, pm_id, index, target, matching[0], receipt) is None:
+                    root, pm_id, index, target, task, receipt) is None:
                 reason = "claude_native_observation_unavailable"
             elif not cleared:
                 reason = "claude_background_not_clear"
@@ -1727,9 +1724,56 @@ def cleanup_unregistered(root, request_id, *, remove_all, dry_run, keep, expecte
                                        keep=keep, expected=expected, handoff=handoff)
 
 
-def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff, installed=None,
-                    automatic_from=None, automatic_target=None):
-    """沿用当前请求保全、原件锁、预览和元数据 CAS。"""
+def _finish_temporary_state(root, pm_id, target, observation, *, installed):
+    """收口只消费生产者登记的临时状态。请求目录中的其他文件不具有删除授权。"""
+    from lib import task_closeout
+
+    identity = task_closeout.closeout_host(pm_id, installed)
+    request = target["request_id"]
+    with _index(root, pm_id, create=False, recover=True) as (index, data):
+        rows = task_closeout.request_tasks(_closeout_snapshots(root, data), request)
+        blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=True)
+        if blocker:
+            return {"status": "deferred", "reason": blocker}
+        confirmed_batches = {}
+        if identity[0] == "claude":
+            for snap, task in rows:
+                if task.get("agent_ref"):
+                    last = task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])[-1]
+                    if last["outcome"] == "completed":
+                        locator = {"record": snap.descriptor["path"], "request_id": request, "task_id": task["id"]}
+                        confirmed_batches[_claude_batch_key(locator)] = last[task_closeout.CLAUDE_COMPLETION]["batch_id"]
+        if not confirmed_batches:
+            return {"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0}
+        receipt = records.decode(records.read_record(observation))
+        selected = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+        for snap, task in rows:
+            if (task["id"] == selected["task_id"] and snap.descriptor["path"] == selected["record"]
+                    and receipt.get("outcome") == "completed"
+                    and task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])[-1] == receipt
+                    and _match_claude_batch(root, pm_id, index, selected, task, receipt)):
+                break
+        else:
+            return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
+        task_closeout.verify_preservation(rows, pm_id=pm_id)
+        batches = _claude_observation_batches(index)
+        remaining = dict(batches)
+        for key, batch_id in confirmed_batches.items():
+            state = batches.get(key)
+            if isinstance(state, dict) and state.get("facts", {}).get("batch_id") == batch_id:
+                del remaining[key]
+        observer = index.with_name(CLAUDE_OBSERVER_FILE)
+        if remaining:
+            _save(observer, {"batches": remaining})
+        else:
+            observer.unlink()
+            _sync_directory(observer.parent)
+        return {"status": "applied", "removed_observation_batches": len(batches) - len(remaining),
+                "removed_files": int(not remaining)}
+
+
+def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff, installed=None):
+    """显式快照清理继续核对原件、归属及保全。"""
     from lib import task_closeout
     from lib.hosts.handoff import validated_scratch_slot
 
@@ -1737,71 +1781,25 @@ def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff
     slot = validated_scratch_slot(request_id)
     target = handoff.cleanup_base(root, slot) / slot
     scope = (request_id, records.digest(pm_id.encode("utf-8")))
-    with (_index(root, pm_id, create=False, recover=True) as (index, data),
+    with (_index(root, pm_id, create=False, recover=True) as (_, data),
           _cleanup_inventory(root, exclusive_request=scope) as registered):
         rows = task_closeout.request_tasks(_closeout_snapshots(root, data), request_id)
-        automatic = automatic_from is not None
-        blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=automatic)
+        blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=False)
+        if blocker == "native_retirement_unrecorded":
+            raise TaskGraphError("request cannot be cleaned before accepted instances are retired")
         if blocker:
-            if automatic:
-                return {"status": "deferred", "reason": blocker}
-            if blocker == "native_retirement_unrecorded":
-                raise TaskGraphError("request cannot be cleaned before accepted instances are retired")
             raise TaskGraphError("request cannot be cleaned: " + blocker)
-        native_batch = None
-        if automatic and identity[0] == "claude" and any(
-                task.get("agent_ref") and task_closeout.observations(
-                    snap.source[task_closeout.FIELD][task["id"]])[-1]["outcome"] == "completed"
-                for snap, task in rows):
-            # 会话级空闲只能来自结束后最新的一批，且发生在实际删除同一把池锁内。
-            observation = records.decode(records.read_record(automatic_from))
-            if (automatic_target is not None and isinstance(observation, dict)
-                    and observation.get("outcome") == "completed"):
-                selected_target = {**automatic_target, "record": str(dispatch.record_locator(
-                    automatic_target["record"], root=root))}
-                for snap, task in rows:
-                    if (task["id"] == selected_target["task_id"]
-                            and snap.descriptor["path"] == selected_target["record"]
-                            and task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])[-1] == observation):
-                        native_batch = _match_claude_batch(root, pm_id, index, selected_target, task, observation)
-                        break
-            if native_batch is None:
-                return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
         originals = _cleanup_originals(registered)
         selected = {record_storage(Path(snap.descriptor["path"])) for snap, _ in rows}
         # 用已登记定位识别其他请求，即使该原件已有槽外持久权威。
-        preserved = set(keep)
         for locator, (path, source) in zip(sorted(registered), originals, strict=True):
             requests = {task["request_id"] for task in dispatch.authoritative_tasks(source)}
             relative = task_closeout.relative_under(locator, target)
             if (relative is not None and (path not in selected or requests != {request_id})
                     or request_id in requests and path not in selected):
                 raise TaskGraphError("scratch request ownership overlaps another registered original")
-            if automatic and relative is not None and locator.is_file():
-                preserved.add(relative.as_posix())
-        if automatic:
-            # 保留本次观察入参，允许原命令幂等重试；已有 QA 和保全定位不迁移、不改写。
-            observation = task_closeout.relative_under(automatic_from, target)
-            if observation is not None:
-                preserved.add(observation.as_posix())
-        kept = task_closeout.keep_scratch(target, originals, records._scratch_keep_paths(tuple(preserved)))
+        kept = task_closeout.keep_scratch(target, originals, records._scratch_keep_paths(keep))
         require_registered_scratch_keeps(target, kept, (path for path, _ in originals))
-        if automatic:
-            # 预览和实际删除共用同一登记/原件锁。非协作变更仍由原快照和逐项检查拒绝。
-            preview = records.cleanup_scratch(root, request_id, dry_run=True, keep=kept, handoff=handoff)
-            if preview["target"] != str(target):
-                raise TaskGraphError("scratch target changed while preparing automatic cleanup")
-            task_closeout.verify_preservation(rows, pm_id=pm_id)
-            if native_batch is not None:
-                batches = {key: value for key, value in _claude_observation_batches(index).items()
-                           if value["facts"]["target"]["request_id"] != request_id}
-                observer = index.with_name(CLAUDE_OBSERVER_FILE)
-                if batches:
-                    _save(observer, {"batches": batches})
-                else:
-                    observer.unlink()
-                    _sync_directory(observer.parent)
-            expected = preview["snapshot_sha256"]
         return records.cleanup_scratch(root, request_id, dry_run=dry_run, keep=kept,
                                        expected=expected, handoff=handoff)
 

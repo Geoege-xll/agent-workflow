@@ -35,7 +35,7 @@
 - The plugin SessionStart Hook provides a bounded entry reminder, not approvals or QA results.
   Respect native project/Hook trust and disabled settings; never bypass trust to make setup pass.
   See `platforms/shared/HOOKS.md` only for Hook configuration or diagnostics.
-- SessionStart recovery includes native `fork` and `compact` sources. After a fork, verify the actual
+- SessionStart matches `startup`, `resume`, `clear` and `compact`. After a fork, verify the actual
   workspace and still-valid task authority; copied conversation context does not authorize another
   writer or repeat completed work. Do not add a second PostCompact reminder for the same recovery.
 
@@ -101,40 +101,9 @@ Codex 的每项独立设计／实现沿用同一任务池。先使用共享派�
 
 ### Codex 项目写入分工
 
-在官方 `/hooks` 中审阅并信任本版 PreToolUse 后，使用受管项目的物理目录开始新会话。
-普通已委托开发由 PM 完成现有批准、领取和实际原生派发，取得实例 ID 后立即执行
-`pool bind`。在 Writer 开始编辑前核对其领取、当前批准、工作树和确切 `owned_paths`。
-守卫使用当前原生事件和同一线程的会话元数据核对父线程和完整子线程 ID 或原生路径。
-工具标签、昵称和交接文本不能代替身份。先于绑定到达的编辑须等 PM 绑定后重试。
+Codex 管理文件编辑、Shell 和其他原生工具的授权、沙箱与审批。插件任务原件只约束工作流内部的分工和验收。PM 依用户委托、已确认范围和当前批准领取任务，用原生工具派发，并用创建回执执行 `pool bind`。Writer 核对工作树和 `owned_paths` 后实施，按任务的验证要求保留实际命令、退出码与结果。独立 QA 遵守只读角色约束。
 
-守卫覆盖原生 `apply_patch` 和 Bash。使用独立命令执行读取、包内 helper、原件已登记的
-验证及写入。可用的 Bash 写入形态包括字面路径的 `touch`、`mkdir`、简单 stdout 重定向
-和单引号分隔符的 `cat` heredoc。用 `apply_patch` 表达应用代码的多文件编辑和移动。
-守卫需要在工具运行前确认每个写目标，无法识别的脚本、扩展或复合 Bash 写入会被拦截。
-相对 patch 路径按宿主 cwd 解析。若已绑定 Writer 的 patch 中所有目标（含移动后的路径）都是
-绝对路径，守卫逐个核对同一物理工作树及 `owned_paths`，并在该工作树核对绑定。
-
-`container ls`、`container list` 和 `container system status` 是只读状态查询。验证先识别
-执行形态，再对照当前原件的 `verification_commands` 逐个匹配参数，并核对执行目录为该任务
-的工作树根或模块目录。可登记 `mvn -pl mtshop-server -am -DskipTests package`、
-`pnpm test:unit`、`pnpm exec vitest run src/cart.test.ts` 等构建和测试。其它项目工具可经
-项目已审查的 `bash scripts/check-*.sh`、`test-*.sh` 或 `build-*.sh` 验证入口登记精确命令；
-脚本及其实际配置仍在项目任务评审和宿主权限范围内。
-
-本地 PostgreSQL 就绪检查可登记
-`container exec shared-postgres pg_isready --dbname 'host=127.0.0.1 hostaddr=127.0.0.1 port=5432 dbname=mtshop'`。
-容器名、端口和数据库名按项目既有环境填写，目的地址须是容器内的同一回环地址。此检查只报告
-是否接受连接。涉及 SQL 执行、数据变更或部署时，沿用项目明确批准的操作入口与宿主权限。
-
-拦截原因区分命令形态、验证登记、执行目录、Writer 绑定、写入范围和任务池状态。根据原因先核对
-原件、物理路径或绑定，池不可用时先由 PM 检查池。已登记命令运行的项目代码继续受宿主沙箱约束；
-宿主权限与外部进程或第三方工具的间接副作用仍按实际执行环境核对。
-
-PM 可直接准备当前项目计划与请求交接文件。用户根据现有例外规则明确指定 PM 实施时，
-Hook 从当前原生 UserMessage 核对实际目标。例如“请 PM 本人直接修改 src/example.py”。
-其他已获准的实际范围若无法从当前事件核对，先提交精确文件范围供用户确认或按原有委托派发。
-任务内原有批准、构建和独立 QA 仍按适用规则执行。用户明确调用的 `xy-config` 维护使用
-原固定启动器和本轮预览确认。Hook 的放行仍进入宿主自己的权限流程。
+PM 可准备项目计划和交接文件。用户在当前请求明确指定 PM 实施时，按共享工作流的实施者例外执行，保留适用的批准、构建与独立 QA。显式调用 `xy-config` 维护时，使用包内固定启动器和对应的预览确认。
 
 ### Codex 原生结果收尾
 
@@ -148,7 +117,7 @@ Stop 只在当前主会话结束前运行。会话已空闲、Hook 被禁用或�
 
 Before independent dispatch, verify `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`. When the current tool is collaboration.spawn_agent, explicitly set `fork_turns: "none"`; other native entries must also prove independent initial context and receive only a self-contained current-task prompt. Report a blocker if unavailable rather than falling back to a parent-history fork. Current effective configuration still determines host permissions, model, and effort. Inspect the current native spawn schema for its supported role selector; `task_name` names the task and does not prove a `xy-*` descriptor, model, or effort was selected. Use a native role argument only when that current authorized surface actually exposes it. Do not report native role/model execution as verified from file parsing or a task label; preserve the existing dispatch flow and report the missing native selection evidence.
 
-Continuous same-task implementation, recent short rework, and same-round Reviewer delta checks may reuse the original ID. After the feedback window, PM acceptance, necessary verification/QA, and safe results/logs, use the currently exposed authorized termination capability. If this session exposes only interrupt_agent, it stops current execution without clearing context or proving closure/thread-capacity release; without close/kill or when execution fails, record agent_retired and prohibit continuation, with native termination unconfirmed. Retirement releases no still-running task locks. Record stop, retirement, closure, and permanent history deletion separately; do not delete history without authority. Use [the shared closeout and cleanup steps](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例) for the registered request and exact target. Automatic cleanup uses an original same-thread App Server `thread/closed` notification as an observed unload, or `turn/completed` with `turn.status: interrupted` as an observed execution stop. Match the exact registered native thread ID on the original host connection and verify the latest run and scratch use before submitting. For a registered native path such as `/root/worker`, attach `codex_agent_evidence` as a path and SHA-256 reference to the child's original `session_meta` record. Its PM parent, native path and child thread ID must match. Use the single native metadata record without transcript contents. If the native association is unavailable, keep cleanup deferred. An unsubscribe response, `notLoaded`, or ordinary completion leaves cleanup deferred. An unload preserves native history. Check the cleanup result separately from the native outcome. [Codex App Server lifecycle events](https://learn.chatgpt.com/docs/app-server#unsubscribe-from-a-loaded-thread) Observe running and open-thread counts separately using actual host definitions; under pressure reclaim accepted instances with sufficient handoff first, retain executing instances, undelivered evidence, and necessary reviewers, and reserve capacity for later necessary QA/integration. resume/compact restores only original context, not prepareForReuse; create no Agent pool or second state machine.
+Continuous same-task implementation, recent short rework, and same-round Reviewer delta checks may reuse the original ID. After the feedback window, PM acceptance, necessary verification/QA, and safe results/logs, use the currently exposed authorized termination capability. If this session exposes only interrupt_agent, it stops current execution without clearing context or proving closure/thread-capacity release; without close/kill or when execution fails, record agent_retired and prohibit continuation, with native termination unconfirmed. Retirement releases no still-running task locks. Record stop, retirement, closure, and permanent history deletion separately; do not delete history without authority. Use [the shared closeout and cleanup steps](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例) for the registered request and exact target. Verify an unload using the original same-thread App Server `thread/closed` notification. Verify an execution stop using `turn/completed` with `turn.status: interrupted`. Match the exact registered native thread ID on the original host connection and verify the latest run and scratch use before submitting. For a registered native path such as `/root/worker`, attach `codex_agent_evidence` as a path and SHA-256 reference to the child's original `session_meta` record. Its PM parent, native path and child thread ID must match. Use the single native metadata record without transcript contents. If the association is unavailable or the only evidence is an unsubscribe response, `notLoaded`, or ordinary completion, keep the native outcome unconfirmed. An unload preserves native history. Closeout retains request scratch. Use the shared preview and confirmation procedure for manual cleanup. [Codex App Server lifecycle events](https://learn.chatgpt.com/docs/app-server#unsubscribe-from-a-loaded-thread) Observe running and open-thread counts separately using actual host definitions; under pressure reclaim accepted instances with sufficient handoff first, retain executing instances, undelivered evidence, and necessary reviewers, and reserve capacity for later necessary QA/integration. resume/compact restores only original context, not prepareForReuse; create no Agent pool or second state machine.
 
 Use doctor, native usage, and `continuation` paths in `xy-workflow/references/runtime-records.md` as needed; diagnostic documented/source_observed/runtime_unverified is not evidence of this session's execution. The PM obtains actual IDs from current native tools and records `agent_ref` through existing update. After querying with a live running/idle observation, reuse the same Agent only for continuous same-task work or short rework through currently exposed native follow-up/wait capabilities. Do not automatically recover cancelled, retired, invalid, unknown, or cross-host instances, or create a runner/Reviewer. Use [the same-instance handoff](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for new facts, evidence references and current revisions. Report absent follow-up capabilities truthfully; a new user chat is not same-Agent continuation.
 

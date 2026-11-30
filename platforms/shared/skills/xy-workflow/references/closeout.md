@@ -106,8 +106,10 @@ Full 的原 QA 任务包、handoff、`request_receipt` 和受审文档原字节�
   project/service baseline. First place mandatory complete logs and approval/recovery evidence at a readable
   durable location and repair current references; a summary cannot replace the sole complete evidence.
   If transfer is impossible, retain only necessary files/ancestors, not an entire candidate for one reference.
-  The final verified native observation normally triggers request scratch cleanup. Supply all additional
-  evidence in the preservation manifest before that observation is recorded. For manual recovery, follow
+  Receipt and record writers remove their own temporary files when they finish. Stage verification downloads
+  and extracted copies in the producing operation’s private temporary directory and release it on exit, after
+  closing its users. Put acceptance evidence outside that directory. The final native observation preserves
+  request scratch and consumes any verified one-shot observation for this request. For manual recovery, follow
   the [record-tool preview and cleanup contract](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)
   and reuse the same request, current PM identity and necessary `--keep` values. Likewise reclaim only
   task-owned isolated databases, containers and rolling snapshots with proven ownership, no active use and no
@@ -160,12 +162,8 @@ delete still-referenced sole evidence.
 `recorded_outcome: completed` 的实例后来有实际停止或关闭回执，可按同一入口追加。
 保留之前的观察与证据。
 
-三端共用的 `finish-closeout` 在登记后自动检查本请求。各实例须有可核实的 `closed`、
-`stopped` 或 Claude `completed` 观察。验收仍有效且保全字节一致时，才在同一登记和原件锁内
-预览并应用现有 scratch 元数据快照。提前将原件外的唯一成果、原始日志和验收证据纳入保全
-清单。清理先保留原件、会话历史、本次观察文件和必要证据，再回收可重建临时文件。
+三端的回执和原件写入工具在每次操作结束时回收本次写入的临时文件。验收下载、解压使用该次操作独占的临时目录，结束使用后由创建者在成功或异常退出时回收；验收记录和唯一证据放在该目录之外。
 
-回包顶层报告终态登记，`cleanup` 单独报告结果。尚有实例缺可靠终态时为 `deferred`。
-失败时保留实际清理计数，处理原因后可用同一原请求重放已登记观察，无需再次停止实例。
+`finish-closeout` 的顶层状态报告原生实例登记结果。`cleanup` 只报告本次实际处理的临时状态。实例仍缺可靠终态时为 `deferred`。已核实的 Claude 一次性观察批次按当前请求消费，回包列出实际消费的批次和删除的文件数。无自有待回收状态时返回 `skipped` 和零个文件。请求目录中的其他内容继续留存，包括会话、记录、日志、在用和归属未知的文件。重放不会把此前手工删除计作自动回收。
 如需人工处理其他保留项或处理无原生实例的请求，可按
 [现有快照入口](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)逐项核对后执行。

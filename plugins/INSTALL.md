@@ -7,7 +7,7 @@
 
 ## 前置条件
 
-已有对应宿主的官方客户端、Python 3.11+ 和 Bash。helper 使用包内解释器选择器发现现有 Python，不安装软件或改变 PATH。模型运行需完成宿主登录与实际权限确认；普通工作流不要求配置组件、配置 HTTP 服务或 MCP。
+已有对应宿主的官方客户端、Python 3.11+ 和 Bash。helper 使用包内解释器选择器发现现有 Python，不安装软件或改变 PATH。模型运行需完成宿主登录与实际权限确认；普通工作流不要求配置组件、配置 HTTP 服务或 MCP。三端的工具授权、沙箱和审批由各宿主管理，插件只在自身的任务派发和验收中核对任务原件。
 
 以下命令只管理对应客户端当前安装范围，不自动替换其他用户、业务项目或旧来源。Codex/Claude 的正式远程市场名为 `xy-workflow`，插件名为 `xy-workflow`。三个 Git 分支分别提供对应宿主的已构建载荷，不要使用 main 源码目录充当插件来源。
 
@@ -62,7 +62,7 @@ codex plugin add xy-workflow@xy-workflow
 codex plugin list --json
 ```
 
-安装后在官方 `/hooks` 中审阅并信任当前 SessionStart（主会话入口）、PreToolUse（受管项目写入分工）和 Stop（登记结果任务的收尾提示），再开始新会话。安装或启用不授予 Hook 信任，不直接写 trust 记录，不以全局或项目指令文件替代官方审阅。Codex 包保留单一 `.codex-plugin/plugin.json` 清单，避免已发现的 portable 根清单漏载 Hook 问题。停用 Hook 或尚未信任 Stop 时，PM 仍可通过原生完成结果与任务池核对结果。详见 [Codex Hook 审阅规则](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)。
+安装后在官方 `/hooks` 中审阅并信任当前 SessionStart（主会话入口）和 Stop（登记结果任务的收尾提示），再开始新会话。安装或启用不授予 Hook 信任，不直接写 trust 记录，不以全局或项目指令文件替代官方审阅。Codex 包保留单一 `.codex-plugin/plugin.json` 清单，避免已发现的 portable 根清单漏载 Hook 问题。停用 Hook 或尚未信任 Stop 时，PM 仍可通过原生完成结果与任务池核对结果。详见 [Codex Hook 审阅规则](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)。
 
 ## Claude Code
 
@@ -72,11 +72,9 @@ codex plugin list --json
 python3 install_claude.py
 ```
 
-脚本先从官方 CLI 核对正式 Git 地址、分支与用户级启用状态，再显示可选的来源说明。键入 `yes` 后，它会将说明追加到当前用户的 `autoMode.environment`。此设置默认位于 `~/.claude/settings.json`，设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `settings.json`。新建数组保留 `"$defaults"`，已有数组沿用原有默认项选择。直接回车即可跳过；切换项目后无需再次选择。同源重跑沿用现有选择，同名不同来源会停下并提示检查。
+安装器通过 Claude 官方 CLI 核对正式市场的 Git 地址、分支和用户级启用状态。同源重跑可复用现有安装，同名市场的来源不符时会报告冲突。旧版安装器添加过的 Claude Auto 来源说明由用户在宿主设置中管理。
 
-通过官方 `/plugin install` 或下列 CLI 命令只安装插件。已安装或曾跳过的用户可在同一脚本命令后加 `--configure-source` 补选。若要手动配置，从源码根目录或已安装插件根目录打开 `platforms/claude/references/pm-integration.md`，其中的“跨项目复用 Claude Auto 的来源说明”提供完整 JSON 示例。保存后在任一项目运行 `claude auto-mode config` 核对生效条目。该说明仅描述已核实的本地工作流用途；宿主仍执行 ask、deny 和组织策略。
-
-也可以直接使用官方命令安装：
+也可使用官方 `/plugin install` 或以下 CLI 命令安装。
 
 ```bash
 claude plugin marketplace add 'https://github.com/Geoege-xll/agent-workflow.git#plugins-claude-stable'
@@ -84,7 +82,7 @@ claude plugin install xy-workflow@xy-workflow --scope user
 claude plugin list --json
 ```
 
-安装后开始新会话。插件主会话默认 PM 低于用户自有默认设置优先级；发现插件不证明模型已经接管。
+安装后开始新会话。Claude 的 PostToolUse 仅观察 Agent 和 Task 的结果，Stop 观察当前 PM 的收尾事件。插件主会话默认 PM 低于用户自有默认设置优先级；发现插件不证明模型已经接管。
 
 ## Antigravity CLI
 

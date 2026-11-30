@@ -668,15 +668,13 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   --root "${project_root:?set actual project root}" --request-id "${request_id:?set request id}"
 ```
 
-The final `finish-closeout` observation normally triggers cleanup for the registered request. With the existing
-registration and record locks held, it verifies acceptance, known stops or closures, or Claude completion with
-a later verified background inventory. It rechecks preserved evidence bytes and applies the metadata snapshot
-from its own read-only preview. The original record keeps its
-terminal observation when cleanup fails. Keep the registration and provide all extra sole evidence in the
-preservation manifest before submitting the final observation. Replaying the same observation after correcting
-a cleanup failure rechecks current state without repeating the host operation. A Claude native inventory may
-authorize only one automatic deletion attempt. Recover a failed attempt through the existing manual preview and
-apply after verifying the current native session and scratch use.
+The final `finish-closeout` records the native outcome and leaves the request directory intact.
+A current, verified Claude completion consumes the request’s one-shot observer state under the PM lock.
+The cleanup result reports the consumed batches and any file actually removed. Without owned temporary
+state it returns `skipped` and zero removals. An unresolved native observation returns `deferred`.
+Record writers release their own staging files on success and failure. Download or extract verification
+copies in the producer's private temporary directory and release it when the operation ends. Keep native
+history, task records, full logs and acceptance evidence outside the disposable directory.
 
 For manual recovery, include `--pm-id <host>:<current-native-PM-id>` in both calls and verify that the
 scratch slot has no active users before deleting. The helper revalidates current request acceptance, the original

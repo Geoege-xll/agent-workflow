@@ -43,6 +43,29 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
+    def test_preview_reports_residual_hooks_in_only_the_selected_project(self):
+        projects = self.fixture.projects
+        codex = projects["codex"] / "plugins/xy-workflow/hooks"
+        agy = projects["antigravity"] / ".agents/plugins/xy-workflow"
+        files = {codex / "hooks.json": b'{"hooks":{"PreToolUse":[]}}',
+                 codex / "write_guard.py": b"old guard",
+                 agy / "hooks.json": b'{"old":{}}',
+                 agy / "hooks/guard_command.py": b"old command"}
+        for path, body in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        requests = self.cli("preview", *self.arguments)["requests"]
+        self.assertEqual(["SessionStart", "Stop"], requests["codex"]["pending_hook_events"])
+        for host, state, paths in (("codex", "differs_from_candidate", [codex / "write_guard.py"]),
+                                   ("antigravity", "unexpected", [agy / "hooks.json", agy / "hooks/guard_command.py"])):
+            with self.subTest(host=host):
+                observed = requests[host]["existing_plugin_hooks"]
+                self.assertEqual(state, observed["declaration_state"])
+                self.assertEqual(set(map(str, paths)), set(observed["retired_files_present"]))
+        self.assertIsNone(requests["antigravity"]["hooks_sha256"])
+        for path, body in files.items():
+            self.assertEqual(body, path.read_bytes())
+
     def test_cross_process_conflict_resume_and_exact_restore(self):
         import shutil
         review = self.cli("preview", *self.arguments)

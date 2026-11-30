@@ -91,7 +91,6 @@ class ArchiveModesTest(unittest.TestCase):
             ({"extra": "unknown"}, {}, "unknown fields"),
             ({"role_projection": "codex-native-templates"}, {}, "role projection"),
             ({}, {"target": "product/WORKFLOW.md"}, "allowed layout"),
-            ({}, {"target": "hooks/write_guard.py"}, "duplicated"),
             ({}, {"source": "plugins/antigravity/../codex/plugin.json.in"}, "canonical relative"),
             ({}, {"source": "plugins/codex/hooks/hooks.json"}, "allowed root"),
             ({}, {"transform": "main-session-rules"}, "transform"),
@@ -108,6 +107,11 @@ class ArchiveModesTest(unittest.TestCase):
                     profile_path.write_bytes(builder.json_bytes(profile))
                     with self.assertRaisesRegex(ValueError, diagnostic):
                         builder.load_host_profile(source, "antigravity")
+            duplicate = json.loads(original)
+            duplicate["resources"].append(duplicate["resources"][0])
+            profile_path.write_bytes(builder.json_bytes(duplicate))
+            with self.assertRaisesRegex(ValueError, "duplicated"):
+                builder.load_host_profile(source, "antigravity")
             profile_path.unlink()
             profile_path.symlink_to(PACK / relative)
             with self.assertRaisesRegex(ValueError, "must not use symlinks"):
@@ -355,14 +359,46 @@ class PluginDeliveryTest(unittest.TestCase):
         self.assertEqual({"name", "description", "developer_instructions"}, set(definition))
         self.assertTrue(definition["developer_instructions"].endswith(body.decode()))
 
+    def test_packaged_tool_permissions_belong_to_each_native_host(self):
+        # Inspect the host-discovered files in the unpacked distributables. An additional
+        # handler or matcher changes the contract even if it never recognizes today's tools.
+        runner = 'bash "${PLUGIN_ROOT}/lib/python_runtime.sh"'
+        observer = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -B -X utf8 '
+                    '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude')
+        hooks = {
+            "codex": {
+                "SessionStart": ("^(startup|resume|clear|compact)$",
+                                 runner + ' -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"'),
+                "Stop": (None, runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"'),
+            },
+            "claude": {"PostToolUse": ("^(Agent|Task)$", observer), "Stop": (None, observer)},
+            "antigravity": {},
+        }
+        for host, expected in hooks.items():
+            with self.subTest(host=host):
+                root = self.installed[host]
+                self.assertFalse((root / "hooks.json").exists())
+                hook_dir = root / "hooks"
+                entries = {p.name for p in hook_dir.iterdir()} if hook_dir.exists() else set()
+                files = {"hooks.json"} if expected else set()
+                if host == "codex":
+                    files.update(("session_start.py", "result_closeout.py"))
+                self.assertEqual(files, entries)
+                if expected:
+                    manifest = json.loads((hook_dir / "hooks.json").read_bytes())
+                    self.assertEqual({"hooks"}, set(manifest))
+                    self.assertEqual(set(expected), set(manifest["hooks"]))
+                    for event, (matcher, command) in expected.items():
+                        group, = manifest["hooks"][event]
+                        handler, = group["hooks"]
+                        self.assertEqual((matcher, "command", command),
+                                         (group.get("matcher"), handler["type"], handler["command"]))
+                if host == "claude":
+                    self.assertEqual({"agent": "pm"}, json.loads((root / "settings.json").read_bytes()))
+
     def test_codex_hooks_package_entry_and_result_closeout_under_native_trust(self):
         root = self.installed["codex"]
         hook = json.loads((root / "hooks/hooks.json").read_bytes())
-        self.assertEqual({"SessionStart", "PreToolUse", "Stop"}, set(hook["hooks"]))
-        pre = hook["hooks"]["PreToolUse"][0]
-        self.assertRegex("Bash", pre["matcher"])
-        self.assertRegex("apply_patch", pre["matcher"])
-        self.assertIn("${PLUGIN_ROOT}/hooks/write_guard.py", pre["hooks"][0]["command"])
         self.assertNotIn("fork", hook["hooks"]["SessionStart"][0]["matcher"])
         handler, = hook["hooks"]["Stop"][0]["hooks"]
         self.assertEqual("command", handler["type"])

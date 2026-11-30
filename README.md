@@ -2,11 +2,11 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话持续作为 PM 接收需求，按任务重叠、依赖和容量协调原生子代理，按任务选择需求、方案与原型确认，并组织验证和交付。
 
-本源码为 **xy-workflow 3.1.4**，配套 **Native Agent Config 0.1.8**。组件发行状态与下载摘要见包内描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 3.1.4**。配套 Native Agent Config 的版本、发行状态和下载摘要见包内组件描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
 
 `3.1.0` 的 Antigravity 原型交付由设计角色制作具体 HTML，经静态校验后直接提供文件链接。用户仍确认具体页，工作流将批准绑定到页面依赖指纹。Codex 和 Claude Code 继续使用本机 HTTP 评审。[原型交付说明](docs/usage.md#原型验证与独立-qa)
 
-`3.0.9` 在 AGY CLI 的原生工具执行前核对写入分工。普通委托通过任务池领取并派给真实实现者。当前用户明确指定主会话亲自修改时，按指定目标放行。AGY 在项目内交接任务包，减少系统临时目录触发的宿主权限请求。
+`3.0.9` 曾在 AGY CLI 执行工具前核对写入分工。当前版本已移除该守卫，三个宿主各自处理工具审批。任务池继续核对领取和绑定，AGY 继续在项目内交接任务包。[当前宿主 Hook](platforms/shared/HOOKS.md)
 
 `3.0.8` 支持 PM 按任务名称查看、修改和撤回已委托的工作。要求原型的任务在原型完成并确认后才可交接和登记交付。独立 QA 可核对用户批准的方案正文，PM 可在原需求主题登记验收结果。[持续接单与调度](docs/usage.md#pm-持续接单与调度)
 
@@ -45,17 +45,17 @@ codex plugin add xy-workflow@xy-workflow
 codex plugin list --json
 ```
 
-安装后在官方 `/hooks` 中审阅并信任当前 SessionStart 定义，再开始新会话。安装不自动授予 Hook 信任；Codex App 图形界面的运行验证单独判定。
+安装后在官方 `/hooks` 中审阅当前 SessionStart 和 Stop 定义，按需信任后开始新会话。安装不自动授予 Hook 信任；Codex App 图形界面的运行验证单独判定。
 
 ### Claude Code
 
-**首次安装并选择跨项目来源说明。** 在装有官方 Claude Code CLI 和 Python 3.11+ 的 macOS 或 Linux 电脑上，可在本版本源码仓根目录运行 `python3 scripts/install_claude.py`。也可以只复制[独立安装脚本](scripts/install_claude.py)到新电脑，审阅后在文件所在目录运行以下命令。
+**安装到当前用户。** 在装有官方 Claude Code CLI 和 Python 3.11+ 的 macOS 或 Linux 电脑上，可在本版本源码仓根目录运行 `python3 scripts/install_claude.py`。也可以只复制[独立安装脚本](scripts/install_claude.py)到新电脑，审阅后在文件所在目录运行以下命令。
 
 ```bash
 python3 install_claude.py
 ```
 
-脚本通过 Claude 官方 CLI 安装到当前用户，并显示准备添加的来源说明。键入 `yes` 后，Claude Auto 可在这台电脑的各项目复用该说明；回车即可只安装插件。通过官方 `/plugin install` 或下列 CLI 命令安装时，Claude 只安装插件。希望事后补选的用户可在同一脚本命令后加 `--configure-source`。
+脚本使用 Claude 官方 CLI 核对市场的 Git 地址和分支，安装后回读当前用户的插件启用状态。工具权限由 Claude Code 管理。
 
 也可以直接使用官方命令安装：
 

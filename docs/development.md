@@ -72,7 +72,7 @@ agy plugin install /absolute/new-output-directory/local/antigravity/xy-workflow
 
 这些官方命令在执行时会改变对应客户端状态，构建本身不安装。保留来源目录，不将临时测试安装误报为用户全局迁移。Codex Hook 仍须官方审阅与信任；本地和远程同名候选避免同时启用。
 
-在 macOS 上测试 Claude 本地目录候选时，维护者需先针对实际安装登记签发本机限时收据，再启动普通 Auto 会话。候选更新或系统重启后须重新核对；收据仅支持默认 Claude 配置和具备所需元数据的 APFS 卷。[Claude 本地候选维护说明](../platforms/claude/references/candidate-receipt.md#安装或更新候选)
+维护者在 macOS 验收 Claude 本地目录候选时，可用限时收据独立比对实际载荷与冻结 ZIP，记录本次来源证据。该证明适用于默认 Claude 配置和提供所需元数据的 APFS 卷。普通业务会话从 Claude 实际加载项取得来源、版本和物理根，工具授权由宿主管理。[Claude 本地候选维护说明](../platforms/claude/references/candidate-receipt.md#安装或更新候选)
 
 ## 发行分发维护
 
@@ -127,7 +127,7 @@ recover --root <project-root> --pm-id codex:<session> --legacy-empty-slot <slot-
 
 派发回执内的 `target.record` 仍是精确任务定位，可直接用于原有 task、update、bind 和收口。对临时原件，查询返回的 `storage_path` 可定位核验用的当前权威字节。直接编辑旧文件或持久文件会绕开协议。现有 update 按原定位和期望 SHA 执行，且后续交接仍需真实宿主创建与绑定证据。领取后若原回包丢失，用 `claim-receipt --record <record> --request-id <request> --task-id <task>` 加当前项目与 PM 参数重取仍在途的原回执。仍在途的 3.1.3 原回执可以显式提供给 `recover --receipt <path>` 核对和保全。
 
-现有 scratch 清理检查继续复核登记、当前收口和明确引用的证据。验证日志及交付原件仍按验收合同留存。隔离验收可清理专用可重建临时文件，再由新进程复核持久池中的状态及字节，不使用实际用户池。
+三端共用的原件及回执写入工具在成功和异常路径自行回收本次写入的临时文件。验收下载与解压副本由创建者用专用临时目录托管，完整验收日志和交付证据存放在目录外。收口只消费本请求已核实的临时观察批次。没有待回收状态时报告 `cleanup.status=skipped` 和零个删除文件。手工快照清理继续复核登记、当前收口和引用；隔离验收使用专用任务池。
 
 ## 验证与证据
 

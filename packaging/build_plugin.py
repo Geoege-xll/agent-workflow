@@ -136,15 +136,12 @@ MAINTENANCE_INVOCATIONS = {"codex": "$" + PLUGIN_NAME + ":" + CONFIG_SKILL,
 HOST_RESOURCE_TARGETS = {
     "codex": {CODEX_NATIVE_CONTEXT: "identity", "skills/" + CONFIG_SKILL + "/agents/openai.yaml": "identity",
               "hooks/hooks.json": "identity", "hooks/session_start.py": "identity",
-              "hooks/result_closeout.py": "identity", "hooks/native_event.py": "identity",
-              "hooks/write_guard.py": "identity", "hooks/guard_command.py": "identity"},
+              "hooks/result_closeout.py": "identity"},
     "claude": {"agents/pm.md": "main-session-entry", "settings.json": "identity", "hooks/hooks.json": "identity"},
-    "antigravity": {"hooks.json": "identity", "hooks/write_guard.py": "identity",
-                    "hooks/guard_command.py": "identity", "rules/AGENTS.md": "main-session-rules",
+    "antigravity": {"rules/AGENTS.md": "main-session-rules",
                     "lib/hosts/antigravity_dispatch.py": "identity", "lib/hosts/antigravity_handoff.py": "identity"},
 }
 HOST_FIXED_RESOURCE_SOURCES = {
-    "hooks/guard_command.py": "plugins/antigravity/guard_command.py",
     "skills/" + CONFIG_SKILL + "/agents/openai.yaml": MAINTENANCE_CODEX_POLICY,
     "rules/AGENTS.md": "plugins/main-session-context.md",
     # 只有 AGY 配置可映射原生日志与项目内交接策略；其它端仅装配共同合同。

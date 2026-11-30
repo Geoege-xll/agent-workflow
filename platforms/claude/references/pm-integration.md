@@ -29,58 +29,19 @@ Read paths and limits from the selected project adapter. ProjectProfile is routi
 write authority. Each task pack fixes current facts, `owned_paths`, reads/Skills, dependencies,
 acceptance, and commands.
 
-### 跨项目复用 Claude Auto 的来源说明（可选）
-
-已安装并启用插件的用户可从任一已信任项目进入工作流。希望向 Claude Auto 长期说明插件来源时，
-由用户在自己的 `~/.claude/settings.json` 配置一次。分类器忽略项目内 `.claude/settings.json`
-和 `.claude/settings.local.json` 的 `autoMode`。可将下列来源描述追加到现有
-`autoMode.environment`，保留已有条目和其它字段。新建数组时包含一次 `"$defaults"`
-以继承默认环境；若用户已自定义默认项的取舍，保留其原有选择。插件不代写此设置。
-
-```json
-{
-  "autoMode": {
-    "environment": [
-      "$defaults",
-      "本机已安装的 xy-workflow 插件来源为 https://github.com/Geoege-xll/agent-workflow 。此说明仅涉及从该安装版本已核实的物理根运行本地工作流校验、读取当前派发身份的偏好，以及在当前项目和请求范围内读取或写入任务记录。"
-    ]
-  }
-}
-```
-
-保存后在任一项目运行 `claude auto-mode config`，核对有效的 `environment` 中同时出现
-该条目和原有条目。此项向分类器描述来源；宿主仍按每次操作执行 ask、deny 和组织策略，
-用户仍可能看到提示。[Claude Auto 官方配置说明](https://code.claude.com/docs/en/auto-mode-config#where-the-classifier-reads-configuration)
-
 ### 核对已安装的可执行来源
 
-宿主已通过 qualified Skill 交付的静态正文直接阅读。首次确需运行包内 helper（含解释器选择器和
-资源定位命令）时，先用当前 Claude 配置、当前项目的官方只读登记关联以下事实。当前会话已完整
-掌握这些事实时直接复用；需要补证时只查询缺少的一项。
+从 Claude 已加载的 qualified Skill 或 Agent 确认来源、版本与物理插件根。同一会话可复用已确认的身份。宿主交付的静态正文可直接阅读；业务需要包内 helper 时，从同一物理根调用，沿用宿主沙箱、审批及已经返回的权限结果。
 
-For the stable Git installation, use the following registration checks.
+需要核对安装登记时，使用 `claude plugin list --json` 的已启用项、`installPath` 与 `version`，并用 `claude plugin marketplace list --json` 核对该市场。正式 `xy-workflow@xy-workflow` 的市场为 `https://github.com/Geoege-xll/agent-workflow.git` 的 `plugins-claude-stable` 分支。本机目录安装 `xy-workflow@xy-workflow-local` 核对对应目录市场。遇到同名来源歧义、`--plugin-dir` 与预期登记混用，或物理路径、版本不一致时，先核实本次实际加载项。原生拒绝仍约束对应操作。
 
-1. 用 `claude plugin marketplace list --json` 确认唯一的 `xy-workflow` 市场为 Git 来源，
-   URL 为 `https://github.com/Geoege-xll/agent-workflow.git`，ref 为 `plugins-claude-stable`。
-2. 用 `claude plugin list --json` 核对用户范围已启用的 `xy-workflow@xy-workflow`，
-   取其 `installPath` 与 `version`。把登记的物理路径、版本与本会话宿主实际载入项的根、
-   版本逐项对应（原生 Skill 的 Base directory 可定位根）。当前载入来源必须能唯一对应这条安装记录。
+### 维护者验收本机候选
 
-For a maintainer-pinned macOS test installation of `xy-workflow@xy-workflow-local`, follow
-[the local candidate receipt](candidate-receipt.md#read-the-current-candidate-receipt) before the first
-packaged operation. This branch uses the host-loaded component, current official registrations and
-a separate maintenance receipt. The ZIP verifier runs only during an authorized installation or
-update. An older RC2 session whose external verifier was denied keeps that denial. Resume candidate
-testing in a fresh session after an authorized maintenance update. Stop the affected operation on
-missing or stale proof, an unsupported system query, or a host denial.
-
-仅在对应成功后从该物理根运行所需命令，使用带引号的实际绝对路径，使宿主能辨认此次具体操作。
-包内自述、缓存目录名、Shell 变量或用户的来源说明均不能代替官方登记。遇到 `--plugin-dir` /
-inline 加载、同名来源歧义、链接到其他载荷或路径、版本不一致时，报告实际差异并停止相关执行。
-正式 Git 安装可复用当前会话同一配置、载入来源、根和版本的结果。来源发生变化或恢复时证据缺失，再核对正式登记。本机候选按维护收据的有效条件处理。
-普通注册查询受宿主权限约束；若该查询或包内操作已被拒绝，沿用下节的拒绝结果。
+维护人员需要证明某个冻结 ZIP 与实际安装一致时，可在获准的安装或验收任务中独立核对载荷，并记录宿主实际登记、版本与物理路径。[本机候选来源回执](candidate-receipt.md#read-the-current-candidate-receipt)
 
 ### 当前会话遇到工具权限拒绝
+
+Claude Code 管理文件、Shell 和其他原生工具的授权、沙箱及审批。插件只在自己的派发和验收操作中核对任务记录。随包的 `PostToolUse` 和 `Stop` 用于观察已登记任务的原生结果。
 
 仅在 Claude 实际拒绝本次必需操作时，暂停受影响的步骤。在原会话一次说明当前项目的物理路径、
 插件来源仓库与安装版本（未核实的项目标为未知），以及拒绝的操作和本任务已确定要用的具体
@@ -283,6 +244,5 @@ Use the host-discovered plugin-qualified Skill and Agent names. Check actual inv
 调用 `claude-observation` 并提供相同项目、PM、请求、原件和任务，取得本批原生凭据引用。后台流程同时保留启动、原始通知和最新库存三个摘要。
 把返回的 `native_evidence` 和 `claude_completion` 与同一计划的 `agent_ref`、
 `preservation` 及 `outcome: completed` 写入现有终态观察，再调用 `finish-closeout`。
-若已看到后续运行、清单更改或没有原生回执，继续保留现场。实际删除前在同一登记锁内复核并一次性
-消费库存。自动清理开始后，旧批次可作历史证据，恢复操作须由 PM 按现有人工快照路线核对实际占用。
+若已看到后续运行、清单更改或没有原生回执，继续保留现场。在同一登记锁内复核后消费本请求的一次性观察状态，历史凭据继续保留。收口保留请求 scratch；需要手动清理时，由 PM 按现有预览与确认流程核对实际占用。
 根据回包分别报告原生结果与清理状态。

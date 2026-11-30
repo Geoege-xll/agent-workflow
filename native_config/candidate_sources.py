@@ -23,6 +23,13 @@ LOCAL_ID = NAME + "@" + MARKET
 STABLE_ID = NAME + "@" + IDENTITY["marketplaces"]["stable"]
 MANIFESTS = {host: "." + host + "-plugin/plugin.json" for host in HOSTS}
 MARKETS = {"codex": ".agents/plugins/marketplace.json", "claude": ".claude-plugin/marketplace.json"}
+HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": ("PostToolUse", "Stop"), "antigravity": ()}
+HOOK_FILE = "hooks/hooks.json"
+RETIRED_HOOK_FILES = {
+    "codex": ("hooks/write_guard.py", "hooks/guard_command.py", "hooks/native_event.py"),
+    "claude": (),
+    "antigravity": ("hooks.json", "hooks/write_guard.py", "hooks/guard_command.py"),
+}
 LIMIT = 128 * 1024 * 1024
 
 
@@ -76,6 +83,34 @@ def market_entry(host):
     return {"name": NAME, "source": {"source": "local", "path": "./plugins/" + NAME},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Productivity"}
+
+
+def checked_hooks(host, plugin):
+    """返回预览需要的观察 Hook 声明。Antigravity 使用空集。"""
+    if set(RETIRED_HOOK_FILES[host]).intersection(plugin):
+        raise ConfigError(host + " 候选含已撤下的 Hook 资源")
+    expected = HOOK_EVENTS[host]
+    if not expected:
+        if any(name.startswith("hooks/") for name in plugin):
+            raise ConfigError(host + " 候选含未声明的 Hook 资源")
+        return {}
+    if HOOK_FILE not in plugin:
+        raise ConfigError(host + " 缺少冻结的宿主 Hook 声明")
+    declaration = unique_json(plugin[HOOK_FILE][0])
+    events = declaration.get("hooks") if isinstance(declaration, dict) else None
+    if not isinstance(events, dict) or set(events) != set(expected):
+        raise ConfigError(host + " 声明的 Hook 事件不匹配")
+    # 此处只核验宿主事件的观察范围。完整动作与仓库源的比对由候选登记器完成。
+    for event, groups in events.items():
+        if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+            raise ConfigError(host + " 宿主 Hook 声明必须有唯一动作组")
+        group = groups[0]
+        actions = group.get("hooks")
+        if not isinstance(actions, list) or len(actions) != 1 or not isinstance(actions[0], dict):
+            raise ConfigError(host + " 宿主 Hook 声明必须有唯一观察动作")
+        if event == "PostToolUse" and group.get("matcher") != "^(Agent|Task)$":
+            raise ConfigError("Claude PostToolUse 仅观察 Agent 和 Task 的结果")
+    return {HOOK_FILE: plugin[HOOK_FILE]}
 
 
 def validate_host(host, version, plugin, local):
@@ -169,6 +204,5 @@ def load(root, pin):
                     "artifact_matches_candidate": bool(artifact["sha256"])}):
             raise ConfigError(host + " 维护组件与冻结清单不一致")
         # 预览只需声明；逐端释放其他已校验的 ZIP 正文，避免三端载荷同时驻留。
-        hook = "hooks.json" if host == "antigravity" else "hooks/hooks.json"
-        result[host] = {name: plugin[name] for name in (MANIFESTS[host], hook)}
+        result[host] = {MANIFESTS[host]: plugin[MANIFESTS[host]], **checked_hooks(host, plugin)}
     return result, manifest

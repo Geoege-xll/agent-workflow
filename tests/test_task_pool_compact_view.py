@@ -3,7 +3,6 @@
 import hashlib
 import json
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +11,6 @@ from unittest import mock
 from uuid import uuid4
 
 from lib import task_pool
-from tests import test_plugin_task_pool as guard_fixture
 from tests.test_dispatch_admission import plugin_helper
 from tests.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.test_task_graph_init import ADAPTER
@@ -110,8 +108,15 @@ class CompactPoolViewTest(unittest.TestCase):
                 registered_full = self.pool(host, "view", *CAPACITY)
 
                 first_path = scratch / "first.json"
+                unrelated = scratch / ".receipt-unknown"
+                unrelated.write_bytes(b"owned by another operation")
                 first = self.compact(host, request, first_path, *CAPACITY)
                 self._assert_receipt(first, first_path, registered_full)
+                self.assertEqual({unrelated, first_path}, set(scratch.iterdir()))
+                self.pool(host, "view", "--display", "concise", "--request-id", request,
+                          "--receipt", first_path, *CAPACITY, code=2)
+                self.assertEqual({unrelated, first_path}, set(scratch.iterdir()))
+                self.assertEqual(b"owned by another operation", unrelated.read_bytes())
                 self.assertEqual("observed", first["status"])
                 self.assertEqual({"host": host, "host_available_subagents": 1}, first["scope"])
                 self.assertEqual(0, first["admission"]["remaining_subagent_slots"])
@@ -369,40 +374,17 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertNotEqual(before["fingerprint"], after["fingerprint"])
         self.assertEqual(before["tasks"], after["tasks"])
 
-    def test_native_write_guards_allow_only_scoped_compact_receipts(self):
-        fixture = guard_fixture.PackagedTaskPoolTest()
-        fixture.plugins, fixture.project = self.packages, self.project
-        fixture.workspace, fixture.env = self.workspace, self.env
-        outside = self.workspace / "outside.json"
-        for host in ("codex", "antigravity"):
+    def test_packaged_status_receipt_stays_in_registered_request_scratch(self):
+        for host in self.packages:
             with self.subTest(host=host):
-                plugin = self.packages[host]
-                request = f"{host}-guard"
+                request = f"{host}-receipt"
                 receipt = self.scratch(host, request) / "view.json"
-                if host == "codex":
-                    pm_id = "codex:main-session"
-                    transcript = fixture.codex_rollout("main-session")
-                else:
-                    pm_id = f"antigravity:{self.uuids[host]}"
-                    transcript = fixture.agy_log(str(self.uuids[host]), {
-                        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
-                    })
-                self._write_register(host, self.project / f"{request}.json", request, pm_id=pm_id)
-                prefix = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                          str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project),
-                          POOL, "status", "--root", str(self.project), "--pm-id", pm_id,
-                          "--display", "concise", "--request-id", request,
-                          "--known-fingerprint", "0" * 64, "--receipt"]
-                for path, decision in ((receipt, "allow"), (outside, "deny")):
-                    command = shlex.join([*prefix, str(path)])
-                    if host == "codex":
-                        actual = fixture.codex_hook(transcript, "Bash", command)
-                    else:
-                        actual = fixture.hook_decision(transcript, "run_command",
-                                                       {"CommandLine": command, "Cwd": str(self.project)})
-                    self.assertEqual(decision, actual)
-                result = self.compact(host, request, receipt, "--known-fingerprint", "0" * 64,
-                                      pm_id=pm_id, action="status")
+                self._write_register(host, self.project / f"{request}.json", request)
+                outside = self.workspace / f"{host}-outside.json"
+                error = self.pool(host, "status", "--display", "concise", "--request-id", request,
+                                  "--receipt", outside, code=2)
+                self.assertIn("scratch", json.loads(error)["error"])
+                self.assertFalse(outside.exists())
+                result = self.compact(host, request, receipt, "--known-fingerprint", "0" * 64, action="status")
                 self.assertEqual("observed", result["status"])
                 self.assertTrue(receipt.is_file())
-        self.assertFalse(outside.exists())

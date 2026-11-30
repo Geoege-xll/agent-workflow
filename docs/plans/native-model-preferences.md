@@ -213,3 +213,7 @@ alpha.8 首轮 CI 的两项夹具遗漏、alpha.9 历史库存／当前 ABI 混�
 必要原始材料仍位于 `dist/evidence/local-plugin-audit/`、`dist/evidence/native-model-preferences/` 与上述配置工作台证据区；本轮不删除或移动它们。alpha.9 整体交付证据归档为 `dist/evidence/native-model-preferences/alpha9-delivery-evidence.zip`，SHA `0b54c161dc9681fba8f341765dbe989d776eef863619cc4282ccb61690a9cacf`。
 
 此前已跟踪正文整理的完整历史、原实施次序和原始证据索引可从[整理前 Git 原文](https://github.com/Geoege-xll/agent-workflow/blob/f63a98bedd9613dbfcf35dd5bbd97253f26f8c56/docs/plans/native-model-preferences.md)恢复。
+
+## 下版配置工作台的手动深度清理
+
+用户希望在下版工作台手动发起跨项目或历史临时资源扫描，查看归属、占用、须保留的记录及证据后再选择清理。本版只处理当前操作独占的临时副本和当前请求已消费的临时状态。详见[收口合同](../../platforms/shared/skills/xy-workflow/references/closeout.md)。

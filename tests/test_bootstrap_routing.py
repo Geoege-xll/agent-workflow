@@ -1,12 +1,7 @@
 """验证实际插件的主会话、业务资源与宿主调度入口之间的合同。"""
 
-import json
-import os
 import posixpath
 import re
-import shutil
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,42 +15,13 @@ PACK = Path(__file__).resolve().parents[1]
 
 
 class PluginRoutingTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("claude"), "需要本机 Claude CLI 读取有效的 Auto 配置")
-    def test_claude_auto_example_reuses_user_source_across_projects(self):
-        # 用官方配置查询直接消费面向用户的示例。配置、两个项目和工作目录均在临时
-        # 范围；无需启动模型、使用用户凭证或写入任何真实用户与项目设置。
-        page = (PACK / HOST_INTEGRATIONS["claude"]).read_text(encoding="utf-8")
-        example = json.loads(re.search(r"```json\n(.+?)\n```", page, re.S).group(1))
-        entries = example["autoMode"]["environment"]
-        self.assertEqual(["$defaults"], entries[:1])
-        self.assertEqual(1, len(entries[1:]))
-        self.assertIn("https://github.com/Geoege-xll/agent-workflow", entries[1])
-        with tempfile.TemporaryDirectory(prefix="xy-claude-auto-") as temporary:
-            root = Path(temporary)
-            config = root / "user"
-            config.mkdir()
-            env = {"PATH": os.environ["PATH"], "CLAUDE_CONFIG_DIR": str(config),
-                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-
-            def effective(directory):
-                result = subprocess.run(["claude", "auto-mode", "config"], cwd=directory, env=env,
-                                        capture_output=True, text=True, timeout=15)
-                self.assertEqual(0, result.returncode, result.stderr)
-                return json.loads(result.stdout)
-
-            defaults = effective(root)
-            # 先模拟用户已有的环境条目，再按文档仅追加一条来源，保留系统默认。
-            entries.insert(1, "Existing personal environment entry")
-            (config / "settings.json").write_text(json.dumps(example), encoding="utf-8")
-            for name in ("one", "two"):
-                project = root / name
-                (project / ".claude").mkdir(parents=True)
-                local = {"autoMode": {"environment": ["project-local marker"]}}
-                (project / ".claude/settings.local.json").write_text(json.dumps(local), encoding="utf-8")
-                result = effective(project)
-                self.assertEqual(defaults["environment"] + entries[1:], result["environment"])
-                for key in ("allow", "soft_deny", "hard_deny"):
-                    self.assertEqual(defaults[key], result[key])
+    def test_claude_installation_leaves_auto_configuration_to_the_host(self):
+        for entry in ("plugins/INSTALL.md", HOST_INTEGRATIONS["claude"]):
+            with self.subTest(entry=entry):
+                guide = (PACK / entry).read_text(encoding="utf-8")
+                self.assertNotIn("--configure-source", guide)
+                self.assertNotIn('"$defaults"', guide)
+                self.assertNotIn("auto-mode config", guide)
 
     def test_first_claude_helper_links_to_the_official_install_receipts(self):
         # 真实模型先取通用包适配，再决定是否调用解释器。只在权限拒绝这一节补说明，

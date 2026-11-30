@@ -260,11 +260,15 @@ class ClaudeCandidateSourceTest(unittest.TestCase):
 
 
 class CandidateCLIArgumentsTest(unittest.TestCase):
-    def test_packaged_business_adapter_uses_the_read_only_os_operations(self):
+    def test_optional_candidate_acceptance_keeps_os_proof_in_maintenance(self):
         # 核对实际随 Claude 插件装配的文档与系统命令；该检查本身不能证明模型完成了派发。
         refs = SCRIPT.parents[1] / "platforms/claude/references"
         entry = (refs / "pm-integration.md").read_text()
-        self.assertIn("candidate-receipt.md#read-the-current-candidate-receipt", entry)
+        operations, review = entry.split("### 维护者验收本机候选", 1)
+        self.assertIn("installPath", operations)
+        self.assertIn("xy-workflow@xy-workflow-local", operations)
+        self.assertNotIn("candidate-receipt.md", operations)
+        self.assertIn("candidate-receipt.md#read-the-current-candidate-receipt", review)
         contract = (refs / "candidate-receipt.md").read_text().partition("## 安装或更新候选")[0]
         for fact in ("system.init.plugins[]", "readFromFolder", "installPath", "expires_at", "metadata_sha256",
                      "kern.bootsessionuuid", "receipt id", "mtree -P -x -f", "apfs.util -S"):

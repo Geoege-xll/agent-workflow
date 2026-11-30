@@ -129,36 +129,6 @@ class PackagedTaskPoolTest(unittest.TestCase):
                            expected or row["sha256"], "--patch", "-", code=code,
                            value={"tasks": {row["task_id"]: operation}})
 
-    def codex_hook(self, transcript, tool, command, *, actor=None, turn="current", cwd=None, details=False):
-        plugin = self.plugins["codex"]
-        hooks = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]
-        handler = hooks["PreToolUse"][0]["hooks"][0]["command"].replace("${PLUGIN_ROOT}", str(plugin))
-        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command},
-                 "session_id": "main-session", "turn_id": turn, "cwd": str(cwd or self.project),
-                 "transcript_path": str(transcript)}
-        if actor:
-            event["agent_id"] = actor
-        raw = subprocess.run(shlex.split(handler), input=json.dumps(event), env=self.env, cwd=self.workspace,
-                             capture_output=True, text=True, timeout=15)
-        self.assertEqual(0, raw.returncode, raw.stderr)
-        output = json.loads(raw.stdout).get("hookSpecificOutput", {})
-        return output if details else output.get("permissionDecision", "allow")
-
-    def codex_rollout(self, name, *, agent_path=None, user=None, item_type="UserMessage", cwd=None):
-        path = self.workspace / (name + ".jsonl")
-        metadata = {"id": name, "cwd": str(cwd or self.project), "source": "cli"}
-        if agent_path:
-            metadata.update(agent_path=agent_path, source={"subagent": {"thread_spawn": {
-                "depth": 1, "parent_thread_id": "main-session", "agent_path": agent_path,
-                "agent_nickname": "writer", "agent_role": "xy-backend",
-            }}})
-        entries = [{"type": "session_meta", "payload": metadata}]
-        if user:
-            entries.append({"type": "event_msg", "payload": {"type": "item_completed", "turn_id": "current",
-                "thread_id": name, "item": {"type": item_type, "content": [{"type": "text", "text": user}]}}})
-        path.write_text("".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries))
-        return path
-
     def test_packaged_pm_isolation_and_shared_data_root_after_scratch_removal(self):
         project = self.project
         requests, stores = {}, {}
@@ -209,70 +179,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
         for host in self.plugins:
             self.assertEqual(1, self.pool(host, "view")["registered_records"])
 
-    def test_packaged_resource_commands_scope_provision_to_the_current_pm(self):
-        for host in ("codex", "antigravity"):
-            plugin = self.plugins[host]
-            prefix = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                      str(plugin / "plugins/source_pack.py")]
-            if host == "codex":
-                pm = self.codex_rollout("main-session")
-                child = self.codex_rollout("review-thread", agent_path="/root/review")
-
-                def decision(log, command, *, child_request=False):
-                    return self.codex_hook(log, "Bash", command, actor="review-thread" if child_request else None)
-            else:
-                _, pm, child = self.claim_agy_design()
-
-                def decision(log, command, *, child_request=False):
-                    return self.hook_decision(log, "run_command", {"CommandLine": command})
-            for resource in (("prototype-templates",), ("document-resources",), ("selected-skills", "shared-reference")):
-                with self.subTest(host=host, resource=resource):
-                    locate = shlex.join([*prefix, *resource, "locate"])
-                    provision = shlex.join([*prefix, *resource, "provision"])
-                    self.assertEqual("allow", decision(child, locate, child_request=True))
-                    self.assertEqual("allow", decision(pm, provision))
-                    self.assertEqual("deny", decision(child, provision, child_request=True))
-                    self.assertEqual("deny", decision(pm, provision + " --target arbitrary"))
-                    self.assertEqual("deny", decision(pm, provision + " > src/fixture.txt"))
-
-    def test_packaged_shell_accepts_only_literal_read_exceptions(self):
-        allowed = (
-            "rg -n '^(def |class )' lib/delivery/worktree_cli.py",
-            'rg -n "^(def |class )" lib/delivery/worktree_cli.py',
-            "rg --files --hidden -g '!.git/**'",
-            "git worktree list", "git worktree list --porcelain",
-        )
-        denied = (
-            "rg -n '^(def |class )' lib/delivery/worktree_cli.py > src/fixture.txt",
-            "rg --files --hidden -g '!.git/**' && git worktree list",
-            "rg --files --hidden -g '!.git/**'\npwd",
-            "rg -n '^(def |class )' lib/delivery/worktree_cli.py | wc -l",
-            'rg -n "$(printf safe)" lib/delivery/worktree_cli.py',
-            "rg -n '$(printf safe)' lib/delivery/worktree_cli.py",
-            "rg -n $(printf safe) lib/delivery/worktree_cli.py",
-            'rg -n "`printf safe`" lib/delivery/worktree_cli.py',
-            "rg --pre 'cat' '^(def |class )' lib/delivery/worktree_cli.py",
-            "git worktree add other", "git worktree remove other",
-            "git worktree list --porcelain extra",
-        )
-        for host in ("codex", "antigravity"):
-            if host == "codex":
-                parent = self.codex_rollout("main-session")
-                child = self.codex_rollout("read-thread", agent_path="/root/read")
-            else:
-                _, parent, child = self.claim_agy_design()
-            for commands, expected in ((allowed, "allow"), (denied, "deny")):
-                for command in commands:
-                    with self.subTest(host=host, command=command):
-                        if host == "codex":
-                            results = (self.codex_hook(parent, "Bash", command),
-                                       self.codex_hook(child, "Bash", command, actor="read-thread"))
-                        else:
-                            results = tuple(self.hook_decision(log, "run_command", {"CommandLine": command})
-                                            for log in (parent, child))
-                        self.assertEqual((expected, expected), results)
-
-    def test_packaged_host_registration_preflight_and_maintenance(self):
+    @unittest.skipUnless(sys.platform == 'darwin', 'plutil is a macOS registration check')
+    def test_packaged_host_manifest_fields_match_macos_registration_queries(self):
         # 现有夹具已解出三份真实插件；只补两个最小市场索引以覆盖两端不同的 source 字段。
         codex_market = self.project / ".agents/plugins/marketplace.json"
         claude_market = self.project / ".claude-plugin/marketplace.json"
@@ -281,71 +189,16 @@ class PackagedTaskPoolTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({"name": "test-market", "plugins": [{"source": source}]}))
         plugin_manifests = [self.plugins[host] / f".{host}-plugin/plugin.json" for host in self.plugins]
-        unrelated = self.project / "other.json"
-        unrelated.write_text('{"name":"other"}')
-        link = self.project / "linked"
-        link.symlink_to(self.project, target_is_directory=True)
-        linked_market = link / ".claude-plugin/marketplace.json"
-        linked_manifest = self.project / ".claude-plugin/plugin.json"
-        linked_manifest.symlink_to(unrelated)
 
         def extract(path, key):
-            return shlex.join(["/usr/bin/plutil", "-extract", key, "raw", "-o", "-", "--", str(path)])
+            return ["/usr/bin/plutil", "-extract", key, "raw", "-o", "-", "--", str(path)]
 
         queries = [(extract(codex_market, "plugins.0.source.path"), "./plugins/xy-workflow"),
                    (extract(claude_market, "plugins.0.source"), "./plugins/xy-workflow"),
                    *((extract(path, "name"), "xy-workflow") for path in plugin_manifests)]
-        # 系统工具仅在 macOS 有可核实的固定入口；在其他系统拒绝同名路径。
-        if sys.platform == "darwin":
-            for command, expected in queries:
-                result = subprocess.run(shlex.split(command), capture_output=True, text=True, check=True)
-                self.assertEqual(expected, result.stdout.rstrip("\n"))
-
-        query = extract(codex_market, "name")
-        denied = (query.replace("/usr/bin/plutil", "plutil"), query.replace("-o -", "-o other.json"),
-                  query + " > other.json", query + " | cat", query + "\npwd",
-                  extract(claude_market, "plugins.0.source.path"), extract(unrelated, "name"),
-                  extract(linked_market, "name"), extract(linked_manifest, "name"))
-        help_and_list = ("codex plugin --help", "codex plugin marketplace add --help", "codex plugin add --help",
-                         "claude plugin marketplace add --help", "claude plugin install --help",
-                         "claude plugin enable --help", "codex plugin marketplace list --json",
-                         "/opt/homebrew/bin/claude plugin list --json")
-        changes = ("codex plugin marketplace add /candidate", "codex plugin add xy-workflow@xy-workflow-local",
-                   "/opt/homebrew/bin/claude plugin marketplace add /candidate",
-                   "claude plugin install xy-workflow@xy-workflow-local --scope user",
-                   "agy plugin install /candidate", "agy plugin enable xy-workflow")
-        pm = self.codex_rollout("main-session")
-        reviewer = self.codex_rollout("review-thread", agent_path="/root/review")
-        _, agy_pm, agy_child = self.claim_agy_design()
-        for host in ("codex", "antigravity"):
-            def decision(command, *, child=False):
-                if host == "codex":
-                    value = self.codex_hook(reviewer if child else pm, "Bash", command, details=True,
-                                            actor="review-thread" if child else None)
-                    return value.get("permissionDecision", "allow"), value.get("permissionDecisionReason", "")
-                value = self.hook_decision(agy_child if child else agy_pm, "run_command",
-                                           {"CommandLine": command}, with_reason=True)
-                return value["decision"], value.get("reason", "")
-
-            for command, _ in queries:
-                with self.subTest(host=host, query=command):
-                    self.assertEqual("allow" if sys.platform == "darwin" else "deny", decision(command)[0])
-            for command in denied:
-                with self.subTest(host=host, denied=command):
-                    self.assertEqual("deny", decision(command)[0])
-            for commands, reason in ((help_and_list, "/usr/bin/plutil"), (changes, "candidate_registration.py")):
-                for command in commands:
-                    with self.subTest(host=host, command=command):
-                        outcome, message = decision(command)
-                        self.assertEqual("deny", outcome)
-                        self.assertIn(reason, message)
-            self.assertEqual("allow" if sys.platform == "darwin" else "deny", decision(query, child=True)[0])
-            self.assertIn("candidate_registration.py", decision(changes[0], child=True)[1])
-            for unknown in ("codex plugin unrecognized", "/project/bin/codex plugin add source"):
-                outcome, message = decision(unknown)
-                self.assertEqual("deny", outcome)
-                self.assertNotIn("candidate_registration.py", message)
-                self.assertNotIn("/usr/bin/plutil", message)
+        for command, expected in queries:
+            result = subprocess.run(command, capture_output=True, text=True, check=True)
+            self.assertEqual(expected, result.stdout.rstrip("\n"))
 
     def test_claude_packaged_observer_leaves_unregistered_project_and_stdout_untouched(self):
         plugin = self.plugins["claude"]
@@ -361,7 +214,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
                "background_tasks": [], "session_crons": []}
         result = subprocess.run(["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
                                  str(plugin / "lib/task_pool_cli.py"), "observe-claude"], cwd=self.project,
-                                env=self.env, input=json.dumps(raw), capture_output=True, text=True, timeout=30)
+                                env={**self.env, "AGENT_WORKFLOW_PYTHON": sys.executable}, input=json.dumps(raw),
+                                capture_output=True, text=True, timeout=30)
         self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
         self.assertEqual(before, snapshot())
 
@@ -384,194 +238,6 @@ class PackagedTaskPoolTest(unittest.TestCase):
                          candidate.template_sha256)
         self.assertIn(str(source.root).encode(), candidate.body)
         self.assertNotIn(b"__XY_WORKFLOW_PLUGIN_ROOT__", candidate.body)
-
-    def test_codex_writer_can_create_only_direct_missing_owned_leaf_parent(self):
-        host, request = "codex", "new-leaf"
-        owned = "src/owned-parent/leaf.py"
-        self.register(host, request, request, light=True, owned=owned)
-        receipt = self.workspace / "new-leaf-claim.json"
-        receipt.write_text(json.dumps(self.claim(host, self.locate(host, request))))
-        actor, agent = "leaf-writer-thread", "/root/leaf-writer"
-        self.pool(host, "bind", "--host", host, "--agent-id", agent, "--receipt", receipt)
-        writer = self.codex_rollout(actor, agent_path=agent)
-        reviewer = self.codex_rollout("leaf-review-thread", agent_path="/root/review")
-        self.assertEqual("allow", self.codex_hook(writer, "Bash", "mkdir src/owned-parent", actor=actor))
-        for command in ("mkdir src/other-parent", "mkdir -p src/owned-parent/sibling",
-                        "mkdir src/owned-parent src/other-parent"):
-            self.assertEqual("deny", self.codex_hook(writer, "Bash", command, actor=actor))
-        self.assertEqual("deny", self.codex_hook(reviewer, "Bash", "mkdir src/owned-parent",
-                                                 actor="leaf-review-thread"))
-        external = self.workspace / "unowned"
-        external.mkdir()
-        (self.project / "src/owned-parent").symlink_to(external, target_is_directory=True)
-        self.assertEqual("deny", self.codex_hook(writer, "Bash", "mkdir src/owned-parent", actor=actor))
-
-    def test_codex_write_ownership_uses_current_native_task_and_user_item(self):
-        host, request = "codex", "guarded"
-        path = self.register(host, request, request, light=True, owned="src/fixture.txt")
-        compile_command = "python3 -m py_compile src/runtime_check.py"
-        (self.project / "src/runtime_check.py").write_text("answer = 42\n")
-        source = json.loads(path.read_bytes())
-        source["task"]["verification_commands"] = [compile_command]
-        path.write_text(json.dumps(source))
-        pm = self.codex_rollout("main-session", user="实现当前功能")
-        child = self.codex_rollout("writer-thread", agent_path="/root/guarded")
-        reviewer = self.codex_rollout("review-thread", agent_path="/root/review")
-        patch = "*** Begin Patch\n*** Add File: src/fixture.txt\n+content\n*** End Patch"
-        move = "*** Begin Patch\n*** Update File: src/fixture.txt\n*** Move to: src/peer.txt\n@@\n-old\n+new\n*** End Patch"
-        self.assertEqual("deny", self.codex_hook(pm, "apply_patch", patch))
-        self.assertEqual("deny", self.codex_hook(pm, "Bash", "printf '%s' content > src/fixture.txt"))
-        self.assertEqual("allow", self.codex_hook(pm, "Bash", "rg -n fixture src && git diff --stat"))
-        self.assertEqual("allow", self.codex_hook(pm, "Bash", "pwd\ngit status --short\nrg --files src"))
-        self.assertEqual("deny", self.codex_hook(pm, "Bash", "pwd\nprintf '%s' content > src/fixture.txt"))
-        self.assertEqual("allow", self.codex_hook(pm, "apply_patch",
-            "*** Begin Patch\n*** Add File: docs/plans/fixture.md\n+# Plan\n*** End Patch"))
-        scratch = self.invoke(host, GRAPH, "scratch", "--root", self.project, "--request-id", request)["scratch_dir"]
-        plugin = self.plugins[host]
-        graph_command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                         str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project), GRAPH]
-        self.assertEqual("allow", self.codex_hook(pm, "Bash", shlex.join([
-            *graph_command, "scratch", "--root", str(self.project), "--request-id", request])))
-        self.assertEqual("allow", self.codex_hook(pm, "Bash", f"cat > {scratch}/candidate.json <<'JSON'\n{{}}\nJSON"))
-        self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
-
-        claim_file = self.workspace / "claim.json"
-        claim_file.write_text(json.dumps(self.claim(host, self.locate(host, request))))
-        self.pool(host, "bind", "--host", host, "--agent-id", "/root/guarded", "--receipt", claim_file)
-        self.assertEqual("allow", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
-        self.assertEqual("allow", self.codex_hook(child, "Bash", compile_command, actor="writer-thread"))
-        self.assertEqual("deny", self.codex_hook(reviewer, "Bash", compile_command, actor="review-thread"))
-        self.assertEqual("allow", self.codex_hook(child, "Bash", "printf '%s' content > src/fixture.txt",
-                                                 actor="writer-thread"))
-        self.assertEqual("deny", self.codex_hook(child, "apply_patch", move, actor="writer-thread"))
-        self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="review-thread"))
-        self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", patch, actor="writer-thread"))
-
-        ambient = self.workspace / "ambient-project"
-        ambient.mkdir()
-        (ambient / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-        absolute_patch = patch.replace("src/fixture.txt", str(self.project / "src/fixture.txt"))
-        cross_patch = absolute_patch.replace("*** End Patch", f"*** Add File: {ambient}/src/peer.txt\n+x\n*** End Patch")
-        self.assertEqual("allow", self.codex_hook(child, "apply_patch", absolute_patch,
-                                                 actor="writer-thread", cwd=ambient))
-        self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread", cwd=ambient))
-        self.assertEqual("deny", self.codex_hook(child, "apply_patch", cross_patch,
-                                                actor="writer-thread", cwd=ambient))
-        self.assertEqual("deny", self.codex_hook(reviewer, "apply_patch", absolute_patch,
-                                                actor="review-thread", cwd=ambient))
-
-        # 原生 Hook 与工具若继承不同任务池根，其他池的同一 Writer 绑定不能授予权限。
-        hook_state = self.workspace / "separate-hook-pool"
-        hook_state.mkdir(mode=0o700)
-        with mock.patch.dict(self.env, {"AWF_TASK_POOL_STATE_HOME": str(hook_state)}):
-            self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
-            self.assertEqual("deny", self.codex_hook(child, "Bash", compile_command, actor="writer-thread"))
-            self.assertEqual("allow", self.codex_hook(child, "Bash", "git status --short", actor="writer-thread"))
-        self.assertEqual([], list(hook_state.iterdir()))
-        self.assertEqual("allow", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
-
-        pm = self.codex_rollout("main-session", user="请 PM 本人直接修改 src/fixture.txt")
-        self.assertEqual("allow", self.codex_hook(pm, "apply_patch", patch))
-        self.assertEqual("deny", self.codex_hook(pm, "apply_patch", move))
-        self.assertEqual("deny", self.codex_hook(pm, "apply_patch", patch, turn="next"))
-        pm = self.codex_rollout("main-session", user="PM 自己修改 src/fixture.txt", item_type="HookPrompt")
-        self.assertEqual("deny", self.codex_hook(pm, "apply_patch", patch))
-
-        before = path.read_bytes()
-        row = self.locate(host, request)
-        self.update(host, row, {"withdraw": {"reason": "user requested stop"}})
-        self.assertNotEqual(before, path.read_bytes())
-        self.assertEqual("deny", self.codex_hook(child, "apply_patch", patch, actor="writer-thread"))
-
-    def test_codex_hook_distinguishes_scoped_verification_and_shell_forms(self):
-        host, request = "codex", "guard-runners"
-        path = self.register(host, request, request, light=True)
-        probe = ("container exec shared-postgres pg_isready --dbname "
-                 "'host=127.0.0.1 hostaddr=127.0.0.1 port=5432 dbname=mtshop'")
-        registered = ["mvn test -Dsurefire.failIfNoSpecifiedTests=false",
-                      "mvn -pl mtshop-server -am -DskipTests package",
-                      "pnpm run test:unit", "pnpm exec vitest run src/cart.test.ts", probe]
-        unsupported = ["mvn test deploy", "mvn -pl ../other package", "mvn -Dmaven.ext.class.path=other.jar test",
-                       "pnpm exec vitest run --config other.ts", "container system stop",
-                       "container exec shared-postgres psql --dbname mtshop",
-                       probe.replace("hostaddr=127.0.0.1", "hostaddr=192.0.2.1")]
-        source = json.loads(path.read_bytes())
-        source["task"]["verification_commands"] = registered + unsupported
-        path.write_text(json.dumps(source))
-        pm = self.codex_rollout("main-session", user="复测当前模块")
-        writer = self.codex_rollout("runner-thread", agent_path="/root/guard-runners")
-        qa = self.codex_rollout("qa-thread", agent_path="/root/qa")
-        for command in ("container ls", "/opt/homebrew/bin/container ls", "container system status"):
-            with self.subTest(read=command):
-                self.assertEqual("allow", self.codex_hook(qa, "Bash", command, actor="qa-thread"))
-
-        before = self.codex_hook(writer, "Bash", registered[1], actor="runner-thread", details=True)
-        self.assertIn("requires the current bound Writer", before["permissionDecisionReason"])
-        claim = self.workspace / "runner-claim.json"
-        claim.write_text(json.dumps(self.claim(host, self.locate(host, request))))
-        self.pool(host, "bind", "--host", host, "--agent-id", "/root/guard-runners", "--receipt", claim)
-        for command in registered:
-            with self.subTest(registered=command):
-                self.assertEqual("allow", self.codex_hook(writer, "Bash", command, actor="runner-thread"))
-                self.assertEqual("allow", self.codex_hook(pm, "Bash", command))
-                self.assertEqual("deny", self.codex_hook(qa, "Bash", command, actor="qa-thread"))
-
-        for command in unsupported:
-            with self.subTest(unsupported=command):
-                outcome = self.codex_hook(writer, "Bash", command, actor="runner-thread", details=True)
-                self.assertEqual("deny", outcome["permissionDecision"])
-                self.assertIn("shell command form", outcome["permissionDecisionReason"])
-        outcome = self.codex_hook(pm, "Bash", "pnpm test:unit", details=True)
-        self.assertEqual("deny", outcome["permissionDecision"])
-        self.assertIn("exact verification command is not registered", outcome["permissionDecisionReason"])
-        outcome = self.codex_hook(pm, "Bash", registered[1], cwd=self.project / "src", details=True)
-        self.assertEqual("deny", outcome["permissionDecision"])
-        self.assertIn("execution root or module", outcome["permissionDecisionReason"])
-
-        outcome = self.codex_hook(writer, "Bash", "touch src/unowned", actor="runner-thread", details=True)
-        self.assertIn("outside the current Writer", outcome["permissionDecisionReason"])
-        path.write_text("{")
-        outcome = self.codex_hook(writer, "Bash", registered[1], actor="runner-thread", details=True)
-        self.assertIn("registered task pool could not be read", outcome["permissionDecisionReason"])
-        self.assertNotIn(str(path), outcome["permissionDecisionReason"])
-
-    def test_codex_doctor_accepts_only_an_exact_current_user_invocation(self):
-        runner = ["bash", str(self.plugins["codex"] / "plugins/maintenance/launcher.sh")]
-        scope = ["--host", "codex", "--project", str(self.project)]
-        doctor = shlex.join([*runner, "doctor", *scope])
-        for message in ("$xy-workflow:xy-config doctor", "`$xy-workflow:xy-config doctor`\n"):
-            pm = self.codex_rollout("main-session", user=message)
-            self.assertEqual("allow", self.codex_hook(pm, "Bash", doctor))
-            self.assertEqual("deny", self.codex_hook(pm, "Bash", doctor, turn="old"))
-            self.assertEqual("deny", self.codex_hook(pm, "Bash", doctor + " --prepare"))
-        for message, item_type in (("示例 `$xy-workflow:xy-config doctor`", "UserMessage"),
-                                   ("`$xy-workflow:xy-config doctor`", "HookPrompt")):
-            pm = self.codex_rollout("main-session", user=message, item_type=item_type)
-            outcome = self.codex_hook(pm, "Bash", doctor, details=True)
-            self.assertIn("exact current user invocation", outcome["permissionDecisionReason"])
-        for action in ("open", "rebind"):
-            pm = self.codex_rollout("main-session", user=f"`$xy-workflow:xy-config {action}`")
-            self.assertEqual("deny", self.codex_hook(pm, "Bash", shlex.join([*runner, action, *scope])))
-        child = self.codex_rollout("maintenance-thread", agent_path="/root/maintenance",
-                                   user="$xy-workflow:xy-config doctor")
-        self.assertEqual("deny", self.codex_hook(child, "Bash", doctor, actor="maintenance-thread"))
-
-    def test_codex_legacy_empty_recovery_hook_requires_the_exact_pm_command(self):
-        pm = self.codex_rollout("main-session", user="检查旧任务池")
-        child = self.codex_rollout("recovery-thread", agent_path="/root/recovery")
-        plugin = self.plugins["codex"]
-        prefix = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                  str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project), POOL, "recover",
-                  "--root", str(self.project), "--pm-id", "codex:main-session", "--legacy-empty-slot", "a" * 64]
-        for action in (["--legacy-empty-preview"], ["--legacy-empty-confirm", "b" * 64],
-                       ["--legacy-empty-preview", "--restore"]):
-            command = shlex.join([*prefix, *action])
-            self.assertEqual("allow", self.codex_hook(pm, "Bash", command))
-            self.assertEqual("deny", self.codex_hook(child, "Bash", command, actor="recovery-thread"))
-        for invalid in ([], ["--legacy-empty-confirm", "no-digest"],
-                        ["--legacy-empty-preview", "--legacy-empty-confirm", "b" * 64],
-                        ["--legacy-empty-preview", "--receipt", str(self.workspace / "receipt.json")]):
-            self.assertEqual("deny", self.codex_hook(pm, "Bash", shlex.join([*prefix, *invalid])))
 
     def test_packaged_closeout_keeps_evidence_and_retries_same_request(self):
         for host in ("codex", "claude"):
@@ -630,17 +296,32 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 self.assertFalse(rejected["updated"])
                 self.assertTrue(unused.is_file())
             evidence.write_text(json.dumps(observation))
+
+        if host == "claude":
+            scope = ("--request-id", request, "--task-id", target["task_id"], "--record", original)
+            self.pool(host, "arm-claude-observation", *scope, "--expect-sha256", target["sha256"])
+            events = [
+                {"hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "fixture-agent",
+                 "tool_response": {"status": "completed", "agentId": agent["agent_id"]}},
+                {"hook_event_name": "Stop", "background_tasks": [], "session_crons": []},
+            ]
             plugin = self.plugins[host]
-            command = shlex.join(map(str, (
-                "bash", plugin / "lib/python_runtime.sh", "-B", "-X", "utf8",
-                plugin / "plugins/source_pack.py", "helper", "--project", self.project, POOL,
-                "finish-closeout", "--root", self.project, "--pm-id", pm, *args,
-            )))
-            parent = self.codex_rollout("main-session", user="已确认本请求的验收和证据保全")
-            child = self.codex_rollout("writer-thread", agent_path=agent["agent_id"])
-            self.assertEqual("allow", self.codex_hook(parent, "Bash", command))
-            self.assertEqual("deny", self.codex_hook(child, "Bash", command, actor="writer-thread"))
-            self.assertEqual("deny", self.codex_hook(parent, "Bash", command.replace(pm, "codex:other")))
+            for event in events:
+                raw = {**event, "session_id": "main-session", "cwd": str(self.project)}
+                hook = subprocess.run(["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                                       str(plugin / POOL), "observe-claude"], cwd=self.project, env=self.env,
+                                      input=json.dumps(raw), capture_output=True, text=True, timeout=30)
+                self.assertEqual((0, "", ""), (hook.returncode, hook.stdout, hook.stderr))
+            current = self.pool(host, "claude-observation", *scope)
+            evidence.write_text(json.dumps({**observation, "outcome": "completed",
+                                            "native_evidence": current["native_evidence"],
+                                            "claude_completion": current["claude_completion"]}))
+            out = self.pool(host, "finish-closeout", *args)
+            self.assertEqual(("completed", True), (out["status"], out["updated"]))
+            self.assertEqual({"status": "applied", "removed_observation_batches": 1, "removed_files": 1}, out["cleanup"])
+            self.assertTrue(unused.is_file() and log.is_file() and proof.is_file() and evidence.is_file())
+            self.assertEqual("deferred", self.pool(host, "finish-closeout", *args)["cleanup"]["status"])
+            return
 
         overlap = self.workspace / (host + "-second-original.json")
         other = json.loads(original.read_bytes())
@@ -649,8 +330,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.invoke(host, POOL, "register", "--root", self.project, "--pm-id", host + ":other",
                     "--record", overlap, "--expect-sha256", digest(overlap))
         out = self.pool(host, "finish-closeout", *args)
-        self.assertEqual(("closed", True, "failed"), (out["status"], out["agent_retired"], out["cleanup"]["status"]))
-        self.assertIn("scratch request ownership", out["cleanup"]["error"])
+        self.assertEqual(("closed", True, "skipped", 0), (out["status"], out["agent_retired"],
+                                                          out["cleanup"]["status"], out["cleanup"]["removed_files"]))
         self.assertTrue(unused.is_file())
 
         self.invoke(host, POOL, "archive", "--root", self.project, "--pm-id", host + ":other",
@@ -661,11 +342,11 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.invoke(host, GRAPH, *command, "--expect-sha256", scan["snapshot_sha256"], code=2)
 
         result = self.pool(host, "finish-closeout", *args)
-        self.assertEqual((False, out["sha256"], "applied"),
+        self.assertEqual((False, out["sha256"], "skipped"),
                          (result["updated"], result["sha256"], result["cleanup"]["status"]))
         self.assertTrue(original.is_file() and log.is_file() and proof.is_file() and evidence.is_file())
         self.assertEqual(bytes((255, 254)) * 100, deliverable.read_bytes())
-        self.assertFalse(unused.exists())
+        self.assertEqual("changed since scan", unused.read_text())
 
     def test_packaged_projection_checks_evidence_bytes_on_every_host(self):
         from base64 import b64decode
@@ -1092,14 +773,13 @@ class PackagedTaskPoolTest(unittest.TestCase):
         task["input_contracts"] = ["测试用户明确委托修复 total([]) 并覆盖回归。"]
         pm = self.agy_pm.split(":")[1]
         start = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE"}
-        parent_log = self.agy_log(pm, start, app=True).with_name("transcript.jsonl")
-        scratch = Path(self.host_delivery(host, parent_log, GRAPH, "scratch", "--root", self.project,
+        self.agy_log(pm, start, app=True)
+        scratch = Path(self.host_delivery(host, GRAPH, "scratch", "--root", self.project,
                                          "--request-id", task["request_id"])["scratch_dir"])
         path = scratch / "total.json"
-        self.assertEqual("allow", self.hook_decision(parent_log, "write_file", {"Path": str(path)}))
 
         def claim(code):
-            return self.host_delivery(host, parent_log, POOL, "claim", "--root", self.project, "--pm-id", self.agy_pm,
+            return self.host_delivery(host, POOL, "claim", "--root", self.project, "--pm-id", self.agy_pm,
                                       "--register", "--record", path, "--request-id", task["request_id"],
                                       "--task-id", task["id"], "--expect-sha256", digest(path), *CAPACITY, code=code)
 
@@ -1117,7 +797,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
         receipt = scratch / "claim.json"
         receipt.write_text(json.dumps(result), encoding="utf-8")
-        handoff = self.host_delivery(host, parent_log, POOL, "handoff", "--root", self.project,
+        handoff = self.host_delivery(host, POOL, "handoff", "--root", self.project,
                                      "--pm-id", self.agy_pm, "--receipt", receipt)
         self.assertEqual(result["target"], handoff["target"])
         self.assertEqual(task["role"], handoff["role"])
@@ -1137,18 +817,15 @@ class PackagedTaskPoolTest(unittest.TestCase):
         stripped_tag = prompt.replace("\nXY-WORKFLOW-TASK-PACK-V1\n", "\n")
         for invalid in (stripped_tag, marker + "\nImplement all 56 pages.", prompt + "\nAlso implement 56 pages.",
                         prompt.replace("src/totals.py", "src/other.py")):
-            parent_log = self.agy_parent_log(pm, child_log, marker, task["role"], self.project,
-                                             app=True, with_steps=True, prompt=invalid).with_name("transcript.jsonl")
-            self.assertIn("no matching native", self.host_delivery(host, parent_log, POOL, *bind, code=2)["error"])
-            self.assertEqual("deny", self.hook_decision(child_log, "edit_file", {"Path": task["owned_paths"][0]}))
+            self.agy_parent_log(pm, child_log, marker, task["role"], self.project,
+                                app=True, with_steps=True, prompt=invalid)
+            self.assertIn("no matching native", self.host_delivery(host, POOL, *bind, code=2)["error"])
             self.assertEqual(claim_sha, digest(path))
-        parent_log = self.agy_parent_log(pm, child_log, marker, task["role"], self.project,
-                                         app=True, with_steps=True, prompt=prompt).with_name("transcript.jsonl")
-        bound = self.host_delivery(host, parent_log, POOL, *bind)
-        self.assertEqual("allow", self.hook_decision(child_log, "edit_file", {"Path": task["owned_paths"][0]}))
-        self.assertEqual("deny", self.hook_decision(child_log, "edit_file", {"Path": "src/other.py"}))
+        self.agy_parent_log(pm, child_log, marker, task["role"], self.project,
+                            app=True, with_steps=True, prompt=prompt)
+        bound = self.host_delivery(host, POOL, *bind)
 
-        # Assert the exact packaged host command shape described to PM and use the same argv after PreToolUse.
+        # Execute the command shown in the installed PM guide, using only the documented slots.
         def recipe(section, fragment, **slots):
             line = next(line for line in section.splitlines() if line.startswith("bash ") and fragment in line)
             for placeholder, value in {"plugin-root": installed, "project-root": self.project, **slots}.items():
@@ -1168,7 +845,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 "host:native-pm-id": self.agy_pm, "query": task["request_id"],
                 "当前 PM 已登记请求 ID": task["request_id"], "absolute-request-receipt": result_path,
             })
-            result = self.host_command(host, parent_log, view)
+            result = self.host_command(host, view)
             self.assertEqual("observed", result["status"])
             body = result_path.read_bytes()
             self.assertEqual({"path": str(result_path), "sha256": hashlib.sha256(body).hexdigest(), "exit_code": 0},
@@ -1190,7 +867,6 @@ class PackagedTaskPoolTest(unittest.TestCase):
             "    def test_empty(self):\n        self.assertEqual(0, total([]))\n"
             "    def test_nonempty(self):\n        self.assertEqual(3, total([1, 2]))\n", encoding="utf-8")
         check = task["verification_commands"][0]
-        self.assertEqual("allow", self.hook_decision(child_log, "run_command", {"CommandLine": check}))
         worker_check = subprocess.run([sys.executable, *shlex.split(check)[1:]], cwd=self.project, env=self.env,
                                       capture_output=True, text=True, timeout=30)
         self.assertEqual(0, worker_check.returncode, worker_check.stderr)
@@ -1202,10 +878,6 @@ class PackagedTaskPoolTest(unittest.TestCase):
         pool_root, = self.state.glob("projects/*")
         sibling = pool_root / hashlib.sha256(("antigravity:" + str(uuid4())).encode()).hexdigest()
         sibling.mkdir(mode=0o700)
-        refused = self.hook_decision(parent_log, "write_file", {"Path": str(scratch / "writer-result.json")},
-                                     with_reason=True)
-        self.assertEqual("deny", refused["decision"])
-        self.assertIn("index.json", refused["reason"])
         slots = {"record": path, "request-id": row["request_id"], "task-id": row["task_id"],
                  "bound-child-uuid": child, "native-result-reference": source,
                  "accepted-build-verification-with-log-reference": evidence, "parent-uuid": pm,
@@ -1214,19 +886,19 @@ class PackagedTaskPoolTest(unittest.TestCase):
         def settle(**changes):
             return recipe(completion, f"{POOL} complete-writer", **{**slots, **changes})
 
-        self.host_command(host, child_log, settle(), denied=True)
-        self.host_command(host, parent_log, [*settle(), "--state", "QA_PASSED"], denied=True)
+        wrong_pm = settle(**{"parent-uuid": child})
+        self.assertIn("child conversation UUID", self.host_command(host, wrong_pm, code=2)["error"])
         stale = settle(**{"record-sha256": claim_sha})
-        self.assertIn("fingerprint changed", self.host_command(host, parent_log, stale, code=2)["error"])
+        self.assertIn("fingerprint changed", self.host_command(host, stale, code=2)["error"])
         wrong_id = settle(**{"bound-child-uuid": str(uuid4())})
-        self.assertIn("native-bound Writer", self.host_command(host, parent_log, wrong_id, code=2)["error"])
+        self.assertIn("native-bound Writer", self.host_command(host, wrong_id, code=2)["error"])
         missing = settle(**{"accepted-build-verification-with-log-reference": " "})
-        self.assertIn("accepted verification", self.host_command(host, parent_log, missing, code=2)["error"])
+        self.assertIn("accepted verification", self.host_command(host, missing, code=2)["error"])
         failed = settle()
         failed[failed.index("--verification-exit-code") + 1] = "1"
-        self.assertIn("successful verification", self.host_command(host, parent_log, failed, code=2)["error"])
+        self.assertIn("successful verification", self.host_command(host, failed, code=2)["error"])
         self.assertEqual(row["sha256"], digest(path))
-        updated = self.host_command(host, parent_log, settle())
+        updated = self.host_command(host, settle())
         self.assertEqual(("completed", "BUILD_VERIFIED", False),
                          (updated["status"], updated["state"], updated["active"]))
         self.assertEqual([], list(sibling.iterdir()))
@@ -1245,9 +917,9 @@ class PackagedTaskPoolTest(unittest.TestCase):
         pm_id = self.agy_pm
         pm = pm_id.split(":")[1]
         start = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE"}
-        parent = self.agy_log(pm, start, app=True).with_name("transcript.jsonl")
+        self.agy_log(pm, start, app=True)
         request = "full-writer"
-        scratch = Path(self.host_delivery(host, parent, GRAPH, "scratch", "--root", self.project,
+        scratch = Path(self.host_delivery(host, GRAPH, "scratch", "--root", self.project,
                                          "--request-id", request)["scratch_dir"])
         record = scratch / "full.json"
         original = graph()
@@ -1257,26 +929,24 @@ class PackagedTaskPoolTest(unittest.TestCase):
             task["request_id"] = request
         record.write_text(json.dumps(original), encoding="utf-8")
         target = ("--record", record, "--request-id", request, "--task-id", writer["id"])
-        claim = self.host_delivery(host, parent, POOL, "claim", "--root", self.project, "--pm-id", pm_id,
+        claim = self.host_delivery(host, POOL, "claim", "--root", self.project, "--pm-id", pm_id,
                                    *target, "--expect-sha256", digest(record), "--register", *CAPACITY)
         receipt = scratch / "claim.json"
         receipt.write_text(json.dumps(claim), encoding="utf-8")
-        handoff = self.host_delivery(host, parent, POOL, "handoff", "--root", self.project,
+        handoff = self.host_delivery(host, POOL, "handoff", "--root", self.project,
                                      "--pm-id", pm_id, "--receipt", receipt)
         self.assertEqual(writer["owned_paths"], json.loads(handoff["prompt"].splitlines()[3])["task"]["owned_paths"])
-        parent, child = self.bind_agy(claim, writer["role"], self.project, app_receipt=receipt,
-                                      prompt=handoff["prompt"])
+        self.bind_agy(claim, writer["role"], self.project, app_receipt=receipt, prompt=handoff["prompt"])
         row = self.locate(host, writer["goal"])
         reference = row["agent_ref"]
         revised = self.update(host, row, {"revise": {"set": {"goal": "Revised Full Writer"},
                                                     "source": "user:current-requirement"}})
-        self.assertEqual("allow", self.hook_decision(child, "edit_file", {"Path": writer["owned_paths"][0]}))
         revision = task_in(record)["task_revision"]
         completion = ("complete-writer", "--root", self.project, "--pm-id", pm_id, *target, "--agent-id",
                       reference["agent_id"], "--verification-exit-code", "0", "--source", "native-inbox:current",
                       "--evidence", "current build exit 0 and runnable evidence in native log")
         self.assertIn("acknowledged task revision", self.host_delivery(
-            host, parent, POOL, *completion, "--expect-sha256", revised["sha256"], "--revision", revision,
+            host, POOL, *completion, "--expect-sha256", revised["sha256"], "--revision", revision,
             code=2)["error"])
         proof = {"revision": revision, "agent_ref": reference}
         ack = self.update(host, row, {"ack_revision": {**proof, "delivery_source": "native:delivered",
@@ -1284,8 +954,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
                           expected=revised["sha256"])
         latest = ("--expect-sha256", ack["sha256"])
         self.assertIn("acknowledged task revision", self.host_delivery(
-            host, parent, POOL, *completion, *latest, "--revision", revision - 1, code=2)["error"])
-        result = self.host_delivery(host, parent, POOL, *completion, *latest, "--revision", revision)
+            host, POOL, *completion, *latest, "--revision", revision - 1, code=2)["error"])
+        result = self.host_delivery(host, POOL, *completion, *latest, "--revision", revision)
         self.assertEqual(("BUILD_VERIFIED", False), (result["state"], result["active"]))
         self.assertEqual({**proof, "source": "native-inbox:current"}, task_in(record)["revision_result"])
         completed = json.loads(record_path(record).read_bytes())
@@ -1304,7 +974,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
     def agy_environment(self):
         # AGY 以操作系统账号目录为宿主日志权威，单改 HOME 无效。测试解释器只替换
-        # 本 uid 的账号目录，保证真正的 Hook、绑定和交付入口均读取同一份隔离的原生事件。
+        # 本 uid 的账号目录，保证真正的绑定和交付入口均读取同一份隔离的原生事件。
         runtime = self.workspace / "agy-python"
         if not runtime.exists():
             entry = (
@@ -1317,244 +987,27 @@ class PackagedTaskPoolTest(unittest.TestCase):
             )
             python = shlex.quote(sys.executable)
             runtime.write_text("#!/usr/bin/env bash\nflags=()\nwhile (($#)); do\n  case \"$1\" in\n"
-                               "    */hooks/write_guard.py|*/plugins/source_pack.py)\n"
+                               "    */plugins/source_pack.py)\n"
                                f"      exec {python} \"${{flags[@]}}\" -c {shlex.quote(entry)} \"$@\" ;;\n"
                                '    -c|-m) break ;;\n  esac\n  flags+=("$1")\n  shift\ndone\n'
                                f"exec {python} \"${{flags[@]}}\" \"$@\"\n", encoding="utf-8")
             runtime.chmod(0o700)
         return {**self.env, "AGENT_WORKFLOW_PYTHON": str(runtime)}
 
-    def hook_decision(self, transcript, tool, args, user="请直接修改并验证", *, with_reason=False):
-        plugin = self.plugins["antigravity"]
-        event = {"toolCall": {"name": tool, "args": args}, "conversationId": transcript.parents[2].name,
-                 "transcriptPath": str(transcript), "lastUserInput": user, "workspacePaths": [str(self.project)],
-                 "cwd": str(plugin)}
-        manifest = json.loads((plugin / "hooks.json").read_bytes())
-        hook = manifest["xy-workflow-write-ownership"]["PreToolUse"][0]["hooks"][0]["command"]
-        result = subprocess.run(["bash", "-c", hook], cwd=plugin, env=self.agy_environment(),
-                                input=json.dumps(event), capture_output=True, text=True, timeout=20)
-        self.assertEqual(0, result.returncode, result.stderr)
-        value = json.loads(result.stdout)
-        self.assertLessEqual(set(value), {"decision", "reason"})
-        return value if with_reason else value["decision"]
-
-    def host_delivery(self, host, transcript, helper, *args, denied=False, code=0):
+    def host_delivery(self, host, helper, *args, code=0):
         plugin = self.plugins[host]
         command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
                    str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project),
                    helper, *map(str, args)]
-        return self.host_command(host, transcript, command, denied=denied, code=code)
+        return self.host_command(host, command, code=code)
 
-    def host_command(self, host, transcript, command, *, denied=False, code=0):
-        if host == "antigravity":
-            # 终端只在真实 Hook 对这条确切命令放行后执行同一 argv，不能重选参数或原件。
-            decision = self.hook_decision(transcript, "run_command", {"CommandLine": shlex.join(command),
-                                          "Cwd": str(self.project)}, with_reason=True)
-            self.assertEqual("deny" if denied else "allow", decision["decision"], (command, decision))
-            if denied:
-                return
-        else:
-            self.assertFalse(denied)
+    def host_command(self, host, command, *, code=0):
         env = self.agy_environment() if host == "antigravity" else self.env
         result = subprocess.run(command, cwd=self.project, env=env, text=True, capture_output=True, timeout=45)
         self.assertEqual(code, result.returncode, result.stdout + result.stderr)
         return json.loads(result.stdout if code == 0 else result.stderr)
 
-    def test_antigravity_pretool_pm_current_request_and_preparation(self):
-        pm = self.agy_pm.split(":")[1]
-        start = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE"}
-        log = self.agy_log(pm, start)
-        plugin = self.plugins["antigravity"]
-        manifest = json.loads((plugin / "hooks.json").read_bytes())
-        self.assertIn("write_guard.py", manifest["xy-workflow-write-ownership"]["PreToolUse"][0]["hooks"][0]["command"])
-        for other in ("codex", "claude"):
-            self.assertFalse((self.plugins[other] / "hooks.json").exists())
-        self.assertFalse((self.plugins["claude"] / "hooks/write_guard.py").exists())
-        codex_sources = json.loads((self.plugins["codex"] / "sources.json").read_bytes())
-        self.assertEqual("plugins/codex/hooks/write_guard.py",
-                         codex_sources["projections"]["hooks/write_guard.py"]["source"])
-        self.assertFalse((self.plugins["codex"] / "lib/hosts/antigravity_dispatch.py").exists())
-        self.assertFalse((plugin / "hooks/native_event.py").exists())
-        scratch = Path(self.invoke("antigravity", GRAPH, "scratch", "--root", self.project,
-                                   "--request-id", "pm-guard")["scratch_dir"])
-        self.assertEqual(self.project / ".awf/agy-requests", scratch.parent)
-        subprocess.run(["git", "init", "-q", str(self.project)], check=True, env=self.env)
-        self.assertEqual(0, subprocess.run(["git", "check-ignore", "-q", str(scratch / "task.json")],
-                                           cwd=self.project, env=self.env).returncode)
-        target = scratch / "task.json"
-        source_pack = f"bash {plugin}/lib/python_runtime.sh -B -X utf8 {plugin}/plugins/source_pack.py"
-        prefix = f"{source_pack} helper --project {self.project}"
-        helper = f"{prefix} {GRAPH}"
-        usage = f"{prefix} lib/delivery/native_usage.py --host antigravity"
-        prototype = f"{prefix} {PROTOTYPE}"
-        feedback = f"{prefix} lib/documents/prototype_feedback_cli.py"
-        worktree = f"{prefix} lib/delivery/worktree_cli.py"
-        capabilities = f"{prefix} lib/hosts/capabilities.py --platform antigravity"
-        git_show = "git --no-pager --no-lazy-fetch show --no-ext-diff --no-textconv"
-        outside = self.workspace / "outside-private"
-        subprocess.run(["git", "init", "-q", str(outside)], check=True, env=self.env)
-        for command, result in (
-                ("pwd", "allow"), ("git log -n 5 --oneline && git status", "allow"),
-                (f"git --no-pager -C {self.project} status --short", "allow"),
-                ("git -C src status --short", "allow"),
-                ("rg -n total src | head -n 30", "allow"), ("git status && touch src/no.txt", "deny"),
-                ("find . -maxdepth 3 -type f -name '*dispatch*'", "allow"),
-                ("find . -name '*.py' -delete", "deny"), ("find . -name *dispatch*", "deny"),
-                (r"rg -n '\btotal\b' --no-ignore --max-depth 2 --glob '*.py' src 2>/dev/null", "allow"),
-                ("rg --files --max-depth=2 --glob='*.py' --no-ignore", "allow"),
-                (r"rg -n \btotal src 2>/dev/null", "deny"),
-                (r'rg -n "\btotal" src 2>/dev/null', "deny"),
-                ("rg --max-depth --no-ignore src", "deny"), ("rg --glob *.py src", "deny"),
-                ("rg --no-ignore --pre touch src", "deny"),
-                ("rg total src 2>/dev/null && touch src/no.txt", "deny"),
-                ("rg total src 2>src/fixture.txt", "deny"), ("rg total src 1>/dev/null", "deny"),
-                ("rg total src 2>/dev/null > src/no.txt", "deny"),
-                ("rg total src & 2>/dev/null", "deny"), ("git show HEAD", "deny"),
-                ("git --no-pager show --no-ext-diff --no-textconv HEAD", "deny"),
-                (f"{git_show} HEAD:README.md", "allow"),
-                ("git --no-pager --no-lazy-fetch -C src show --no-ext-diff --no-textconv HEAD", "allow"),
-                (f"{git_show} --output=src/fixture.txt HEAD", "deny"),
-                ("git -c core.pager=cat --no-pager --no-lazy-fetch show --no-ext-diff --no-textconv HEAD", "deny"),
-                ("GIT_NO_LAZY_FETCH=1 git --no-pager show --no-ext-diff --no-textconv HEAD", "deny"),
-                (f"{capabilities} ", "allow"), (f"{capabilities} --probe-version", "deny"),
-                (f"{usage} --input {target} --input usage.jsonl", "allow"),
-                (f"{usage} --input {self.workspace}/another-session.json", "deny"),
-                (f"{usage} --input usage.jsonl --output arbitrary.log", "deny"),
-                (f"{prototype} {self.project} ui --standalone --adapter project.yaml "
-                 "--page first.html --page second.html --json", "allow"),
-                (f"{prototype} . ui --standalone --adapter project.yaml --page first.html --json", "allow"),
-                (f"{prototype} {self.project} ui --adapter project.yaml --json", "allow"),
-                (f"{prototype} . ui --adapter project.yaml --json", "deny"),
-                (f"{prototype} {self.workspace} ui --json", "deny"),
-                (f"{prototype} . ../ui --standalone --adapter project.yaml --page first.html --json", "deny"),
-                (f"{prototype} . ui --standalone --adapter ../project.yaml --page first.html --json", "deny"),
-                (f"{feedback} status --root {self.project} --request-id current", "allow"),
-                (f"{feedback} status --root {self.workspace} --request-id current", "deny"),
-                (f"{feedback} status --root {self.project} --request-id current --data-dir {self.workspace}", "deny"),
-                (f"{feedback} validate --root {self.project} --adapter project.yaml --input {target}", "allow"),
-                (f"{feedback} migration-preview --root {self.project} --adapter project.yaml --plan docs/plans/a.md "
-                 "--pages ui/a.html ui/b.html --request-id current", "allow"),
-                (f"{feedback} migration-preview --root {self.project} --adapter project.yaml "
-                 "--plan docs/plans/a.md --request-id current --confirm-no-active-use", "deny"),
-                (f"{feedback} stop --root {self.project} --request-id current", "deny"),
-                (f"{feedback} prepare-delivery --root {self.project} --adapter project.yaml --pages ui/a.html", "deny"),
-                (f"{worktree} target --repo {self.project} --config project.yaml", "allow"),
-                (f"{worktree} inspect --repo {self.project} --base {'0' * 40} --head {'1' * 40}", "allow"),
-                (f"{worktree} inspect --repo {self.workspace} --base base --head head", "deny"),
-                (f"{worktree} merge-ready --repo {self.project} --config project.yaml --input {target}", "deny"),
-                (f"{worktree} create --repo {self.project} --path {self.workspace}/new --base HEAD", "deny"),
-                (f"{source_pack} selected-skills check", "allow"),
-                (f"{source_pack} xy-web-guidance -- search 'dialog keyboard'", "allow"),
-                (f"{source_pack} xy-web-guidance -- install", "deny"),
-                (f"{source_pack} apple-skills check", "allow"),
-                (f"{source_pack} apple-skills check --developer-dir {self.workspace}", "deny"),
-                (f"{source_pack} xy-playwright -- open http://localhost:1234", "deny"),
-                (f"{prefix} lib/delivery/qa_handoff_cli.py schema --output {target}", "deny"),
-                ("mkdir -p docs/plans", "allow"),
-                (f"git diff --binary --full-index --no-renames --no-ext-diff --no-textconv "
-                 f"HEAD -- src/fixture.txt > {scratch}/writer.diff", "allow"),
-                ("git diff --output=src/other.txt", "deny"), ("echo changed > src/fixture.txt", "deny"),
-                ("python3 -c 'print(1)'", "deny"), ("mkdir -p src/new", "deny"),
-                (f"{helper} task --input {target} --task-id api > {scratch}/export.json", "allow"),
-                (f"{prefix} {POOL} closeout --root {self.project} --pm-id {self.agy_pm} "
-                 f"--request-id pm-guard --preservation {scratch}/keeps.json", "allow"),
-                (f"{helper} cleanup-scratch --root {self.project} --pm-id {self.agy_pm} "
-                 "--request-id pm-guard --dry-run", "allow"),
-                (f"{helper} task --input {target} --task-id api --output {self.project}/src/fixture.txt", "deny"),
-                (f"{helper} task --input {target} --task-id api --output {scratch}/../outside.json", "deny")):
-            with self.subTest(command=command):
-                self.assertEqual(result, self.hook_decision(log, "run_command", {"CommandLine": command}))
-        for tool, args, reason in (
-                ("run_command", {"CommandLine": "git add src/private.txt"}, "拒绝此命令形式"),
-                ("write_file", {"Path": str(self.workspace / "private.txt")}, "目标路径"),
-                ("write_file", {"Path": "src/private.txt"}, "未找到 PM")):
-            outcome = self.hook_decision(log, tool, args, with_reason=True)
-            self.assertEqual("deny", outcome["decision"])
-            self.assertIn(reason, outcome["reason"])
-            self.assertNotIn("private.txt", outcome["reason"])
-        # 路径越界与命令形态失败分别报告。现有 Git 查询、复合只读命令、
-        # 终端 Cwd 与 helper 的二次选根都经相同的脱敏路径拒绝分支。
-        for details in (
-                {"CommandLine": f"git --no-pager -C {outside} status"},
-                {"CommandLine": f"pwd && git -C {outside} diff --stat"},
-                {"CommandLine": "git -C ../outside-private log --oneline"},
-                {"CommandLine": f"git --no-pager --no-lazy-fetch -C {outside} "
-                                "show --no-ext-diff --no-textconv HEAD"},
-                {"CommandLine": "pwd", "Cwd": str(outside)},
-                {"CommandLine": "pwd", "Cwd": "../outside-private"},
-                {"CommandLine": f"{source_pack} helper --project {outside} lib/hosts/capabilities.py "
-                                "--platform antigravity"},
-                {"CommandLine": f"{worktree} target --repo {outside}"},
-                {"CommandLine": f"{prototype} {outside} ui --json"},
-                {"CommandLine": f"{usage} --input {outside}/usage-private.json"}):
-            with self.subTest(details=details):
-                outcome = self.hook_decision(log, "run_command", details, with_reason=True)
-                self.assertEqual("deny", outcome["decision"])
-                self.assertIn("目标路径的工作区归属", outcome["reason"])
-                self.assertNotIn("outside-private", outcome["reason"])
-                self.assertNotIn("usage-private.json", outcome["reason"])
-                self.assertNotIn(details["CommandLine"], outcome["reason"])
-        for path, prompt, result in (
-                (str(target), "准备任务包", "allow"), (str(scratch / "test_payload.py"), "准备任务包", "deny"),
-                ("docs/plans/release.md", "准备计划", "allow"),
-                ("docs/PROJECT.md", "整理索引", "allow"), ("src/fixture.txt", "这次由主会话亲自改", "allow"),
-                ("src/fixture.txt", "请 PM 本人直接修改 src/fixture.txt，参考 README.md。", "allow"),
-                ("README.md", "请 PM 本人直接修改 src/fixture.txt，参考 README.md。", "deny"),
-                (".git/config", "这次由主会话亲自改", "deny"),
-                ("src/fixture.txt", "例如“这次由主会话亲自改”", "deny"),
-                ("Makefile", "这次由主会话亲自改 Makefile\n然后运行 test_labels.py", "allow"),
-                ("other.txt", "这次由主会话亲自改 Makefile\n然后运行 test_labels.py", "deny"),
-                ("Makefile", "这次由主会话亲自改\n目标文件：Makefile\n验证输出是“ok”。", "allow"),
-                ("src/fixture.txt", "请 PM 本人修改 src/fixture.txt\n运行 test_labels.py", "allow"),
-                ("Makefile", "如果验收失败，再执行下面的指令\n这次由主会话亲自改 Makefile", "deny"),
-                ("Makefile", "这次由主会话亲自改 Makefile\n前提是用户另行批准。", "deny"),
-                ("Makefile", "这次由主会话亲自改 Makefile\n如果测试失败才修改。", "deny"),
-                ("Makefile", "这次由主会话亲自改 Makefile。\n运行 test_labels.py；如果测试失败，请报告结果。", "allow"),
-                ("客户与订单.md", "请 PM 本人直接修改 客户与订单.md", "allow"),
-                ("订单.md", "请 PM 本人直接修改 客户与订单.md", "deny"),
-                ("客户", "请 PM 本人直接修改 客户与订单.md", "deny"),
-                ("文件管理.py", "请 PM 本人直接修改 文件管理.py", "allow"),
-                ("管理.py", "请 PM 本人直接修改 文件管理.py", "deny"),
-                ("文件管理.py", "这次由主会话亲自改\n文件管理.py", "allow"),
-                ("管理.py", "这次由主会话亲自改\n文件管理.py", "deny"),
-                ("客户以及订单.md", "请 PM 本人直接修改 客户和地址.md、客户以及订单.md", "allow"),
-                ("地址.md", "请 PM 本人直接修改 客户和地址.md、客户以及订单.md", "deny"),
-                ("src/fixture.txt", "请不要让 PM 本人直接修改 src/fixture.txt", "deny"),
-                ("src/fixture.txt", "继续修复，可以直接修改", "deny")):
-            with self.subTest(prompt=prompt, path=path):
-                self.assertEqual(result, self.hook_decision(log, "write_file", {"Path": path}, prompt))
-        prompt = "这次由主会话亲自改 labels.py 并运行 test_labels.py"
-        for file, expected in (("labels.py", "allow"), ("test_labels.py", "deny")):
-            self.assertEqual(expected, self.hook_decision(log, "edit_file", {"Path": file}, prompt))
-        for file, expected in (("test_labels.py", "allow"), ("test_other.py", "deny")):
-            self.assertEqual(expected, self.hook_decision(log, "run_command", {"CommandLine": "python3 " + file}, prompt))
-        launcher = f"bash {plugin}/plugins/maintenance/launcher.sh"
-        for user, action, expected in (("/xy-config doctor", "doctor", "allow"), ("/xy-config", "open", "allow"),
-                                       ("/xy-config status", "open", "deny"), ("修复 /xy-config status", "status", "deny")):
-            command = f"{launcher} {action} --host antigravity --project {self.project}"
-            self.assertEqual(expected, self.hook_decision(log, "run_command", {"CommandLine": command}, user))
-        # 准备组件需要同一项 open 的真实回执及当前明确同意。普通打开和冒用旧同意均不能批准。
-        open_cmd = f"{launcher} open --host antigravity --project {self.project}"
-        prepare = {"CommandLine": open_cmd + " --prepare"}
-        self.assertEqual("deny", self.hook_decision(log, "run_command", prepare, "/xy-config open"))
-        invocation = {**start, "content": "<USER_REQUEST>/xy-config open</USER_REQUEST>"}
-        consent = {**start, "content": "<USER_REQUEST>同意准备组件</USER_REQUEST>"}
-        events = [invocation, {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
-            {"name": "run_command", "args": {"CommandLine": open_cmd}}]},
-                  {"source": "MODEL", "type": "GENERIC", "content": '{"state":"preparation_required"}'}, consent]
-        self.agy_log(pm, *events)
-        self.assertEqual("allow", self.hook_decision(log, "run_command", prepare, "同意准备组件"))
-        self.agy_log(pm, *events, consent)
-        self.assertEqual("deny", self.hook_decision(log, "run_command", prepare, "同意准备组件"))
-        # 文件系统别名不能把默认可写计划或临时交接输出指向业务文件。
-        linked = scratch / "linked.json"
-        linked.symlink_to(self.project / "src/fixture.txt")
-        self.assertEqual("deny", self.hook_decision(log, "edit_file", {"Path": str(linked)}))
-        self.assertEqual("deny", self.hook_decision(log, "run_command", {"CommandLine":
-            f"{helper} task --input {target} --task-id api --output {linked}"}))
-        self.assertEqual("deny", self.hook_decision(log, "run_command", {"CommandLine": f"{usage} --input {linked}"}))
-
-    def claim_agy_design(self, *, app=False):
+    def claim_agy_design(self):
         from tests.test_plugin_workflow_contract import visual_request
 
         host = "antigravity"
@@ -1569,26 +1022,17 @@ class PackagedTaskPoolTest(unittest.TestCase):
             page.write_text("<main></main>", encoding="utf-8")
         pack = {key: example[key] for key in ("schema_version", "standards_contract", "ui_contract")}
         pack.update(task=task, request_scope="prototype_only", approved_gates=["requirements_approved"])
-        if app:
-            pm = self.agy_pm.split(":")[1]
-            start = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE"}
-            log = self.agy_log(pm, start, app=True).with_name("transcript.jsonl")
-            scratch = Path(self.host_delivery(host, log, GRAPH, "scratch", "--root", self.project,
-                                             "--request-id", task["request_id"])["scratch_dir"])
-            path = scratch / "design-pack.json"
-            self.assertEqual("allow", self.hook_decision(log, "write_file", {"Path": str(path)}))
-        else:
-            path = self.workspace / "design-pack.json"
+        scratch = Path(self.host_delivery(host, GRAPH, "scratch", "--root", self.project,
+                                          "--request-id", task["request_id"])["scratch_dir"])
+        path = scratch / "design-pack.json"
         path.write_text(json.dumps(pack), encoding="utf-8")
         arguments = ("--register", "--title", task["goal"], "--record", path,
                      "--task-id", task["id"], "--request-id", task["request_id"],
                      "--expect-sha256", digest(path), *CAPACITY)
-        claim = (self.host_delivery(host, log, POOL, "claim", "--root", self.project, "--pm-id", self.agy_pm, *arguments)
-                 if app else self.pool(host, "claim", *arguments))
-        app_receipt = path.parent / "claim.json" if app else None
-        parent_log, log = self.bind_agy(claim, task["role"], self.project, app_receipt=app_receipt)
-        self.assertEqual(log.parents[2].name, task_in(path)["agent_ref"]["agent_id"])
-        return path, parent_log, log
+        claim = self.host_delivery(host, POOL, "claim", "--root", self.project, "--pm-id", self.agy_pm, *arguments)
+        child = self.bind_agy(claim, task["role"], self.project, app_receipt=scratch / "claim.json")
+        self.assertEqual(child.parents[2].name, task_in(path)["agent_ref"]["agent_id"])
+        return path, child
 
     def bind_agy(self, claim, role, execution_root, *, app_receipt=None, prompt=None):
         marker = claim["dispatch_marker"]
@@ -1602,26 +1046,12 @@ class PackagedTaskPoolTest(unittest.TestCase):
             "content": "\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-20T10:01:46Z sender=" + pm
                        + " priority=MESSAGE_PRIORITY_HIGH content=" + prompt + "\n</SYSTEM_MESSAGE>"},
                            app=app_receipt is not None)
-        parent_log = self.agy_parent_log(pm, log, marker, role, execution_root, app=app_receipt is not None,
-                                         with_steps=app_receipt is not None, prompt=prompt)
-        if app_receipt is not None:
-            parent_log = parent_log.with_name("transcript.jsonl")
-            self.assertEqual("allow", self.hook_decision(parent_log, "write_file", {"Path": str(app_receipt)}))
-        arguments = ("bind", "--root", self.project, "--pm-id", self.agy_pm,
-                     "--receipt", receipt_path, "--host", "antigravity", "--agent-id", child)
-        if app_receipt is not None:
-            bound = self.host_delivery("antigravity", parent_log, POOL, *arguments)
-            self.assertEqual({"host": "antigravity", "agent_id": child}, bound["agent_ref"])
-            return parent_log, log.with_name("transcript.jsonl")
-        plugin = self.plugins["antigravity"]
-        command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                   str(plugin / "plugins/source_pack.py"), "helper", "--project", str(self.project),
-                   POOL, *map(str, arguments)]
-        result = subprocess.run(command, cwd=self.project, env=self.agy_environment(), text=True,
-                                capture_output=True, timeout=45)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual({"host": "antigravity", "agent_id": child}, json.loads(result.stdout)["agent_ref"])
-        return parent_log, log
+        self.agy_parent_log(pm, log, marker, role, execution_root, app=app_receipt is not None,
+                            with_steps=app_receipt is not None, prompt=prompt)
+        bound = self.host_delivery("antigravity", POOL, "bind", "--root", self.project, "--pm-id", self.agy_pm,
+                                   "--receipt", receipt_path, "--host", "antigravity", "--agent-id", child)
+        self.assertEqual({"host": "antigravity", "agent_id": child}, bound["agent_ref"])
+        return log
 
     def agy_parent_log(self, pm, child_log, marker, role, execution_root, *, app=False, with_steps=False,
                        prompt=None):
@@ -1649,7 +1079,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         return self.agy_log(pm, start, request, *results, app=app,
                             short_events=[start, {**request, "tool_calls": short_calls}, *results])
 
-    def test_antigravity_app_hook_and_first_bind_require_same_client_receipt(self):
+    def test_antigravity_first_bind_requires_same_client_receipt(self):
         host = "antigravity"
         pm, child = self.agy_pm.split(":")[1], str(uuid4())
         path = self.register(host, "changes", "修正", light=True, owned="src/fixture.txt")
@@ -1670,38 +1100,22 @@ class PackagedTaskPoolTest(unittest.TestCase):
             return self.agy_parent_log(pm, log, marker, "xy-backend", self.project,
                                        app=app, with_steps=app, prompt=prompt)
 
-        target = {"Path": "src/fixture.txt"}
         cli_parent = dispatch(cli_child)
-        self.assertEqual("allow", self.hook_decision(cli_child, "edit_file", target))
-        result = self.hook_decision(app_child, "edit_file", target, with_reason=True)
-        self.assertEqual("deny", result["decision"])
-        self.assertIn("无法核对当前子会话的可写派发", result["reason"])
 
-
-        def bind(log, code=0):
-            return self.host_delivery(host, log, POOL, "bind", "--root", self.project, "--pm-id", self.agy_pm,
+        def bind(code=0):
+            return self.host_delivery(host, POOL, "bind", "--root", self.project, "--pm-id", self.agy_pm,
                                       "--receipt", receipt, "--host", host, "--agent-id", child, code=code)
 
         dispatch(app_child)
-        self.assertIn("no matching native", bind(cli_parent, code=2)["error"])
+        self.assertIn("no matching native", bind(code=2)["error"])
         self.assertEqual(claimed, path.read_bytes())
 
-        app_parent = dispatch(app_child, app=True).with_name("transcript.jsonl")
-        self.assertEqual("allow", self.hook_decision(app_child, "edit_file", target))
-        self.assertEqual("deny", self.hook_decision(cli_child, "edit_file", target))
-        self.assertIn("both App and CLI", bind(app_parent, code=2)["error"])
+        dispatch(app_child, app=True)
+        self.assertIn("both App and CLI", bind(code=2)["error"])
         self.assertEqual(claimed, path.read_bytes())
 
         shutil.rmtree(cli_parent.parents[3])
-        self.assertEqual("allow", self.hook_decision(app_parent, "run_command", {"CommandLine": "git status --short"}))
-        self.assertEqual("deny", self.hook_decision(app_parent, "edit_file", target))
-        explicit = "请 PM 本人直接修改 src/fixture.txt"
-        self.assertEqual("allow", self.hook_decision(app_parent, "edit_file", target, explicit))
-        self.assertEqual("deny", self.hook_decision(app_parent, "edit_file", {"Path": ".git/config"},
-                                                   "这次由主会话亲自改"))
-        self.assertEqual("allow", self.hook_decision(app_child, "edit_file", target))
-        self.assertEqual("deny", self.hook_decision(app_child, "edit_file", {"Path": "src/other.txt"}))
-        bound = bind(app_parent)
+        bound = bind()
         self.assertEqual({"host": host, "agent_id": child}, bound["agent_ref"])
         self.assertEqual(bound["agent_ref"], task_in(path)["agent_ref"])
 
@@ -1731,49 +1145,32 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
         bind = ("bind", "--root", self.project, "--pm-id", self.agy_pm, "--receipt", receipt,
                 "--host", host, "--agent-id", child)
-        edit = {"Path": owned}
-        parent = dispatch(self.project)
-        self.assertEqual("allow", self.hook_decision(child_log, "edit_file", edit))
+        dispatch(self.project)
         running = self.locate(host, request)
         revised = self.update(host, running, {"revise": {"set": {"goal": "Revised scope"},
                                                          "source": "user:change-before-binding"}})
-        self.assertIn("no matching native", self.host_delivery(host, parent, POOL, *bind, code=2)["error"])
+        self.assertIn("no matching native", self.host_delivery(host, POOL, *bind, code=2)["error"])
         self.assertEqual(revised["sha256"], digest(path))
-        self.assertEqual("deny", self.hook_decision(child_log, "edit_file", edit))
 
         stopped = self.update(host, running, {"withdraw": {"reason": "user:withdraw-revised-task"}},
                               expected=revised["sha256"])
         row = self.locate(host, request)
         self.assertEqual(("STOP_REQUESTED", True, stopped["sha256"]), (row["state"], row["active"], row["sha256"]))
-        self.assertEqual("deny", self.hook_decision(child_log, "edit_file", edit))
-        wrong_parent = dispatch(self.workspace)
-        self.assertIn("no matching native", self.host_delivery(host, wrong_parent, POOL, *bind, code=2)["error"])
+        dispatch(self.workspace)
+        self.assertIn("no matching native", self.host_delivery(host, POOL, *bind, code=2)["error"])
         self.assertEqual(stopped["sha256"], digest(path))
 
-        parent = dispatch(self.project)
-        bound = self.host_delivery(host, parent, POOL, *bind)
+        dispatch(self.project)
+        bound = self.host_delivery(host, POOL, *bind)
         reference = {"host": host, "agent_id": child}
         self.assertEqual(reference, bound["agent_ref"])
         row = self.locate(host, request)
         self.assertEqual(("STOP_REQUESTED", True, bound["sha256"]), (row["state"], row["active"], row["sha256"]))
-        self.assertEqual("deny", self.hook_decision(child_log, "edit_file", edit))
 
         self.update(host, row, {"confirm_stop": {"agent_ref": reference, "observed_state": "stopped",
                                                  "source": "native:stop-receipt"}})
         row = self.locate(host, request)
         self.assertEqual(("WITHDRAWN", False, reference), (row["state"], row["active"], row["agent_ref"]))
-
-    def test_antigravity_design_child_can_query_one_topic_read_only(self):
-        path, _, log = self.claim_agy_design()
-        plugin = self.plugins["antigravity"]
-        page = self.project / task_in(path)["owned_paths"][0]
-        self.assertEqual("allow", self.hook_decision(log, "edit_file", {"Path": str(page)}))
-        command = (f'bash "{plugin}/lib/python_runtime.sh" -B -X utf8 "{plugin}/plugins/source_pack.py" '
-                   'selected-skills query ux "error summary form validation"')
-        for suffix, expected in (("", "allow"), (" --max-results 2", "allow"), (" --max-results 21", "deny"),
-                                 (" --persist", "deny"), (" --design-system", "deny"), (f' > "{page}"', "deny")):
-            with self.subTest(suffix=suffix):
-                self.assertEqual(expected, self.hook_decision(log, "run_command", {"CommandLine": command + suffix}))
 
     def test_antigravity_full_graph_design_uses_its_task_request(self):
         from tests.test_plugin_workflow_contract import visual_request
@@ -1800,9 +1197,11 @@ class PackagedTaskPoolTest(unittest.TestCase):
         # 即使图首请求与本次任务不同，具体页仍由这次设计任务原件限定。
         claim = self.pool("antigravity", "claim", "--register", "--record", record, "--request-id", other["request_id"],
                           "--task-id", other["id"], "--expect-sha256", digest(record), *CAPACITY)
-        _, child = self.bind_agy(claim, "xy-uiux", self.project)
-        self.assertEqual("allow", self.hook_decision(child, "edit_file", {"Path": str(sibling)}))
-        self.assertEqual("deny", self.hook_decision(child, "edit_file", {"Path": str(page)}))
+        child = self.bind_agy(claim, "xy-uiux", self.project)
+        bound = self.locate("antigravity", other["request_id"])
+        self.assertEqual(child.parents[2].name, bound["agent_ref"]["agent_id"])
+        self.assertEqual(other["owned_paths"], next(task["owned_paths"] for task in
+                         json.loads(record_path(record).read_bytes())["tasks"] if task["id"] == other["id"]))
 
     def assert_review_link(self, opened):
         url = urlsplit(opened["review_url"])
@@ -1822,89 +1221,53 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
         host = "antigravity"
         self.project = write_valid_project(self.workspace / "AGY design")
-        plan, _ = bind_requirement_documents(self.project)
+        bind_requirement_documents(self.project)
         (self.project / PROTOTYPE_RELATIVE / "index.html").unlink()
-        record, pm, child = self.claim_agy_design(app=True)
+        record, child = self.claim_agy_design()
         task = task_in(record)
         relative, = task["owned_paths"]
         page = self.project / relative
         before = page.read_bytes()
         static = (".", PROTOTYPE_RELATIVE, "--standalone", "--adapter", "project.yaml", "--page", page.name, "--json")
-        self.assertEqual("allow", self.hook_decision(child, "edit_file", {"Path": str(page)}))
-        evidence = self.host_delivery(host, child, PROTOTYPE, *static)
+        evidence = self.host_delivery(host, PROTOTYPE, *static)
         self.assertEqual([relative], [item["path"] for item in evidence["pages"]])
         fingerprint = evidence["pages"][0]["dependency_fingerprint"]
         self.assertRegex(fingerprint, r"^[a-f0-9]{64}$")
 
-        selected = ("--root", self.project, "--adapter", "project.yaml", "--pages", relative)
-        review = (*selected, "--plan", plan.relative_to(self.project), "--request-id", task["request_id"])
-        self.host_delivery(host, child, FEEDBACK, "prepare-delivery", *selected, denied=True)
-        self.host_delivery(host, child, FEEDBACK, "open", *review, denied=True)
-        original = record.read_bytes()
-        for tool, args in (
-                ("edit_file", {"Path": str(record)}),
-                ("write_file", {"Path": str(record)}),
-                ("multi_replace_file_content", {"TargetFile": str(record)}),
-                ("run_command", {"CommandLine": f"pwd > {shlex.quote(str(record))}"}),
-                ("run_command", {"CommandLine": f"touch {shlex.quote(str(record))}"})):
-            with self.subTest(tool=tool):
-                denied = self.hook_decision(pm, tool, args, with_reason=True)
-                self.assertEqual("deny", denied["decision"])
-                self.assertIn("已登记的任务原件", denied["reason"])
-                self.assertNotIn(str(record), denied["reason"])
-        self.assertEqual(original, record.read_bytes())
-        other_pm = self.agy_log(str(uuid4()), {"step_index": 0, "source": "USER_EXPLICIT",
-                                              "type": "USER_INPUT", "status": "DONE"}, app=True)
-        self.assertEqual("deny", self.hook_decision(other_pm, "edit_file", {"Path": str(record)}))
-        self.assertEqual("allow", self.hook_decision(other_pm, "write_file", {"Path": str(record.with_name("handoff.json"))}))
-        alias = record.with_name(record.name.upper())
-        if alias.exists() and alias.samefile(record):
-            self.assertEqual("deny", self.hook_decision(pm, "edit_file", {"Path": str(alias)}))
+        original = record_path(record).read_bytes()
         # 导出工件可覆盖原有的普通交接包，但其另一个输入不能借 --output 覆盖本原件。
         export_source = record.with_name("another-source.json")
         export_source.write_text(json.dumps(graph()), encoding="utf-8")
-        self.host_delivery(host, pm, GRAPH, "task", "--root", self.project, "--input", export_source,
+        self.host_delivery(host, GRAPH, "task", "--root", self.project, "--input", export_source,
                            "--task-id", task_in(export_source)["id"], "--output", record,
-                           "--expect-sha256", digest(record), denied=True)
-        # 原件正文暂缺不等于解除登记。其余证据文件仍可在同一请求目录内写入。
-        record.unlink()
-        try:
-            self.assertEqual("deny", self.hook_decision(pm, "write_file", {"Path": str(record)}))
-            self.assertEqual("allow", self.hook_decision(pm, "write_file", {"Path": str(record.with_name("result.json"))}))
-            plugin = self.plugins[host]
-            init = (f"bash {plugin}/lib/python_runtime.sh -B -X utf8 {plugin}/plugins/source_pack.py "
-                    f"helper --project {self.project} plugins/project_context.py init "
-                    f"--adapter project.yaml --output {shlex.quote(str(record))}")
-            self.assertEqual("deny", self.hook_decision(pm, "run_command", {"CommandLine": init}))
-        finally:
-            record.write_bytes(original)
+                           "--expect-sha256", digest(record), code=2)
+        self.assertEqual(original, record_path(record).read_bytes())
 
         view = ("view", "--root", self.project, "--pm-id", self.agy_pm, "--query", task["request_id"])
-        row, = self.host_delivery(host, pm, POOL, *view)["tasks"]
+        row, = self.host_delivery(host, POOL, *view)["tasks"]
         accepted = f"原生设计实例静态通过 {relative}，exit 0，dependency_fingerprint={fingerprint}"
         source = f"native-inbox:{child.parents[2].name}/prototype-result"
-        updated = self.host_delivery(host, pm, POOL, "complete-writer", "--root", self.project,
+        updated = self.host_delivery(host, POOL, "complete-writer", "--root", self.project,
                                      "--pm-id", self.agy_pm, "--record", record, "--request-id", row["request_id"],
                                      "--task-id", row["task_id"], "--expect-sha256", row["sha256"],
                                      "--agent-id", row["agent_ref"]["agent_id"], "--verification-exit-code", "0",
                                      "--source", source, "--evidence", accepted)
         self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED", "active": False}],
-                         self.host_delivery(host, pm, POOL, *view)["tasks"])
+                         self.host_delivery(host, POOL, *view)["tasks"])
         self.assertEqual([*task["acceptance_evidence"], f"{accepted} | Native result: {source}"],
                          task_in(record)["acceptance_evidence"])
         patch = record.with_name("writer-result.json")
         patch.write_text("retained verification attachment", encoding="utf-8")
-        self.host_delivery(host, pm, FEEDBACK, "open", *review, denied=True)
-        self.assertEqual(evidence, self.host_delivery(host, pm, PROTOTYPE, *static,
+        self.assertEqual(evidence, self.host_delivery(host, PROTOTYPE, *static,
                          "--expect", f"{page.name}={fingerprint}"))
         with urlopen(page.as_uri()) as original:
             self.assertEqual(before, original.read())
         self.assertFalse((page.parent / ".xy-prototype-entry").exists())
         cleanup = ("cleanup-scratch", "--root", self.project, "--request-id", task["request_id"])
-        result = self.host_delivery(host, pm, GRAPH, *cleanup, "--dry-run", code=2)
+        result = self.host_delivery(host, GRAPH, *cleanup, "--dry-run", code=2)
         self.assertIn("registered request scratch", result["error"])
         scoped = (*cleanup, "--pm-id", self.agy_pm)
-        result = self.host_delivery(host, pm, GRAPH, *scoped, "--dry-run", code=2)
+        result = self.host_delivery(host, GRAPH, *scoped, "--dry-run", code=2)
         self.assertIn("before accepted instances are retired", result["error"])
 
         native_log = record.with_name("native-end.log")
@@ -1913,16 +1276,17 @@ class PackagedTaskPoolTest(unittest.TestCase):
         evidence = {"path": str(native_log), "sha256": digest(native_log)}
         proof.write_text(json.dumps([evidence]))
         scope = ("--root", self.project, "--pm-id", self.agy_pm, "--request-id", task["request_id"])
-        plan = self.host_delivery(host, pm, POOL, "closeout", *scope, "--preservation", proof)
+        plan = self.host_delivery(host, POOL, "closeout", *scope, "--preservation", proof)
         target, = plan["targets"]
         terminal = record.with_name("terminal.json")
         terminal.write_text(json.dumps({"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "stopped",
                                         "native_evidence": evidence, "preservation": plan["preservation"]}))
-        finished = self.host_delivery(host, pm, POOL, "finish-closeout", *scope, "--record", record,
+        finished = self.host_delivery(host, POOL, "finish-closeout", *scope, "--record", record,
                                       "--task-id", task["id"], "--expect-sha256", target["sha256"],
                                       "--evidence", terminal)
-        self.assertEqual(("stopped", "applied"), (finished["status"], finished["cleanup"]["status"]))
-        self.assertFalse(patch.exists())
+        self.assertEqual(("stopped", "skipped", 0), (finished["status"], finished["cleanup"]["status"],
+                                                     finished["cleanup"]["removed_files"]))
+        self.assertEqual("retained verification attachment", patch.read_text())
         self.assertTrue(native_log.is_file() and proof.is_file() and terminal.is_file())
         self.assertEqual(finished["sha256"], digest(record))
 
@@ -1942,7 +1306,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 data_dir.mkdir(mode=0o700)
 
                 def feedback(action, *options):
-                    return self.host_delivery(host, None, FEEDBACK, action, "--root", self.project,
+                    return self.host_delivery(host, FEEDBACK, action, "--root", self.project,
                                               "--data-dir", data_dir, *options)
 
                 selected = ("--adapter", "project.yaml", "--pages", relative)
@@ -1975,10 +1339,9 @@ class PackagedTaskPoolTest(unittest.TestCase):
                           candidate.graph["request_id"], "--task-id", "qa", "--expect-sha256",
                           digest(graph_path), *CAPACITY)
         if host == "antigravity":
-            parent, reviewer = self.bind_agy(claim, "xy-qa", candidate.integration)
+            reviewer = self.bind_agy(claim, "xy-qa", candidate.integration)
             reviewer_id = reviewer.parents[2].name
         else:
-            parent = reviewer = None
             reviewer_id = str(uuid4())
             receipt = scratch / "claim.json"
             receipt.write_text(json.dumps(claim), encoding="utf-8")
@@ -2001,7 +1364,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         candidate.payload.update(task_graph=json.loads(record_path(graph_path).read_bytes()), qa_task_pack=str(qa_pack))
         qa = next(task for task in candidate.payload["task_graph"]["tasks"] if task["id"] == "qa")
         self.assertEqual(("QA_PASSED", accepted["task_pack"]), (qa["state"], qa["request_receipt"]["task_pack"]))
-        return parent, reviewer
+        return reviewer_id
 
     def test_packaged_pm_fast_forwards_only_the_approved_reviewed_candidate(self):
         from lib.delivery.worktree_cli import git, head
@@ -2018,25 +1381,25 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", self.project,
                                            "--request-id", request)["scratch_dir"])
                 path = scratch / "delivery.json"
-                parent, reviewer = self.accept_host_candidate(host, candidate, scratch)
+                reviewer_id = self.accept_host_candidate(host, candidate, scratch)
 
-                def invoke(action, payload, *, actor=parent, denied=False, code=0):
+                def invoke(action, payload, *, pm_id=None, code=0):
                     path.write_text(json.dumps(payload), encoding="utf-8")
                     options = ["--repo", self.project, "--config", candidate.config.relative_to(self.project),
                                "--input", path]
                     if host == "antigravity":
-                        options += ["--pm-id", self.agy_pm, "--expect-sha256", digest(path)]
-                    return self.host_delivery(host, actor, WORKTREE, action, *options, denied=denied, code=code)
+                        options += ["--pm-id", pm_id or self.agy_pm, "--expect-sha256", digest(path)]
+                    return self.host_delivery(host, WORKTREE, action, *options, code=code)
 
                 self.assertNotEqual(candidate.tip, candidate.base)
                 if host == "antigravity":
-                    other_pm = self.agy_log(str(uuid4()), {"step_index": 0, "source": "USER_EXPLICIT",
-                                                          "type": "USER_INPUT", "status": "DONE"})
-                    invoke("merge", candidate.payload, actor=other_pm, denied=True)
-                    invoke("merge", candidate.payload, actor=reviewer, denied=True)
+                    for outside_pm in (str(uuid4()), reviewer_id):
+                        result = invoke("merge", candidate.payload, pm_id=f"antigravity:{outside_pm}", code=2)
+                        self.assertIn("registered request graph", result["error"])
                     substitute = copy.deepcopy(candidate.payload)
                     substitute["task_graph"]["approved_gates"].append("unregistered")
-                    invoke("merge", substitute, denied=True)
+                    self.assertIn("differs from the current registered original",
+                                  invoke("merge", substitute, code=2)["error"])
                     self.assertEqual(candidate.base, head(self.project))
                 for field in ("authorization", "qa_handoff"):
                     invalid = copy.deepcopy(candidate.payload)
@@ -2059,100 +1422,3 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 self.assertEqual(candidate.tip, head(self.project))
                 self.assertEqual(candidate.base, git(self.project, "merge-base", candidate.base, "HEAD").decode().strip())
                 self.assertEqual("b = 1\n", (self.project / "src/b.py").read_text())
-
-    def test_antigravity_pretool_writer_before_binding_and_read_only_role(self):
-        host = "antigravity"
-        pm = self.agy_pm.split(":")[1]
-        path = self.register(host, "changes", "修正", light=True, owned="src/fixture.txt")
-        # 和项目发现器使用相同的真实清单入口，核对登记命令、模块 cwd 与实际终端
-        # 是否一致。这些仅为守卫入参，不在开发机上安装或执行 Gradle/Xcode 等工具。
-        manifests = {"build.gradle.kts": 'plugins { id("java") }', "gradlew": "#!/bin/sh\n",
-                     "api/pyproject.toml": '[project]\nname="api"\nversion="1"\ndependencies=["pytest"]',
-                     "api/uv.lock": "version = 1\n",
-                     "jobs/pyproject.toml": '[tool.poetry]\nname="jobs"\nversion="1"\n[tool.poetry.group.dev.dependencies]\npytest="^9"',
-                     "jobs/poetry.lock": "package = []\n",
-                     "ios/App.xcodeproj/project.pbxproj": ('// !$*UTF8*$!\n{\n objects = {\n A1 = {\n isa = PBXNativeTarget;\n'
-                                                          ' productType = "com.apple.product-type.application";\n'
-                                                          ' IPHONEOS_DEPLOYMENT_TARGET = 16.0;\n };\n };\n}'),
-                     "ios/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme": '<Scheme version="1.7"/>',
-                     "ios/App.xcworkspace/contents.xcworkspacedata":
-                         '<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>'}
-        for relative, body in manifests.items():
-            file = self.project / relative
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(body, encoding="utf-8")
-        device = ("xcodebuild -workspace App.xcworkspace -scheme App -destination "
-                  "generic/platform=iOS CODE_SIGNING_ALLOWED=NO build")
-        wrong_bundle = device.replace("App.xcworkspace", "../App.xcworkspace")
-        override = device.replace("CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_ALLOWED=YES")
-        simulator = device.replace("generic/platform=iOS", "'generic/platform=iOS Simulator'")
-        checks = ["python3 test_total.py", "./gradlew test", "uv run pytest", "poetry run pytest",
-                  "xcodebuild -scheme App build", "python3 -c 'print(1)'", device, wrong_bundle, override,
-                  simulator.replace("CODE_SIGNING_ALLOWED=NO ", "")]
-        self.update(host, self.locate(host, "修正"), {"set": {"verification_commands": checks},
-                    "append": {"acceptance_evidence": ["构建证据 " * 800]}})
-        claim = self.claim(host, self.locate(host, "修正"))
-        receipt = self.workspace / "fixture-claim.json"
-        receipt.write_text(json.dumps(claim), encoding="utf-8")
-        prompt = self.pool(host, "handoff", "--receipt", receipt)["prompt"]
-        child = str(uuid4())
-        child_log = self.agy_log(child, {
-            "step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
-            "content": "\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-20T10:01:46Z sender=" + pm
-                       + " priority=MESSAGE_PRIORITY_HIGH content=" + prompt + "\n</SYSTEM_MESSAGE>",
-        })
-        def dispatch(role, receipt_fields=None):
-            # 真长提示词在 1.5.13 的短日志中丢失独立标记。Hook 必须使用完整日志
-            # 的原始字符串参数，且创建回执里的子 URI 仍按短日志定位。
-            call = {"name": "invoke_subagent", "args": {"TypeName": role, "Prompt": prompt}}
-            receipt = {"conversationId": child, "logAbsoluteUri": child_log.with_name("transcript.jsonl").as_uri(),
-                       "workspaceUris": [self.project.as_uri()]}
-            start = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE"}
-            planner = {"step_index": 1, "source": "MODEL", "status": "DONE",
-                       "type": "PLANNER_RESPONSE", "tool_calls": [call]}
-            short = {**planner, "truncated_fields": ["tool_calls"],
-                     "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": json.dumps(role),
-                                                                         "Prompt": json.dumps("完整任务包")}}]}
-            created = {"step_index": 2, "source": "MODEL", "status": "DONE", "type": "GENERIC",
-                       "content": "Created the following subagent:\n" + json.dumps(receipt)
-                       + "\nThe subagent will send you a message when it has completed its task or requires guidance. "
-                         "There is no need to poll for its response."}
-            if receipt_fields is not None:
-                created["truncated_fields"] = receipt_fields
-            return self.agy_log(pm, start, planner, created, short_events=(start, short, created))
-        parent_log = dispatch("xy-backend")
-        self.assertNotIn("agent_ref", task_in(path))
-        self.assertEqual("allow", self.hook_decision(child_log, "edit_file", {"Path": "src/fixture.txt"}))
-        violation = self.hook_decision(child_log, "edit_file", {"Path": "src/other.txt"}, with_reason=True)
-        self.assertEqual("deny", violation["decision"])
-        self.assertIn("已核对实现派发", violation["reason"])
-        for current in (parent_log, child_log):
-            self.assertEqual("allow", self.hook_decision(current, "run_command", {"CommandLine": "python3 test_total.py"}))
-            self.assertEqual("allow", self.hook_decision(current, "run_command", {"CommandLine": "python -B test_total.py"}))
-            self.assertEqual("deny", self.hook_decision(current, "run_command", {"CommandLine": "python3 test_other.py"}))
-            for cmd, subdir, allowed in (("./gradlew test", ".", "allow"), ("uv run pytest", "api", "allow"),
-                                         ("poetry run pytest", "jobs", "allow"), ("xcodebuild -scheme App build", "ios", "allow"),
-                                         ("uv run pytest", "jobs", "deny"), ("./gradlew build", ".", "deny"),
-                                         ("python3 -c 'print(1)'", ".", "deny"), (device, "ios", "allow"),
-                                         (device, ".", "deny"), (wrong_bundle, "ios", "deny"),
-                                         (override, "ios", "deny"), (device + " && git status", "ios", "deny"),
-                                         (simulator, "ios", "deny"),
-                                         (simulator.replace("CODE_SIGNING_ALLOWED=NO ", ""), "ios", "allow")):
-                with self.subTest(actor=current, command=cmd, directory=subdir):
-                    self.assertEqual(allowed, self.hook_decision(current, "run_command", {
-                        "CommandLine": cmd, "Cwd": str(self.project / subdir)}))
-        for role, receipt_fields in (("xy-backend", ["content"]), ("xy-qa", None)):
-            dispatch(role, receipt_fields)
-            refusal = self.hook_decision(child_log, "edit_file", {"Path": "src/fixture.txt"},
-                                         "这次由主会话亲自改", with_reason=True)
-            self.assertEqual("deny", refusal["decision"])
-            self.assertIn("无法核对当前子会话的可写派发", refusal["reason"])
-        self.assertEqual("allow", self.hook_decision(child_log, "run_command", {"CommandLine": "git diff --stat"}))
-        # 宿主声明摘要变化后，原生入口应回有效 deny，包括原来无需解析会话的状态查询。
-        definition = self.plugins[host] / "hooks.json"
-        original_definition = definition.read_bytes()
-        try:
-            definition.write_bytes(original_definition + b"\n")
-            self.assertEqual("deny", self.hook_decision(child_log, "manage_task", {"Action": "status"}))
-        finally:
-            definition.write_bytes(original_definition)

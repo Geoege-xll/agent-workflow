@@ -4,9 +4,9 @@ This adapter covers a maintainer-authorized `xy-workflow@xy-workflow-local` dire
 
 ## Read the current candidate receipt
 
-Use this procedure in a fresh ordinary session after maintenance. A previous denial remains binding in its original session. All native queries and subsequent helper calls remain subject to the host's normal permissions. If one is denied, stop the affected operation. The business session reads data and queries the OS. It must never issue a receipt, enable tracking, run the external Python verifier, change permission settings or switch tools to repeat a refusal.
+Maintainers can use this optional procedure during an authorized installation, update or release acceptance to compare a frozen ZIP with the host-loaded candidate. Record the installed identity and result alongside the acceptance evidence. Ordinary business sessions use Claude's loaded source and native tool permissions. A previous denial remains binding in its original session.
 
-Run the checks yourself once for a contiguous batch, keeping only the receipt id, SHA-256, roots, deadline and result. Read the small pin and receipt. Keep the two metadata specifications out of model context.
+For this maintenance check, read the pin and receipt once for the selected candidate and record the receipt id, SHA-256, roots, deadline and result. Keep the two metadata specifications out of model context.
 
 **Bind the actual session.** Use the host's loaded identity: source `xy-workflow@xy-workflow-local`, version, and physical path. The native `system.init.plugins[]` entry exposes `source`, `version` and `path` in clients that deliver the event. A host-delivered Skill Base directory can corroborate the path. Require a unique marketplace-qualified source association. A guessed cache path, plugin manifest or bare role name cannot supply missing host identity. Stop on inline/`--plugin-dir` loading or a nondefault Claude configuration.
 
@@ -23,7 +23,7 @@ Run the checks yourself once for a contiguous batch, keeping only the receipt id
 /usr/sbin/mtree -P -x -f "<trust directory>/<read_from_folder or install_path>.mtree" -p "<registered physical root>"
 ```
 
-Before use, confirm the fixed receipt id and pin are still current and unexpired. Keep only a short success summary. Recheck after a reload, restart, reinstallation, receipt change, or gap with uncertain file continuity. Examples of a blocking result include a changed APFS counter after a same-size edit, an `mtree` execution-mode mismatch, a different loaded root, and a host denial on `apfs.util -S`. Report the observed failure once. Maintenance and a new session can renew an expired or stale proof.
+Before recording acceptance, confirm the fixed receipt id and pin are still current and unexpired. Keep only a short success summary. Recheck after a reload, restart, reinstallation, receipt change, or gap with uncertain file continuity. Examples of a blocking result include a changed APFS counter after a same-size edit, an `mtree` execution-mode mismatch, a different loaded root, and a host denial on `apfs.util -S`. Report the observed failure once. A maintainer can renew an expired or stale proof for the next acceptance check.
 
 ## 安装或更新候选
 
@@ -39,4 +39,4 @@ Before use, confirm the fixed receipt id and pin are still current and unexpired
 /usr/bin/python3 -I -B "<固定信任目录>/verify_claude_candidate.py" --expires-at "<YYYY-MM-DDTHH:MM:SSZ>"
 ```
 
-收据受本机账户、引导会话、到期时间、市场登记和两个物理根约束。更换同版载荷、重启、元数据变化或证明到期后重新核对，再用新会话测试。维护失败应查明诊断。自动派发和系统命令是否获准，以目标客户端的实际工具结果验收。
+收据受本机账户、引导会话、到期时间、市场登记和两个物理根约束。更换同版载荷、重启、元数据变化或证明到期后重新核对，再记录本次验收结果。维护失败应查明诊断。自动派发和系统命令是否获准，以目标客户端的实际工具结果验收。

@@ -95,6 +95,18 @@ def host_request(root, host, project, manifest, index):
         raise ValueError("插件载荷闭包或宿主身份不符：" + host)
     if missing := HOST_RESOURCE_TARGETS[host].keys() - plugin.keys():
         raise ValueError("缺少宿主发现资源：" + ", ".join(sorted(missing)))
+    hook_resources = {name for name in plugin if name == "hooks.json" or name.startswith("hooks/")}
+    if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
+        raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
+    review_events = {"codex": ["SessionStart", "Stop"], "claude": ["PostToolUse", "Stop"], "antigravity": []}[host]
+    if review_events:
+        # 比对当前审阅合同的完整声明，同名事件内追加的动作也必须拒绝。
+        hook_file = "hooks/hooks.json"
+        declared = parse_json(plugin[hook_file][0])
+        hook_source = hook_file if host == "codex" else "hooks.json"
+        reference = parse_json(file_bytes(Path(__file__).resolve().parents[1] / "plugins" / host / hook_source))
+        if declared != reference or set(declared["hooks"]) != set(review_events):
+            raise ValueError(host + " 候选 Hook 声明不匹配审阅范围")
     native = index[None, "standalone"]
     binding = validate_component_metadata(plugin["plugins/maintenance/component.json"][0],
                                           Path(native["path"]).name, native["version"], native["sha256"])
@@ -130,16 +142,9 @@ def host_request(root, host, project, manifest, index):
         request["registration_target"] = {"scope": "user", "source": "directory",
                                           "marketplace_path": str(market), "plugin_id": request["plugin_id"]}
         request["native_review"] = {"owner": "independent_maintainer", "entry": "claude_directory_marketplace",
-                                    "requires_expiring_candidate_receipt": True}
+                                    "candidate_receipt": {"purpose": "optional_maintenance_evidence",
+                                                          "required_for_runtime": False}}
     elif host == "codex":
-        # 原生审阅仍须由操作者完成。这里只比对真实声明和本工具对应的仓库合同，
-        # 拒绝同名事件中追加的动作；输出摘要和事件名，不把命令正文交给调用方执行。
-        hooks_file = "hooks/hooks.json"
-        declared = parse_json(plugin[hooks_file][0])
-        repository_hooks = parse_json(file_bytes(Path(__file__).resolve().parents[1] / "plugins/codex" / hooks_file))
-        review_events = ["SessionStart", "PreToolUse", "Stop"]
-        if declared != repository_hooks or set(declared["hooks"]) != set(review_events):
-            raise ValueError("Codex 候选 Hook 声明不匹配三项审阅范围")
         stable_id = name + "@" + IDENTITY["marketplaces"]["stable"]
         request["registration_target"] = {
             "scope": "project", "marketplace_manifest": project_target(project, MARKET[host]),
@@ -147,7 +152,7 @@ def host_request(root, host, project, manifest, index):
             "plugins": {request["plugin_id"]: {"enabled": True}, stable_id: {"enabled": False}},
         }
         request["native_review"] = {"owner": "codex_user", "entry": "/hooks", "events": review_events,
-                                    "declaration_sha256": digest(plugin[hooks_file][0])}
+                                    "declaration_sha256": digest(plugin[hook_file][0])}
     else:
         request["install_folder"] = str(plugin_root)
         request["registration_target"] = {"scope": "project", "plugin_directory": project_target(project, Path(".agents/plugins") / name, folder=True)}

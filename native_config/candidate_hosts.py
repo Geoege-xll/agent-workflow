@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from .activation_codecs import patch, state
-from .candidate_sources import LOCAL_ID, MANIFESTS, MARKET, MARKETS, NAME, STABLE_ID, digest
+from .candidate_sources import (
+    HOOK_EVENTS, HOOK_FILE, LOCAL_ID, MANIFESTS, MARKET, MARKETS, NAME, RETIRED_HOOK_FILES, STABLE_ID, digest,
+)
 from .contracts import ConfigError, HOSTS, json_bytes, unique_json
 from .storage import directory_stamp, project_identity, read
 
@@ -43,13 +45,7 @@ def preview(root, projects, pin, plugins, manifest):
             elif key == "manifest":
                 item["matches_candidate_manifest"] = snapshot.body == plugins[host][MANIFESTS[host]][0]
             observations[key] = item
-        hooks = "hooks.json" if host == "antigravity" else "hooks/hooks.json"
-        if hooks not in plugins[host]:
-            raise ConfigError(host + " 缺少冻结的宿主 Hook 声明")
-        if host == "codex":
-            events = unique_json(plugins[host][hooks][0])["hooks"]
-            if set(events) != {"SessionStart", "PreToolUse", "Stop"}:
-                raise ConfigError("Codex 声明的 Hook 事件不匹配")
+        hook_bytes = plugins[host][HOOK_FILE][0] if HOOK_EVENTS[host] else None
         requests[host] = {
             "project": str(projects[host]), "project_identity": project_identity(projects[host]),
             "plugin_name": NAME, "plugin_version": version,
@@ -57,7 +53,7 @@ def preview(root, projects, pin, plugins, manifest):
             "archives": {kind: {"path": str(root / artifacts[host, kind]["path"]), "sha256": artifacts[host, kind]["sha256"]}
                          for kind in ("plugin", "local-source")},
             "observed_files": observations, "native_registration_scope": "user" if host == "claude" else "project",
-            "review_required": True, "hooks_sha256": digest(plugins[host][hooks][0]),
+            "review_required": True, "hooks_sha256": digest(hook_bytes) if hook_bytes is not None else None,
             "review_surface": {"codex": "Codex plugin and hook review", "claude": "Claude Code plugin manager",
                                "antigravity": "Antigravity App workspace plugin review"}[host],
         }
@@ -70,8 +66,11 @@ def preview(root, projects, pin, plugins, manifest):
             request["expected_source"] = {"type": "antigravity_app_workspace_plugin",
                                           "plugin_directory": str(market_root / NAME),
                                           "workspace_target": str(projects[host] / ".agents/plugins" / NAME)}
+        if host in ("codex", "antigravity"):
+            target = projects[host] / ("plugins" if host == "codex" else ".agents/plugins") / NAME
+            request["existing_plugin_hooks"] = existing_plugin_hooks(target, host, hook_bytes)
         if host == "codex":
-            request["pending_hook_events"] = ["SessionStart", "PreToolUse", "Stop"]
+            request["pending_hook_events"] = list(HOOK_EVENTS[host])
         if host == "claude":
             request["observed_scope"] = "project_settings_files"
     result = {"status": "pending_native_review", "manifest_sha256": pin, "plugin": NAME, "version": version,
@@ -79,6 +78,26 @@ def preview(root, projects, pin, plugins, manifest):
               "native_registration_verified": False, "native_trust_verified": False, "runtime_verified": False}
     result["preview_sha256"] = digest(json_bytes(result))
     return result
+
+
+def existing_plugin_hooks(target, host, expected):
+    """观察覆盖安装可能留下的旧声明及脚本；不加载或更改所选项目的插件。"""
+    relative = "hooks.json" if host == "antigravity" else HOOK_FILE
+    declaration = read(target / relative).body
+    if declaration is None:
+        state = "absent"
+    elif expected is None:
+        state = "unexpected"
+    else:
+        state = "matches_candidate" if declaration == expected else "differs_from_candidate"
+    retired = []
+    for name in RETIRED_HOOK_FILES[host]:
+        body = declaration if name == relative else read(target / name).body
+        if body is not None:
+            retired.append(str(target / name))
+    return {"declaration_path": str(target / relative), "declaration_state": state,
+            "declaration_sha256": digest(declaration) if declaration is not None else None,
+            "retired_files_present": retired}
 
 
 def trial_images(host, version, archive_sha):

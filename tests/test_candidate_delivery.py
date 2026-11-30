@@ -255,7 +255,7 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.bind = validate_component_binding
         self.manifests = MANIFEST
 
-    def freeze(self, *, missing_resource=None, extra_hook=False):
+    def freeze(self, *, missing_resource=None, extra_hook=None):
         from product.command_identity import load_identity
 
         builder = self.builder
@@ -282,11 +282,14 @@ class CandidateRegistrationTest(unittest.TestCase):
             files.update({self.manifests[host]: native_manifest.encode(), "lib/python_runtime.sh": b"fixture\n",
                           "product/command_identity.json": native_files["product/command_identity.json"],
                           "plugins/maintenance/component.json": descriptor})
-            if host == "codex":
-                hooks = json.loads((ROOT / "plugins/codex/hooks/hooks.json").read_bytes())
-                if extra_hook:
-                    hooks["hooks"]["PreToolUse"].append(hooks["hooks"]["Stop"][0])
+            if host in ("codex", "claude"):
+                hook_path = ROOT / ("plugins/codex/hooks/hooks.json" if host == "codex" else "plugins/claude/hooks.json")
+                hooks = json.loads(hook_path.read_bytes())
+                if extra_hook == host:
+                    hooks["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "other-handler"})
                 files["hooks/hooks.json"] = builder.json_bytes(hooks)
+            elif extra_hook == host:
+                files["hooks.json"] = builder.json_bytes({"PreToolUse": []})
             if missing_resource and missing_resource[0] == host:
                 del files[missing_resource[1]]
             files["sources.json"] = builder.json_bytes({"schema_version": 1, "host": host, "product": "workflow-core",
@@ -353,12 +356,13 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.assertEqual(str(self.projects["codex"] / ".codex/config.toml"), codex_target["config"])
         self.assertEqual({"xy-workflow@xy-workflow": {"enabled": False}, "xy-workflow@xy-workflow-local": {"enabled": True}},
                          codex_target["plugins"])
-        self.assertEqual(["SessionStart", "PreToolUse", "Stop"], codex["native_review"]["events"])
+        self.assertEqual(["SessionStart", "Stop"], codex["native_review"]["events"])
         self.assertEqual(str(self.projects["antigravity"] / ".agents/plugins/xy-workflow"),
                          requests["antigravity"]["registration_target"]["plugin_directory"])
         claude = requests["claude"]
         self.assertEqual("user", claude["registration_target"]["scope"])
-        self.assertTrue(claude["native_review"]["requires_expiring_candidate_receipt"])
+        self.assertEqual({"purpose": "optional_maintenance_evidence", "required_for_runtime": False},
+                         claude["native_review"]["candidate_receipt"])
         (self.root / "pin.json").write_text(json.dumps(claude["candidate_pin"]))
         self.assertEqual(claude["plugin_sha256"], read_pin(self.root)["sha256"])
         self.assertEqual(claude["marketplace_path"], read_pin(self.root)["marketplace_path"])
@@ -387,8 +391,16 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.rejected("执行位或内容不符")
 
     def test_extra_action_in_a_reviewed_hook_event_is_rejected(self):
-        self.freeze(extra_hook=True)
+        self.freeze(extra_hook="codex")
         self.rejected("Hook 声明不匹配")
+
+    def test_extra_action_in_claude_observer_is_rejected(self):
+        self.freeze(extra_hook="claude")
+        self.rejected("Hook 声明不匹配")
+
+    def test_antigravity_candidate_with_a_tool_hook_is_rejected(self):
+        self.freeze(extra_hook="antigravity")
+        self.rejected("未声明的 Hook 资源")
 
     def test_missing_native_resource_fails_even_when_archives_and_directories_match(self):
         self.freeze(missing_resource=("antigravity", "rules/AGENTS.md"))
