@@ -312,6 +312,7 @@ Light 执行中若发现影响扩展到共享契约等 Full 范围，暂停受�
 ### Responsibility Aliases, Independent Contexts, and Native Instance Lifecycle
 
 - `agent_alias` stably binds a normalized project-relative `module` root and canonical `role`, allowing multiple independent responsibility slots for the same module/role; it grants no path, tool, or approval authority. A static role nickname is not an actual execution identity. Retain aliases over time, creating instances only as the current independent delivery unit needs them; do not warm all aliases or dispatch merely to fill the host limit.
+- 新任务使用 `模块-角色[-分工]`。模块使用小写项目相对路径，以短横线连接字母数字段，根模块 `.` 使用 `root`。模块路径无法形成可用名称，或不同模块形成相同默认别名时，Full 的 `init` 用实际模块路径的摘要生成稳定名称。角色省略 `xy-` 前缀。同模块同角色确有多项职责时才加稳定的分工，例如 `orders-backend`、`orders-backend-refunds`、`root-qa`。用户项目名不进入别名。已有任务的续办和同一 Reviewer 的复审沿用原别名及绑定的原生 ID。
 - Every independent task uses a new native instance and ID with `instance_policy: fresh` and `context_policy: handoff_only`. Different tasks in the same graph cannot reuse a native identity, and completed tasks do not revive. Continuous implementation and short rework on the same task may reuse its instance; the original Reviewer in the same QA round checks findings, deltas, and affected contracts without repeating a still-valid full audit. For a non-QA task whose native instance becomes invalid, preserve historical `agent_ref`; the PM verifies recovery boundaries and expresses any necessary replacement as a new task, without replacing/clearing old references or reusing old PASS. Request QA remains the same task and original Reviewer; an unavailable Reviewer returns to PM for explicit request recovery/acceptance handling, never automatic replacement, a second QA task or identity rebinding.
 - **No new implementer or QA may inherit or copy complete PM or sibling conversations, or use a fork that copies parent history.** Hand off only the current self-contained task pack: goal and exact scope, current code/workspace evidence, applicable standards and reading entry points, trusted authorization sources, acceptance and necessary evidence, and unresolved matters. A Full task pack may include scope and evidence needed to review the current request, never complete sibling tasks, conversations, or unrelated state. The receiver independently reads the complete current pack and required standards under the reading/reuse rules above; summaries, field declarations, fingerprints, or another Agent's reading prove neither its own reading nor actual host isolation.
 - Within the same project and `request_id`, declare at most one `task_type: qa` task across the complete explicit record inventory, including failed, passed and retired history. Original-Reviewer rework uses that same task and immutable native identity; independent requests retain independent QA. This does not require QA for Light when its actual risk does not require an audit.
@@ -1207,7 +1208,7 @@ task:
   workflow_level: Light | Full
   module: . | <normalized-project-relative-module-root>
   role: <canonical-xy-role>
-  agent_alias: <stable-module-and-role-slot>
+  agent_alias: <module-role[-responsibility] for a new task>
   instance_policy: fresh
   context_policy: handoff_only
   state: DECLARED

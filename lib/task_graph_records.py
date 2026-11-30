@@ -571,16 +571,23 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 raise TaskGraphError("QA rework requires a changed review scope and its original Reviewer")
         operations = task_intent.ordinary_operations(task, operations)
         failing = full_reviewer and operations.get("set", {}).get("state") == "FAILED" and _running(old[task_id])
-        writer_handoff = (failing and task.get("agent_ref") and not task.get("agent_retired")
-                          and any(row["request_id"] == task["request_id"] and row["task_type"] == "writer"
-                                  and row.get("revision_result") for row in payload["tasks"]))
-        if writer_handoff or full_reviewer and task.get("task_revision") and (failing or "accept_request" in operations):
+        failed_pack = False
+        current_frozen_review = False
+        if failing and task.get("agent_ref") and not task.get("agent_retired"):
+            from lib.foundation_qa import is_ordinary_reviewer
+            current_frozen_review = (is_ordinary_reviewer(task) and "claim_basis_sha256" in task
+                                     and "qa_scope_ref" in task)
+            failed_pack = current_frozen_review or any(
+                row["request_id"] == task["request_id"] and row["task_type"] == "writer" and row.get("revision_result")
+                for row in payload["tasks"])
+        if failed_pack or full_reviewer and task.get("task_revision") and (failing or "accept_request" in operations):
             from lib.task_graph_cli import task_pack_with_review_scope
             from lib.foundation_qa import _json_digest
-            # 在 FAILED/PASS 改变图之前保存本轮实际检查点。失败包的语义指纹绑定
-            # 原 Reviewer、轮次和审查面；Writer 返工时仍须读取原包字节和正式 FAIL。
-            pack, task["qa_result_scope"] = task_pack_with_review_scope(payload, task_id, root=root, record_path=original_path)
-            if writer_handoff:
+            # 普通 Full 补派也需要保存当轮冻结包。补派及 Writer 返工仍分别核对
+            # 原包字节、正式 FAIL 和各自的权限；保存指纹不授权返工。
+            pack, task["qa_result_scope"] = task_pack_with_review_scope(
+                payload, task_id, root=root, require_current_qa=current_frozen_review, record_path=original_path)
+            if failed_pack:
                 task["qa_failed_pack_fingerprint"] = _json_digest(pack)
         if set(operations) - {"set", "append", "documents", "checkpoint", "settle", "accept_foundation",
                               "accept_request", "freeze_qa_scope", "record_qa_projection"}:

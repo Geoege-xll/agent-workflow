@@ -23,7 +23,7 @@ LOCAL_ID = NAME + "@" + MARKET
 STABLE_ID = NAME + "@" + IDENTITY["marketplaces"]["stable"]
 MANIFESTS = {host: "." + host + "-plugin/plugin.json" for host in HOSTS}
 MARKETS = {"codex": ".agents/plugins/marketplace.json", "claude": ".claude-plugin/marketplace.json"}
-HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": ("PostToolUse", "Stop"), "antigravity": ()}
+HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": ("PostToolUse", "SubagentStop", "Stop"), "antigravity": ()}
 HOOK_FILE = "hooks/hooks.json"
 RETIRED_HOOK_FILES = {
     "codex": ("hooks/write_guard.py", "hooks/guard_command.py", "hooks/native_event.py"),
@@ -98,7 +98,11 @@ def checked_hooks(host, plugin):
         raise ConfigError(host + " 缺少冻结的宿主 Hook 声明")
     declaration = unique_json(plugin[HOOK_FILE][0])
     events = declaration.get("hooks") if isinstance(declaration, dict) else None
-    if not isinstance(events, dict) or set(events) != set(expected):
+    allowed = [set(expected)]
+    if host == "claude":
+        # 仍可预览固定摘要的旧两事件候选，登记器继续逐字节校验当前声明。
+        allowed.append(set(expected) - {"SubagentStop"})
+    if not isinstance(events, dict) or set(events) not in allowed:
         raise ConfigError(host + " 声明的 Hook 事件不匹配")
     # 此处只核验宿主事件的观察范围。完整动作与仓库源的比对由候选登记器完成。
     for event, groups in events.items():

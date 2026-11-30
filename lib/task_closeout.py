@@ -337,17 +337,31 @@ def _claude_agent_event(event, owner, agent, status):
 
 def claude_hook_projection(event):
     """仅投影已公开的原生事件身份和清单状态，绝不复制提示、回复、命令或转录。"""
-    if (not isinstance(event, dict) or event.get("agent_id") is not None
+    if (not isinstance(event, dict)
             or not isinstance(event.get("session_id"), str) or not isinstance(event.get("cwd"), str)):
         return None
     owner = event["session_id"]
     validate_reference({"host": "claude", "agent_id": owner})
     name = event.get("hook_event_name")
     selected = {"hook_event_name": name, "session_id": owner}
+    if name == "SubagentStop":
+        agent = event.get("agent_id")
+        parent_log, child_log = event.get("transcript_path"), event.get("agent_transcript_path")
+        if (not isinstance(agent, str) or agent == owner
+                or not isinstance(parent_log, str) or not isinstance(child_log, str)):
+            return None
+        validate_reference({"host": "claude", "agent_id": agent})
+        parent, child = Path(parent_log), Path(child_log)
+        if (not parent.is_absolute() or ".." in parent.parts or parent.name != f"{owner}.jsonl"
+                or child != parent.parent / owner / "subagents" / f"agent-{agent}.jsonl"):
+            return None
+        return {**selected, "agent_id": agent}
+    if event.get("agent_id") is not None:
+        return None
     if name == "PostToolUse":
         result, use = event.get("tool_response"), event.get("tool_use_id")
         if (event.get("tool_name") not in ("Agent", "Task") or not isinstance(result, dict)
-                or not isinstance(use, str) or not use.strip()
+                or not isinstance(use, str) or not 0 < len(use) <= 256 or not use.strip()
                 or result.get("status") not in ("completed", "async_launched")):
             return None
         validate_reference({"host": "claude", "agent_id": result.get("agentId")})
@@ -386,8 +400,16 @@ def _claude_projected_completion(receipt, reference, owner):
         left = inventory.get("completion_sequence")
         completed = inventory.get("completion_observed_ns")
         launched = event.get("sequence")
-        linked = (claude_notification_matches(finished, event, owner, agent)
-                  and inventory.get("completion_sha256") == receipt["native_evidence"]["sha256"]
+        if finished.get("hook_event_name") == "SubagentStop":
+            # 子实例的 Stop 仍可能被其他 Hook 延续，必须再核对父会话的清单。
+            match = (_claude_agent_event(event, owner, agent, "async_launched")
+                     and finished.get("session_id") == owner and finished.get("agent_id") == agent
+                     and finished.get("batch_id") == event.get("batch_id")
+                     and finished.get("scope") == event.get("scope")
+                     and finished.get("sequence") == left and finished.get("observed_ns") == completed)
+        else:
+            match = claude_notification_matches(finished, event, owner, agent)
+        linked = (match and inventory.get("completion_sha256") == receipt["native_evidence"]["sha256"]
                   and type(launched) is int and type(left) is int and 0 < launched < left
                   and type(event.get("observed_ns")) is int and type(completed) is int
                   and event["observed_ns"] < completed)

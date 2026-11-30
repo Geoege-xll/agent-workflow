@@ -9,12 +9,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 import unittest
 from unittest import mock
 from uuid import uuid4
 
 from lib import task_graph_records, task_pool
 from lib.hosts import antigravity_dispatch
+from lib.task_closeout import claude_hook_projection
 from lib.task_graph_cli import export_task_pack
 from lib.task_graph_records import digest
 from tests.test_task_graph_records import graph
@@ -774,7 +776,24 @@ class TaskPoolTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
-        source = fixture.start(fixture.freeze(fixture.ordinary_source()))
+        frozen = fixture.freeze(fixture.ordinary_source())
+        failure_update = {"set": {"state": "FAILED"}}
+        legacy = fixture.update(fixture.start(frozen), "qa", failure_update)
+        self.assertNotIn("qa_failed_pack_fingerprint", legacy["tasks"][2])
+
+        record = fixture.root / "authority.json"
+        request = frozen["request_id"]
+        self.write(record, frozen)
+        self.reg(record)
+        claimed = self.claim(record, request=request, task_id="qa")
+        unbound = json.loads(task_graph_records.read_record(record))
+        with self.assertRaisesRegex(task_graph_records.TaskGraphError, "unbound claimed task"):
+            fixture.update(unbound, "qa", failure_update)
+        claim_receipt = self.work / "reviewer-claim.json"
+        self.write(claim_receipt, claimed)
+        self.call(["bind", "--receipt", str(claim_receipt), "--host", "codex", "--agent-id", "original-reviewer"])
+        source = json.loads(task_graph_records.read_record(record))
+        self.assertFalse(any(task.get("revision_result") for task in source["tasks"]))
         pack, scope = task_pack_with_review_scope(source, "qa", root=fixture.root, require_current_qa=True)
         body = json.dumps(pack, ensure_ascii=False).encode()
         failure = handoff(pack, body)
@@ -793,12 +812,20 @@ class TaskPoolTest(unittest.TestCase):
                                         "domain": "engineering", "disposition": "pass",
                                         "affected_paths": [changed_path["path"]], "evidence_refs": ["diff:current"],
                                         "not_applicable_reason": "", "exception_ref": ""})
-        reviewer = next(task for task in source["tasks"] if task["id"] == "qa")
-        reviewer.update(state="FAILED", qa_failed_pack_fingerprint=_json_digest(pack), qa_result_scope=scope)
-        before = copy.deepcopy(source)
-        record = fixture.root / "authority.json"
-        self.write(record, source)
-        self.call(["register", "--record", str(record), "--expect-sha256", self.sha(record)], project=fixture.root)
+        changed = fixture.root / "src/feature.py"
+        initial = changed.read_bytes()
+        changed.write_bytes(b"later version")
+        try:
+            with self.assertRaisesRegex(task_graph_records.TaskGraphError, "current|changed|scope"):
+                fixture.update(source, "qa", failure_update)
+        finally:
+            changed.write_bytes(initial)
+        self.graph_call("update", "--input", str(record), "--patch", "-", "--expect-sha256", self.sha(record),
+                        patch={"tasks": {"qa": failure_update}})
+        before = json.loads(task_graph_records.read_record(record))
+        reviewer = before["tasks"][2]
+        self.assertEqual((_json_digest(pack), scope),
+                         (reviewer["qa_failed_pack_fingerprint"], reviewer["qa_result_scope"]))
         raw_pack, raw_fail, refs = (self.work / name for name in ("failed-pack.json", "failed-handoff.json", "refs.json"))
         raw_pack.write_bytes(body)
         self.write(raw_fail, failure)
@@ -807,6 +834,30 @@ class TaskPoolTest(unittest.TestCase):
         self.write(refs, references)
         command = ["supplement-qa-standards", "--request-id", reviewer["request_id"], "--task-id", reviewer["id"],
                    "--record", str(record), "--evidence", str(refs), "--expect-sha256"]
+        incorrect = copy.deepcopy(failure)
+        incorrect["handoff_ref"]["agent_ref"] = {"host": "codex", "agent_id": "another-reviewer"}
+        self.write(raw_fail, incorrect)
+        self.write(refs, {**references, "handoff": {"path": str(raw_fail), "sha256": self.sha(raw_fail)}})
+        wrong_reviewer = self.call([*command, self.sha(record)], expect=2)
+        self.assertIn("current QA task pack identity", wrong_reviewer["error"])
+        changed_pack = copy.deepcopy(pack)
+        changed_pack["qa_checkpoint_fingerprint"] = "f" * 64
+        self.write(raw_pack, changed_pack)
+        self.write(refs, {**references, "task_pack": {"path": str(raw_pack), "sha256": self.sha(raw_pack)},
+                         "handoff": {"path": str(raw_fail), "sha256": self.sha(raw_fail)}})
+        wrong_pack = self.call([*command, self.sha(record)], expect=2)
+        self.assertIn("exact latest failed QA pack", wrong_pack["error"])
+        wrong_graph_command = command.copy()
+        wrong_graph_command[2] = "another-request"
+        wrong_graph = self.call([*wrong_graph_command, self.sha(record)], expect=2)
+        self.assertIn("exact registered Reviewer", wrong_graph["error"])
+        raw_pack.write_bytes(body)
+        self.write(raw_fail, failure)
+        self.write(refs, references)
+        writer_rework = {"reviewer_id": reviewer["id"], "affected_path": changed_path["path"],
+                         "finding_index": 0, **references}
+        with self.assertRaisesRegex(task_graph_records.TaskGraphError, "original non-retired revised Full Writer"):
+            fixture.update(before, "foundation", {"rework_from_qa": writer_rework})
         unowned = self.call([*command, self.sha(record)], project=fixture.root, pm="codex:other-pm", expect=2)
         self.assertIn("registered", unowned["error"])
         added = self.call([*command, self.sha(record)], project=fixture.root)
@@ -1015,7 +1066,7 @@ class TaskPoolTest(unittest.TestCase):
                 self.assertFalse(index.with_name(task_pool.CLAUDE_OBSERVER_FILE).exists())
             transient.write_text("new work after proof was consumed")
             retried = finish(fresh, expected=expected)
-            self.assertEqual("claude_native_observation_unavailable", retried["cleanup"]["reason"])
+            self.assertEqual("no_owned_temporary_state", retried["cleanup"]["reason"])
             self.assertTrue(transient.is_file())
             self.assertTrue(all(Path(item["path"]).is_file() for item in raw_evidence))
 
@@ -1056,13 +1107,35 @@ class TaskPoolTest(unittest.TestCase):
             for inconsistent in ({"session_id": "different-parent"}, {"tool_use_id": "different-tool"}):
                 _, result = notify({**receipt, **inconsistent})
                 self.assertEqual("deferred", result["status"])
-            raw, registered = notify(receipt)
+            plan = task_pool.closeout(self.root, self.pm, request, proof)
+            prior = folder / "logical-retirement.json"
+            self.write(prior, {"agent_id": agent, "status": "retired"})
+            self.write(terminal, {"schema_version": 1, "agent_ref": reference, "outcome": "retired",
+                                  "preservation": plan["preservation"],
+                                  "native_evidence": {"path": str(prior), "sha256": self.sha(prior)}})
+            retired = task_pool.finish_closeout(self.root, self.pm, target, self.sha(original), terminal,
+                                                installed="claude")
+            self.assertEqual("retired", retired["status"])
+            task_pool.observe_claude({**base, "hook_event_name": "SubagentStop", "agent_id": agent,
+                                      "transcript_path": str(self.work / "current-session.jsonl"),
+                                      "agent_transcript_path": str(self.work /
+                                                                   f"current-session/subagents/agent-{agent}.jsonl")})
+            task_pool.observe_claude(stop)
+            fallback = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual("observed", fallback["status"])
+            drain = task_pool._drain_claude_inbox
+
+            def stop_before_notification(root, pm_id, index, data):
+                drain(root, pm_id, index, data)
+                self.assertTrue(task_pool._queue_claude_hook(root, pm_id, claude_hook_projection(stop), monotonic() + 2))
+
+            with mock.patch.object(task_pool, "_drain_claude_inbox", side_effect=stop_before_notification):
+                raw, registered = notify(receipt)
             self.assertEqual(("recorded", arm["batch_id"]), (registered["status"], registered["batch_id"]))
             self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, target)["status"])
             task_pool.observe_claude({**stop, "session_crons": [{"id": "still-running"}]})
             occupied = task_pool.claude_observation(self.root, self.pm, target)
             self.assertEqual(raw, occupied["native_evidence"])
-            plan = task_pool.closeout(self.root, self.pm, request, proof)
 
             def finish(evidence):
                 self.write(terminal, {"schema_version": 1, "agent_ref": reference, "outcome": "completed",
@@ -1088,6 +1161,197 @@ class TaskPoolTest(unittest.TestCase):
             self.assertEqual(1, applied["cleanup"]["removed_observation_batches"])
             self.assertTrue(transient.is_file())
             self.assertEqual(original_bytes, native.read_bytes())
+            history = json.loads(original.read_bytes())["native_closeout"][request]
+            self.assertEqual("retired", history["outcome"])
+            self.assertEqual("completed", history["confirmation"]["outcome"])
+            _, replayed = notify(receipt)
+            self.assertEqual("deferred", replayed["status"])
+
+    def test_claude_cli_subagent_stop_requires_bound_launch_and_later_clear_parent_stop(self):
+        self.pm = "claude:current-session"
+        request = "claude-cli-stop"
+        agent = "native-child-agent"
+        reference = {"host": "claude", "agent_id": agent}
+        original = self.record(request, state="RUNNING")
+        source = json.loads(original.read_bytes())
+        source["task"].update(claim_basis_sha256="a" * 64, claim_prior_state="READY")
+        self.write(original, source)
+        self.reg(original)
+        folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        base = {"cwd": str(self.root), "session_id": "current-session"}
+        target = {"record": str(original), "request_id": request, "task_id": request}
+        launch = {**base, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "tool-launch",
+                  "tool_response": {"status": "async_launched", "agentId": agent}}
+        child_stop = {**base, "hook_event_name": "SubagentStop", "agent_id": agent,
+                      "transcript_path": str(self.work / "current-session.jsonl"),
+                      "agent_transcript_path": str(self.work / f"current-session/subagents/agent-{agent}.jsonl"),
+                      "last_assistant_message": "private child result",
+                      "background_tasks": [], "session_crons": []}
+        parent_stop = {**base, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []}
+        proof, terminal, result = (folder / name for name in ("proof.json", "terminal.json", "result.txt"))
+        result.write_bytes(b"preserved result")
+        self.write(proof, [{"path": str(result), "sha256": self.sha(result)}])
+
+        def observe():
+            return task_pool.claude_observation(self.root, self.pm, target)
+
+        def finish(evidence):
+            self.write(terminal, {"schema_version": 1, "agent_ref": reference, "outcome": "completed",
+                                  "preservation": preservation, "native_evidence": evidence["native_evidence"],
+                                  "claude_completion": evidence["claude_completion"]})
+            return task_pool.finish_closeout(self.root, self.pm, target, self.sha(original), terminal,
+                                             installed="claude")
+
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            task_pool.arm_claude_observation(self.root, self.pm, target, self.sha(original))
+            task_pool.observe_claude(child_stop)
+            task_pool.observe_claude(parent_stop)
+            self.assertEqual("deferred", observe()["status"])
+            task_pool.observe_claude(launch)
+            for other in ({**child_stop, "agent_transcript_path": str(self.work / "wrong.jsonl")},
+                          {**child_stop, "agent_id": "other", "agent_transcript_path": str(
+                              self.work / "current-session/subagents/agent-other.jsonl")},
+                          {**child_stop, "session_id": "other-parent"}):
+                task_pool.observe_claude(other)
+                task_pool.observe_claude(parent_stop)
+                self.assertEqual("deferred", observe()["status"])
+            saved = task_pool._save
+
+            def fail_prune(path, value):
+                if path.name == task_pool.CLAUDE_INBOX and not value["events"]:
+                    raise OSError("fixture interruption after observer publication")
+                saved(path, value)
+
+            with mock.patch.object(task_pool, "_save", side_effect=fail_prune):
+                with self.assertRaisesRegex(OSError, "after observer publication"):
+                    task_pool.observe_claude(child_stop)
+            observer, = self.state.rglob(task_pool.CLAUDE_OBSERVER_FILE)
+            inbox = observer.with_name(task_pool.CLAUDE_INBOX)
+            self.assertTrue(json.loads(inbox.read_bytes())["events"])
+            recorded = observer.read_bytes()
+            self.assertEqual("deferred", observe()["status"])
+            self.assertEqual(recorded, observer.read_bytes())
+            self.assertFalse(json.loads(inbox.read_bytes())["events"])
+            task_pool.observe_claude(parent_stop)
+            self.assertEqual("deferred", observe()["status"])
+            source["task"].update(agent_ref=reference, agent_retired=True, state="BUILD_VERIFIED")
+            self.write(original, source)
+            self.assertEqual("observed", observe()["status"])
+            preservation = task_pool.closeout(self.root, self.pm, request, proof)["preservation"]
+            prior = folder / "retired.json"
+            self.write(prior, {"agent_id": agent, "status": "retired"})
+            self.write(terminal, {"schema_version": 1, "agent_ref": reference, "outcome": "retired",
+                                  "preservation": preservation,
+                                  "native_evidence": {"path": str(prior), "sha256": self.sha(prior)}})
+            retired = task_pool.finish_closeout(self.root, self.pm, target, self.sha(original), terminal,
+                                                installed="claude")
+            self.assertEqual("retired", retired["status"])
+            task_pool.observe_claude(child_stop)
+            self.assertEqual("deferred", observe()["status"])
+            task_pool.observe_claude({**parent_stop, "session_crons": [{"id": "scheduled"}]})
+            self.assertEqual("claude_background_not_clear", finish(observe())["cleanup"]["reason"])
+            task_pool.observe_claude(parent_stop)
+            stale = observe()
+            drain = task_pool._drain_claude_inbox
+
+            def completion_after_drain(root, pm_id, index, data):
+                drain(root, pm_id, index, data)
+                self.assertTrue(task_pool._queue_claude_hook(root, pm_id, claude_hook_projection(child_stop), monotonic() + 2))
+
+            old_sha = self.sha(original)
+            with mock.patch.object(task_pool, "_drain_claude_inbox", side_effect=completion_after_drain):
+                self.assertEqual("claude_native_observation_unavailable", finish(stale)["cleanup"]["reason"])
+            self.assertEqual(old_sha, self.sha(original))
+            self.assertEqual("deferred", observe()["status"])
+            task_pool.observe_claude(parent_stop)
+            fresh = observe()
+            child = Path(fresh["native_evidence"]["path"]).read_bytes()
+            self.assertEqual("SubagentStop", json.loads(child)["hook_event_name"])
+            self.assertNotIn(b"private child result", child)
+            self.assertNotIn(b"agent_transcript_path", child)
+            applied = finish(fresh)
+            self.assertEqual(("completed", "applied", 1), (applied["status"], applied["cleanup"]["status"],
+                                                            applied["cleanup"]["removed_observation_batches"]))
+            self.assertEqual(b"preserved result", result.read_bytes())
+            history = json.loads(original.read_bytes())["native_closeout"][request]
+            self.assertEqual("retired", history["outcome"])
+            self.assertEqual("completed", history["confirmation"]["outcome"])
+            task_pool.observe_claude(child_stop)
+            task_pool.observe_claude(parent_stop)
+            self.assertEqual("deferred", observe()["status"])
+
+    def test_claude_last_instance_consumes_prior_completed_batch_after_closed_confirmation(self):
+        self.pm = "claude:current-session"
+        request = "claude-request-closeout"
+        event = {"cwd": str(self.root), "session_id": "current-session"}
+
+        def register(name, request_id):
+            original = self.record(name, request=request_id, state="BUILD_VERIFIED", path=f"src/{name}")
+            reference = {"host": "claude", "agent_id": name}
+            source = json.loads(original.read_bytes())
+            source["task"]["agent_ref"] = reference
+            self.write(original, source)
+            self.reg(original)
+            return original, reference, {"record": str(original), "request_id": request_id, "task_id": name}
+
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+            self.graph_call("scratch", "--request-id", "another-request")
+            first, second = [register(name, request) for name in ("first", "second")]
+            other = register("other", "another-request")
+            for original, _, target in (first, second, other):
+                task_pool.arm_claude_observation(self.root, self.pm, target, self.sha(original))
+            task_pool.observe_claude({**event, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                                      "tool_use_id": "call-first", "tool_response": {
+                                          "status": "completed", "agentId": "first"}})
+            task_pool.observe_claude({**event, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []})
+            observed = task_pool.claude_observation(self.root, self.pm, first[2])
+            proof, artifact, unknown = (folder / name for name in ("proof.json", "evidence.txt", "unknown.txt"))
+            artifact.write_bytes(b"acceptance evidence")
+            unknown.write_bytes(b"keep other request files")
+            self.write(proof, [{"path": str(artifact), "sha256": self.sha(artifact)}])
+            preservation = task_pool.closeout(self.root, self.pm, request, proof)["preservation"]
+
+            def finish(selected, outcome, evidence):
+                original, reference, target = selected
+                terminal = folder / f"{target['task_id']}-{outcome}.json"
+                payload = {"schema_version": 1, "agent_ref": reference, "outcome": outcome,
+                           "preservation": preservation, **evidence}
+                if not terminal.exists():
+                    self.write(terminal, payload)
+                return task_pool.finish_closeout(self.root, self.pm, target, self.sha(original),
+                                                 terminal, installed="claude")
+
+            def batches():
+                with task_pool._index(self.root, self.pm, create=False) as (index, _):
+                    return task_pool._claude_observation_batches(index)
+
+            completed = {key: observed[key] for key in ("native_evidence", "claude_completion")}
+            self.assertEqual("native_terminal_unconfirmed", finish(first, "completed", completed)["cleanup"]["reason"])
+            for selected in (first, second):
+                evidence = folder / (selected[2]["task_id"] + "-host.json")
+                self.write(evidence, {"agent_id": selected[1]["agent_id"], "status": "closed"})
+            first_close = {"native_evidence": {"path": str(folder / "first-host.json"),
+                                              "sha256": self.sha(folder / "first-host.json")}}
+            self.assertEqual("native_terminal_unconfirmed", finish(first, "closed", first_close)["cleanup"]["reason"])
+            # 后续 Stop 可刷新私有库存。已写入原件的完成证据仍以其原始字节为准。
+            task_pool.observe_claude({**event, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []})
+            before = batches()
+            preserved = {path: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+            second_close = {"native_evidence": {"path": str(folder / "second-host.json"),
+                                               "sha256": self.sha(folder / "second-host.json")}}
+            result = finish(second, "closed", second_close)
+            self.assertEqual({"status": "applied", "removed_observation_batches": 1, "removed_files": 0}, result["cleanup"])
+            del before[task_pool._claude_batch_key(first[2])]
+            self.assertEqual(before, batches())
+            final_originals = {item[0]: item[0].read_bytes() for item in (first, second, other)}
+            for selected, outcome, evidence in ((first, "completed", completed), (second, "closed", second_close)):
+                retried = finish(selected, outcome, evidence)
+                self.assertFalse(retried["updated"])
+                self.assertEqual(("skipped", 0), (retried["cleanup"]["status"], retried["cleanup"]["removed_files"]))
+            self.assertEqual(before, batches())
+            for path, body in {**preserved, **final_originals}.items():
+                self.assertEqual(body, path.read_bytes())
 
     def test_claude_independent_batches_for_two_children_and_ambiguous_unbound_claims(self):
         self.pm = "claude:current-session"

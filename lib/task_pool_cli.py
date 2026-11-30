@@ -112,7 +112,14 @@ def _observe_claude_hook() -> int:
         raw = sys.stdin.buffer.read(limit + 1)
         if len(raw) <= limit:
             task_pool.observe_claude(records.decode(raw))
-    except (OSError, ValueError, KeyError, TypeError):
+    except BlockingIOError:
+        # Claude 的非阻断错误保留现场诊断；没有观察凭据时继续延期。
+        print("xy-workflow: Claude closeout observation deferred because an observation lock stayed busy", file=sys.stderr)
+        return 1
+    except OSError:
+        print("xy-workflow: Claude closeout observation state is unavailable", file=sys.stderr)
+        return 1
+    except (ValueError, KeyError, TypeError):
         pass
     return 0
 

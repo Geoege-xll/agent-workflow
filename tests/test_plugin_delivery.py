@@ -371,7 +371,8 @@ class PluginDeliveryTest(unittest.TestCase):
                                  runner + ' -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"'),
                 "Stop": (None, runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"'),
             },
-            "claude": {"PostToolUse": ("^(Agent|Task)$", observer), "Stop": (None, observer)},
+            "claude": {"PostToolUse": ("^(Agent|Task)$", observer), "SubagentStop": (None, observer),
+                       "Stop": (None, observer)},
             "antigravity": {},
         }
         for host, expected in hooks.items():

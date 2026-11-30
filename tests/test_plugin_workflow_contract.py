@@ -469,10 +469,10 @@ class PluginWorkflowContractTest(unittest.TestCase):
         ]
         api = proposal["tasks"][0]
         api["selected_standards"] = [BUILTIN_ENGINEERING]
-        independent = {**api, "id": "report", "agent_alias": "fixture-report",
+        independent = {**api, "id": "report", "agent_alias": "root-backend-report",
                        "owned_paths": ["src/report.py"], "goal": "验证独立报表接口"}
         api["solution_decisions"] = [solution]
-        prototype = {**api, "id": "prototype", "role": "xy-uiux", "agent_alias": "fixture-prototype",
+        prototype = {**api, "id": "prototype", "role": "xy-uiux", "agent_alias": "root-uiux",
                      "surface_kind": "design_ui", "design_mode": "prototype", "goal": "设计设置页失败恢复状态",
                      "owned_paths": ["docs/standards/prototype/settings.html"], "selected_standards": [design_rules],
                      "audit_surfaces": ["ui", "accessibility", "standards-conformance"]}
@@ -519,6 +519,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 graph = json.loads(target.read_bytes())
                 self.assertEqual([], graph["approved_gates"])
+                self.assertEqual("root-backend", graph["tasks"][0]["agent_alias"])
                 self.assertNotIn("runtime_binding", graph)
                 self.assertIsNone(graph["standards_contract"]["index_fingerprint"])
                 self.assertEqual(0, self.helper(host, project, "validate", "--input", target).returncode)

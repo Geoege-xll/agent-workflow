@@ -158,6 +158,168 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertFalse(root.exists())
         self.assertEqual(self.cli("trial-close", *handle)["status"], "trial_absent")
 
+    def test_close_recovers_create_interruptions_before_and_after_the_plan(self):
+        from contextlib import redirect_stderr
+        import io
+        import shutil
+        from native_config import candidate_maintenance as maintenance
+        from native_config.cli import parser
+
+        preview = self.cli("preview", *self.arguments)
+        args = parser().parse_args(["candidate", "trial-create", *self.arguments,
+                                    "--confirm", preview["preview_sha256"]])
+        mkdir, create, move = os.mkdir, maintenance.create_file, maintenance.move_owned
+
+        def after_first_host(name, *arguments, **keywords):
+            mkdir(name, *arguments, **keywords)
+            if str(name).startswith(".allocate-"):
+                raise KeyboardInterrupt
+
+        def after_first_placeholder(fd, name, body):
+            node = create(fd, name, body)
+            if name.startswith(".allocate-"):
+                raise KeyboardInterrupt
+            return node
+
+        def before_first_placeholder_move(handle, source, destination, expected):
+            if destination == "registration":
+                raise KeyboardInterrupt
+            return move(handle, source, destination, expected)
+
+        for owner, method, interrupt in ((os, "mkdir", after_first_host),
+                                         (maintenance, "create_file", after_first_placeholder),
+                                         (maintenance, "move_owned", before_first_placeholder_move)):
+            with self.subTest(method=method):
+                trace = io.StringIO()
+                with redirect_stderr(trace), mock.patch.object(owner, method, side_effect=interrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        maintenance.execute(args)
+                receipt = json.loads(trace.getvalue().splitlines()[-1])
+                root = Path(receipt["trial_root"])
+                self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+                self.addCleanup(shutil.rmtree, root.with_name(root.name + ".closing"), ignore_errors=True)
+                self.assertEqual(method == "move_owned", (root / "plan.json").is_file())
+                private_host = next(root.glob(".allocate-*-codex"))
+                unknown = private_host / "registration"
+                unknown.write_bytes(b"")
+                handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
+                self.assertIn("保留现场", self.cli("trial-close", *handle, code=1)["error"])
+                self.assertEqual(b"", unknown.read_bytes())
+                unknown.rename(self.fixture.root / ("preserved-" + method))
+                self.assertEqual("trial_closed", self.cli("trial-close", *handle)["status"])
+                self.assertEqual("trial_absent", self.cli("trial-close", *handle)["status"])
+
+    def test_close_recovers_unpublished_plan_and_ready_at_every_write_stage(self):
+        from contextlib import redirect_stderr
+        import io
+        import shutil
+        from native_config import candidate_maintenance as maintenance
+        from native_config.cli import parser
+
+        preview = self.cli("preview", *self.arguments)
+        args = parser().parse_args(["candidate", "trial-create", *self.arguments,
+                                    "--confirm", preview["preview_sha256"]])
+        create = maintenance.create_file
+        for metadata in ("plan.json", "ready"):
+            for size in (0, 11, None):
+                with self.subTest(metadata=metadata, size=size):
+                    def interrupt(fd, name, body):
+                        if name == metadata or name.endswith("-" + metadata):
+                            create(fd, name, body[:size])
+                            raise KeyboardInterrupt
+                        return create(fd, name, body)
+
+                    trace = io.StringIO()
+                    with redirect_stderr(trace), mock.patch.object(maintenance, "create_file", side_effect=interrupt):
+                        with self.assertRaises(KeyboardInterrupt):
+                            maintenance.execute(args)
+                    receipt = json.loads(trace.getvalue().splitlines()[-1])
+                    root = Path(receipt["trial_root"])
+                    self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+                    self.addCleanup(shutil.rmtree, root.with_name(root.name + ".closing"), ignore_errors=True)
+                    final = root / metadata
+                    self.assertFalse(final.exists())
+                    prepared, = root.glob(f".allocate-*-{metadata}")
+                    original = prepared.read_bytes()
+                    handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
+                    final.write_bytes(b"foreign at official name")
+                    self.assertIn("保留现场", self.cli("trial-close", *handle, code=1)["error"])
+                    self.assertEqual(b"foreign at official name", final.read_bytes())
+                    final.rename(self.fixture.root / f"foreign-{metadata}-{size}")
+                    prepared.write_bytes(b"foreign in preparation slot")
+                    self.assertIn("保留现场", self.cli("trial-close", *handle, code=1)["error"])
+                    self.assertEqual(b"foreign in preparation slot", prepared.read_bytes())
+                    prepared.write_bytes(original)
+                    self.assertEqual("trial_closed", self.cli("trial-close", *handle)["status"])
+                    self.assertEqual("trial_absent", self.cli("trial-close", *handle)["status"])
+
+    def test_close_captures_exact_objects_and_recovers_after_same_name_replacement(self):
+        import shutil
+        from native_config import candidate_maintenance as maintenance
+
+        review = self.cli("preview", *self.arguments)
+        for replaced in ("registration", "codex", "ready"):
+            with self.subTest(replaced=replaced):
+                trial = self.cli("trial-create", *self.arguments, "--confirm", review["preview_sha256"])
+                root = Path(trial["trial_root"])
+                closing = root.with_name(root.name + ".closing")
+                self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+                self.addCleanup(shutil.rmtree, closing, ignore_errors=True)
+                rename = maintenance._rename_directory_exclusive
+                saved = ".saved-original"
+
+                def replace_after_verification(fd, source, destination):
+                    if source == replaced and destination.startswith(".remove-"):
+                        os.rename(source, saved, src_dir_fd=fd, dst_dir_fd=fd)
+                        if source == "codex":
+                            os.mkdir(source, 0o700, dir_fd=fd)
+                        else:
+                            # ready 即使正文相同，仍然是未经核验的另一 inode。
+                            body = trial["confirm"].encode() if source == "ready" else b"foreign"
+                            maintenance.create_file(fd, source, body)
+                    return rename(fd, source, destination)
+
+                with mock.patch.object(maintenance, "_rename_directory_exclusive", side_effect=replace_after_verification):
+                    with self.assertRaisesRegex(ValueError, "收口期间被替换"):
+                        maintenance.close_trial(trial["transaction"], trial["close_receipt"])
+                parent = next(closing.glob(".remove-*-codex")) if replaced == "registration" else closing
+                new, old = parent / replaced, parent / saved
+                self.assertNotEqual(new.stat().st_ino, old.stat().st_ino)
+                foreign = self.fixture.root / ("preserved-" + replaced)
+                new.rename(foreign)
+                old.rename(new)
+                self.assertEqual(self.cli("trial-close", "--transaction", trial["transaction"], "--confirm",
+                                          trial["close_receipt"])["status"], "trial_closed")
+                self.assertFalse(closing.exists())
+                self.assertTrue(foreign.exists())
+
+    def test_close_retries_after_capturing_the_empty_root(self):
+        from native_config import candidate_maintenance as maintenance
+
+        review = self.cli("preview", *self.arguments)
+        trial = self.cli("trial-create", *self.arguments, "--confirm", review["preview_sha256"])
+        root = Path(trial["trial_root"])
+        captured = root.with_name(root.name + ".remove-" + hashlib.sha256(
+            trial["close_receipt"].encode("ascii")).hexdigest()[:32])
+        rmdir = os.rmdir
+
+        def interrupted(name, *, dir_fd=None):
+            if name == captured.name:
+                raise KeyboardInterrupt
+            rmdir(name, dir_fd=dir_fd)
+
+        with mock.patch.object(maintenance.os, "rmdir", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                maintenance.close_trial(trial["transaction"], trial["close_receipt"])
+        try:
+            handle = ["--transaction", trial["transaction"], "--confirm", trial["close_receipt"]]
+            self.assertEqual("trial_closed", self.cli("trial-close", *handle)["status"])
+            self.assertFalse(captured.exists())
+            self.assertEqual("trial_absent", self.cli("trial-close", *handle)["status"])
+        finally:
+            if captured.exists():
+                captured.rmdir()
+
     def test_preview_rejects_archive_target_and_snapshot_drift(self):
         review = self.cli("preview", *self.arguments)
         shared = [*self.arguments]

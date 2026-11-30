@@ -137,7 +137,7 @@ id: <stable-id>
 request_id: <stable-request-id>
 workflow_level: Light | Full
 module: .  # normalized project-relative module root
-agent_alias: <stable-module-and-role-slot>
+agent_alias: <module-role[-responsibility] for a new task>
 instance_policy: fresh
 context_policy: handoff_only
 task_type: writer | evidence | read_only | qa

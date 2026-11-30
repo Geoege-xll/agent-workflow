@@ -29,7 +29,7 @@ ADAPTER = """docs:
 
 def decisions():
     """规则与授权来自 PM 输入；夹具不靠初始化自动选规范或确认需求。"""
-    return v2_graph({
+    source = v2_graph({
         "request_id": "修复小程序接口", "capacity": 1,
         "standards": {
             "required_engineering_rule_ids": ["eng-common-005", "eng-mini-001"],
@@ -49,6 +49,8 @@ def decisions():
             "selected_standards": [BUILTIN_ENGINEERING, MINI],
         }],
     })
+    del source["tasks"][0]["agent_alias"]
+    return source
 
 
 class TaskGraphInitTest(unittest.TestCase):
@@ -101,6 +103,7 @@ class TaskGraphInitTest(unittest.TestCase):
         self.assertEqual([], graph["active_semantic_locks"])
         task = graph["tasks"][0]
         self.assertEqual("DECLARED", task["state"])
+        self.assertEqual("root-backend", task["agent_alias"])
         self.assertEqual(source["tasks"][0]["gates"], task["gates"])
         self.assertEqual(source["tasks"][0]["verification_commands"], task["verification_commands"])
         self.assertEqual("project.yaml", task["controlled_document_access"]["adapter"])
@@ -120,6 +123,56 @@ class TaskGraphInitTest(unittest.TestCase):
             self.assertEqual(expected, json.loads(checked.stdout))
         checked = self.invoke("qa-ready", "--input", self.target)
         self.assertFalse(json.loads(checked.stdout)["qa_ready"])
+
+    def test_new_responsibility_alias_and_historical_record(self):
+        source = decisions()
+        source["approved_gates"] = ["requirements_approved"]
+        task = source["tasks"][0]
+        task.update(module="Orders", owned_paths=["Orders/api.py"], agent_alias="legacy_backend.v1")
+        self.assert_rejected(source, contains="new task agent_alias must be orders-backend")
+        task["agent_alias"] = "orders-backend-refunds"
+        initialized = self.init(source)
+        self.assertEqual(0, initialized.returncode, initialized.stderr)
+        graph = json.loads(self.target.read_bytes())
+        self.assertEqual("orders-backend-refunds", graph["tasks"][0]["agent_alias"])
+        graph["tasks"][0]["agent_alias"] = "legacy_backend.v1"
+        self.target.write_text(json.dumps(graph), encoding="utf-8")
+        exported = self.invoke("task", "--input", self.target, "--task-id", "api")
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        self.assertEqual("legacy_backend.v1", json.loads(exported.stdout)["task"]["agent_alias"])
+
+    def test_default_aliases_disambiguate_distinct_modules_and_preserve_explicit_responsibilities(self):
+        source = decisions()
+        default = source["tasks"][0]
+        default.update(module="sales/api", owned_paths=["sales/api/service.py"])
+        other = {**copy.deepcopy(default), "id": "other", "module": "sales-api",
+                 "owned_paths": ["sales-api/service.py"]}
+        ordinary = {**copy.deepcopy(default), "id": "ordinary", "module": "orders",
+                    "owned_paths": ["orders/service.py"]}
+
+        def aliases(tasks):
+            source["tasks"] = tasks
+            result = self.init(source)
+            self.assertEqual(0, result.returncode, result.stderr)
+            graph = json.loads(self.target.read_bytes())
+            self.target.unlink()
+            return {task["id"]: task["agent_alias"] for task in graph["tasks"]}
+
+        baseline = aliases([default, other, ordinary])
+        self.assertEqual(baseline, aliases([ordinary, other, default]))
+        self.assertEqual("orders-backend", baseline["ordinary"])
+        self.assertNotEqual(baseline["api"], baseline["other"])
+        for task in ("api", "other"):
+            self.assertRegex(baseline[task], r"^module-[a-f0-9]{12}-backend$")
+        persisted = {**default, "agent_alias": baseline["api"]}
+        self.assertEqual(baseline["api"], aliases([persisted])["api"])
+        explicit = {**other, "agent_alias": "sales-api-backend"}
+        self.assertEqual("sales-api-backend", aliases([default, explicit])["other"])
+        repeat = {**default, "id": "refunds", "owned_paths": ["sales/api/refunds.py"]}
+        reused = aliases([default, repeat, other])
+        self.assertEqual(reused["api"], reused["refunds"])
+        repeat["agent_alias"] = "sales-api-backend-refunds"
+        self.assertEqual("sales-api-backend-refunds", aliases([default, repeat, other])["refunds"])
 
     def test_explicit_read_scopes_survive_real_task_pack_export(self):
         source = decisions()
@@ -163,6 +216,8 @@ class TaskGraphInitTest(unittest.TestCase):
         writers.append({"id": "facts", "role": "xy-backend", "surface_kind": "non_ui", "solution_consultation": True,
                         "task_type": "read_only", "gates": [], "owned_paths": []})
         v2_graph(request)
+        for task in writers:
+            del task["agent_alias"]
         writers[-1].pop("qa_scope")  # init 根据既有角色合同生成此字段，精简输入只给决定。
         initialized = self.init(request)
         self.assertEqual(0, initialized.returncode, initialized.stderr)

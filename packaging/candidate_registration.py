@@ -98,7 +98,8 @@ def host_request(root, host, project, manifest, index):
     hook_resources = {name for name in plugin if name == "hooks.json" or name.startswith("hooks/")}
     if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
         raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
-    review_events = {"codex": ["SessionStart", "Stop"], "claude": ["PostToolUse", "Stop"], "antigravity": []}[host]
+    review_events = {"codex": ["SessionStart", "Stop"], "claude": ["PostToolUse", "SubagentStop", "Stop"],
+                     "antigravity": []}[host]
     if review_events:
         # 比对当前审阅合同的完整声明，同名事件内追加的动作也必须拒绝。
         hook_file = "hooks/hooks.json"

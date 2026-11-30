@@ -496,7 +496,25 @@ def _legacy_index(root: Path, key: str) -> Path:
 
 
 @contextmanager
-def _legacy_slot(file: Path):
+def _pm_pool_lock(slot: Path, *, blocking: bool = False, deadline: float | None = None):
+    """仅原生观察等待短时竞争；期限只包围加锁。"""
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(directory_lock(slot, "pm-task-pool", blocking=blocking))
+                break
+            except BlockingIOError:
+                if deadline is None:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.025, remaining))
+        yield
+
+
+@contextmanager
+def _legacy_slot(file: Path, *, lock_deadline: float | None = None):
     with ExitStack() as stack:
         try:
             pools = stack.enter_context(_legacy_pools(file.parent.parent.parent))
@@ -505,7 +523,7 @@ def _legacy_slot(file: Path):
         except FileNotFoundError:
             yield False
             return
-        stack.enter_context(directory_lock(file.parent, "pm-task-pool"))
+        stack.enter_context(_pm_pool_lock(file.parent, deadline=lock_deadline))
         yield True
 
 
@@ -679,7 +697,7 @@ def _recover_legacy_records(root: Path, file: Path, data: dict) -> None:
 
 
 @contextmanager
-def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
+def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False, lock_deadline: float | None = None):
     """锁顺序为 PM 槽、旧 PM 槽、项目登记屏障、原件；查询不分配或改写数据。"""
     validate_task_source({}, root=root)
     _text(pm_id, "pm-id", 256)
@@ -694,7 +712,7 @@ def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
         try:
             slot = stack.enter_context(_state_directory(file.parent, create=False))
         except FileNotFoundError:
-            old_exists = stack.enter_context(_legacy_slot(legacy))
+            old_exists = stack.enter_context(_legacy_slot(legacy, lock_deadline=lock_deadline))
             original = _required_index(legacy, scope, legacy=True) if old_exists else empty
             if not create and not (recover and old_exists):
                 yield legacy, original
@@ -709,7 +727,7 @@ def _index(root: Path, pm_id: str, *, create: bool, recover: bool = False):
             slot = stack.enter_context(_state_directory(file.parent, create=False))
         else:
             new_slot = False
-        stack.enter_context(directory_lock(file.parent, "pm-task-pool", blocking=new_slot))
+        stack.enter_context(_pm_pool_lock(file.parent, blocking=new_slot, deadline=lock_deadline))
         data = _required_index(file, scope)
         _verify_legacy_index(legacy, data)
         if recover or create:
@@ -1329,16 +1347,25 @@ def _closeout_snapshots(root, data):
 
 
 CLAUDE_OBSERVER_FILE = "claude-closeout-observation.json"
+CLAUDE_STOP_FILE = "claude-closeout-stop-ticket"
+CLAUDE_INBOX = "claude-closeout-inbox.json"
+CLAUDE_INBOX_LOCK = "claude-closeout-ingress"
+CLAUDE_INBOX_LIMIT = 64
+CLAUDE_OBSERVER_LOCK_SECONDS = 2.0
 
 
-def _claude_observation_batches(index):
+def _claude_observer_state(index):
     body = _private_body(index.with_name(CLAUDE_OBSERVER_FILE))
     if body is None:
-        return {}
+        return {"batches": {}}
     data = records.decode(body)
     if not isinstance(data, dict) or not isinstance(data.get("batches"), dict):
         raise TaskGraphError("invalid private Claude observer state")
-    return data["batches"]
+    return data
+
+
+def _claude_observation_batches(index):
+    return _claude_observer_state(index)["batches"]
 
 
 def _claude_batch_key(target):
@@ -1378,7 +1405,8 @@ def arm_claude_observation(root, pm_id, target, expected):
             with records._scratch_directory(slot, parent=base) as folder:
                 _private(folder)
                 scratch_node = [os.fstat(folder).st_dev, os.fstat(folder).st_ino]
-        batches = _claude_observation_batches(index)
+        observer = _claude_observer_state(index)
+        batches = observer["batches"]
         key = _claude_batch_key(target)
         previous = batches.get(key)
         run = _claude_run(task)
@@ -1387,10 +1415,11 @@ def arm_claude_observation(root, pm_id, target, expected):
             return {"status": "armed", "batch_id": facts["batch_id"], "target": target}
         batch = secrets.token_hex(16)
         facts = {"batch_id": batch, "target": target, "project": str(root), "project_node": _node(root),
-                 "scratch_node": scratch_node, "pm_id": pm_id, "run": run}
+                 "scratch_node": scratch_node, "pm_id": pm_id, "run": run,
+                 "after_ingress": _claude_inbox(index.parent)["last"]}
         batches[key] = {"facts": facts, "sequence": 0, "launch": None, "completion": None,
                         "inventory": None, "conflict": False}
-        _save(index.with_name(CLAUDE_OBSERVER_FILE), {"batches": batches})
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
         return {"status": "armed", "batch_id": batch, "target": target}
 
 
@@ -1418,6 +1447,104 @@ def _claude_projected_event(state, projection):
             "batch_id": facts["batch_id"], "scope": {key: facts[key] for key in ("project", "pm_id", "target")}}
 
 
+@contextmanager
+def _claude_ingress_lock(slot, *, parent=None, create=False, deadline=None):
+    folder = slot / CLAUDE_INBOX_LOCK
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(records._scratch_directory(
+                folder.name if parent is not None else folder, parent=parent, create=create))
+        except FileNotFoundError:
+            yield False
+            return
+        _private(descriptor)
+        stack.enter_context(_pm_pool_lock(folder, deadline=deadline))
+        yield True
+
+
+def _claude_inbox(slot):
+    body = _private_body(slot / CLAUDE_INBOX)
+    if body is None:
+        return {"last": 0, "latest_stop": None, "events": []}
+    try:
+        inbox = records.decode(body)
+    except ValueError as exc:
+        raise OSError("invalid private Claude observation inbox") from exc
+    if (not isinstance(inbox, dict) or set(inbox) != {"last", "latest_stop", "events"}
+            or type(inbox["last"]) is not int or not isinstance(inbox["events"], list)):
+        raise OSError("invalid private Claude observation inbox")
+    return inbox
+
+
+def _queue_claude_hook(root, pm_id, projection, deadline):
+    """先独立落盘窄投影。PM 加锁及领取可稍后完成；同槽只按登记顺序消费。"""
+    from secrets import token_hex
+
+    key = records.digest(pm_id.encode("utf-8"))
+    slot = _project_pool(root) / key
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(_state_directory(slot, create=False))
+        except FileNotFoundError:
+            legacy = _legacy_index(root, key)
+            try:
+                pools = stack.enter_context(_legacy_pools(legacy.parent.parent.parent))
+                descriptor = stack.enter_context(records._scratch_directory(key, parent=pools))
+            except FileNotFoundError:
+                return False
+            _private(descriptor)
+            slot = legacy.parent
+
+        def armed():
+            try:
+                return os.stat(CLAUDE_OBSERVER_FILE, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+
+        if armed() is None:
+            return False
+        with _claude_ingress_lock(slot, parent=descriptor, create=True, deadline=deadline):
+            observer = armed()
+            if observer is None:
+                return False
+            if not stat.S_ISREG(observer.st_mode) or observer.st_uid != os.getuid() or observer.st_mode & 0o077:
+                raise OSError("invalid private Claude observer")
+            inbox = _claude_inbox(slot)
+            events = inbox["events"]
+            if projection["hook_event_name"] == "Stop":
+                # 只有最新一份实际父清单可用；即使启动/完成待办满，也保留这一槽。
+                events = [row for row in events if row["projection"]["hook_event_name"] != "Stop"]
+                inbox["latest_stop"] = token_hex(16)
+                projection = {**projection, "stop_ticket": inbox["latest_stop"]}
+            elif sum(row["projection"]["hook_event_name"] != "Stop" for row in events) >= CLAUDE_INBOX_LIMIT:
+                raise OSError("private Claude observation inbox is full")
+            inbox["last"] = max(inbox["last"], _claude_observer_state(slot / "index.json").get("inbox_cursor", 0)) + 1
+            inbox["events"] = [*events, {"number": inbox["last"], "projection": projection}]
+            _save(slot / CLAUDE_INBOX, inbox)
+            return True
+
+
+def _current_claude_stop(index, inventory, *, inbox=None):
+    ticket = inventory.get("stop_ticket")
+    latest = (_claude_inbox(index.parent) if inbox is None else inbox)["latest_stop"]
+    if latest is not None:
+        return latest == ticket
+    return _private_body(index.with_name(CLAUDE_STOP_FILE)) == (ticket.encode("ascii") if ticket else None)
+
+
+def _claude_completion_agent(event):
+    if event.get("hook_event_name") == "SubagentStop":
+        return event["agent_id"]
+    return event["tool_response"]["agentId"]
+
+
+def _claude_accepts_background_observation(snapshot, task):
+    from lib.task_closeout import FIELD, can_confirm, observations
+
+    receipt = snapshot.source.get(FIELD, {}).get(task["id"])
+    return receipt is None or can_confirm(observations(receipt)[-1], {"outcome": "completed"})
+
+
 def observe_claude(event):
     """Claude 官方 Hook 的窄投影；未开启观察的会话只读无副作用。"""
     from lib.task_closeout import claude_hook_projection
@@ -1427,51 +1554,97 @@ def observe_claude(event):
         return
     root = dispatch._project_directory(event["cwd"])
     pm_id = "claude:" + projection["session_id"]
-    with _index(root, pm_id, create=False) as (index, data):
-        batches = _claude_observation_batches(index)
-        candidates = []
-        for state in batches.values():
-            if state["conflict"]:
+    deadline = time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS
+    if not _queue_claude_hook(root, pm_id, projection, deadline):
+        return
+    with _index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
+        _drain_claude_inbox(root, pm_id, index, data, deadline=deadline)
+
+
+def _drain_claude_inbox(root, pm_id, index, data, *, deadline=None):
+    """按持久接收序号应用；一次保存批次和游标，再回收已应用的入口投影。"""
+    slot = index.parent
+    queued = _claude_inbox(slot)["events"]
+    if not queued:
+        return
+    observer = _claude_observer_state(index)
+    if not observer["batches"]:
+        return
+    cursor = observer.get("inbox_cursor", 0)
+    for item in queued:
+        number = item["number"]
+        if number <= cursor:
+            continue
+        projection = item["projection"]
+        if projection["hook_event_name"] != "Stop" or _current_claude_stop(index, projection):
+            _apply_claude_projection(root, pm_id, data, observer["batches"], projection, number)
+        observer["inbox_cursor"] = number
+    if observer.get("inbox_cursor", 0) > cursor:
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
+    with _claude_ingress_lock(slot, deadline=deadline):
+        inbox = _claude_inbox(slot)
+        inbox["events"] = [row for row in inbox["events"] if row["number"] > observer["inbox_cursor"]]
+        _save(slot / CLAUDE_INBOX, inbox)
+
+
+def _apply_claude_projection(root, pm_id, data, batches, projection, number):
+    name = projection["hook_event_name"]
+    candidates = []
+    for state in batches.values():
+        if state["conflict"] or state["facts"].get("after_ingress", 0) >= number:
+            continue
+        target = state["facts"]["target"]
+        try:
+            facts, _ = _claude_active_facts(root, pm_id, state, target)
+            snap, task = _claude_observation_task(root, data, target, allow_retired=True)
+        except (ValueError, OSError):
+            continue
+        if name == "SubagentStop" and not _claude_accepts_background_observation(snap, task):
+            continue
+        if _claude_run(task) == facts["run"]:
+            candidates.append((state, (task.get("agent_ref") or {}).get("agent_id")))
+    if name == "PostToolUse":
+        result = projection["tool_response"]
+        matched = [state for state, agent in candidates if agent == result["agentId"]]
+        if not matched:
+            matched = [state for state, agent in candidates if agent is None]
+        for state in matched:
+            previous = state.get("launch") or state["completion"]
+            if (len(matched) == 1 and previous is not None
+                    and all(previous.get(key) == value for key, value in projection.items())):
                 continue
-            target = state["facts"]["target"]
-            try:
-                facts, _ = _claude_active_facts(root, pm_id, state, target)
-                _, task = _claude_observation_task(root, data, target, allow_retired=True)
-            except (ValueError, OSError):
-                continue
-            if _claude_run(task) == facts["run"]:
-                candidates.append((state, (task.get("agent_ref") or {}).get("agent_id")))
-        changed = False
-        if projection["hook_event_name"] == "PostToolUse":
-            result = projection["tool_response"]
-            matched = [state for state, agent in candidates if agent == result["agentId"]]
-            if not matched:
-                matched = [state for state, agent in candidates if agent is None]
-            for state in matched:
-                previous = state.get("launch") or state["completion"]
-                if (len(matched) == 1 and previous is not None
-                        and all(previous.get(key) == value for key, value in projection.items())):
-                    continue
-                state["conflict"] = len(matched) != 1 or previous is not None
+            state["conflict"] = len(matched) != 1 or previous is not None
+            state["inventory"] = None
+            state["completion"] = state["launch"] = None
+            if not state["conflict"]:
+                field = "launch" if result["status"] == "async_launched" else "completion"
+                state[field] = _claude_projected_event(state, projection)
+    elif name == "SubagentStop":
+        agent = projection["agent_id"]
+        # 极短的子任务可先停止，发布凭据时仍强制核对原件实际绑定的同一 ID。
+        matched = [state for state, bound in candidates if bound in (None, agent) and state["launch"]
+                   and state["launch"]["tool_response"]["agentId"] == agent]
+        if len(matched) == 1:
+            state = matched[0]
+            previous = state["completion"]
+            if previous is None or previous.get("hook_event_name") == "SubagentStop":
+                # 没有原生事件编号，同一子实例的另一次真实 Stop 仍要更晚的父清单。
+                # 持久入口的同一条目由游标去重，避免处理中断时重复登记。
+                state["completion"] = _claude_projected_event(state, projection)
                 state["inventory"] = None
-                state["completion"] = state["launch"] = None
-                if not state["conflict"]:
-                    field = "launch" if result["status"] == "async_launched" else "completion"
-                    state[field] = _claude_projected_event(state, projection)
-                changed = True
-        else:
-            for state, agent in candidates:
-                previous = state["completion"]
-                if previous is not None and (agent is None or previous["tool_response"]["agentId"] == agent):
-                    observed = projection
-                    if "native_ref" in previous:
-                        observed = {**projection, "completion_sha256": previous["native_ref"]["sha256"],
-                                    "completion_sequence": previous["sequence"],
-                                    "completion_observed_ns": previous["observed_ns"]}
-                    state["inventory"] = _claude_projected_event(state, observed)
-                    changed = True
-        if changed:
-            _save(index.with_name(CLAUDE_OBSERVER_FILE), {"batches": batches})
+    else:
+        for state, agent in candidates:
+            previous = state["completion"]
+            if (previous is not None and previous.get("after_ingress", 0) < number
+                    and (agent is None or _claude_completion_agent(previous) == agent)):
+                observed = projection
+                if state["launch"] is not None:
+                    native = previous.get("native_ref")
+                    sha = native["sha256"] if native else records.digest(_claude_projected_event_bytes(previous))
+                    observed = {**projection, "completion_sha256": sha,
+                                "completion_sequence": previous["sequence"],
+                                "completion_observed_ns": previous["observed_ns"]}
+                state["inventory"] = _claude_projected_event(state, observed)
 
 
 def record_claude_notification(root, pm_id, target, reference):
@@ -1482,14 +1655,17 @@ def record_claude_notification(root, pm_id, target, reference):
     _, owner = closeout_host(pm_id, "claude")
     target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
     deferred = {"status": "deferred", "reason": "claude_native_observation_unavailable"}
-    with _index(root, pm_id, create=False) as (index, data):
-        batches = _claude_observation_batches(index)
+    with _index(root, pm_id, create=False) as (index, data), ExitStack() as locks:
+        _drain_claude_inbox(root, pm_id, index, data)
+        observer = _claude_observer_state(index)
+        batches = observer["batches"]
         state = batches.get(_claude_batch_key(target))
         if state is None or state["conflict"] or state.get("launch") is None:
             return deferred
         facts, folder = _claude_active_facts(root, pm_id, state, target)
-        _, task = _claude_observation_task(root, data, target)
+        snap, task = _claude_observation_task(root, data, target, allow_retired=True)
         if (_claude_run(task) != facts["run"] or not task.get("agent_ref")
+                or not _claude_accepts_background_observation(snap, task)
                 or relative_under(evidence_path(reference), folder) is None):
             return deferred
         launch = state["launch"]
@@ -1504,21 +1680,37 @@ def record_claude_notification(root, pm_id, target, reference):
         agent = task["agent_ref"]["agent_id"]
         uuid = notice.get("uuid")
         state["inventory"] = None
-        if (previous is not None or not isinstance(uuid, str) or not uuid.strip()
+        if ((previous is not None and previous.get("hook_event_name") != "SubagentStop")
+                or not isinstance(uuid, str) or not uuid.strip()
                 or not claude_notification_matches(notice, launch, owner, agent)):
             state["conflict"] = True
             state["completion"] = None
-            _save(index.with_name(CLAUDE_OBSERVER_FILE), {"batches": batches})
+            _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
             return deferred
         # 通知原字节只存于 PM 已提交的文件，私有批次仅记录独立引用及本次实际接收顺序。
+        locks.enter_context(_claude_ingress_lock(index.parent, create=True,
+                                                deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS))
         state["completion"] = _claude_projected_event(state, {"native_ref": reference,
-            "tool_use_id": use, "tool_response": {"agentId": agent, "status": "completed"}})
-        _save(index.with_name(CLAUDE_OBSERVER_FILE), {"batches": batches})
+            "after_ingress": _claude_inbox(index.parent)["last"], "tool_use_id": use,
+            "tool_response": {"agentId": agent, "status": "completed"}})
+        _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
         return {"status": "recorded", "batch_id": facts["batch_id"]}
 
 
 def _claude_projected_event_bytes(event):
     return (json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _claude_terminal_state(index, target):
+    """查凭据与最终结算都只采用已按因果顺序应用的最新证据。"""
+    observer = _claude_observer_state(index)
+    state = observer["batches"].get(_claude_batch_key(target))
+    if (state is None or state["conflict"] or state["completion"] is None or state["inventory"] is None):
+        return None
+    inbox = _claude_inbox(index.parent)
+    if inbox["last"] > observer.get("inbox_cursor", 0) or not _current_claude_stop(index, state["inventory"], inbox=inbox):
+        return None
+    return state
 
 
 def claude_observation(root, pm_id, target):
@@ -1528,14 +1720,15 @@ def claude_observation(root, pm_id, target):
     closeout_host(pm_id, "claude")
     target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
     with _index(root, pm_id, create=False) as (index, data):
-        state = _claude_observation_batches(index).get(_claude_batch_key(target))
-        if state is None or state["conflict"] or state["completion"] is None or state["inventory"] is None:
+        _drain_claude_inbox(root, pm_id, index, data)
+        state = _claude_terminal_state(index, target)
+        if state is None:
             return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
         facts, folder = _claude_active_facts(root, pm_id, state, target)
-        _, task = _claude_observation_task(root, data, target)
+        _, task = _claude_observation_task(root, data, target, allow_retired=True)
         completion, inventory = state["completion"], state["inventory"]
         if (_claude_run(task) != facts["run"]
-                or (task.get("agent_ref") or {}).get("agent_id") != completion["tool_response"]["agentId"]):
+                or (task.get("agent_ref") or {}).get("agent_id") != _claude_completion_agent(completion)):
             return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
         # 持同一登记屏障复核请求独属，两个证据文件只创建在限定的槽内。
         with directory_lock(root, "project-task-pool-inventory"):
@@ -1546,7 +1739,9 @@ def claude_observation(root, pm_id, target):
                 from lib.task_closeout import _claude_event
                 references["completion"] = completion["native_ref"]
                 _claude_event(references["completion"])
-                projected[0] = ("launch", state["launch"])
+                projected.pop(0)
+            if state["launch"] is not None:
+                projected.append(("launch", state["launch"]))
             for name, event in projected:
                 path = folder / f"claude-closeout-{facts['batch_id']}-{event['sequence']}-{name}.json"
                 body = _claude_projected_event_bytes(event)
@@ -1568,11 +1763,9 @@ def _match_claude_batch(root, pm_id, index, target, task, receipt):
     """在原 PM 锁内只接收同一未消费批次的真实最新事件字节。"""
     from lib.task_closeout import CLAUDE_COMPLETION
 
-    state = _claude_observation_batches(index).get(_claude_batch_key(target))
+    state = _claude_terminal_state(index, target)
     details = receipt.get(CLAUDE_COMPLETION, {})
-    if (state is None or state["conflict"]
-            or state["completion"] is None or state["inventory"] is None
-            or state["facts"]["batch_id"] != details.get("batch_id")
+    if (state is None or state["facts"]["batch_id"] != details.get("batch_id")
             or state["facts"]["run"] != _claude_run(task)):
         return None
     _claude_active_facts(root, pm_id, state, target)
@@ -1580,10 +1773,14 @@ def _match_claude_batch(root, pm_id, index, target, task, receipt):
     evidence = [("completion", receipt["native_evidence"]), ("inventory", details["inventory_evidence"])]
     if "native_ref" in completion:
         from lib.task_closeout import _claude_event
-        if completion["native_ref"] != receipt["native_evidence"] or not details.get("launch_evidence"):
+        if completion["native_ref"] != receipt["native_evidence"]:
             return None
         _claude_event(completion["native_ref"])
-        evidence[0] = ("launch", details["launch_evidence"])
+        evidence.pop(0)
+    if state["launch"] is not None:
+        if "launch_evidence" not in details:
+            return None
+        evidence.append(("launch", details["launch_evidence"]))
     elif "launch_evidence" in details:
         return None
     for key, reference in evidence:
@@ -1630,7 +1827,7 @@ def finish_closeout(root, pm_id, target, expected, observation, *, installed=Non
         return result
     # 原件已发布。清理是可重试的后续操作，失败也不能要求 PM 重放宿主停止或关闭。
     try:
-        result["cleanup"] = _finish_temporary_state(root, pm_id, target, observation, installed=installed)
+        result["cleanup"] = _finish_temporary_state(root, pm_id, target["request_id"], installed=installed)
     except (OSError, ValueError) as exc:
         result["cleanup"] = {"status": "deferred", "reason": "temporary_state_unavailable", "error": str(exc)}
     return result
@@ -1647,7 +1844,7 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
         raise TaskGraphError("closeout requires a native terminal observation and preservation receipt")
     proof = dispatch.record_locator(receipt["preservation"].get("path"), root=root, allow_storage=True)
     path = dispatch.record_locator(target["record"], root=root)
-    with _index(root, pm_id, create=False, recover=True) as (index, data):
+    with _index(root, pm_id, create=False, recover=True) as (index, data), ExitStack() as locks:
         path = Path(_required_name(data["records"], str(path)))
         target = {**target, "record": str(path)}
         snapshots = _closeout_snapshots(root, data)
@@ -1679,6 +1876,10 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
             raise TaskGraphError("native closeout evidence must be independent from the task original")
         reason = None
         if receipt["outcome"] == "completed":
+            _drain_claude_inbox(root, pm_id, index, data)
+            # 串行化入口登记和原件结算。应用后如果又有投影到达，共用复核会拒绝本次结算。
+            locks.enter_context(_claude_ingress_lock(index.parent, create=True,
+                                                    deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS))
             if "batch_id" not in receipt[task_closeout.CLAUDE_COMPLETION] or _match_claude_batch(
                     root, pm_id, index, target, task, receipt) is None:
                 reason = "claude_native_observation_unavailable"
@@ -1724,12 +1925,11 @@ def cleanup_unregistered(root, request_id, *, remove_all, dry_run, keep, expecte
                                        keep=keep, expected=expected, handoff=handoff)
 
 
-def _finish_temporary_state(root, pm_id, target, observation, *, installed):
+def _finish_temporary_state(root, pm_id, request, *, installed):
     """收口只消费生产者登记的临时状态。请求目录中的其他文件不具有删除授权。"""
     from lib import task_closeout
 
     identity = task_closeout.closeout_host(pm_id, installed)
-    request = target["request_id"]
     with _index(root, pm_id, create=False, recover=True) as (index, data):
         rows = task_closeout.request_tasks(_closeout_snapshots(root, data), request)
         blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=True)
@@ -1738,38 +1938,44 @@ def _finish_temporary_state(root, pm_id, target, observation, *, installed):
         confirmed_batches = {}
         if identity[0] == "claude":
             for snap, task in rows:
-                if task.get("agent_ref"):
-                    last = task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])[-1]
-                    if last["outcome"] == "completed":
-                        locator = {"record": snap.descriptor["path"], "request_id": request, "task_id": task["id"]}
-                        confirmed_batches[_claude_batch_key(locator)] = last[task_closeout.CLAUDE_COMPLETION]["batch_id"]
+                if not task.get("agent_ref"):
+                    continue
+                locator = {"record": snap.descriptor["path"], "request_id": request, "task_id": task["id"]}
+                history = task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])
+                # 后续 closed/stopped 加强终态，原已验收的完成批次仍属于这个请求。
+                for receipt in history:
+                    batch_id = receipt.get(task_closeout.CLAUDE_COMPLETION, {}).get("batch_id")
+                    if batch_id:
+                        confirmed_batches[_claude_batch_key(locator)] = (batch_id, locator, _claude_run(task))
+        skipped = {"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0}
         if not confirmed_batches:
-            return {"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0}
-        receipt = records.decode(records.read_record(observation))
-        selected = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
-        for snap, task in rows:
-            if (task["id"] == selected["task_id"] and snap.descriptor["path"] == selected["record"]
-                    and receipt.get("outcome") == "completed"
-                    and task_closeout.observations(snap.source[task_closeout.FIELD][task["id"]])[-1] == receipt
-                    and _match_claude_batch(root, pm_id, index, selected, task, receipt)):
-                break
-        else:
-            return {"status": "deferred", "reason": "claude_native_observation_unavailable"}
-        task_closeout.verify_preservation(rows, pm_id=pm_id)
-        batches = _claude_observation_batches(index)
+            return skipped
+        state = _claude_observer_state(index)
+        batches = state["batches"]
         remaining = dict(batches)
-        for key, batch_id in confirmed_batches.items():
-            state = batches.get(key)
-            if isinstance(state, dict) and state.get("facts", {}).get("batch_id") == batch_id:
+        for key, (batch_id, locator, run) in confirmed_batches.items():
+            batch = batches.get(key)
+            facts = batch["facts"] if batch is not None else {}
+            if facts.get("batch_id") == batch_id and facts.get("run") == run:
+                _claude_active_facts(root, pm_id, batch, locator)
                 del remaining[key]
+        if len(remaining) == len(batches):
+            return skipped
+        task_closeout.verify_preservation(rows, pm_id=pm_id)
         observer = index.with_name(CLAUDE_OBSERVER_FILE)
+        removed = 0
         if remaining:
-            _save(observer, {"batches": remaining})
+            _save(observer, {**state, "batches": remaining})
         else:
-            observer.unlink()
-            _sync_directory(observer.parent)
+            with _claude_ingress_lock(index.parent, create=True, deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS):
+                for name in (CLAUDE_INBOX, CLAUDE_STOP_FILE, CLAUDE_OBSERVER_FILE):
+                    file = index.with_name(name)
+                    if _private_body(file) is not None:
+                        file.unlink()
+                        removed += 1
+                _sync_directory(observer.parent)
         return {"status": "applied", "removed_observation_batches": len(batches) - len(remaining),
-                "removed_files": int(not remaining)}
+                "removed_files": removed}
 
 
 def cleanup_request(root, pm_id, request_id, *, dry_run, keep, expected, handoff, installed=None):

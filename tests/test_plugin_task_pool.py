@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import uuid4
 
+from lib.platform_fs import directory_lock
 from lib.task_graph_records import record_path
 from tests.test_conversation_scope import project_files
 from tests.test_dispatch_admission import plugin_helper
@@ -204,13 +205,16 @@ class PackagedTaskPoolTest(unittest.TestCase):
         plugin = self.plugins["claude"]
         declaration = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]
         self.assertIn("PostToolUse", declaration)
+        self.assertIn("SubagentStop", declaration)
         self.assertIn("Stop", declaration)
         self.assertEqual("^(Agent|Task)$", declaration["PostToolUse"][0]["matcher"])
         def snapshot():
             return {str(path) for path in self.workspace.rglob("*")}
         before = snapshot()
         raw = {"cwd": str(self.project), "session_id": "unregistered-observer",
-               "hook_event_name": "Stop", "last_assistant_message": "private body",
+               "hook_event_name": "SubagentStop", "last_assistant_message": "private body", "agent_id": "child",
+               "transcript_path": str(self.workspace / "unregistered-observer.jsonl"),
+               "agent_transcript_path": str(self.workspace / "unregistered-observer/subagents/agent-child.jsonl"),
                "background_tasks": [], "session_crons": []}
         result = subprocess.run(["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
                                  str(plugin / "lib/task_pool_cli.py"), "observe-claude"], cwd=self.project,
@@ -218,6 +222,174 @@ class PackagedTaskPoolTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
         self.assertEqual(before, snapshot())
+
+    def test_claude_packaged_observer_waits_for_short_pool_contention(self):
+        import os
+        import signal
+        import time
+
+        host = "claude"
+        session = "main-session"
+        request = "claude-observer-lock"
+        agent = "native-lock-child"
+        original = self.register(host, request, request, light=True)
+        row = self.locate(host, request)
+        claim = self.workspace / "claim.json"
+        claim.write_text(json.dumps(self.claim(host, row)))
+        self.pool(host, "bind", "--host", host, "--agent-id", agent, "--receipt", claim)
+        self.update(host, self.locate(host, request), {"set": {"state": "BUILD_VERIFIED"}})
+        self.invoke(host, GRAPH, "scratch", "--root", self.project, "--request-id", request)
+        scope = ("--request-id", request, "--task-id", row["task_id"], "--record", original)
+        self.pool(host, "arm-claude-observation", *scope, "--expect-sha256", digest(original))
+        observer, = self.state.rglob("claude-closeout-observation.json")
+        inbox = observer.with_name("claude-closeout-inbox.json")
+        before = observer.read_bytes()
+        plugin = self.plugins[host]
+        command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                   str(plugin / POOL), "observe-claude"]
+        base = {"cwd": str(self.project), "session_id": session}
+        launch = {**base, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                  "tool_use_id": "fixture-agent", "tool_response": {"status": "async_launched", "agentId": agent}}
+        completion = {**base, "hook_event_name": "SubagentStop", "agent_id": agent,
+                      "transcript_path": str(self.workspace / f"{session}.jsonl"),
+                      "agent_transcript_path": str(self.workspace / session / "subagents" / f"agent-{agent}.jsonl")}
+        stop = {**base, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []}
+
+        def start(event):
+            process = subprocess.Popen(command, cwd=self.project, env=self.env, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(process.wait, timeout=8)
+            process.stdin.write(json.dumps(event))
+            process.stdin.close()
+            process.stdin = None
+            return process
+
+        def wait_queued(name, **fields):
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if inbox.exists():
+                    events = json.loads(inbox.read_bytes())["events"]
+                    if any(row["projection"]["hook_event_name"] == name and all(
+                            row["projection"].get(key) == value for key, value in fields.items()) for row in events):
+                        return
+                time.sleep(0.01)
+            self.fail(f"{name} was not durably queued while the PM lock was held")
+
+        with directory_lock(observer.parent, "pm-task-pool"):
+            blocked = start({**launch, "tool_response": {"status": "async_launched", "agentId": "different-agent"}})
+            diagnostic = blocked.communicate(timeout=8)
+            self.assertEqual(before, observer.read_bytes())
+            wait_queued("PostToolUse")
+            self.assertEqual((1, "", "xy-workflow: Claude closeout observation deferred because an observation lock stayed busy\n"),
+                             (blocked.returncode, *diagnostic))
+        self.assertEqual("deferred", self.pool(host, "claude-observation", *scope)["status"])
+
+        # 两个 Hook 同时等待。让完成进程先取得 PM 锁，启动仍须按独立入口的接收顺序应用。
+        with directory_lock(observer.parent, "pm-task-pool"):
+            first = start(launch)
+            wait_queued("PostToolUse")
+            os.kill(first.pid, signal.SIGSTOP)
+            try:
+                early_stop = start(stop)
+                wait_queued("Stop")
+                second = start(completion)
+                wait_queued("SubagentStop")
+            except BaseException:
+                os.kill(first.pid, signal.SIGCONT)
+                raise
+        try:
+            self.assertEqual(("", ""), second.communicate(timeout=8))
+            self.assertEqual(("", ""), early_stop.communicate(timeout=8))
+        finally:
+            os.kill(first.pid, signal.SIGCONT)
+        self.assertEqual(("", ""), first.communicate(timeout=8))
+        self.assertEqual((0, 0, 0), (first.returncode, second.returncode, early_stop.returncode))
+        self.assertEqual("deferred", self.pool(host, "claude-observation", *scope)["status"])
+        for event in ({**completion, "agent_id": "different-child", "agent_transcript_path": str(
+                self.workspace / session / "subagents" / "agent-different-child.jsonl")}, stop):
+            with directory_lock(observer.parent, "pm-task-pool"):
+                waiting = start(event)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    waiting.communicate(timeout=0.6)
+            self.assertEqual(("", ""), waiting.communicate(timeout=8))
+            self.assertEqual(0, waiting.returncode)
+        clear = self.pool(host, "claude-observation", *scope)
+        self.assertEqual("observed", clear["status"])
+        final, = json.loads(observer.read_bytes())["batches"].values()
+        self.assertEqual(3, final["sequence"])
+        retained, proof, terminal = (self.workspace / name for name in ("result.log", "preservation.json", "terminal.json"))
+        retained.write_text("preserved fixture result")
+        proof.write_text(json.dumps([{"path": str(retained), "sha256": digest(retained)}]))
+        plan = self.pool(host, "closeout", "--request-id", request, "--preservation", proof)
+        terminal.write_text(json.dumps({"schema_version": 1, "outcome": "completed",
+                                        "agent_ref": {"host": host, "agent_id": agent},
+                                        "preservation": plan["preservation"],
+                                        "native_evidence": clear["native_evidence"],
+                                        "claude_completion": clear["claude_completion"]}))
+        for nonclear in ([{"id": "busy"}], None):
+            with self.subTest(background_tasks=nonclear):
+                with directory_lock(observer.parent, "pm-task-pool"):
+                    later = start({**stop, "background_tasks": nonclear})
+                    later.communicate(timeout=8)
+                    self.assertEqual(1, later.returncode)
+                rejected = self.pool(host, "finish-closeout", *scope, "--expect-sha256", digest(original),
+                                     "--evidence", terminal)
+                self.assertEqual("claude_native_observation_unavailable", rejected["cleanup"]["reason"])
+                self.assertFalse(rejected["updated"])
+                observed = self.pool(host, "claude-observation", *scope)
+                inventory = json.loads(Path(observed["claude_completion"]["inventory_evidence"]["path"]).read_bytes())
+                self.assertEqual("unknown" if nonclear is None else "occupied", inventory["background_tasks"])
+        with directory_lock(observer.parent, "pm-task-pool"):
+            earlier = start(stop)
+            wait_queued("Stop", background_tasks="clear")
+            later = start({**stop, "background_tasks": [{"id": "busy"}]})
+            wait_queued("Stop", background_tasks="occupied")
+        for process in (earlier, later):
+            self.assertEqual(("", ""), process.communicate(timeout=8))
+            self.assertEqual(0, process.returncode)
+        newest = self.pool(host, "claude-observation", *scope)
+        inventory = json.loads(Path(newest["claude_completion"]["inventory_evidence"]["path"]).read_bytes())
+        self.assertEqual("occupied", inventory["background_tasks"])
+        repeated = start(completion)
+        self.assertEqual(("", ""), repeated.communicate(timeout=8))
+        self.assertEqual(0, repeated.returncode)
+        self.assertEqual("deferred", self.pool(host, "claude-observation", *scope)["status"])
+        refreshed = start(stop)
+        self.assertEqual(("", ""), refreshed.communicate(timeout=8))
+        self.assertEqual(0, refreshed.returncode)
+        self.assertEqual("observed", self.pool(host, "claude-observation", *scope)["status"])
+        final, = json.loads(observer.read_bytes())["batches"].values()
+        self.assertEqual(8, final["sequence"])
+
+        def save_terminal():
+            current = self.pool(host, "claude-observation", *scope)
+            prior = json.loads(terminal.read_bytes())
+            prior.update(native_evidence=current["native_evidence"], claude_completion=current["claude_completion"])
+            terminal.write_text(json.dumps(prior))
+
+        save_terminal()
+        witnessed = json.loads(terminal.read_bytes())
+        original_sha = digest(original)
+        with directory_lock(observer.parent, "pm-task-pool"):
+            later_completion = start(completion)
+            wait_queued("SubagentStop")
+            later_completion.communicate(timeout=8)
+            self.assertEqual(1, later_completion.returncode)
+        finish = (*scope, "--expect-sha256", original_sha, "--evidence", terminal)
+        rejected = self.pool(host, "finish-closeout", *finish)
+        self.assertEqual(("deferred", False), (rejected["status"], rejected["updated"]))
+        self.assertEqual(original_sha, digest(original))
+        self.assertTrue(observer.is_file())
+        self.assertTrue(Path(witnessed["native_evidence"]["path"]).is_file())
+        self.assertEqual("deferred", self.pool(host, "claude-observation", *scope)["status"])
+        fresh_stop = start(stop)
+        self.assertEqual(("", ""), fresh_stop.communicate(timeout=8))
+        self.assertEqual(0, fresh_stop.returncode)
+        save_terminal()
+        first_finish = self.pool(host, "finish-closeout", *finish)
+        self.assertEqual(("completed", True), (first_finish["status"], first_finish["updated"]))
+        replay = self.pool(host, "finish-closeout", *finish)
+        self.assertEqual(("completed", False), (replay["status"], replay["updated"]))
 
     def test_codex_project_role_reuses_the_exact_candidate_template(self):
         from native_config.preparation import load
@@ -318,9 +490,12 @@ class PackagedTaskPoolTest(unittest.TestCase):
                                             "claude_completion": current["claude_completion"]}))
             out = self.pool(host, "finish-closeout", *args)
             self.assertEqual(("completed", True), (out["status"], out["updated"]))
-            self.assertEqual({"status": "applied", "removed_observation_batches": 1, "removed_files": 1}, out["cleanup"])
+            self.assertEqual({"status": "applied", "removed_observation_batches": 1, "removed_files": 2}, out["cleanup"])
             self.assertTrue(unused.is_file() and log.is_file() and proof.is_file() and evidence.is_file())
-            self.assertEqual("deferred", self.pool(host, "finish-closeout", *args)["cleanup"]["status"])
+            retried = self.pool(host, "finish-closeout", *args)
+            self.assertEqual((False, out["sha256"]), (retried["updated"], retried["sha256"]))
+            self.assertEqual({"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0},
+                             retried["cleanup"])
             return
 
         overlap = self.workspace / (host + "-second-original.json")
