@@ -765,7 +765,7 @@ class TaskGraphTest(unittest.TestCase):
             "request_id": "req-1",
         }
         with tempfile.TemporaryDirectory(prefix="task-graph-cli-") as raw:
-            source = Path(raw) / "graph.json"
+            source = Path(raw).resolve() / "graph.json"
             source.write_text(json.dumps(_standards_payload(payload)), encoding="utf-8")
             cli = Path(__file__).resolve().parents[1] / "lib/task_graph_cli.py"
 
@@ -1586,7 +1586,7 @@ class TaskGraphTest(unittest.TestCase):
             design_task: dict[str, object] | None = None,
         ) -> subprocess.CompletedProcess[str]:
             with tempfile.TemporaryDirectory(prefix="ui-design-graph-") as raw:
-                source = Path(raw) / "graph.json"
+                source = Path(raw).resolve() / "graph.json"
                 source.write_text(
                     json.dumps(
                         _standards_payload({
