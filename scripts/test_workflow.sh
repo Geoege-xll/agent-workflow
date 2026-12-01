@@ -8,6 +8,7 @@ cd -- "${PACK_DIR}"
 # exec 使测试失败/中断直接成为入口的退出状态；不加重试，也不吞掉 unittest 输出。
 exec bash "${PACK_DIR}/lib/python_runtime.sh" -B -X utf8 - "$@" <<'PY'
 import argparse
+from collections import defaultdict
 import importlib
 import os
 from pathlib import Path
@@ -23,6 +24,13 @@ import unittest
 # stdin 启动的 Python 以空串表示实时 cwd。把它替换为上方已切入的物理源包根，
 # 使测试进入临时项目后延迟导入的 lib、product 仍来自本仓，也兼容已禁用空串的解释器。
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
+
+TEST_DIRECTORIES = ("workflow", "documents", "prototype", "native_config", "packaging")
+TEST_MODULE = r"test_[A-Za-z0-9_]+"
+TEST_TARGET = re.compile(
+    rf"(tests\.(?:(?:{'|'.join(TEST_DIRECTORIES)})\.)?({TEST_MODULE}))"
+    r"(?:\.([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?)?"
+)
 
 
 def modules(*names):
@@ -71,10 +79,10 @@ def make_parser():
         description="运行 3.x 的 unittest 验证，无参数时只显示帮助。",
         epilog=("产品分组：plugin、native-config、prototype、plans、packaging。\n"
                 "current：运行上述各组与验证入口自测，用于 PR/push 门禁。\n"
-                "full：发现并运行 tests 目录下全部 test_*.py 模块。\n"
-                "节点：tests.test_模块[.测试类[.test_方法]]，允许与组组合。\n"
+                "full：发现并运行 tests 根部及五个测试目录中的 test_*.py 模块。\n"
+                "节点：tests.[目录.]test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
-                "      bash scripts/test_workflow.sh tests.test_task_graph_init\n"
+                "      bash scripts/test_workflow.sh tests.workflow.test_task_graph_init\n"
                 "任务池状态默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -92,34 +100,63 @@ def flatten(suite):
             yield item
 
 
-def load_target(target, parser):
-    # 只允许仓内 test_ 模块及真实 TestCase/test 方法，拒绝任意模块/可调用对象。
-    # 先校验完整计划再执行任何测试，避免拼错后半个参数却已执行前半个计划。
-    if not re.fullmatch(r"tests\.test_[A-Za-z0-9_]+(?:\.[A-Za-z_][A-Za-z0-9_]*){0,2}", target):
+def discover_modules():
+    # 只扫描 tests 根部和五个业务目录的直接子文件，夹具和链接目标不参与发现。
+    root = Path("tests")
+    if root.is_symlink():
+        return {}
+    paths = [
+        path
+        for directory in (root, *(root / name for name in TEST_DIRECTORIES))
+        if not directory.is_symlink()
+        for path in directory.glob("test_*.py")
+        if re.fullmatch(TEST_MODULE, path.stem) and path.is_file() and not path.is_symlink()
+    ]
+    # 按文件名保持迁移前 full 的运行顺序。同名文件可用限定名选择。
+    return {
+        ".".join(path.with_suffix("").parts): path.stem
+        for path in sorted(paths, key=lambda path: (path.name, path))
+    }
+
+
+def canonical_target(target, available, aliases, parser):
+    match = TEST_TARGET.fullmatch(target)
+    if not match:
         parser.error("未知测试组或节点：" + target)
-    parts = target.split(".")
-    module_name = ".".join(parts[:2])
-    if not Path(*parts[:2]).with_suffix(".py").is_file():
+    module_name, basename, case_name, method_name = match.groups()
+    if module_name not in available and module_name == "tests." + basename:
+        candidates = aliases[basename]
+        if len(candidates) > 1:
+            parser.error("测试模块名称有歧义，请使用限定名：" + module_name)
+        if candidates:
+            module_name = candidates[0]
+    if module_name not in available:
         parser.error("未知测试模块：" + module_name)
+    return tuple(part for part in (module_name, case_name, method_name) if part is not None)
+
+
+def load_target(target, parser):
+    # 只允许真实 TestCase/test 方法，拒绝可调用对象及从其他模块引入的测试类。
+    module_name, *node = target
     module = importlib.import_module(module_name)
     loader = unittest.TestLoader()
-    if len(parts) == 2:
+    if not node:
         suite = loader.loadTestsFromModule(module)
     else:
-        case = getattr(module, parts[2], None)
+        case = getattr(module, node[0], None)
         if not (isinstance(case, type) and issubclass(case, unittest.TestCase)
                 and case.__module__ == module_name):
-            parser.error("未知测试类：" + target)
-        if len(parts) == 4:
-            if parts[3] not in loader.getTestCaseNames(case):
-                parser.error("未知测试方法：" + target)
-            suite = unittest.TestSuite((case(parts[3]),))
+            parser.error("未知测试类：" + ".".join(target))
+        if len(node) == 2:
+            if node[1] not in loader.getTestCaseNames(case):
+                parser.error("未知测试方法：" + ".".join(target))
+            suite = unittest.TestSuite((case(node[1]),))
         else:
             suite = loader.loadTestsFromTestCase(case)
     # 模块复用夹具不得让外部导入类参与本模块收集；真实用例仍在所属模块执行。
     tests = [case for case in flatten(suite) if case.__class__.__module__ == module_name]
     if not tests:
-        parser.error("目标没有可运行测试：" + target)
+        parser.error("目标没有可运行测试：" + ".".join(target))
     return tests
 
 
@@ -174,26 +211,29 @@ def validate_pool_override(value):
 
 
 def run_selected(args, parser):
-    targets = []
+    available = discover_modules()
+    aliases = defaultdict(list)
+    for module_name, basename in available.items():
+        aliases[basename].append(module_name)
+
+    selectors = []
     for selector in args.selectors:
         if selector == "full":
-            targets.extend("tests." + path.stem for path in sorted(Path("tests").glob("test_*.py")))
-        elif selector in GROUPS:
-            targets.extend(GROUPS[selector])
+            selectors.extend(available)
         else:
-            # 未知组选项会在 load_target 的语法/存在性边界拒绝，不退回 discovery。
-            targets.append(selector)
-    # 保留首次出现顺序，并提前折叠被模块/类覆盖的子节点。不能把父模块和它的
-    # 子方法一起交给 unittest，造成重复执行和重复获取有状态的类级夹具。
-    targets = list(dict.fromkeys(targets))
+            selectors.extend(GROUPS.get(selector, (selector,)))
+    # 同一旧、新节点先归一为真实模块，再按首次出现的顺序去重。
+    targets = dict.fromkeys(canonical_target(target, available, aliases, parser) for target in selectors)
     # 即使某个子节点会被父模块覆盖，也必须先验证用户显式写入的节点。否则
     # “有效模块 + 拼错方法”会被折叠成成功，违反错误参数必须先拒绝的边界。
     resolved = {target: load_target(target, parser) for target in targets}
-    plan = [target for target in targets
-            if not any(target.startswith(parent + ".") for parent in targets if parent != target)]
+    plan = [
+        target for target in targets
+        if not any(target[:length] in targets for length in range(1, len(target)))
+    ]
     collected = [(target, resolved[target]) for target in plan]
     if args.list:
-        print("\n".join(plan))
+        print("\n".join(".".join(target) for target in plan))
         return 0
     # 同一真实 case 即使经多个模块别名到达也只执行一次；这不是失败重试入口。
     cases = {}
@@ -202,7 +242,7 @@ def run_selected(args, parser):
             cases.setdefault(case.id(), case)
     # 网页 JS 是当前产品的真实消费者。显式选择它却没有 Node 时必须失败，
     # 避免 unittest 的历史 skip 装饰器让 current 门禁在缺依赖时显示绿色。
-    if (any(name.startswith("tests.test_plugin_console.ConsoleJavascriptTest.") for name in cases)
+    if (any(name.startswith("tests.native_config.test_plugin_console.ConsoleJavascriptTest.") for name in cases)
             and shutil.which("node") is None):
         parser.error("原生配置网页 JS 验证需要已有 Node；未执行测试")
     result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases.values()))

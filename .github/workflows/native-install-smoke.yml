@@ -32,7 +32,7 @@ jobs:
           # Node 只用于固定官方 CLI 的测试依赖，不是工作流产品的用户安装渠道。
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
           mkdir "$RUNNER_TEMP/awf-native-vendor"
-          cp tests/fixtures/native-install/package.json tests/fixtures/native-install/package-lock.json "$RUNNER_TEMP/awf-native-vendor/"
+          cp tests/packaging/fixtures/native-install/package.json tests/packaging/fixtures/native-install/package-lock.json "$RUNNER_TEMP/awf-native-vendor/"
           # lockfile 包含每个官方包的完整 SRI；Claude 官方 postinstall 负责链接同版原生包。
           npm ci --prefix "$RUNNER_TEMP/awf-native-vendor" --registry https://registry.npmjs.org \
             --cache "$RUNNER_TEMP/awf-native-npm-cache" --no-audit --no-fund

@@ -8,7 +8,7 @@ Codex、Claude 和 Antigravity 共享工作流规则和 Python 工具。各平�
 
 ### 平台插件与构建
 
-[插件构建器](../packaging/build_plugin.py)选择宿主资源、共享规则与工具，生成对应的插件包。[插件入口](../plugins/source_pack.py)负责在指定项目目录调用许可的工具。验证实际成品可从[解包测试](../tests/test_plugin_delivery.py)进入。
+[插件构建器](../packaging/build_plugin.py)选择宿主资源、共享规则与工具，生成对应的插件包。[插件入口](../plugins/source_pack.py)负责在指定项目目录调用许可的工具。验证实际成品可从[解包测试](../tests/packaging/test_plugin_delivery.py)进入。
 
 ### PM 与任务交接
 
@@ -69,10 +69,10 @@ Windows 插件发行当前暂停。未来用户目录下相同命名对应 `%USE
 
 ### 验收后怎样回写项目文档
 
-[请求验收](../lib/foundation_qa.py)把独立 QA 的回执绑定到当时的开发产物、方案和实际采用的依据。PM 需要在受审文档上补记验收事实时，[文档投影校验](../lib/qa_projection.py)核对原稿、当前字节和可以修改的部分。[隔离交付检查](../lib/delivery/worktree_cli.py)使用同一请求的验收依据核对最终提交。核查返工后旧回执是否仍有效，可从[阶段与请求验收回归](../tests/test_foundation_qa.py)进入。
+[请求验收](../lib/foundation_qa.py)把独立 QA 的回执绑定到当时的开发产物、方案和实际采用的依据。PM 需要在受审文档上补记验收事实时，[文档投影校验](../lib/qa_projection.py)核对原稿、当前字节和可以修改的部分。[隔离交付检查](../lib/delivery/worktree_cli.py)使用同一请求的验收依据核对最终提交。核查返工后旧回执是否仍有效，可从[阶段与请求验收回归](../tests/workflow/test_foundation_qa.py)进入。
 
 ### 从插件读取一个项目文档章节
 
 1. PM 指定项目物理目录、项目内文档和目标章节。平台通过[插件入口](../plugins/source_pack.py)的 `helper --project` 派发请求。
 2. [文档读取器](../lib/documents/context_read.py)定位标题和范围，输出可继续读取的位置。读者按问题选择子节。
-3. 修改该主题后，PM 用[文档校验器](../lib/validate_project_docs.py)检查来源中的文件与章节链接。读取边界的回归用例位于[文档读取测试](../tests/test_context_read.py)。
+3. 修改该主题后，PM 用[文档校验器](../lib/validate_project_docs.py)检查来源中的文件与章节链接。读取边界的回归用例位于[文档读取测试](../tests/documents/test_context_read.py)。

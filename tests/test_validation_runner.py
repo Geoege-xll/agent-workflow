@@ -36,13 +36,16 @@ PACKAGING_MODULES = {
 PLAN_MODULES = {"plan_and_shallow_docs", "document_relations", "document_links"}
 
 
-def repository_targets():
+def repository_targets(root=PACK):
     """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
-    return {"tests." + path.stem for path in (PACK / "tests").glob("test_*.py")}
+    tests = root / "tests"
+    paths = (*tests.glob("test_*.py"), *tests.glob("*/test_*.py"))
+    return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
 
 
 def targets_for(modules):
-    return {"tests.test_" + module for module in modules}
+    targets = {target.rsplit(".", 1)[-1]: target for target in repository_targets()}
+    return {targets["test_" + module] for module in modules}
 
 
 class ValidationRunnerTest(unittest.TestCase):
@@ -74,7 +77,7 @@ class ValidationRunnerTest(unittest.TestCase):
         # 每个真实模块分配一个可记录的轻量用例，避免验证调度器时再次启动真实
         # 组件或读取项目数据；完整仓库入口的 --list 另行核对实际可导入的用例。
         for target in repository_targets():
-            self.write_case(target.removeprefix("tests.test_"), ("test_ok",))
+            self.write_case(target, ("test_ok",))
 
     def write_case(self, module, methods, *, failing=False, class_name="ExampleTest"):
         body = '''import json
@@ -93,7 +96,10 @@ import unittest
 '''
             if failing:
                 body += '        self.fail("受控 unittest 失败，必须传回入口且不得重试")\n'
-        (self.source / f"tests/test_{module}.py").write_text(body, encoding="utf-8")
+        path = self.source.joinpath(*module.split(".")).with_suffix(".py")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / "__init__.py").touch()
+        path.write_text(body, encoding="utf-8")
 
     def invoke(self, *arguments, entry=None):
         # 所有子进程均有总时限；失败输出由断言保留，父测试不重试或吞掉退出状态。
@@ -157,9 +163,9 @@ import unittest
                               [row["id"] for row in self.recorded_cases()])
 
     def test_parent_target_suppresses_child_nodes_in_either_order(self):
-        self.write_case("plugin_delivery", ("test_one", "test_two"))
-        parent = "tests.test_plugin_delivery"
-        child = parent + ".ExampleTest.test_one"
+        parent = "tests.packaging.test_plugin_delivery"
+        child = "tests.test_plugin_delivery.ExampleTest.test_one"
+        self.write_case(parent, ("test_one", "test_two"))
         for targets in ((parent, child), (child, parent)):
             with self.subTest(targets=targets):
                 result = self.invoke("--list", *targets)
@@ -221,12 +227,15 @@ import unittest
         binaries.mkdir()
         for name in ("bash", "dirname"):
             (binaries / name).symlink_to(shutil.which(name))
-        self.write_case("plugin_console", ("test_javascript",), class_name="ConsoleJavascriptTest")
+        qualified = "tests.native_config.test_plugin_console"
+        self.write_case(qualified, ("test_javascript",), class_name="ConsoleJavascriptTest")
         self.environment["PATH"] = str(binaries)
-        result = self.invoke("tests.test_plugin_console")
-        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-        self.assertIn("需要已有 Node", result.stderr)
-        self.assertEqual([], self.recorded_cases())
+        for target in ("tests.test_plugin_console", qualified):
+            with self.subTest(target=target):
+                result = self.invoke(target)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn("需要已有 Node", result.stderr)
+                self.assertEqual([], self.recorded_cases())
 
     def test_current_workflow_is_read_only_and_uses_current_gate_and_unique_candidates(self):
         # 只锁定产品和权限边界，不在测试里实现 YAML 解析器或一套发行系统。
@@ -371,14 +380,35 @@ import unittest
     def test_packaging_group_covers_remote_publication_contract(self):
         listed = self.invoke("--list", "packaging", entry=PACK / "scripts/test_workflow.sh")
         self.assertEqual(0, listed.returncode, listed.stdout + listed.stderr)
-        self.assertEqual(1, listed.stdout.splitlines().count("tests.test_plugin_source_publication"))
+        self.assertEqual(1, listed.stdout.splitlines().count("tests.packaging.test_plugin_source_publication"))
 
     def test_explicit_method_runs_only_that_case(self):
-        self.write_case("plugin_delivery", ("test_one", "test_two"))
-        target = "tests.test_plugin_delivery.ExampleTest.test_two"
-        result = self.invoke(target)
+        module = "tests.packaging.test_plugin_delivery"
+        self.write_case(module, ("test_one", "test_two"))
+        method = module + ".ExampleTest.test_two"
+        legacy = "tests.test_plugin_delivery.ExampleTest.test_two"
+        result = self.invoke(legacy, method)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual([target], [row["id"] for row in self.recorded_cases()])
+        self.assertEqual([method], [row["id"] for row in self.recorded_cases()])
+
+    def test_moved_classes_resolve_and_validate_before_execution(self):
+        module = "tests.packaging.test_plugin_delivery"
+        self.write_case(module, ("test_one", "test_two"))
+        qualified = module + ".ExampleTest"
+        legacy = "tests.test_plugin_delivery.ExampleTest"
+
+        rejected = self.invoke(qualified, legacy + ".test_missing")
+        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("未知测试方法", rejected.stderr)
+        self.assertEqual([], self.recorded_cases())
+
+        listed = self.invoke("--list", legacy, qualified, legacy + ".test_one")
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertEqual([qualified], listed.stdout.splitlines())
+        result = self.invoke(legacy, qualified, legacy + ".test_one")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([qualified + ".test_one", qualified + ".test_two"],
+                         [row["id"] for row in self.recorded_cases()])
 
     def test_physical_source_root_and_existing_runtime_flags_from_other_cwd(self):
         alias = self.root / "source alias"
@@ -396,7 +426,7 @@ import unittest
         self.assertEqual([], list(self.source.rglob("*.pyc")))
 
     def test_unittest_failure_is_nonzero_and_runs_once(self):
-        self.write_case("runner_failure", ("test_failure",), failing=True)
+        self.write_case("tests.test_runner_failure", ("test_failure",), failing=True)
         result = self.invoke("tests.test_runner_failure")
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("FAILED (failures=1)", result.stderr)
@@ -411,12 +441,43 @@ import unittest
 
     def test_full_is_explicit_and_lists_each_existing_module_once(self):
         # 新增但尚未登记的模块也必须出现在 full 的发现结果中。
-        self.write_case("new_module", ("test_ok",))
+        self.write_case("tests.documents.test_new_module", ("test_ok",))
         result = self.invoke("--list", "full", "plugin")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        expected = ["tests." + path.stem for path in sorted((self.source / "tests").glob("test_*.py"))]
+        expected = sorted(repository_targets(self.source), key=lambda target: target.rsplit(".", 1)[-1])
         self.assertEqual(expected, result.stdout.splitlines())
         self.assertEqual([], self.recorded_cases())
+
+    def test_discovery_excludes_unlisted_subtrees_and_linked_test_files(self):
+        excluded = ("tests.other.test_outside", "tests.prototype.fixtures.test_data",
+                    "tests.prototype.test_link")
+        for target in excluded[:2]:
+            self.write_case(target, ("test_ok",))
+        source = self.source / "tests/other/test_outside.py"
+        (self.source / "tests/prototype/test_link.py").symlink_to(source)
+
+        listed = self.invoke("--list", "full")
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertTrue(set(excluded).isdisjoint(listed.stdout.splitlines()))
+        for target in (*excluded, "tests.test_outside", "tests.test_link"):
+            with self.subTest(target=target):
+                result = self.invoke("prototype", target)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], self.recorded_cases())
+
+    def test_same_name_in_two_directories_requires_qualified_selector(self):
+        modules = ("tests.documents.test_same", "tests.prototype.test_same")
+        for module in modules:
+            self.write_case(module, ("test_ok",))
+        rejected = self.invoke(*modules, "tests.test_same")
+        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("名称有歧义", rejected.stderr)
+        self.assertEqual([], self.recorded_cases())
+
+        result = self.invoke(*modules)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([module + ".ExampleTest.test_ok" for module in modules],
+                         [row["id"] for row in self.recorded_cases()])
 
     def test_prototype_entry_runs_the_prototype_group(self):
         result = self.invoke(entry=self.source / "scripts/test_prototype.sh")
