@@ -14,7 +14,7 @@ from lib import task_graph_records as records
 from lib.agent_continuation import active
 from lib.task_graph_cli import export_task_pack
 from tests.workflow.test_scheduler_boundaries import v2_task
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
 CLI = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
@@ -176,7 +176,7 @@ class TaskIntentTest(unittest.TestCase):
 
     def test_revised_evidence_rejects_old_pack_even_with_current_result_envelope(self):
         # 使用原结算器真正读取的独立文件和摘要；把旧包外层改标为新版仍应失败。
-        from tests.workflow.test_task_settlement import TaskSettlementTest
+        from tests.workflow.settlement.test_task_settlement import TaskSettlementTest
         fixture = TaskSettlementTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)

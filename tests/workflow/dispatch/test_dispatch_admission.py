@@ -15,10 +15,10 @@ from unittest.mock import patch
 
 from lib import dispatch_admission_cli as cli, task_graph_records as records
 from lib.platform_fs import directory_lock
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
-PACK = Path(__file__).resolve().parents[2]
+PACK = Path(__file__).resolve().parents[3]
 # 非 Windows 源码入口沿唯一解释器wrapper；插件用其真实载荷入口。
 PYTHON = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8"]
 

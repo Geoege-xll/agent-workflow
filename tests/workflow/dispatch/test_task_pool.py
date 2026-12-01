@@ -19,10 +19,10 @@ from lib.hosts import antigravity_dispatch
 from lib.task_closeout import claude_hook_projection
 from lib.task_graph_cli import export_task_pack
 from lib.task_graph_records import digest
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
-PACK = Path(__file__).resolve().parents[2]
+PACK = Path(__file__).resolve().parents[3]
 
 
 class TaskPoolTest(unittest.TestCase):

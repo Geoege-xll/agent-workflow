@@ -16,7 +16,7 @@ from unittest.mock import patch
 from lib import foundation_qa, task_graph_records as records
 from lib.task_graph_cli import _execute, _verify_ui_scope, export_task_pack
 from tests.workflow.test_scheduler_boundaries import v2_task, with_builtin_standards
-from tests.workflow.test_task_graph import _builtin_standards_payload
+from tests.workflow.task_graph.test_task_graph import _builtin_standards_payload
 from lib.validate_project_docs import builtin_standard_rule_catalog
 
 REPO = Path(__file__).resolve().parents[2]

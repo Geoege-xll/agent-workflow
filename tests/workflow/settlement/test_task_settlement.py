@@ -17,8 +17,8 @@ from lib.agent_continuation import active, continuation
 from lib.task_graph import TaskGraphError, Task, validate_graph
 from lib.task_graph_cli import _execute, export_task_pack, pack_snapshot, replace_pack_task
 from tests.workflow.test_agent_continuation import PACK, PYTHON
-from tests.workflow.test_dispatch_admission import plugin_fixture, plugin_helper
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.dispatch.test_dispatch_admission import plugin_fixture, plugin_helper
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
 class TaskSettlementTest(unittest.TestCase):

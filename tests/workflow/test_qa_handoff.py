@@ -153,7 +153,7 @@ class QAHandoffValidationTest(unittest.TestCase):
         """Light 单包直接核对已批准正文；旧记录无来源时只展示真实的批准门。"""
         from lib.solution_confirmation import bind_decisions
         from lib.task_graph_cli import _verify_solution_scope, reviewed_solutions, export_task_pack
-        from tests.workflow.test_task_graph_records import graph
+        from tests.workflow.task_graph.test_task_graph_records import graph
         source = export_task_pack(graph(), "api")
         writer = source["task"]
         writer.update(workflow_level="Light", blocks=[], depends_on=[],

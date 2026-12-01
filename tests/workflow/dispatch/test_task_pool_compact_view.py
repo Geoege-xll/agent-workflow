@@ -11,10 +11,10 @@ from unittest import mock
 from uuid import uuid4
 
 from lib import task_pool
-from tests.workflow.test_dispatch_admission import plugin_helper
+from tests.workflow.dispatch.test_dispatch_admission import plugin_helper
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
-from tests.workflow.test_task_graph_init import ADAPTER
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_init import ADAPTER
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
 POOL = "lib/task_pool_cli.py"

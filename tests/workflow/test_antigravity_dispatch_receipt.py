@@ -9,7 +9,7 @@ from unittest import mock
 
 from lib.hosts import antigravity_dispatch
 from lib.task_graph import TaskGraphError
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_records import graph
 
 
 class AntigravityDispatchReceiptTests(unittest.TestCase):

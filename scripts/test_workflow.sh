@@ -26,9 +26,11 @@ import unittest
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
 TEST_DIRECTORIES = ("workflow", "documents", "prototype", "native_config", "packaging")
+WORKFLOW_DIRECTORIES = ("task_graph", "dispatch", "settlement", "integration")
+TEST_PACKAGES = (*TEST_DIRECTORIES, *("workflow." + name for name in WORKFLOW_DIRECTORIES))
 TEST_MODULE = r"test_[A-Za-z0-9_]+"
 TEST_TARGET = re.compile(
-    rf"(tests\.(?:(?:{'|'.join(TEST_DIRECTORIES)})\.)?({TEST_MODULE}))"
+    rf"(tests\.(?:(?:{'|'.join(map(re.escape, TEST_PACKAGES))})\.)?{TEST_MODULE})"
     r"(?:\.([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?)?"
 )
 
@@ -79,10 +81,10 @@ def make_parser():
         description="运行 3.x 的 unittest 验证，无参数时只显示帮助。",
         epilog=("产品分组：plugin、native-config、prototype、plans、packaging。\n"
                 "current：运行上述各组与验证入口自测，用于 PR/push 门禁。\n"
-                "full：发现并运行 tests 根部及五个测试目录中的 test_*.py 模块。\n"
+                "full：发现并运行 tests 根部、五个测试目录及 workflow 已登记子目录中的 test_*.py 模块。\n"
                 "节点：tests.[目录.]test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
-                "      bash scripts/test_workflow.sh tests.workflow.test_task_graph_init\n"
+                "      bash scripts/test_workflow.sh tests.workflow.task_graph.test_task_graph_init\n"
                 "任务池状态默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -101,13 +103,17 @@ def flatten(suite):
 
 
 def discover_modules():
-    # 只扫描 tests 根部和五个业务目录的直接子文件，夹具和链接目标不参与发现。
+    # 只枚举已登记目录的直接子文件。先检查父目录，避免沿 workflow 软链进入其子目录。
     root = Path("tests")
     if root.is_symlink():
         return {}
+    directories = [root, *(root / name for name in TEST_DIRECTORIES)]
+    workflow = root / "workflow"
+    if not workflow.is_symlink():
+        directories.extend(workflow / name for name in WORKFLOW_DIRECTORIES)
     paths = [
         path
-        for directory in (root, *(root / name for name in TEST_DIRECTORIES))
+        for directory in directories
         if not directory.is_symlink()
         for path in directory.glob("test_*.py")
         if re.fullmatch(TEST_MODULE, path.stem) and path.is_file() and not path.is_symlink()
@@ -123,15 +129,14 @@ def canonical_target(target, available, aliases, parser):
     match = TEST_TARGET.fullmatch(target)
     if not match:
         parser.error("未知测试组或节点：" + target)
-    module_name, basename, case_name, method_name = match.groups()
-    if module_name not in available and module_name == "tests." + basename:
-        candidates = aliases[basename]
+    module_name, case_name, method_name = match.groups()
+    if module_name not in available:
+        candidates = aliases[module_name]
         if len(candidates) > 1:
             parser.error("测试模块名称有歧义，请使用限定名：" + module_name)
-        if candidates:
-            module_name = candidates[0]
-    if module_name not in available:
-        parser.error("未知测试模块：" + module_name)
+        if not candidates:
+            parser.error("未知测试模块：" + module_name)
+        module_name = candidates[0]
     return tuple(part for part in (module_name, case_name, method_name) if part is not None)
 
 
@@ -214,7 +219,10 @@ def run_selected(args, parser):
     available = discover_modules()
     aliases = defaultdict(list)
     for module_name, basename in available.items():
-        aliases[basename].append(module_name)
+        aliases["tests." + basename].append(module_name)
+        # 旧 workflow 限定名只在原所属测试目录内解析，其他一级目录的同名模块不参与。
+        if module_name.startswith("tests.workflow."):
+            aliases["tests.workflow." + basename].append(module_name)
 
     selectors = []
     for selector in args.selectors:

@@ -158,9 +158,11 @@ bash scripts/test_workflow.sh current
 
 `prototype` 及继承它的 `current` 包含 `prototype_workspace_runtime`、`prototype_feedback` 与 `prototype_review` 的真实模块，runner 隔离样本和独立 expected 同步维护。runtime 用例消费生产模板，不是业务原型自动化授权。三宿主独立包的 prepare／validate 集成由 `plugin_delivery` 覆盖；浏览器、CLI、静态证据与宿主模型运行分层报告。
 
-测试按职责放在 `tests/workflow/`、`tests/documents/`、`tests/prototype/`、`tests/native_config/` 和 `tests/packaging/`。入口自测和共享辅助留在 `tests/`，夹具放在使用方目录。
+测试按职责放在 `tests/workflow/`、`tests/documents/`、`tests/prototype/`、`tests/native_config/` 和 `tests/packaging/`。在 `workflow/` 下，`task_graph/` 放任务图、初始化和记录测试，`dispatch/` 放派发准入和任务池测试，`settlement/` 放任务结算测试，`integration/` 放跨阶段收口测试。入口自测和共享辅助留在 `tests/`，夹具放在使用方目录。
 
-按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现上述五个目录及 `tests/` 根部的测试。可使用 `tests.documents.test_document_links` 这样的限定名，也可继续使用旧的 `tests.test_document_links`。两种写法均支持追加类名或方法名，混合选择时同一用例只执行一次。`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
+按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及四个已登记的 `workflow/` 子目录中的测试。
+
+在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.workflow.task_graph.test_task_graph`。后者也可写为旧名 `tests.workflow.test_task_graph` 或 `tests.test_task_graph`。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
 
 离线包清单、来源 SHA、静态配置和安装发现只证明各自层次。默认 PM、fresh/handoff_only、新 Agent 模型与推理生效、持续接单、同 ID 追加和独立 QA 收口需要对应真实宿主事件。包内 `runtime_verified:false` 不因构建成功自动改为 true。
 

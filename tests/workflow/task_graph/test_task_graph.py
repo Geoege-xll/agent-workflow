@@ -26,7 +26,7 @@ def _builtin_standards_payload(prefix: str = "") -> dict:
     from tests.workflow.test_scheduler_boundaries import _writer_payload
     payload = _writer_payload()
     path = "platforms/shared/skills/xy-code-standards/references/rules.md"
-    digest = hashlib.sha256((Path(__file__).resolve().parents[2] / path).read_bytes()).hexdigest()
+    digest = hashlib.sha256((Path(__file__).resolve().parents[3] / path).read_bytes()).hexdigest()
     leaf = {"path": prefix + path, "domain": "engineering", "content_fingerprint": digest, "rule_ids": ["eng-common-005"]}
     payload["standards_contract"].update(index_fingerprint=None, required_engineering_rule_ids=["eng-common-005"], leaves=[leaf], protected_paths=[])
     payload["tasks"][0]["controlled_document_access"]["documents"] = [{
@@ -195,7 +195,7 @@ class RequestUiQaContractTest(unittest.TestCase):
         v2_graph(graph)
         pack = export_task_pack(graph, "qa")
         # 使用源码 CLI 的真实入口导出，验证交接消费者收到的字节与内存校验一致。
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         with tempfile.TemporaryDirectory(prefix="ui-qa-graph-") as directory:
             source = Path(directory).resolve() / "graph.json"
             source.write_text(json.dumps(graph), encoding="utf-8")
@@ -302,7 +302,7 @@ class RequestUiQaContractTest(unittest.TestCase):
 
 class BuiltinSourceContractTest(unittest.TestCase):
     def invoke(self, payload):
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         return subprocess.run([sys.executable, str(cli), "validate"], input=json.dumps(v2_graph(payload)),
                               text=True, capture_output=True, check=False)
 
@@ -767,7 +767,7 @@ class TaskGraphTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="task-graph-cli-") as raw:
             source = Path(raw).resolve() / "graph.json"
             source.write_text(json.dumps(_standards_payload(payload)), encoding="utf-8")
-            cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+            cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
 
             validate = subprocess.run(
                 [sys.executable, str(cli), "validate", "--input", str(source)],
@@ -862,7 +862,7 @@ class TaskGraphTest(unittest.TestCase):
                 }
             ],
         }
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         with tempfile.TemporaryDirectory(prefix="backend-standards-") as raw:
             source = Path(raw) / "graph.json"
             source.write_text(json.dumps(with_builtin_standards(v2_graph(payload))), encoding="utf-8")
@@ -927,7 +927,7 @@ class TaskGraphTest(unittest.TestCase):
     def test_cli_requires_frozen_engineering_authority_for_implementation_writers(self) -> None:
         """实现 Writer 缺失、跳过或伪造工程规范时，必须在派发前失败。"""
 
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         fingerprint = "e" * 64
         task = {
             "id": "backend",
@@ -1040,7 +1040,7 @@ class TaskGraphTest(unittest.TestCase):
     def test_cli_blocks_protected_upstream_edits_without_an_approved_exception(self) -> None:
         """受保护上游路径只能通过显式异常 Gate、回滚和验证合同进入调度。"""
 
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         fingerprint = "a" * 64
         task = {
             "id": "ragflow-core",
@@ -1177,7 +1177,7 @@ class TaskGraphTest(unittest.TestCase):
                 ],
             },
         }
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
 
         def invoke(
             task: dict[str, object],
@@ -1495,7 +1495,7 @@ class TaskGraphTest(unittest.TestCase):
     def test_cli_binds_each_design_change_route_to_approved_page_fingerprints(self) -> None:
         """Patch/Page/Flow 都必须等待与已批准页面一一匹配的视觉 Gate。"""
 
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         from tests.workflow.test_scheduler_boundaries import write_visual_page
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         fingerprint = write_visual_page(project)
@@ -1806,7 +1806,7 @@ class TaskGraphTest(unittest.TestCase):
     def test_cli_requires_a_scope_bound_prototype_choice_at_requirements_confirmation(self) -> None:
         """原型与直接开发两条路都必须来自需求确认中的用户选择。"""
 
-        cli = Path(__file__).resolve().parents[2] / "lib/task_graph_cli.py"
+        cli = Path(__file__).resolve().parents[3] / "lib/task_graph_cli.py"
         engineering_fingerprint = "e" * 64
         task = {
             "id": "web-direct-ui-page",

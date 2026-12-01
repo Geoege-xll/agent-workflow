@@ -11,11 +11,11 @@ import tempfile
 import unittest
 
 from lib.delivery.worktree_cli import git, head
-from tests.workflow.test_dispatch_admission import plugin_helper
+from tests.workflow.dispatch.test_dispatch_admission import plugin_helper
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.workflow.test_plugin_workflow_contract import visual_request
-from tests.workflow.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
-from tests.workflow.test_task_graph_records import graph as production_graph
+from tests.workflow.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
+from tests.workflow.task_graph.test_task_graph_records import graph as production_graph
 
 
 def project_files(root: Path) -> dict:

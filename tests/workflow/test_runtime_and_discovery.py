@@ -130,7 +130,7 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
     def documented_scheduler(self, stage: str = "ready") -> str:
         # 直接执行派发文档中的示例，避免另写一份正确脚本、却漏掉文档示例回归。
         # 正式发布的插件从物理包执行。一次夹具只构建一份；每次调用仍重新校验来源。
-        from tests.workflow.test_dispatch_admission import plugin_fixture
+        from tests.workflow.dispatch.test_dispatch_admission import plugin_fixture
         if not hasattr(self, "installed"):
             self.installed = plugin_fixture(self.root)
         self.environment["PATH"] = str(self.bin) + ":/usr/bin:/bin"

@@ -177,8 +177,8 @@ flowchart LR
 
 ### 验收入口与完成标准
 
-- **核心和宿主回归。** 沿用 `scripts/test_workflow.sh` 的现有测试入口。核心证据来自任务池、任务意图、任务记录及准入测试。AGY 另核对真实创建、绑定前后 Hook 写入、QA 只读、显式 PM 例外、旧目录清理。Codex、Claude 用各自现有的派发、撤回与恢复用例核对。[任务池测试](../../tests/workflow/test_task_pool.py) · [三端实包入口测试](../../tests/workflow/test_plugin_task_pool.py) · [任务记录测试](../../tests/workflow/test_task_graph_records.py)
-- **存储兼容。** 用迁移前的池索引及在途 Light 和 Full 原件，对照三端读到的路径、状态与占用。分别演练已知在途任务的原件缺失、AGY 新旧交接并存和保留引用文件的清理，核对请求清理未触及索引，池归档后仍能从原路径读取原件。[任务池测试](../../tests/workflow/test_task_pool.py) · [任务记录测试](../../tests/workflow/test_task_graph_records.py)
+- **核心和宿主回归。** 沿用 `scripts/test_workflow.sh` 的现有测试入口。核心证据来自任务池、任务意图、任务记录及准入测试。AGY 另核对真实创建、绑定前后 Hook 写入、QA 只读、显式 PM 例外、旧目录清理。Codex、Claude 用各自现有的派发、撤回与恢复用例核对。[任务池测试](../../tests/workflow/dispatch/test_task_pool.py) · [三端实包入口测试](../../tests/workflow/dispatch/test_plugin_task_pool.py) · [任务记录测试](../../tests/workflow/task_graph/test_task_graph_records.py)
+- **存储兼容。** 用迁移前的池索引及在途 Light 和 Full 原件，对照三端读到的路径、状态与占用。分别演练已知在途任务的原件缺失、AGY 新旧交接并存和保留引用文件的清理，核对请求清理未触及索引，池归档后仍能从原路径读取原件。[任务池测试](../../tests/workflow/dispatch/test_task_pool.py) · [任务记录测试](../../tests/workflow/task_graph/test_task_graph_records.py)
 - **打包和安装兼容。** 构建三个正式同形候选，逐包核对文件路径、执行位、原生发现入口和宿主适配代码的依赖闭包。沿用现有 ZIP 名、市场索引、stable 来源、版本规则和组件绑定。对比时把可解释的来源和载荷摘要变化单独核对，避免把摘要变化误判成宿主行为变化。[插件构建测试](../../tests/packaging/test_plugin_delivery.py) · [远程安装冒烟](../../tests/packaging/test_remote_install_smoke.py) · [发行来源校验](../../tests/packaging/test_plugin_source_publication.py)
 - **偏好和平台回归。** 用相同 fixture 对比插件读取和独立配置组件，同测未配置、继承、非法模型值、已拒绝的文件访问和 macOS Python 兼容。整个变更使用现有 macOS／Ubuntu 发版门禁和对应宿主的原生入口验证。[偏好测试](../../tests/native_config/test_native_preferences.py) · [独立组件打包测试](../../tests/packaging/test_native_config_packaging.py) · [当前 CI](../../.github/workflows/release.yml)
 

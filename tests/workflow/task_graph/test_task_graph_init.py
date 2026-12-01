@@ -16,7 +16,7 @@ from lib.task_graph_init import initialize
 from tests.workflow.test_scheduler_boundaries import v2_graph
 
 
-PACK = Path(__file__).resolve().parents[2]
+PACK = Path(__file__).resolve().parents[3]
 BUILTIN_ENGINEERING = "platforms/shared/skills/xy-code-standards/references/rules.md"
 MINI = "docs/standards/MINI_PROGRAM.md"
 ADAPTER = """docs:

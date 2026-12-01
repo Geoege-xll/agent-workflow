@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from lib.hosts.capabilities import diagnose
-from tests.workflow.test_dispatch_admission import plugin_fixture, plugin_helper
+from tests.workflow.dispatch.test_dispatch_admission import plugin_fixture, plugin_helper
 
 
 PACK = Path(__file__).resolve().parents[2]

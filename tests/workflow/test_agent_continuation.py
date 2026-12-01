@@ -12,7 +12,7 @@ import unittest
 
 from lib.agent_continuation import HOSTS, continuation
 from lib.task_graph import TaskGraphError
-from tests.workflow.test_task_graph_records import graph
+from tests.workflow.task_graph.test_task_graph_records import graph
 from tests.workflow.test_qa_handoff import qa_task_pack
 
 
@@ -174,7 +174,7 @@ class ContinuationCliTest(unittest.TestCase):
 
     def test_packaged_helper_uses_current_source_and_rejects_old_bindings(self):
         """使用实际插件入口检查追加建议与来源隔离，保留只读记录断言。"""
-        from tests.workflow.test_dispatch_admission import plugin_fixture, plugin_helper
+        from tests.workflow.dispatch.test_dispatch_admission import plugin_fixture, plugin_helper
         project = self.root / "业务项目"
         project.mkdir()
         installed = plugin_fixture(self.root)

@@ -39,7 +39,9 @@ PLAN_MODULES = {"plan_and_shallow_docs", "document_relations", "document_links"}
 def repository_targets(root=PACK):
     """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
     tests = root / "tests"
-    paths = (*tests.glob("test_*.py"), *tests.glob("*/test_*.py"))
+    paths = [*tests.glob("test_*.py"), *tests.glob("*/test_*.py")]
+    for directory in ("task_graph", "dispatch", "settlement", "integration"):
+        paths.extend((tests / "workflow" / directory).glob("test_*.py"))
     return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
 
 
@@ -410,6 +412,30 @@ import unittest
         self.assertEqual([qualified + ".test_one", qualified + ".test_two"],
                          [row["id"] for row in self.recorded_cases()])
 
+    def test_nested_workflow_selectors_resolve_each_node_once(self):
+        module = "tests.workflow.task_graph.test_task_graph"
+        names = ("tests.test_task_graph", "tests.workflow.test_task_graph", module)
+        self.write_case(module, ("test_one", "test_two"))
+        for suffix, methods in (("", ("test_one", "test_two")),
+                                (".ExampleTest", ("test_one", "test_two")),
+                                (".ExampleTest.test_two", ("test_two",))):
+            with self.subTest(suffix=suffix):
+                nodes = [name + suffix for name in names]
+                listed = self.invoke("--list", *nodes)
+                self.assertEqual(0, listed.returncode, listed.stderr)
+                self.assertEqual([module + suffix], listed.stdout.splitlines())
+                result = self.invoke(*nodes)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([module + ".ExampleTest." + method for method in methods],
+                                 [row["id"] for row in self.recorded_cases()])
+                self.case_calls.unlink()
+
+        for name in names:
+            result = self.invoke(module, name + ".ExampleTest.test_missing")
+            self.assertEqual(2, result.returncode, result.stderr)
+            self.assertIn("未知测试方法", result.stderr)
+            self.assertEqual([], self.recorded_cases())
+
     def test_physical_source_root_and_existing_runtime_flags_from_other_cwd(self):
         alias = self.root / "source alias"
         alias.symlink_to(self.source, target_is_directory=True)
@@ -449,30 +475,57 @@ import unittest
         self.assertEqual([], self.recorded_cases())
 
     def test_discovery_excludes_unlisted_subtrees_and_linked_test_files(self):
-        excluded = ("tests.other.test_outside", "tests.prototype.fixtures.test_data",
-                    "tests.prototype.test_link")
-        for target in excluded[:2]:
+        hidden = ("tests.other.test_outside", "tests.prototype.fixtures.test_data",
+                  "tests.workflow.fixtures.test_fixture", "tests.workflow.dispatch.extra.test_unlisted")
+        for target in hidden:
             self.write_case(target, ("test_ok",))
         source = self.source / "tests/other/test_outside.py"
         (self.source / "tests/prototype/test_link.py").symlink_to(source)
+        excluded = (*hidden, "tests.prototype.test_link")
 
         listed = self.invoke("--list", "full")
         self.assertEqual(0, listed.returncode, listed.stderr)
         self.assertTrue(set(excluded).isdisjoint(listed.stdout.splitlines()))
-        for target in (*excluded, "tests.test_outside", "tests.test_link"):
+        for target in (*excluded, "tests.test_outside", "tests.test_link", "tests.workflow.test_fixture",
+                       "tests.test_unlisted"):
             with self.subTest(target=target):
                 result = self.invoke("prototype", target)
                 self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertEqual([], self.recorded_cases())
 
+    def test_discovery_excludes_linked_workflow_directories_at_either_level(self):
+        module = "tests.workflow.task_graph.test_task_graph"
+        for relative in ("workflow/task_graph", "workflow"):
+            with self.subTest(relative=relative):
+                directory = self.source / "tests" / relative
+                real = directory.rename(self.root / "linked-package")
+                directory.symlink_to(real, target_is_directory=True)
+                listed = self.invoke("--list", "full")
+                self.assertEqual(0, listed.returncode, listed.stderr)
+                self.assertNotIn(module, listed.stdout.splitlines())
+                for selector in (module, "tests.workflow.test_task_graph", "tests.test_task_graph"):
+                    rejected = self.invoke("plans", selector)
+                    self.assertEqual(2, rejected.returncode, rejected.stderr)
+                    self.assertEqual([], self.recorded_cases())
+                directory.unlink()
+                real.rename(directory)
+
     def test_same_name_in_two_directories_requires_qualified_selector(self):
-        modules = ("tests.documents.test_same", "tests.prototype.test_same")
+        modules = ("tests.documents.test_same", "tests.workflow.dispatch.test_same")
         for module in modules:
             self.write_case(module, ("test_ok",))
-        rejected = self.invoke(*modules, "tests.test_same")
-        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
-        self.assertIn("名称有歧义", rejected.stderr)
-        self.assertEqual([], self.recorded_cases())
+        workflow_alias = "tests.workflow.test_same"
+        listed = self.invoke("--list", workflow_alias)
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertEqual([modules[1]], listed.stdout.splitlines())
+
+        modules += ("tests.workflow.task_graph.test_same",)
+        self.write_case(modules[-1], ("test_ok",))
+        for ambiguous in ("tests.test_same", workflow_alias):
+            rejected = self.invoke(*modules, ambiguous)
+            self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+            self.assertIn("名称有歧义", rejected.stderr)
+            self.assertEqual([], self.recorded_cases())
 
         result = self.invoke(*modules)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)

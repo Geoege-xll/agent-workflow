@@ -18,7 +18,7 @@ from lib.task_graph_cli import _execute
 from tests.workflow.test_scheduler_boundaries import v2_graph, v2_task, with_builtin_standards
 
 
-PACK = Path(__file__).resolve().parents[2]
+PACK = Path(__file__).resolve().parents[3]
 
 
 def graph():
