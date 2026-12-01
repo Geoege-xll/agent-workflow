@@ -40,7 +40,7 @@ def repository_targets(root=PACK):
     """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
     tests = root / "tests"
     paths = [*tests.glob("test_*.py"), *tests.glob("*/test_*.py")]
-    for directory in ("task_graph", "dispatch", "settlement", "integration"):
+    for directory in ("task_graph", "dispatch", "settlement", "qa", "integration"):
         paths.extend((tests / "workflow" / directory).glob("test_*.py"))
     return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
 
@@ -413,9 +413,14 @@ import unittest
                          [row["id"] for row in self.recorded_cases()])
 
     def test_nested_workflow_selectors_resolve_each_node_once(self):
-        module = "tests.workflow.task_graph.test_task_graph"
-        names = ("tests.test_task_graph", "tests.workflow.test_task_graph", module)
-        self.write_case(module, ("test_one", "test_two"))
+        modules = ("tests.workflow.task_graph.test_task_graph", "tests.workflow.qa.test_foundation_qa",
+                   "tests.workflow.qa.test_review_target", "tests.workflow.qa.test_qa_rule_routing",
+                   "tests.workflow.qa.test_qa_handoff")
+        names = []
+        for module in modules:
+            basename = module.rsplit(".", 1)[1]
+            names.extend(("tests." + basename, "tests.workflow." + basename, module))
+            self.write_case(module, ("test_one", "test_two"))
         for suffix, methods in (("", ("test_one", "test_two")),
                                 (".ExampleTest", ("test_one", "test_two")),
                                 (".ExampleTest.test_two", ("test_two",))):
@@ -423,15 +428,15 @@ import unittest
                 nodes = [name + suffix for name in names]
                 listed = self.invoke("--list", *nodes)
                 self.assertEqual(0, listed.returncode, listed.stderr)
-                self.assertEqual([module + suffix], listed.stdout.splitlines())
+                self.assertEqual([module + suffix for module in modules], listed.stdout.splitlines())
                 result = self.invoke(*nodes)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual([module + ".ExampleTest." + method for method in methods],
+                self.assertEqual([module + ".ExampleTest." + method for module in modules for method in methods],
                                  [row["id"] for row in self.recorded_cases()])
                 self.case_calls.unlink()
 
         for name in names:
-            result = self.invoke(module, name + ".ExampleTest.test_missing")
+            result = self.invoke(*modules, name + ".ExampleTest.test_missing")
             self.assertEqual(2, result.returncode, result.stderr)
             self.assertIn("未知测试方法", result.stderr)
             self.assertEqual([], self.recorded_cases())

@@ -21,7 +21,7 @@ PACK = Path(__file__).resolve().parents[2]
 
 class ProductionOnlyRevisionTest(unittest.TestCase):
     def setUp(self) -> None:
-        from tests.workflow.test_foundation_qa import working_root
+        from tests.workflow.qa.test_foundation_qa import working_root
         self.project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(working_root(self.project))
         self.helper = design_cases.DesignStandardsLifecycleTest()

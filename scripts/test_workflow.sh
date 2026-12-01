@@ -26,7 +26,7 @@ import unittest
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
 TEST_DIRECTORIES = ("workflow", "documents", "prototype", "native_config", "packaging")
-WORKFLOW_DIRECTORIES = ("task_graph", "dispatch", "settlement", "integration")
+WORKFLOW_DIRECTORIES = ("task_graph", "dispatch", "settlement", "qa", "integration")
 TEST_PACKAGES = (*TEST_DIRECTORIES, *("workflow." + name for name in WORKFLOW_DIRECTORIES))
 TEST_MODULE = r"test_[A-Za-z0-9_]+"
 TEST_TARGET = re.compile(

@@ -20,7 +20,7 @@ from lib.documents.plan_documents import SECTIONS, parse_plan, validate_selected
 from lib.documents.validate_prototype_workspace import ValidationError, validate_workspace
 from tests.documents import test_design_standards_lifecycle as design_cases
 from tests.prototype import test_prototype_workspace as prototype_cases
-from tests.workflow import test_qa_handoff as qa_cases
+from tests.workflow.qa import test_qa_handoff as qa_cases
 # 保护路径反例必须先具备当前schema 2身份，才能验证真实设计边界，避免被旧格式拒绝掩盖。
 from tests.workflow.test_scheduler_boundaries import v2_graph
 

@@ -78,7 +78,7 @@ class RecordUpdateTest(unittest.TestCase):
     def test_approved_solution_and_previous_visual_gate_cannot_export_an_unfinished_prototype(self):
         from lib.task_graph_cli import export_task_pack
         from tests.workflow.test_plugin_workflow_contract import visual_request
-        from tests.workflow.test_foundation_qa import working_root
+        from tests.workflow.qa.test_foundation_qa import working_root
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(working_root(project))
         graph, visual = visual_request("UI-Page", project)
@@ -100,7 +100,7 @@ class RecordUpdateTest(unittest.TestCase):
 
     def test_unapproved_foundation_stage_blocks_ordinary_feature_export_and_all_new_delivery_states(self):
         from lib.task_graph_cli import export_task_pack
-        from tests.workflow.test_foundation_qa import graph as foundation_graph
+        from tests.workflow.qa.test_foundation_qa import graph as foundation_graph
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             staged = foundation_graph(root)
@@ -600,7 +600,7 @@ class RecordCliTest(unittest.TestCase):
                 self.assertEqual(before, self.source.read_bytes())
 
     def test_legacy_visual_gate_rechecks_actual_page_before_handoff_and_new_delivery(self):
-        from tests.workflow.test_foundation_qa import working_root
+        from tests.workflow.qa.test_foundation_qa import working_root
         from tests.workflow.test_plugin_workflow_contract import visual_request
 
         self.enterContext(working_root(self.root))

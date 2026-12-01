@@ -37,7 +37,7 @@ class QAHandoffValidationTest(unittest.TestCase):
     """验证 QA PASS 必须覆盖固定 diff 与独立识别出的适用规范。"""
 
     def setUp(self) -> None:
-        self.cli = Path(__file__).resolve().parents[2] / "lib/delivery/qa_handoff_cli.py"
+        self.cli = Path(__file__).resolve().parents[3] / "lib/delivery/qa_handoff_cli.py"
         self.payload = {
             "schema_version": 2,
             "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],
@@ -210,7 +210,7 @@ class QAHandoffValidationTest(unittest.TestCase):
     def test_production_ui_pack_excludes_pass_with_uncovered_ui_or_accessibility(self) -> None:
         """使用正式 Writer 投影和完整规则覆盖，排除 QA 任务自身 non_ui 标签造成的绕过。"""
         from lib.task_graph_cli import export_task_pack
-        from tests.workflow import test_foundation_qa as fixtures
+        from tests.workflow.qa import test_foundation_qa as fixtures
 
         with tempfile.TemporaryDirectory(prefix="qa-ui-surfaces-") as raw:
             root = Path(raw).resolve()

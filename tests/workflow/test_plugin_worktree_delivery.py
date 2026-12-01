@@ -295,7 +295,7 @@ class SourceWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
         # 使用生产导出的真实阶段包及通过正式 QA 校验的 PASS；负控不依赖坏 JSON
         # 或缺字段提前失败，明确证明完整交付入口拒绝拿阶段检查点代替请求验收。
         from lib.task_graph_cli import export_task_pack
-        from tests.workflow import test_foundation_qa as foundation_fixtures
+        from tests.workflow.qa import test_foundation_qa as foundation_fixtures
 
         stage_root = self.root / "foundation-stage"
         stage_root.mkdir()

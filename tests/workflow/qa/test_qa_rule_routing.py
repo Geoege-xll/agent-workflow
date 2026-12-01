@@ -7,7 +7,7 @@ from pathlib import Path
 from lib.documents.context_read import read_page
 
 
-PACK = Path(__file__).resolve().parents[2]
+PACK = Path(__file__).resolve().parents[3]
 QA_ENTRY = PACK / "platforms/shared/skills/xy-qa-review/SKILL.md"
 
 

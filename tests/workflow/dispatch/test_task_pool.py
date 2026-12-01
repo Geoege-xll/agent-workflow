@@ -249,7 +249,7 @@ class TaskPoolTest(unittest.TestCase):
 
     def test_full_qa_receipt_is_published_and_reloaded_after_scratch_has_been_cleared(self):
         from lib.foundation_qa import current_request_receipt
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
 
         fixture = FoundationQATest()
         fixture.setUp()
@@ -282,7 +282,7 @@ class TaskPoolTest(unittest.TestCase):
     def test_final_full_closeout_automatically_preserves_current_qa_contract(self):
         from lib.foundation_qa import current_request_receipt
         from lib.solution_confirmation import bind_decisions, decision_gates
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
 
         fixture = FoundationQATest()
         fixture.setUp()
@@ -371,7 +371,7 @@ class TaskPoolTest(unittest.TestCase):
         self.assertFalse(current_request_receipt(revised, revised["tasks"][2], root=self.root))
 
     def test_registered_plan_preserves_history_and_checks_current_evidence_before_archive(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
 
         fixture = FoundationQATest()
         fixture.setUp()
@@ -770,7 +770,7 @@ class TaskPoolTest(unittest.TestCase):
     def test_supplement_qa_standards_only_adds_rules_from_the_original_fail(self):
         from lib.foundation_qa import _json_digest
         from lib.task_graph_cli import task_pack_with_review_scope, export_task_pack
-        from tests.workflow.test_foundation_qa import FoundationQATest, handoff
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest, handoff
 
         fixture = FoundationQATest()
         fixture.setUp()
@@ -1506,7 +1506,7 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual([str(a)], [row["record"] for row in self.call(["view"])["tasks"]])
 
     def test_invalidated_full_reviewer_keeps_result_scope_without_blocking_other_work(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         fixture = FoundationQATest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)

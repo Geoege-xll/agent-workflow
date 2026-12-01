@@ -75,7 +75,7 @@ Windows 插件发行当前暂停。未来用户目录下相同命名对应 `%USE
 
 ### 验收后怎样回写项目文档
 
-[请求验收](../lib/foundation_qa.py)把独立 QA 的回执绑定到当时的开发产物、方案和实际采用的依据。PM 需要在受审文档上补记验收事实时，[文档投影校验](../lib/qa_projection.py)核对原稿、当前字节和可以修改的部分。[隔离交付检查](../lib/delivery/worktree_cli.py)使用同一请求的验收依据核对最终提交。核查返工后旧回执是否仍有效，可从[阶段与请求验收回归](../tests/workflow/test_foundation_qa.py)进入。
+[请求验收](../lib/foundation_qa.py)把独立 QA 的回执绑定到当时的开发产物、方案和实际采用的依据。PM 需要在受审文档上补记验收事实时，[文档投影校验](../lib/qa_projection.py)核对原稿、当前字节和可以修改的部分。[隔离交付检查](../lib/delivery/worktree_cli.py)使用同一请求的验收依据核对最终提交。核查返工后旧回执是否仍有效，可从[阶段与请求验收回归](../tests/workflow/qa/test_foundation_qa.py)进入。核查本次要审什么、适用哪些规则、回执怎样交接，分别查看[评审目标](../tests/workflow/qa/test_review_target.py)、[规则路由](../tests/workflow/qa/test_qa_rule_routing.py)和 [QA 交接](../tests/workflow/qa/test_qa_handoff.py)的回归用例。
 
 ### 从插件读取一个项目文档章节
 

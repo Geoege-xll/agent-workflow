@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from lib.delivery.review_target import compare_target
 from lib.delivery.worktree_cli import DeliveryError, diff_bytes, local_objects_only, scope
-from tests.workflow.test_qa_handoff import qa_task_pack
+from tests.workflow.qa.test_qa_handoff import qa_task_pack
 
 
 class ReviewTargetTest(unittest.TestCase):
@@ -23,7 +23,7 @@ class ReviewTargetTest(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.project = self.root / "project"
         self.project.mkdir()
-        self.cli = Path(__file__).resolve().parents[2] / "lib/delivery/qa_handoff_cli.py"
+        self.cli = Path(__file__).resolve().parents[3] / "lib/delivery/qa_handoff_cli.py"
         # 仓库、提交者和冻结包全在夹具内；隔离本机 Git 配置使两个补丁编码的差异可复现。
         config = patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         config.start()

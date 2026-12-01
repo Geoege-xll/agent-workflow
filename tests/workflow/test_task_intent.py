@@ -196,7 +196,7 @@ class TaskIntentTest(unittest.TestCase):
         self.assertEqual("RESULT_VERIFIED", self.current()["tasks"][0]["state"])
 
     def test_pool_claim_preserves_frozen_qa_and_both_checkpoints_require_original_reviewer(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         from lib.foundation_qa import current_request_receipt
 
         for staged in (False, True):
@@ -254,7 +254,7 @@ class TaskIntentTest(unittest.TestCase):
                     self.assertEqual(AGENT, reviewer["foundation_receipt"]["agent_ref"])
 
     def test_revised_qa_needs_real_current_pack_and_original_reviewer_handoff(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         fixture = FoundationQATest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -278,7 +278,7 @@ class TaskIntentTest(unittest.TestCase):
         self.update({"accept_request": fresh, "revision_result": proof}, target="qa", ok=False)
 
     def test_failed_revised_qa_resumes_only_after_real_refreeze_with_new_receipts(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         fixture = FoundationQATest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -320,7 +320,7 @@ class TaskIntentTest(unittest.TestCase):
         self.assertEqual("QA_PASSED", self.current()["tasks"][2]["state"])
 
     def test_passed_revised_reviewer_continues_after_writer_invalidates_the_old_pass(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         fixture = FoundationQATest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -356,7 +356,7 @@ class TaskIntentTest(unittest.TestCase):
 
     def test_revised_review_without_freeze_uses_real_foundation_or_integration_checkpoint(self):
         from lib.delivery.worktree_cli import create, git, head, scope
-        from tests.workflow.test_foundation_qa import FoundationQATest, handoff
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest, handoff
         from lib.foundation_qa import current_request_receipt, valid_receipt
 
         for integrated in (False, True):
@@ -440,7 +440,7 @@ class TaskIntentTest(unittest.TestCase):
                 self.assertTrue(validate(result, result["tasks"][2], root=self.root))
 
     def test_only_original_writer_can_repair_a_current_failed_review_finding(self):
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
         fixture = FoundationQATest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)

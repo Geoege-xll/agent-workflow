@@ -19,7 +19,7 @@ from tests.workflow.test_scheduler_boundaries import v2_task, with_builtin_stand
 from tests.workflow.task_graph.test_task_graph import _builtin_standards_payload
 from lib.validate_project_docs import builtin_standard_rule_catalog
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 
 
 @contextmanager

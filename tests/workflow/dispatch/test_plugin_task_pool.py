@@ -525,7 +525,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
     def test_packaged_projection_checks_evidence_bytes_on_every_host(self):
         from base64 import b64decode
-        from tests.workflow.test_foundation_qa import FoundationQATest
+        from tests.workflow.qa.test_foundation_qa import FoundationQATest
 
         candidate = FoundationQATest()
         self.addCleanup(candidate.doCleanups)
@@ -1505,7 +1505,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                     self.invoke(host, FEEDBACK, "stop", "--root", self.project, "--data-dir", data_dir, *identity)
 
     def accept_host_candidate(self, host, candidate, scratch):
-        from tests.workflow.test_qa_handoff import handoff_ref
+        from tests.workflow.qa.test_qa_handoff import handoff_ref
 
         candidate.graph.update(active_paths=[], active_semantic_locks=[], capacity=2)
         graph_path = scratch / "graph.json"

@@ -13,7 +13,7 @@ from lib.documents.validate_prototype_workspace import capture_selected_pages
 from lib.foundation_qa import current_request_receipt
 from lib.solution_confirmation import bind_decisions
 from lib.task_graph_records import digest
-from tests.workflow.test_foundation_qa import REPO, handoff, required_prototype_graph
+from tests.workflow.qa.test_foundation_qa import REPO, handoff, required_prototype_graph
 from tests.prototype.test_prototype_workspace import PROTOTYPE_RELATIVE, write_valid_project
 
 

@@ -19,7 +19,7 @@ from lib.task_graph_cli import _execute, export_task_pack
 from lib.delivery import worktree_cli
 from lib.delivery.worktree_cli import DeliveryError, create, git, head, merge, merge_check, scope, target_branch
 from lib.worktree_policy import WorktreePolicyError, settings
-from tests.workflow import test_qa_handoff as qa_fixtures
+from tests.workflow.qa import test_qa_handoff as qa_fixtures
 from tests.workflow.test_scheduler_boundaries import _writer_payload, v2_graph, v2_task
 
 
@@ -184,7 +184,7 @@ class GitDeliveryTest(unittest.TestCase):
 
     def test_cleaned_candidate_satisfies_dependencies_only_after_its_actual_delivery(self) -> None:
         from lib.foundation_qa import current_request_receipt
-        from tests.workflow.test_foundation_qa import working_root
+        from tests.workflow.qa.test_foundation_qa import working_root
 
         self.tasks.append(v2_task({"id": "after-delivery", "request_id": "downstream", "task_type": "read_only",
                                    "state": "DECLARED", "depends_on": ["qa"], "blocks": [], "gates": [],

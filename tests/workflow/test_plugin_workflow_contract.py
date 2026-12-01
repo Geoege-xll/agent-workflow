@@ -19,9 +19,9 @@ from lib.delivery import worktree_cli as delivery
 from lib.skills import business_confirmation_policy as policy
 from lib.skills.role_skills import CORE_SKILLS, ROLE_SKILLS
 from lib.task_graph_cli import _execute, export_task_pack
-from tests.workflow.test_foundation_qa import graph as qa_graph, working_root
+from tests.workflow.qa.test_foundation_qa import graph as qa_graph, working_root
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
-from tests.workflow.test_qa_handoff import qa_task_pack
+from tests.workflow.qa.test_qa_handoff import qa_task_pack
 from tests.workflow.test_scheduler_boundaries import _writer_payload
 from tests.workflow.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
 from tests.workflow.task_graph.test_task_graph import _standards_payload

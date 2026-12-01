@@ -13,7 +13,7 @@ import unittest
 from lib.agent_continuation import HOSTS, continuation
 from lib.task_graph import TaskGraphError
 from tests.workflow.task_graph.test_task_graph_records import graph
-from tests.workflow.test_qa_handoff import qa_task_pack
+from tests.workflow.qa.test_qa_handoff import qa_task_pack
 
 
 PACK = Path(__file__).resolve().parents[2]
