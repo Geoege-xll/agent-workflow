@@ -548,6 +548,8 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
                 # 文档和明确模板闭包进入三端包，不能依靠开发仓补齐反馈依赖。
                 for relative in ("lib/documents/prototype_feedback.py",
+                                 "lib/prototype/__init__.py", "lib/prototype/feedback.py",
+                                 "lib/prototype/feedback_cli.py",
                                  "lib/documents/prototype_handoff.py",
                                  "lib/documents/prototype_review.py",
                                  "lib/documents/prototype_feedback_cli.py",
@@ -1471,6 +1473,8 @@ class PluginDeliveryTest(unittest.TestCase):
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text("# 反馈需求\n\nREQ-001：查看当前状态。\n", encoding="utf-8")
         common_feedback = None
+        current_cli = "lib/prototype/feedback_cli.py"
+        legacy_cli = "lib/documents/prototype_feedback_cli.py"
 
         for host, root in self.installed.items():
             with self.subTest(host=host):
@@ -1518,10 +1522,10 @@ class PluginDeliveryTest(unittest.TestCase):
                                     '<div id="feedback-state" data-req-ids="REQ-001" class="prototype-placeholder">')
                 concrete.write_text(html, encoding="utf-8")
                 before = tree_snapshot(project)
-                command = ("lib/documents/prototype_feedback_cli.py", "prepare", "--root", project,
+                command = ("prepare", "--root", project,
                            "--adapter", adapter, "--plan", plan, "--request-id", "feedback-packaged",
                            "--pages", page, "--data-dir", self.root / "review-data")
-                prepared = helper(*command)
+                prepared = helper(current_cli, *command)
                 self.assertEqual(0, prepared.returncode, prepared.stdout + prepared.stderr)
                 ready = json.loads(prepared.stdout)
                 self.assertEqual("ready", ready["status"])
@@ -1553,7 +1557,7 @@ class PluginDeliveryTest(unittest.TestCase):
                                      (bundle / "tool" / name).read_bytes())
                     if name != "index.html":
                         self.assertFalse((prototype / name).exists())
-                repeated = helper(*command)
+                repeated = helper(legacy_cli, *command)
                 self.assertEqual(0, repeated.returncode, repeated.stdout + repeated.stderr)
                 self.assertTrue(json.loads(repeated.stdout)["reused"])
                 self.assertEqual(ready["review_url"], json.loads(repeated.stdout)["review_url"])
@@ -1575,10 +1579,10 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual(common_feedback, feedback)
                 exported = self.root / "feedback-input.json"
 
-                def validate(value):
+                def validate(value, cli=current_cli):
                     exported.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
                     original = exported.read_bytes()
-                    result = helper("lib/documents/prototype_feedback_cli.py", "validate",
+                    result = helper(cli, "validate",
                                     "--root", project, "--adapter", adapter, "--input", exported,
                                     "--data-dir", self.root / "review-data")
                     self.assertEqual(original, exported.read_bytes())
@@ -1603,7 +1607,7 @@ class PluginDeliveryTest(unittest.TestCase):
                 markdown.write_text("## Agent Workflow Feedback Payload\n\n```json\n" +
                                     json.dumps(feedback, ensure_ascii=False, separators=(",", ":")) + "\n```\n", encoding="utf-8")
                 markdown_original = markdown.read_bytes()
-                validated_markdown = helper("lib/documents/prototype_feedback_cli.py", "validate",
+                validated_markdown = helper(legacy_cli, "validate",
                                             "--root", project, "--adapter", adapter, "--input", markdown,
                                             "--data-dir", self.root / "review-data")
                 self.assertEqual(0, validated_markdown.returncode, validated_markdown.stdout + validated_markdown.stderr)
@@ -1613,9 +1617,15 @@ class PluginDeliveryTest(unittest.TestCase):
                 unknown = json.loads(json.dumps(feedback))
                 unknown["items"][0]["approved"] = True
                 rejected = validate(unknown)
-                self.assertNotEqual(0, rejected.returncode, rejected.stdout + rejected.stderr)
+                self.assertEqual(1, rejected.returncode, rejected.stdout + rejected.stderr)
                 self.assertEqual("error", json.loads(rejected.stdout)["status"])
                 self.assertIn("未知字段", json.loads(rejected.stdout)["error"]["message"])
+                legacy_rejected = validate(unknown, legacy_cli)
+                self.assertEqual(rejected.returncode, legacy_rejected.returncode)
+                self.assertEqual(json.loads(rejected.stdout), json.loads(legacy_rejected.stdout))
+                denied = helper("lib/prototype/feedback.py")
+                self.assertEqual(2, denied.returncode)
+                self.assertIn("invalid choice", denied.stderr)
                 self.assertEqual(before, tree_snapshot(project))
                 # 短引用缺包不能从外部 context 或 latest 回退；未知源 ID 也不能
                 # 靠合法 review_id 获得 current。真实 CLI 覆盖包外安全读取入口。
@@ -1661,7 +1671,7 @@ class PluginDeliveryTest(unittest.TestCase):
                 marker = project / ".agent-workflow/runtime.json"
                 marker.parent.mkdir(exist_ok=True)
                 marker.write_text("{}\n", encoding="utf-8")
-                central = helper(*command)
+                central = helper(current_cli, *command)
                 self.assertNotEqual(0, central.returncode)
                 self.assertIn("original pinned runtime", central.stderr)
                 marker.unlink()

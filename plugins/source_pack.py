@@ -34,7 +34,7 @@ HELPERS = frozenset({
     # prepare-delivery 仅准备受管文件入口；open 验证准备后登记已允许源并启动本机受限服务，
     # 二者均不接受网页任意 root/argv/file；
     # 白名单不授予项目写权限、HTML patch 批准或系统自启动权限。
-    "lib/documents/prototype_feedback_cli.py",
+    "lib/prototype/feedback_cli.py", "lib/documents/prototype_feedback_cli.py",
     "lib/validate_project_docs.py",
     "lib/project/validate_project_config.py", "lib/project/ensure_project_id.py",
     "lib/delivery/qa_handoff_cli.py", "lib/delivery/worktree_cli.py",

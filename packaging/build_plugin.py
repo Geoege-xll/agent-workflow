@@ -113,6 +113,8 @@ LIB_FILES = (
     "task_pool.py", "task_pool_cli.py", "task_closeout.py", "task_intent.py", "verification_inputs.py",
     "task_graph_cli.py", "task_graph_init.py", "task_graph_records.py",
     "validate_project_docs.py", "worktree_policy.py",
+    # 新反馈模块仅按这三个固定文件入包，旧 documents 入口仍可转发。
+    "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py",
 )
 HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_contract.py", "handoff.py")
 # 维护入口单独封闭白名单：既不遍历维护目录，也不读取独立产品源码或网页。
@@ -546,8 +548,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         result[target or relative] = body
         source_files[relative] = digest(body)
 
-    # documents 是唯一核心载荷白名单根，包含 prototype_review 及其安全读取、
-    # 依赖校验闭包；模板在下方按明确文件白名单同源装配，不在宿主间维护副本。
+    # documents 提供原型评审及共享文档读写依赖，反馈实现由 LIB_FILES 明确装配。
     for name in PRODUCT_FILES:
         copy("product/" + name)
     for folder in ("roles", "platforms/shared", "platforms/" + host,

@@ -24,6 +24,10 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 [文档读取器](../lib/documents/context_read.py)按目标截取内容。[文档校验器](../lib/validate_project_docs.py)检查选定来源或查询引用关系。格式与验收范围由[文档管理主题](plans/plan-document-quality.md#需求与验收)维护。
 
+### 原型反馈
+
+反馈解析、评审准备与意见验证由 [lib/prototype/feedback.py](../lib/prototype/feedback.py) 实现。直接执行和插件 helper 均可使用[反馈命令](../lib/prototype/feedback_cli.py)。已有调用可继续使用 [Python 旧模块](../lib/documents/prototype_feedback.py)和[旧命令路径](../lib/documents/prototype_feedback_cli.py)。评审包的装配和历史来源核验见[评审模块](../lib/documents/prototype_review.py)。
+
 ### 本机模型配置
 
 [配置命令](../native_config/cli.py)是独立组件入口。[偏好模块](../native_config/preferences.py)处理调用偏好；操作流程见[原生 Agent 配置](agent-configuration.md)。

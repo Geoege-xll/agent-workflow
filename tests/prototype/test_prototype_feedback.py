@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from lib.documents import prototype_feedback as feedback
+from lib.prototype import feedback
 from tests.prototype.test_prototype_workspace import (
     PACK, PAGE_HTML, PROTOTYPE_RELATIVE, bind_requirement_documents,
     tree_snapshot, write_valid_project,
@@ -289,28 +289,34 @@ class PrototypeFeedbackTest(unittest.TestCase):
             feedback.prepare_review(alias, "project.yaml", "docs/plans/settings.md", "review-1")
 
     def test_cli_real_process_and_structured_failures_preserve_files(self):
-        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                   str(PACK / "lib/documents/prototype_feedback_cli.py")]
         before = tree_snapshot(self.project)
-        result = subprocess.run(command + ["prepare", "--root", str(self.project), "--adapter", "project.yaml",
-                                "--plan", "docs/plans/settings.md", "--request-id", "review-1", "--pages", self.page, "--data-dir", str(self.data_dir)],
-                                capture_output=True, text=True)
-        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
-        self.assertEqual("ready", json.loads(result.stdout)["status"])
-        self.assertEqual(before, tree_snapshot(self.project))
         input_file = Path(self.temporary.name).resolve() / "feedback.json"
-        input_file.write_text(json.dumps(self.envelope(), ensure_ascii=False), encoding="utf-8")
-        result = subprocess.run(command + ["validate", "--root", str(self.project), "--adapter", "project.yaml",
-                                "--input", str(input_file), "--data-dir", str(self.data_dir)], capture_output=True, text=True)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual("current", json.loads(result.stdout)["status"])
-        input_file.write_text('{"schema_version":1,"schema_version":1}', encoding="utf-8")
-        result = subprocess.run(command + ["validate", "--root", str(self.project), "--adapter", "project.yaml",
-                                "--input", str(input_file), "--data-dir", str(self.data_dir)], capture_output=True, text=True)
-        self.assertNotEqual(0, result.returncode)
-        self.assertEqual("error", json.loads(result.stdout)["status"])
-        self.assertEqual('{"schema_version":1,"schema_version":1}', input_file.read_text())
-        self.assertEqual(before, tree_snapshot(self.project))
+        envelope = json.dumps(self.envelope(), ensure_ascii=False)
+        invalid = '{"schema_version":1,"schema_version":1}'
+        common = ["--root", str(self.project), "--adapter", "project.yaml", "--data-dir", str(self.data_dir)]
+        for path in ("lib/documents/prototype_feedback_cli.py", "lib/prototype/feedback_cli.py"):
+            with self.subTest(path=path):
+                command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / path)]
+                result = subprocess.run([*command, "prepare", *common, "--plan", "docs/plans/settings.md",
+                                         "--request-id", "review-1", "--pages", self.page],
+                                        cwd=self.project, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+                self.assertEqual("ready", json.loads(result.stdout)["status"])
+                for body, exit_code, status in ((envelope, 0, "current"), (invalid, 1, "error")):
+                    input_file.write_text(body, encoding="utf-8")
+                    result = subprocess.run([*command, "validate", *common, "--input", str(input_file)],
+                                            cwd=self.project, capture_output=True, text=True)
+                    self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+                    self.assertEqual(status, json.loads(result.stdout)["status"])
+                    self.assertEqual(body, input_file.read_text())
+                self.assertEqual(before, tree_snapshot(self.project))
+
+    def test_legacy_python_names_resolve_to_the_same_implementation(self):
+        from lib.documents import prototype_feedback, prototype_feedback_cli
+        from lib.prototype import feedback_cli
+
+        self.assertIs(feedback, prototype_feedback)
+        self.assertIs(feedback_cli.main, prototype_feedback_cli.main)
 
 
     def envelope_v3(self, pages=None):
