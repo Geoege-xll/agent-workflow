@@ -104,12 +104,12 @@ context 同时提供只读 `catalog_source_stamp`，与 catalog 来源摘要可�
 
 REQ-101 对应顶部平台／范围／项目载入与分类；REQ-102 对应 `section-models`；REQ-103 对应 `section-activation`；REQ-104 对应 `save-bar` 与 `preview-dialog`；REQ-105 对应 `section-diagnostics`；REQ-106 由响应式、深浅色和控件状态共同体现。批准时操作序列为 Codex 默认修改与预览 → Claude 身份表与批量 → 用户级与 atlas／orbit 草稿往返 → 原生定义与独立启停 → 诊断异常和恢复 → AGY 不支持项。原型中的虚构路径与数据只供评审，不能进入生产。前三版均被否定，不能解锁正式实现；其前像、原始日志和历史指纹保留在同请求 scratch 的既有恢复归档，第四版证据另保护于 `dist/evidence/console-prototype/fourth-review-evidence.zip`。
 
-网页实现归 `native_config/web/{index.html,console.css,console.js}` 与 `tests/test_plugin_console.py`，由独立实现代理完成。保留现有请求、三类草稿、异步归属及真实 HTTP／持久化／目录／安全事务合同，按职责重构呈现层；未把演示定时器、反馈桥、需求链接或页内契约复制到生产。真实能力的最小映射为：原生 input＋datalist 保留自定义模型 ID、空目录和未知已保存值，沿用获准控件视觉；被遮蔽上层值缺失时显示“继承值待预览”，由现有预览接口解析；实际异步平台 Tab 使用方向键定位及 Enter／Space 激活。以上不新增模型能力或接口字段，持续可访问的来源与继承说明保留。
+网页实现归 `native_config/web/{index.html,console.css,console.js}` 与 `tests/native_config/test_plugin_console.py`，由独立实现代理完成。保留现有请求、三类草稿、异步归属及真实 HTTP／持久化／目录／安全事务合同，按职责重构呈现层；未把演示定时器、反馈桥、需求链接或页内契约复制到生产。真实能力的最小映射为：原生 input＋datalist 保留自定义模型 ID、空目录和未知已保存值，沿用获准控件视觉；被遮蔽上层值缺失时显示“继承值待预览”，由现有预览接口解析；实际异步平台 Tab 使用方向键定位及 Enter／Space 激活。以上不新增模型能力或接口字段，持续可访问的来源与继承说明保留。
 
 ### 实现责任与依赖
 
 - 核心作者：`native_config/` 下必要的 Python 核心、目录读取、纯偏好合同和 CLI/HTTP/MCP 接入及对应测试；不得编辑网页或打包器。先交付可执行合同与核心证据。
-- 网页作者：核心合同固定后，修改现有 HTML/JS/CSS 及 `tests/test_plugin_console.py`；沿用现有 tokens、表格和预览方式，新增清楚区分的调用偏好编辑区。目录按当前范围按需读取、缓存复用，来源变化和失败不覆盖草稿。
+- 网页作者：核心合同固定后，修改现有 HTML/JS/CSS 及 `tests/native_config/test_plugin_console.py`；沿用现有 tokens、表格和预览方式，新增清楚区分的调用偏好编辑区。目录按当前范围按需读取、缓存复用，来源变化和失败不覆盖草稿。
 - 插件／打包作者：核心合同固定后，与网页并行完成纯只读解析器投影、派发前调用说明、两产品构建与版本、发行合同测试。不得把配置服务变成工作流必需运行依赖。
 - PM：协调单写者边界、采用必要的合同调整，维护本文与现有使用说明、准备发布；一名独立只读 QA 在集成候选完成后验收，返工复用原 Reviewer。
 

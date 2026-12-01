@@ -5,6 +5,7 @@
 
 ## 主题目录
 
+- [3.1.6 架构升级](plans/3.1.6-harness-architecture-handoff.md)说明升级范围；[目录与验收记录](plans/3.1.6-architecture-inventory.md)可查当前布局、基线和各批结果。
 - [项目文档与计划管理](plans/plan-document-quality.md)记录需求如何归档、按章节读取及验收。
 - [工作流交付与收口](plans/workflow-closure.md)记录 PM 派发、验证和接收结果的流程。
 - [原型交付与开发说明](plans/workflow-document-lifecycle.md#开发说明的交接范围)记录 UI Agent 给功能实现者补充哪些交互行为。

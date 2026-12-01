@@ -20,6 +20,8 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 [任务池入口](../lib/task_pool_cli.py)按当前项目与 PM 身份恢复登记。[索引](../lib/task_pool.py)定位任务原件，查询时再读当前摘要、任务状态和执行者。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。
 
+排查“任务为什么没有开始”时，先看[任务图回归](../tests/workflow/task_graph/test_task_graph.py)中的依赖与批准，再看[派发准入回归](../tests/workflow/dispatch/test_dispatch_admission.py)中的容量与占用。任务已完成但结果未交付时，查[结算回归](../tests/workflow/settlement/test_task_settlement.py)；需要复现从批准到验收的完整流程时，查[跨阶段收口回归](../tests/workflow/integration/test_workflow_closure.py)。运行命令见[开发手册](development.md#验证与证据)。
+
 ### 项目文档
 
 [文档读取器](../lib/documents/context_read.py)按目标截取内容。[文档校验器](../lib/validate_project_docs.py)检查选定来源或查询引用关系。格式与验收范围由[文档管理主题](plans/plan-document-quality.md#需求与验收)维护。
