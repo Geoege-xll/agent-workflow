@@ -9,11 +9,10 @@ description: Draft a Full implementation plan from the PM’s established requir
 
 Adapt the mature exactness and self-review ideas of Superpowers writing-plans to this pack's PM-owned
 Task Pack and READY-DAG model. For plan drafting or substantive refinement, use the
-[managed document-rule entry](../xy-workflow/references/plan-lifecycle.md#定位通用文档资源)
+[managed document-rule entry](../xy-workflow/references/plan-lifecycle.md#locate-shared-document-resources)
 to read [document quality](references/document-quality.md) and the applicable Markdown delivery rules.
 Apply the section refinement and reader checks within the existing PM/QA route.
-同一实例中，同一物理来源和同一版本的完整适用原文仍可用时直接复用。草稿依据当前项目事实。
-获准新建长期文档且需要模板时，由 PM 按上述入口单独定位模板组并按原约定维护项目文档。
+Reuse the complete applicable text when it is still available in the same instance from the same physical source and version. Ground the draft in current project facts. When a new long-lived document is authorized and needs a template, the PM locates the template group separately through the entry above and maintains the project document under the existing contract.
 
 ```yaml
 methodology_reference: superpowers-writing-plans
@@ -23,16 +22,15 @@ plan_state: draft
 
 ## Boundaries
 
-- Work only after `grill_result.readiness: ready_for_planning` for a Full request.
-  The PM fills this internal record from established scope, impact and acceptance evidence under
-  `xy-workflow/references/requirements-intake.md`. A clear Full request needs no interview.
-  Include any earlier classification questions that were actually asked.
+- Start with the PM's assessment of an authorized Full request once the deliverable, impact and
+  acceptance evidence are clear. Use settled decisions directly. Carry any material solution choices
+  into the plan for confirmation before dependent work.
   This Skill's availability does not force a plan/DAG on Light; schema 2 drafts/tasks express only the currently authorized Full scope.
 - Produce a draft for PM review; the draft is not approval or execution authorization.
 - This Skill must not edit files, dispatch Agents, update accepted PROJECT/plans baselines, or request approval.
 - Do not create worktrees, commits, implementation branches, nested Agents, or another workflow.
 - Identify controlled-document candidates, but leave the post-QA projection decision to the PM.
-- PM 在同一主题分阶段登记已确认的需求范围、实质方案与适用页面；首次设计或实现派发前保存已有决定。先判断原业务事实、项目规范或交互是否改变。已有主题原位更新，需要独立维护的新能力才建页。纯执行或符合性修复可用已有持久请求交接。原型须绑定项目内稳定批准源和当前有效 REQ。见[计划生命周期](../xy-workflow/references/plan-lifecycle.md)。
+- The PM records confirmed scope, material solution decisions and applicable pages in stages in the same topic. Save existing decisions before the first design or implementation dispatch. First determine whether an existing business fact, project standard or interaction has changed. Update an existing topic in place. Create a page only for a new capability that needs independent maintenance. Execution-only work and conformance fixes may use an existing durable request handoff. A prototype must bind to a stable in-project approval source and the currently applicable REQs. See the [plan lifecycle](../xy-workflow/references/plan-lifecycle.md).
 - Formal Full requirements review uses one Markdown source. PM owns the pre-approval scratch draft
   and post-approval `.md` persistence before dispatch. Requirements/plan Markdown-to-HTML generation is retired;
   existing plan HTML remains historical material; prototype HTML and verification remain active under
@@ -43,8 +41,7 @@ plan_state: draft
 
 1. Map the affected modules, exact owned paths, existing interfaces, repository verification
    commands, and controlled-document reads before drawing task boundaries.
-   沿用[需求接单](../xy-workflow/references/requirements-intake.md)已核实且仍适用的定位与结论，
-   只补齐会改变任务边界、接口、依赖或验证安排的事实。
+   Take the goal, constraints, independent deliverables, write ownership, required inputs and acceptance evidence from [xy-task-assessment](../xy-task-assessment/SKILL.md). Distinguish existing entry points from proposed shared implementations. Add a dependency only when a deliverable actually consumes an earlier output. Work that can be completed and verified through its own existing entry point may start concurrently.
    Resolve configured docs.standards/docs.standards_root once. Select applicable built-in sources for each Writer,
    then add project-specific leaves, binding current SHA, stable rule IDs and owned paths. Bind the real SHA
    when the project index exists. With no project leaves and a physically missing index, retain configured
@@ -55,7 +52,7 @@ plan_state: draft
    For standards maintenance, follow WORKFLOW's `Standards document granularity and maintenance`:
    locate the existing topic and actual rule delta before proposing a new leaf; do not attach
    automatic documentation cleanup or a new rule document to every implementation task.
-2. 对每个依赖实质分歧的任务，列明会改变验收或交付的可观察行为、状态、异常及技术选择。其余实现细节留给实现者。同请求已有明确决定时标出原意和适用边界；否则写为拟议方案和后果，由 PM 在相关设计或实施派发前取得决定。实际原型只呈现明确的行为。
+2. For each task that depends on a material choice, list the observable behavior, states, exceptions and technical choices that affect acceptance or delivery. Leave other implementation details to the implementer. Where the request already has a clear decision, identify its original intent and scope. Otherwise state the proposed solution and consequences so the PM can obtain a decision before dispatching dependent design or implementation. A concrete prototype presents only settled behavior.
    For every production UI task, classify `UI-Conformance` only with `design_delta: none`,
    structured resolved and SHA-256-frozen `design_authority_refs`, no design-workspace write, and no
    unresolved design choice; record `prototype_policy: not_applicable`. Otherwise use the explicit
@@ -75,13 +72,10 @@ plan_state: draft
    Markdown leaves, and no visual gate/prototype procedure. Waived production may depend on it;
    required production still needs a genuine prototype task. Schedule shared-rule adoption and PM
    fingerprint refresh before affected consumers, preserving unrelated work and existing approvals.
-3. Split tasks by independently testable deliverables. Keep setup, configuration, documentation,
-   and tests with the deliverable that needs them; do not create administrative microtasks.
+3. Turn each independent deliverable into a task with its own acceptance criteria. Use the assessment to assign a single writer, exact `owned_paths` and `acceptance_evidence`. If several consumers share one implementation, keep one writing task and verify each consumer separately. Assign supporting configuration, documentation and tests to their respective deliverable.
 4. State exact consumes/produces interfaces so isolated workers do not invent neighboring names,
    types, schemas, or protocol behavior.
-5. Add `depends_on`, `blocks`, business or safety `gates`, `semantic_locks`, and proposed parallel
-   lanes. A shared contract, database schema, root configuration, or shared UI token is a semantic
-   dependency even when file paths differ.
+5. Express each prerequisite output identified by the assessment as reciprocal `depends_on` and `blocks` edges with corresponding inputs and outputs. Put independently verifiable deliverables that rely on established contracts in `parallel_lanes`. Assign shared writes to one owner and use `semantic_locks` for semantic conflicts across paths. Handle current capacity limits at claim time. Include each task's required `gates` as usual.
    For multiple independent functional units, propose worktree isolation and the adapter's confirm/auto
    delivery policy using `xy-workflow/references/worktree-delivery.md`. Include the common base,
    prerequisite handoffs, integration owner and cross-feature verification. PM resolves Git facts

@@ -1,0 +1,180 @@
+"""诊断证据分层回归：文档、版本、实际工具和会话验收不得互相替代。"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from lib.harness.task_graph.records import digest
+from lib.hosts.capabilities import diagnose
+from tests.harness.dispatch.test_dispatch_admission import plugin_fixture, plugin_helper
+from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
+from tests.harness.task_graph.test_task_graph_records import graph
+
+
+PACK = Path(__file__).resolve().parents[3]
+
+
+class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="intake-diagnostics-", dir=os.environ.get("AWF_TEST_SCRATCH"))
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name).resolve()
+
+    def test_documented_client_controls_never_grant_actual_messaging_or_runtime_proof(self):
+        for host in ("codex", "claude", "antigravity"):
+            with self.subTest(host=host), patch("lib.hosts.capabilities.subprocess.run", side_effect=AssertionError("不启动宿主")):
+                result = diagnose(host, environment={})
+            # 未探测的结果只含插件自有说明。这里没有用户文件名、模型输出或宿主错误需要保留原文。
+            self.assertNotRegex(json.dumps(result, ensure_ascii=False), r"[\u3400-\u9fff]")
+            intake = result["continuous_intake"]
+            self.assertEqual("not_inspected", intake["current_tool_surface"])
+            self.assertEqual({"non_interrupting_message": None, "idle_followup": None}, intake["observed_capabilities"])
+            self.assertEqual({"message_delivery", "wait_wakeup", "original_task_continuity", "same_agent_followup", "parent_final_lifecycle"},
+                             {row["name"] for row in intake["runtime_checks"]})
+            for check in intake["runtime_checks"]:
+                self.assertEqual("runtime_unverified", check["status"])
+                self.assertFalse(check["runtime_verified"])
+                self.assertIsNone(check["evidence_ref"])
+            features = {row["name"]: row for row in result["documented_capabilities"]}
+            if host == "codex":
+                self.assertEqual("Enter / Tab", features["cli_mid_turn_input"]["interface"])
+                self.assertIn("chatgpt.followUpQueueMode", features["app_followup_behavior"]["boundary"])
+                self.assertIn("expectedTurnId", features["app_server_steer"]["boundary"])
+            elif host == "antigravity":
+                self.assertIn("interrupt", features["running_parent_message"]["boundary"])
+                self.assertNotIn("customization_sources", result)
+                grill = features["native_grill_me"]
+                self.assertEqual(("/grill-me", "native_interview"), (grill["interface"], grill["kind"]))
+            self.assertTrue(all(not row["runtime_verified"] for row in features.values()))
+        self.assertEqual([], list(self.home.iterdir()))
+
+    def test_observed_version_and_missing_path_keep_all_runtime_cases_unverified(self):
+        version = subprocess.CompletedProcess(["codex", "--version"], 0, "codex-cli 0.167.0\n", "")
+        with patch("lib.hosts.capabilities.shutil.which", return_value="/fixture/codex"), \
+                patch("lib.hosts.capabilities.subprocess.run", return_value=version):
+            observed = diagnose("codex", environment={}, probe=True)
+        self.assertEqual("source_observed", observed["client"]["evidence_level"])
+        self.assertTrue(all(row["status"] == "runtime_unverified" for row in observed["continuous_intake"]["runtime_checks"]))
+        with patch("lib.hosts.capabilities.shutil.which", return_value=None):
+            missing = diagnose("antigravity", environment={}, probe=True)
+        self.assertEqual("not_found", missing["client"]["status"])
+        self.assertIn("PATH", missing["continuous_intake"]["client_not_found_scope"])
+        self.assertFalse(missing["runtime_verified"])
+
+    def test_actual_doctor_cli_emits_new_diagnostics_without_changing_isolated_home(self):
+        """实际管理入口加载新字段；版本探测留给获授权的目标客户端，不代替五项验收。"""
+        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "CODEX_HOME": str(self.home / ".codex"),
+               "CLAUDE_CONFIG_DIR": str(self.home / ".claude"), "GEMINI_CLI_HOME": str(self.home / ".gemini"),
+               "AGENT_WORKFLOW_STATE_DIR": str(self.home / "state")}
+        # 在独立目录构建并解包正式插件，以实际白名单入口验证诊断与配置隔离。
+        with tempfile.TemporaryDirectory() as raw:
+            installed = plugin_fixture(Path(raw))
+            command = plugin_helper(installed, self.home, "lib/hosts/capabilities.py")
+            completed = subprocess.run([*command, "--platform", "codex"], cwd=PACK, env=env,
+                                       text=True, capture_output=True, check=False, timeout=20)
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        selected = json.loads(completed.stdout)
+        self.assertEqual("not_probed", selected["client"]["status"])
+        self.assertEqual(5, len(selected["continuous_intake"]["runtime_checks"]))
+        self.assertEqual([], list(self.home.iterdir()))
+
+    def test_codex_hook_reconciles_current_bound_results_with_trusted_history_present(self):
+        """从打包后的官方 Hook 命令验证回收入口。事件和子线程编号均为明确的夹具。"""
+        installed = plugin_fixture(self.home)
+        project = self.home / "current project"
+        (project / "src").mkdir(parents=True)
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
+        env.update(PLUGIN_ROOT=str(installed), TMPDIR=str(self.home), AWF_TASK_POOL_STATE_HOME=str(state))
+        hooks = json.loads((installed / "hooks/hooks.json").read_bytes())["hooks"]
+        session = "01a22506-2713-7550-bc68-97093b6550ed"
+        pm_id = f"codex:{session}"
+        capacity = ["--configured-subagents", "2", "--configured-writers", "1", "--host-available-subagents", "2"]
+        tool = plugin_helper(installed, project, "lib/task_pool_cli.py")
+
+        def run(command, payload=None, *, environment=env):
+            result = subprocess.run(command, cwd=project, env=environment, text=True, capture_output=True, timeout=30,
+                                    input=json.dumps(payload) if payload is not None else None)
+            self.assertEqual(0, result.returncode, result.stderr)
+            return json.loads(result.stdout)
+
+        def pool(command, *args):
+            return run([*tool, command, "--root", str(project), "--pm-id", pm_id, *args])
+
+        def claim(request_id, owned_path):
+            payload = graph()
+            payload.update(request_id=request_id, active_paths=[], active_semantic_locks=[])
+            task = payload["tasks"][0]
+            task.update(request_id=request_id, task_type="evidence", owned_paths=[owned_path], semantic_locks=[])
+            for document in task["controlled_document_access"]["documents"]:
+                document["applies_to"] = [owned_path]
+            path = project / f"{request_id}.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            record = ["--record", str(path), "--expect-sha256", digest(path.read_bytes())]
+            self.assertEqual("registered", pool("register", *record)["status"])
+            receipt = pool("claim", *record, "--request-id", request_id, "--task-id", task["id"], *capacity)
+            self.assertEqual("claimed", receipt["status"])
+            receipt_path = self.home / f"{request_id}-claim.json"
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            return path, receipt_path
+
+        def hook(name, **fields):
+            event = {"hook_event_name": name, "session_id": session, "cwd": str(project), **fields}
+            command = hooks[name][0]["hooks"][0]["command"]
+            # 旧父进程指向的资源根不能影响这个物理安装包的规范观察。
+            return run(["bash", "-c", command], event,
+                       environment={**env, "AGENT_WORKFLOW_PLUGIN_ROOT": str(self.home / "other plugin")})
+
+        old, old_receipt = claim("historical-result", "src/historical")
+        self.assertEqual("bound", pool("bind", "--receipt", str(old_receipt), "--host", "codex",
+                                       "--agent-id", "fixture-historical-child")["status"])
+        historical = json.loads(old.read_bytes())
+        freeze_engineering_source(historical, HISTORICAL_ENGINEERING_SHA)
+        old.write_text(json.dumps(historical), encoding="utf-8")
+        historical_bytes = old.read_bytes()
+        current, current_receipt = claim("current-result", "src/current")
+        stop = {"turn_id": "fixture-turn", "stop_hook_active": False,
+                "last_assistant_message": "Implement the plan. Work and report are complete."}
+        self.assertEqual({}, hook("Stop", **stop))  # 可信旧原件及当前未绑定领取均不触发结算提醒。
+        admission = pool("view", *capacity)["admission"]
+        self.assertEqual(2, admission["active_subagents"])
+        self.assertEqual(1, admission["unbound_claims"])
+        binding = pool("bind", "--receipt", str(current_receipt), "--host", "codex", "--agent-id", "fixture-current-child")
+        bound_bytes = current.read_bytes()
+        self.assertEqual({"status": "bound", "target": {"record": str(current), "request_id": "current-result", "task_id": "api"},
+                          "agent_ref": {"host": "codex", "agent_id": "fixture-current-child"},
+                          "sha256": digest(bound_bytes)}, binding)
+        reminder = hook("Stop", **stop)
+        self.assertEqual("block", reminder["decision"])
+        self.assertNotIn(stop["last_assistant_message"], reminder["reason"])
+        batch_command, = (shlex.split(part) for part in reminder["reason"].split("`")[1::2] if "batch-reports" in part)
+        self.assertEqual(["--request-id", "current-result"], batch_command[-2:])
+        self.assertEqual({"request_id": "current-result", "reports": [], "errors": [], "candidates": []}, run(batch_command))
+        start = hook("SessionStart", source="compact")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f"Current Codex PM task-pool identity: {pm_id}", start)
+        self.assertIn("batch-reports", start)
+        self.assertEqual(historical_bytes, old.read_bytes())
+
+        freeze_engineering_source(historical, "b" * 64)
+        old.write_text(json.dumps(historical), encoding="utf-8")
+        unknown_bytes = old.read_bytes()
+        self.assertEqual({"systemMessage"}, set(hook("Stop", **stop)))
+        rejected = pool("view", *capacity)
+        self.assertIsNone(rejected["admission"])
+        error, = rejected["errors"]
+        self.assertEqual(str(old), error["record"])
+        self.assertIn("unrecognized historical builtin standards source", error["error"])
+        self.assertEqual(unknown_bytes, old.read_bytes())
+        self.assertEqual(bound_bytes, current.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

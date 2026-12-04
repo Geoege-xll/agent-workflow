@@ -1,6 +1,6 @@
 # Claude local candidate receipt
 
-This adapter covers a maintainer-authorized `xy-workflow@xy-workflow-local` directory marketplace on macOS with the default Claude account configuration, APFS recursive change tracking, and Apple's `mtree` supporting inode and nanosecond ctime. The stable Git installation follows the ordinary [registration check](pm-integration.md#核对已安装的可执行来源).
+This adapter covers a maintainer-authorized `xy-workflow@xy-workflow-local` directory marketplace on macOS with the default Claude account configuration, APFS recursive change tracking, and Apple's `mtree` supporting inode and nanosecond ctime. The stable Git installation follows the ordinary [registration check](pm-integration.md#verify-the-installed-executable-source).
 
 ## Read the current candidate receipt
 

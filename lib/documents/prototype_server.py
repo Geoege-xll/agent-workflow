@@ -5,7 +5,6 @@ import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import mimetypes
 import os
-import posixpath
 import re
 import secrets
 from socketserver import TCPServer

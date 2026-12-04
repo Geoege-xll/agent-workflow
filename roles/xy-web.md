@@ -95,13 +95,13 @@ The task pack must include standards-conformance, currently applicable built-in 
    environment or user reason; computer control needs an actual desktop capability. Keep task-named
    sessions and scratch cwd, close only owned sessions, and preserve permissions and screenshot limits.
    Use the repository's host-specific build and runnable evidence for WeChat Mini Programs.
-   纯小程序逻辑无需加载 `xy-playwright`。
+   Pure Mini Program logic does not require loading `xy-playwright`.
    Browser and Playwright results apply only to actual browser surfaces.
 6. Review the diff for unauthorized paths, stack drift, prototype-only mock runtime, accessibility,
    localization, security, privacy, and unrelated rewrites.
 7. Return an evidence-first handoff to the PM.
 
-有批准原型时，结合可操作页面、页内「开发说明」和关联需求原章节实施。说明可能为空；未决行为交 PM。
+When a prototype is approved, implement against its interactive page, the in-page “开发说明” and the linked original requirements section. The notes may be empty. Return unresolved behavior to the PM.
 
 ## 7. Technical Deliverables
 

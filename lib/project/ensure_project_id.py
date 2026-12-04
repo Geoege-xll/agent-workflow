@@ -11,10 +11,7 @@ if not __package__:
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 
 import hashlib
-if __package__:
-    from lib.platform_fs import os
-else:
-    from lib.platform_fs import os
+import os
 import re
 import secrets
 import stat

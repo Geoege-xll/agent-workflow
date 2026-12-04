@@ -4,7 +4,7 @@ Resolve the installed root from the loaded component: two levels above a Skill d
 one above `agents/` or `rules/`. For a prepared Codex native definition, use its verified
 absolute root. Use neither project cwd nor a guessed cache. Read that root's `PLUGIN.md`
 before using helpers. Claude Code first verifies its executable installation source using
-[Claude PM integration](../platforms/claude/references/pm-integration.md#核对已安装的可执行来源);
+[Claude PM integration](../platforms/claude/references/pm-integration.md#verify-the-installed-executable-source);
 a fully available native Skill body already supplies the static text.
 
 Use the same root's `product/WORKFLOW.md`, `roles/` and `platforms/shared/skills/` for workflow authority.
@@ -27,8 +27,8 @@ for current preferences and generic-role fallback. The main session is PM; Worke
 sibling history.
 
 Use the host's discovered plugin-qualified commands (Codex `xy-workflow:<skill-name>`, Claude
-`/xy-workflow:<skill-name>`) and its actual agent selector. Public aliases follow
-`product/command_identity.json`; `agent-desktop` uses its upstream name. Read the selected packaged
+`/xy-workflow:<skill-name>`) and its actual agent selector. The workflow publishes the
+aliases in `SELECTED_SKILL_ALIASES` in `lib/skills/role_skills.py`. `agent-desktop` uses its upstream name. Read the selected packaged
 upstream adapter and canonical source fully. A same-named global Skill or role is a different
 source until verified. A label does not establish host role, model or context delivery.
 

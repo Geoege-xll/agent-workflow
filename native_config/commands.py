@@ -11,20 +11,26 @@ from pathlib import Path, PurePosixPath
 import secrets
 import stat
 import sys
-import webbrowser
 
-from .server import (ConsoleLifecycleError, PROTOCOL_VERSION, ROOT, configuration_identity,
-                     parse_json, read_connection, reusable_connection, service_version,
-                     validate_location)
+from .console.lifecycle import (configuration_identity, open_console, open_local_browser,
+                                public_console_result, runtime_state)
+from .transport import PROTOCOL_VERSION, ROOT, parse_json, service_version, validate_location
 
 CLI_PROTOCOL = 1
 PRODUCT = "native-agent-config"
 REQUIRED_FILES = {"native_config/VERSION", "native_config/cli.py", "native_config/commands.py",
-                  "native_config/server.py", "native_config/service.py", "native_config/preparation.py", "native_config/web/index.html",
+                  "native_config/server.py", "native_config/service.py", "native_config/preparation.py",
+                  "native_config/transport.py", "native_config/console/__init__.py",
+                  "native_config/console/lifecycle.py", "native_config/console/browser_sessions.py",
+                  "native_config/web/index.html",
                   "native_config/web/console.js", "native_config/web/console.css",
                   "native_config/web/connection.js", "native_config/web/native-definitions.js",
                   "templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt",
                   "scripts/agent_config.py", "scripts/agent_config.sh", "scripts/python_runtime.sh"}
+
+
+class _PreparationFailed(Exception):
+    """自动补齐失败的安全回执已写入命令结果。"""
 
 
 def _diagnostic(code, message, severity="error"):
@@ -118,36 +124,6 @@ def _component(action):
     return component, diagnostics
 
 
-def _runtime_state(data_dir, version, identity, *, probe=True):
-    """纯读取连接目录和认证健康端点；不修复权限、不创建锁、不清理坏记录。"""
-    directory = data_dir / "console"
-    try:
-        if directory.is_symlink():
-            raise ValueError("连接目录不能是软链")
-        if not directory.exists():
-            return "stopped", None
-        info = directory.stat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("连接目录不私有")
-        record = read_connection(directory)
-        if record is None:
-            return "stopped", None
-        if not probe:
-            # open 在启动锁内做唯一一次真实健康握手；这里仅拒绝坏记录和身份冲突，
-            # 避免锁外健康读取另占一段启动预算，也避免把尚未验证的记录宣称 ready。
-            if record.get("protocol_version") != PROTOCOL_VERSION or record.get("service_version") != version:
-                return "incompatible_service", None
-            if record.get("configuration_identity") != identity:
-                return "configuration_conflict", None
-            return "recorded", None
-        connection = reusable_connection(directory, version, identity)
-        return ("ready", connection) if connection is not None else ("unreachable", None)
-    except ConsoleLifecycleError as exc:
-        return exc.code, None
-    except (OSError, ValueError):
-        return "invalid_record", None
-
-
 def _private_launch_file(data_dir, authenticated_url):
     """在已由 open 建立的 0700 目录写 0600 链接，鉴权片段不进入公共回执。"""
     directory = data_dir / "console"
@@ -232,30 +208,43 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 return result, 1
             result.update(state=summary["status"], code="native_rebind_" + summary["status"], native_rebind=summary)
             return result, 0
+        preference_issue = None
         if action == "doctor":
-            # 只检查范围是否存在，不调用 discover/context/catalog 或宿主版本探测。
+            # 单独检查偏好文件，不调用 discover/context/catalog 或宿主版本探测。
+            from . import preferences
             root = service.host_roots[host]
             result["diagnostics"].append(_diagnostic("configuration_scope", "已选择项目级原生定义范围。" if project else "已选择用户级原生定义范围。", "info"))
             if not root.is_dir():
                 result["diagnostics"].append(_diagnostic("host_root_missing", "所选宿主的用户配置目录尚不存在。", "info"))
+            try:
+                preferred = preferences.capture(host, root, project, allow_malformed=True)
+                if preferred.document is None:
+                    preference_issue = preferences.diagnostic(preferred.path)
+            except (OSError, ValueError):
+                preference_issue = preferences.diagnostic(preferences.source_path(root), unreadable=True)
+            if preference_issue is not None:
+                result["diagnostics"].append(preference_issue)
     except (OSError, ValueError, TypeError):
         result.update(state="error", code="invalid_arguments")
         result["diagnostics"].append(_diagnostic("invalid_arguments", "宿主或配置范围参数无效；项目须为绝对路径。"))
         return result, 2
-    state, connection = _runtime_state(data_dir, component["version"], identity, probe=action != "open")
+    state, connection = runtime_state(data_dir, component["version"], identity, probe=action != "open")
     result.update(state=state, code=state)
-    result["service"]["state"] = state
+    result["service"]["state"] = "incompatible_service" if state == "older_record" else state
     if action != "open":
         if connection is not None:
             result["console_url"] = f"http://127.0.0.1:{connection['port']}/"
             result["service"].update(protocol_version=connection["protocol_version"], version=connection["service_version"])
         if state not in {"ready", "stopped"}:
             result["diagnostics"].append(_diagnostic(state, "现有连接记录未通过安全复用校验；只读检查未改动记录或服务。"))
+        if preference_issue is not None:
+            result.update(state="error", code=preference_issue["code"])
+            return result, 1
         return result, 0 if state in {"ready", "stopped"} else 1
-    if state not in {"ready", "recorded", "stopped", "unreachable"}:
+    if state not in {"ready", "recorded", "stopped", "unreachable", "older_record"}:
         result["diagnostics"].append(_diagnostic(state, "现有连接记录或服务不兼容；未终止旧服务。"))
         return result, 1
-    if host == "codex" and preparation_source is not None:
+    def prepare_native():
         # 维护 open 是唯一自动补齐边界。先完成用户级创建和实际回读，再启动或
         # 复用控制台；status/doctor 以及 HTTP GET 永远不会走入该写入路径。
         # 同一宿主的并发 open 由现有 storage CAS 拒绝竞态，不自动重试或重装。
@@ -264,7 +253,7 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
             if not supported:
                 result.update(state="error", code="native_preparation_source_unavailable")
                 result["native_preparation"].update(status="failed", runtime_verified=False)
-                return result, 1
+                raise _PreparationFailed()
             result["native_preparation"].update(service.prepare_missing_builtins(project=project))
         except (OSError, ValueError, TypeError, RecursionError) as exc:
             if isinstance(exc, ConflictError):
@@ -277,18 +266,33 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
             result["native_preparation"].update(status="failed", runtime_verified=False)
             result["diagnostics"].append(_diagnostic(code, message +
                 "可能已有部分缺失定义被创建，现有定义未被覆盖；本次未启动或复用控制台，也未自动重试。"))
-            return result, 1
+            raise _PreparationFailed() from exc
     try:
-        from .cli import open_console
-        opened = open_console(data_dir, host, project, home=home, preparation_source=preparation_source, open_browser=False)
-        result.update(state="ready", code="ready", console_url=opened["url"].split("#", 1)[0])
-        result["service"].update(state="ready", reused=opened["reused"],
-                                  protocol_version=opened["protocol_version"], version=opened["service_version"])
+        options = {}
+        if host == "codex" and preparation_source is not None:
+            if state == "older_record":
+                # 认领旧记录时先在启动锁和同目录服务锁内核验归属，再允许补齐。
+                # 活动旧实例或校验失败都应在产生原生定义副作用前拒绝。
+                options["before_open"] = prepare_native
+            else:
+                prepare_native()
+        opened = open_console(data_dir, host, project, home=home, preparation_source=preparation_source,
+                              open_browser=False, **options)
+        public = public_console_result(opened)
+        result.update(state="ready", code="ready", console_url=public["url"])
+        result["service"].update(state="ready", reused=public["reused"],
+                                  protocol_version=public["protocol_version"], version=public["service_version"])
+    except _PreparationFailed:
+        return result, 1
     except (OSError, ValueError) as exc:
-        # 旧 console/MCP 继续保留自身接口，只有此维护接口过滤掉所有原异常正文。
+        # 公共诊断只使用已知错误类型及固定提示，不拼接原异常正文。
         code = getattr(exc, "code", "startup_failed")
         if code not in {"launch_timeout", "startup_failed", "handshake_failed", "service_busy", "incompatible_service", "configuration_conflict"}:
             code = "startup_failed"
+        if state == "older_record" and code == "incompatible_service":
+            result.update(state=code, code=code)
+            result["diagnostics"].append(_diagnostic(code, "现有连接记录或服务不兼容；未终止旧服务。"))
+            return result, 1
         result.update(state="error", code=code)
         result["service"]["state"] = "error"
         result["diagnostics"].append(_diagnostic(code, "控制台启动或复用失败；未终止既有服务。"))
@@ -300,10 +304,7 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
         result["diagnostics"].append(_diagnostic("launch_file_failed", "服务已就绪，但无法创建私有打开文件；可修复状态目录权限后重试。"))
         return result, 1
     if not no_browser:
-        try:
-            browser_opened = bool(webbrowser.open(opened["url"]))
-        except Exception:
-            browser_opened = False
+        browser_opened = open_local_browser(opened["url"])
         result["browser"] = {"state": "opened" if browser_opened else "failed", "opened": browser_opened}
         if not browser_opened:
             result["code"] = "browser_failed"

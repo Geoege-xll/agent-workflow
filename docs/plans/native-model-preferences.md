@@ -102,7 +102,7 @@ context 同时提供只读 `catalog_source_stamp`，与 catalog 来源摘要可�
 
 上一已验收设计为[第四版配置工作台](../standards/prototype/agent-configuration.html)及该页的 `section-models`／`section-activation`／`section-diagnostics`、`save-bar` 与 `preview-dialog` 状态；依赖指纹 `1085bc733faba6d07307c22711ff18baa9f63c91e1476b31dc5d89b644eac85b`。用户明确回复“认可第四版，按此实现”，批准模型／推理默认与逐身份表格、三平台和范围、项目草稿隔离、原生定义与独立启停、预览保存及诊断恢复。页面使用真实上游 Taste 方法；默认设置与表格共用 28%／30%／22%／20% 列变量及 16px 单元格内边距，平台、范围与功能导航分层，正文 14px、辅助 13px、主要触点至少 44px。继承／本层覆盖／草稿与持续保存回执分开呈现。PM 已独立对照六项需求复核五段契约；53 个关键控件、静态依赖及语法检查通过。
 
-REQ-101 对应顶部平台／范围／项目载入与分类；REQ-102 对应 `section-models`；REQ-103 对应 `section-activation`；REQ-104 对应 `save-bar` 与 `preview-dialog`；REQ-105 对应 `section-diagnostics`；REQ-106 由响应式、深浅色和控件状态共同体现。批准时操作序列为 Codex 默认修改与预览 → Claude 身份表与批量 → 用户级与 atlas／orbit 草稿往返 → 原生定义与独立启停 → 诊断异常和恢复 → AGY 不支持项。原型中的虚构路径与数据只供评审，不能进入生产。前三版均被否定，不能解锁正式实现；其前像、原始日志和历史指纹保留在同请求 scratch 的既有恢复归档，第四版证据另保护于 `dist/evidence/console-prototype/fourth-review-evidence.zip`。
+REQ-101 对应顶部平台／范围／项目载入与分类；REQ-102 对应 `section-models`；REQ-103 对应 `section-activation`；REQ-104 对应 `save-bar` 与 `preview-dialog`；REQ-105 对应 `section-diagnostics`；REQ-106 由响应式、深浅色和控件状态共同体现。批准时操作序列为 Codex 默认修改与预览 → Claude 身份表与批量 → 用户级与 atlas／orbit 草稿往返 → 原生定义与独立启停 → 诊断异常和恢复 → AGY 不支持项。原型中的虚构路径与数据只供评审，不能进入生产。前三版均被否定，不能解锁正式实现；其前像、原始日志和历史指纹保留在同请求 scratch 的既有恢复归档，第四版证据另保护于 `dist/archive/pre-3.1.6/console-prototype/fourth-review-evidence.zip`。
 
 网页实现归 `native_config/web/{index.html,console.css,console.js}` 与 `tests/native_config/test_plugin_console.py`，由独立实现代理完成。保留现有请求、三类草稿、异步归属及真实 HTTP／持久化／目录／安全事务合同，按职责重构呈现层；未把演示定时器、反馈桥、需求链接或页内契约复制到生产。真实能力的最小映射为：原生 input＋datalist 保留自定义模型 ID、空目录和未知已保存值，沿用获准控件视觉；被遮蔽上层值缺失时显示“继承值待预览”，由现有预览接口解析；实际异步平台 Tab 使用方向键定位及 Enter／Space 激活。以上不新增模型能力或接口字段，持续可访问的来源与继承说明保留。
 
@@ -157,7 +157,7 @@ A2真实CI原包补验发现用户级刷新丢已知项目提示，原失败作�
 
 当前3.0.3／0.1.3已实现并发布短期派生会话恢复：首次清除入口片段，普通刷新保持原平台、用户／项目范围与真实项目；派生凭据有绝对期限、实例／origin绑定与容量上限。失效或存储拒绝准确要求重开，不回落空用户级、不自动保存。生产布局已对齐指定中央稿，原生定义搜索／详情只展示真实context，插件缓存只读、未知状态保留。调用偏好、原生定义、工作流启停保持独立草稿与原预览保存；未新增宿主能力。
 
-原唯一QA规范补齐PASS和published四文件增量PASS均经PM实际validate。两系统最终CI各666项OK、4项既有跳过；本机2320／2327／2325个插件文件及执行位匹配最终CI，配置组件0.1.3已准备，三端doctor完整性verified／服务ready；no-browser打开回执不冒充实际浏览器操作。模型／推理及Agent字段前后摘要一致，Claude当前项目停用覆盖保持。完整证据见`dist/evidence/stable-product-release/stable-303-013-delivery-evidence.zip`及[发行主题](stable-product-release.md)。
+原唯一QA规范补齐PASS和published四文件增量PASS均经PM实际validate。两系统最终CI各666项OK、4项既有跳过；本机2320／2327／2325个插件文件及执行位匹配最终CI，配置组件0.1.3已准备，三端doctor完整性verified／服务ready；no-browser打开回执不冒充实际浏览器操作。模型／推理及Agent字段前后摘要一致，Claude当前项目停用覆盖保持。完整证据见`dist/archive/pre-3.1.6/stable-product-release/stable-303-013-delivery-evidence.zip`及[发行主题](stable-product-release.md)。
 
 ### 3.0.2及更早历史基线
 
@@ -175,32 +175,32 @@ alpha.9 将历史库存 BUILD／原包完整性认证与当前完整 ABI 校验�
 
 ## 批准依据与必要证据
 
-本轮批准包括增加显式原生准备机制和“沿用现有规范，直接实现”。功能QA包SHA为`124a419bb512676281b505847ee6b56dffa2601070660da6acba67356b59ff87`，同一Reviewer有效交接SHA为`ef437fa6b0fd8f6d55e5c1077f99f30bc60777401abd9d3512b20945b5d305b0`，PM实际validate有效。完整原失败／成功日志、浏览器脚本／结果、CLI未证探针及发行安装回执保全于 `dist/evidence/stable-product-release/stable-305-014-configuration-evidence.zip`，233个证据文件加映射索引，SHA `729a53ca9e1c755b67dd0f6052cfc3d769349ce900e6f68f681be5fffce4b299`；不提交认证入口或用户配置。
+本轮批准包括增加显式原生准备机制和“沿用现有规范，直接实现”。功能QA包SHA为`124a419bb512676281b505847ee6b56dffa2601070660da6acba67356b59ff87`，同一Reviewer有效交接SHA为`ef437fa6b0fd8f6d55e5c1077f99f30bc60777401abd9d3512b20945b5d305b0`，PM实际validate有效。完整原失败／成功日志、浏览器脚本／结果、CLI未证探针及发行安装回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-305-014-configuration-evidence.zip`，233个证据文件加映射索引，SHA `729a53ca9e1c755b67dd0f6052cfc3d769349ce900e6f68f681be5fffce4b299`；不提交认证入口或用户配置。
 
 版本与历史夹具增量交接SHA为`21c591bb8222df20a24daaa05d4f448b6fcc64b13cbdf36065df6fa37d14a5ad`；最终清理包SHA为`caafe607c5cf3f535658308f543224d0e41e2a98252ffc8932ad45de8713fa52`，有效交接SHA为`96397ac467e971d2deff19be62237dec9d19ab5b6f4d4fa8526a600a3f8a2c3e`，均由同Reviewer出具并经PM实际validate。旧来源guard两个负控失败与新准备模块九项通过、真实模板闭包一项通过日志完整保留；原失败不被改写为成功。
 
 项目提示恢复包SHA为`b18721acaec20ce697f350290ef4ba5c30a5ae75eeeb2db6387bfa0be21b4ba2`，同Reviewer交接SHA为`853b187f93de1afb0b75b28d1332be522999e4cf5d952950a8bf7dd2924bc874`，PM实际validate有效；原A2原包红测及源码Chromium绿测分开保留。A2真实账户只读目录8模型／8推理能力与草稿选择放弃、配置摘要一致另有完整回执，没有被导航红测改称失败，也没有被其成功替代。
 
-本轮published绑定交接及最终操作补核见[发行主题](stable-product-release.md)和上述3.0.5归档；普通事实收口未重启功能QA。3.0.3／0.1.3的历史完整证据仍在 `dist/evidence/stable-product-release/stable-303-013-delivery-evidence.zip`。GUI新会话、实际模型采纳与完整读屏仍未扩大验收。
+本轮published绑定交接及最终操作补核见[发行主题](stable-product-release.md)和上述3.0.5归档；普通事实收口未重启功能QA。3.0.3／0.1.3的历史完整证据仍在 `dist/archive/pre-3.1.6/stable-product-release/stable-303-013-delivery-evidence.zip`。GUI新会话、实际模型采纳与完整读屏仍未扩大验收。
 
 ### 3.0.2及更早批准与证据
 
-上一3.0.2正式发行、本机升级及原Reviewer最后操作复核的完整证据见[发行主题](stable-product-release.md)与 `dist/evidence/stable-product-release/stable-302-012-delivery-evidence.zip`。实际已准备0.1.2包内三个网页源与以下第六版已验源码逐字节一致；Codex App共享安装缓存已更新，图形界面新会话和指定模型实际采纳未在本轮实测。
+上一3.0.2正式发行、本机升级及原Reviewer最后操作复核的完整证据见[发行主题](stable-product-release.md)与 `dist/archive/pre-3.1.6/stable-product-release/stable-302-012-delivery-evidence.zip`。实际已准备0.1.2包内三个网页源与以下第六版已验源码逐字节一致；Codex App共享安装缓存已更新，图形界面新会话和指定模型实际采纳未在本轮实测。
 
-第六版视觉批准：用户原话“工作台视觉通过”；实际批准页面及原评审需求、三个文件SHA和局部静态证据保全于 `dist/evidence/console-prototype/approved-sixth-console-evidence.zip`，SHA `32ba44c4e82f5c6b0501b846a2ea1bd8c33257cdf51c98634bc4a95d4a80d25e`。本批准只授予按冻结设计实施，不覆盖批注评审器新设计或产品发行。
+第六版视觉批准：用户原话“工作台视觉通过”；实际批准页面及原评审需求、三个文件SHA和局部静态证据保全于 `dist/archive/pre-3.1.6/console-prototype/approved-sixth-console-evidence.zip`，SHA `32ba44c4e82f5c6b0501b846a2ea1bd8c33257cdf51c98634bc4a95d4a80d25e`。本批准只授予按冻结设计实施，不覆盖批注评审器新设计或产品发行。
 
-第六版正式实现验收：原唯一Reviewer初审FAIL的两项已由原作者修复并完成delta PASS；PM实际校验schema2交接为valid。完整四路径diff SHA `ddf7f41754a94475f670a6d770bfc9a7a764c7f3f836d323a5f00c87b3152bb8`，当前QA Pack SHA `9ffae4042b9011e5475ee2d8b5dab9f2d0e778b93634e7aad61211f052b21913`，交接SHA `1db5fef322801c1efbb8949a8d71661a7f342ca7ee51faf77fcdcb69a1075449`。68成员完整证据在 `dist/evidence/console-prototype/sixth-production-pass-evidence.zip`，SHA `e2cf2aae0e75156182d51163848cdb01351b8f1cb012d9b14dd31ea151acef64`；原初审FAIL、实际浏览器成功／失败日志和精准delta均保留。源码完成与验收不代表发布或真实宿主模型采纳。
+第六版正式实现验收：原唯一Reviewer初审FAIL的两项已由原作者修复并完成delta PASS；PM实际校验schema2交接为valid。完整四路径diff SHA `ddf7f41754a94475f670a6d770bfc9a7a764c7f3f836d323a5f00c87b3152bb8`，当前QA Pack SHA `9ffae4042b9011e5475ee2d8b5dab9f2d0e778b93634e7aad61211f052b21913`，交接SHA `1db5fef322801c1efbb8949a8d71661a7f342ca7ee51faf77fcdcb69a1075449`。68成员完整证据在 `dist/archive/pre-3.1.6/console-prototype/sixth-production-pass-evidence.zip`，SHA `e2cf2aae0e75156182d51163848cdb01351b8f1cb012d9b14dd31ea151acef64`；原初审FAIL、实际浏览器成功／失败日志和精准delta均保留。源码完成与验收不代表发布或真实宿主模型采纳。
 
-第六版当前候选的18项原始验证、完整任务包及三个源码前像保全于 `dist/evidence/console-prototype/sixth-review-evidence.zip`，SHA `d8d5a2522dc5b8ea7e273fa34e3318e1cd5a183e8c3b1b03d9d037257e2e9f8d`；保存原契约编码／尾空白失败与修复，不据静态结果授予视觉批准。
+第六版当前候选的18项原始验证、完整任务包及三个源码前像保全于 `dist/archive/pre-3.1.6/console-prototype/sixth-review-evidence.zip`，SHA `d8d5a2522dc5b8ea7e273fa34e3318e1cd5a183e8c3b1b03d9d037257e2e9f8d`；保存原契约编码／尾空白失败与修复，不据静态结果授予视觉批准。
 
-第五版原型的完整静态／语法／对比度／原文读取日志、任务包、原型源码及 PM 契约复核保全于 `dist/evidence/console-prototype/fifth-review-evidence.zip`，22 项，SHA `1f2087abd3ee06fec7ab81cfccc69d1ba2778c68a00d4bec088d14a541663b6e`。第五版已被用户否定，不能批准第六版或生产实现；当前只批准新的深石墨布局与视觉方向。
+第五版原型的完整静态／语法／对比度／原文读取日志、任务包、原型源码及 PM 契约复核保全于 `dist/archive/pre-3.1.6/console-prototype/fifth-review-evidence.zip`，22 项，SHA `1f2087abd3ee06fec7ab81cfccc69d1ba2778c68a00d4bec088d14a541663b6e`。第五版已被用户否定，不能批准第六版或生产实现；当前只批准新的深石墨布局与视觉方向。
 
 - 批准依据：用户批准完整本机模型目录与四层调用偏好方案，否定第五版后明确“工作台视觉通过”，并要求已定需求全部实现、验收后发布和升级本机。当前第六版视觉依据及指纹见第3节，旧版批准不能替代本次批准。
 - 验收证据：第六版唯一QA的有效交接及68成员完整证据见本节；正式3.0.2／0.1.2的最终CI、发行和本机安装见发行主题与本轮完整证据ZIP。以下alpha.9等旧记录仅作为历史。
 
 本请求唯一 Reviewer 已最终 PASS：四路径、62 条规则，Pack SHA `1d21b53194e4522f9d80a4e152c405fecbae5ad88d7ee63d0807bd119c50b65f`、diff SHA `c5482b04afe365404012be5cdae5c00ef08254342b66a2c97cc85ff2516dac63`；PM 已实际校验 schema 2 交接。初审发现确认放弃后焦点落在已禁用按钮，以及导航 CSS 字面换行；原作者修复后以三事务旧负控／新正控、后续 Tab、桌面 flex／4px 与窄屏完成增量复核。初始规则选择遗漏也已补齐，没有换 Reviewer 或重复无关全套。
 
-独立 alpha.5 ZIP 的三网页、33 成员及全部 BUILD 摘要已核对，SHA 为 `0c8c7e07de79c18b8747c0686555085020955b820fa0c5fbedeeb090e58f52ad`。原本地候选、成功 CI 包、真实 Release 下载及本机安装逐字节一致，固定 descriptor 为 published；alpha.9 薄安装器修复未改变该组件。完整生产证据为 `dist/evidence/console-prototype/production-implementation-evidence.zip`，返工及原 FAIL 资料在本请求 scratch 的 `production-rework-evidence.zip`／`qa-initial-review.zip`。三宿主重新加载、指定模型实际采纳、Windows 和完整读屏认证仍不由 UI QA 或安装回执推断完成。
+独立 alpha.5 ZIP 的三网页、33 成员及全部 BUILD 摘要已核对，SHA 为 `0c8c7e07de79c18b8747c0686555085020955b820fa0c5fbedeeb090e58f52ad`。原本地候选、成功 CI 包、真实 Release 下载及本机安装逐字节一致，固定 descriptor 为 published；alpha.9 薄安装器修复未改变该组件。完整生产证据为 `dist/archive/pre-3.1.6/console-prototype/production-implementation-evidence.zip`，返工及原 FAIL 资料在本请求 scratch 的 `production-rework-evidence.zip`／`qa-initial-review.zip`。三宿主重新加载、指定模型实际采纳、Windows 和完整读屏认证仍不由 UI QA 或安装回执推断完成。
 
 ### 历史源码与证据保留
 
@@ -210,7 +210,7 @@ alpha.9 将历史库存 BUILD／原包完整性认证与当前完整 ABI 校验�
 
 alpha.8 首轮 CI 的两项夹具遗漏、alpha.9 历史库存／当前 ABI 混用的原失败与精准修复均保留；源码 PASS、发行核验与本机安装分别记录，不相互替代。更早 alpha.7／组件 alpha.4 的源码验收仍是历史结论，不能冒充当前安装版本。
 
-必要原始材料仍位于 `dist/evidence/local-plugin-audit/`、`dist/evidence/native-model-preferences/` 与上述配置工作台证据区；本轮不删除或移动它们。alpha.9 整体交付证据归档为 `dist/evidence/native-model-preferences/alpha9-delivery-evidence.zip`，SHA `0b54c161dc9681fba8f341765dbe989d776eef863619cc4282ccb61690a9cacf`。
+必要原始材料仍位于 `dist/archive/pre-3.1.6/local-plugin-audit/`、`dist/archive/pre-3.1.6/native-model-preferences/` 与上述配置工作台证据区；本轮不删除或移动它们。alpha.9 整体交付证据归档为 `dist/archive/pre-3.1.6/native-model-preferences/alpha9-delivery-evidence.zip`，SHA `0b54c161dc9681fba8f341765dbe989d776eef863619cc4282ccb61690a9cacf`。
 
 此前已跟踪正文整理的完整历史、原实施次序和原始证据索引可从[整理前 Git 原文](https://github.com/Geoege-xll/agent-workflow/blob/f63a98bedd9613dbfcf35dd5bbd97253f26f8c56/docs/plans/native-model-preferences.md)恢复。
 

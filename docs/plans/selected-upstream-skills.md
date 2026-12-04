@@ -8,6 +8,8 @@
 
 ## 目标与范围
 
+3.1.6 第一轮已决定退役内置 Grill Me 两个入口，必要澄清由项目自己的[任务评估 Skill](../../platforms/shared/skills/xy-task-assessment/SKILL.md)负责。以下早期来源、批准与验收仅对应各自标注的历史版本。
+
 本次替换面向开发分支上的三端候选。设计角色按需从 `xy-impeccable` 离线读取 Impeccable 的正式分发原文和适用参考，沿用项目设计规范、原型静态验证和既有角色分工。
 
 用户最初要求工作流插件提供标准流程与精选技能组合；新机器安装插件后无需逐个安装第三方 Skill。2026-11-13 确认接入上游 Grill Me 与 Taste，并明确指示“开始优化”；实施中进一步明确批准将 playwright-cli 及其 Skill 同样内置交付。当时的分工是 PM 使用 Grill Me 深挖需求，xy-uiux 使用 Taste 完成设计方法，Web 实现验证及 Web 应用验收优先使用 Playwright CLI；不引入这些上游的其他无关技能。
@@ -99,12 +101,12 @@ bash lib/python_runtime.sh -B scripts/update_selected_skills.py --dependency ui-
 
 ## 验收结果与当前已交付行为
 
-- 三端源码候选已通过按需加载的独立验收。每个宿主的 11 个技能入口复用同包适配说明，四份技能文件截断后均可续读至与包内原文一致。Web 角色在缺少浏览器证据时选择 Playwright，设计角色在交付具体 HTML 原型时执行静态验证。包含需求确认和视觉确认的 45 项工作流、启动及读取回归全部通过。[独立回执](../../dist/evidence/selected-upstream-skills/routing-20261119/qa-result.json)
-- 历史 REQ-322 验收时，Claude 首次安装使用单文件终端入口与官方用户级安装命令。当时用户自愿确认后，当前电脑的项目共用限定范围的 Auto 来源说明。macOS 上 Claude Code 2.1.311 在空白用户目录安装本地候选，两项目回读同一条说明。9 项针对性用例和原独立 Reviewer 的复验通过，覆盖确认期间来源变更与并发编辑。Linux 原生运行与实际业务会话中的分类器决定仍待现场验证。[首次安装验收](../../dist/evidence/selected-upstream-skills/claude-first-install-20261119/qa-result.json)
-- Grill Me 的两个短 Markdown 在构建时校验并随原生技能入口提供。独立 QA 核对了三宿主的六处正文投影及各自的固定来源。隔离用户安装的 Claude 实际直接加载了 `xy-grilling`，随后通过官方登记核对了市场和插件缓存。宿主仍拒绝从临时缓存执行项目检查，当次原型委托停在该步骤。[真实会话取证摘要](../../dist/evidence/selected-upstream-skills/claude-source-20261119/registered-model-observed.json)
+- 三端源码候选已通过按需加载的独立验收。每个宿主的 11 个技能入口复用同包适配说明，四份技能文件截断后均可续读至与包内原文一致。Web 角色在缺少浏览器证据时选择 Playwright，设计角色在交付具体 HTML 原型时执行静态验证。包含需求确认和视觉确认的 45 项工作流、启动及读取回归全部通过。[独立回执](../../dist/archive/pre-3.1.6/selected-upstream-skills/routing-20261119/qa-result.json)
+- 历史 REQ-322 验收时，Claude 首次安装使用单文件终端入口与官方用户级安装命令。当时用户自愿确认后，当前电脑的项目共用限定范围的 Auto 来源说明。macOS 上 Claude Code 2.1.311 在空白用户目录安装本地候选，两项目回读同一条说明。9 项针对性用例和原独立 Reviewer 的复验通过，覆盖确认期间来源变更与并发编辑。Linux 原生运行与实际业务会话中的分类器决定仍待现场验证。[首次安装验收](../../dist/archive/pre-3.1.6/selected-upstream-skills/claude-first-install-20261119/qa-result.json)
+- Grill Me 的两个短 Markdown 在构建时校验并随原生技能入口提供。独立 QA 核对了三宿主的六处正文投影及各自的固定来源。隔离用户安装的 Claude 实际直接加载了 `xy-grilling`，随后通过官方登记核对了市场和插件缓存。宿主仍拒绝从临时缓存执行项目检查，当次原型委托停在该步骤。[真实会话取证摘要](../../dist/archive/pre-3.1.6/selected-upstream-skills/claude-source-20261119/registered-model-observed.json)
 - 当前候选的 Codex、Claude Code 与 Antigravity 均携带官方原名 `agent-desktop`、许可证和文档。Apple Silicon 与 Intel 的 CLI、helper 文件原字节及执行位通过常规候选、local-source 和暂存发行树核验。Apple Silicon 的 macOS「终端」实际只点击同名相邻条目中的指定对象并回读成功；Intel 完成二进制与包校验，原生运行待验证。
 - 该次验收时，Taste 已改为按任务适用性选择，Claude 已取消无条件预载。定向分段读取的 UTF-8 区间、错误映射和目标来源校验均通过回归；无关依赖缺失仍允许读取选定内容，显式全包校验和缺失执行位拒绝均有效。
-- 精选资源及发行相关用例 69 项通过、1 项因当前 Codex 环境无法运行官方隔离验证而跳过，角色和流程合同 20 项通过。唯一独立 QA 接受 33 路径冻结差异 `ca6f6e601e977f8e3a3ac3f96da864e3e84496e4fb4e907f58f08926b2904db9`。本轮回执、复验日志和摘要见[本地验收证据](../../dist/evidence/selected-upstream-skills/desktop-20261119/evidence.sha256)。
+- 精选资源及发行相关用例 69 项通过、1 项因当前 Codex 环境无法运行官方隔离验证而跳过，角色和流程合同 20 项通过。唯一独立 QA 接受 33 路径冻结差异 `ca6f6e601e977f8e3a3ac3f96da864e3e84496e4fb4e907f58f08926b2904db9`。本轮回执、复验日志和摘要见[本地验收证据](../../dist/archive/pre-3.1.6/selected-upstream-skills/desktop-20261119/evidence.sha256)。
 
 ### 既往发行验收
 
@@ -119,7 +121,7 @@ bash lib/python_runtime.sh -B scripts/update_selected_skills.py --dependency ui-
 - 批准依据：用户明确要求精选技能随插件交付，并先后批准 Grill Me、Taste、Playwright CLI；另明确选择“插件名改为 xy-workflow，对外短指令也统一 xy-*”。
 - 验收证据：唯一 Reviewer 已接受三提供者及发布权限修复；最终插件来源 `aa3b6f559cc692b738618d16f66009f8ec02f9d2` 的[两系统 CI](https://github.com/Geoege-xll/agent-workflow/actions/runs/43436450887)及[三渠道发布](https://github.com/Geoege-xll/agent-workflow/actions/runs/43438890253)通过，本机载荷与同一候选一致。
 
-完整命令、原失败、来源指纹及 schema 2 QA 交接保存在 `dist/evidence/selected-upstream-skills/`。本主题 PASS 不覆盖通用原型工具或配置页视觉，后者分别由自己的唯一 QA 验收。
+完整命令、原失败、来源指纹及 schema 2 QA 交接保存在 `dist/archive/pre-3.1.6/selected-upstream-skills/`。本主题 PASS 不覆盖通用原型工具或配置页视觉，后者分别由自己的唯一 QA 验收。
 
 历史双提供者阶段曾完成三端构建、26 个受影响测试及 Claude／AGY 官方 normal／strict 校验；旧 Codex 大类在当时存在 fixture 字段守卫及角色名断言失败，不得称整个旧大类通过。Playwright 加入后由同一请求唯一 Reviewer 验收完整范围，没有借用先前两提供者结果冒充三提供者完成。
 

@@ -13,24 +13,37 @@ import stat
 import tomllib
 
 from . import codecs, storage
+from .activation import Activation, IDENTITY
 from .contracts import ConfigError, ConflictError, MAX_BATCH, absolute_path, unique_json
 
 INDEX = "native-agent-templates/codex/index.json"
 PLACEHOLDER = "__XY_WORKFLOW_PLUGIN_ROOT__"
+_CODEX_MANIFEST = Path(".codex-plugin/plugin.json")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _CREATED_HEADER = "# 由显式选择的 xy-workflow 插件候选创建；后续修改由用户维护。\n"
-# v3.0.6 已发行 Codex 包 native-agent-templates/codex/index.json 中的原始模板 SHA。
+# 已发行 Codex 包 native-agent-templates/codex/index.json 中的原始模板 SHA。
 # 旧缓存已回收时仍能独立认证原生文件中的完整三个受管字段；不能使用文件
 # 自述的“准备时规范来源摘要”代替这张由新组件发行物固定的表。
-_RELEASE_TEMPLATES = {"3.0.6": {
-    "xy-android": "f74e9efe5b836a537d3d68e60388665b3554daa32f6c4cb7a40703892f4c39a4",
-    "xy-apple": "f5932a5e71df801fafc90baea6d50b1e77b26c17762626c79ab0c78ec911e314",
-    "xy-backend": "030ea00b974c5688e2124ba9925d3935122ff72f1aeba736671cf6e827fe2856",
-    "xy-desktop": "d93b2164a97b031a874a354f12b8a3662d121486d5b1863c5b5351e2ac0a8c53",
-    "xy-qa": "409ce8facf795d98e39b7b6276d2e685bc6f87ab5b88c50688e8d9b43c2771a1",
-    "xy-uiux": "3d92c180c97b40d10c138fe7fc401be4636bab85aff8cc886123774f4485be20",
-    "xy-web": "9c5d56c7b2b673da922af7b3401223f627f89a8356509824dfbbb4b322428fdb",
-}}
+_RELEASE_TEMPLATES = {
+    "3.0.6": {
+        "xy-android": "f74e9efe5b836a537d3d68e60388665b3554daa32f6c4cb7a40703892f4c39a4",
+        "xy-apple": "f5932a5e71df801fafc90baea6d50b1e77b26c17762626c79ab0c78ec911e314",
+        "xy-backend": "030ea00b974c5688e2124ba9925d3935122ff72f1aeba736671cf6e827fe2856",
+        "xy-desktop": "d93b2164a97b031a874a354f12b8a3662d121486d5b1863c5b5351e2ac0a8c53",
+        "xy-qa": "409ce8facf795d98e39b7b6276d2e685bc6f87ab5b88c50688e8d9b43c2771a1",
+        "xy-uiux": "3d92c180c97b40d10c138fe7fc401be4636bab85aff8cc886123774f4485be20",
+        "xy-web": "9c5d56c7b2b673da922af7b3401223f627f89a8356509824dfbbb4b322428fdb",
+    },
+    "3.1.5": {
+        "xy-android": "91a5d02f6a59cf189ff8f84947c99e776bbefa52645f37d81a6f2a2799bdc01f",
+        "xy-apple": "8592a7d6ef9cc32398351e1c2430252c11c5f7e334ae5014a7358592be43ee53",
+        "xy-backend": "a9b27690e57f4b4302718497d80e0febce3b3ded5059ddc9e6e98dae72bafb01",
+        "xy-desktop": "0a725af7262dd8b657d40c3e67c849af212cace12dff33f54e165ebc95757407",
+        "xy-qa": "6b93115f111f9863d06ee1a9b2e2bbbbbe6ca6ffc9fc31c9532fc95dea5366f8",
+        "xy-uiux": "8235cd486489b1dde4f1ebc5162d342a783802cb51a6e54dff11e23226bb38e0",
+        "xy-web": "f80ca6afe08aca009ca2ac9214d6af8f9859708e4a291f1cac58225aadc88d27",
+    },
+}
 
 
 def _template_bytes(fields):
@@ -66,6 +79,15 @@ class Source:
     id: str
     revision: str
     candidates: tuple[Candidate, ...]
+    version: str
+    manifest_sha256: str
+    provenance_sha256: str
+
+
+@dataclass(frozen=True)
+class RegisteredLocalRebind:
+    origin: Path
+    revision: str
 
 
 def load(root: Path) -> Source:
@@ -102,8 +124,9 @@ def load(root: Path) -> Source:
         raise ConfigError("准备来源身份无效")
     payload = metadata.get("payload_sha256")
     sources = canonical["files"]
+    manifest_path = _CODEX_MANIFEST.as_posix()
     if (not isinstance(payload, dict) or not isinstance(sources, dict) or not sources
-            or not {INDEX, "workflow-sources.json", ".codex-plugin/plugin.json"} <= set(payload)
+            or not {INDEX, "workflow-sources.json", manifest_path} <= set(payload)
             or "sources.json" in payload or len(payload) + len(sources) > 8192):
         raise ConfigError("准备来源摘要清单无效")
     for mapping in (payload, sources):
@@ -116,7 +139,7 @@ def load(root: Path) -> Source:
         raise ConfigError("准备来源双摘要不一致")
     if _hash(read("workflow-sources.json")) != payload["workflow-sources.json"]:
         raise ConfigError("准备来源规范清单摘要不一致")
-    manifest = unique_json(read(".codex-plugin/plugin.json"))
+    manifest = unique_json(read(manifest_path))
     if (not isinstance(manifest, dict) or manifest.get("name") != "xy-workflow"
             or manifest.get("version") != metadata["plugin_version"]):
         raise ConfigError("准备来源插件身份不一致")
@@ -183,14 +206,19 @@ def load(root: Path) -> Source:
         raise ConfigError("准备索引规范投影关系无效")
     # 所有实际消费的文件都须被发行摘要覆盖。无关运行时仅验证清单形状，
     # 此能力不宣称验证整个插件运行时或发行发布者身份。
-    if any(payload.get(relative) != _hash(node.body) for relative, node in nodes.items() if relative != "sources.json"):
+    ordered_nodes = sorted(nodes.items())
+    closure = [(relative, _hash(node.body)) for relative, node in ordered_nodes]
+    if any(payload.get(relative) != digest for relative, digest in closure if relative != "sources.json"):
         raise ConfigError("准备来源消费闭包摘要不匹配")
     # 逐项重读关闭“先验证旧文件、随后读取新索引”的窗口；下次 guard 同样重做。
     for relative, node in nodes.items():
         if storage.read(root / relative) != node:
             raise ConflictError("准备来源在读取期间变化")
-    revision = _hash(repr((identity, [(relative, node.revision()) for relative, node in sorted(nodes.items())])).encode())
-    return Source(root, source_id, revision, tuple(candidates))
+    revision = _hash(repr((identity, [(relative, node.revision()) for relative, node in ordered_nodes])).encode())
+    # 物理修订用于 CAS。市场来源与缓存分别安装在不同目录，配对时使用
+    # 不含路径前缀、inode 和时间戳的发行描述及已核验消费文件摘要。
+    provenance = _hash(repr(closure).encode())
+    return Source(root, source_id, revision, tuple(candidates), index["version"], payload[manifest_path], provenance)
 
 
 def capture(root):
@@ -231,13 +259,40 @@ def _require_complete(source, state):
         raise ConfigError("原生定义清单无法安全读取")
 
 
-def rebind_plan(source, state, host_root):
-    """从明确来源和完整当前范围挑选唯一用户定义；旧路径只作为数据，绝不打开。"""
+def registered_local_rebind(source: Source | None, activation: Activation,
+                            host_root: Path) -> RegisteredLocalRebind | None:
+    """核验 3.1.5 正式发行到 3.1.6 本地候选的授权及登记来源修订。"""
+    name = IDENTITY["plugin_name"]
+    markets = IDENTITY["marketplaces"]
+    cache = host_root / "plugins/cache"
+    if source is None or source.version != "3.1.6" or source.root != cache / markets["local"] / name / source.version:
+        return None
+    if (activation.public["plugin_id"] != name + "@" + markets["local"]
+            or activation.public["effective_state"] != "enabled"):
+        return None
+    # 启停快照已从唯一登记声明解析插件位置。沿该快照确定的根静态读取
+    # 与显式缓存相同的消费闭包；同版本插件声明相同仍可能对应不同发行载荷。
+    manifests = [(path, snapshot) for path, snapshot in activation.snapshots.items()
+                 if path.parts[-2:] == _CODEX_MANIFEST.parts]
+    if len(manifests) != 1:
+        return None
+    path, snapshot = manifests[0]
+    if snapshot.body is None or _hash(snapshot.body) != source.manifest_sha256:
+        return None
+    registered = capture(path.parent.parent)
+    if registered is None or registered.provenance_sha256 != source.provenance_sha256:
+        return None
+    return RegisteredLocalRebind(cache / markets["stable"] / name / "3.1.5", registered.revision)
+
+
+def rebind_plan(source, state, host_root, *, registered_local: RegisteredLocalRebind | None = None):
+    """挑选唯一用户定义，回传实际用于授权的登记修订；旧路径只作为数据。"""
     _require_complete(source, state)
+    registered_origin = registered_local.origin if registered_local is not None else None
     by_name = {}
     for agent in state.inventory.agents:
         by_name.setdefault(agent.document.name, []).append(agent)
-    writes = []
+    writes, registered_local_used = [], None
     for item in source.candidates:
         agents = by_name.get(item.name, [])
         if len(agents) != 1:
@@ -252,22 +307,26 @@ def rebind_plan(source, state, host_root):
         match = re.search(r"(?m)^资源绝对根是：([^\r\n]+)$", instructions)
         if match is None:
             continue
-        # 旧根必须是当前安装同族的版本目录。仅还原模板约定的这一个位置，
-        # 避免把正文中用户新加的同名路径一并替换后错误认证为原版。
+        # 旧根必须是当前安装同族的版本目录或已核对迁移路径。仅还原模板约定的
+        # 这一个位置，避免把用户加在正文里的同名路径一并替换后错误认证为原版。
         old_root = Path(match[1])
-        if (str(old_root) != match[1] or old_root.parent != source.root.parent or old_root == source.root
+        same_family = old_root.parent == source.root.parent
+        if (str(old_root) != match[1] or (not same_family and old_root != registered_origin) or old_root == source.root
                 or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", old_root.name)):
             continue
         normalized = {**old, "developer_instructions": instructions[:match.start(1)] + PLACEHOLDER + instructions[match.end(1):]}
         digest = _hash(_template_bytes(normalized))
-        if digest not in {item.template_sha256, _RELEASE_TEMPLATES.get(old_root.name, {}).get(item.name)}:
+        released_digest = _RELEASE_TEMPLATES.get(old_root.name, {}).get(item.name)
+        if digest != released_digest and not (same_family and digest == item.template_sha256):
             continue
         target = tomllib.loads(item.body.decode())
         after = codecs.patch_prepared_fields(agent.document, old, target)
         if after is not None:
             writes.append(storage.Write(item.name, agent.path, agent.snapshot, after,
                                         storage.directory_stamp(agent.path.parent)))
-    return tuple(writes)
+            if not same_family:
+                registered_local_used = registered_local
+    return tuple(writes), registered_local_used
 
 
 def missing_plan(source, state, host_root):

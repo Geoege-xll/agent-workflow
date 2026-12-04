@@ -95,19 +95,32 @@ def host_request(root, host, project, manifest, index):
         raise ValueError("插件载荷闭包或宿主身份不符：" + host)
     if missing := HOST_RESOURCE_TARGETS[host].keys() - plugin.keys():
         raise ValueError("缺少宿主发现资源：" + ", ".join(sorted(missing)))
-    hook_resources = {name for name in plugin if name == "hooks.json" or name.startswith("hooks/")}
+    hook_resources = {name for name in plugin if name.casefold() == "hooks.json" or name.casefold().startswith("hooks/")}
     if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
         raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
-    review_events = {"codex": ["SessionStart", "Stop"], "claude": ["PostToolUse", "SubagentStop", "Stop"],
-                     "antigravity": []}[host]
-    if review_events:
+    review_events = {"codex": ["SessionStart", "Stop"],
+                     "claude": ["SessionStart", "PreToolUse", "PostToolUse", "SubagentStop", "Stop"],
+                     "antigravity": ["PreToolUse", "PreInvocation", "Stop"]}[host]
+    host_source = Path(__file__).resolve().parents[1] / "platforms" / host
+    if host == "antigravity":
+        hook_file = "hooks.json"
+        declared = parse_json(plugin[hook_file][0])
+        reference = parse_json(file_bytes(host_source / hook_file))
+        if (json.dumps(declared, sort_keys=True) != json.dumps(reference, sort_keys=True)
+                or {event for group in declared.values() for event in group} != set(review_events)):
+            raise ValueError(host + " 候选 Hook 声明不匹配审阅范围")
+    else:
         # 比对当前审阅合同的完整声明，同名事件内追加的动作也必须拒绝。
         hook_file = "hooks/hooks.json"
         declared = parse_json(plugin[hook_file][0])
         hook_source = hook_file if host == "codex" else "hooks.json"
-        reference = parse_json(file_bytes(Path(__file__).resolve().parents[1] / "plugins" / host / hook_source))
+        reference = parse_json(file_bytes(host_source / hook_source))
         if declared != reference or set(declared["hooks"]) != set(review_events):
             raise ValueError(host + " 候选 Hook 声明不匹配审阅范围")
+        if host == "claude":
+            entry = "hooks/session_start.py"
+            if plugin[entry][0] != file_bytes(host_source / entry):
+                raise ValueError(host + " 候选 Hook 入口与审阅源码字节不符")
     native = index[None, "standalone"]
     binding = validate_component_metadata(plugin["plugins/maintenance/component.json"][0],
                                           Path(native["path"]).name, native["version"], native["sha256"])
@@ -157,7 +170,8 @@ def host_request(root, host, project, manifest, index):
     else:
         request["install_folder"] = str(plugin_root)
         request["registration_target"] = {"scope": "project", "plugin_directory": project_target(project, Path(".agents/plugins") / name, folder=True)}
-        request["native_review"] = {"owner": "independent_maintainer", "entry": "antigravity_local_plugin_folder"}
+        request["native_review"] = {"owner": "independent_maintainer", "entry": "antigravity_local_plugin_folder",
+                                    "events": review_events, "declaration_sha256": digest(plugin[hook_file][0])}
     return request
 
 

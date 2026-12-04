@@ -38,7 +38,6 @@ SPECS = {
                    "roots": [], "resources": DESIGN_RESOURCES, "license": "LICENSE", "skills": {}},
     "agent-desktop": {"repository": "https://github.com/vercel-labs/agent-desktop", "roots": [DESKTOP_SKILL_ROOT, "runtime/macos"], "license": "LICENSE", "skills": {"agent-desktop": DESKTOP_SKILL_ROOT + "/SKILL.md"}},
     "modern-web-guidance": {"repository": "https://github.com/GoogleChrome/modern-web-guidance-src", "roots": ["runtime"], "license": "runtime/LICENSE", "skills": {"modern-web-guidance": "runtime/skills/modern-web-guidance/SKILL.md"}},
-    "grill-me": {"repository": "https://github.com/mattpocock/skills", "roots": ["skills/productivity/grill-me", "skills/productivity/grilling"], "license": "LICENSE", "skills": {"grill-me": "skills/productivity/grill-me/SKILL.md", "grilling": "skills/productivity/grilling/SKILL.md"}},
     "impeccable": {"repository": "https://github.com/pbakaus/impeccable", "roots": [IMPECCABLE_ROOT + "/reference"],
                    "license": "LICENSE", "notice": "NOTICE.md", "skills": {"impeccable": IMPECCABLE_ROOT + "/SKILL.md"}},
     "playwright-cli": {"repository": "https://github.com/microsoft/playwright-cli", "roots": ["runtime/node_modules/@playwright/cli", "runtime/node_modules/playwright", "runtime/node_modules/playwright-core"], "license": "runtime/node_modules/@playwright/cli/LICENSE", "skills": {"playwright-cli": "runtime/node_modules/@playwright/cli/skills/playwright-cli/SKILL.md"}},
@@ -399,7 +398,7 @@ def load_git_archive(dependency: str, ref: str, archive: Path, *, archive_record
     整个归档均拒绝危险或重复路径；闭包外链接不解析/不提取，避免把上游仓库的
     AGENTS别名当依赖。选中闭包的链接和特殊节点仍明确失败。
     """
-    archive_prefixes = {"grill-me": "skills-", "impeccable": "impeccable-", "agent-desktop": "agent-desktop-",
+    archive_prefixes = {"impeccable": "impeccable-", "agent-desktop": "agent-desktop-",
                         DESIGN_QUERY: "ui-ux-pro-max-skill-"}
     if dependency not in archive_prefixes:
         raise ValueError("Git archive supports only the selected Git dependencies")
@@ -568,15 +567,16 @@ def _resolve_shared_reference(root: Path, item: dict, *, provision: bool,
     if verify_source is not None:
         # 此分支是唯一新导入点。在执行参考适配器及其共享发布器之前，沿现有分页
         # 引导核对实际包内导入闭包。正文/许可证的摘要另由原锁读取器从消费字节核对。
-        for source in ("lib/skills/shared_skill_references.py", "lib/platform_fs.py",
+        for source in ("lib/skills/shared_skill_references.py", "lib/runtime/__init__.py",
+                       "lib/runtime/platform_fs.py", "lib/delivery/__init__.py",
                        "product/release_channels.py", "lib/documents/__init__.py",
                        "lib/documents/prototype_templates.py", "lib/documents/validate_prototype_workspace.py",
                        "lib/documents/safe_documents.py", "lib/documents/prototype_navigation.py",
                        "lib/documents/markdown_headings.py", "lib/documents/markdown_links.py",
                        "lib/documents/plan_documents.py", "lib/documents/document_links.py",
                        "lib/project/__init__.py", "lib/project/validate_project_config.py",
-                       "lib/project/project_discovery.py", "lib/safe_text.py", "lib/worktree_policy.py",
-                       "lib/task_sources.py", "lib/plugin_resources.py", "lib/standard_paths.py"):
+                       "lib/project/project_discovery.py", "lib/runtime/safe_text.py", "lib/delivery/worktree_policy.py",
+                       "lib/runtime/task_sources.py", "lib/runtime/plugin_resources.py", "lib/documents/standard_paths.py"):
             verify_source(source, hashlib.sha256(read_regular(root, source, max_bytes=1024 * 1024)).hexdigest())
     from lib.skills.shared_skill_references import resolve
 

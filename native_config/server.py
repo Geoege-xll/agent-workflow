@@ -1,136 +1,30 @@
-"""只面向本机浏览器的 HTTP 传输；业务规则由 ModelService 统一处理。"""
+"""仅限回环的配置控制台 HTTP 适配器。"""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
-import fcntl
-import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import math
 import os
 from pathlib import Path
 import re
 import secrets
 import socket
 from socketserver import TCPServer
-import stat
 import threading
 import time
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from .browser_sessions import BrowserSessionLimitError, BrowserSessions
-from .contracts import HOSTS
+from .console.browser_sessions import BrowserSessionLimitError, BrowserSessions
+from .console.lifecycle import configuration_identity, read_connection
+from .transport import PROTOCOL_VERSION, ROOT, parse_json, service_error, service_version, validate_location
 
-PROTOCOL_VERSION = 2
 MAX_BODY = 65536
 MAX_RESPONSE = 8 * 1048576
-ROOT = Path(__file__).resolve().parent.parent
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-
-
-def service_version() -> str:
-    """发行版本必须来自包内唯一版本源，缺文件不能冒充兼容版本。"""
-    try:
-        version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise ValueError("独立配置服务版本文件缺失，请使用完整配置服务包") from exc
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version):
-        raise ValueError("独立配置服务版本文件无效")
-    return version
-
-
-def configuration_identity(service) -> str:
-    """服务复用同时绑定配置根；同一状态目录不能串用不同测试 home 或宿主根。"""
-    home = str(getattr(service, "home", Path.home()))
-    roots = {key: str(value) for key, value in getattr(service, "host_roots", {}).items()}
-    # 显式插件来源及其初始化修订也是服务身份；相同 data_dir 中的旧服务不能
-    # 静默替另一版本/另一物理插件根提供候选，即使宿主配置根完全相同。
-    identity = {"home": home, "roots": roots}
-    source = getattr(service, "preparation_identity", [None, None])
-    if source[0] is not None:
-        identity["preparation"] = source
-    material = json.dumps(identity, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(material).hexdigest()
-
-
-def service_error(exc):
-    """只传递核心定义的恢复字段，不把原始异常正文、文件正文或令牌拼进响应。"""
-    code = getattr(exc, "code", "invalid_request")
-    if code == "partial_failure":
-        result = {"saved": False, "partial_failure": True,
-                  "error": {"code": code, "message": "部分原生文件保存未完成，请检查逐项结果及恢复文件"}}
-        payload = getattr(exc, "result", {})
-        for key in ("results", "recovery", "cleanup_pending", "effect", "published"):
-            if isinstance(payload, dict) and key in payload:
-                result[key] = payload[key]
-            elif hasattr(exc, key):
-                result[key] = getattr(exc, key)
-        # 命名空间曾被改动与曾出现可见性空隙是核心提供的独立事实，不能从
-        # published、逐项状态或 partial_failure 推断。仅透传实际存在的 bool，
-        # 保留明确 False；缺失或类型不符时不补默认值，也不把字符串转成真值。
-        for key in ("namespace_touched", "temporary_visibility_gap"):
-            value = payload[key] if isinstance(payload, dict) and key in payload else getattr(exc, key, None)
-            if type(value) is bool:
-                result[key] = value
-        return 409, result
-    if code == "conflict":
-        return 409, {"error": {"code": code, "message": "原生配置已变化，请重新读取并预览"}}
-    if code not in {"invalid_request", "unsupported_format"}:
-        code = "invalid_request"
-    return 400, {"error": {"code": code, "message": "请求或原生配置无效，请检查输入"}}
-
-
-def parse_json(raw: bytes):
-    """拒绝重复键、非有限数字和过深结构，防止不同层对同一输入产生歧义。"""
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("重复 JSON 字段")
-            result[key] = value
-        return result
-
-    def invalid_constant(_value):
-        raise ValueError("无效 JSON 数字")
-
-    try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
-                           parse_constant=invalid_constant)
-        pending = [(value, 0)]
-        count = 0
-        while pending:
-            item, depth = pending.pop()
-            count += 1
-            if depth > 24 or count > 4096:
-                raise ValueError("JSON 结构超限")
-            if isinstance(item, dict):
-                for key in item:
-                    key.encode("utf-8", errors="strict")
-                pending.extend((child, depth + 1) for child in item.values())
-            elif isinstance(item, list):
-                pending.extend((child, depth + 1) for child in item)
-            elif isinstance(item, str):
-                item.encode("utf-8", errors="strict")
-            elif isinstance(item, float) and not math.isfinite(item):
-                raise ValueError("无效 JSON 数字")
-        return value
-    except (UnicodeError, RecursionError, json.JSONDecodeError) as exc:
-        raise ValueError("无效 JSON") from exc
-
-
-def validate_location(host, project=None):
-    """传输入口仅接受已知宿主和绝对项目路径；项目是否可用交给业务服务。"""
-    if not isinstance(host, str) or host not in HOSTS:
-        raise ValueError("未知宿主")
-    if project is not None:
-        if (not isinstance(project, str) or len(project) > 4096 or "\x00" in project
-                or not Path(project).is_absolute() or ".." in Path(project).parts):
-            raise ValueError("项目路径必须为不含上级跳转的绝对路径")
-    return host, project
 
 
 class RequestError(Exception):
@@ -450,162 +344,3 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         self._route("PATCH")
-
-
-def private_runtime_dir(data_dir: Path) -> Path:
-    """连接令牌只保存于独立私有目录，拒绝软链及其他用户拥有的目录。"""
-    target = Path(data_dir) / "console"
-    if target.is_symlink():
-        raise ValueError("连接目录不能是符号链接")
-    target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    info = target.stat()
-    if info.st_uid != os.getuid():
-        raise ValueError("连接目录所有者不匹配")
-    target.chmod(0o700)
-    return target
-
-
-@contextmanager
-def process_lock(path: Path, *, blocking=True, timeout=None):
-    """文件锁随进程退出自动释放；不使用 PID 猜测，也不代管任何 Agent。"""
-    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise ValueError("连接锁无效")
-        os.fchmod(descriptor, 0o600)
-        # serve 保留非阻塞唯一锁；open 显式传总预算的剩余秒数，避免另一个
-        # 启动进程持锁或失去响应时让当前客户端永久挂起。锁超时不代管持锁进程。
-        deadline = time.monotonic() + timeout if timeout is not None else None
-        while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if blocking and deadline is None else fcntl.LOCK_NB))
-                break
-            except BlockingIOError as exc:
-                if not blocking:
-                    raise ConsoleLifecycleError("service_busy", "同一数据目录的控制台服务已运行") from exc
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise ConsoleLifecycleError("launch_timeout", "等待控制台启动锁超时") from exc
-                time.sleep(min(0.05, max(0, deadline - time.monotonic())) if deadline is not None else 0.05)
-        yield
-    finally:
-        os.close(descriptor)
-
-
-def write_connection(directory: Path, connection: dict):
-    """在同目录原子替换记录，避免其他会话读到半个令牌或端口。"""
-    temporary = directory / ("connection-" + secrets.token_hex(8) + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            os.chmod(temporary, 0o600)
-            json.dump(connection, stream, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, directory / "connection.json")
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def read_connection(directory: Path):
-    target = directory / "connection.json"
-    try:
-        descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise ValueError("控制台连接记录无效") from exc
-    try:
-        info = os.fstat(descriptor)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o077 or info.st_size > 8192):
-            raise ValueError("控制台连接记录权限或大小无效")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            result = parse_json(stream.read(8193))
-    finally:
-        os.close(descriptor)
-    if (not isinstance(result, dict) or type(result.get("port")) is not int
-            or not 1 <= result["port"] <= 65535
-            or not isinstance(result.get("token"), str)
-            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", result["token"])
-            or not isinstance(result.get("instance_id"), str)):
-        raise ValueError("控制台连接记录无效")
-    return result
-
-
-class ConsoleLifecycleError(ValueError):
-    """只使用固定错误码的生命周期拒绝，安全命令不转发异常正文。"""
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
-
-
-def _health(record, timeout):
-    """认证健康探测共用一个单调时钟预算，滴入头部或正文不能重置预算。"""
-    deadline = time.monotonic() + max(0, timeout)
-    payload = bytearray()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-        connection.settimeout(max(0.001, deadline - time.monotonic()))
-        connection.connect(("127.0.0.1", record["port"]))
-        request = (f"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{record['port']}\r\n"
-                   f"Authorization: Bearer {record['token']}\r\nConnection: close\r\n\r\n")
-        connection.settimeout(max(0.001, deadline - time.monotonic()))
-        connection.sendall(request.encode("ascii"))
-        # 本组件固定返回 HTTP/1.0 + Content-Length，不接受重定向、分块或任意地址。
-        # 每次 recv 都只做一次 socket 读取，重新扣减预算，避免 readline/read(n)
-        # 内部多次读取使持续滴入的数据绕过超时。健康内容和头部各限制 8 KiB。
-        while len(payload) <= 16384:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("健康探测超时")
-            connection.settimeout(remaining)
-            chunk = connection.recv(min(4096, 16385 - len(payload)))
-            if not chunk:
-                break
-            payload.extend(chunk)
-            if b"\r\n\r\n" not in payload:
-                if len(payload) > 8192:
-                    raise ValueError("健康响应头超限")
-                continue
-            headers, body = payload.split(b"\r\n\r\n", 1)
-            lines = headers.split(b"\r\n")
-            if len(headers) > 8192 or not re.fullmatch(rb"HTTP/1\.[01] 200(?: [^\r\n]*)?", lines[0]):
-                raise ValueError("健康响应无效")
-            lengths = [line.split(b":", 1)[1].strip() for line in lines[1:]
-                       if line.lower().startswith(b"content-length:")]
-            if (len(lengths) != 1 or not lengths[0].isdigit() or int(lengths[0]) > 8192
-                    or any(line.lower().startswith(b"transfer-encoding:") for line in lines[1:])):
-                raise ValueError("健康响应长度无效")
-            if len(body) >= int(lengths[0]):
-                if len(body) != int(lengths[0]):
-                    raise ValueError("健康响应长度不匹配")
-                return parse_json(body)
-    raise ValueError("健康响应未完成")
-
-
-def reusable_connection(directory: Path, version: str, identity: str, *, timeout=1):
-    record = read_connection(directory)
-    if record is None:
-        return None
-    # 禁止把新版本页面接到旧版本服务；安装更新后由旧服务正常空闲退出。
-    if record.get("protocol_version") != PROTOCOL_VERSION or record.get("service_version") != version:
-        raise ConsoleLifecycleError("incompatible_service", "已记录的控制台版本不兼容，请先关闭旧服务")
-    if record.get("configuration_identity") != identity:
-        raise ConsoleLifecycleError("configuration_conflict", "同一数据目录已经关联其他配置根，请使用独立 --data-dir")
-    try:
-        health = _health(record, timeout)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(health, dict) or any(health.get(key) != record.get(key)
-               for key in ("protocol_version", "service_version", "instance_id", "configuration_identity")):
-        raise ConsoleLifecycleError("handshake_failed", "控制台版本握手失败")
-    return record
-
-
-def console_result(connection, host, project=None, *, reused=False):
-    validate_location(host, project)
-    fragment = {"token": connection["token"], "host": host}
-    if project is not None:
-        fragment["project"] = project
-    return {"url": f"http://127.0.0.1:{connection['port']}/#" + urlencode(fragment),
-            "reused": reused, "protocol_version": connection["protocol_version"],
-            "service_version": connection["service_version"]}

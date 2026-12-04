@@ -13,3 +13,5 @@
 ## 使用入口
 
 - [使用手册](usage.md)面向使用插件的项目。[开发手册](development.md)说明本仓库的构建、验收与发行方式。
+
+- [task-assessment](plans/task-assessment.md)

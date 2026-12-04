@@ -177,27 +177,28 @@ def payload(source: Path):
             modules = [item.name for item in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
             if any(module.split(".")[0] not in sys.stdlib_module_names for module in modules):
                 raise ValueError("共用身份合同包含非标准库依赖：" + name)
-    # 模块表只来自这次实际打包的 Python 文件。相对依赖必须能在当前包中解析，
-    # 不能因为省略绝对根名就绕过闭包检查，也不能越出 native_config 包边界。
-    local_modules = set()
-    for path in root.rglob("*.py"):
-        if "__pycache__" not in path.parts:
-            parts = path.relative_to(source).with_suffix("").parts
-            local_modules.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    python_files = {}
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise ValueError("核心载荷不能使用符号链接")
         if "__pycache__" in path.parts or not path.is_file() or path.suffix != ".py":
             continue
         relative = path.relative_to(source).as_posix()
-        body = read_source(source, relative)
+        python_files[relative] = read_source(source, relative)
+    # 用实际写入 ZIP 的文件建立模块表。相对导入必须能在同一份载荷中解析，
+    # 不能因为省略绝对根名就绕过闭包检查，也不能越出 native_config 包边界。
+    local_modules = set()
+    for relative in python_files:
+        parts = Path(relative).with_suffix("").parts
+        local_modules.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    for relative, body in python_files.items():
         # 独立包不能碰巧靠源码根中的 lib/manager 导入成功；构建时先封闭依赖集合。
         for node in ast.walk(ast.parse(body, filename=relative)):
             if isinstance(node, ast.Import):
                 modules = [item.name for item in node.names]
             elif isinstance(node, ast.ImportFrom):
                 if node.level:
-                    package = path.relative_to(source).parts[:-1]
+                    package = Path(relative).parts[:-1]
                     if node.level > len(package):
                         raise ValueError("独立核心包含非标准库或工作流依赖：" + relative)
                     base = ".".join(package[:len(package) - node.level + 1])

@@ -1,49 +1,49 @@
-# 移动端共享规则
+# Shared mobile UI rules
 
-适用于 iOS、iPadOS、Android 原生界面和微信小程序。按当前任务、已批准要求和项目规范选用下列条款，条款 ID 用于交接定位。用实际容器和平台能力解释行为，具体实现参考对应平台文档。
+Apply these clauses to native iOS, iPadOS and Android interfaces and WeChat Mini Programs as relevant to the current task, approved requirements and project standards. Use rule IDs to locate clauses at handoff. Interpret behavior through the actual container and platform capabilities. Consult the matching platform reference for implementation.
 
-## 在现有页面契约中记录
+## Record behavior in the existing page contract
 
-在已经授权的 HTML 中保留[页内开发说明](../../xy-ui-design/references/prototype-canvas.md)。只补充开发者操作后仍不能确定的已确认规则，已有规则链接到原需求章节。无补充时可留空，未决定的行为交 PM。平台和画板信息沿用已有展示元数据。
+Keep [in-page developer notes](../../xy-ui-design/references/prototype-canvas.md) in authorized HTML. Add only confirmed rules that a developer still cannot determine after interacting with the prototype. Link existing rules to their original requirements section. Notes may stay empty when nothing is needed. Return undecided behavior to the PM. Reuse existing display metadata for platform and artboard information.
 
-HTML 中实现能够在同一工作区演示的交互结果。系统栏、键盘形态、手势、生命周期和无障碍服务在 HTML 中可以模拟状态和预期结果。实现者在现有构建验证交接中给出对应平台运行证据，区分模拟器／仿真器与真机，写明环境和实际观察。QA 按受影响行为核对页面契约、生产代码和已有证据。选用最能判断问题的设置和设备，缺少实际运行证据时记录未覆盖的行为。
+Implement interactions the HTML can demonstrate in the same workspace. For system bars, keyboard types, gestures, lifecycle and accessibility services, HTML can simulate states and expected outcomes. In the existing build-verification handoff, implementers supply platform runtime evidence with the environment and observed result, distinguishing simulators/emulators from physical devices. QA checks the page contract, production code and existing evidence for affected behavior. Use settings and devices that can resolve the question and record any behavior lacking runtime evidence.
 
-## 安全区与键盘 `mobile-insets-001`
+## Safe areas and keyboard `mobile-insets-001`
 
-- **适用**　页面覆盖到系统边缘，存在滚动、标签栏、固定操作栏或文本输入，或父子容器共同处理遮挡。
-- **开发说明**　如无法从画面确定，可补充窄窗口或悬浮键盘下已确认的回退方式及遮挡责任。
-- **实现**　对同一屏幕边、同一类遮挡，在同一布局链上指定一层负责把原生安全区或键盘 Insets 转换为布局空间。保留父容器已处理的空间，子容器只使用未处理部分或自身组件实际高度。背景可以延展。贴底栏占用滚动可视区域时，让容器布局自动腾出空间，或由滚动区一次性预留栏高。输入焦点和滚动配合，使当前字段、最后一项及主操作可达。键盘遮挡过大时，按契约使用可滚动区域或明确的收键盘路径。
-- **证据**　记录实际负责层及父子间传递方式。原生运行时在有代表性的系统栏和输入法设置下滚到末项，切换焦点并开合键盘，核对无双重留白、无栏后遮挡，且主操作可触发。横屏、分屏或悬浮键盘影响本页时才补相应条件。
+- **Applies when** the page extends to system edges, scrolls, has tabs, fixed actions or text input, or a parent and child both manage occlusion.
+- **Developer notes** may describe confirmed fallback and occlusion ownership for narrow windows or floating keyboards if the page cannot show them clearly.
+- **Implementation** assigns one layout layer to convert native safe-area or keyboard insets to space for the same edge and obstruction on the same layout chain. Retain space already handled by the parent. Children consume only the remainder or their actual component height. Backgrounds may extend. When a bottom bar occupies the scroll viewport, let the container provide room automatically or reserve the bar height once in the scroll area. Coordinate input focus and scrolling so the active field, last item and primary action are reachable. If the keyboard obscures too much, use the contracted scroll area or an explicit dismissal path.
+- **Evidence** identifies the responsible layer and parent/child propagation. In the native runtime, scroll to the last item, change focus and open and close the keyboard with representative system-bar and input-method settings. Verify there is no double spacing or content hidden behind bars and the primary action works. Include landscape, split view or a floating keyboard only when they affect this page.
 
-## 导航与返回 `mobile-navigation-001`
+## Navigation and Back `mobile-navigation-001`
 
-- **适用**　更改导航栈、顶级标签、详情入口、可关闭的浮层或编辑退出逻辑。
-- **开发说明**　如无法从画面确定，可补充系统返回遇到键盘、浮层或未保存输入时的优先顺序与触发条件。
-- **实现**　沿用实际路由栈和系统组件。只在对应状态拦截返回，使一次动作处理一个层级。预览或取消交互式返回时保留原路由与数据，提交时才完成跳转。顶级入口状态和各自导航栈按已批准行为保留或重置。
-- **证据**　用原生按钮和受支持的系统返回方式走详情往返、标签往返或浮层关闭。涉及交互式手势时验证一次取消和一次提交，检查路由、选择状态和编辑内容。覆盖本次变更实际影响的入口。
+- **Applies when** changing a navigation stack, top-level tabs, detail entry, dismissible overlay or exit from editing.
+- **Developer notes** may describe confirmed system Back priority and triggers for keyboard, overlays or unsaved input when interaction cannot reveal them.
+- **Implementation** reuses the real routing stack and system components. Intercept Back only in the corresponding state and process one layer per action. Preview and cancellation of interactive Back retain the original route and data. Navigate only on commit. Preserve or reset each top-level entry’s state and stack according to approved behavior.
+- **Evidence** exercises detail round trips, tab round trips or overlay dismissal via native buttons and supported system Back methods. For interactive gestures, cancel once and commit once, checking route, selection and edited content. Cover entry points affected by the change.
 
-## 状态生命周期 `mobile-state-001`
+## State lifecycle `mobile-state-001`
 
-- **适用**　页面读取异步数据或共享状态，有提交、筛选、滚动恢复、页面重进或配置变化等行为。
-- **开发说明**　如无法从画面确定，可补充配置变化、进程重建或提交结果未知时的输入保留与重试条件。
-- **实现**　由实际架构中的状态所有者提供可渲染状态。页面的订阅与资源按生命周期绑定，一次性动作在预期的交互或生命周期事件触发。用合适的保存边界恢复状态，保留时长以需求为准。复核重复提交和异步结果晚于导航的情形，避免已离开的界面处理迟到结果或重新显示时重放动作。
-- **证据**　检查状态所有者、订阅生效／停止点和恢复边界。运行受影响的首进、离开返回、后台前台或重建，观察加载、恢复、错误与重试是否符合契约，以及是否产生重复提交或过期结果覆盖。
+- **Applies when** pages read async data or shared state, submit, filter, restore scroll, reenter or respond to configuration changes.
+- **Developer notes** may describe confirmed input retention and retry conditions after configuration changes, process recreation or unknown submission outcomes when interaction cannot show them.
+- **Implementation** obtains renderable state from the architecture’s actual owner. Bind subscriptions and resources to the page lifecycle. Trigger one-time actions at the intended interaction or lifecycle event. Restore state at the appropriate scope and retain it for the required duration. Check duplicate submission and async completion after navigation so a departed page cannot handle late results or replay actions on redisplay.
+- **Evidence** checks the state owner, subscription start/stop points and restoration boundary. Exercise affected first entry, return, background/foreground or recreation and observe loading, restoration, errors and retries under the contract. Check for duplicate submission and stale result overwrites.
 
-## 无障碍 `mobile-accessibility-001`
+## Accessibility `mobile-accessibility-001`
 
-- **适用**　新增或改变交互控件、标签、状态提示、文字布局、焦点或自定义动画。
-- **开发说明**　如无法从画面确定，可补充特殊读屏操作、焦点恢复或减少动态效果时已有决定的替代行为。
-- **实现**　优先保留原生控件的可访问语义。检验有效命中范围和邻近目标是否冲突，平台尺寸参考各自指导。文本随系统字体设置变化并允许布局适配。错误、选择和执行结果有可辨识的文本或语义，焦点与可见顺序一致。自定义位移、缩放或重复动画受相关系统设置影响时，提供静态或低运动形式并保留同一操作结果。
-- **证据**　在适用的较大字体下核对文案与主要操作仍可达，确认相邻目标能独立触发。用 VoiceOver 或 TalkBack 核对路径中的名称、角色、状态和焦点，包括弹层关闭后的落点。本次改变动效时，验证开关减少动态效果后的结果和反馈。
+- **Applies when** adding or changing controls, labels, status feedback, text layout, focus or custom animation.
+- **Developer notes** may record confirmed special screen-reader actions, focus restoration or reduced-motion alternatives that cannot be inferred from the page.
+- **Implementation** preserves native accessibility semantics where possible. Check actual hit regions and conflicts between neighbors using platform-specific size guidance. Adapt text and layout to system font settings. Give errors, selections and results distinguishable text or semantics. Match focus order to visible order. For custom displacement, scaling or repeated animations affected by system settings, provide static or low-motion forms with the same outcome.
+- **Evidence** checks copy and primary actions at applicable larger font sizes and independent activation of adjacent targets. Use VoiceOver or TalkBack to check names, roles, states and focus, including focus after closing overlays. When motion changes, verify results and feedback with reduced motion enabled and disabled.
 
-## 开发说明消费示例
+## Using developer notes in implementation
 
-以下场景只在对应行为已获确认、且实现者无法从操作原型判断时使用。已有需求章节提供完整规则时，在本页导航中直接链接该章节。
+Use the following scenarios only for confirmed behavior that implementers cannot determine by operating the prototype. Link directly to an existing requirements section in page navigation when it supplies the complete rule.
 
-### 带固定提交栏的表单
+### Form with a fixed submit bar
 
-表单已能演示输入、滚动、提交与校验。开发说明可补充“明确失败后保留输入并允许重试；超时导致结果未知时先查询原提交结果”。开发者在目标运行端验证键盘开合后最后一个字段与提交动作可达，并按既有需求核对模态、系统返回和读屏焦点。微信小程序使用自定义导航时，同时核对胶囊避让及输入组件和页面布局之间的键盘责任。
+The form already demonstrates input, scrolling, submission and validation. A developer note could add “明确失败后保留输入并允许重试；超时导致结果未知时先查询原提交结果”. On the target runtime, the developer verifies last-field and submit reachability when the keyboard opens/closes, and checks modal behavior, system Back and screen-reader focus under existing requirements. For custom WeChat navigation, also check menu capsule clearance and how the input control and page layout share keyboard responsibilities.
 
-### 带底部导航的列表
+### List with bottom navigation
 
-列表已能进入详情、返回、切换标签。开发说明可补充恢复规则，例如原滚动锚点已被移除时返回列表顶部。实现者在目标平台验证系统 Insets、列表末项与焦点、交互式返回的取消／完成及已确认的恢复条件。
+The list already supports detail entry, return and tab switching. Developer notes can specify a restoration rule, for example returning to the top if the original scroll anchor was removed. On the target platform, verify system insets, the last item and focus, interactive Back cancellation/completion and the confirmed restoration conditions.

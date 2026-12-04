@@ -57,10 +57,8 @@ Plugin role and Skill projection rules:
 - All three packages use the same canonical role ID, such as `xy-web`. The host entry points below refer to paths relative to the verified plugin root.
 - Implementation roles preload `xy-code-standards` and `xy-build-verify`; production UI reads
   the applicable `xy-ui-design` branch only when `surface_kind: production_ui`.
-- `xy-web` 优先使用项目测试。仍需生产浏览器交互证据时，首选按需加载 `xy-playwright`。纯小程序逻辑使用项目与微信宿主工具。
-- `xy-uiux` 固定预载 `xy-ui-design`，交付具体 HTML 原型时必须加载并执行 `xy-prototype-verify`。
-  额外设计方法按[共享 Skill 选择规则](../platforms/shared/skills/xy-workflow/references/skill-selection.md)选用。
-  `standards_only` 只验证设计规范文档。
+- `xy-web` prefers project tests. If production browser interaction evidence is still needed, load `xy-playwright` on demand as the first choice. Pure Mini Program logic uses project and WeChat host tooling.
+- `xy-uiux` always preloads `xy-ui-design` and must load and execute `xy-prototype-verify` for delivery of concrete HTML prototypes. Select additional design methods using the [shared Skill selection policy](../platforms/shared/skills/xy-workflow/references/skill-selection.md). `standards_only` verifies only the design standards documents.
 - `xy-qa` preloads `xy-qa-review`; other local specialist Skills are matched on demand from
   `audit_surfaces` and are not written into the role manifest.
 - QA consumes the same specialist methods read-only for actual code or UI review surfaces; pure-document/backend tasks do not preload complete UI text. Static bindings come from `lib/skills/role_skills.py`; metadata and current artifacts across all three hosts must match. Reading creates no new permissions or stages.
@@ -119,16 +117,11 @@ The current workflow accepts only Light/Full and schema_version:2. Both levels d
 
 ### Scheduling Fields (Machine-Readable Task-Pack Contract)
 
-可选的顶层 `request_scope` 反映用户已明确委托的交付范围，取值为 `discussion_only`、
-`prototype_only` 或 `implementation`。init 决策与导出的单包只写本请求一个值；Full 图以
-`request_id` 为键，示例为 `"request_scope": {"checkout": "prototype_only"}`。同请求的当前
-记录共享这一约定，缺字段的历史请求继续按其原始授权运行。既有批准数组按门禁名记录，两个独立
-请求的可执行任务有同名门禁时，各自保留权威图，避免把其中一个请求的确认算给另一个请求。
-同图可以记录尚无执行任务的讨论请求。新建相关任务和交接时从原始委托填写；
-字段不授予写权限、替代需求确认或选择原型。仅讨论通常没有任务记录；仅原型委托在需求和所需方案获批后，通过任务池派发 `xy-uiux + design_ui` 原型 Writer。独立任务采用顶层 `request_scope: prototype_only` 的 Light 单包，已有 Full 依赖图沿用原图。每个设计实例只写其约定的原型子路径。交付与视觉确认后结束，
-无生产 QA。完整实现沿用原有 Light／Full 及页面门禁。详见 [请求交付范围](WORKFLOW.md#request-delivery-scope)。
+The PM classifies a precise, low-risk request as Small when the Small delivery rule applies. If it requires managed dispatch, the original single-task pack uses `workflow_level: Light` and the standard role, approval and verification fields.
 
-任务的 `verification_commands` 兼容命令字符串和 `{run, expected}`。当项目原生检查的相关文件可确切列举时，后者可选 `inputs`（项目相对文件路径数组）。该清单供逐命令核对字节变化；原生执行结果、环境、真实资源加载、用户或项目要求的重跑及独立 QA 仍按原验证合同判断。
+Optional top-level `request_scope` reflects the delivery explicitly commissioned by the user. Values are `discussion_only`, `prototype_only` and `implementation`. Init decisions and exported single packs each contain one value for this request. A Full graph keys values by `request_id`, for example `"request_scope": {"checkout": "prototype_only"}`. Current records for the same request share this scope. Historical requests missing the field continue under their original authorization. Existing approval arrays record gate names. If two independent requests have executable tasks with identically named gates, keep separate authoritative graphs to avoid attributing confirmation to the wrong request. The same graph may record discussion requests without executable tasks. Set the field from the original commission when creating a related task or handoff. It grants no write access, does not replace requirements confirmation and does not choose a prototype. Discussion alone usually has no task record. For a prototype-only commission, after requirements and any necessary solution approval dispatch an `xy-uiux + design_ui` prototype Writer through the task pool. An independent task uses a Light single pack with top-level `request_scope: prototype_only`. An existing Full dependency graph stays in place. Each design instance writes only its agreed prototype subpaths. Finish after delivery and visual confirmation without production QA. Full implementation retains existing Light/Full routing and page gates. See [request delivery scope](WORKFLOW.md#request-delivery-scope).
+
+Task `verification_commands` accept command strings or `{run, expected}` objects. An object may include optional `inputs` (an array of project-relative file paths) when the files relevant to a project-native check can be enumerated exactly. This list supports per-command byte comparisons. Judge native execution results, environment, real resource loading, user- or project-required reruns and independent QA under the original verification contract.
 
 Every schema 2 task carries the identity/context fields below. Dependency and graph-scheduling fields apply to Full; Light retains current task.state without creating a DAG for dispatch:
 
@@ -143,11 +136,11 @@ context_policy: handoff_only
 task_type: writer | evidence | read_only | qa
 role: <canonical xy-* role>
 surface_kind: production_ui | design_ui | non_ui
-design_mode: prototype | standards_only  # 仅用于 xy-uiux 的 design_ui Writer；只读咨询省略
+design_mode: prototype | standards_only  # Only for an xy-uiux design_ui Writer. Omit for read-only consultation.
 depends_on: []       # Semantic prerequisite task IDs, never capacity waits
 blocks: []           # Exact reverse edges for depends_on; the validator requires consistency
 gates: []            # Supported business/safety gates only
-# solution_decisions: [{id: retry-policy, content: 失败后允许手动重试一次}]  # 只列本任务依赖的实质方案
+# solution_decisions: [{id: retry-policy, content: 失败后允许手动重试一次}]  # List only material solutions this task depends on.
 owned_paths: []      # Normalized project-relative ownership; ordered handoff may reuse a path
 semantic_locks: []   # Shared contracts that cannot be changed concurrently
 state: DECLARED      # Runtime dispatch state; saved plan keeps concise recoverable progress, not a second scheduler
@@ -181,15 +174,11 @@ This rule does not add mandatory QA to Light.
 agent_alias binds a normalized module and canonical role; independent tasks may reuse the responsibility alias, but require new instances/IDs. Short rework on the same task and same-round original-Reviewer delta checks may reuse an available original instance. The complete lifecycle is centralized in WORKFLOW's agent-instance-lifecycle: no complete parent/sibling history, inherited forks, prewarming, or pools; protect results, logs, and worktrees before actual native termination or retirement.
 `continuation --input PACK_OR_GRAPH --task-id ID --host HOST --observed-state running|idle|cancelled|missing|unknown` returns advice only, without probing, dispatching, reviving cancellations, clearing history, or creating approval.
 
-写入任务（`task_type: writer`）按需在 `solution_decisions` 逐项保存 `id` 和具体 `content`。未受实质决定影响的任务省略此字段；依赖同一决定的原型和实现 Writer 使用同一事项及内容。
-现有初始化入口按这些事项补齐各 Writer 的 `gates`，每项格式为 `solution_approved:<id>@<sha256>`。标识使用 `[a-z0-9][a-z0-9._-]*`；
-摘要是 `json.dumps([request_id, id, content], ensure_ascii=False, separators=(',', ':'))` 的 UTF-8 字节的 SHA-256 小写十六进制。
-用户明确选定本请求的当前内容后，PM 通过既有 `update` 的独立 `approve_solutions` 补丁把完整门值记入 `approved_gates`，调用示例见[派发规则](../platforms/shared/skills/xy-workflow/references/dispatch.md)；裸 `solution_approved` 没有授权效力。
-更新内容后使用新的摘要，只让依赖本事项的原型或生产工作等待新批准。用户撤回未执行的方案时，通过独立的 `revoke_solutions` 补丁撤回相同绑定；已有运行中或已交付的 Writer 使用此门时，更新被拒绝。已有明确授权可以出自同一简报的答复，应能追溯到用户同意的内容。
+A writing task (`task_type: writer`) records an `id` and specific `content` for each necessary `solution_decisions` item. Omit the field for tasks unaffected by material decisions. Prototype and implementation Writers depending on the same decision use the same item and content. The existing initializer fills each Writer's `gates` from these items, with one `solution_approved:<id>@<sha256>` per item. Use `[a-z0-9][a-z0-9._-]*` for the ID. The digest is the lowercase hexadecimal SHA-256 of the UTF-8 bytes of `json.dumps([request_id, id, content], ensure_ascii=False, separators=(',', ':'))`. After the user explicitly selects this request's current content, the PM records the full gate value in `approved_gates` with an exclusive `approve_solutions` patch through the existing `update` entry. See [dispatch rules](../platforms/shared/skills/xy-workflow/references/dispatch.md) for an example. Bare `solution_approved` grants no authority. Use a new digest after changing content. Only prototype or production work depending on that item waits for renewed approval. When the user withdraws an unexecuted solution, revoke that same binding with an exclusive `revoke_solutions` patch. The update is rejected if a running or delivered Writer uses the gate. An explicit authorization can come from the reply to the same brief and must be traceable to the content the user accepted.
 
-所有 Writer 正式交接及新登记 `RUNNING`、`BUILD_VERIFIED`、`QA_SCOPE_READY` 或 Writer 的 `QA` 时，都核对该任务声明的全部批准。Full 同时核对直接与间接依赖的当前交付、所需的 QA 回执和适用的 UI Foundation 阶段回执。已领取的 Writer 可以导出自己的包。Light 不声明图依赖，按自身声明的门核对。待决图仍可 `validate`、查询 `ready` 和修订，普通无实质方案的 Writer 继续沿用同一准入规则。
+For every formal Writer handoff and every new registration of `RUNNING`, `BUILD_VERIFIED`, `QA_SCOPE_READY` or a Writer's `QA`, verify every approval declared by that task. For Full, also verify current delivery of direct and transitive dependencies, required QA receipts and applicable UI Foundation stage receipts. Claimed Writers may export their own packs. Light declares no graph dependencies and verifies its own declared gates. A pending graph can still `validate`, query `ready` and accept revisions. Ordinary Writers without material solutions retain the same admission rules.
 
-The dispatch envelope contains schema_version:2, task, applicable standards_contract, and necessary approval/UI evidence. Full uses `task --input GRAPH --task-id ID` to export only this task; Light uses `task --input PACK` to validate/return the same-shaped envelope without a Full graph. update/continuation reuse the single current record rather than creating a second Agent ledger. 接收方核对当前文件，依照 `controlled_document_access` 独立读完所需规范的适用条款、例外及必要依赖；明确要求全文的材料读完整份。 See xy-workflow/references/runtime-records.md for exact CLI arguments.
+The dispatch envelope contains schema_version:2, task, applicable standards_contract, and necessary approval/UI evidence. Full uses `task --input GRAPH --task-id ID` to export only this task; Light uses `task --input PACK` to validate/return the same-shaped envelope without a Full graph. update/continuation reuse the single current record rather than creating a second Agent ledger. Recipients verify the current file and independently read the applicable clauses, exceptions and necessary dependencies of required standards under `controlled_document_access`. Read any material explicitly required in full to its end. See xy-workflow/references/runtime-records.md for exact CLI arguments.
 
 Full planned tasks require role, surface_kind, and qa_scope together; Light retains its canonical role and actual surface_kind without imposing Full closure fields for dispatch. Light UI permits only ordinary low-risk copy under UI-Conformance with actual current resolved authority; production UI still has engineering/design coverage, and design/interaction changes use Full. The runtime
 snapshot also carries typed `ui_contract.prototype_paths` and derives the design-standard boundary
@@ -198,7 +187,7 @@ the forbidden production boundary and allowed design-writer boundary determinist
 Every Writer in that graph which overlaps either boundary must be `xy-uiux + design_ui`, including
 roleless, broadly scoped, direct-dependency, and transitive-dependency tasks.
 
-Full 实施委托内的专业方案咨询须显式声明 `solution_consultation: true`，并使用 `task_type: read_only` 和空 `owned_paths`。工程角色使用 `non_ui`，设计角色使用 `xy-uiux + design_ui`。咨询任务省略 `design_mode`、`ui_change`、`standards_exceptions` 及 Writer 的方案事项和门值；结果用于 PM 推荐方案，沿用既有 `RESULT_VERIFIED` 结算。其他 `read_only` 或 `evidence` 任务可保留原有路径资源锁，锁不构成写入授权。实际字段用法见[只读咨询派发](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)。
+Specialist solution consultation inside a Full implementation commission requires explicit `solution_consultation: true`, `task_type: read_only` and empty `owned_paths`. Engineering roles use `non_ui`, and design uses `xy-uiux + design_ui`. Omit `design_mode`, `ui_change`, `standards_exceptions` and Writer solution items and gate values for consultation. Results inform the PM recommendation and use existing `RESULT_VERIFIED` settlement. Other `read_only` or `evidence` tasks may retain their existing path resource locks, which grant no write authority. See [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation) for field usage.
 
 For an `xy-uiux + design_ui` Writer, omitted `design_mode` means `prototype`. `standards_only` restricts writes
 to exact `DESIGN_*.md` leaves directly under the standards root, excluding prototype artifacts.
@@ -334,7 +323,7 @@ retains `requirements_approved`, applicable scoped solution decisions, standards
 accessibility QA. Existing prototype bytes remain untouched and are not current authority for the
 waived scope.
 
-当目标、业务规则、技术方案或原型有长期维护价值时，PM 在同一需求主题更新当前约定和已批准的页面链接；实现、测试、验收提供证据后，再补充已交付事实和后续维护入口。详见 [xy-plan 需求 Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md)。字段记录授权和执行证据；确认意向本身不足以更新已验收基线。
+When goals, business rules, technical solutions or prototypes have long-term maintenance value, the PM updates the current agreement and approved page links in the same requirements topic. Once implementation, testing and acceptance provide evidence, add delivered facts and future maintenance entry points. See [xy-plan requirements Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md). Fields record authorization and execution evidence. Confirmation of intent alone cannot update the accepted baseline.
 
 Full task packs declare the projection decision during planning; Light assesses actual needs at handoff without requiring the Full projection record in advance:
 
@@ -358,9 +347,9 @@ pages; `UI-Conformance` tasks carry frozen `design_authority_refs`; `waived_by_u
 scope-bound `prototype_decision` and no prototype authority. Required-prototype tasks carry the same
 decision record plus concrete page authority.
 
-Full 经集成 QA PASS、Light 经必要验证和选定审查验收后，PM 才更新已验收版本和行为。`PROJECT.md` 的 `## 主题目录` 与 STANDARDS 的规范目录分别导航到业务与规则原文。目录收录可以发生在验收前；声称已验收须定位真实版本、行为及批准与验收原件。旧已验收目录维持相同证明要求。暂停、取消保留上次基线。完整移除经实际验收后在原主题标记 `removed`、保留原因、时间及替代关系，撤下当前入口。既有 HTML 作为历史材料保留。
+The PM updates the accepted version and behavior only after integrated QA PASS for Full, or required verification and any selected acceptance review for Light. The `## 主题目录` in `PROJECT.md` and the STANDARDS index link to original business and rule texts respectively. Listing may precede acceptance. A claim of acceptance must identify the actual version, behavior and original approval and acceptance evidence. Older accepted indexes retain the same proof requirement. Pausing or cancellation preserves the last baseline. After acceptance of a complete removal, mark the original topic `removed`, retain the reason, time and replacement relationship, and remove its current index entry. Retain existing HTML as historical material.
 
-Full 在批准后、首次设计或实现派发前保存一份可恢复的批准 Markdown。已有主题原地更新，独立新主题才建页。纯执行或纯符合性修复可以复用当前请求已有的持久交接位置；需绑定原型时须由配置的 `docs.plans` 内稳定原稿提供当前有效 REQ。Light 仅在暂停、恢复、交接或明确要求时保存。具体约定见[计划生命周期](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md)。旧 docs.features 的移除仍需按显式一次性迁移保护原件和引用。
+For Full, save one recoverable approved Markdown after approval and before first design or implementation dispatch. Update existing topics in place and create a page only for an independent new topic. Pure execution or conformance fixes may reuse an existing durable request handoff. When binding a prototype, the stable original under the configured `docs.plans` must supply the currently valid REQ. Light saves only for pause, recovery, handoff or explicit request. See the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md). Removing legacy docs.features still requires an explicit one-time migration protecting original materials and references.
 Existing `input_contracts` carry its reference and current applicable scope; changes
 replace affected complete task inputs and QA acceptance, not merely append amendments. Preserve
 unaffected results and verify saved evidence on resumption. Follow the plan-lifecycle reference.
@@ -435,7 +424,7 @@ effective permissions/model/effort, fixed scope and execution: schema validity i
 
 When the same authorized native QA invocation supports structured output, obtain the current JSON Schema using `qa_handoff_cli.py schema`, then unpack successful terminal output with `extract --host H --input native-result.json` and apply existing handoff semantic validation; the original `validate` contract remains available. Successful transport structure is not QA PASS and does not replace real execution, fixed scope, or standards evidence. Codex exec uses `--output-schema` (review has no such flag), Claude uses `-p --json-schema`, and AGY uses `--json-schema`; still check the current version and permissions. Detailed terminal shapes and invocation paths live only in `xy-qa-review/references/inputs.md`. Task Packs are still mechanically exported through task-graph `task`; do not call another model or add a Reviewer to convert JSON.
 
-普通后台 Reviewer 缺少结构化输出时，由原 Reviewer 提供已核对的分组判定和直接证据，PM 通过[固定回执构造](../platforms/shared/skills/xy-qa-review/references/inputs.md#固定回执构造)还原同一 schema 2 回执。
+If an ordinary background Reviewer cannot return structured output, the original Reviewer supplies verified grouped decisions and direct evidence. The PM reconstructs the same schema 2 receipt using the [fixed receipt construction procedure](../platforms/shared/skills/xy-qa-review/references/inputs.md#fixed-receipt-construction).
 
 The implementation-acceptance handoff below does not apply to WORKFLOW's `Standalone read-only
 audit` branch. An audit-only conclusion creates no writer/BUILD_VERIFIED or implementation QA PASS;
@@ -445,7 +434,7 @@ and refreshes the latest complete scope and affected standards/evidence without 
 
 There is exactly one `xy-qa` reviewer. An external Skill is selected only when installed and proven
 capable; the allowed Superpowers option uses only `requesting-code-review/code-reviewer.md` as that
-same reviewer's prompt. No nested Reviewer is spawned, and Grill Me remains requirements-only.
+same reviewer's prompt. No nested Reviewer is spawned.
 Findings and `FAIL` are valid review results, not fallback reasons. An explicit high-risk
 multi-review escalation is outside this ordinary method enum and requires PM-owned orchestration.
 
@@ -513,7 +502,7 @@ not all project work.
 
 All three hosts must preserve the same memory, verification, and closeout order. Implementation tasks
 are dynamically scheduled through the task dependency graph. The [Business confirmation policy](WORKFLOW.md#business-confirmation-policy) defines when each decision applies.
-需求范围复用当前授权。方案按事项和内容绑定，所选原型另按页面依赖指纹确认。
+Reuse current authorization for requirements scope. Bind solutions by item and content. Separately confirm a selected prototype by page dependency fingerprint.
 `baseline_ready`, `ia_ready`, `prototype_verified`, `visual_review_ready`, `contract_ready`,
 `plan_ready`, `BUILD_VERIFIED`, QA, document projection, PM commit assessment, and closeout are automatic states or evidence.
 Selected worktree delivery separately follows its configured final confirm/auto local-merge policy.
@@ -524,8 +513,7 @@ or user approval. Before `visual_review_ready`, the PM separately compares the c
 with the frozen approved requirements and acceptance criteria without invoking a browser.
 For design-change UI, `requirements_approved` is not complete until the prototype choice is also
 resolved; this choice is part of the existing confirmation rather than an additional gate.
-直接开发、非 UI 和按既定原型修正均单独判断方案事项；跳过页面视觉确认只修改原型分支。
-影响需求范围的变化回到原需求；影响某一方案的变化只更新该决定及其依赖任务。
+Assess solution items individually for direct development, non-UI work and corrections to an established prototype. Skipping page visual confirmation changes only the prototype branch. Return changes affecting requirements scope to the original requirements. For changes affecting one solution, update only that decision and its dependent tasks.
 Platform security prompts remain mandatory for destructive, production, paid, external-mutation, or
 privileged operations and are outside this default business-confirmation policy.
 
@@ -544,7 +532,7 @@ additional_business_confirmation:
 The exception requires an explicit user request or a distinct decision outside the applicable confirmations. It blocks only
 dependent DAG tasks and must not become a permanent default stage.
 
-正式 JSON 任务将上述六个字段放在单个 `task.additional_business_confirmation` 对象中。`name` 使用稳定 ID 或完整的 `exceptional:<id>`，与本任务声明的门逐字匹配。`options` 和 `evidence` 必须各含至少一项具体内容。PM 可在 `init` 中记录已明确取得的门，待决时保留完整问题。本任务包携带原记录，QA 包按实际受审 Writer 在 `reviewed_business_confirmations` 中携带问题、依据与对应门。已有受保护上游修改可继续沿用经校验且覆盖确切补丁面的 `standards_exceptions`，只满足它声明的技术例外门。
+A formal JSON task places the six fields above in one `task.additional_business_confirmation` object. For `name`, use the stable ID or complete `exceptional:<id>` exactly matching the task's declared gate. Each of `options` and `evidence` must contain at least one specific item. The PM may record an explicitly obtained gate in `init`. Keep the complete question while it is pending. This task pack carries the original record. The QA pack carries the question, basis and corresponding gate for each actual reviewed Writer in `reviewed_business_confirmations`. Existing protected upstream changes may continue using verified `standards_exceptions` covering the exact patch surface. An exception satisfies only its declared technical exception gate.
 
 ### UI routing and approval fields
 
@@ -559,7 +547,7 @@ docs/standards/prototype/prototype.css
 docs/standards/prototype/<stable-page>.html
 ```
 
-PM 在用户确认具体页面后，用下述正式操作将来源、需求和页面依赖指纹一同保存到 `task.visual_approval`。其中 `status: approved` 描述 `pages` 中已记录的页面。任务需用的其余页面分别等待对应门。新记录的每页包含 `request_id`、`task_id`、`requirements_fingerprint`、`authority_id`、`path`、`dependency_fingerprint`、`approval_ref`、`changed_scope` 和 `interactions`。既有仅保存精确页面门值的图也使用当前原型交付状态及实物页面依赖指纹。无论是否已有新格式回执，后续交接、就绪及新交付登记均须核实原型页和依赖字节。多请求或不同路径复用同一门值时，须能匹配相应请求和页面的批准来源。 [视觉批准的 CAS 操作](../platforms/shared/skills/xy-workflow/references/ui-design.md#登记具体页的视觉批准)
+After the user confirms a concrete page, the PM uses the formal operation below to store its source, requirements and page dependency fingerprint together in `task.visual_approval`. Here `status: approved` describes pages recorded in `pages`. Each remaining page required by the task awaits its own gate. Each new page record contains `request_id`, `task_id`, `requirements_fingerprint`, `authority_id`, `path`, `dependency_fingerprint`, `approval_ref`, `changed_scope` and `interactions`. Existing graphs storing only exact page gate values also use current prototype delivery state and actual page dependency fingerprints. With or without a new-format receipt, subsequent handoff, readiness and new delivery registration must verify prototype page and dependency bytes. When multiple requests or paths reuse a gate value, approval provenance must match the corresponding request and page. [Visual approval CAS operation](../platforms/shared/skills/xy-workflow/references/ui-design.md#登记具体页的视觉批准)
 
 `gates` contains strings. A dependent required-prototype UI task uses
 `"visual_approved:<page-id>@<dependency-fingerprint>"`; it never uses a YAML mapping.

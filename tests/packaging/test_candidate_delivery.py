@@ -255,7 +255,8 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.bind = validate_component_binding
         self.manifests = MANIFEST
 
-    def freeze(self, *, missing_resource=None, extra_hook=None):
+    def freeze(self, *, missing_resource=None, extra_hook=None, claude_observer_events=None,
+               include_antigravity_hooks=True, antigravity_matcher=None, antigravity_progress_events=None):
         from product.command_identity import load_identity
 
         builder = self.builder
@@ -276,20 +277,60 @@ class CandidateRegistrationTest(unittest.TestCase):
         workflow = self.candidate / "workflow"
         workflow.mkdir()
         for host in self.projects:
-            template = (ROOT / "plugins" / host / "plugin.json.in").read_text()
+            template = (ROOT / "platforms" / host / "plugin.json.in").read_text()
             native_manifest = template.replace("@PLUGIN_VERSION@", workflow_version).replace("@PLUGIN_NAME@", identity["plugin_name"])
             files = {p: (host + " fixture").encode() for p in builder.HOST_RESOURCE_TARGETS[host]}
             files.update({self.manifests[host]: native_manifest.encode(), "lib/python_runtime.sh": b"fixture\n",
                           "product/command_identity.json": native_files["product/command_identity.json"],
                           "plugins/maintenance/component.json": descriptor})
             if host in ("codex", "claude"):
-                hook_path = ROOT / ("plugins/codex/hooks/hooks.json" if host == "codex" else "plugins/claude/hooks.json")
+                hook_path = ROOT / ("platforms/codex/hooks/hooks.json" if host == "codex" else "platforms/claude/hooks.json")
                 hooks = json.loads(hook_path.read_bytes())
+                if host == "claude":
+                    entry = "hooks/session_start.py"
+                    files[entry] = (ROOT / "platforms/claude" / entry).read_bytes()
+                    if claude_observer_events is not None:
+                        observer = {"type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" '
+                                    '-B -X utf8 "${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude'}
+                        observers = {event: [{"hooks": [dict(observer)]}] for event in claude_observer_events}
+                        observers["PostToolUse"][0]["matcher"] = "^(Agent|Task)$"
+                        hooks = {"hooks": observers}
+                        del files[entry]
+                    if extra_hook == "claude-entry-bytes":
+                        files[entry] += b"\n# substituted entry\n"
+                    if extra_hook == "claude-observer-command":
+                        hooks["hooks"]["Stop"][0]["hooks"][0]["command"] = "other-handler"
+                    if extra_hook == "claude-duplicate-group":
+                        groups = hooks["hooks"]["PostToolUse"]
+                        groups.append(groups[-1])
+                    if extra_hook == "claude-mixed-events":
+                        del hooks["hooks"]["SubagentStop"]
                 if extra_hook == host:
                     hooks["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "other-handler"})
                 files["hooks/hooks.json"] = builder.json_bytes(hooks)
-            elif extra_hook == host:
-                files["hooks.json"] = builder.json_bytes({"PreToolUse": []})
+            elif include_antigravity_hooks:
+                hooks = json.loads((ROOT / "platforms/antigravity/hooks.json").read_bytes())
+                handoff, = hooks["xy-workflow-native-handoff"]["PreToolUse"]
+                if antigravity_matcher is not None:
+                    handoff["matcher"] = antigravity_matcher
+                progress_key = "xy-workflow-native-progress"
+                progress = hooks[progress_key]
+                if antigravity_progress_events is not None:
+                    observer, = progress["PreInvocation"]
+                    progress = hooks[progress_key] = {event: [dict(observer)] for event in antigravity_progress_events}
+                if extra_hook == host:
+                    handoff["hooks"].append({"type": "command", "command": "other-handler"})
+                if extra_hook == "antigravity-stop":
+                    progress["Stop"].append({"type": "command", "command": "other-handler"})
+                if extra_hook == "antigravity-stop-float-timeout":
+                    progress["Stop"][0]["timeout"] = 10.0
+                if extra_hook == "antigravity-undeclared-file":
+                    files["hooks/undeclared.py"] = b"fixture\n"
+                files["hooks.json"] = builder.json_bytes(hooks)
+            else:
+                for relative in ("hooks.json", "hooks/native_dispatch.py", "hooks/native_progress.py",
+                                 "lib/hosts/antigravity_native_hook.py", "lib/hosts/antigravity_progress.py"):
+                    files.pop(relative, None)
             if missing_resource and missing_resource[0] == host:
                 del files[missing_resource[1]]
             files["sources.json"] = builder.json_bytes({"schema_version": 1, "host": host, "product": "workflow-core",
@@ -359,6 +400,10 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.assertEqual(["SessionStart", "Stop"], codex["native_review"]["events"])
         self.assertEqual(str(self.projects["antigravity"] / ".agents/plugins/xy-workflow"),
                          requests["antigravity"]["registration_target"]["plugin_directory"])
+        agy = requests["antigravity"]
+        self.assertEqual(["PreToolUse", "PreInvocation", "Stop"], agy["native_review"]["events"])
+        declaration = Path(agy["plugin_root"]) / "hooks.json"
+        self.assertEqual(hashlib.sha256(declaration.read_bytes()).hexdigest(), agy["native_review"]["declaration_sha256"])
         claude = requests["claude"]
         self.assertEqual("user", claude["registration_target"]["scope"])
         self.assertEqual({"purpose": "optional_maintenance_evidence", "required_for_runtime": False},
@@ -398,8 +443,103 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.freeze(extra_hook="claude")
         self.rejected("Hook 声明不匹配")
 
-    def test_antigravity_candidate_with_a_tool_hook_is_rejected(self):
+    def test_claude_preview_accepts_current_and_prior_frozen_declarations(self):
+        from native_config.candidates.sources import load
+
+        for name, events in (
+            ("current", None),
+            ("prior-two-events", ("PostToolUse", "Stop")),
+            ("prior-three-events", ("PostToolUse", "SubagentStop", "Stop")),
+        ):
+            with self.subTest(name=name):
+                self.candidate = self.root / name
+                self.freeze(claude_observer_events=events)
+                hosts, _ = load(self.candidate, self.pin)
+                declaration = json.loads(hosts["claude"]["hooks/hooks.json"][0])
+                if events is None:
+                    self.assertEqual({"SessionStart", "PreToolUse", "PostToolUse", "SubagentStop", "Stop"},
+                                     set(declaration["hooks"]))
+                    result = self.invoke()
+                    self.assertEqual(0, result.returncode, result.stderr)
+                else:
+                    self.assertEqual(set(events), set(declaration["hooks"]))
+                    self.rejected("缺少宿主发现资源：hooks/session_start.py")
+
+    def test_claude_preview_and_registration_reject_unreviewed_hook_declarations(self):
+        from native_config.candidates.sources import load
+        from native_config.contracts import ConfigError
+
+        for change in ("claude", "claude-observer-command", "claude-duplicate-group", "claude-mixed-events"):
+            with self.subTest(change=change):
+                self.candidate = self.root / ("invalid-" + change)
+                self.freeze(extra_hook=change)
+                self.rejected("Hook 声明不匹配")
+                with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
+                    load(self.candidate, self.pin)
+
+        self.candidate = self.root / "prior-substituted-observer"
+        self.freeze(claude_observer_events=("PostToolUse", "Stop"), extra_hook="claude-observer-command")
+        with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
+            load(self.candidate, self.pin)
+
+    def test_claude_current_entry_requires_the_packaged_source(self):
+        from native_config.candidates.sources import load
+        from native_config.contracts import ConfigError
+
+        self.freeze(missing_resource=("claude", "hooks/session_start.py"))
+        self.rejected("缺少宿主发现资源：hooks/session_start.py")
+        with self.assertRaisesRegex(ConfigError, "缺少冻结的宿主 Hook 文件"):
+            load(self.candidate, self.pin)
+
+        self.candidate = self.root / "substituted-entry"
+        self.freeze(extra_hook="claude-entry-bytes")
+        self.rejected("Hook 入口与审阅源码字节不符")
+
+    def test_extra_action_in_antigravity_native_handoff_is_rejected(self):
         self.freeze(extra_hook="antigravity")
+        self.rejected("Hook 声明不匹配")
+
+    def test_antigravity_preview_accepts_current_and_prior_frozen_declarations(self):
+        from native_config.candidates.sources import load
+
+        prior = {"antigravity_matcher": "^invoke_subagent$"}
+        for name, options, events in (
+            ("current", {}, {"PreToolUse", "PreInvocation", "Stop"}),
+            ("prior-with-current-progress", prior, {"PreToolUse", "PreInvocation", "Stop"}),
+            ("prior-without-stop", {**prior, "antigravity_progress_events": ("PreInvocation", "PostInvocation")},
+             {"PreToolUse", "PreInvocation", "PostInvocation"}),
+            ("prior-with-stop", {**prior, "antigravity_progress_events": ("PreInvocation", "PostInvocation", "Stop")},
+             {"PreToolUse", "PreInvocation", "PostInvocation", "Stop"}),
+            ("without-hooks", {"include_antigravity_hooks": False}, set()),
+        ):
+            with self.subTest(name=name):
+                self.candidate = self.root / name
+                self.freeze(**options)
+                hosts, _ = load(self.candidate, self.pin)
+                declaration = json.loads(hosts["antigravity"].get("hooks.json", (b"{}",))[0])
+                self.assertEqual(events, {event for group in declaration.values() for event in group})
+                if name.startswith("prior-"):
+                    self.rejected("Hook 声明不匹配")
+
+    def test_antigravity_preview_and_registration_reject_unreviewed_progress_declarations(self):
+        from native_config.candidates.sources import load
+        from native_config.contracts import ConfigError
+
+        for change, options in (
+            ("extra-stop-action", {"extra_hook": "antigravity-stop"}),
+            ("float-stop-timeout", {"extra_hook": "antigravity-stop-float-timeout"}),
+            ("missing-pre-invocation", {"antigravity_progress_events": ("PostInvocation", "Stop")}),
+            ("wildcard-with-prior-progress", {"antigravity_progress_events": ("PreInvocation", "PostInvocation", "Stop")}),
+        ):
+            with self.subTest(change=change):
+                self.candidate = self.root / change
+                self.freeze(**options)
+                self.rejected("Hook 声明不匹配")
+                with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
+                    load(self.candidate, self.pin)
+
+    def test_antigravity_candidate_with_an_undeclared_hook_file_is_rejected(self):
+        self.freeze(extra_hook="antigravity-undeclared-file")
         self.rejected("未声明的 Hook 资源")
 
     def test_missing_native_resource_fails_even_when_archives_and_directories_match(self):

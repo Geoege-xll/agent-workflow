@@ -22,8 +22,8 @@ from lib.project.profile_context import render_context
 
 def load(pack: Path, project: Path):
     """插件按项目实际选择适配器；源树直接调用沿用指定配置目录。"""
-    from lib.task_sources import validate_task_source
-    from lib.plugin_resources import plugin_root
+    from lib.runtime.task_sources import validate_task_source
+    from lib.runtime.plugin_resources import plugin_root
     validate_task_source({}, root=project)
     installation = plugin_root()
     if installation is not None:

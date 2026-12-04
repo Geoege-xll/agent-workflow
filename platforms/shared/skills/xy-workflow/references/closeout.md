@@ -35,7 +35,7 @@ New risks, invalidated evidence and explicit user/project rereview requirements 
   ```
 
   For Full work this decision belongs to PM review of the `plan_state: draft` proposal. It describes
-  a post-QA projection. 实现与 QA 期间，原主题的已验收行为及其证据保留上次基线。
+  a post-QA projection. During implementation and QA, retain the previously accepted behavior and its evidence as the original topic's baseline.
 
   Use `required` for an added, changed, replaced, restored, renamed, split, merged, cancelled, or
   removed feature truth. Also use `reimplemented` for a major behavior-preserving rewrite that future
@@ -49,27 +49,42 @@ New risks, invalidated evidence and explicit user/project rereview requirements 
   prototype link misleading, project the verified production truth and scoped authority boundary;
   do not synchronize the historical prototype during closeout.
 
-  Full 经当前集成 QA PASS 后投影，Light 在必要验证与选定的独立审查通过后按需更新。开发者在原交接给出实际做法、源码与测试定位和未验证边界，本轮 QA 按审查范围核实。PM 将已验证的版本、已交付行为和维护入口用相对链接写回原主题，未验证项保留原状态；项目级架构与规范只链接其权威章节。PROJECT 的主题目录每个稳定主题只列一次，已验收声明指向可核实的真实基线。迭代、暂停或取消仍保留上次已验收行为。完整移除经实际验收后在原主题标记 `removed`，保留原因、时间和替代关系，撤下当前入口并修复引用。验收失败保留原基线。
+  For Full, update the documents after the current integration QA PASS. For Light, update them as needed after required verification and any selected independent review pass. Developers identify the actual implementation, source and test locations and unverified boundaries in the existing handoff. This round's QA checks them within its review scope. The PM updates the original topic with the verified version, delivered behavior and relative links to maintenance entry points. Leave unverified items at their previous status. Link to the authoritative architecture and standards sections. List each stable topic once in the PROJECT topic directory and support each acceptance claim with a verifiable baseline. Preserve the last accepted behavior through iteration, pause or cancellation. Once complete removal is accepted, mark the original topic `removed`, retain the reason, time and replacement relationship, remove its current entry and repair references. Retain the previous baseline if acceptance fails.
   Requirements/plan Markdown-to-HTML generation remains retired; preserve existing HTML as
   historical material without generating, updating or checking its freshness. Follow
   [the retained HTML boundary](../../xy-plan/references/requirements-markdown.md).
-### QA 后登记已验收事实
 
-Full 的原 QA 任务包、handoff、`request_receipt` 和受审文档原字节保存在原证据位置。PM 在原主题中更新已核实的验收版本、进展首段、已交付行为和验收证据。保留以往已交付的正文、证据摘要和可恢复的证据链接，验收证据行引用本次已接收 handoff 的 SHA-256。首次交付可替换无基线占位；首次添加证据节时，批准依据引用原图已有的方案来源，或用 `requirements_approved@<requirements_fingerprint>` 定位本次已批准的需求。主题可省略恢复节。
+<a id="qa-后登记已验收事实"></a>
 
-通过既有 `task_graph_cli.py update --input <图> --patch <补丁> --expect-sha256 <图原摘要> --root <项目根>`，以单独操作登记。下例的 SHA 和路径应替换为实际值。
+### Record accepted facts after QA
 
-```json
-{"tasks":{"qa":{"record_qa_projection":{"adapter":"project.yaml","documents":[{"path":"docs/plans/example.md","reviewed":{"path":"/absolute/evidence/reviewed-example.md","sha256":"<原字节摘要>"},"projected_sha256":"<当前文档摘要>"}]}}}}
+Retain the original Full QA Task Pack, handoff, `request_receipt` and exact reviewed document bytes at their original evidence locations. In the original topic, the PM updates the verified accepted version, opening progress paragraph, delivered behavior and acceptance evidence. Preserve previous delivered content, evidence summaries and recoverable links. Cite the SHA-256 of this round's accepted handoff on the acceptance-evidence line. On first delivery, replace the no-baseline placeholder. When adding an evidence section for the first time, cite the solution approval source already in the graph or use `requirements_approved@<requirements_fingerprint>` for the approved requirements. A topic may omit the recovery section.
+
+For one existing topic frozen with `projection_paths` in a registered Full single-tree request, the PM can check the complete after-image before editing. Invoke `preflight-qa-projection` through the same package's `lib/task_pool_cli.py` helper.
+
+```bash
+preflight-qa-projection --root <project-root> --pm-id <current-pm> \
+  --record <registered-original-graph> --request-id <request> --task-id <qa-task> \
+  --expect-sha256 <original-graph-sha> --document docs/plans/example.md \
+  --reviewed <absolute-reviewed-copy> --expect-document-sha256 <frozen-original-sha> \
+  --after-image <absolute-proposed-markdown> --after-image-sha256 <approved-after-image-sha>
 ```
 
-单树从原冻结范围复算受审摘要。主题同时属于受控读取或设计权威时，原已核对的需求、实现与审查合同共用同一份经过验证的前像。Foundation 最终包保留全部 Writer 范围；有本地 Git 提交时，包中的 `qa_document_base` 可定位由 PM 独占的已有文档。对于受审范围之外的 PM 专有文档，工具用同一仓库已冻结的 Git 提交核对原对象。
+Preflight reads the PM's registered original, current QA receipt, frozen original bytes, proposed file and evidence. The PM identifier selects the registered owner scope. The host controls actual write access. A `validated` response identifies the target and byte digests and returns `patch` in the existing registration format. Recheck the current target and after-image against those digests immediately before using the host's existing write tool. On a mismatch, inspect the changed inputs and preserve other edits. Preflight releases its locks before the host write, and graph registration is a separate operation. If the write result is unknown, check the target and graph before retrying. When the target already matches the proposed bytes and the original graph is current, use the existing registration operation. The PM can also use the existing direct edit and registration procedure.
 
-在原有冻结步骤（Foundation 阶段通过后、最终交接前）使用 `"freeze_qa_scope":{"scope_ref":{"repositories":[…]},"projection_paths":["docs/plans/example.md"]}` 指定本轮应写回的具体原主题，包含已有但尚未跟踪的主题。保留原档供验收后回放。独立 QA 仍可先通过。收口或任务池归档返回 `required_plan_projection_pending` 时，完成选定原主题的投影登记后再继续。省略 `projection_paths` 的 Full 请求按既有收口条件推进。原档或受审提交不可恢复时，应先取得可核实的原始依据。
+Register the update as a separate operation with `task_graph_cli.py update --input <graph> --patch <patch> --expect-sha256 <original-graph-sha> --root <project-root>`. Use actual paths and hashes in the following example.
 
-登记时使用相对当前 Markdown 的项目内路径。本轮验收证据行中的每个链接都会重新核对，包括沿用的链接及其直接引用的 Markdown 证据中的链接。其余正文核对新增或改变的引用。若文件沿用同一路径发布了新版本，可将完整的旧验收证据行原样移入已交付行为的历史段，并在当前验收行声明新摘要。要为实际文件声明字节摘要，将 `SHA256=<64 位十六进制摘要>` 写在文件链接后，同一行以空格分隔，例如 `[本轮 SQL](../evidence/release.sql) SHA256=<实际摘要>`。QA handoff 的摘要继续按原方式记录。登记、后续就绪与交付核对都会检查原回执及其余受审业务。已交付且清理了集成工作树的记录按原 Git 对象重放。需求、批准、接口或规范发生变化时，回到受影响的验收范围。
+```json
+{"tasks":{"qa":{"record_qa_projection":{"adapter":"project.yaml","documents":[{"path":"docs/plans/example.md","reviewed":{"path":"/absolute/evidence/reviewed-example.md","sha256":"<original-bytes-sha256>"},"projected_sha256":"<current-document-sha256>"}]}}}}
+```
 
-隔离请求保留原 `worktree_integrations` 及其构建、QA 提交。PM 将验收事实提交到该集成工作树，在上例操作中增加 `head_revision` 指向最终文档提交。工具核对两个提交之间的全部差异。交付的 `projection_paths` 明列 PM 路径，合并授权绑定最终提交和完整差异。PROJECT 与相邻的 `ARCHITECTURE.md` 可在受审候选中包含实际目录或模块职责更新。若在 QA 后补入口，可用一条普通 Markdown 列表链接指向本次登记的主题，标签取计划文件名去掉扩展名，路径相对于索引页。其余结构描述应在受审候选中核对。
+For a single tree, recompute the reviewed digest from the original frozen scope. If a topic also serves as a controlled reading source or design authority, the previously checked requirements, implementation and review contracts share the same verified preimage. The final Foundation pack retains all Writer scopes. Where a local Git commit exists, `qa_document_base` in the pack can locate an existing PM-owned document. For a PM-exclusive document outside the reviewed scope, the tool checks its original object against a frozen commit of the same repository.
+
+In the existing freeze step (after the Foundation stage passes and before final handoff), use `"freeze_qa_scope":{"scope_ref":{"repositories":[…]},"projection_paths":["docs/plans/example.md"]}` to select the exact original topics to update, including existing untracked topics. Keep the originals for replay after acceptance. Independent QA may pass first. If closeout or pool archival returns `required_plan_projection_pending`, register the selected topics' updates before continuing. Full requests that omit `projection_paths` use existing closeout conditions. If an original or reviewed commit is unrecoverable, obtain verifiable original evidence first.
+
+Use in-project paths relative to the current Markdown when registering links. Recheck every link on this round's acceptance-evidence line, including retained links and links in Markdown evidence it references directly. Elsewhere, check added or changed references. When a new version of a file is published under the same path, you may move the entire old acceptance-evidence line unchanged into the delivered-behavior history and declare the new digest on the current acceptance line. To declare a file's byte digest, put `SHA256=<64 hexadecimal digits>` after the file link on the same line, separated by a space, for example `[本轮 SQL](../evidence/release.sql) SHA256=<实际摘要>`. Continue recording the QA handoff digest as before. Registration, later readiness and delivery checks verify the original receipt and the rest of the reviewed work. For a delivered record whose integration worktree has been removed, replay against the original Git objects. If requirements, approvals, interfaces or standards change, return to the affected acceptance scope.
+
+For an isolated request, retain the original `worktree_integrations` and their build and QA commits. The PM commits accepted facts to that integration worktree and adds `head_revision` to the operation above, pointing to the final documentation commit. The tool checks the complete diff between the two commits. List PM paths explicitly in delivery `projection_paths`. Merge authorization binds the final commit and entire diff. PROJECT and the adjacent `ARCHITECTURE.md` may include actual directory or module-responsibility updates in the reviewed candidate. To add an entry after QA, use one ordinary Markdown list link to the topic registered in this round. Use the plan filename without its extension as the label and a path relative to the index. Check other structural descriptions in the reviewed candidate.
 
 - Full performs PM commit assessment after QA PASS, and Light after acceptance of minimum verification and
   actually mandatory audit, including verified document projection.
@@ -128,42 +143,28 @@ evidence-unreceived or necessary-review instances. Protect temporary worktrees/s
 Preserve existing recovery boundaries for cancellation/exceptions. Native closure/scratch cleanup must not
 delete still-referenced sole evidence.
 
+Before archiving task registrations, preserve any pending user-facing batch using
+[the PM task pool](runtime-records.md#recover-pm-batch-reports). The report remains recoverable
+with its original locators. Its delivery state records the host's evidence of reporting.
 
-## 回收已验收的原生实例
 
-反馈窗口结束且没有返工后，PM 从本请求原登记核对 Writer 构建/运行、适用的独立 QA
-及实际交付。Full 生产交付须有当前唯一 Reviewer 的请求级有效 PASS。单独委托的只读、
-证据或原型按它们现有验收结束。先保全交付成果和必要证据，AGY 的临时工作树尤其
-需在原生 kill 之前确认外部留存。
+<a id="回收已验收的原生实例"></a>
 
-通过同包 helper 的 `lib/task_pool_cli.py closeout --root <项目> --pm-id <当前PM>
---request-id <请求> --preservation <证据引用.json>` 只读取得可回收目标。保留清单是实际
-成果、验证和必要证据的绝对文件路径与字节 SHA-256 列表，每项形如
-`{"path":"<实际文件>","sha256":"<当前字节SHA>"}`。临时工作树中的原件应先保存在工作树之外。
-有未验收任务、待返工 Reviewer、待定工作或证据缺口时保留当前原件及占用。
+## Release accepted native instances
 
-使用当前宿主确实提供的关闭、停止或终止工具处理计划中**同一原生 ID**，保留实际回执。
-仅停止的回执登记为 `stopped`，可证实关闭才登记 `closed`。Claude 的普通成功返回与后续
-无后台占用可以登记为 `completed`，按当前 Claude PM 适配中的「Claude 正常完成凭据」
-核对两次原生观察。关闭未获证实且没有可验的正常完成凭据时使用 `retired` 并保留依据。
-继续保有历史转录。逻辑任务池占用由
-已有验收状态决定，退役标记只约束后续复用。不同宿主的真实工具和能力见各自 PM 适配。
+After the feedback window ends without rework, the PM checks the Writer's build and run, applicable independent QA and actual delivery against this request's original registration. Full production delivery requires a valid request-level PASS from the current single Reviewer. Close independent read-only, evidence or prototype requests under their existing acceptance rules. Preserve deliverables and necessary evidence first. In particular, ensure AGY temporary-worktree artifacts survive outside the worktree before a native kill.
 
-写入一份终态观察 JSON，包含 `schema_version: 1`、计划中的完整 `agent_ref`、观察所得
-`outcome`、`native_evidence` 的绝对路径与 SHA 以及计划返回的 `preservation` 引用。
-通过 `lib/task_pool_cli.py finish-closeout --root <项目> --pm-id <当前PM>
---request-id <请求> --record <原件> --task-id <任务> --expect-sha256 <计划中的原件SHA>
---evidence <终态观察.json>` 在原件的运行元数据中登记。已审任务的验收证据和 QA 指纹保留原值。
-宿主的实际终态来自当前 PM 核实的原生回执。原件变化时重读当前计划。丢失响应时先查回写结果，
-有可靠停止或关闭回执时，可重放同一观察继续清理。Claude 正常完成使用一次性后台库存；
-已消费或已变化的库存保留为历史证据，由 PM 按现有快照入口重新核对当前占用。
-稍后取得同一已退役实例确切的停止、关闭或 Claude 正常完成凭据时，用原请求和保全清单
-重读计划。对标有 `recorded_outcome: retired` 的精确目标，用本次原件摘要提交更强的观察。若一个
-`recorded_outcome: completed` 的实例后来有实际停止或关闭回执，可按同一入口追加。
-保留之前的观察与证据。
+Use the same package's helper to run `lib/task_pool_cli.py closeout --root <project> --pm-id <current-pm> --request-id <request> --preservation <evidence-refs.json>` for a read-only list of eligible instances. The preservation list contains absolute file paths and byte SHA-256 values for the actual results, verification and necessary evidence. Each entry has the form `{"path":"<actual-file>","sha256":"<current-byte-sha256>"}`. Preserve temporary-worktree originals outside that worktree first. Keep the current originals and reservations while a task is unaccepted, a Reviewer awaits rework, work is pending or evidence is missing.
 
-三端的回执和原件写入工具在每次操作结束时回收本次写入的临时文件。验收下载、解压使用该次操作独占的临时目录，结束使用后由创建者在成功或异常退出时回收；验收记录和唯一证据放在该目录之外。
+Use the close, stop or terminate tool actually available on the current host for the **same native ID** listed in the plan. Keep its actual receipt. Register a stop-only receipt as `stopped`; use `closed` only when closure can be verified. Claude's ordinary successful return and subsequent absence of background occupancy may qualify as `completed`. Verify both native observations under the current Claude PM adapter's normal-completion evidence instructions. If closure is unconfirmed and there is no verifiable normal-completion evidence, use `retired` and retain the basis. Keep historical transcripts. Existing acceptance state determines logical pool occupancy. Retirement governs only future reuse. See each host's PM adapter for its actual tools and capabilities.
 
-`finish-closeout` 的顶层状态报告原生实例登记结果。`cleanup` 只报告本次实际处理的临时状态。实例仍缺可靠终态时为 `deferred`。已核实的 Claude 一次性观察批次按当前请求消费，回包列出实际消费的批次和删除的文件数。无自有待回收状态时返回 `skipped` 和零个文件。请求目录中的其他内容继续留存，包括会话、记录、日志、在用和归属未知的文件。重放不会把此前手工删除计作自动回收。
-如需人工处理其他保留项或处理无原生实例的请求，可按
-[现有快照入口](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)逐项核对后执行。
+Write a terminal observation JSON with `schema_version: 1`, the complete planned `agent_ref`, observed `outcome`, absolute path and SHA of `native_evidence`, and the `preservation` reference returned in the plan. Register it in the original record's runtime metadata using `lib/task_pool_cli.py finish-closeout --root <project> --pm-id <current-pm> --request-id <request> --record <original> --task-id <task> --expect-sha256 <original-record-sha-from-plan> --evidence <terminal-observation.json>`. Retain the original acceptance evidence and QA fingerprints for reviewed tasks.
+
+The current PM verifies the actual native terminal state from host receipts. If the original changes, reread the plan. If a response is lost, check the written result first. A reliable stop or close receipt can be replayed with the same observation to continue cleanup. Normal Claude completion uses a one-time background inventory. Keep a consumed or changed inventory as historical evidence and check current occupancy through the existing snapshot entry.
+
+If precise stop, close or normal Claude completion evidence for the same retired instance becomes available later, reread the plan using the original request and preservation list. For the exact `recorded_outcome: retired` target, submit the stronger observation with the current original-record digest. For `recorded_outcome: completed`, a later actual stop or close receipt may be appended through the same entry. Preserve earlier observations and evidence.
+
+All three hosts' receipt and original-record writing tools clean up their own temporary write files at the end of each operation. For acceptance downloads and extraction, use an operation-exclusive temporary directory. Its creator cleans it up on success or exceptional exit. Keep acceptance records and unique evidence outside that directory.
+
+The top-level `finish-closeout` status reports native instance registration. `cleanup` reports only temporary state actually handled by this operation. It is `deferred` while reliable terminal evidence is missing. Consume verified one-time Claude observation batches for the current request and report the actual batch IDs and number of deleted files. With no owned state to clean up, return `skipped` and zero files. Retain other request-directory contents, including sessions, records, logs, active files and files with unknown ownership. A replay does not count earlier manual deletion as automatic cleanup.
+To handle other retained items manually or a request with no native instances, [inspect the existing snapshot](runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace) item by item before acting.

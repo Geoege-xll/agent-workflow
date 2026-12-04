@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from html.parser import HTMLParser
 import http.client
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import threading
 import unittest
 
+from native_config.adapters import invocation
 from native_config.server import ConsoleServer
 
 
@@ -44,6 +46,9 @@ class ConsoleEntryTest(unittest.TestCase):
         self.assertTrue(any(attrs.get("aria-live") == "polite" for _, attrs in page.elements))
         self.assertTrue(any(tag == "label" and attrs.get("for") == "activation-state" for tag, attrs in page.elements))
         self.assertTrue(any(attrs.get("id") == "activation-state" and attrs.get("aria-describedby") for _, attrs in page.elements))
+        preview_region = next(attrs for tag, attrs in page.elements if tag == "section" and attrs.get("id") == "preview-body")
+        self.assertEqual(preview_region.get("tabindex"), "0")
+        self.assertTrue(preview_region.get("aria-label"))
 
         # 真实回环服务消费本次生产文件；无宿主/用户目录参与，不依赖测试替身静态页面。
         server = ConsoleServer(object(), version="3.0.0-test")
@@ -78,7 +83,7 @@ class ConsoleJavascriptTest(unittest.TestCase):
         # Node 直接导入生产函数；令牌只用测试字符串，不接触本机连接记录或真实配置。
         script = r"""
 const assert = require('node:assert/strict');
-const {ModelApi, ApiError, Draft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, locationKey, preferenceContract, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices} = require('./native_config/web/console.js');
+const {ModelApi, ApiError, Draft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, savedReadbackNotice, locationKey, preferenceContract, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices} = require('./native_config/web/console.js');
 const row = (id, fields = {}) => ({role: id, name: '同名 Agent', origin: 'user', scope: 'global', writable: true,
   overrides: {model: 'saved/unknown:model', effort: 'high'}, effective: {model: 'saved/unknown:model', effort: 'high'},
   sources: {model: 'user', effort: 'user'}, dispatch_ready: false, blocked_reason: '尚未观察到客户端版本', ...fields});
@@ -92,6 +97,66 @@ const response = (value, status = 200) => ({ok: status < 400, status, json: asyn
         result = subprocess.run([shutil.which("node"), "-e", script], cwd=ROOT,
                                 text=True, capture_output=True, timeout=12)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_preview_distinguishes_deferred_preferences_from_native_blockers(self):
+        self.run_javascript(r"""
+const {previewNotices} = require('./native_config/web/console.js');
+const generalEffect = "调用偏好保存后供下一次派发前只读解析；实际工具参数、原生完整定义优先级与模型执行仍须宿主确认。";
+const unknownModel = "Model capability remains unverified for this definition.";
+const futureWarning = "模型目录来源无法安全读取，本次偏好按未知能力保存；旧目录能力不作为当前证据。";
+const deferred = previewNotices({
+  effect:{message:generalEffect}, dispatch_ready:false, blocked_reason:"调用偏好等待当前宿主工具能力映射；保存不证明运行生效。",
+  warnings:[generalEffect, unknownModel, unknownModel, futureWarning]
+}, 'dispatch_preferences');
+assert.equal(deferred.status, undefined);
+assert.equal(deferred.tone, undefined);
+assert.deepEqual(deferred.warnings, ["当前模型或推理能力未核实。", futureWarning]);
+
+const native = {
+  effect:{}, dispatch_ready:false, blocked_reason:"当前定义无法唯一解析。",
+  warnings:["Native files are saved directly; current-session loading and actual execution are unverified.",
+    "Reasoning capability metadata was observed; actual model execution remains unverified."]
+};
+const blocked = previewNotices(native, 'model');
+assert.equal(blocked.tone, 'warning');
+assert.ok(blocked.status.includes(native.blocked_reason));
+assert.deepEqual(blocked.warnings, []);
+const unknown = previewNotices({...native, dispatch_ready:undefined}, 'model');
+assert.equal(unknown.tone, 'info');
+assert.ok(unknown.status);
+""")
+
+    def test_web_localizes_real_invocation_reasons_and_keeps_unknown_text(self):
+        projections = {
+            "codex": invocation("codex", "reviewer", {"effort": "unrecognized"}, definition_status="ambiguous",
+                                resolution_complete=False),
+            "antigravity": invocation("antigravity", "reviewer", {"model": "pro"}, resolution_complete=False),
+            "claude": invocation("claude", "reviewer", {"model": "claude-example-full-model-id", "effort": "high"}),
+        }
+        self.run_javascript("const projections = " + json.dumps(projections) + ";\n" + r"""
+const {previewNotices, invocationReasonText} = require('./native_config/web/console.js');
+const noticeFor = view => previewNotices({...view, warnings:[], effect:{}}, 'model');
+const codex = noticeFor(projections.codex);
+assert.equal(codex.tone, 'warning');
+assert.match(codex.status, /存在歧义.*调用命名空间不完整.*无法确认唯一可按名称调用/);
+assert.doesNotMatch(codex.status, /This definition|Native discovery|named definition cannot be confirmed/);
+assert.match(invocationReasonText(projections.codex.per_invocation.blocked_reason),
+  /推理级别超出.*spawn_agent reasoning_effort.*沿用原生定义/);
+
+const agy = noticeFor(projections.antigravity);
+assert.match(agy.status, /调用命名空间不完整.*尚未核实 Antigravity 的 invoke_subagent 参数结构/);
+assert.doesNotMatch(agy.status, /Native discovery|The invoke_subagent|no invocation model parameter is invented/);
+const claude = invocationReasonText(projections.claude.per_invocation.blocked_reason);
+assert.match(claude, /模型覆盖只接受别名.*Claude Code 版本为 2\.1\.292 或更高/);
+assert.doesNotMatch(claude, /Full Claude model IDs|requires an observed/);
+
+const unknown = "A future policy blocks this invocation; retain this full diagnostic.";
+assert.equal(invocationReasonText(unknown), unknown);
+const combined = noticeFor({...projections.antigravity,
+  blocked_reason:[projections.codex.blocked_reason, unknown, projections.antigravity.blocked_reason].join('; ')});
+assert.ok(combined.status.includes(unknown));
+assert.match(combined.status, /存在歧义.*尚未核实 Antigravity/);
+""")
 
     def test_context_menus_wait_for_focus_destination_and_preserve_dismissal(self):
         # 直接绑定生产监听器；这里只验证事件边界，不模拟浏览器的 label 默认激活。
@@ -516,6 +581,7 @@ await assert.rejects(wrongScope.previewActivation(location,'revision-a','enabled
     def test_preferences_empty_native_inventory_three_drafts_and_model_specific_options(self):
         # 直接运行生产状态/API：Codex 空定义与 Claude 只读插件都不能让独立偏好入口失效。
         self.run_javascript(r"""
+const {preferenceEmptyState} = require('./native_config/web/console.js');
 const target = (id, fields={}) => ({target:id,name:id,origin:id==='*'?'default':'plugin',overrides:{},effective:{},
   sources:{model:'host_default',effort:'host_default'},writable:true,read_only_reason:null,dispatch_ready:false,
   discovered:id!=='*',invoke_name_verified:id!=='*',runtime_verified:false,...fields});
@@ -523,6 +589,11 @@ const preferences = targets => ({status:'ready',targets,capabilities:{model:true
 const draft = new Draft({host:'codex',scope:'global'});
 const ctx={...context([]),dispatch_preferences:preferences([target('*')])};
 draft.accept(contextContract(ctx));
+assert.equal(preferenceEmptyState(draft.context, false), '未发现独立调用身份。仍可在上方编辑通用默认。');
+const degraded = contextContract({...context([row('readonly-native', {writable:false})]),
+  diagnostics:[{code:'dispatch_preferences_invalid'}]});
+assert.equal(preferenceEmptyState(degraded, false), '当前无法编辑调用偏好。请在「诊断与帮助」查看原因，或转到「原生定义」查看。');
+assert.equal(preferenceEmptyState(degraded, true), '正在读取当前平台的 Agent…');
 draft.preferences.set('*','model','model-a'); draft.preferences.set('*','effort','high');
 assert.equal(draft.preferences.dirty,true,'无原生 Agent 仍可编辑 *');
 assert.equal(draft.dirty,false); assert.equal(draft.anyDirty,true);
@@ -640,8 +711,19 @@ const retained={...receipt,saved:true,partial_failure:false,published:true,
 delete retained.error;
 assert.equal(applyFailed(applyReceiptContract(retained)),false);
 assert.equal(applyNeedsAttention(retained),true);
+assert.equal(savedReadbackNotice(retained),null);
+const unreadableApi = new ModelApi('test',async()=>response({...retained,context:undefined,
+  context_unavailable:true,context_diagnostic:'回读失败，请保留逐项结果'}));
+const unreadable = await unreadableApi.apply('saved-with-unreadable-context');
+assert.equal(applyFailed(unreadable),false);
+assert.equal(applyNeedsAttention(unreadable),true);
+assert.equal(savedReadbackNotice(unreadable)?.tone,'warning');
+assert.match(savedReadbackNotice(unreadable)?.text,/配置已保存.*回读失败.*草稿已保留.*关闭结果后重新读取/);
+assert.deepEqual(unreadable.recovery,retained.recovery);
+assert.deepEqual(unreadable.cleanup_pending,retained.cleanup_pending);
 const badResults={...retained,results:[{role:'opaque:a',status:'rolled_back'}]};
 assert.equal(applyFailed(badResults),true);
+assert.equal(savedReadbackNotice({...badResults,context:undefined,context_unavailable:true}),null);
 // 真实发布后的目录退出冲突仍是完整收据；未知当前位置不能回退显示原绝对路径。
 const finalization={...receipt,published:true,finalization_failed:true,finalization_error_type:'ConflictError',
   results:[{role:'opaque:a',status:'published_location_unknown'}],

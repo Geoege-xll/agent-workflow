@@ -7,6 +7,12 @@ workflow stage, approval, role, delegation right or required inventory.
 
 ## Select from the actual task
 
+Select `xy-task-assessment` only in the main PM session, for explicitly requested clarification, proposal
+stress-testing or assessment, and before classifying authorized implementation. Ordinary discussion follows
+the conversation-only route. The PM owns Small, Light and Full classification, task splits, dependencies and
+native dispatch. Workers and `xy-qa` can provide technical facts or verification evidence for the assessment
+within their current bound Task Packs.
+
 1. Start with current explicit user instructions, the complete current Task Pack, actual repository
    stack, role responsibilities, applicable standards and the evidence gap to solve. Follow explicit
    higher-priority requirements and genuinely required Task Pack dependencies. Otherwise select a
@@ -17,7 +23,7 @@ workflow stage, approval, role, delegation right or required inventory.
    project-level and other-plugin Skills actually available in the current host may also be selected
    when they serve the authorized task.
    Do not enumerate personal Skill directories, scan every installed package, or preload every Skill.
-3. Before application, completely read the selected `SKILL.md`. 使用各来源的读取机制，按该 Skill 当前分支要求的范围读引用。明确要求全文的引用须读完全文；定向引用须读完所选章节或条款及必要依赖。 A catalog description or a name
+3. Before use, read the complete selected `SKILL.md`. Use the reading mechanism for that source and the reference scope specified by the applicable Skill branch. Read explicitly required full references in full. For targeted references, read the selected sections or clauses and their necessary dependencies. A catalog description or a name
    alone is not the Skill body. Once selected, follow its applicable instructions; mandatory wording
    inside an unselected vendor Skill does not itself require selecting that Skill. Reuse unchanged
    text already fully available in the same instance under WORKFLOW's complete-reading policy;
@@ -29,11 +35,7 @@ workflow stage, approval, role, delegation right or required inventory.
    unknown global name/latest release.
    Return unresolved same-name ambiguity or conflicting instructions to the PM.
 
-读取多份已选 Skill 时，从宿主实际给出的物理入口逐份读取。每个工具回包只放一个文件的一页，
-为正文和元数据留足输出预算，避免多文件 `cat` 或并行结果汇总后被宿主一起截断。
-按物理路径、内容 SHA 和连续范围确认进度。某页截断时，仅从该文件上一完整页的末尾缩小分页续读；
-其他文件已确认且仍在本实例上下文中的部分可直接复用。独立实例各自完整读取。
-同包发现入口的分页命令和 EOF 判定见[完整读取必需长文](runtime-records.md#完整读取必需长文)。
+When reading several selected Skills, use the physical entries supplied by the host, one at a time. Return one page of one file per tool response. Allow enough output for content and metadata, so a combined `cat` or batched parallel result does not truncate several files at once. Track progress by physical path, content SHA and contiguous range. If a page is truncated, resume at the end of the last complete page of that file with a smaller page size. Reuse confirmed parts of other files still available in the same instance. Independent instances each complete their own reads. See [reading required long documents in full](runtime-records.md#read-required-long-documents-completely) for paging commands and EOF checks for this package's discovery entries.
 
 ## Required and supplemental Skills
 
@@ -109,80 +111,53 @@ Changed source fingerprints require a fresh check rather than combining bytes fr
 
 ## Impeccable design guidance
 
-`xy-uiux` 在当前获准设计任务确有设计方法缺口时，以 `xy-impeccable` 为主要外部设计方法，按需离线读取。沿用现有
-设计系统即可完成的局部调整，可直接使用项目规范。用户要求、项目已采用的设计规范和适用移动端
-规则优先。先确认页面类型和信息密度，紧凑应用、控制台和设置页按现有产品层级、组件及密度设计。
+When an authorized design task needs an external design method, `xy-uiux` uses `xy-impeccable` as its primary source and reads it offline as needed. For a local adjustment covered by the existing design system, use the project standards directly. User requirements, adopted project design standards and applicable mobile rules take precedence. Establish the page type and information density first. Follow the product's existing hierarchy, components and density for compact apps, consoles and settings pages.
 
-原版是当前物理插件根下非发现目录的 `third_party/selected-skills/impeccable/plugin/skills/impeccable/SKILL.md`。
-选中后从同一物理根调用分段读取入口。每次 `read` 核对当前受管文件与必要来源。整包
-`selected-skills check` 用于显式诊断，可独立运行。
+The upstream original resides outside discovery at `third_party/selected-skills/impeccable/plugin/skills/impeccable/SKILL.md` under this physical plugin root. Once selected, use the paged read entry from the same root. Each `read` verifies the current managed file and necessary sources. Run the package-wide `selected-skills check` separately when explicitly diagnosing it.
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills read xy-impeccable --offset 0 --length 12000
 ```
 
-完整读完每段 `content`，用返回的 UTF-8 字节位置 `next_offset` 接续，核对 `path`、`sha256`、
-`total_bytes` 一致，直至 `eof` 为真并覆盖全部字节。输出截断时从未读位置缩小分页重新读取。
-读取原文链接的适用参考时，在同一条命令加上 `--reference reference/layout.md`（换成所需的
-`reference/*.md` 相对路径），依相同分页合同读取。新表面可读取 `reference/new-work.md`，
-设计细节可读取 `reference/craft-floor.md`；沿用既有设计系统时以该系统为准。必需来源缺失、损坏或读取不完整时，向 PM 报告受影响工作。
+Read every page's complete `content`. Continue from the returned UTF-8 byte position `next_offset`. Check that `path`, `sha256` and `total_bytes` stay the same until `eof` is true and all bytes have been covered. If output is truncated, resume from the unread position with a smaller page. For an applicable reference linked from the original, add `--reference reference/layout.md` to the same command, substituting the required `reference/*.md` relative path, and use the same paging contract. For a new surface, consider `reference/new-work.md`; for design details, `reference/craft-floor.md`. An existing design system remains authoritative where used. Report the affected work to the PM if a required source is missing, damaged or incompletely read.
 
-`reference/layout.md` 可复用 `~/.xy-workflow/skills/impeccable/` 下与当前插件版本、固定上游提交和完整资源摘要相符的参考。现有 `read --reference reference/layout.md` 在每页核对发行来源、锁和实际字节后选用共享文件。回包的 `path` 仍是原文逻辑路径，`storage` 给出当页实际物理来源和组摘要。共享组缺失时读取同一物理包原文，发现和普通读取不会创建目录。共享组冲突或损坏时报错；其他参考和完整 `SKILL.md` 继续读取原物理包。
+For `reference/layout.md`, a shared reference under `~/.xy-workflow/skills/impeccable/` may be reused if it matches the current plugin version, pinned upstream commit and complete resource digest. On each page, `read --reference reference/layout.md` checks the release source, lock and actual bytes before selecting the shared file. The returned `path` remains the original logical path. `storage` identifies the physical source and group digest for that page. If the shared group is absent, read the original in the same physical package. Discovery and ordinary reads create no directory. Report an error for a conflicting or damaged shared group. Other references and the full `SKILL.md` still come from the original physical package.
 
-需要核对或准备该固定组时，从同一物理包调用。只有已获当前宿主授权的准备入口可以发布。
+To locate or prepare this pinned group, call the same physical package. Only a preparation entry authorized by the current host may publish it.
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills shared-reference locate
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills shared-reference provision
 ```
 
-原型与 `standards_only` 只使用适用的设计方法，继续遵守既有静态原型验收、截图禁令和角色权限。
-将上游 Setup、命令表与参考中的引擎、下载、hooks、截图、浏览器、后台及委派步骤作为原文背景。
-本入口只读随包 Markdown；直接使用当前任务已有的产品背景、设计规范和获准工具。无需启动器或初始化。
+For prototypes and `standards_only`, use applicable design methods within the existing static prototype checks, screenshot ban and role permissions. Treat engines, downloads, hooks, screenshots, browser, background and delegation steps in the upstream Setup, command tables and references as source context. This entry reads only the packaged Markdown. Use the product context, design standards and authorized tools already available for the task. No launcher or initialization is required.
 
 ## Design topic query
 
-UI UX Pro Max 提供五个专题的离线查询。只有 `xy-uiux` 在当前设计任务中遇到具体未决问题时才选用。
-项目已采用的规范优先，Impeccable 提供主要设计方法。普通任务不预载语料、不自动检索，也不把查询当成方法缺失或失败时的回退。
+UI UX Pro Max supports offline searches in five topics. Only `xy-uiux` selects it, and only for a specific unresolved question in the current design task. Adopted project standards take precedence, with Impeccable as the primary design method. Do not preload the corpus, search automatically for an ordinary task or use the query as a fallback for a missing or failed design method.
 
-从当前物理插件根调用。中文任务先将问题提炼为上游语料可检索的具体英文关键词。例如，退款率随时间变化的图表用：
+Call from the current physical plugin root. For a Chinese request, distill the question into specific English keywords used by the upstream corpus. For example, to choose a chart for refund rate over time:
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills query chart "trend over time time series refund rate" --max-results 2
 ```
 
-按问题替换专题和关键词。`ux` 可查 `form validation errors` 或 `keyboard focus`，`typography` 可查
-`editorial magazine`，`color` 可查 `healthcare clinic`，`style` 可查 `minimalism`。`--max-results` 可省略，默认 3，范围 1–20。
-从 JSON 的 `results` 中选择与实际约束相符的条目，保留 `source.path` 与提交以便复核。
-空结果可缩小或改写关键词；建议、相似词与代码示例均需结合项目判断。查询只读一个专题，不生成或持久化设计系统，也不安装字体、打开链接或启动服务。
+Choose the topic and keywords for the actual question. Examples include `form validation errors` or `keyboard focus` for `ux`, `editorial magazine` for `typography`, `healthcare clinic` for `color`, and `minimalism` for `style`. The optional `--max-results` defaults to 3 and accepts 1–20. Choose entries from the JSON `results` that fit the constraints. Retain `source.path` and the commit for verification. Refine or rephrase keywords after an empty result. Assess suggestions, related terms and code examples against the project. A query reads one topic. It does not generate or persist a design system, install fonts, open links or start services.
 
 ## Desktop verification
 
-`xy-desktop` 与 `xy-qa` 优先使用当前项目原生测试及已有有效运行证据。只有实际生产桌面能力
-仍有证据缺口，且应用、数据、操作范围与宿主权限匹配时，才选用随包原版 `agent-desktop`。
-浏览器交互继续遵循 `xy-playwright` 的 Web 取证规则，移动端使用对应宿主运行证据。
-该工具沿用原型自动化边界、截图禁令与 QA 只读范围。原版描述中的宽泛触发词和示例均在当前
-已授权任务范围内适用。
+`xy-desktop` and `xy-qa` use native project tests and existing valid runtime evidence first. Select the packaged upstream `agent-desktop` only if a real production desktop capability still lacks evidence and the app, data, operations and host permissions match the authorized scope. Use `xy-playwright` rules for browser interactions and evidence from the corresponding host for mobile. Preserve the prototype automation boundary, screenshot ban and read-only QA scope. Broad triggers and examples in the upstream description apply only within the current authorization.
 
-选中后完整读取同一物理插件根下的 `skills/agent-desktop/SKILL.md`。首版提供 macOS 运行时，
-使用 `source_pack.py resource` 核验所选架构的包内资源，从其绝对路径直接运行原版 CLI：
+Once selected, read the complete `skills/agent-desktop/SKILL.md` from the same physical plugin root. The initial release includes a macOS runtime. Verify the packaged resource for the selected architecture with `source_pack.py resource`, then run the upstream CLI directly by its absolute path:
 
 ```text
 "<plugin-root>/third_party/selected-skills/agent-desktop/runtime/macos/<arm64-or-x86_64>/agent-desktop" status
 "<plugin-root>/third_party/selected-skills/agent-desktop/runtime/macos/<arm64-or-x86_64>/agent-desktop" skills get platform
 ```
 
-选择实际运行环境的 `arm64` 或 `x86_64`；CLI 使用同目录的 helper。后续命令也调用该绝对路径，
-并按实际操作读取原版引用。由 `status` 核对平台、权限和支持的界面，资源缺失、权限被拒或平台
-不支持时报告相关证据缺口。全局同名命令、自动安装和权限修改均不作为回退。
+Select `arm64` or `x86_64` for the actual runtime. The CLI uses the helper in its own directory. Use the same absolute path for subsequent commands and read the upstream references applicable to the operation. Check the platform, permissions and supported surfaces with `status`. Report the corresponding evidence gap for missing resources, denied permissions or unsupported platforms. Do not fall back to a global command of the same name, automatic installation or changing permissions.
 
-限定到隔离测试应用与数据，或用户明确授权的应用、窗口和数据；默认不读私人桌面、不自动执行
-破坏性操作。动作前从当前视图核对应用、窗口、控件和业务对象名称（含目标行标签），使用与目标
-一一对应的新鲜 ref。界面变化后重新获取，目标含糊或 ref 失效时先回读定位；动作结果不确定时
-先核对状态，按上游的投递与重试约定处理，避免重复提交。动作后回读同一对象并核对预期状态；涉及
-相邻条目的验证还要确认旁边条目未被误改。默认使用语义动作，物理输入须有明确用户授权和宿主许可。
-QA 仅执行获准的只读取证，需写入或提交的验证请求交回 PM。分别记录资源校验、实际命令和 GUI
-结果，只有实际应用的回读才能作为对应交互的运行证据。
+Limit access to isolated test apps and data, or to the apps, windows and data the user explicitly authorized. By default, do not read the private desktop or automatically perform destructive actions. Before acting, verify the app, window, control and business object name, including the target row label, in the current view. Use a fresh ref that uniquely identifies the target. Refresh it when the interface changes. If the target is ambiguous or the ref expires, read the view again before acting. If the result is uncertain, check the state before following upstream delivery and retry rules to avoid duplicate submission. Read back the same object after the action and check its expected state. When verifying adjacent items, also confirm they were not changed accidentally. Prefer semantic actions. Physical input requires explicit user authorization and host permission. QA gathers only authorized read-only evidence and sends verification requiring a write or submission back to the PM. Record resource verification, commands actually run and GUI results separately. Only a readback from the actual app establishes runtime evidence for that interaction.
 
 ## Authority and evidence stay with their existing owners
 

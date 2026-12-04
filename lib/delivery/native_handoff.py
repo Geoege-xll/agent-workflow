@@ -20,12 +20,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
-try:
-    from lib.safe_text import read_file
-    from lib.task_graph_records import decode
-except ImportError:
-    from lib.safe_text import read_file
-    from lib.task_graph_records import decode
+from lib.runtime.safe_text import read_file
+from lib.harness.task_graph.records import decode
 
 
 HOSTS = ("codex", "claude", "antigravity")

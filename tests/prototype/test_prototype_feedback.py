@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+from lib.documents import validate_prototype_workspace as workspace
 from lib.prototype import feedback
 from tests.prototype.test_prototype_workspace import (
     PACK, PAGE_HTML, PROTOTYPE_RELATIVE, bind_requirement_documents,
@@ -273,14 +274,14 @@ class PrototypeFeedbackTest(unittest.TestCase):
             backup.unlink()
         with self.assertRaises(ValueError):
             feedback.parse_feedback(b'{"schema_version":1,"context":{"adapter":"a","adapter":"b"},"items":[]}')
-        original = feedback.workspace.capture_selected_pages
+        original = workspace.capture_selected_pages
 
         def mutate_after_validation(*args, **kwargs):
             result = original(*args, **kwargs)
             self.plan.write_bytes(self.plan.read_bytes() + b"changed")
             return result
 
-        with mock.patch.object(feedback.workspace, "capture_selected_pages", side_effect=mutate_after_validation):
+        with mock.patch.object(workspace, "capture_selected_pages", side_effect=mutate_after_validation):
             with self.assertRaises(ValueError):
                 self.prepare()
         alias = self.project.parent / "linked-project"

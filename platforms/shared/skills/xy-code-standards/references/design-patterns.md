@@ -1,59 +1,59 @@
-# 设计模式案例
+# Design pattern examples
 
-按当前问题选读这十二个自编案例。按 [通用工程规则](rules.md) 的 `eng-common-013` 判断抽象的收益，按 `eng-common-009` 从真实入口核对调用方看到的结果。已有入口、局部函数或直接构造能表达当前契约时，可以就地实现。涉及外部输入、状态写入和资源释放时，可继续查阅[边界判断](boundary-reasoning.md)。出处和采用范围见[案例来源](sources.md#设计模式案例)。
+Choose among these twelve original examples for the actual question. Assess the value of abstraction under `eng-common-013` in the [general engineering rules](rules.md) and check caller-visible outcomes through real entry points under `eng-common-009`. Implement locally when an existing entry point, local function or direct construction expresses the contract. For external input, state writes and resource release, see [boundary reasoning](boundary-reasoning.md). See [example sources](sources.md#design-pattern-examples) for attribution and adoption scope.
 
-先确认项目已采用的架构、实际依赖、支持版本和本次批准范围。优先参考适用于当前语言、框架和版本的官方建议，再在既有边界做必要扩展。升级 SDK 或改变已确认的架构时，沿用项目现有批准流程。
+First confirm the architecture the project uses, actual dependencies, supported versions and approved scope. Prefer official recommendations applicable to the language, framework and version and extend existing boundaries as needed. Follow the existing project approval process to upgrade an SDK or change an agreed architecture.
 
-例如，支持 Observation 的 SwiftUI 项目可以让视图直接观察数据模型，项目需要独立组织页面状态时也可以选择 MVVM。Android 官方建议在收益适用时用 Jetpack `ViewModel` 提供屏幕级状态，可复用组件可用普通状态持有类。出处见 [Swift](sources.md#swift) 与 [Kotlin](sources.md#kotlin) 的平台资料。
+For example, a SwiftUI project that supports Observation can let views observe their data models directly, or use MVVM when screen state needs its own organization. Android recommends Jetpack `ViewModel` for screen-level state when its benefits apply. Reusable components can use plain state-holder classes. See the platform sources for [Swift](sources.md#swift) and [Kotlin](sources.md#kotlin).
 
-## 适配器
+## Adapter
 
-订单导入接入两家供应商，金额单位和错误码各异。可在导入边界把外部数据和错误映射为业务契约，由导入流程负责业务判断。差异只涉及调用处的一次字段转换时，现有映射函数即可。从实际导入入口核对同一金额的不同表示能得到等价的业务结果，非法数据在写入前被拒绝，外部失败按项目契约返回。`eng-common-008`、`eng-common-010`
+Two suppliers use different amount units and error codes for imported orders. Map external data and errors into the business contract at the import boundary, leaving business decisions to the import flow. For a single field conversion at one call site, an existing mapping function suffices. Verify through the real import entry point that different representations of the same amount produce equivalent results, invalid data is rejected before writing, and external failures follow the project error contract. `eng-common-008`, `eng-common-010`
 
-## 策略
+## Strategy
 
-待办列表允许按截止时间或优先级排序。排序规则会独立演进或供多个入口使用时，可以给排序入口传入遵守同一比较契约的函数。固定排序或一个清楚的局部分支可直接实现。从实际列表入口核对两种顺序、并列和缺省值的处理，以及无效排序参数的返回。
+A task list supports sorting by due date or priority. When ordering rules evolve independently or serve multiple entry points, pass functions with the same comparison contract to the sorting entry. Implement fixed ordering or a clear local branch directly. From the actual list entry point, check both orders, ties, defaults and the response to invalid sort parameters.
 
-## 状态机
+## State machine
 
-状态机用状态、事件和允许的转换描述流程。GoF 状态模式用不同的状态对象承载随状态而变的行为，可在这些行为需要独立演进时用于实现流程。后台任务若只需集中判断完成、失败和取消等事件，枚举和处理事件的局部函数即可。
+A state machine describes states, events and legal transitions. The GoF State pattern encapsulates state-dependent behavior in separate objects when that behavior needs to evolve independently. A background job that only needs centralized handling for completion, failure and cancellation can use an enum and a local event handler.
 
-任务明确执行失败时走失败路径。结果写入超时且提交结果未知时，按项目契约报告待确认，再查权威来源或用同一操作标识进行受支持的幂等恢复。取消已确认且按契约该次操作未产生写入时，可拒绝迟到的完成通知。取消还在请求阶段或写入结果未知时，先查权威状态，并按项目契约处理已提交的结果。
+Follow the failure path for a confirmed execution failure. When a result write times out with unknown commit status, report the pending confirmation under the project contract, then query the authority or use supported idempotent recovery with the same operation identifier. Reject a late completion when cancellation is confirmed and the contract establishes no write occurred. If cancellation is only requested or write outcome is unknown, first check authoritative state and handle committed results under the project contract.
 
-从执行和重试入口核对完成、失败、取消与提交交错时的实际结果。重复投递时检查是否只提交一次业务结果，防重复由项目的事务、条件写入或幂等机制落实。`eng-common-017`、`eng-common-025`、`eng-common-026`
+Through execution and retry entry points, check outcomes when completion, failure and cancellation interleave with commits. On duplicate delivery, verify that only one business outcome is committed. Enforce deduplication through project transactions, conditional writes or idempotency mechanisms. `eng-common-017`, `eng-common-025`, `eng-common-026`
 
-## 工厂
+## Factory
 
-多个导出入口需要按格式选择写入器，并为每次导出创建独立的可变实例时，可以交给工厂。已有启动入口负责集中装配并传入存储客户端与配置，资源由持有它的作用域管理。实现固定且构造简单时，可以直接构造并传参。从启动和导出入口核对实际输出、无效配置或格式的错误、连续导出的实例隔离，以及失败时本次输出流的释放。`eng-common-010`、`eng-common-017`
+If several export entries select a writer by format and each export needs a separate mutable instance, use a factory. The existing startup entry point composes the storage client and configuration, and the owning scope manages resources. Construct and pass a simple fixed implementation directly. Check actual startup and export for output, invalid configuration or format errors, isolation between consecutive exports, and release of the current output stream on failure. `eng-common-010`, `eng-common-017`
 
-## 外观
+## Facade
 
-页面和命令都要为下载报表执行取数、渲染和文件交付时，可给调用方提供一个报表下载入口协调这些步骤，业务校验交给原有服务。已有一个服务调用能完成任务时可以直接复用。从实际下载入口核对返回文件的内容，以及模板加载失败时返回的错误。
+If both a page and a command fetch, render and deliver a report, one download entry point can coordinate those steps while existing services validate business rules. Reuse a service call that already covers the operation. Through the actual download entry, check file contents and the error returned when template loading fails.
 
-## 装饰器
+## Decorator
 
-不同导入流程希望按需统计读取字节数时，可包装已有读取接口，在读取时累计字节并按原契约传递数据和错误。只有一个入口需要统计时，局部计数即可。从实际读取入口核对读出的字节和计数，并确认读取失败后底层流按约定释放。`eng-common-017`
+When different import flows optionally count bytes, wrap their existing reader, count bytes as they are read and forward data and errors according to the original contract. A local counter suffices for one entry point. Through the actual reader, check data and byte count and confirm that the underlying stream is released as agreed on failure. `eng-common-017`
 
-## 观察者
+## Observer
 
-列表和统计模块都需要响应库存更新时，可由库存模块发布变更通知，各订阅方自行刷新并在生命周期结束时解绑。只有一个固定的后续动作时可以直接调用。从实际库存更新入口核对两个订阅方都收到通知，再触发一次更新，确认已解绑的订阅方停止接收。`eng-common-017`、`eng-common-025`
+When list and statistics modules both respond to inventory updates, the inventory module can publish a notification. Each subscriber refreshes itself and unsubscribes at the end of its lifecycle. Call a single fixed downstream action directly. From the actual inventory update entry point, verify both subscribers receive the notification. Unsubscribe one and trigger another update to confirm it receives no more notifications. `eng-common-017`, `eng-common-025`
 
-## 责任链
+## Chain of responsibility
 
-上传入口需要按顺序检查文件类型、大小与配额，且不同入口要组合不同检查时，可组成有序的处理链，由每环决定继续或拒绝。顺序固定且只在一处使用时，按顺序调用即可。从实际上传入口提交同时触发多项限制的文件，核对首个约定错误，并确认类型拒绝在查配额和写入前结束流程。
+When uploads check file type, size and quota in order and entry points combine different checks, compose an ordered chain in which each handler continues or rejects. Call the checks sequentially if the order is fixed and used once. Upload a file that violates multiple limits through the real entry point and verify the first contracted error. A type rejection must stop the flow before quota lookup or writing.
 
-## 命令
+## Command
 
-菜单和快捷键都需要发起文件移动，且操作需要排队执行时，可把源文件和目标位置封装为命令，由已有执行入口校验权限并提交移动。若点击后立即调用服务即可，直接调用。从菜单或快捷键执行，核对目标位置、权限失败的反馈和实际写入。业务承诺可撤销时，再核对恢复位置及目标冲突时的行为。`eng-common-026`
+When menus and shortcuts both queue a file move, package the source and destination as a command. Let the existing executor verify permission and commit the move. Call the service directly for an immediate action when sufficient. Execute from the menu or shortcut and check destination, permission failure feedback and the actual write. If undo is promised, also verify the restored location and destination conflicts. `eng-common-026`
 
-## 建造者
+## Builder
 
-报表请求的列、分组和导出选项分步确定，且选项之间有组合约束时，可由建造者收集参数并在生成请求时校验。参数固定且能一次传齐时，直接构造即可。从实际报表入口核对列和分组的输出，以及启用分组却缺少分组列时在查询前返回的错误。
+When report columns, groups and export options are chosen in stages and have cross-option constraints, a builder can collect parameters and validate the final request. Construct fixed requests directly when all parameters are available at once. At the real report entry point verify column and grouping output and that enabling grouping without a grouping column fails before querying.
 
-## 组合
+## Composite
 
-文档和目录需要通过同一个入口计算文件数时，可让文档提供自身计数，目录以同一操作汇总其子节点。数据只有一层时，直接处理文档列表即可。从实际目录入口核对空目录和多层目录的计数，包含文档与子目录混合的情况。
+To count files through a single entry point for documents and directories, let a document return its own count and a directory aggregate its children with the same operation. Process a flat document list directly. From the actual directory entry, verify counts for an empty directory and nested directories with mixed documents and subdirectories.
 
-## 代理
+## Proxy
 
-多个下载入口经同一代理访问实际存储时，可由代理在转发前复用项目的授权判断。已有下载服务能统一校验这些请求时，直接调用该服务即可。从真实下载入口核对有权请求取得文档、无权请求被拒绝。代理带缓存时，准备两个租户各自有权访问、ID 相同但内容不同的文档。让两个租户依次从真实下载入口请求各自文档并填充缓存，再重复请求或以相反顺序请求，核对每次都返回对应租户的内容。也验证缓存命中的无权请求在返回内容前被拒绝。`eng-common-015`、`eng-common-025`
+When several download entries use one proxy for storage, let it reuse the project authorization check before forwarding. Call an existing download service directly if it already validates these requests centrally. Through a real download entry, verify permitted requests get the document and unauthorized requests are rejected. For a caching proxy, prepare documents with the same ID but different contents in two tenants, each authorized for its own document. Fill the cache by downloading from both tenants, then repeat or reverse the order. Verify each response contains the correct tenant’s content and an unauthorized cache hit is denied before returning data. `eng-common-015`, `eng-common-025`

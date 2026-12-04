@@ -5,6 +5,7 @@ import copy
 from dataclasses import dataclass
 import hashlib
 import os
+from pathlib import Path
 
 from . import preference_contract as contract, storage
 from .contracts import ConfigError, MAX_BATCH, json_bytes
@@ -14,21 +15,41 @@ from .contracts import ConfigError, MAX_BATCH, json_bytes
 class Preferences:
     host: str
     project: str | None
-    path: object
+    path: Path
     snapshot: storage.Snapshot
     parent_stamp: tuple
-    document: dict
+    document: dict | None
 
     def revision(self, *, include_parent=True):
         return hashlib.sha256(json_bytes([str(self.path), self.snapshot.revision(),
                                          self.parent_stamp if include_parent else None])).hexdigest()
 
 
-def capture(host, root, project):
-    path = root / "native-agent-config/dispatch-preferences.json"
+def source_path(root):
+    return root / "native-agent-config/dispatch-preferences.json"
+
+
+def diagnostic(path, *, unreadable=False):
+    problem = "无法安全读取" if unreadable else "格式或字段无效"
+    return {"code": "dispatch_preferences_unreadable" if unreadable else "dispatch_preferences_invalid",
+            "severity": "error", "source": str(path), "runtime_verified": False,
+            "message": f"调用偏好文件{problem}。调用偏好解析与配置写入已停用。请检查文件权限和 JSON 格式，恢复有效配置后重新读取。"}
+
+
+def capture(host, root, project, *, allow_malformed=False):
+    path = source_path(root)
     snapshot = storage.read(path)
+    parent_stamp = storage.directory_stamp(path.parent)
+    try:
+        document = contract.parse_document(snapshot.body, host)
+    except ValueError:
+        if not allow_malformed:
+            raise
+        # JSON 超长数字也会由解释器直接报 ValueError。只将内容解析失败降为只读，
+        # 保留真实前像；在此之前的文件与父目录安全检查仍须通过。
+        document = None
     return Preferences(host, str(project) if project else None, path, snapshot,
-                       storage.directory_stamp(path.parent), contract.parse_document(snapshot.body, host))
+                       parent_stamp, document)
 
 
 def capabilities(host):
@@ -94,6 +115,15 @@ def effect(*, saved=False, published=False):
             "message": "调用偏好保存后供下一次派发前只读解析；实际工具参数、原生完整定义优先级与模型执行仍须宿主确认。"}
 
 
+def _change(field, old, new, before, after):
+    target = old["target"]
+    return {"role": target, "target": target, "name": old["name"], "origin": old["origin"],
+            "field": field, "before": before, "after": after,
+            "effective_before": old["effective"].get(field, "inherit"),
+            "effective_after": new["effective"].get(field, "inherit"),
+            "source_before": old["sources"][field], "source_after": new["sources"][field]}
+
+
 def preview(state, scope, payload, agents, selection):
     if not isinstance(payload, dict) or set(payload) - {"edits", "reset"}:
         raise ConfigError("调用偏好预览字段无效")
@@ -149,12 +179,20 @@ def preview(state, scope, payload, agents, selection):
         if new is None:
             resolved = contract.project_preferences(document, target, state.project)
             new = {"overrides": {}, "effective": resolved["preferences"], "sources": resolved["sources"]}
+            after_view[target] = new
         for field in contract.FIELDS:
-            if old["overrides"].get(field) != new["overrides"].get(field):
-                changes.append({"role": target, "target": target, "name": old["name"], "origin": old["origin"],
-                                "field": field, "before": old["overrides"].get(field), "after": new["overrides"].get(field),
-                                "effective_before": old["effective"].get(field, "inherit"),
-                                "effective_after": new["effective"].get(field, "inherit"),
-                                "source_before": old["sources"][field], "source_after": new["sources"][field]})
+            before, after = old["overrides"].get(field), new["overrides"].get(field)
+            if before != after:
+                changes.append(_change(field, old, new, before, after))
     writes = [storage.Write("dispatch_preferences", state.path, state.snapshot, body, state.parent_stamp)] if changes else []
+    model_edits = {row["target"] for row in changes if row["field"] == "model"}
+    if "*" in model_edits:
+        default_source = "user_default" if scope == "global" else "project_default"
+        # 保存仍只由实际覆盖变更决定。继承项在同一列表中展示解析值和来源；
+        # 显式模型编辑已有覆盖行，同批只编辑推理的目标仍可另列模型影响。
+        for target in sorted(before_view.keys() - model_edits):
+            old, new = before_view[target], after_view[target]
+            before, after = old["effective"].get("model", "inherit"), new["effective"].get("model", "inherit")
+            if before != after and default_source in (old["sources"]["model"], new["sources"]["model"]):
+                changes.append(_change("model", old, new, before, after))
     return writes, changes, warnings

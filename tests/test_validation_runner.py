@@ -40,8 +40,8 @@ def repository_targets(root=PACK):
     """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
     tests = root / "tests"
     paths = [*tests.glob("test_*.py"), *tests.glob("*/test_*.py")]
-    for directory in ("task_graph", "dispatch", "settlement", "qa", "integration"):
-        paths.extend((tests / "workflow" / directory).glob("test_*.py"))
+    for directory in ("task_graph", "dispatch", "settlement", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime"):
+        paths.extend((tests / "harness" / directory).glob("test_*.py"))
     return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
 
 
@@ -413,13 +413,29 @@ import unittest
                          [row["id"] for row in self.recorded_cases()])
 
     def test_nested_workflow_selectors_resolve_each_node_once(self):
-        modules = ("tests.workflow.task_graph.test_task_graph", "tests.workflow.qa.test_foundation_qa",
-                   "tests.workflow.qa.test_review_target", "tests.workflow.qa.test_qa_rule_routing",
-                   "tests.workflow.qa.test_qa_handoff")
+        modules = (
+            "tests.harness.task_graph.test_task_graph",
+            "tests.harness.qa.test_foundation_qa",
+            "tests.harness.qa.test_review_target",
+            "tests.harness.qa.test_qa_rule_routing",
+            "tests.harness.qa.test_qa_handoff",
+            "tests.harness.project.test_profile_context",
+            "tests.harness.project.test_project_discovery",
+            "tests.harness.project.test_project_id_initialization",
+            "tests.harness.task_graph.test_scheduler_boundaries",
+            "tests.harness.task_graph.test_task_intent",
+            "tests.harness.dispatch.test_agent_continuation",
+            "tests.harness.delivery.test_worktree_delivery",
+            "tests.harness.hosts.test_antigravity_dispatch_receipt",
+            "tests.harness.runtime.test_selected_skills",
+            "tests.harness.contracts.test_light_ui_copy",
+            "tests.harness.integration.test_conversation_scope",
+        )
         names = []
         for module in modules:
             basename = module.rsplit(".", 1)[1]
-            names.extend(("tests." + basename, "tests.workflow." + basename, module))
+            legacy = module.replace("tests.harness.", "tests.workflow.", 1)
+            names.extend(("tests." + basename, "tests.workflow." + basename, legacy, module))
             self.write_case(module, ("test_one", "test_two"))
         for suffix, methods in (("", ("test_one", "test_two")),
                                 (".ExampleTest", ("test_one", "test_two")),
@@ -481,7 +497,8 @@ import unittest
 
     def test_discovery_excludes_unlisted_subtrees_and_linked_test_files(self):
         hidden = ("tests.other.test_outside", "tests.prototype.fixtures.test_data",
-                  "tests.workflow.fixtures.test_fixture", "tests.workflow.dispatch.extra.test_unlisted")
+                  "tests.workflow.dispatch.test_retired_tree",
+                  "tests.harness.fixtures.test_fixture", "tests.harness.dispatch.extra.test_unlisted")
         for target in hidden:
             self.write_case(target, ("test_ok",))
         source = self.source / "tests/other/test_outside.py"
@@ -499,8 +516,8 @@ import unittest
         self.assertEqual([], self.recorded_cases())
 
     def test_discovery_excludes_linked_workflow_directories_at_either_level(self):
-        module = "tests.workflow.task_graph.test_task_graph"
-        for relative in ("workflow/task_graph", "workflow"):
+        module = "tests.harness.task_graph.test_task_graph"
+        for relative in ("harness/task_graph", "harness"):
             with self.subTest(relative=relative):
                 directory = self.source / "tests" / relative
                 real = directory.rename(self.root / "linked-package")
@@ -508,7 +525,8 @@ import unittest
                 listed = self.invoke("--list", "full")
                 self.assertEqual(0, listed.returncode, listed.stderr)
                 self.assertNotIn(module, listed.stdout.splitlines())
-                for selector in (module, "tests.workflow.test_task_graph", "tests.test_task_graph"):
+                for selector in (module, "tests.workflow.task_graph.test_task_graph",
+                                 "tests.workflow.test_task_graph", "tests.test_task_graph"):
                     rejected = self.invoke("plans", selector)
                     self.assertEqual(2, rejected.returncode, rejected.stderr)
                     self.assertEqual([], self.recorded_cases())
@@ -516,7 +534,7 @@ import unittest
                 real.rename(directory)
 
     def test_same_name_in_two_directories_requires_qualified_selector(self):
-        modules = ("tests.documents.test_same", "tests.workflow.dispatch.test_same")
+        modules = ("tests.documents.test_same", "tests.harness.dispatch.test_same")
         for module in modules:
             self.write_case(module, ("test_ok",))
         workflow_alias = "tests.workflow.test_same"
@@ -524,7 +542,7 @@ import unittest
         self.assertEqual(0, listed.returncode, listed.stderr)
         self.assertEqual([modules[1]], listed.stdout.splitlines())
 
-        modules += ("tests.workflow.task_graph.test_same",)
+        modules += ("tests.harness.task_graph.test_same",)
         self.write_case(modules[-1], ("test_ok",))
         for ambiguous in ("tests.test_same", workflow_alias):
             rejected = self.invoke(*modules, ambiguous)
@@ -532,7 +550,8 @@ import unittest
             self.assertIn("名称有歧义", rejected.stderr)
             self.assertEqual([], self.recorded_cases())
 
-        result = self.invoke(*modules)
+        qualified_legacy = "tests.workflow.dispatch.test_same"
+        result = self.invoke(*modules, qualified_legacy)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual([module + ".ExampleTest.test_ok" for module in modules],
                          [row["id"] for row in self.recorded_cases()])

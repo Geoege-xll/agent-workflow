@@ -5,47 +5,51 @@ work. This supports the current Light/Full routes with schema 2 task packs; it a
 automatic memory call. Explicit task-scoped workflow opt-out and save/no-save instructions prevail;
 applicable project constraints and permission boundaries still apply.
 
-## 执行等级与批准稿去向
+## Delivery level and where to save the approved draft
 
-Light 仅在实际暂停、跨会话恢复、交接或用户指定保存时落稿。Full 用单一 Markdown 草稿正式审阅，批准前可放本请求的草稿区。需求范围明确后，PM 保存同一份可恢复原稿，给拟议方案与已确认方案标明各自状态；在每次相关设计或实现派发前补入刚生效的决定。用户明确的保存要求、工作流豁免及已有权限边界仍适用。保存本身不改变任务等级。
+Save a Light draft only for an actual pause, cross-session recovery, handoff or explicit user request. Use a single Markdown draft for formal Full review. It may stay in this request's draft area before approval. Once scope is clear, the PM saves the same recoverable original and distinguishes proposed solutions from confirmed ones. Add newly effective decisions before each dependent design or implementation dispatch. Honor explicit save requests, workflow waivers and existing permissions. Saving does not change the task level.
 
-PM 在起草时根据本次会改变的事实选择归属。先查现有入口、主题及范围，再决定是否需要新页。
+During drafting, choose the document owner according to which facts will change. Check existing entries, topics and scope before deciding to create a page.
 
-| 这次发生什么变化 | 原稿与长期知识写在哪里 |
+| Change | Where to maintain the original and long-term knowledge |
 | --- | --- |
-| 已有业务能力、长期接口或架构取舍改变 | 在原主题原位更新本轮批准要求。保留上次真实已验收基线及对应证据，直到本轮实际验收。 |
-| 出现需要单独查找、独立维护的新能力或跨主题决定 | 在适配器的 `docs.plans` 下创建一个稳定主题，从 PROJECT 的主题目录链接它；执行批次、任务编号和版本号不能单独构成建页理由。 |
-| 只执行既定步骤、排查或修复不符合已有规定的行为，原业务事实未变 | Full 批准稿可放本请求已有的持久交接位置；让后续实例能按请求和已知路径取回完整原稿、批准范围、原始证据与下一步。确认保存期覆盖实际交接和恢复，清理前保留仍需使用的原件并修复引用。会话摘要、临时目录或可能随清理消失的 scratch 不能单独承担此职责。无需为这次任务新增业务主题。 |
-| 项目特有规范或具体交互变化 | 项目长期规则写入对应规范叶子，STANDARDS 按适用范围链接；具体交互写入原型页面及状态。批准的任务原稿引用规则或页面，遵守原有所有权、采纳与验收顺序。 |
+| An existing business capability, durable interface or architecture decision changes | Update the approved requirements in the original topic. Retain the previously accepted baseline and its evidence until this iteration is actually accepted. |
+| A new capability or cross-topic decision needs independent discovery and maintenance | Create a stable topic under the adapter's `docs.plans` and link to it from PROJECT's topic directory. A batch, task ID or version alone does not justify a page. |
+| The work only executes agreed steps, investigates or fixes behavior that violates existing rules, without changing business facts | The approved Full original may stay in an existing durable request handoff. A later instance must be able to retrieve the entire original, approved scope, original evidence and next step by request and known path. Check that retention covers the actual handoff and recovery period. Before cleanup, preserve originals still needed and repair references. A session summary, temporary directory or disposable scratch location alone is insufficient. No new business topic is needed. |
+| Project-specific standards or concrete interactions change | Maintain long-term rules in the corresponding standards leaf and link it from STANDARDS by applicability. Maintain concrete interactions on the prototype pages and states. The approved task original references the rules or pages, following existing ownership, adoption and acceptance order. |
 
-需要绑定原型评审时，选取 `docs.plans` 下范围相符的现有稳定主题作为批准源，确有独立新主题才新建。PM 保留可绑定的项目内 Markdown 路径、当前 REQ 定义、具体页及状态覆盖。实际要求原型的任务继续执行静态校验、依赖指纹和最终视觉确认；绑定来源的需要不能用临时交接链接替代。原型导航与历史 HTML 见[需求 Markdown](../../xy-plan/references/requirements-markdown.md)。
+To bind a prototype review, select an existing stable topic under `docs.plans` whose scope matches. Create a new one only for a genuinely independent topic. Retain the bindable in-project Markdown path, current REQ definitions and coverage of concrete pages and states. For tasks requiring a prototype, continue static verification, dependency fingerprinting and final visual confirmation. A temporary handoff link cannot replace the binding source. See [requirements Markdown](../../xy-plan/references/requirements-markdown.md) for prototype navigation and historical HTML.
 
-## 定位通用文档资源
+<a id="定位通用文档资源"></a>
 
-起草、项目文档维护、格式自检或验收回填确实需要通用规则时，从当前宿主已验证的物理插件定位规则组：
+## Locate shared document resources
+
+When drafting, maintaining project documents, checking their format or recording acceptance requires shared rules, locate the rules group through the physical plugin verified by the current host:
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" document-resources locate standards
 ```
 
-同一实例已完整掌握同一物理来源和版本的适用正文时直接复用。定位只读；当前阶段确需规则且组尚未准备时，由 PM 使用相同包的 `document-resources provision standards` 准备该组。只读角色在尚无共享副本时可经同一分页器读取已校验的原包正文；已发布组缺件、损坏或来源冲突时保留实际错误。
+Reuse the complete applicable text if this instance still has it from the same physical source and version. Locate is read-only. If the current stage actually requires rules and the group is unprepared, the PM uses the same package's `document-resources provision standards` to prepare it. A read-only role without a shared copy may read the verified packaged original through the same pager. Preserve the actual error for missing files, damage or conflicting sources in an already published group.
 
-- 从 `standards.assets` 选用当前需要的需求 Markdown、文档质量、计划生命周期或收口规则。组已就绪时，将所选规则的 `logical_path` 和 `sha256` 交给现有分页器，要求它实际读取共享规则：
+- From `standards.assets`, select the requirements Markdown, document quality, plan lifecycle or closeout rules needed now. If the group is ready, pass the selected rule's `logical_path` and `sha256` to the existing pager and require it to read the shared rule:
 
   ```text
   bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/documents/context_read.py "<logical_path>" --expect-sha256 "<sha256>" --require-shared-rule
   ```
 
-  用原有标题、范围及续页参数选择适用正文，需要全文时读完。返回的 `path` 表示本页实际打开的版本化共享文件；遇到相对 Markdown 链接时，以 `logical_path` 对应的原包 `source_path` 和实际章节为锚。链接指向包内其它材料时继续按该材料原有读取入口和要求执行。只读实例未发现共享组时，使用同一逻辑路径及摘要调用分页器，省去 `--require-shared-rule`。
-- 获准新建且确需模板时，单独定位 `document-resources locate templates`，缺少时由 PM 准备 `document-resources provision templates`。从 `templates.assets` 取所需 PROJECT.md、PLAN.md、ARCHITECTURE.md 或 STANDARDS.md 的 `path` 作为起点。只在所选项目适配器及当前任务授权的位置落稿，按项目事实填写并保留项目内相对链接。已有文档沿原路径维护。
+  Use the existing heading, range and continuation parameters to select the applicable text. Complete any required full read. The returned `path` identifies the physical, versioned shared file opened for this page. Resolve relative Markdown links against the packaged `source_path` corresponding to its `logical_path` and the actual section. Follow each linked packaged resource's own reading entry and requirements. If a read-only instance finds no shared group, call the pager with the same logical path and digest and omit `--require-shared-rule`.
+- When a new document is authorized and needs a template, separately run `document-resources locate templates`. If missing, the PM prepares the group with `document-resources provision templates`. Take the needed PROJECT.md, PLAN.md, ARCHITECTURE.md or STANDARDS.md `path` from `templates.assets` as the starting point. Write only at a location authorized by the selected project adapter and current task. Fill it with project facts and retain project-relative links. Maintain existing documents at their original paths.
 
-## 稳定主题的写法
+<a id="稳定主题的写法"></a>
 
-`templates.assets` 中的 PLAN.md 保留五个普通 Markdown 元信息字段：`主题 ID`、`阶段`、`模块`、`任务等级`、`已验收版本`。每项各填一个当前值。阶段使用 draft／active／paused／completed／cancelled／removed，任务等级为 Full 或 Light；没有已验收基线时版本为 `none`。
+## Write a stable topic
 
-先说明当前可观察的行为及其边界。Full 原稿须有含实质内容的 `## 需求与验收`；用其余节表达实际需要。有已验收行为时，保留 `## 验收结果与当前已交付行为` 和 `## 批准依据与必要证据`，后者用 `批准依据`、`验收证据` 分别定位原始材料。需要恢复时用 `## 当前进展与恢复入口` 记录下一安全动作。只有确有取舍、范围或交互要展开时才单列方案等章节。旧六节稿可继续按原顺序读写，同一主题始终用同一路径。
+PLAN.md in `templates.assets` retains five ordinary Markdown metadata fields: `主题 ID`, `阶段`, `模块`, `任务等级` and `已验收版本`. Give each one current value. The phase is draft, active, paused, completed, cancelled or removed. The task level is Full or Light. Use `none` for the version when there is no accepted baseline.
 
-一个长期事实只维护一份正文。项目内所有 Markdown 引用具体项目文档时，从引用所在文件写可点击的相对链接；指向具体章节必须带真实标题锚点或显式 ID，同页可直接用片段。链接文字说明关系，路径以实际目录为准。以下只示意表达方式，写入项目时须使用实际存在的目标。
+Describe the currently observable behavior and its boundaries first. A Full original must include substantive content under `## 需求与验收`. Use other sections as needed. Where accepted behavior exists, retain `## 验收结果与当前已交付行为` and `## 批准依据与必要证据`. In the latter, use `批准依据` and `验收证据` to locate their respective originals. For recovery, record the next safe action under `## 当前进展与恢复入口`. Separate solution or other sections are useful only for an actual tradeoff, scope or interaction needing explanation. Continue reading and editing legacy six-section drafts in their existing order. Keep the same path for the same topic.
+
+Maintain one authoritative passage per enduring fact. In project Markdown, use clickable links relative to the referring file for specific project documents. For a specific section, link to a real heading anchor or explicit ID. A same-page reference may use just the fragment. Give the link text a meaningful relationship to its target and follow the actual directory layout. The following examples illustrate the writing style. Use existing targets in a project.
 
 ```markdown
 退款资格遵循[订单权限规则](../standards/ORDERS.md#退款资格)。
@@ -53,7 +57,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 保留原订单号的决定依据见[订单标识规则的批准记录](order-identity.md#批准依据与必要证据)。
 ```
 
-目录只负责发现，任务、规范和原型分别保留自己的正文。仅保存实际内容，安装不创建占位需求或空目录。
+The index supports discovery. Tasks, standards and prototypes each retain their own text. Save only actual content. Installation does not create placeholder requirements or empty directories.
 
 For drafting, substantive refinement, save/handoff self-check or the existing QA's plan review, read
 [document quality](../../xy-plan/references/document-quality.md). It supplies section refinement and reader
@@ -87,7 +91,7 @@ recoverability cannot be established, preserve originals and explicitly mark the
 current recovery entry. Do not delete user documents/sole history or add QA reports, ledgers or confirmation
 stages for organization.
 
-按已发生的阶段原位维护同一主题。需求范围明确后写目标、约束与可观察验收。涉及用户取舍时，写明拟议行为、正常状态、异常及后果；用户决定后以其原意更新同一段，注明适用范围和可恢复出处。若选择原型，再关联实际 HTML 页、状态锚点、覆盖的 REQ 及该版批准和依赖指纹。验收后更新已交付行为、已验证的当前做法，以及维护者能找到的源码和测试入口，明确仍未验证的范围。只修正既有间距且长期事实未变时复用现有依据和任务交接，无需新主题、空章节或单独批准日志。
+Update the same topic in place as stages actually occur. Once scope is clear, record the goal, constraints and observable acceptance. For a user tradeoff, state the proposed behavior, normal state, exceptions and consequences. After the user decides, update that passage with the user's intent, applicable scope and recoverable source. If a prototype was selected, link the real HTML page, state anchors, covered REQs, approval for that version and dependency fingerprint. After acceptance, update the delivered behavior, verified current implementation and discoverable source and test entry points. Identify what remains unverified. For an ordinary spacing fix with unchanged long-term facts, reuse existing authority and the task handoff. No new topic, empty section or separate approval log is needed.
 Do not expose raw DAG JSON, YAML, hashes or full Task Packs in normal user feedback.
 
 PM is the sole plan writer. Workers and QA return scoped results/evidence; they do not race on the
@@ -97,31 +101,30 @@ that may never run. File persistence does not imply permission to commit, publis
 The design Agent returns coverage from REQ IDs to concrete prototype pages/actual state anchors in the original
 handoff. PM writes it into this Markdown source, without generating HTML, a separate mapping file or
 prototype QA. Progress, link or presentation-only changes do not automatically reopen requirements approval.
-区分语义变更与文档投影。准备原型前，在既有请求证据或可恢复的版本历史中保全正式批准的原始 Markdown 字节、批准范围及来源。现行主题增补页面链接、进度或代码／测试定位时，旧批准和原型评审仍指向当时的原件。读取历史评审时沿用已登记的不可变快照；需要验证当前来源时仍比较实际规范路径及完整字节，不能以备份替代当前源。若当前稿有变，按既有指纹及等价性规则核实差异，需要新评审时重新捕获当前来源和页。不得把旧摘要改标为新文件的批准，也不能据一次文档投影重开无关业务决定。
+Distinguish a semantic change from a document update. Before preparing a prototype, preserve the formally approved original Markdown bytes, approval scope and source in the existing request evidence or recoverable version history. If the current topic gains page links, progress or code and test locations, old approvals and prototype reviews still refer to their contemporaneous originals. Read historical reviews using their registered immutable snapshots. To verify the current source, compare the actual canonical path and complete bytes. A backup cannot stand in for the current source. If the current draft changed, check the diff under existing fingerprint and equivalence rules. Capture the current source and pages again when a new review is required. Never relabel an old digest as approval for a new file or reopen unrelated business decisions solely because documents were updated.
 
-## 定位现有主题
+<a id="定位现有主题"></a>
 
-已知路径或章节时直接读相关原文。按问题从 PROJECT 的主题目录定位业务能力，从 STANDARDS 的规范目录定位适用规则。长文先看顶层标题，只沿相关分支列子标题，在目标节读直属正文；需要子节时才展开。[标题路径与分页](runtime-records.md#按当前合同读取长文)给出命令示例。目录或任务引用不足以确认原稿时，按稳定主题 ID 查询已选适配器的 `docs.plans`；查到同一主题就原位更新。
-在工作流源码根执行以下命令。
+## Locate an existing topic
+
+Read the relevant original directly when its path or section is known. Locate a business capability in PROJECT's topic directory or an applicable rule in the STANDARDS index. For a long document, inspect top-level headings first. List child headings only along the relevant branch and read the target section's direct text. Expand subsections only as needed. See [heading paths and paging](runtime-records.md#read-long-documents-under-the-current-contract) for commands. If the index or task reference does not identify the original, query the selected adapter's `docs.plans` by stable topic ID. Update a matching topic in place.
+Run the following commands from the workflow source root.
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 lib/validate_project_docs.py \
   --root PROJECT_ROOT --adapter SELECTED_ADAPTER --topic TOPIC_ID [--plan KNOWN_CANDIDATE ...]
 ```
 
-安装插件时复用下文的 `helper`。查询只读取实际 plans 路径下 Git 已跟踪 Markdown 的首个可见 H2 之前的元信息，
-围栏和 HTML 注释中的章节示例不会提前结束查询。
-用 `--plan` 明确加入已知未跟踪稿；项目根无 Git 工作树时，必须显式指定已知候选。未找到只代表本次检索范围。
-若多个文件匹配，或候选页首无法安全判定，先核实原稿再保存。查询只读候选的页首，无需读取 PROJECT、链接目标或候选正文。
+For an installed plugin, use the helper described below. The query reads only header metadata before the first visible H2 of Git-tracked Markdown under the actual plans path. Sample headings in fences and HTML comments do not end the header scan early. Use `--plan` to explicitly include a known untracked draft. If the project root is outside a Git worktree, explicitly name known candidates. No match applies only to this search scope. If several files match or a candidate header cannot be safely interpreted, verify the original before saving. The query reads only candidate headers. It does not need PROJECT, link targets or candidate bodies.
 
-需要判断哪些已知材料引用某个文件，或选中主题引用了哪些来源时，运行只读关系查询。
+Run the read-only relationship query to determine which known materials reference a file or which sources a selected topic references.
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 lib/validate_project_docs.py \
   --root PROJECT_ROOT --adapter SELECTED_ADAPTER --relations TARGET [--source SOURCE] ... [--limit LIMIT]
 ```
 
-目标为项目内普通非隐藏文件。默认检查目标 Markdown 的出链，以及 PROJECT、STANDARDS 直接列出的主题和规范中的一跳入链，旧目录也可使用。显式 `--source` 可将候选限定到最多 64 份已知 Markdown。HTML 等非 Markdown 目标仅检查入链。结果区分目录导航和正文引用，报告来源、行号、章节与链接携带的片段。根据 `sources_read`、`scope_truncated`、`results_truncated` 判断查了哪些资料、候选或显示数量是否截断。`--limit` 默认为 32，可选 1–100。复核影响时沿命中关系核对原文和实际消费者。某范围内无命中只能说明本次查询结果。
+The target must be a non-hidden regular file within the project. By default the query inspects outgoing links from a target Markdown file and one-hop incoming links from topics and standards listed directly in PROJECT and STANDARDS. Legacy directories also work. Supply `--source` to restrict candidates to at most 64 known Markdown files. For non-Markdown targets such as HTML, check incoming links only. Results distinguish index navigation from body references and identify the source, line, section and link fragment. Check `sources_read`, `scope_truncated` and `results_truncated` for actual coverage and truncation of candidates or displayed results. `--limit` defaults to 32 and accepts 1–100. To assess impact, follow matches to their original text and real consumers. Absence of a match applies only to the query scope.
 
 ## Validate the selected saved plan
 
@@ -132,8 +135,7 @@ selected plan(s), not every tool write or every historical plan. From the workfl
 bash lib/python_runtime.sh -B -X utf8 lib/validate_project_docs.py --root PROJECT_ROOT --plan PLAN_PATH [--plan PLAN_PATH ...]
 ```
 
-插件模式先从已加载组件的物理位置确定当前插件根，遵守该根的 `PLUGIN.md`；
-经同一插件的现有 helper 执行，不从业务项目推断插件位置或假定项目含复制的核心：
+In plugin mode, locate the current root from the physical path of the loaded component and follow its `PLUGIN.md`. Run through that plugin's existing helper. Do not infer the plugin location from the business project or assume that project contains a copy of the core:
 
 ```bash
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" \
@@ -141,23 +143,21 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   --root "<absolute-project>" --plan "<plan-path>" [--plan "<plan-path>" ...]
 ```
 
-`--project` 指向真实业务项目的物理绝对目录，`--root` 指向同一项目根；
-每个 `--plan` 选择该根下的计划。helper 校验当前物理插件的源包／载荷摘要并以该项目为 cwd，
-不创建项目桥或 `.agent-workflow/lib`。No config or PROJECT file is required for this independent plan
+Use the physical absolute project directory for `--project` and the same root for `--root`. Each `--plan` selects a plan under that root. The helper verifies the current physical plugin's source and payload digests and uses the project as its cwd. It does not create a project bridge or `.agent-workflow/lib`. No config or PROJECT file is required for this independent plan
 format check. It checks only selected files and link/path safety, without reading link-target bodies,
 scanning unselected plans or using the network. Explicit selection must not silently skip a new plan missing
 metadata as historical material. The original two-positional-argument mode and its historical recognition
-remain available for their existing callers. 同次选择同一物理文件可去重；若两个不同文件的主题 ID 大小写折叠后相同，校验失败。
+remain available for their existing callers. Deduplicate repeated selection of the same physical file in one call. Validation fails if two distinct files have topic IDs that match after case folding.
 
-有主题或其 PROJECT 目录项的实际变化时，用同一命令加上 `--adapter SELECTED_ADAPTER` 和一个或多个 `--plan PLAN_PATH`，定向核对选中节点与其对应的目录链接、锚点及明确的已验收声明。批准稿仅驻留于持久请求交接时按其实际位置核对内容、读取权限和恢复引用，避免把它注册成业务目录项。原两位置参数命令保留给明确的项目级校验。
+When a topic or its PROJECT directory entry changes, add `--adapter SELECTED_ADAPTER` and one or more `--plan PLAN_PATH` arguments to the same command. Check the selected nodes and their corresponding index links, anchors and explicit acceptance claims. If the approved draft resides only in a durable request handoff, check its content, read permissions and recovery reference at that location. Do not register it as a business topic. Retain the original two-positional-argument command for explicit project-level validation.
 
-普通 Markdown 的链接检查可单独运行。源码根的 `python3` 为 3.11 或更高版本时可用以下命令，也可用仓库的 `bash lib/python_runtime.sh -B -X utf8` 代替 `python3 -B` 选择已有解释器。每个 `--document` 只选择一份本轮改动的项目 Markdown 或需要复核的引用来源，路径相对项目根。安装包使用上文同一 helper，将 `--plan` 换为 `--document`。
+Ordinary Markdown link checks can run separately. At the source root, use the command below when `python3` is 3.11 or newer, or replace `python3 -B` with the repository's `bash lib/python_runtime.sh -B -X utf8` to select an existing interpreter. Each `--document` selects one changed project Markdown file or reference source needing verification, relative to the project root. For an installed package, use the same helper above with `--document` in place of `--plan`.
 
 ```bash
-python3 -B -m lib.validate_project_docs --root PROJECT_ROOT --document PATH [--document OTHER_PATH ...]
+python3 -B -m lib.documents.validate_project_docs --root PROJECT_ROOT --document PATH [--document OTHER_PATH ...]
 ```
 
-移动、重命名或删除文件与标题时，在编辑前按[文件引用关系](#定位现有主题)定位入链，并在已知受影响的项目资料中查找旧路径、文件名与片段。目录以外的来源可显式指定。修复实际引用，再用 `--document` 检查变动页和相关来源；单次一跳查询有范围和数量边界，不能据此推断全项目没有其他入链。
+Before moving, renaming or removing a file or heading, [locate incoming references](#locate-an-existing-topic) and search known affected project material for the old path, filename and fragment. Specify additional sources outside the index explicitly. Repair actual references, then check changed pages and relevant sources with `--document`. A one-hop query has scope and count limits. It cannot establish that the entire project has no other incoming links.
 
 Return format failures to PM for in-place correction under the same scope, with actual command/exit/log
 evidence; do not dispatch from a malformed selected Full plan. A successful check proves only its format/path
@@ -256,9 +256,7 @@ For isolated functional units, also follow [worktree delivery](worktree-delivery
 root/base/head and pending-merge recovery facts in this same plan. Reopen existing worktrees by verified
 identity, not by recreating completed tasks; a waiting merge is not a completed main-branch delivery.
 
-恢复时复用同一实例中版本和范围仍匹配的资料。只缺下一步时，先定位当前主题的 `当前进展与恢复入口`
-及阶段字段。对批准范围、已交付行为或证据另有疑问时，再展开相应原文和必要引用。主题路径未知时按
-[定位现有主题](#定位现有主题)查找，并对照当前文件、原对话和任务状态核实。
+On recovery, reuse material in the same instance that still matches version and scope. If only the next step is missing, locate the current topic's `当前进展与恢复入口` and phase field first. For a question about approved scope, delivered behavior or evidence, open the corresponding original passage and necessary references. If the topic path is unknown, [locate the existing topic](#locate-an-existing-topic) and verify against current files, the original conversation and task state.
 
 Treat recorded completion and approval as evidence to verify, not as self-executing authorization.
 Reuse completed work whose scope/artifacts/evidence remain valid; recheck or rework only affected or
@@ -275,10 +273,10 @@ carrier of outstanding decisions or work. Report the smallest missing approval o
 
 ## Closeout and document boundaries
 
-- PROJECT 的 `## 主题目录` 每个现行主题只列一次，普通链接表示可查阅。新目录中，行首以“已验收：”标记的条目（如 `- 已验收：[主题](相对路径)`）才作已验收声明。旧 `## 当前已验收基线` 及主题目录之外的原有主题链接继续适用既有基线检查。已完成或取消且没有已验收基线的历史稿、已移除主题留在原址，撤下当前目录链接。声明须能追溯到同一主题的真实版本、交付行为及批准与验收原件。围栏示例和 HTML 注释不构成索引项。
-- 本轮仅修改发生变化的条款。Full 经当前集成 QA PASS、Light 经必要验证及选定审查验收后，再更新已验收行为和必要目录声明。进行中、暂停或取消仍保留上次已验收基线；`completed` 自身不能证明交付。没有长期事实变化时，只完成请求交接。
-- 已批准计划、实际进展与阻塞可以先写入原主题，保留上次验收的版本、日期和证据。Full 单树请求在既有 QA 范围冻结步骤选定本轮应写回的原主题，经当前独立 QA PASS 后登记同一主题，收口以有效登记为准。见[QA 后登记已验收事实](closeout.md#qa-后登记已验收事实)。
-- 当实际代码结构变化时，开发 Agent 在既有交接列出入口、模块或依赖的实际变动与源码位置，本轮已有 QA 独立核对。PM 据验收结果在 `docs/ARCHITECTURE.md` 原节更新当前结构，首次确需记录才创建。PROJECT 在项目简介处、主题目录之前链接该文件一次；业务主题需要结构依据时链接具体架构章节。初始化和无结构变化的任务无需创建架构文件或空链接。
+- List each current topic once under PROJECT's `## 主题目录`. An ordinary link means the topic is available to read. In the new directory, only a line starting with “已验收：”, such as `- 已验收：[主题](相对路径)`, makes an acceptance claim. The legacy `## 当前已验收基线` and existing topic links outside the topic directory retain their previous baseline checks. Keep completed or cancelled historical drafts without an accepted baseline, and removed topics, at their original locations and remove their current directory links. Every claim must trace to the same topic's real version, delivered behavior and original approval and acceptance evidence. Fenced examples and HTML comments are not index entries.
+- Change only clauses affected by this iteration. Update accepted behavior and necessary directory claims after current integration QA PASS for Full, or after required verification and any selected acceptance review for Light. Retain the last accepted baseline during work, pause or cancellation. `completed` alone does not prove delivery. If no enduring fact changes, complete only the request handoff.
+- Approved plans, actual progress and blockers may be recorded in the original topic before acceptance. Retain the last accepted version, date and evidence. For single-tree Full requests, the PM selects original topics to update in the existing QA scope freeze, then registers those same topics after current independent QA PASS. Closeout requires valid registration. See [recording accepted facts after QA](closeout.md#record-accepted-facts-after-qa).
+- When code structure actually changes, the developer identifies changed entry points, modules or dependencies and their source locations in the existing handoff. This round's QA independently verifies them. Based on acceptance, the PM updates the existing section of `docs/ARCHITECTURE.md` and creates the document only when it is first needed. PROJECT links to it once in the project introduction before the topic directory. Business topics needing structural evidence link to the specific architecture section. Initialization and tasks without structural changes need no architecture file or empty link.
 - Mark accepted deletion as removed in the same source, retaining necessary dates, reason, replacement and
   history. Remove its current index entry; do not rename it or create a feature/ADR document.
 - Unindexed old execution drafts retain historical boundaries. Do not auto-index by completed, bulk-edit

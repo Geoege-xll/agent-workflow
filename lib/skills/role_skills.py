@@ -3,11 +3,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
-
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from product.command_identity import load_identity
 
 
 IMPLEMENTER_ROLES = frozenset({
@@ -18,11 +13,10 @@ IMPLEMENTER_ROLES = frozenset({
 CORE_SKILLS = frozenset({
     "xy-build-verify", "xy-project-memory", "xy-plan", "xy-prototype-verify", "xy-qa-review",
     "xy-workflow", "xy-code-standards", "xy-ui-design", "xy-web-guidance", "xy-apple-guidance",
-    "xy-mobile-ui",
+    "xy-mobile-ui", "xy-task-assessment",
 })
-COMMAND_IDENTITY = load_identity(Path(__file__).resolve().parents[2])
-SELECTED_SKILL_ALIASES = {public: canonical for public, canonical in COMMAND_IDENTITY["skill_aliases"].items()
-                          if canonical != "agent-config"}
+# 工作流当前分发的精选技能。独立配置组件的冻结发行身份有自己的生命周期。
+SELECTED_SKILL_ALIASES = {"xy-impeccable": "impeccable", "xy-playwright": "playwright-cli"}
 SELECTED_SKILLS = frozenset(SELECTED_SKILL_ALIASES)
 
 ROLE_SKILLS = {
@@ -34,11 +28,8 @@ ROLE_SKILLS = {
     # QA 保持唯一审查入口，代码/UI 方法由实际审查面选择，不能无条件预载全文。
     "xy-qa": ("xy-qa-review",),
 }
-CLAUDE_ROLE_SKILLS = dict(ROLE_SKILLS)
-ANTIGRAVITY_ROLE_SKILLS = {
-    role: tuple(f"skills/{skill}" for skill in skills)
-    for role, skills in ROLE_SKILLS.items()
-}
+
+
 def main(arguments: list[str] | None = None) -> int:
     """Codex 的 Shell 生成器只读取名称；所有激活与模式仍由原角色合同决定。"""
     arguments = sys.argv[1:] if arguments is None else arguments

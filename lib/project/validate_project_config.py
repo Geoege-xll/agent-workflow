@@ -11,7 +11,6 @@ if not __package__:
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -23,24 +22,14 @@ from pathlib import PurePosixPath
 # a freshly copied pack that has no bytecode cache yet.
 sys.dont_write_bytecode = True
 
-try:
-    from lib.worktree_policy import WorktreePolicyError, settings as worktree_settings
-    from lib.project.project_discovery import (
-        DiscoveryError,
-        DiscoveryOverrides,
-        ModuleOverride,
-        ProjectProfile,
-        discover_project,
-    )
-except ImportError:
-    from lib.worktree_policy import WorktreePolicyError, settings as worktree_settings
-    from lib.project.project_discovery import (  # type: ignore[no-redef]
-        DiscoveryError,
-        DiscoveryOverrides,
-        ModuleOverride,
-        ProjectProfile,
-        discover_project,
-    )
+from lib.delivery.worktree_policy import WorktreePolicyError, settings as worktree_settings
+from lib.project.project_discovery import (
+    DiscoveryError,
+    DiscoveryOverrides,
+    ModuleOverride,
+    ProjectProfile,
+    discover_project,
+)
 
 
 POSITIVE_ORCHESTRATION_KEYS = {

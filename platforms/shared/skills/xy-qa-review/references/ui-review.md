@@ -3,7 +3,7 @@
 Read this branch only for production UI or design-standard work. For `standards_only`, use the
 design-standard checks below; do not activate production-page/prototype checks without that scope.
 
-先核对下列共享投影与权限约束，再对每个生产 Writer 阅读其路线、实际运行端证据和通用取证边界；设计规范变更另核对规范差异。
+First check the shared projections and permission boundaries below. For each production Writer, follow its route, evidence from its actual runtime and the general evidence boundaries. For design standards changes, also inspect the standards diff.
 
 The request QA task remains read-only and may use `surface_kind: non_ui`; its audit surfaces still
 include both UI and accessibility when production UI is in scope. Consume every entry in
@@ -108,14 +108,9 @@ waive a gate or request prototype synchronization merely to restore an obsolete 
    invented decision, production defect, accessibility failure, or standards violation is FAIL.
    Otherwise QA may return PASS, permitting controlled-document projection and PM commit assessment.
 
-## 实际运行端证据
+## Evidence from the actual runtime
 
-根据当前生产 Writer 投影和项目实际运行端，复用仍有效的构建、测试与运行证据，核对受影响的
-界面、交互状态和无障碍行为。iOS、iPadOS、macOS 和 Android 原生页面使用项目对应的设备、
-模拟器或原生应用已有证据；微信小程序使用微信开发者工具、其模拟器或微信客户端的相应证据。
-生产 Web 的实际浏览器缺口按[共用 Web 验证规则](../../xy-build-verify/references/web-browser-verification.md)
-处理；混合界面只在实际受影响的宿主与网页边界分别核对。无法在当前只读权限下补齐必须证据时，
-向 PM 报告具体缺口，由有权限的原 Writer 补证。
+For the current production Writer projection and actual project runtime, reuse valid build, test and execution evidence and check affected UI, interaction states and accessibility behavior. For native iOS, iPadOS, macOS and Android pages, use existing evidence from the corresponding device, simulator or native app. For WeChat Mini Programs, use relevant Developer Tools, simulator or WeChat client evidence. Follow the [shared Web verification policy](../../xy-build-verify/references/web-browser-verification.md) for actual production browser gaps. For hybrid surfaces, check each host/Web boundary only where affected. Return mandatory evidence gaps beyond read-only authority to the PM for the original authorized Writer to fill.
 
 ## Design-standard and artifact boundaries
 
@@ -127,7 +122,7 @@ proof of completed migration. For `standards_only`, audit normative text and app
 without demanding HTML, prototype verification or browser evidence. With production changes, audit
 against the adopted scope-specific rules; self-authored weakening cannot convert a defect into PASS.
 
-## 通用取证边界
+## General evidence boundaries
 
 Material divergence from an approved required-prototype page or frozen UI-Conformance authority is
 FAIL. Only PM may dispatch rework, reopen the scoped visual gate or upgrade the design-change route.

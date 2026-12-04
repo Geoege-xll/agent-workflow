@@ -6,21 +6,23 @@
 
 ## 权威与职责
 
-三个宿主用英文发现和选择插件能力。自维护 Skill、插件和原生 Agent 的 `description` 以及宿主展示的短描述均使用英文，并写清用途和触发边界。修改权威源后检查实际发行包中的投影。界面及用户文档使用各自面向的语言。
+三个宿主用英文发现和执行插件能力。自维护 Skill 的正文与引用规则、角色指令、Hook 注入提示、构建器生成的启动说明、任务包及 helper 返回给 PM 或子 Agent 的执行提示，以及用于发现的 `description` 和短描述均使用英文。验收从实际发行 ZIP 读取这些内容，覆盖正文和投影。安装手册、面向用户的界面和答复沿用读者语言；机器解析的固定标记、用户原话与需逐字生成的中文模板保留原文。[角色语言合同](../product/AGENT_SCHEMA.md)
 
 | 路径 | 职责 |
 | --- | --- |
 | `product/WORKFLOW.md` | 工作流唯一产品权威：Light/Full、确认、调度、所有权、QA 与收口 |
+| `product/` | 三端随包交付的流程、数据约定、约束、角色元数据、命令身份与版本 |
 | `roles/xy-*.md` | 角色职责、技术边界与权限 |
 | `platforms/shared/skills/` | 内部公共 Skill、条件适配与按需 references |
-| `product/command_identity.json`、`product/command_identity.py` | 公开命名的唯一数据定义及标准库校验；两个独立产品按原字节交付 |
+| `product/command_identity.json`、`product/command_identity.py` | 两个独立产品采用的冻结安装身份及其完整性校验 |
+| `lib/skills/role_skills.py` | 工作流当前发现的核心 Skill、精选别名与 Worker 预载范围 |
 | `third_party/selected-skills.lock.json`、`third_party/selected-skills/` | 精选上游固定来源、完整文件与许可清单及原版资源；不混入本地流程修改 |
 | `lib/skills/selected_skills.py` | 精选资源完整性、安全读取和候选归档校验的公共实现 |
 | `lib/skills/playwright_runtime.py` | 固定 Playwright CLI、Node／浏览器环境与命名会话执行；不拥有 PM 流程 |
-| `platforms/codex/`、`platforms/claude/`、`platforms/antigravity/` | 原生宿主资源和平台细则 |
-| `plugins/` | 官方清单、入口、精确资源解析、项目引导与维护薄启动器 |
+| `platforms/codex/`、`platforms/claude/`、`platforms/antigravity/` | 各宿主的原生清单模板、Hook、角色上下文、接入说明和构建映射 |
+| `plugins/` | 三端共用的插件入口、资源解析、项目引导与维护启动器 |
 | `plugins/maintenance/skills/` | 独立的 xy-config 维护 Skill，不加入核心业务 Skill 或 Worker 预载 |
-| `lib/` | 插件使用的原有任务图、持续接单、准入与结算、文档和交付 helper；以构建白名单确定实际载荷 |
+| `lib/` | 根层保留已发布入口。任务图、派发、结算与 QA 在 `lib/harness/`，共用读取与来源校验在 `lib/runtime/`。按[运行时入口与实现](ARCHITECTURE.md#运行时入口与实现)定位其余职责 |
 | `templates/` | 项目适配器、主题 Markdown 与通用原型模板 |
 | `native_config/` | 独立发现、读取、校验、预览、保存、恢复和诊断核心，以及 HTTP、网页、脚本、可选 MCP |
 | `packaging/build_plugin.py` | 三宿主插件及完整本地市场来源包 |
@@ -36,6 +38,8 @@
 调用偏好的唯一只读合同源是 `native_config/preference_contract.py`，纯标准库且不导入服务。插件构建逐字节投影为 `plugins/dispatch_preferences.py` 并记录来源摘要，`source_pack.py dispatch-preferences` 校验出处后调用；源包开发运行原文件。两边共用固定宿主根、版本化格式与字段解析，不手写第二份验证逻辑，也不恢复只支持固定七角色的旧管理器。目录发现、偏好预览和保存仍由独立核心持有，UI 不直接写文件。
 
 仓库只维护 3.x 插件和独立的 Native Agent Config。旧中央运行时、TUI 和安装器的实现可从 Git 历史查阅。四份早期插件记录在 `docs/archive/`，当前计划保存在 `docs/plans/`。
+
+维护任务图时，从 [Harness 图模型](../lib/harness/task_graph/model.py)和[快照校验](../lib/harness/task_graph/snapshot.py)进入。修改持久池先核对[索引事务](../lib/harness/dispatch/pool_index.py)的锁顺序，用现有[任务池回归](../tests/harness/dispatch/test_task_pool.py)验证中断恢复，用[结算回归](../tests/harness/settlement/test_task_settlement.py)验证单槽续派。旧派发导入和命令的使用者可继续经 [lib.dispatch_admission](../lib/dispatch_admission.py) 和[正式 CLI](../lib/dispatch_admission_cli.py)调用。
 
 ## 本地构建
 
@@ -158,13 +162,36 @@ bash scripts/test_workflow.sh current
 
 `prototype` 及继承它的 `current` 包含 `prototype_workspace_runtime`、`prototype_feedback` 与 `prototype_review` 的真实模块，runner 隔离样本和独立 expected 同步维护。runtime 用例消费生产模板，不是业务原型自动化授权。三宿主独立包的 prepare／validate 集成由 `plugin_delivery` 覆盖；浏览器、CLI、静态证据与宿主模型运行分层报告。
 
-测试按职责放在 `tests/workflow/`、`tests/documents/`、`tests/prototype/`、`tests/native_config/` 和 `tests/packaging/`。在 `workflow/` 下，`task_graph/` 放任务图、初始化和记录测试，`dispatch/` 放派发准入和任务池测试，`settlement/` 放任务结算测试，`qa/` 放基础验收、评审目标、规则路由和 QA 交接测试，`integration/` 放跨阶段收口测试。入口自测和共享辅助留在 `tests/`，夹具放在使用方目录。
+测试按职责放在 `tests/harness/`、`tests/documents/`、`tests/prototype/`、`tests/native_config/` 和 `tests/packaging/`。入口自测和共享辅助留在 `tests/`，夹具放在使用方目录。工作流测试可按下表定位。
 
-按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及已登记的 `workflow/` 子目录中的测试。
+| 要验证的行为 | 测试目录 |
+| --- | --- |
+| 项目发现、上下文与项目身份初始化 | [project/](../tests/harness/project/) |
+| 任务图初始化与记录、调度边界、任务修订与撤回 | [task_graph/](../tests/harness/task_graph/) |
+| 派发准入、任务池和 Agent 实例续用 | [dispatch/](../tests/harness/dispatch/) |
+| 任务结算 | [settlement/](../tests/harness/settlement/) |
+| 基础验收、评审目标、规则路由和 QA 交接 | [qa/](../tests/harness/qa/) |
+| Git 工作树交付与原生用量回执 | [delivery/](../tests/harness/delivery/) |
+| 宿主安装、发现、能力与派发回执 | [hosts/](../tests/harness/hosts/) |
+| 运行时、物理资源与精选依赖加载 | [runtime/](../tests/harness/runtime/) |
+| 会话范围、插件工作流与跨阶段收口 | [integration/](../tests/harness/integration/) |
+| 工作流与维护规则、角色、PM 任务评估及共享写入的历史对照 | [contracts/](../tests/harness/contracts/) 与[脱敏场景](../tests/harness/fixtures/task_assessment/) |
 
-在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.workflow.qa.test_qa_handoff`。后者也可写为旧名 `tests.workflow.test_qa_handoff` 或 `tests.test_qa_handoff`。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
+按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及已登记的 `harness/` 子目录中的测试。
+
+在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.harness.project.test_profile_context`。后者也可写为旧名 `tests.workflow.project.test_profile_context`、`tests.workflow.test_profile_context` 或 `tests.test_profile_context`。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
 
 离线包清单、来源 SHA、静态配置和安装发现只证明各自层次。默认 PM、fresh/handoff_only、新 Agent 模型与推理生效、持续接单、同 ID 追加和独立 QA 收口需要对应真实宿主事件。包内 `runtime_verified:false` 不因构建成功自动改为 true。
+
+### 三宿主修复后复测
+
+任何一端修复后，Codex、Claude Code 和 Antigravity 都须更新到用同一份冻结源码构建的最新候选。先收尾或交接活动任务，为三端保留旧候选的回滚点，再按官方插件管理流程或已有的受管流程加载同一候选清单中各自的包。[本地构建与加载](#本地构建) · [官方更新、旧来源与卸载](../plugins/INSTALL.md#更新旧来源与卸载)
+
+正式复测前，逐端清理 `xy-workflow` 已失效且无活动引用的旧测试缓存，以及确认可以回收的本轮临时材料。先核对插件名称、来源、版本、物理路径、登记状态和活动会话引用，确认相关测试会话已退出。停用、卸载与移除来源分别使用官方入口。保留会话及历史、登录、用户配置、原生角色、权限与 Hook 信任、其他插件、回滚材料和验收日志。
+
+逐端记录实际运行的客户端及版本、候选标识、插件加载入口、实际来源或物理根、归档或载荷的 SHA-256、启用与 Hook 等实际生效状态及回滚点。用这些证据与冻结候选清单逐端比对，三端均确认加载正确后再并行复测。任一端不一致或无法精确核验时，该端保持待验，本轮正式三端复测暂停。
+
+每端指定一个原生主会话做连续接单测试。在服务审计仍运行时，用户在同一主会话追加 Web 审计和实施请求，验证主会话保留已有任务范围、独立派发新增工作、后台结算，并在收口时覆盖全部任务。辅助复测优先按测试方向复用已有会话或工作区。若首次加载、权限或配置恢复需要独立初态，或不同复测条件会相互干扰，可按需追加原生测试会话或工作区。记录各测试会话的验证对象、会话 ID 和实测结果。追加时同时记录原因，新增工作区时一并记录工作区标识。跨候选仅在宿主证据确认该会话实际加载新候选、任务状态及其归属清楚时复用，否则只替换受影响的测试会话。源码回归可独立用于定位。旧日志留作历史对照，本轮验收以该候选上新取得的宿主证据为准。
 
 历史宿主安装、模型运行、失败及未验证范围在[原生验收记录](archive/plugin-v3-native-acceptance.md)和[发行主题](plans/stable-product-release.md)中按实际版本保留。插件与独立组件的版本号分别管理，历史单项成功不能扩大为新版本实际运行通过。Windows 暂停，活动任务跨插件更新自动保留协议尚未实现，更新前先收尾或交接。
 
@@ -186,4 +213,4 @@ bash scripts/test_workflow.sh current
 
 旧渠道与旧计划执行记录可从 Git 追溯。当前导航不保留退役 TUI、中央运行时或旧同步说明；有效的确认、PM 调度、原型、QA、交付、主题文档与 notes 归属要求已归入使用手册和文档指南，执行权威仍由产品与 Skill 源维护。
 
-命令身份统一由 `product/command_identity.json` 管理，加载器严格拒绝未知字段、修改身份、重复键或不安全来源；两个独立产品原样投影并记录摘要。配置业务不导入工作流服务，构建器只负责封闭标准库载荷与同源投影。组件状态以真实 `plugins/maintenance/component.json` 为准；正式候选先从实际独立 ZIP 生成空 URL 的 unpublished 描述，经成功 CI、真实发布与下载核验后才更新为 published。
+两个独立产品按原字节交付 `product/command_identity.json`，由加载器核对冻结身份。该文件包含配套组件发行时的别名快照。工作流当前提供的精选入口由 `lib/skills/role_skills.py` 决定，打包时逐项核对实际适配器。配置业务不导入工作流服务。组件状态以 `plugins/maintenance/component.json` 为准；正式候选先从实际独立 ZIP 生成 unpublished 描述，经成功 CI、真实发布与下载核验后才更新为 published。

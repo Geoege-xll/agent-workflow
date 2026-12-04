@@ -7,10 +7,7 @@ description: Accept build-verified request-scoped implementation using native co
 
 # xy-qa-review
 
-相对链接用于已发现的 Skill 内导航。通过插件的 `source_pack.py resource` 定位或以 `helper`
-调用 `lib/documents/context_read.py` 分页时，从已验证的插件包读取，使用包内规范路径，例如
-`platforms/shared/skills/xy-qa-review/references/inputs.md`。跨 Skill 引用使用目标 Skill
-在 `platforms/shared/skills/` 下的规范路径。
+Relative links navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as `platforms/shared/skills/xy-qa-review/references/inputs.md`. For another Skill, use its canonical path under `platforms/shared/skills/`.
 
 Use the latest complete PM-issued scope and acceptance. A saved plan helps recover an actual gap;
 it is not approval or completion evidence. Acknowledge scope replacements before returning a result,
@@ -63,7 +60,7 @@ qa_review_policy:
   findings_or_fail_do_not_trigger_fallback: true
 ```
 
-先读当前宿主 `platforms/<host>/references/pm-integration.md` 的「Native review method」。如果交互入口会再派 Agent，继续核对同一 Reviewer 能否使用已有权限的前台入口。能前台运行后，仍须按[核对原生审查目标](references/inputs.md#核对原生审查目标)确认它实际会读到的差异与 PM 冻结的本次差异一致，并保留现行模型、推理力度和只读权限。
+First read “Native review method” in the current host’s `platforms/<host>/references/pm-integration.md`. If the interactive entry would delegate to another Agent, check whether the same Reviewer can use an authorized foreground entry. Before using it, [verify the native review target](references/inputs.md#verify-the-native-review-target): confirm that the diff it will actually read matches the PM’s frozen request diff and retain the current model, reasoning effort and read-only permissions.
 
 Otherwise select at most one host-exposed installed Skill proven code-review capable, read-only,
 request-scoped and non-recursive. Do not scan personal Skill directories. The installed
@@ -77,35 +74,32 @@ unavailability in `review_method`; findings, disagreement and FAIL require PM-ow
 not another method or reviewer. Reject mutated/unbound output and return any workspace change to PM;
 do not silently restore files or accept stale evidence before continuing.
 
-原生审查成功返回且范围核对通过后，同一 Reviewer 核实发现的源码和证据，只补尚未覆盖的需求、规范、集成或专项验收。原生结果为零条发现时也要核对这些验收项。保留原生结果引用，避免并行或事后重做整轮通用审查。
+After a successful native review and scope check, the same Reviewer verifies findings against source and evidence and fills only uncovered requirements, standards, integration or specialist acceptance. Check these items even when native review returns zero findings. Retain a reference to the native result. Do not repeat the whole general review in parallel or afterward.
 
 `review-swarm` is an explicit high-risk escalation, never automatic fallback.
 `review-and-simplify-changes` is allowed only in `review-only` mode for an explicitly requested
-maintainability audit. Both must not enter the ordinary fallback chain. Grill Me, feedback handling and bug
+maintainability audit. Both must not enter the ordinary fallback chain. Feedback handling and bug
 investigation are not code-review methods.
 
-### 按验收项取证
+### Gather evidence by acceptance criterion
 
-完整读取当前任务包。先用验收项、每个固定变更路径及其受影响调用方、声明的审计面，独立确定要核对的规则和证据。以包内 `rule_ids`、`sections_or_queries` 和既有索引为起点，同时检查实际变更可能触发的漏派规则。按[输入约定](references/inputs.md)中的「Inputs」「当前包与范围」绑定身份与依据，依[实现验收](references/implementation-acceptance.md)中的「Scope, source and verification」「Independent standards coverage」核对固定范围、验证及规则；其余按适用条件展开。
+Read the complete current Task Pack. Independently identify required rules and evidence from acceptance criteria, every pinned changed path, its affected callers and declared audit surfaces. Start with `rule_ids`, `sections_or_queries` and existing indexes, and check for applicable rules the pack omitted. Bind identity and authority using “Inputs” and “Current pack and scope” in the [input contract](references/inputs.md). Check pinned scope, verification and rules under “Scope, source and verification” and “Independent standards coverage” in [implementation acceptance](references/implementation-acceptance.md). Expand other sections when their conditions apply.
 
-| 当前要判断什么 | 从哪里取证 |
+| Question under review | Evidence source |
 | --- | --- |
-| 行为、错误处理、构建或回归 | 实际差异、调用方、原 Writer 的命令及完整日志引用；按[工程规范入口](../xy-code-standards/SKILL.md#read-only-review-and-evidence) 定位原规则 |
-| 生产 UI 或设计规范变更 | [UI 验收](references/ui-review.md)中各 Writer 实际路线、运行端与无障碍证据；从[设计规范入口](../xy-ui-design/SKILL.md#生产实现与-qa-只读入口)直接定位适用条款 |
-| 计划本身或计划编写规则属于验收对象 | [读者检查](../xy-plan/references/document-quality.md#在现有自查与唯一-qa-中检查读者理解)与被审修订。仅作功能依据的长期计划按当前批准项、锚点和指纹取证 |
-| 宿主调用或回执存在缺口 | 只定位当前宿主 `pm-integration.md` 中所选方法的调用段，或输入约定中的当前宿主回执段 |
+| Behavior, error handling, build or regression | Actual diff, callers, original Writer commands and complete log references. Locate the original rules through the [engineering standards entry](../xy-code-standards/SKILL.md#read-only-review-and-evidence) |
+| Production UI or changed design standards | Each Writer’s actual route, runtime and accessibility evidence under [UI acceptance](references/ui-review.md). Locate applicable clauses through the [design standards entry](../xy-ui-design/SKILL.md#production-implementation-and-read-only-qa) |
+| Plan or plan-authoring rules under review | The [reader comprehension check](../xy-plan/references/document-quality.md#check-what-a-reader-can-establish) and reviewed revision. For durable plans used only as feature authority, use the currently approved items, anchors and fingerprints |
+| Missing host invocation or receipt evidence | Locate only the selected invocation section in the current host’s `pm-integration.md` or the current host receipt section in the input contract |
 
-长文件或相近实现依[源码取证示例](references/implementation-acceptance.md#按符号和行段核对源码)先定位符号，再逐个读取命中处、受影响调用方和必要行段。规则按同版原文展开条件、例外及依赖，未命中时核对相邻章节和实际入口。全文合同仍须连续读完。每批结论依[分批取证](references/inputs.md#分批取证)保留证据与待查项。
+For long files or similar implementations, follow the [source evidence example](references/implementation-acceptance.md#inspect-source-by-symbol-and-line-range). Locate symbols first, then read each match, affected caller and necessary range. Expand applicable rules from the same source version, including conditions, exceptions and dependencies. Check neighboring sections and actual entry points for missing matches. Read full-contract sources consecutively to completion. Preserve evidence and outstanding checks for each [evidence batch](references/inputs.md#gather-evidence-in-batches).
 
-本轮计划确属审查对象时，复用[计划生命周期](../xy-workflow/references/plan-lifecycle.md)中适用的已有校验，向 PM 交回范围歧义、状态冲突或缺失依据。若声称已验收，核对原始批准、实际行为和验收证据。目录收录或格式校验均不能产生批准或 PASS，沿用同一 Reviewer 和既有业务确认。
+When the plan itself is under review, reuse applicable existing checks from the [plan lifecycle](../xy-workflow/references/plan-lifecycle.md). Return scope ambiguity, conflicting status or missing authority to the PM. For acceptance claims, verify original approval, actual behavior and acceptance evidence. Directory inclusion or format validation cannot grant approval or PASS. Retain the same Reviewer and existing business confirmation.
 
 <!-- workflow-contract: references/inputs.md -->
 <!-- workflow-contract: references/implementation-acceptance.md -->
 
-审查生产 UI 或设计规范时，读取 [UI 审查分支](references/ui-review.md)。生产 UI 逐项使用 QA 包
-中 `reviewed_ui_changes` 的生产 Writer 投影，并按实际运行端核对界面与无障碍证据。仅
-`prototype_policy: required` 触发原型静态身份复核、设计交接及页内契约审查；其余生产分支
-按本轮冻结依据核对生产行为，无须复读旧原型。
+For production UI or changed design standards, read [UI review](references/ui-review.md). Review each production Writer projection in the QA pack’s `reviewed_ui_changes` and check UI and accessibility evidence from the actual runtime. Only `prototype_policy: required` triggers static prototype identity verification, design handoff and in-page contract review. For other production branches, check production behavior against this round’s frozen authority without rereading old prototypes.
 
 <!-- workflow-contract: references/ui-review.md -->
 
@@ -150,5 +144,4 @@ identities or old-pack PASS are rejected. The same Reviewer checks rework deltas
 pack. Stop after valid PASS; close natively or retire after PM accepts evidence and the necessary feedback
 window ends. Retirement does not prove physical erasure or lock release.
 
-同一次授权调用支持结构化输出时，按[原生提取](references/inputs.md#原生结构化交接)取得最终回执。
-普通后台 Reviewer 无此输出时，只通过原交接提交自己已完成的判定和证据，由 PM 按[固定回执构造](references/inputs.md#固定回执构造)组装。已有完整 schema 2 回执可直接校验。未完成的批次继续待验。
+When the same authorized invocation supports structured output, obtain the final receipt through [native structured handoff](references/inputs.md#native-structured-handoff). An ordinary background Reviewer without this output sends only its own completed judgments and evidence through the original handoff. The PM assembles them under [fixed receipt construction](references/inputs.md#fixed-receipt-construction). Validate an existing complete schema 2 receipt directly. Unfinished batches remain pending.

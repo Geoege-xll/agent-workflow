@@ -38,7 +38,7 @@ Claude 项目范围写 .claude/settings.local.json，明确仅本机当前项目
 
 实现基线：29cdecf22e164f4bb46553d22564d6c6e818d0e5；分支：codex/project-workflow-activation。源码候选已获唯一独立 QA 最终 PASS，尚未合并、推送、发布或安装。核心 65 项、网页 6 项、独立包 5 项及其余直接调用者 53 项已分段通过，真实浏览器与包外恢复亦已执行；首次沙箱及驱动失败原日志保留。首轮 QA-RECOVERY-001/P2 已由原核心／打包作者修复：命令本身保留同一配置与状态根，新增两项精准核心检查和一项包恢复检查通过；同一 Reviewer 复用未变结论并关闭该问题，不建立第二轮全套审查。
 
-后续恢复入口为本分支源码、同一主题和 `dist/evidence/workflow-project-activation/` 的完整证据。三作者使用 fresh／handoff_only 原生实例，唯一 Reviewer 为 `/root/activation_qa`；未复制 PM 或兄弟会话。测试浏览器及包外自有服务均已关闭，不把安装文件或保存回执当作宿主新会话已运行。临时执行路径不是持久恢复前置，不重新派发本轮已完成任务。
+后续恢复入口为本分支源码、同一主题和 `dist/archive/pre-3.1.6/workflow-project-activation/` 的完整证据。三作者使用 fresh／handoff_only 原生实例，唯一 Reviewer 为 `/root/activation_qa`；未复制 PM 或兄弟会话。测试浏览器及包外自有服务均已关闭，不把安装文件或保存回执当作宿主新会话已运行。临时执行路径不是持久恢复前置，不重新派发本轮已完成任务。
 
 完整任务包、初审失败／最终交接、固定审查输入、原始成功／失败日志和真实候选保存在上述私有持久目录，不纳入 Git 或公开发布。初审原件保留 initial- 前缀；review-graph.json 是最终审查输入，graph.json 是收口后的原任务快照，都不是后续新任务的调度源。原包／日志中的临时绝对路径已退役：同名原字节文件在本持久目录解析，审查输入图映射到 review-graph.json，保持包与交接 SHA 不变。author-verification.json 明确是 PM 对实际收到的原生作者交接的命令／退出码投影，与原始日志并列，不冒充执行器 stdout。独立工具候选为 0.1.0-alpha.4；现有插件 descriptor 仍指向已发布的 0.1.0-alpha.3，发行和本机升级另行执行。
 

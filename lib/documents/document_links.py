@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from functools import lru_cache
 from html import unescape
 from html.parser import HTMLParser
@@ -14,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from lib.documents.markdown_headings import iter_visible_lines, markdown_anchors, visible_markdown_lines
 from lib.documents.markdown_links import document_links, prose_lines, without_html_blocks
-from lib.documents.safe_documents import snapshot
+from lib.documents.safe_documents import identity, snapshot
 
 
 _QUOTE = re.compile(r"^(?: {0,3}>[ \t]?)+")
@@ -152,7 +153,7 @@ def _check_links(root, source, body, read_anchors, references, *, html_only=Fals
             if address.path:
                 target = local_target(root, source, address.path, inspect_only=True, allow_spaces=True)
             if on_target is not None:
-                on_target(target, claimed_sha, bool(address.path))
+                target = on_target(target, claimed_sha, bool(address.path))
             if not address.fragment or target.suffix.lower() not in {".md", *HTML_SUFFIXES} or target.is_dir():
                 continue
             fragment = unquote(address.fragment, errors="strict")
@@ -187,26 +188,55 @@ def _projection_references(body):
         yield number, link, claim[1] if claim else None
 
 
-def projection_link_errors(root: Path, documents: dict[Path, tuple[str, str]], digest_file, *,
+@dataclass(frozen=True)
+class ProjectionDocument:
+    before: str
+    after: str
+    file_identity: tuple[int, ...]
+
+
+def projection_link_errors(root: Path, documents: dict[Path, ProjectionDocument], digest_file, *,
                            acceptance_lines: dict[Path, tuple[int | None, int]]) -> list[str]:
     """检查验收行采用的全部引用、其他增量及直接 Markdown 证据；保留旧验收引用的去向。"""
     targets = set()
     errors = []
-    read_anchors = lru_cache(maxsize=32)(target_anchors)
+    projected_paths = {}
+    for path, document in documents.items():
+        existing = projected_paths.get(document.file_identity)
+        if existing is not None and documents[existing].after != document.after:
+            return [f"{path.relative_to(root)}: 同一文件的候选后像不一致"]
+        projected_paths[document.file_identity] = path
+
+    @lru_cache(maxsize=32)
+    def read_anchors(target: Path) -> set[str]:
+        # 跨文件片段也使用同批已核对的 Markdown 后像，避免混用两个版本。
+        if target.suffix.lower() == ".md" and target in documents:
+            return markdown_anchors(documents[target].after)
+        return target_anchors(target)
 
     def check_target(target, claimed_sha, has_path):
+        if has_path and target.suffix.lower() == ".md":
+            # 路径已通过项目内及节点安全检查。只匹配实际快照身份，避免把同名的不同文件当作后像。
+            observed_identity = identity(target.lstat())
+            document = documents.get(target)
+            if document is not None and document.file_identity != observed_identity:
+                raise ValueError(f"链接核验期间候选文档变化：{target.relative_to(root)}")
+            target = projected_paths.get(observed_identity, target)
         if claimed_sha is not None:
             if not has_path or not re.fullmatch(r"[0-9a-fA-F]{64}", claimed_sha) or not target.is_file():
                 raise ValueError("SHA256 声明须绑定普通文件和 64 位十六进制摘要")
             if digest_file(target) != claimed_sha.lower():
                 raise ValueError("SHA256 与链接文件的实际字节不符")
+        return target
 
     def collect_target(target, claimed_sha, has_path):
-        check_target(target, claimed_sha, has_path)
+        target = check_target(target, claimed_sha, has_path)
         if has_path and target.suffix.lower() == ".md" and target.is_file():
             targets.add(target)
+        return target
 
-    for source, (before, after) in documents.items():
+    for source, document in documents.items():
+        before, after = document.before, document.after
         old_line, new_line = acceptance_lines.get(source, (None, None))
         old_statement = before.splitlines()[old_line - 1] if old_line is not None else None
         after_lines = after.splitlines()
@@ -218,12 +248,12 @@ def projection_link_errors(root: Path, documents: dict[Path, tuple[str, str]], d
                 historical_targets.add(link.raw)
         current = []
         for number, link, sha in _projection_references(after):
-            identity = (link.raw, link.label, sha)
+            reference = (link.raw, link.label, sha)
             # 本轮验收行即使沿用原链接也须验证实际文件；其它行只查增量，以保留历史快照。
-            if number == new_line or not previous[identity]:
+            if number == new_line or not previous[reference]:
                 current.append((number, link, sha))
-            if previous[identity]:
-                previous[identity] -= 1
+            if previous[reference]:
+                previous[reference] -= 1
             # 正文中的同名导航不能掩盖历史验收依据的删除。证据保留在当前栏或原样保全的旧行。
             if number == new_line or after_lines[number - 1] == old_statement:
                 historical_targets.discard(link.raw)
@@ -236,7 +266,7 @@ def projection_link_errors(root: Path, documents: dict[Path, tuple[str, str]], d
     for target in sorted(targets):
         try:
             if target in documents:
-                body = documents[target][1]  # 复用同批已经核对过字节摘要的后像。
+                body = documents[target].after  # 复用同批已经核对过字节摘要的后像。
             else:
                 data, _ = snapshot(target)
                 body = data.decode("utf-8")

@@ -74,6 +74,55 @@ class DocumentLinksTest(unittest.TestCase):
         self.assertEqual(3, sum("上游.md:5:" in error and "移动.md" in error for error in errors))
         self.assertTrue(any("其它/README.md:1:" in error for error in errors))
 
+    def test_projection_anchor_validation_matches_written_documents(self):
+        from lib.documents.document_links import ProjectionDocument, projection_link_errors
+        from lib.documents.safe_documents import digest, snapshot
+
+        before = "# Previous anchor\n"
+        after = "# Current anchor\n<a id='Stable'></a>\n"
+        target = self.write("target.MD", before)
+        source = self.write("README.md", "# Links\n")
+        alternate = target.with_name("TARGET.md")
+        unchanged = self.write("unchanged.md" if alternate.exists() else alternate.name, before)
+        proposed_source = ("# Links\n"
+                           "[Removed](target.MD#previous-anchor)\n"
+                           "[Added](target.MD#current-anchor) [Explicit](target.MD#Stable)\n"
+                           f"[Unchanged]({unchanged.name}#previous-anchor) SHA256={digest(unchanged.read_bytes())}\n"
+                           "[External](https://invalid.invalid/page#external)\n")
+        projected = {source: ProjectionDocument("# Links\n", proposed_source, snapshot(source)[1]),
+                     target: ProjectionDocument(before, after, snapshot(target)[1])}
+        errors = projection_link_errors(self.root, projected, lambda path: digest(path.read_bytes()),
+                                        acceptance_lines={})
+        self.assertEqual(1, len(errors), errors)
+        self.assertRegex(errors[0], r"^README\.md:2: .*#previous-anchor$")
+        self.assertEqual(before, target.read_text(encoding="utf-8"))
+        self.assertEqual("# Links\n", source.read_text(encoding="utf-8"))
+
+        target.write_text(after, encoding="utf-8")
+        source.write_text(proposed_source, encoding="utf-8")
+        written = self.cli(source)
+        self.assertEqual(1, written.returncode)
+        self.assertEqual([f"[ERROR] {errors[0]}"], written.stderr.splitlines())
+
+    def test_projection_link_does_not_substitute_for_replaced_or_linked_targets(self):
+        from lib.documents.document_links import ProjectionDocument, projection_link_errors
+        from lib.documents.safe_documents import snapshot
+
+        source = self.write("README.md", "# Links\n")
+        target = self.write("target.md", "# Before\n")
+        (self.root / "linked.md").symlink_to(target)
+        proposed = "[Replacement](target.md#after)\n[Symlink](linked.md#after)\n"
+        projected = {
+            source: ProjectionDocument("# Links\n", proposed, snapshot(source)[1]),
+            target: ProjectionDocument("# Before\n", "# After\n", snapshot(target)[1]),
+        }
+        self.write("replacement.md", "# Before\n").replace(target)
+
+        errors = projection_link_errors(self.root, projected, None, acceptance_lines={})
+        self.assertEqual(2, len(errors), errors)
+        self.assertIn("链接核验期间候选文档变化", errors[0])
+        self.assertIn("文档目标须为真实目录或单链接普通文件", errors[1])
+
     def test_examples_network_and_unselected_bodies_do_not_expand_the_check(self):
         self.write("README.md", """# 起点
 记录 old.md、`src.py`、[普通方括号] 和 `[示例](missing.md)`。

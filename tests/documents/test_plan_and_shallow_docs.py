@@ -13,16 +13,16 @@ from pathlib import Path
 from unittest.mock import patch
 from tests.skill_contract_helpers import read_contract
 
-from lib.standard_paths import canonical_standard_path, standard_domain, source_domain, canonical_standard_source_path
+from lib.documents.standard_paths import canonical_standard_path, standard_domain, source_domain, canonical_standard_source_path
 from lib.project.validate_project_config import validate_docs
-from lib.validate_project_docs import validate as validate_documents
+from lib.documents.validate_project_docs import validate as validate_documents
 from lib.documents.plan_documents import SECTIONS, parse_plan, validate_selected_plans
 from lib.documents.validate_prototype_workspace import ValidationError, validate_workspace
 from tests.documents import test_design_standards_lifecycle as design_cases
 from tests.prototype import test_prototype_workspace as prototype_cases
-from tests.workflow.qa import test_qa_handoff as qa_cases
+from tests.harness.qa import test_qa_handoff as qa_cases
 # 保护路径反例必须先具备当前schema 2身份，才能验证真实设计边界，避免被旧格式拒绝掩盖。
-from tests.workflow.test_scheduler_boundaries import v2_graph
+from tests.harness.task_graph.test_scheduler_boundaries import v2_graph
 
 
 PACK = Path(__file__).resolve().parents[2]

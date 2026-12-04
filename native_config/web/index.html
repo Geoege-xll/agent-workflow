@@ -32,7 +32,7 @@
         <button id="recovery-context" class="text-button sg-quiet" type="button" hidden>重新读取并保留草稿</button>
         <div id="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" hidden></div>
         <section id="section-models" aria-labelledby="editor-title">
-          <header class="editor-header"><div><p id="editor-eyebrow" class="eyebrow">调用偏好</p><h2 id="editor-title">调用偏好</h2><p id="context-summary" class="help">正在读取配置…</p></div><div id="advanced-entry" class="heading-actions"><button id="refresh-catalog" class="text-button sg-quiet" type="button">刷新目录</button><button id="open-native" type="button" hidden>原生定义</button><button id="refresh-native" class="text-button sg-quiet" type="button" hidden>刷新定义</button></div></header>
+          <header class="editor-header"><div><h2 id="editor-title">调用偏好</h2><p id="context-summary" class="help">正在读取配置…</p></div><div id="advanced-entry" class="heading-actions"><button id="refresh-catalog" class="text-button sg-quiet" type="button">刷新目录</button><button id="open-native" type="button" hidden>原生定义</button><button id="refresh-native" class="text-button sg-quiet" type="button" hidden>刷新定义</button></div></header>
           <div id="native-heading" class="native-heading" hidden><button id="back-preferences" class="text-button sg-quiet" type="button">← 返回调用偏好</button><p class="help">高级 · 完整原生定义，插件缓存只读</p></div>
           <p id="native-readonly-summary" class="feedback" hidden>当前范围没有可写的原生定义。插件缓存不可改写；可返回调用偏好编辑通用默认或已发现调用身份。</p>
           <!-- 内置定义由 xy-config 打开入口自动补齐；网页只投影真实 context.roles，
@@ -43,9 +43,9 @@
           </div>
           <div id="preference-sheet" class="preference-sheet">
             <section id="default-settings" class="default-settings sg-card" aria-label="通用默认"></section>
-            <header class="list-header"><div><h3 id="list-title">逐 Agent 覆盖 <span id="agent-count"></span></h3><p class="help">仅覆盖指定调用身份</p></div><button id="batch-toggle" class="text-button sg-quiet" type="button" aria-expanded="false" aria-controls="batch-panel">批量修改</button></header>
+            <header class="list-header"><div><h3 id="list-title">逐 Agent 覆盖 <span id="agent-count"></span></h3></div><button id="batch-toggle" class="text-button sg-quiet" type="button" aria-expanded="false" aria-controls="batch-panel">批量修改</button></header>
             <datalist id="model-options"></datalist>
-            <div id="role-list" aria-busy="true"><table id="agent-table" class="agents-table"><caption class="sr-only">Agent 模型配置；保存配置不代表实际运行已切换模型</caption><colgroup><col class="identity-col"><col class="model-col"><col class="effort-col"><col class="state-col"></colgroup><thead><tr><th scope="col"><label class="check-label"><input id="select-all" type="checkbox" aria-label="选择所有可编辑 Agent">调用身份 / 来源</label></th><th scope="col">模型</th><th scope="col">推理级别</th><th scope="col">状态</th></tr></thead><tbody id="agent-rows"></tbody></table><p id="empty-state" class="empty-state">正在读取当前平台的 Agent…</p></div>
+            <div id="role-list" aria-busy="true"><table id="agent-table" class="agents-table"><caption class="sr-only">逐 Agent 模型与推理配置</caption><colgroup><col class="identity-col"><col class="model-col"><col class="effort-col"><col class="state-col"></colgroup><thead><tr><th scope="col"><label class="check-label"><input id="select-all" type="checkbox" aria-label="选择所有可编辑 Agent">调用身份 / 来源</label></th><th scope="col">模型</th><th scope="col">推理级别</th><th scope="col">状态</th></tr></thead><tbody id="agent-rows"></tbody></table><p id="empty-state" class="empty-state">正在读取当前平台的 Agent…</p></div>
             <div id="batch-panel" class="batch-panel" hidden><form id="batch-form" class="batch-form" aria-label="批量修改所选 Agent">
               <div class="field"><label class="check-label"><input id="batch-model-enabled" type="checkbox">修改模型</label><label for="batch-model" class="sr-only">批量模型 ID</label><input id="batch-model" type="text" list="model-options" placeholder="留空清除本层字段" maxlength="200" spellcheck="false" disabled></div>
               <div class="field"><label class="check-label"><input id="batch-effort-enabled" type="checkbox">修改推理级别</label><label for="batch-effort" class="sr-only">批量推理级别</label><select id="batch-effort" disabled></select></div>
@@ -56,20 +56,20 @@
         </section>
         <section id="section-activation" aria-labelledby="activation-title" hidden>
           <div id="activation-card" aria-busy="true"><header class="editor-header"><div><h2 id="activation-title">工作流启停</h2><p id="activation-scope" class="help"></p></div></header>
-            <dl id="activation-saved" class="activation-facts"></dl><div class="field activation-field"><label for="activation-state">本层工作流设置</label><select id="activation-state" aria-describedby="activation-help activation-status" disabled><option value="" disabled>状态未知</option><option value="inherit">继承（移除本层覆盖）</option><option value="enabled">启用</option><option value="disabled">停用</option></select></div>
-            <p id="activation-help" class="help">继承仅移除本层工作流键；当前会话不会清除已加载上下文。</p><p id="activation-status" class="help" role="status" aria-atomic="true"></p><p id="activation-readonly" class="help"></p><ul id="activation-diagnostics" class="help"></ul>
+            <dl id="activation-saved" class="activation-facts"></dl><div class="field activation-field"><label for="activation-state">本层工作流设置</label><select id="activation-state" aria-describedby="activation-help activation-readonly" disabled><option value="" disabled>状态未知</option><option value="inherit">继承（移除本层覆盖）</option><option value="enabled">启用</option><option value="disabled">停用</option></select></div>
+            <p id="activation-help" class="help">保存后由新会话加载。</p><p id="activation-readonly" class="help" hidden></p><ul id="activation-diagnostics" class="help"></ul>
             <details class="disclosure"><summary>停用后的重新打开与官方恢复方式</summary><div id="activation-recovery"></div></details>
           </div>
         </section>
         <section id="section-diagnostics" aria-labelledby="diagnostics-title" hidden>
-          <header class="editor-header"><div><h2 id="diagnostics-title">诊断与帮助</h2><p class="help">保存、宿主加载与实际运行分别核实。</p></div><button id="reload-context" class="secondary" type="button">重新读取</button></header>
+          <header class="editor-header"><div><h2 id="diagnostics-title">诊断与帮助</h2></div><button id="reload-context" class="secondary" type="button">重新读取</button></header>
           <dl class="diagnostic-facts"><div><dt>配置文件</dt><dd id="save-result">尚未在本页保存</dd></div><div><dt>宿主加载</dt><dd>后续派发读取／等待新会话加载</dd></div><div><dt>模型运行</dt><dd>实际运行未验证</dd></div></dl>
           <details id="catalog-info" class="disclosure"><summary>本机目录来源与参数映射</summary><p id="catalog-status" class="help">模型目录尚未刷新。初次打开只读取配置。</p><p id="capability-status" class="help"></p><ul id="catalog-sources"></ul></details>
           <details id="discovery-diagnostics" class="disclosure" hidden><summary id="discovery-summary">发现诊断</summary><p id="discovery-completeness" class="help"></p><ul id="discovery-items"></ul></details>
-          <details class="disclosure"><summary>技术诊断与配置位置</summary><p id="technical-location" class="location"></p><p class="help">来源变化后须重新读取并预览。部分发布的逐项收据与保留资料在保存结果中展示，本页不根据路径自动回滚或清理文件。</p></details>
+          <details class="disclosure"><summary>技术诊断与配置位置</summary><p id="technical-location" class="location"></p><p class="help">配置来源变化后，请重新读取并预览。</p></details>
         </section>
       </div>
-      <footer id="save-bar" class="editor-footer"><div><span class="save-indicator" aria-hidden="true"></span><strong id="draft-status">无未保存更改</strong><p id="draft-context" class="help"></p><p id="save-boundary" class="help">供后续派发读取 · 实际运行未验证</p></div><div class="footer-actions"><button id="view-receipt" class="text-button sg-quiet" type="button" hidden>查看保存收据</button><button id="discard-draft" class="secondary" type="button" disabled>放弃</button><button id="preview-changes" class="primary sg-primary" type="button" disabled>预览并保存</button></div></footer>
+      <footer id="save-bar" class="editor-footer"><div><span class="save-indicator" aria-hidden="true"></span><strong id="draft-status">无未保存更改</strong><p id="draft-context" class="help"></p></div><div class="footer-actions"><button id="view-receipt" class="text-button sg-quiet" type="button" hidden>查看保存收据</button><button id="discard-draft" class="secondary" type="button" disabled>放弃</button><button id="preview-changes" class="primary sg-primary" type="button" disabled>预览并保存</button></div></footer>
     </div></div>
   </section><noscript><p class="feedback">此本机配置页面需要启用 JavaScript。</p></noscript>
 </main>
@@ -81,15 +81,17 @@
     <button id="choice-custom" class="choice-custom" type="button" hidden>使用自定义模型 ID</button><p id="choice-help" class="choice-help">↑ ↓ 选择 · Enter 确认 · Esc 取消</p>
   </div>
   <dialog id="preview-dialog" class="dialog preview-dialog sg-popover" aria-labelledby="preview-title" aria-describedby="preview-effect">
-    <div class="dialog-header"><div><p class="eyebrow">变更预览</p><h2 id="preview-title" tabindex="-1">确认配置更改</h2></div><button id="close-preview" class="secondary" type="button" aria-label="关闭预览">关闭</button></div>
-    <p id="preview-location" class="help"></p>
-    <div id="preview-status" class="feedback" hidden></div>
-    <div id="preview-changes-list" class="change-list"></div>
-    <div id="preview-activation-recovery" class="apply-results" hidden></div>
-    <div id="preview-warnings" class="preview-warnings" hidden><h3>请留意</h3><ul id="warning-list"></ul></div>
-    <p id="preview-effect" class="effect-note">保存仅记录配置，供后续派发使用。宿主可能需要重新加载，并可能执行更强策略；当前 Agent 与真实模型运行结果尚未验证。</p>
-    <p id="apply-feedback" role="status" aria-live="polite" class="feedback" hidden></p>
-    <div id="apply-results" class="apply-results" hidden></div>
+    <header class="dialog-header"><h2 id="preview-title" tabindex="-1" autofocus>确认配置更改</h2><button id="close-preview" class="secondary" type="button">关闭</button></header>
+    <section id="preview-body" class="preview-body" tabindex="0" aria-label="预览与保存明细">
+      <p id="preview-location" class="help"></p>
+      <p id="apply-feedback" role="status" aria-atomic="true" class="feedback" hidden></p>
+      <div id="apply-results" class="apply-results" hidden></div>
+      <p id="preview-effect" class="effect-note"></p>
+      <div id="preview-status" class="feedback" hidden></div>
+      <div id="preview-warnings" class="preview-warnings" hidden><ul id="warning-list"></ul></div>
+      <div id="preview-changes-list" class="change-list"></div>
+      <details id="preview-activation-recovery" class="disclosure" hidden><summary>停用后的恢复方式</summary><div id="preview-recovery-steps"></div></details>
+    </section>
     <div class="dialog-actions"><button id="cancel-preview" class="secondary" type="button">取消</button><button id="confirm-apply" class="primary sg-primary" type="button">确认保存</button></div>
   </dialog>
   <dialog id="draft-dialog" class="dialog decision-dialog sg-popover" aria-labelledby="draft-dialog-title" aria-describedby="draft-dialog-description">

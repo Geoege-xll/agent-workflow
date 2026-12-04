@@ -19,8 +19,9 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from native_config.server import (ConsoleServer, MAX_BODY, ROOT,
-                                   read_connection, service_version)
+from native_config.console.lifecycle import read_connection
+from native_config.server import ConsoleServer, MAX_BODY
+from native_config.transport import ROOT, service_version
 
 
 class FakeConflict(ValueError):
@@ -127,6 +128,69 @@ class ConsoleHttpTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(home.exists())
 
+    def test_invalid_preferences_leave_native_context_readable_and_reject_writes(self):
+        from native_config.preference_contract import empty_document, preference_path
+        from native_config.service import ModelService
+        from tests.native_config.test_native_inventory import write_agent
+
+        root = Path(self.temporary.name).resolve()
+        home = root / "isolated-home"
+        self.server.service = ModelService(root / "state", home=home)
+        native = write_agent(home / ".codex/agents", "codex", "reviewer", {"model": "synthetic-model"})
+        agent_body = native.read_bytes()
+        (home / ".codex/config.toml").write_text('model_catalog_json = "fixture-models.json"\n')
+        (home / ".codex/fixture-models.json").write_text('{"models":[{"id":"synthetic-model"}]}')
+        url = "/api/context?host=codex&scope=global"
+        status, _, raw = self.request("GET", url)
+        self.assertEqual(status, 200)
+        before = json.loads(raw)
+        role, = before["roles"]
+        edit = {"edits": {role["role"]: {"model": "fixture-new"}}}
+        status, _, raw = self.request("POST", "/api/preview", {"host": "codex", "revision": before["revision"], **edit})
+        self.assertEqual(status, 200, raw)
+        preview_id = json.loads(raw)["preview_id"]
+
+        path = preference_path("codex", home)
+        path.parent.mkdir()
+        malformed = b'{"synthetic-private-marker":'
+        path.write_bytes(malformed)
+        status, _, raw = self.request("GET", url)
+        self.assertEqual(status, 200)
+        context = json.loads(raw)
+        readable, = context["roles"]
+        for key in ("role", "overrides", "effective", "source_path", "sources"):
+            self.assertEqual(readable[key], role[key])
+        self.assertFalse(readable["writable"])
+        self.assertFalse(context["workflow_activation"]["writable"])
+        self.assertNotIn("dispatch_preferences", context)
+        issue = next(row for row in context["diagnostics"] if row["code"] == "dispatch_preferences_invalid")
+        self.assertEqual(issue["source"], str(path))
+        self.assertNotIn(b"synthetic-private-marker", raw)
+        status, _, raw = self.request("GET", "/api/catalog?host=codex")
+        self.assertEqual(status, 200)
+        catalog = json.loads(raw)
+        self.assertEqual(catalog["models"][0]["source"], "explicit_official_catalog")
+        self.assertFalse(context["capabilities"]["native_file_writes"])
+        self.assertFalse(catalog["capabilities"]["native_file_writes"])
+        for payload in (edit, {"workflow_activation": {"state": "disabled"}},
+                        {"dispatch_preferences": {"edits": {"*": {"effort": "high"}}}}):
+            status, _, raw = self.request("POST", "/api/preview", {"host": "codex", "revision": context["revision"], **payload})
+            self.assertEqual(status, 400, raw)
+        status, _, raw = self.request("POST", "/api/apply", {"preview_id": preview_id})
+        self.assertEqual(status, 400, raw)
+        self.assertEqual(native.read_bytes(), agent_body)
+        self.assertEqual(path.read_bytes(), malformed)
+
+        path.write_text(json.dumps(empty_document("codex")))
+        status, _, raw = self.request("GET", url)
+        self.assertEqual(status, 200)
+        repaired = json.loads(raw)
+        self.assertEqual(repaired["dispatch_preferences"]["status"], "ready")
+        self.assertTrue(repaired["roles"][0]["writable"])
+        status, _, raw = self.request("GET", "/api/catalog?host=codex")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["capabilities"]["native_file_writes"])
+
     def test_static_and_api_share_secure_headers_without_cors(self):
         status, headers, body = self.request("GET", "/", auth=False, origin=False)
         self.assertEqual(status, 200)
@@ -223,7 +287,7 @@ class ConsoleHttpTest(unittest.TestCase):
         self.assertEqual(self.service.calls, [])
 
     def test_browser_session_expiry_capacity_restart_and_request_guards(self):
-        from native_config.browser_sessions import MAX_BROWSER_SESSIONS, SESSION_TTL_SECONDS
+        from native_config.console.browser_sessions import MAX_BROWSER_SESSIONS, SESSION_TTL_SECONDS
 
         # 夹具显式允许同端口立即复用，避开内核 TIME_WAIT 的等待；只改此测试
         # 已拥有的 socket，新实例构造也仅临时覆盖类属性，生产绑定策略保持不变。
@@ -243,7 +307,7 @@ class ConsoleHttpTest(unittest.TestCase):
         self.assertEqual(json.loads(raw)["error"]["code"], "session_limit")
         self.assertEqual(self.request("GET", "/api/health", extra=derived)[0], 200)
         # 只控制会话模块时钟，真实 socket/HTTP/授权逻辑继续运行；过期必须由服务端拒绝。
-        with mock.patch("native_config.browser_sessions.time") as clock:
+        with mock.patch("native_config.console.browser_sessions.time") as clock:
             clock.monotonic.return_value = time.monotonic() + SESSION_TTL_SECONDS + 1
             clock.time.return_value = time.time()
             self.assertEqual(self.request("GET", "/api/health", extra=derived)[0], 401)

@@ -1,0 +1,350 @@
+"""按项目和当前 PM 查询、登记、领取或归档原任务记录。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from lib.harness.dispatch import task_pool
+from lib.harness.task_graph import records
+from lib.harness.dispatch.continuation import HOSTS, validate_reference
+from lib.harness.dispatch.admission_cli import _project_directory
+from lib.hosts.factory import dispatch_policy, handoff_policy, packaged_host
+from lib.runtime.safe_text import read_file
+from lib.harness.task_graph.model import TaskGraphError
+
+
+def _capacity(args) -> dict | None:
+    names = ("configured_subagents", "configured_writers", "host_available_subagents")
+    result = {name: getattr(args, name, None) for name in names}
+    if all(value is None for value in result.values()):
+        return None
+    if any(value is None for value in result.values()):
+        raise TaskGraphError("capacity requires all three flags, including the fresh host observation")
+    return result
+
+
+_OBSERVED_TASK_FIELDS = (
+    "record", "request_id", "task_id", "agent_alias", "sha256", "state", "active",
+    "agent_ref", "agent_retired", "task_revision", "revision_acknowledged", "revision_result_recorded",
+)
+_ADMISSION_SLOT_FIELDS = (
+    "active_subagents", "active_writers", "unbound_claims", "remaining_subagent_slots", "remaining_writer_slots",
+)
+
+
+def _pool_view(root: Path, args) -> dict:
+    capacity = _capacity(args)
+    if args.display == "full":
+        if args.request_id is not None or args.receipt is not None or args.known_fingerprint is not None:
+            raise TaskGraphError("request-id, receipt and known-fingerprint require --display concise")
+        return task_pool.view(root, args.pm_id, path=args.record, query=args.query, capacity=capacity)
+    if args.request_id is None or args.receipt is None:
+        raise TaskGraphError("--display concise requires --request-id and a new --receipt in that request scratch")
+    if args.known_fingerprint is not None and not re.fullmatch(r"[a-f0-9]{64}", args.known_fingerprint):
+        raise TaskGraphError("known-fingerprint must be a lowercase SHA-256")
+
+    plugin_root = Path(__file__).resolve().parents[3]
+    source_body = read_file(plugin_root / "sources.json")
+    if source_body is None:
+        raise TaskGraphError("--display concise requires the packaged workflow helper; use full view in a source checkout")
+    source = json.loads(source_body)
+    if not isinstance(source, dict):
+        raise TaskGraphError("invalid packaged workflow source manifest")
+    host = packaged_host(plugin_root, provenance=source)
+    pm_host, _, native_pm = args.pm_id.partition(":")
+    if pm_host != host:
+        raise TaskGraphError("observation receipt requires the PM identity of the packaged host")
+    validate_reference({"host": pm_host, "agent_id": native_pm}, "observation PM identity")
+    result = task_pool.view(root, args.pm_id, path=args.record, query=args.query, capacity=capacity)
+    body = (json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    raw_digest = records.digest(body)
+    scope = {"host": host, "project": str(root), "pm_id": args.pm_id, "request_id": args.request_id,
+             "record": args.record, "query": args.query, "capacity": capacity}
+    project_identity = root.stat()
+    fingerprint = records.digest(json.dumps(
+        {"schema_version": 1, "scope": scope, "receipt_sha256": raw_digest,
+         "project_node": [project_identity.st_dev, project_identity.st_ino],
+         "plugin_root": str(plugin_root),
+         "plugin_version": source["plugin_version"], "sources_sha256": records.digest(source_body)},
+        ensure_ascii=False, sort_keys=True,
+    ).encode("utf-8"))
+    task_pool.write_observation_receipt(root, args.pm_id, args.request_id, args.receipt, body,
+                                        handoff=handoff_policy(host))
+    metadata = {"fingerprint": fingerprint, "receipt": {"path": args.receipt, "sha256": raw_digest, "exit_code": 0}}
+
+    if result["errors"]:
+        return {**result, **metadata, "status": "diagnostics", "scope": scope}
+    if args.known_fingerprint == fingerprint:
+        return {"schema_version": 1, "status": "unchanged", **metadata}
+    observed_scope = {"host": host}
+    if capacity is not None:
+        observed_scope["host_available_subagents"] = capacity["host_available_subagents"]
+    concise = {"schema_version": 1, "status": "observed", **metadata,
+               "scope": observed_scope,
+               "registered_records": result["registered_records"],
+               "tasks": [{key: row[key] for key in _OBSERVED_TASK_FIELDS if row.get(key) is not None}
+                         for row in result["tasks"]]}
+    if "admission" in result:
+        admission = result["admission"]
+        concise["admission"] = {**{key: admission[key] for key in _ADMISSION_SLOT_FIELDS},
+                                "candidate_count": len(admission["candidates"]),
+                                "waiting_count": len(admission["waiting"])}
+    return concise
+
+
+def _observe_claude_hook() -> int:
+    # 不回显 Hook 输入、结果正文或异常。只有已关联的父 Stop 可提供一次内部核验提示。
+    plugin = Path(__file__).resolve().parents[3]
+    try:
+        if packaged_host(plugin, expected="claude",
+                         resources=("hooks/hooks.json", "lib/task_pool_cli.py", "lib/harness/dispatch/pool_cli.py",
+                                    "lib/harness/settlement/closeout.py")) != "claude":
+            return 0
+        limit = 4 * 1024 * 1024
+        raw = sys.stdin.buffer.read(limit + 1)
+        if len(raw) <= limit:
+            pending = task_pool.observe_claude(records.decode(raw), project_dir=os.environ.get("CLAUDE_PROJECT_DIR"))
+            if pending:
+                context = (
+                    "Quiet PM follow-up for the current Claude session. Verify and record the results for these exact "
+                    "registered background runs using the current native result, original task pack, scope and revision. "
+                    "Use the existing settlement or Writer/QA handoff checks as applicable, under normal permissions. "
+                    "If actual result evidence is unavailable, leave the task pending and continue normally. "
+                    "Keep this internal; include routine results in your regular final summary and contact the user "
+                    "during work only for a real blocker or a finding that needs immediate intervention. "
+                    "Current run identities: " + json.dumps(pending, ensure_ascii=True, sort_keys=True)
+                )
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": context}}))
+    except BlockingIOError:
+        # Claude 的非阻断错误保留现场诊断；没有观察凭据时继续延期。
+        print("xy-workflow: Claude closeout observation deferred because an observation lock stayed busy", file=sys.stderr)
+        return 1
+    except OSError:
+        print("xy-workflow: Claude closeout observation state is unavailable", file=sys.stderr)
+        return 1
+    except (ValueError, KeyError, TypeError):
+        pass
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["observe-claude"]:
+        return _observe_claude_hook()
+    parser = argparse.ArgumentParser(description=__doc__)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", required=True, help="当前项目的绝对物理根")
+    common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
+    sub = parser.add_subparsers(dest="command", required=True)
+    recover = sub.add_parser("recover", parents=[common], help="核对并持久恢复原登记，不领取任务")
+    recovery_mode = recover.add_mutually_exclusive_group()
+    recovery_mode.add_argument("--receipt", type=Path, help="可选的仍在途的 3.1.3 原领取回执")
+    recovery_mode.add_argument("--legacy-empty-preview", action="store_true", help="只读核对一处遗留空槽")
+    recovery_mode.add_argument("--legacy-empty-confirm", metavar="PREVIEW_SHA256", help="按预览指纹移动同一空槽")
+    recover.add_argument("--legacy-empty-slot", metavar="SLOT_SHA256", help="错误中列出的一处遗留 PM 槽目录名")
+    recover.add_argument("--restore", action="store_true", help="将已隔离的空槽移回原位置")
+    replay = sub.add_parser("claim-receipt", parents=[common], help="取回尚未绑定的原领取回执")
+    for field in ("record", "request-id", "task-id"):
+        replay.add_argument("--" + field, required=True)
+    reg = sub.add_parser("register", parents=[common], help="登记一份原图或 Light 单包；可用最新 SHA 显式扩员")
+    reg.add_argument("--title", help="可选短标题，最多 120 字")
+    archive = sub.add_parser("archive", parents=[common], help="解除已全部终结的原记录登记，保留原件")
+    claim = sub.add_parser("claim", parents=[common], help="按查看到的具体任务与 SHA 领取")
+    for cmd in (reg, archive, claim):
+        cmd.add_argument("--record", required=True, help="权威原记录绝对路径")
+        cmd.add_argument("--expect-sha256", required=True, help="本次指令针对的原记录字节 SHA256")
+    claim.add_argument("--request-id", required=True)
+    claim.add_argument("--task-id", required=True)
+    claim.add_argument("--register", action="store_true", help="首次派发时先登记该权威原件，再按完整池领取")
+    claim.add_argument("--title", help="首次登记或显式扩员时的可读标题，须与 --register 同用")
+    view = sub.add_parser("view", aliases=["status"], parents=[common], help="读取当前原件，查看记录与任务")
+    view.add_argument("--query", help="标题、目标、请求、任务 ID 或别名关键字")
+    view.add_argument("--record", help="只显示所选记录中的任务")
+    view.add_argument("--display", choices=("full", "concise"), default="full",
+                      help="concise 返回模型观察并保存原格式回执")
+    view.add_argument("--request-id", help="concise 所用回执目录对应的当前 PM 已登记请求")
+    view.add_argument("--receipt", help="在现有请求临时目录保存原格式回执的绝对新文件路径")
+    view.add_argument("--known-fingerprint", help="当前实例仍完整掌握的同范围上次观察 SHA-256")
+    release = sub.add_parser("release", parents=[common], help="用原领取回执与宿主结果保留或释放名额")
+    release.add_argument("--receipt", type=Path, required=True)
+    release.add_argument("--outcome", choices=["definitely_not_created", "unknown"], required=True)
+    bind = sub.add_parser("bind", parents=[common], help="将本次原生创建实际返回的身份绑定到已领取的原任务")
+    bind.add_argument("--receipt", type=Path, required=True)
+    bind.add_argument("--host", choices=HOSTS, required=True)
+    bind.add_argument("--agent-id", required=True)
+    handoff = sub.add_parser("handoff", parents=[common], help="从当前 AGY 原件生成初次派发 Prompt")
+    handoff.add_argument("--receipt", type=Path, required=True)
+    native = sub.add_parser("agy-dispatch", parents=[common], help="绑定上一项真实 AGY 回执或领取下一项并返回完整 Prompt")
+    native.add_argument("--record", required=True, help="同一权威原件的登记路径")
+    native.add_argument("--request-id", required=True)
+    native.add_argument("--bind-task-id", help="已获原生创建回执的上一项")
+    native.add_argument("--agent-id", help="该回执返回的子会话 UUID")
+    native.add_argument("--task-id", help="这次需要领取的具体任务")
+    native.add_argument("--expect-sha256", help="本次领取所依据的原件 SHA，包括本次绑定前的版本")
+    native.add_argument("--register", action="store_true", help="首次领取前登记指定原件")
+    native.add_argument("--title", help="首次登记的可读标题")
+    finish = sub.add_parser("complete-writer", parents=[common], help="登记 PM 已核定的 AGY Writer 验证结果")
+    for field in ("record", "expect-sha256", "request-id", "task-id", "agent-id", "source", "evidence"):
+        finish.add_argument("--" + field, required=True)
+    finish.add_argument("--revision", type=int)
+    finish.add_argument("--verification-exit-code", required=True, type=int)
+    closeout = sub.add_parser("closeout", parents=[common], help="只读核对本请求的验收、保全及精确可回收实例")
+    closeout.add_argument("--request-id", required=True)
+    closeout.add_argument("--preservation", type=Path)
+    finish_closeout = sub.add_parser("finish-closeout", parents=[common], help="按原件 SHA 登记终态观察并尝试回收已收口请求的临时文件")
+    for field in ("request-id", "task-id", "record", "expect-sha256", "evidence"):
+        finish_closeout.add_argument("--" + field, required=True)
+    report_view = sub.add_parser("batch-reports", parents=[common], help="恢复本请求的已存批次和可汇报结果")
+    prepare_report = sub.add_parser("prepare-batch-report", parents=[common], help="按当前任务原件冻结一批待汇报结果")
+    attempt_report = sub.add_parser("record-batch-attempt", parents=[common], help="记录已尝试汇报且送达仍未核定")
+    for cmd in (report_view, prepare_report, attempt_report):
+        cmd.add_argument("--request-id", required=True)
+    prepare_report.add_argument("--members", required=True, type=Path,
+                                help="已核对的任务数组，每项包含 record、task_id、sha256")
+    attempt_report.add_argument("--report-id", required=True)
+    supplement = sub.add_parser("supplement-qa-standards", parents=[common], help="按同一独立 FAIL 补录原 Reviewer 的漏派条款")
+    for field in ("request-id", "task-id", "record", "expect-sha256", "evidence"):
+        supplement.add_argument("--" + field, required=True)
+    projection = sub.add_parser("preflight-qa-projection", parents=[common],
+                                help="只读核对 Full 单树已冻结主题的拟写后像，返回原登记参数")
+    for field in ("request-id", "task-id", "record", "expect-sha256"):
+        projection.add_argument("--" + field, required=True)
+    projection.add_argument("--document", required=True, help="已冻结主题的项目相对路径")
+    projection.add_argument("--reviewed", required=True, help="留存受审原文的绝对路径")
+    projection.add_argument("--expect-document-sha256", required=True, help="当前文档与受审原文的字节 SHA256")
+    projection.add_argument("--after-image", required=True, help="拟写入完整 Markdown 后像的绝对路径")
+    projection.add_argument("--after-image-sha256", required=True, help="确认采用的后像字节 SHA256")
+    arm = sub.add_parser("arm-claude-observation", parents=[common], help="绑定本请求的一次窄原生观察")
+    observed = sub.add_parser("claude-observation", parents=[common], help="发布当前同一批次的最小原生证据")
+    notice = sub.add_parser("record-claude-notification", parents=[common], help="登记实际 SDK 后台完成通知")
+    notice.add_argument("--evidence", required=True)
+    notice.add_argument("--evidence-sha256", required=True)
+    for cmd in (arm, observed, notice):
+        for field in ("request-id", "task-id", "record"):
+            cmd.add_argument("--" + field, required=True)
+    arm.add_argument("--expect-sha256", required=True)
+    for cmd in (view, claim, release, native):
+        for flag in ("configured-subagents", "configured-writers", "host-available-subagents"):
+            cmd.add_argument("--" + flag, type=int, required=cmd in (claim, release))
+    args = parser.parse_args(argv)
+    try:
+        root = _project_directory(args.root)
+        if args.command in ("view", "status"):
+            result = _pool_view(root, args)
+        elif args.command == "recover":
+            empty_mode = args.legacy_empty_preview or args.legacy_empty_confirm is not None
+            if empty_mode != (args.legacy_empty_slot is not None) or (args.restore and not empty_mode):
+                raise TaskGraphError("legacy empty slot recovery requires --legacy-empty-slot and "
+                                     "exactly one of --legacy-empty-preview or --legacy-empty-confirm")
+            if empty_mode:
+                result = task_pool.recover_legacy_empty(root, args.pm_id, args.legacy_empty_slot,
+                                                        expected=args.legacy_empty_confirm, restore=args.restore)
+            else:
+                receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
+                result = task_pool.recover(root, args.pm_id, receipt)
+        elif args.command == "claim-receipt":
+            result = task_pool.claim_receipt(root, args.pm_id, {"record": args.record, "request_id": args.request_id,
+                                                              "task_id": args.task_id})
+        elif args.command == "register":
+            result = task_pool.register(root, args.pm_id, args.record, args.expect_sha256, args.title)
+        elif args.command == "archive":
+            result = task_pool.archive(root, args.pm_id, args.record, args.expect_sha256)
+        elif args.command == "claim":
+            policy = dispatch_policy(args.pm_id)
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            if args.title is not None and not args.register:
+                raise TaskGraphError("--title on claim requires --register")
+            if args.register:
+                # 先以同一 SHA 验证登记对象。两步之间若原件、门禁或全池占用变化，
+                # operate 会重读全部登记项并拒绝过期领取；已登记的委托仍能恢复。
+                task_pool.register(root, args.pm_id, args.record, args.expect_sha256, args.title,
+                                   dispatch_target=target, policy=policy)
+            result = task_pool.operate(root, args.pm_id, "claim", _capacity(args), target=target,
+                                       expected=args.expect_sha256, policy=policy)
+        elif args.command in {"handoff", "complete-writer", "agy-dispatch"}:
+            if packaged_host() != "antigravity":
+                raise TaskGraphError("this operation requires the Antigravity plugin package")
+            from lib.hosts import antigravity_pool
+
+            if args.command == "agy-dispatch":
+                result = antigravity_pool.advance(
+                    root, args.pm_id, args.record, args.request_id, bind_task_id=args.bind_task_id,
+                    agent_id=args.agent_id, task_id=args.task_id, expected=args.expect_sha256,
+                    capacity=_capacity(args), register=args.register, title=args.title,
+                )
+                if "error" in result:
+                    print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=sys.stderr)
+                    return 2
+            elif args.command == "handoff":
+                receipt = records.decode(records.read_record(args.receipt))
+                result = antigravity_pool.handoff(root, args.pm_id, receipt)
+            else:
+                target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+                result = antigravity_pool.complete_writer(
+                    root, args.pm_id, target, args.expect_sha256, args.agent_id, revision=args.revision,
+                    verification_exit_code=args.verification_exit_code, source=args.source, evidence=args.evidence,
+                )
+        elif args.command in {"closeout", "finish-closeout"}:
+            host = packaged_host()
+            if args.command == "closeout":
+                result = task_pool.closeout(root, args.pm_id, args.request_id, args.preservation, installed=host)
+            else:
+                target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+                result = task_pool.finish_closeout(root, args.pm_id, target, args.expect_sha256,
+                                                   Path(args.evidence), installed=host, handoff=handoff_policy(host))
+        elif args.command in {"batch-reports", "prepare-batch-report", "record-batch-attempt"}:
+            host = packaged_host()
+            if args.command == "batch-reports":
+                result = task_pool.batch_reports(root, args.pm_id, args.request_id, installed=host)
+            elif args.command == "prepare-batch-report":
+                targets = records.decode(records.read_record(args.members))
+                result = task_pool.prepare_batch_report(root, args.pm_id, args.request_id, targets, installed=host)
+            else:
+                result = task_pool.record_batch_attempt(root, args.pm_id, args.request_id, args.report_id, installed=host)
+        elif args.command in {"arm-claude-observation", "claude-observation", "record-claude-notification"}:
+            if packaged_host() != "claude":
+                raise TaskGraphError("Claude observations require the current native Claude plugin")
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            if args.command == "arm-claude-observation":
+                result = task_pool.arm_claude_observation(root, args.pm_id, target, args.expect_sha256)
+            elif args.command == "record-claude-notification":
+                reference = {"path": args.evidence, "sha256": args.evidence_sha256}
+                result = task_pool.record_claude_notification(root, args.pm_id, target, reference)
+            else:
+                result = task_pool.claude_observation(root, args.pm_id, target)
+        elif args.command == "supplement-qa-standards":
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            result = task_pool.supplement_qa_standards(root, args.pm_id, target, args.expect_sha256,
+                                                     Path(args.evidence), installed=packaged_host())
+        elif args.command == "preflight-qa-projection":
+            target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+            reviewed = {"path": args.reviewed, "sha256": args.expect_document_sha256}
+            after_image = {"path": args.after_image, "sha256": args.after_image_sha256}
+            result = task_pool.preflight_qa_projection(root, args.pm_id, target, args.expect_sha256,
+                                                       args.document, reviewed, after_image,
+                                                       installed=packaged_host())
+        elif args.command == "bind":
+            receipt = records.decode(records.read_record(args.receipt))
+            result = task_pool.bind(root, args.pm_id, receipt, {"host": args.host, "agent_id": args.agent_id},
+                                    policy=dispatch_policy(args.pm_id, reference_host=args.host))
+        else:
+            receipt = records.decode(records.read_record(args.receipt))
+            result = task_pool.operate(root, args.pm_id, "release", _capacity(args), receipt=receipt,
+                                       outcome=args.outcome, policy=dispatch_policy(args.pm_id))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    compact_success = (args.command in ("view", "status") and args.display == "concise"
+                       and result["status"] in ("observed", "unchanged"))
+    separators = (",", ":") if compact_success else None
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=separators))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

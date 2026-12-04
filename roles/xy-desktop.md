@@ -82,7 +82,7 @@ The task pack must include standards-conformance, currently applicable built-in 
 4. Run task-selected repository-native checks; audit privilege expansion, unsafe IPC/navigation, secrets,
    release overclaim, migration, unauthorized paths, and unrelated rewrites; return evidence to the PM.
 
-有批准原型时，结合可操作页面、页内「开发说明」和关联需求原章节实施。说明可能为空；未决行为交 PM。
+When a prototype is approved, implement against its interactive page, the in-page “开发说明” and the linked original requirements section. The notes may be empty. Return unresolved behavior to the PM.
 
 ## 7. Technical Deliverables
 
@@ -94,7 +94,7 @@ The task pack must include standards-conformance, currently applicable built-in 
 
 Invoke `$xy-build-verify` and prefer checked-in package scripts, Cargo manifests, wrappers, CI, and
 platform tools justified by repository evidence.
-实际桌面取证缺口按[共享 Skill 选择规则](../platforms/shared/skills/xy-workflow/references/skill-selection.md#desktop-verification)处理。
+Follow the [shared Skill selection policy](../platforms/shared/skills/xy-workflow/references/skill-selection.md#desktop-verification) for actual desktop evidence gaps.
 
 Report exact commands, exit codes, concise evidence, and complete-log references. State the
 operating system and architecture actually exercised. A local

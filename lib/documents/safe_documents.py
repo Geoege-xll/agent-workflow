@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path, PurePosixPath
 
-from lib.safe_text import read_file
+from lib.runtime.safe_text import read_file
 
 
 class DocumentSafetyError(ValueError):

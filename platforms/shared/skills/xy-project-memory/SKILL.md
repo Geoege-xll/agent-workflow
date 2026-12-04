@@ -22,9 +22,9 @@ rule changes only retrieval; it does not remove this Skill or its post-QA closeo
 
 | Layer | Source | Use |
 |---|---|---|
-| 项目目录 | `project.yaml` → `docs.project`（同 `memory.portable_checkpoint`） | 当前项目概况及稳定主题的导航，可明确标注已验收基线 |
-| 主题原文 | `project.yaml` → `docs.plans` | 同一主题原位维护行为、需求与必要证据，实际需要时沿链接展开 |
-| 规范目录与叶子 | `project.yaml` → `docs.standards`、`docs.standards_root` | STANDARDS 列适用范围和叶子入口，项目规则正文由叶子维护 |
+| Project directory | `project.yaml` → `docs.project` (same as `memory.portable_checkpoint`) | Navigate the current project and stable topics. Explicitly identify an accepted baseline when supported by evidence |
+| Topic source | `project.yaml` → `docs.plans` | Maintain behavior, requirements and necessary evidence in place for each topic. Follow links when needed |
+| Standards index and leaves | `project.yaml` → `docs.standards`, `docs.standards_root` | STANDARDS lists applicability and links to leaves. Leaves own project rule text |
 | UI design evidence | `project.yaml` -> `docs.standards_root/prototype` | Stable concrete pages, in-page contracts, and shared prototype CSS |
 | Working memory | agentmemory | Cross-session observations and retrieval hints |
 
@@ -117,16 +117,16 @@ migration facts only for verified scope; do not duplicate the standard or page c
 
 Full follows `QA PASS -> controlled-document projection -> PM commit assessment -> memory closeout -> final report`;
 Light performs only projection/memory actually assessed as necessary, without describing local verification as QA success.
-- 先判断请求是否改变以后仍需使用的事实。纯执行和纯符合性修复的进展保留在已有请求交接，项目特有规则和具体交互分别归规范叶子和原型。长期业务事实按[计划生命周期](../xy-workflow/references/plan-lifecycle.md)原位更新，先写当前行为。用关系明确的普通链接指向实际引用的原文。
+- First decide whether the request changes facts needed for future work. Keep progress for execution-only and conformance-only fixes in the existing request handoff. Project-specific rules belong in standards leaves and concrete interactions in the prototype. Update durable business facts in place under the [plan lifecycle](../xy-workflow/references/plan-lifecycle.md), starting with current behavior. Use ordinary links whose relationship to each referenced original is clear.
 - PM is the sole writer of `docs.project` and `docs.plans`. Implementers/QA return bounded results and evidence only.
 - Replace the topic's accepted version, delivered behavior and necessary evidence only after integrated QA PASS
   for Full, or accepted minimum verification and actually necessary independent audit for Light. Without factual
   changes, add no document/PROJECT entry or batch log.
-- PROJECT 的 `## 主题目录` 可用普通链接收录有持续查阅价值的当前主题。明确标记为已验收的条目须有真实版本、行为及批准和验收证据。保留上次已验收基线，历史执行草稿按原用途保存。
+- PROJECT’s `## 主题目录` can link to current topics with ongoing reference value. For an entry explicitly marked accepted, require the actual version, behavior, approval and acceptance evidence. Preserve the last accepted baseline and retain historical working drafts for their original purpose.
 - Mark accepted deletion as removed in the same topic source, retaining reason/date/replacement and necessary
   history while removing its current PROJECT link. Add no feature/ADR document or renamed removed copy;
   QA failure preserves the existing baseline.
-- 主题或相应目录项变化后，按[定向校验](../xy-workflow/references/plan-lifecycle.md#validate-the-selected-saved-plan)传入实际适配器与所选主题，要求成功退出，并对照批准与验收原件。维护规范及明确的项目级校验沿用各自既有入口。
+- After changing a topic or its directory entry, pass the actual adapter and selected topic to [targeted validation](../xy-workflow/references/plan-lifecycle.md#validate-the-selected-saved-plan). Require a successful exit and compare against the original approval and acceptance evidence. Use existing entry points for standards maintenance and explicitly required project-level verification.
 - Return control to the main-session PM for its scoped commit assessment. Do not stage, commit,
   push, merge, tag, or release from this memory Skill. Resume only after the PM records whether a
   safe request-owned commit was created, skipped, or blocked.

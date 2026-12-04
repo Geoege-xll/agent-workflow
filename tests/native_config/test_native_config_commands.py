@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -17,11 +17,13 @@ import threading
 import time
 import unittest
 from unittest import mock
+import zipfile
 
 from native_config import commands
-from native_config.cli import open_console
-from native_config.server import (ConsoleLifecycleError, ROOT, configuration_identity,
-                                  process_lock, read_connection, service_version)
+from native_config.console import lifecycle
+from native_config.console.lifecycle import (ConsoleLifecycleError, configuration_identity, open_console,
+                                             process_lock, read_connection)
+from native_config.transport import ROOT, service_version
 from native_config.service import ModelService
 
 
@@ -32,10 +34,14 @@ class CandidateTrialTest(unittest.TestCase):
         self.fixture = CandidateRegistrationTest()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
-        self.fixture.freeze()
-        self.arguments = ["--candidate-dir", str(self.fixture.candidate), "--manifest-sha256", self.fixture.pin]
+        self.fixture.freeze(include_antigravity_hooks=False)
+
+    @property
+    def arguments(self):
+        arguments = ["--candidate-dir", str(self.fixture.candidate), "--manifest-sha256", self.fixture.pin]
         for host, path in self.fixture.projects.items():
-            self.arguments.extend(["--" + host + "-project", str(path)])
+            arguments.extend(["--" + host + "-project", str(path)])
+        return arguments
 
     def cli(self, action, *arguments, code=0):
         command = [sys.executable, "-B", str(ROOT / "scripts/agent_config.py"), "candidate", action, *arguments]
@@ -65,6 +71,50 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertIsNone(requests["antigravity"]["hooks_sha256"])
         for path, body in files.items():
             self.assertEqual(body, path.read_bytes())
+
+    def test_preview_reads_the_new_antigravity_hook_fingerprint_without_changing_project(self):
+        self.fixture.candidate = self.fixture.root / "frozen with native hooks"
+        self.fixture.freeze()
+        row = next(row for row in self.fixture.record["artifacts"]
+                   if row.get("host") == "antigravity" and row["kind"] == "plugin")
+        with zipfile.ZipFile(self.fixture.candidate / row["path"]) as archive:
+            declaration = archive.read("hooks.json")
+        target = self.fixture.projects["antigravity"] / ".agents/plugins/xy-workflow/hooks.json"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(declaration)
+
+        review = self.cli("preview", *self.arguments)
+
+        request = review["requests"]["antigravity"]
+        fingerprint = hashlib.sha256(declaration).hexdigest()
+        self.assertEqual(fingerprint, request["hooks_sha256"])
+        self.assertEqual({"declaration_path": str(target), "declaration_state": "matches_candidate",
+                          "declaration_sha256": fingerprint, "retired_files_present": []},
+                         request["existing_plugin_hooks"])
+        self.assertFalse(review["native_registration_verified"])
+        self.assertFalse(review["native_trust_verified"])
+        self.assertFalse(review["runtime_verified"])
+        self.assertEqual(declaration, target.read_bytes())
+
+    def test_preview_rejects_unapproved_antigravity_hook_actions_and_file_sets(self):
+        for index, (options, message) in enumerate((
+                ({"extra_hook": "antigravity"}, "Hook 事件或动作不匹配"),
+                ({"extra_hook": "antigravity-undeclared-file"}, "未声明的 Hook 资源"),
+                ({"missing_resource": ("antigravity", "hooks/native_dispatch.py")}, "缺少冻结的宿主 Hook 文件"))):
+            with self.subTest(options=options):
+                self.fixture.candidate = self.fixture.root / f"invalid-antigravity-{index}"
+                self.fixture.freeze(**options)
+                rejected = self.cli("preview", *self.arguments, code=1)
+                self.assertIn(message, rejected["error"])
+
+    def test_antigravity_hook_validator_rejects_retired_and_case_variant_paths(self):
+        from native_config.candidates.sources import checked_hooks
+        from native_config.contracts import ConfigError
+
+        for path, message in (("hooks/write_guard.py", "已撤下"), ("Hooks.json", "未声明"),
+                              ("HOOKS/undeclared.py", "未声明")):
+            with self.subTest(path=path), self.assertRaisesRegex(ConfigError, message):
+                checked_hooks("antigravity", {path: (b"{}", 0o644)})
 
     def test_cross_process_conflict_resume_and_exact_restore(self):
         import shutil
@@ -125,7 +175,7 @@ class CandidateTrialTest(unittest.TestCase):
         from contextlib import redirect_stderr
         import io
         import shutil
-        from native_config import candidate_maintenance as maintenance
+        from native_config.candidates import maintenance
         from native_config.cli import parser
         review = self.cli("preview", *self.arguments)
         args = parser().parse_args(["candidate", "trial-create", *self.arguments, "--confirm", review["preview_sha256"]])
@@ -162,7 +212,7 @@ class CandidateTrialTest(unittest.TestCase):
         from contextlib import redirect_stderr
         import io
         import shutil
-        from native_config import candidate_maintenance as maintenance
+        from native_config.candidates import maintenance
         from native_config.cli import parser
 
         preview = self.cli("preview", *self.arguments)
@@ -213,7 +263,7 @@ class CandidateTrialTest(unittest.TestCase):
         from contextlib import redirect_stderr
         import io
         import shutil
-        from native_config import candidate_maintenance as maintenance
+        from native_config.candidates import maintenance
         from native_config.cli import parser
 
         preview = self.cli("preview", *self.arguments)
@@ -255,7 +305,7 @@ class CandidateTrialTest(unittest.TestCase):
 
     def test_close_captures_exact_objects_and_recovers_after_same_name_replacement(self):
         import shutil
-        from native_config import candidate_maintenance as maintenance
+        from native_config.candidates import maintenance
 
         review = self.cli("preview", *self.arguments)
         for replaced in ("registration", "codex", "ready"):
@@ -294,7 +344,7 @@ class CandidateTrialTest(unittest.TestCase):
                 self.assertTrue(foreign.exists())
 
     def test_close_retries_after_capturing_the_empty_root(self):
-        from native_config import candidate_maintenance as maintenance
+        from native_config.candidates import maintenance
 
         review = self.cli("preview", *self.arguments)
         trial = self.cli("trial-create", *self.arguments, "--confirm", review["preview_sha256"])
@@ -337,7 +387,7 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertIn("SHA-256", self.cli("preview", *self.arguments, code=1)["error"])
 
     def test_only_explicit_native_observation_uses_official_queries(self):
-        from native_config.candidate_hosts import observe_claude
+        from native_config.candidates.hosts import observe_claude
         root = self.fixture.candidate
         project = self.fixture.projects["claude"]
         market = root / "workflow/local/claude"
@@ -396,7 +446,7 @@ class SafeCommandTest(unittest.TestCase):
         with ExitStack() as stack:
             for name in ("mkdir", "chmod", "write_bytes", "write_text", "unlink", "rename", "replace"):
                 stack.enter_context(mock.patch.object(Path, name, side_effect=AssertionError("只读命令发生写操作")))
-            for target in ("native_config.cli.open_console", "native_config.cli.process_lock", "subprocess.Popen",
+            for target in ("native_config.commands.open_console", "native_config.console.lifecycle.process_lock", "subprocess.Popen",
                            "webbrowser.open", "native_config.service.ModelService.context",
                            "native_config.service.ModelService.catalog", "native_config.service.ModelService._capture"):
                 stack.enter_context(mock.patch(target, side_effect=AssertionError("只读命令启动依赖")))
@@ -414,6 +464,21 @@ class SafeCommandTest(unittest.TestCase):
             self.assertFalse(self.data.exists())
             self.assertFalse(self.home.exists())
             self.assertEqual(result["location"], {"host": "codex", "scope": "global", "project": None})
+
+    def test_doctor_reports_invalid_preferences_without_starting_or_repairing(self):
+        from native_config.preference_contract import preference_path
+        target = preference_path("codex", self.home)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'{"synthetic-private-marker":')
+        result, code = self.assert_read_only("doctor", "error", project=str(self.project))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["code"], "dispatch_preferences_invalid")
+        self.assertEqual(result["service"]["state"], "stopped")
+        issue = next(row for row in result["diagnostics"] if row["code"] == result["code"])
+        self.assertEqual((issue["severity"], issue["source"]), ("error", str(target)))
+        self.assertIn("恢复有效配置", issue["message"])
+        self.assertNotIn("synthetic-private-marker", json.dumps(result))
+        self.assertFalse(self.data.exists())
 
     def test_explicit_preparation_source_identity_and_invalid_source_are_read_only(self):
         from tests.native_config.test_native_preparation import make_source
@@ -450,7 +515,7 @@ class SafeCommandTest(unittest.TestCase):
             self.assertEqual(project_before, (project_agent.read_bytes(), project_agent.stat().st_mtime_ns))
             return opened
 
-        with mock.patch("native_config.cli.open_console", side_effect=inspect_open), \
+        with mock.patch("native_config.commands.open_console", side_effect=inspect_open), \
              mock.patch("native_config.commands._private_launch_file", return_value="private-launch"):
             result, code = self.execute("open", preparation_source=source, project=str(self.project), no_browser=True)
             self.assertEqual((code, result["native_preparation"]["created"]), (0, 6), result)
@@ -471,7 +536,7 @@ class SafeCommandTest(unittest.TestCase):
         for failure in (PermissionError(sensitive), ConflictError(sensitive)):
             with self.subTest(error=type(failure).__name__), \
                  mock.patch.object(storage, "write_batch", side_effect=failure), \
-                 mock.patch("native_config.cli.open_console") as opener:
+                 mock.patch("native_config.commands.open_console") as opener:
                 result, code = self.execute("open", preparation_source=source, no_browser=True)
             self.assertEqual(code, 1)
             self.assertEqual(result["code"], "native_preparation_permission_denied" if isinstance(failure, PermissionError) else "native_preparation_conflict")
@@ -479,7 +544,7 @@ class SafeCommandTest(unittest.TestCase):
             self.assertFalse(self.home.exists())
             opener.assert_not_called()
         (source / "roles/xy-web.md").unlink()
-        with mock.patch("native_config.cli.open_console") as opener:
+        with mock.patch("native_config.commands.open_console") as opener:
             result, code = self.execute("open", preparation_source=source, no_browser=True)
         self.assertEqual((code, result["code"]), (1, "native_preparation_source_unavailable"))
         opener.assert_not_called()
@@ -491,7 +556,7 @@ class SafeCommandTest(unittest.TestCase):
         opened = {"url": "http://127.0.0.1:12345/#token=" + "s" * 43,
                   "reused": True, "protocol_version": 2, "service_version": service_version()}
         for host in ("claude", "antigravity"):
-            with mock.patch("native_config.cli.open_console", return_value=opened), \
+            with mock.patch("native_config.commands.open_console", return_value=opened), \
                  mock.patch("native_config.commands._private_launch_file", return_value="private-launch"), \
                  mock.patch.object(ModelService, "prepare_missing_builtins", side_effect=AssertionError("其他宿主补齐Codex文件")):
                 result, code = self.execute("open", host=host, preparation_source=source, no_browser=True)
@@ -524,6 +589,87 @@ class SafeCommandTest(unittest.TestCase):
         self.assert_read_only("status", "invalid_record")
         self.assertEqual(stat.S_IMODE(target.parent.stat().st_mode), 0o755)
 
+    def test_older_record_from_another_configuration_is_preserved(self):
+        target, record = self.record(service_version="0.0.0", instance_id="a" * 32,
+                                     configuration_identity="b" * 64)
+        with process_lock(target.parent / "service.lock"):
+            pass
+        before = self.snapshot()
+        result, code = self.execute("open", no_browser=True)
+        self.assertEqual((code, result["code"]), (1, "configuration_conflict"))
+        self.assertNotIn(record["token"], json.dumps(result))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_older_record_requires_the_existing_service_lock(self):
+        target, record = self.record(service_version="0.0.0", instance_id="a" * 32)
+        before = target.read_bytes()
+        result, code = self.execute("open", no_browser=True)
+        self.assertEqual((code, result["code"]), (1, "incompatible_service"))
+        self.assertNotIn(record["token"], json.dumps(result))
+        self.assertFalse((target.parent / "service.lock").exists())
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_older_record_with_an_unidentified_listener_stays_private(self):
+        departed = subprocess.Popen([sys.executable, "-B", "-c", "pass"])
+        self.assertEqual(departed.wait(timeout=5), 0)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(1)
+            target, record = self.record(service_version="0.0.0", instance_id="a" * 32,
+                                         pid=departed.pid, port=listener.getsockname()[1])
+            with process_lock(target.parent / "service.lock"):
+                pass
+            before = target.read_bytes()
+
+            result, code = self.execute("open", no_browser=True)
+
+            self.assertEqual((code, result["code"]), (1, "incompatible_service"))
+            self.assertNotIn(record["token"], json.dumps(result))
+            self.assertEqual(target.read_bytes(), before)
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(1)
+                self.assertEqual(peer.recv(4096), b"")
+
+    def test_active_older_record_refuses_open_before_preparing_native_files(self):
+        from tests.native_config.test_native_preparation import make_source
+        source = make_source(self.root / "plugin")
+        identity = configuration_identity(ModelService(self.data, home=self.home, preparation_source=source))
+        target, record = self.record(service_version="0.0.0", instance_id="a" * 32,
+                                     configuration_identity=identity)
+        before = target.read_bytes()
+        with process_lock(target.parent / "service.lock"):
+            result, code = self.execute("open", preparation_source=source, no_browser=True)
+        self.assertEqual((code, result["state"], result["code"]), (1, "incompatible_service", "incompatible_service"))
+        self.assertNotIn(record["token"], json.dumps(result))
+        self.assertEqual(target.read_bytes(), before)
+        self.assertFalse(self.home.exists())
+
+    def test_older_record_with_replaced_inode_is_preserved_even_when_bytes_match(self):
+        target, record = self.record(service_version="0.0.0", instance_id="a" * 32)
+        with process_lock(target.parent / "service.lock"):
+            pass
+        before = target.read_bytes()
+        replacement = target.with_suffix(".replacement")
+        replacement.write_bytes(before)
+        replacement.chmod(0o600)
+        replacement_identity = replacement.stat().st_ino
+
+        @contextmanager
+        def replace_before_lock(path, **options):
+            if path == "service.lock":
+                replacement.replace(target)
+            with process_lock(path, **options) as info:
+                yield info
+
+        with mock.patch.object(lifecycle, "process_lock", replace_before_lock):
+            result, code = self.execute("open", no_browser=True)
+        self.assertEqual((code, result["code"]), (1, "incompatible_service"))
+        self.assertNotIn(record["token"], json.dumps(result))
+        self.assertEqual(target.stat().st_ino, replacement_identity)
+        self.assertEqual(target.read_bytes(), before)
+
     def test_status_does_not_follow_connection_directory_symlink(self):
         self.data.mkdir()
         external = self.root / "other"
@@ -534,7 +680,7 @@ class SafeCommandTest(unittest.TestCase):
 
     def test_dead_service_has_honest_read_only_state(self):
         self.record()
-        with mock.patch("native_config.server._health", side_effect=ConnectionRefusedError):
+        with mock.patch("native_config.console.lifecycle._health", side_effect=ConnectionRefusedError):
             result, code = self.assert_read_only("status", "unreachable")
         self.assertEqual(code, 1)
         self.assertIsNone(result["console_url"])
@@ -542,14 +688,14 @@ class SafeCommandTest(unittest.TestCase):
     def test_read_only_status_requires_actual_health_identity_not_pid_or_port(self):
         target, record = self.record()
         health = {key: record[key] for key in ("protocol_version", "service_version", "instance_id", "configuration_identity")}
-        with mock.patch("native_config.server._health", return_value=health):
+        with mock.patch("native_config.console.lifecycle._health", return_value=health):
             result, code = self.assert_read_only("status", "ready")
         self.assertEqual(code, 0)
         self.assertEqual(result["console_url"], "http://127.0.0.1:12345/")
         self.assertNotIn(record["token"], json.dumps(result))
         for key in health:
             wrong = {**health, key: "incorrect-identity"}
-            with mock.patch("native_config.server._health", return_value=wrong):
+            with mock.patch("native_config.console.lifecycle._health", return_value=wrong):
                 result, code = self.assert_read_only("status", "handshake_failed")
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(target.read_text()), record)
@@ -593,8 +739,8 @@ class SafeCommandTest(unittest.TestCase):
         authenticated = f"http://127.0.0.1:12345/#token={secret}&host=codex"
         opened = {"url": authenticated, "reused": True, "protocol_version": 2, "service_version": service_version()}
         for behavior in (False, RuntimeError("secret exception " + secret), True, "no_browser"):
-            with mock.patch("native_config.cli.open_console", return_value=opened) as opener, \
-                 mock.patch("native_config.commands.webbrowser.open", side_effect=behavior if isinstance(behavior, Exception) else None,
+            with mock.patch("native_config.commands.open_console", return_value=opened) as opener, \
+                 mock.patch("native_config.console.lifecycle.webbrowser.open", side_effect=behavior if isinstance(behavior, Exception) else None,
                             return_value=behavior is True) as browser:
                 result, code = self.execute("open", no_browser=behavior == "no_browser")
             self.assertEqual(result["state"], "ready")
@@ -633,7 +779,7 @@ class SafeCommandTest(unittest.TestCase):
         self.assertEqual(list(external.iterdir()), [])
 
     def test_startup_exception_is_fixed_safe_json(self):
-        with mock.patch("native_config.cli.open_console", side_effect=ValueError("token=secret-value")):
+        with mock.patch("native_config.commands.open_console", side_effect=ValueError("token=secret-value")):
             result, code = self.execute("open")
         self.assertEqual(code, 1)
         self.assertEqual(result["code"], "startup_failed")
@@ -642,7 +788,7 @@ class SafeCommandTest(unittest.TestCase):
     def test_missing_private_link_does_not_discard_ready_service(self):
         opened = {"url": "http://127.0.0.1:12345/#token=" + "x" * 43, "reused": True,
                   "protocol_version": 2, "service_version": service_version()}
-        with mock.patch("native_config.cli.open_console", return_value=opened), \
+        with mock.patch("native_config.commands.open_console", return_value=opened), \
              mock.patch("native_config.commands._private_launch_file", side_effect=OSError("secret")):
             result, code = self.execute("open")
         self.assertEqual(code, 1)
@@ -669,7 +815,7 @@ class SafeCommandTest(unittest.TestCase):
                               "sys.stdout.write('{');sys.stdout.flush();time.sleep(10)"], **kwargs)
             owned.append(child)
             return child
-        with mock.patch("native_config.cli.subprocess.Popen", side_effect=partial_child):
+        with mock.patch("native_config.console.lifecycle.subprocess.Popen", side_effect=partial_child):
             started = time.monotonic()
             with self.assertRaises(ConsoleLifecycleError) as caught:
                 open_console(self.data, home=self.home, timeout=0.4)
@@ -742,8 +888,93 @@ class SafeCommandLoopbackTest(unittest.TestCase):
                 record = read_connection(self.data / "console")
                 self.pid = record["pid"] if record else None
 
+    @contextmanager
+    def older_service(self):
+        # 运行实际 serve、回环 HTTP 和服务锁。仅将连接记录的组件版本固定为旧版本。
+        old_entry = ("import sys\nfrom native_config import server\nfrom native_config.cli import main\n"
+                     "server.service_version = lambda: '0.0.0'\nraise SystemExit(main(sys.argv[1:]))")
+        old_command = [sys.executable, "-B", "-c", old_entry, *self.command("serve")[3:]]
+        old = subprocess.Popen(old_command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            lifecycle._startup_line(old, time.monotonic() + 5)
+            yield old
+        finally:
+            if old.poll() is None:
+                old.terminate()
+            old.communicate(timeout=5)
+
+    def test_old_service_survives_open_then_its_orphaned_record_is_recovered(self):
+        directory = self.data / "console"
+        target = directory / "connection.json"
+        with self.older_service() as old:
+            prior = read_connection(directory)
+            prior_bytes = target.read_bytes()
+            self.assertEqual(prior["service_version"], "0.0.0")
+            blocked = subprocess.run(self.command("open", "--no-browser"), capture_output=True, timeout=5)
+            self.assertEqual(blocked.returncode, 1)
+            receipt = json.loads(blocked.stdout)
+            self.assertEqual((receipt["code"], receipt["service"]["state"]), ("incompatible_service", "incompatible_service"))
+            self.assertNotIn(prior["token"].encode(), blocked.stdout + blocked.stderr)
+            self.assertIsNone(old.poll())
+            self.assertEqual(lifecycle._health(prior, 1)["instance_id"], prior["instance_id"])
+            self.assertEqual(target.read_bytes(), prior_bytes)
+
+            # 模拟异常退出，服务锁随旧进程释放，连接记录仍在。
+            old.kill()
+            self.assertEqual(old.wait(timeout=5), -signal.SIGKILL)
+            for action in ("status", "doctor"):
+                diagnostic = subprocess.run(self.command(action), capture_output=True, timeout=5)
+                self.assertEqual(diagnostic.returncode, 1)
+                self.assertEqual(json.loads(diagnostic.stdout)["code"], "incompatible_service")
+                self.assertNotIn(prior["token"].encode(), diagnostic.stdout + diagnostic.stderr)
+                self.assertEqual(target.read_bytes(), prior_bytes)
+
+            recovered = subprocess.run(self.command("open", "--no-browser"), capture_output=True, timeout=12)
+            current = read_connection(directory)
+            if current is not None and current["instance_id"] != prior["instance_id"]:
+                self.pid = current["pid"]
+            self.assertEqual(recovered.returncode, 0)
+            result = json.loads(recovered.stdout)
+            self.assertEqual(result["code"], "ready")
+            self.assertFalse(result["service"]["reused"])
+            self.assertNotEqual(current["instance_id"], prior["instance_id"])
+            self.assertEqual(current["service_version"], service_version())
+            self.assertEqual(lifecycle._health(current, 1)["instance_id"], current["instance_id"])
+            for token in (prior["token"], current["token"]):
+                self.assertNotIn(token.encode(), recovered.stdout + recovered.stderr)
+
+    def test_active_old_instance_survives_replacement_of_its_named_service_lock(self):
+        directory = self.data / "console"
+        target = directory / "connection.json"
+        named_lock = directory / "service.lock"
+        original_lock = directory / "service-original.lock"
+        with self.older_service() as old:
+            prior = read_connection(directory)
+            original_record = target.read_bytes()
+            original_identity = named_lock.stat().st_ino
+            named_lock.replace(original_lock)
+            named_lock.touch(mode=0o600)
+            self.assertNotEqual(named_lock.stat().st_ino, original_identity)
+            self.assertEqual(original_lock.stat().st_ino, original_identity)
+            with self.assertRaises(ConsoleLifecycleError) as held:
+                with process_lock(original_lock, blocking=False):
+                    self.fail("旧服务仍应持有原 inode 的独占锁")
+            self.assertEqual(held.exception.code, "service_busy")
+            self.assertEqual(lifecycle._health(prior, 1)["instance_id"], prior["instance_id"])
+
+            blocked = subprocess.run(self.command("open", "--no-browser"), capture_output=True, timeout=12)
+            current = read_connection(directory)
+            if current is not None and current["instance_id"] != prior["instance_id"]:
+                self.pid = current["pid"]  # 即使回归失败，也清理这个临时目录中新建的测试服务。
+            self.assertNotIn(prior["token"].encode(), blocked.stdout + blocked.stderr)
+            self.assertEqual(blocked.returncode, 1, "替换同名锁不能授权启动第二个服务")
+            self.assertEqual(json.loads(blocked.stdout)["code"], "incompatible_service")
+            self.assertEqual(target.read_bytes(), original_record)
+            self.assertIsNone(old.poll())
+            self.assertEqual(lifecycle._health(prior, 1)["instance_id"], prior["instance_id"])
+
     def test_health_probe_cannot_be_kept_alive_by_dripped_partial_headers(self):
-        from native_config.server import _health
+        from native_config.console.lifecycle import _health
         listener = socket.socket()
         try:
             listener.bind(("127.0.0.1", 0))

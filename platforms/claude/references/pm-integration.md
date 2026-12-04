@@ -1,9 +1,6 @@
 # Claude Code — PM bootstrap
 
-业务派发遵守共享 [只读偏好合同](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences)，
-以当前已核实插件的实际 plugin-qualified `subagent_type` 为调用身份；通用入口查 `*`。
-调用 model 只接受官方 alias；inherit 不传覆盖。effort 需实际观察客户端 >= 2.1.292 且当前
-Agent schema 暴露支持，任一缺失则已配置 effort 明确阻断本次派发；不改权限或启动服务。
+For business dispatch follow the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). Use the verified plugin's actual plugin-qualified `subagent_type` as the invocation identity. Query `*` for a generic entry. Only official model aliases are accepted. For inherit, omit the override. Effort requires both an observed client version >= 2.1.292 and support in the current Agent schema. If either is missing, a configured effort explicitly blocks this dispatch. Do not change permissions or start a service.
 
 This entire managed section applies only when the current host is Claude Code.
 Codex and Antigravity use their own integration sections; do not apply their tool aliases here.
@@ -11,10 +8,14 @@ Codex and Antigravity use their own integration sections; do not apply their too
 
 ## Entry and authority
 
-The main conversation alone orchestrates. Light and Full product changes invoke `/xy-workflow:xy-workflow`.
+The main conversation alone orchestrates. For a clear Small commission, start the authorized bounded
+work and deliver it directly. When Small needs managed dispatch, use the existing Light task pack
+and native binding. Light and Full product changes invoke `/xy-workflow:xy-workflow`.
 Light/Full defaults to the native Agent tool with the discovered plugin-qualified `subagent_type` (such as `xy-workflow:xy-backend`), using only ordinary named roles without forks that copy parent history. See `product/WORKFLOW.md#implementation-ownership` for the PM implementation exception and recovery boundaries, preserving the original level's gates. PM retains classification, planning, dispatch, QA acceptance, memory closeout, and reporting.
-Standalone read-only audits follow WORKFLOW's matching branch and stop at the scoped conclusion,
-without the implementation/QA closeout loop; actual implementation acceptance keeps its QA contract.
+Standalone read-only audits start with the native Skill tool and `xy-workflow:xy-workflow`.
+Follow WORKFLOW's standalone audit branch through its scoped conclusion. Register the audit original
+before asking the qualified read-only Reviewer to inspect files or run checks. Implementation
+acceptance keeps its separate QA contract.
 
 For selected independent functional units, follow `/xy-workflow:xy-workflow`'s `references/worktree-delivery.md`.
 Prefer the native Agent tool's per-call worktree isolation when available. Verify the actual root
@@ -23,46 +24,94 @@ Keep role isolation dynamic rather than setting every role permanently to `isola
 PM-local integration and confirm/auto local main delivery use the shared contract; do not rewrite
 global worktree settings, permissions or user hooks, or create new user-visible sessions as a fallback.
 
-Light first assesses the current goal, risk, scope, and implementer, with mandatory minimum sufficient verification; assess independent QA, documentation, and memory at handoff. Do not mandate Full planning, DAGs, saved plans, or duplicate confirmation; retain Full and actually necessary QA gates.
+Before using Edit or Write on implementation files for either level, dispatch the native implementer unless the current user explicitly assigned those files to the PM for this scope. Light first assesses the current goal, risk, scope, and implementer, with mandatory minimum sufficient verification; assess independent QA, documentation, and memory at handoff. Do not mandate Full planning, DAGs, saved plans, or duplicate confirmation; retain Full and actually necessary QA gates.
 
 Read paths and limits from the selected project adapter. ProjectProfile is routing context, never
 write authority. Each task pack fixes current facts, `owned_paths`, reads/Skills, dependencies,
 acceptance, and commands.
 
-### 核对已安装的可执行来源
+<a id="核对已安装的可执行来源"></a>
 
-从 Claude 已加载的 qualified Skill 或 Agent 确认来源、版本与物理插件根。同一会话可复用已确认的身份。宿主交付的静态正文可直接阅读；业务需要包内 helper 时，从同一物理根调用，沿用宿主沙箱、审批及已经返回的权限结果。
+### Verify the installed executable source
 
-需要核对安装登记时，使用 `claude plugin list --json` 的已启用项、`installPath` 与 `version`，并用 `claude plugin marketplace list --json` 核对该市场。正式 `xy-workflow@xy-workflow` 的市场为 `https://github.com/Geoege-xll/agent-workflow.git` 的 `plugins-claude-stable` 分支。本机目录安装 `xy-workflow@xy-workflow-local` 核对对应目录市场。遇到同名来源歧义、`--plugin-dir` 与预期登记混用，或物理路径、版本不一致时，先核实本次实际加载项。原生拒绝仍约束对应操作。
+Confirm the source, version and physical plugin root from the qualified Skill or Agent loaded by Claude. Reuse verified identity within the same session. Read static text delivered by the host directly. Invoke a needed packaged helper from that same physical root under the host sandbox, approvals and existing permission decisions.
 
-### 维护者验收本机候选
+For the current `xy-workflow:pm` main session, [SessionStart](https://code.claude.com/docs/en/hooks#sessionstart-input)
+supplies `claude:<session_id>`, the physical project directory and the package loaded from
+`${CLAUDE_PLUGIN_ROOT}`. Use those exact values for this request, including after a host-supported
+resume. A new session ID starts a new PM slot. When context is missing, recover the package from
+the actual current qualified Skill or PM definition and obtain the exact current session identity
+from the native host. Reuse an already verified identity from this same session. An unavailable
+identity or denied lookup leaves the affected action pending.
 
-维护人员需要证明某个冻结 ZIP 与实际安装一致时，可在获准的安装或验收任务中独立核对载荷，并记录宿主实际登记、版本与物理路径。[本机候选来源回执](candidate-receipt.md#read-the-current-candidate-receipt)
-
-### 当前会话遇到工具权限拒绝
-
-Claude Code 管理文件、Shell 和其他原生工具的授权、沙箱及审批。插件只在自己的派发和验收操作中核对任务记录。随包的 `PostToolUse` 和 `Stop` 用于观察已登记任务的原生结果。
-
-仅在 Claude 实际拒绝本次必需操作时，暂停受影响的步骤。在原会话一次说明当前项目的物理路径、
-插件来源仓库与安装版本（未核实的项目标为未知），以及拒绝的操作和本任务已确定要用的具体
-helper、子命令、读写范围及用途。例如，来源校验读取已安装包以核对摘要。
-[`dispatch-preferences`](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences)
-只读当前派发身份的用户／项目偏好。
-[`task_graph_cli.py scratch`](../../shared/skills/xy-workflow/references/runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)
-会创建或复用该项目和请求的临时目录。只列当前任务确需的操作，写明实际目标。
-
-由用户在原会话决定是否授权这些操作。逐次遵守宿主返回的权限结果，只执行已获准的具体调用；
-用户拒绝、未授权或宿主仍然拒绝时保留阻断原因。不得切换工具重试同一被拒操作、修改
-权限设置或请求对整个缓存的永久放行。正常可执行的请求沿现有流程处理。
-
-向用户展示命令时，用本次已经核实的实际绝对路径、角色和请求 ID 替换下列占位符。
-每次直接引用同一物理插件根内的解释器入口与脚本，项目参数也指向同一物理项目。
-上下文压缩后如来源证据缺失，先恢复来源与版本；保留已拒绝的结果，不以改写命令获取放行。
+Under normal host permissions, read `PLUGIN.md` at the verified root and inspect the actual
+adapter with the existing helper. Select the project and request explicitly for every operation.
 
 ```bash
-bash "<插件绝对根>/lib/python_runtime.sh" -B -X utf8 "<插件绝对根>/plugins/source_pack.py" helper --project "<项目绝对根>" lib/task_graph_cli.py validate --input "<任务图绝对路径>"
-bash "<插件绝对根>/lib/python_runtime.sh" -B -X utf8 "<插件绝对根>/plugins/source_pack.py" dispatch-preferences --host claude --agent "<本次完整角色名>" --project "<项目绝对根>"
-bash "<插件绝对根>/lib/python_runtime.sh" -B -X utf8 "<插件绝对根>/plugins/source_pack.py" helper --project "<项目绝对根>" lib/task_graph_cli.py scratch --root "<项目绝对根>" --request-id "<当前请求 ID>"
+bash "<absolute-plugin-root>/lib/python_runtime.sh" -B -X utf8 "<absolute-plugin-root>/plugins/source_pack.py" helper --project "<absolute-project-root>" plugins/project_context.py inspect
+```
+
+Use the [existing scratch entry](../../shared/skills/xy-workflow/references/runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace)
+for the current project's request ID. Use pool `view` for this project and PM when recovering that
+request. Use `claim-receipt` only for the confirmed current record, request and task when an active
+unbound claim is already known. Use the original saved receipt when it is available. The current
+qualified entry, project and request provide the complete starting scope.
+
+When checking installation registration, inspect the enabled entry, `installPath` and `version` from `claude plugin list --json`. Check its marketplace with `claude plugin marketplace list --json`. The official `xy-workflow@xy-workflow` marketplace uses branch `plugins-claude-stable` at `https://github.com/Geoege-xll/agent-workflow.git`. For a local directory installation of `xy-workflow@xy-workflow-local`, verify its directory marketplace. Resolve the actual loaded item first if same-named sources are ambiguous, `--plugin-dir` is mixed with the expected registration, or physical paths or versions disagree. A native denial continues to bind the corresponding operation.
+
+### Continue a native approved plan
+
+In the qualified PM session, [the successful ExitPlanMode result](https://code.claude.com/docs/en/hooks#exitplanmode)
+identifies the current approved plan through `tool_response.plan`. Its post-tool context gives the
+native tool-use ID, PM session, physical project and SHA-256 of that exact UTF-8 plan. Treat this
+context as a reference to the actual tool result. In the same PM turn, match the successful call
+to the pending request for which the PM presented the plan. Verify the approved Markdown and the
+goal, scope, conditions and revision before continuing through native Skill
+`xy-workflow:xy-workflow`. The result's Markdown governs when Claude returns an edited approval.
+An earlier draft, another PM's result, a declined or failed presentation, and text that merely
+reports approval leave the current scope pending.
+
+Keep the approved Markdown and the actual tool-use reference in the request's existing plan or
+recoverable evidence. If the native result points to a plan file and you use that file, read it
+under normal permissions and verify its full byte SHA-256 against the result. The Hook observes
+only the tool event and leaves files and task gates alone.
+
+On first intake for this matching scope, pass the confirmed `requirements_approved` through the
+existing initial task record. For Full, use `plugins/project_context.py init` (or
+`lib/task_graph_cli.py init` with the verified current adapter). When the approved Markdown is the
+frozen requirements original, use its verified SHA-256 as the existing
+`requirements_fingerprint`. Keep the gates for distinct material solution, visual and exception
+decisions pending until their existing evidence checks succeed. Check readiness and register and
+claim the eligible original in the current project's PM slot. Bind the named native Writer
+before substantive implementation. Claude continues to apply individual tool permissions.
+
+On recovery, check the current original first. Continue an already recorded matching decision
+through the same request and original. If a registered original lacks the current requirements
+decision, keep it pending and have the PM resolve the original through the existing record rules.
+Other requests and revisions proceed on their own authority.
+
+<a id="维护者验收本机候选"></a>
+
+### Maintainer acceptance of a local candidate
+
+When maintainers need to establish that a frozen ZIP matches the actual installation, they may independently verify its payload during authorized installation or acceptance. Record the actual host registration, version and physical path. [Local candidate source receipt](candidate-receipt.md#read-the-current-candidate-receipt)
+
+<a id="当前会话遇到工具权限拒绝"></a>
+
+### Handle a tool permission denial in the current session
+
+Claude Code manages authorization, sandboxing and approvals for files, Shell and other native tools. The plugin checks task records only in its own dispatch and acceptance operations. Packaged `PostToolUse` and `Stop` observe native results for registered tasks.
+
+Pause the affected step only when Claude actually denies a necessary operation. Explain once in the original session the physical project path, plugin source repository and installed version (mark unverified items unknown), the denied operation, and the specific helper, subcommand, read/write scope and purpose already identified for this task. For example, source verification reads the installed package to check its digest. [`dispatch-preferences`](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences) reads only user/project preferences for the current dispatch identity. [`task_graph_cli.py scratch`](../../shared/skills/xy-workflow/references/runtime-records.md#allocate-and-clean-up-the-task-scratch-workspace) creates or reuses a temporary directory for the project and request. List only operations actually needed and identify their actual targets.
+
+The user decides in the original session whether to authorize these operations. Respect each host permission result and execute only specifically authorized calls. Keep the blocking reason if the user declines, authorization is absent or the host continues denying access. Do not switch tools to retry the denied action, modify permissions or request permanent access to an entire cache. Handle executable requests through the normal workflow.
+
+When showing the user commands, replace the placeholders below with verified absolute paths, role and request ID for this invocation. Reference the interpreter entry and script directly from the same physical plugin root each time, and use the same physical project for project arguments. If source evidence is lost after context compaction, recover source and version first. Preserve any denial and do not rephrase commands to obtain access.
+
+```bash
+bash "<absolute-plugin-root>/lib/python_runtime.sh" -B -X utf8 "<absolute-plugin-root>/plugins/source_pack.py" helper --project "<absolute-project-root>" lib/task_graph_cli.py validate --input "<absolute-task-graph-path>"
+bash "<absolute-plugin-root>/lib/python_runtime.sh" -B -X utf8 "<absolute-plugin-root>/plugins/source_pack.py" dispatch-preferences --host claude --agent "<qualified-role-name>" --project "<absolute-project-root>"
+bash "<absolute-plugin-root>/lib/python_runtime.sh" -B -X utf8 "<absolute-plugin-root>/plugins/source_pack.py" helper --project "<absolute-project-root>" lib/task_graph_cli.py scratch --root "<absolute-project-root>" --request-id "<current-request-id>"
 ```
 
 Internal orchestration records are not user-facing output. Never paste raw workflow YAML or DAG JSON into user messages.
@@ -70,7 +119,7 @@ Report concise natural-language goals, scope, decisions, risks, validation, and 
 an explicit natural-language confirmation and record the internal gate; never demand a gate token.
 For design-change UI, also present one reasoned prototype recommendation and require the user to
 select prototype work, direct implementation, or the clearly named recommendation.
-按 `product/WORKFLOW.md#business-confirmation-policy` 与共享 PM 确认参考处理具体待决事项，已明确选择的同请求内容直接复用。
+Resolve specific pending decisions under `product/WORKFLOW.md#business-confirmation-policy` and the shared PM confirmation reference. Reuse choices already explicit for the same request.
 
 ## Gates and execution
 
@@ -79,11 +128,10 @@ select prototype work, direct implementation, or the clearly named recommendatio
   post-QA controlled-document projection decision → confirm scope and any material solution before dependent prototype or implementation → dispatch eligible work.
   Keep accepted PROJECT/plans baselines at its last QA-verified state until integrated QA PASS. Clear
   Light work uses the single-task route.
-- Classify an explicitly delegated implementation directly as Light or Full when scope, impact and acceptance
-  are clear. Use `/xy-workflow:xy-grilling` only for a material gap in the deliverable, scope, impact or acceptance.
-  Original `grill-me` remains user-invoked only. Read xy-workflow/references/requirements-intake.md
-  for the PM-owned coverage schema. Worker `skills` preloading does not prove main-session loading.
-  Grill Me remains requirements-only. Superpowers is disabled by default except the bounded reviewer
+- Ordinary discussion stays in the conversation. For an explicit request to clarify requirements, stress-test or assess a proposal, use `/xy-workflow:xy-task-assessment`. This discussion does not authorize implementation.
+  For every delegated implementation, use `/xy-workflow:xy-task-assessment` before classification.
+  Reuse valid decisions for the same request, classify clear work directly, and carry the assessed outcomes and dependencies into Full planning. Ask only about an unresolved material user choice.
+  Superpowers is disabled by default except the bounded reviewer
   fallback below; `xy-plan` is the local planner. Reopen only the affected scope, solution or page decision when its substance changes.
 - Full `UI-Conformance` requires `design_delta: none` and has no visual gate. It also requires
   `surface_kind: production_ui`, `qa_scope: request`, `prototype_policy: not_applicable`, structured
@@ -116,18 +164,37 @@ Superpowers fallback is its installed `requesting-code-review/code-reviewer.md` 
 
 ### Native review method
 
-**选入口。** 先确认当前会话可调用内置 `/code-review`。同名 Skill 可能覆盖该名称，支持的版本仍可用内置别名 `/review`。默认终端交互入口会派后台子 Agent；同一 Reviewer 应接着检查非交互 `claude -p` 能否在前台完成本地审查并返回结果。以当前会话实际权限为准，保持项目的 `CLAUDE.md`、模型和推理力度（含审查上次记住的力度）。核实工作区已经受信任、有效工具权限排除了写入、对外发言和再派 Agent；`-p` 会跳过信任对话框。只取报告，避开 `--fix`、`--comment`、`--post`、`ultra`，保留原有后台及权限设置。参见 [Claude Code 本地审查](https://code.claude.com/docs/en/code-review-local)。
+**Select the entry.** Confirm that built-in `/code-review` is callable in the current session. A same-named Skill may shadow it. Supported versions also provide the built-in alias `/review`. The default interactive terminal entry dispatches a background subagent. The same Reviewer should then check whether noninteractive `claude -p` can complete local review in the foreground and return a result. Honor actual session permissions and preserve project `CLAUDE.md`, model and reasoning effort, including the effort remembered from the last review. Verify workspace trust and effective tool permissions excluding writes, external communication and further Agent dispatch, since `-p` skips the trust dialog. Obtain only a report. Avoid `--fix`, `--comment`, `--post` and `ultra`, and preserve existing background and permission settings. [Claude Code local review](https://code.claude.com/docs/en/code-review-local)
 
-**选目标。** 按[核对原生审查目标](../../shared/skills/xy-qa-review/references/inputs.md#核对原生审查目标)比对实际差异。
+**Select the target.** Compare the actual diff using [native review target verification](../../shared/skills/xy-qa-review/references/inputs.md#verify-the-native-review-target).
 
-- 干净工作树中，若完整的本次差异已提交且恰好等于固定区间，可以前台调用 `claude -p "/review $base..$head"`，其中两个变量是已核实的完整提交 ID。使用当前宿主支持的选项保持原有模型、力度和只读限制。核对实际执行结果与审前、审后的范围，成功后只核实发现并补齐业务验收。
-- 工作树中同一文件同时有本次改动和原有改动时，路径目标会把两者混在一起，提交区间又可能漏掉本次未提交的部分。无目标的默认审查还可能读到分支领先上游的提交。即使 `-p` 可用，只要没有入口能精确接收已冻结的差异，就记录实际范围缺口并按既有顺序回退。保留原工作树及暂存区。
+- In a clean worktree, if this entire diff has been committed and exactly matches the pinned range, you may run `claude -p "/review $base..$head"` in the foreground with both variables set to verified full commit IDs. Use options supported by the current host to preserve the model, effort and read-only restrictions. Verify the actual result and the scope before and after review. After success, verify findings and complete business acceptance.
+- If a file contains both current and pre-existing changes, a path target mixes them. A commit range may omit uncommitted work. The default targetless review may also include commits ahead of upstream. Even when `-p` works, if no entry accepts the exact frozen diff, record the scope gap and fall back in the established order. Preserve the original worktree and index.
 
-**核对返回。** 阅读实际报告和错误信息。退出码 0、`subtype: success` 和 `num_turns: 0` 都可能出现在成功或失败的调用中。如果正文只有 HTTP 429，且没有实际审查报告，保留服务错误并记录调用未完成。若收到可核实的审查报告，结合目标、实际模型记录（如提供）和发现所指的源码判断。只有报告明确完成且无发现时，才记录「零条发现」。
+**Verify the response.** Read the actual report and errors. Exit code 0, `subtype: success` and `num_turns: 0` can occur with successful or failed invocations. If the body contains only HTTP 429 and no actual review report, preserve the service error and record an incomplete call. If a verifiable report arrives, assess its target, actual model record (if provided) and source code cited by the findings. Record “零条发现” only when the report explicitly completes with no findings.
 
 ### Background execution and recovery
 
-重启后继续使用同一物理项目和原 Claude PM 会话身份。按[任务池观测与回执](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation)查当前持久任务。从 3.1.3 接续时，可在旧交接原件还可读时执行 `pool recover`。未绑定的领取回包用 `pool claim-receipt` 通过 `record`、请求 ID 及任务 ID 重取，随后仍按本次真实 Task 回包核对身份或确认占用。更新继续使用原回执中的 `record`。
+For a current claim, arm its existing observation and export the full current Task Pack.
+Invoke the qualified Agent with the exact pack path and digest. The child's first instruction
+waits for the original PM's binding before opening the pack, investigating or editing. Use the
+actual `agentId` returned by the native Agent tool to `pool bind --receipt <original-claim-receipt>
+--host claude --agent-id <actual-id>` with the current project's PM pool. After the bind succeeds,
+use the available native `SendMessage` to that exact ID to release the pack for work. If the child
+already paused, the same-ID resume is the supported continuation. An initial waiting response is
+only a startup acknowledgment. If a foreground result exposes the ID only at its first return,
+keep that first turn limited to the acknowledgment and resume the bound Agent. When a required
+native receipt or continuation is unavailable, preserve the claim and report the actual blocker.
+
+The packaged [PreToolUse hook](https://code.claude.com/docs/en/hooks#pretooluse) checks the native
+child ID and plugin-qualified role against the active original in the same physical project and
+PM's pool. Its native working directory must belong to the registered execution root. A child
+that attempts a tool before binding is deferred. After binding, the call still goes through
+Claude's ordinary permission decision. Verify the child accepted the exact pack and started
+substantive work after binding before treating any result as business evidence. Keep launch
+observations and startup acknowledgments as lifecycle evidence only.
+
+After restart use the same physical project and original Claude PM session identity. Query current durable tasks under [task pool observation and receipts](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation). When continuing from 3.1.3, run `pool recover` while the original handoff remains readable. Recover an unbound claim receipt with `pool claim-receipt` using `record`, request ID and task ID. Then use the actual Task response from this invocation to verify identity or confirm occupancy. Continue to update using the original receipt's `record`.
 
 For an actually completed `read_only`/`evidence` result, verify its latest scope and revision receipt,
 then use the shared `runtime-records.md#result-task-settlement` exclusive `update`/`settle` operation.
@@ -153,14 +220,23 @@ an Agent ID or an empty active panel is not completion evidence. Avoid busy poll
 sleep loops. Use native background waiting/monitoring only when available, without creating another
 supervisor Agent. Never alter fork/background settings merely to obtain foreground waiting.
 
-收到后台终止通知时，先核对本次调用和已绑定的 `agent_ref`。若同 ID 的宿主事件明确报告
-上下文已满且自动压缩返回空摘要，两个 continuation 入口均可用 `--observed-state context_exhausted`
-查询。已有单条原生 JSON 事件时，可附 `--claude-event <event.json>`，即使面板
-显示 idle，helper 也会按同一 `agentId`、子代理 API 错误标志、合成模型和精确错误信息识别中断。
-事件由 PM 从本次实际终止通知定位，helper 不采集会话，也不能证明输入文件的来源。
-用户转述、普通消息、工具日志和成功的 `compact_boundary` 均不足以判定耗尽。确认中断后停止
-自动 `SendMessage` 重放，按[共用恢复合同](../../shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion)
-保留未验项、原生身份和已有证据。
+For a registered background run, [arm its native observation](#claude-正常完成凭据) after claiming
+it and before invoking Agent. On actual result delivery, verify the bound run and settle or advance
+its handoff using the current task pack. Recheck readiness and known native availability before
+claiming independent work. The settled task's workflow occupancy and Claude's available native
+slots use separate observations. Keep ordinary result intake and verification internal. Interrupt
+the user during work only for a real blocker or a finding that needs immediate intervention.
+
+Use [the shared batch report recovery](../../shared/skills/xy-workflow/references/runtime-records.md#recover-pm-batch-reports)
+in the same physical project and Claude PM slot. Read `batch-reports --request-id <request>` for
+settled candidates and existing report IDs, including after resume or compaction. Freeze the
+selected current `record`, `task_id` and `sha256` inputs with `prepare-batch-report` and use its
+report ID for this user summary. After an actual send attempt, use `record-batch-attempt` if
+visible delivery remains unknown. A parent `Stop`, assistant text in a Hook, and a completed
+child provide lifecycle evidence only. Recover an unresolved report against native evidence for
+the exact visible delivery before deciding to resend. Continue independently eligible work.
+
+On a background termination notification, first verify this invocation and the bound `agent_ref`. If the host event for the same ID explicitly reports full context and an empty summary from autocompaction, query either continuation entry with `--observed-state context_exhausted`. If a single native JSON event is available, you may attach `--claude-event <event.json>`. Even if the panel displays idle, the helper identifies the interruption using the same `agentId`, subagent API error flag, synthetic model and exact error message. The PM locates the event from the actual termination notification. The helper neither collects sessions nor proves the input file's provenance. User accounts, ordinary messages, tool logs and successful `compact_boundary` events cannot establish exhaustion. After confirming interruption, stop automatic `SendMessage` replay and follow the [shared recovery contract](../../shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) to preserve outstanding checks, native identity and existing evidence.
 
 Use [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for native dispatch and follow-up. Invoke the current named `xy-*` role for each independent task with `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`, and record the returned native ID.
 
@@ -202,7 +278,7 @@ record. Current controlled documents and explicit user approvals win over recall
 `/xy-workflow:xy-project-memory` start retrieval is on demand and requires provider-enforced project isolation
 and matching provenance; otherwise call neither recall nor save.
 
-PROJECT 的主题目录链接现有稳定主题，STANDARDS 按适用范围链接规范叶子。已验收声明须在同一主题有真实版本、已交付行为及批准和验收证据。
+Link existing stable topics from the PROJECT topic directory, and link standards leaves from STANDARDS by applicability. An acceptance claim requires the actual version, delivered behavior and evidence of approval and acceptance in the same topic.
 An accepted complete removal removes only the current `PROJECT.md` link and marks the phase `removed` in the same topic source, retaining necessary history and rationale at the original path without renaming or copies.
 Feature details include current architectural rationale; no separate ADR category.
 Plan storage follows the current levels: Light only for actual
@@ -216,39 +292,23 @@ reuse unaffected completed evidence. Do not turn plan persistence into another c
 Use the host-discovered plugin-qualified Skill and Agent names. Check actual invocation, model and project scope in the target session. Auto Memory, permissions and optional user Hooks remain under Claude Code settings. Verify the working directory after switching to a worktree.
 
 
-已验收的实例按[共用收口入口](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例)
-核对请求、证据保全和精确原生 ID。观察到 `TaskStop` 的对应停止结果时登记 `stopped`。
-普通子 Agent 成功返回后仍可能同 ID 恢复。能证明当前执行完成且后台清单已清时登记 `completed`，
-继续保留原生历史，并按已接受任务的退役标记停止复用。可证实真正关闭时使用 `closed`。
-单独的 `SubagentStop`、泛化任务清单、空面板或子 Agent 自述仍须延期。
+For accepted instances follow [shared closeout](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例) to check the request, evidence preservation and exact native ID. Record `stopped` on observing the matching `TaskStop` result. An ordinary subagent can still resume on the same ID after a successful return. Record `completed` when current execution completion and an empty background inventory are proven. Preserve native history and discontinue reuse according to the accepted task's retirement marker. Use `closed` for proven actual closure. A `SubagentStop` alone, generic task list, empty panel or subagent self-report requires deferral.
 
-### Claude 正常完成凭据
+<a id="claude-正常完成凭据"></a>
 
-在同一已登记请求的物理项目根，由当前 Claude PM 选定精确原件和子任务。请求 scratch 已存在、
-子实例已绑定或正在等待本次领取的首次绑定时，调用 `arm-claude-observation --root <项目>
---pm-id claude:<会话> --request-id <请求> --record <原件> --task-id <任务> --expect-sha256 <原件SHA>`。
-一次开启只对应一个申请、子任务修订和原领取。前台 Agent 返回后才获知 ID 的场景，先将宿主真实
-返回的 ID 绑定至原任务，再读取这一观察批次。
+### Claude normal completion evidence
 
-同一候选自带的 `PostToolUse`、`SubagentStop` 和 `Stop` 由 Claude 原生触发。观察仅保存所需身份、操作结果和
-后台清单的三态摘要（已确认空、有占用、未知），不持久化提示、回复、命令、工具结果正文或转录。
-前台 Agent 的 `PostToolUse.Agent` 成功完成和之后同 PM 的 `Stop` 组成可用批次。后台 Agent 保留
-本批 `async_launched`，再由实际接收 SDK 通知的 PM 把单条原始 `task_notification` 放在当前请求槽。
-以相同项目、PM、请求、原件和任务调用 `record-claude-notification --evidence <通知原件绝对路径>
---evidence-sha256 <原件SHA>`。通知必须给出同一父会话、同一 `tool_use_id` 和成功结果，后台任务 ID
-可以与 Agent ID 不同。交互宿主可以用原生 `SubagentStop` 接续本批 `async_launched`，
-发布凭据前仍须核对原件实际绑定的是同一个 ID。
-随后仍要收到同 PM 的 `Stop`，确认后台任务及定时器清单均为空，且项目任务结果已验收。
-只有面板、队列文本、`/exit` 或模型转述时保持延期。注册表缺字段、仍有在途任务、存在定时器、原件变化
-或原生信息互相冲突时也保持延期。
-[Agent 原生结果](https://code.claude.com/docs/en/hooks#agent) · [SubagentStop 输入](https://code.claude.com/docs/en/hooks#subagentstop-input) · [Stop 输入](https://code.claude.com/docs/en/hooks#stop-input) · [SDK 完成通知](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage)
+At the physical project root of the same registered request, the current Claude PM selects the exact original record and child task. Once request scratch exists and the child is bound or awaiting initial binding for this claim, invoke `arm-claude-observation --root <project> --pm-id claude:<session> --request-id <request> --record <record> --task-id <task> --expect-sha256 <record-SHA>`. Each arming covers one request, child task revision and original claim. When a foreground Agent ID becomes known only on return, first bind the actual host-returned ID to the original task and then read this observation batch.
 
-调用 `claude-observation` 并提供相同项目、PM、请求、原件和任务，取得本批原生凭据引用。后台流程同时保留启动、完成凭据和最新清单的引用。
-把返回的 `native_evidence` 和 `claude_completion` 与同一计划的 `agent_ref`、
-`preservation` 及 `outcome: completed` 写入现有终态观察，再调用 `finish-closeout`。
-若已看到后续运行、清单更改或没有原生回执，继续保留现场。在同一登记锁内复核后消费本请求的一次性观察状态，历史凭据继续保留。收口保留请求 scratch；需要手动清理时，由 PM 按现有预览与确认流程核对实际占用。
-原件已经记为 `retired` 时，仍可用已开启且未消费的同一批次证明 `completed`，原退役回执继续保留。
-观察 Hook 将真实事件的窄投影先写入有界的私有入口，再按登记顺序应用到当前批次。观察锁最多等待两秒。
-超时会留下非阻断错误，已登记的事件可由后续 Hook 或 `claude-observation` 继续应用。
-新的父会话 `Stop` 一经登记就使较早清单过期。未能证明同一实例和正确先后的批次保持延期。
-根据回包分别报告原生结果与清理状态。
+Claude natively triggers this candidate's `PostToolUse`, `SubagentStop` and `Stop`. Observation stores only required identity, operation outcome and a three-state background inventory summary (confirmed empty, occupied, unknown). Never persist prompts, replies, commands, tool-result bodies or transcripts. A foreground Agent's successful `PostToolUse.Agent` followed by `Stop` from the same PM forms a usable batch. For a background Agent preserve this batch's `async_launched`. The PM that actually received the SDK notification places the single original `task_notification` in the current request slot. For the same project, PM, request, record and task, invoke `record-claude-notification --evidence <absolute-original-notification-path> --evidence-sha256 <original-SHA>`. The notification must identify the same parent session and `tool_use_id` and a successful result. The background task ID may differ from the Agent ID. An interactive host may continue this batch's `async_launched` with native `SubagentStop`. Before publishing evidence verify that the record actually binds the same ID. A subsequent `Stop` from the same PM must confirm empty background task and timer inventories, and the project task result must be accepted. Defer on panel or queue text, `/exit` or model paraphrase alone. Also defer if registry fields are missing, tasks remain in flight, timers exist, the record changes or native information conflicts. [Native Agent result](https://code.claude.com/docs/en/hooks#agent) · [SubagentStop input](https://code.claude.com/docs/en/hooks#subagentstop-input) · [Stop input](https://code.claude.com/docs/en/hooks#stop-input) · [SDK completion notification](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage)
+
+When the parent reaches a native `Stop` with a clear registry and a still-active, bound result,
+the observer can provide one internal `additionalContext` reminder per armed run. It requires the
+matching background launch and registered SDK completion or matching `SubagentStop`, followed by
+this parent's confirmed empty task and timer inventories. Recover through normal authorized tools
+and existing evidence gates. Reentered Stop hooks return silently. The recovery runs at the next
+qualifying parent Stop, so tools Claude already invoked in that turn can precede it. [Stop decision control](https://code.claude.com/docs/en/hooks#stop-decision-control)
+
+Invoke `claude-observation` for the same project, PM, request, record and task to obtain this batch's native evidence references. For background work retain references to launch, completion evidence and the latest inventory. Write the returned `native_evidence` and `claude_completion`, plus the same plan's `agent_ref`, `preservation` and `outcome: completed`, into the existing terminal observation, then call `finish-closeout`. Preserve the current state if a later run or changed inventory has been observed, or a native receipt is missing. Recheck under the same registration lock before consuming this request's one-time observation state. Keep historical evidence. Closeout preserves request scratch. For manual cleanup, the PM verifies actual occupancy using the existing preview and confirmation procedure.
+
+Even if the record is already `retired`, the same armed and unconsumed batch may prove `completed`. Retain the original retirement receipt. The observation Hook first writes a narrow projection of the actual event to a bounded private intake, then applies it to the current batch in registration order. The observation lock waits at most two seconds. A timeout leaves a nonblocking error, and a later Hook or `claude-observation` may apply already registered events. Registration of a new parent `Stop` immediately expires earlier inventories. Defer batches that cannot establish the same instance and correct order. Report native outcome and cleanup status separately from the response.

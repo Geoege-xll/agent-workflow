@@ -21,7 +21,7 @@ PACK = Path(__file__).resolve().parents[2]
 
 class ProductionOnlyRevisionTest(unittest.TestCase):
     def setUp(self) -> None:
-        from tests.workflow.qa.test_foundation_qa import working_root
+        from tests.harness.qa.test_foundation_qa import working_root
         self.project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(working_root(self.project))
         self.helper = design_cases.DesignStandardsLifecycleTest()
@@ -38,7 +38,7 @@ class ProductionOnlyRevisionTest(unittest.TestCase):
         writer["input_contracts"] = ["当前用户明确选择直接修改产品；原型仅为历史参考"]
         if not required:
             return payload
-        from tests.workflow.test_scheduler_boundaries import write_visual_page
+        from tests.harness.task_graph.test_scheduler_boundaries import write_visual_page
         fingerprint = write_visual_page(self.project, "admin.html")
         designer.update(id="prototype", design_mode="prototype", state="BUILD_VERIFIED",
                         owned_paths=["docs/standards/prototype/admin.html"], blocks=["web"])

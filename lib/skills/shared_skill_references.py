@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from lib.documents.prototype_templates import resolve_resources
-from lib.platform_fs import user_storage_root
+from lib.runtime.platform_fs import user_storage_root
 from lib.skills.selected_skills import IMPECCABLE_ROOT, SHARED_IMPECCABLE_REFERENCE, VENDOR, locked_file, read_regular
 
 

@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "scripts": {
+    "build:customer": "node scripts/customer.cjs",
+    "build:staff": "node scripts/staff.cjs"
+  }
+}

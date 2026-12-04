@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
-from native_config.browser_sessions import (BrowserSessionLimitError, BrowserSessions,
+from native_config.console.browser_sessions import (BrowserSessionLimitError, BrowserSessions,
                                             MAX_BROWSER_SESSIONS, SESSION_TTL_SECONDS)
 
 
@@ -15,7 +15,7 @@ class BrowserSessionsTest(unittest.TestCase):
         self.clock = mock.Mock()
         self.clock.monotonic.return_value = 100.0
         self.clock.time.return_value = 1_800_000_000.125
-        self.patch = mock.patch("native_config.browser_sessions.time", self.clock)
+        self.patch = mock.patch("native_config.console.browser_sessions.time", self.clock)
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.sessions = BrowserSessions()

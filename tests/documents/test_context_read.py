@@ -626,7 +626,7 @@ class ContextReadTest(unittest.TestCase):
         self.assertEqual(("丁新版", True), (fresh["text"], fresh["eof"]))
 
     def test_plugin_entry_uses_physical_discovery_body_and_payload_digest(self) -> None:
-        from lib import plugin_resources
+        from lib.runtime import plugin_resources
 
         install = self.root / "plugin"
         project = self.root / "project"

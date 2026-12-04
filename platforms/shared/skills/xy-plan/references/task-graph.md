@@ -47,7 +47,7 @@ Before approval, the PM presents only:
 
 Use short prose and bullets. Omit raw YAML/JSON, internal Skill names, requirement fingerprints,
 task IDs and states, memory/provider details, complete Task Packs, and routine scheduler output.
-先呈现当前要决定的内容及后果；需求范围明确后，有实质方案取舍的任务才消费相应 `solution_decisions`。不把尚待选择的行为当作用户已同意，不用固定三次问答凑齐流程。 For a revised request with an explicit production-only
+Present the pending decision and its consequences first. Once the scope is clear, only tasks with material solution tradeoffs consume the relevant `solution_decisions`. Do not treat undecided behavior as user consent or require a fixed sequence of three exchanges. For a revised request with an explicit production-only
 instruction, follow the linked plan lifecycle rather than inheriting a completed prototype task or
 asking for the same choice again. Draft only the current affected work; preserve unaffected approvals.
 

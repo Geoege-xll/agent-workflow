@@ -13,11 +13,16 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
+from native_config.console.lifecycle import read_connection
 from native_config.mcp import MAX_LINE, McpSession, run_stdio
-from native_config.server import ROOT, read_connection
+from native_config.transport import ROOT
 
 AGENT_ID = "agent_" + "a" * 64
+OPENED = {"url": "http://127.0.0.1:1234/?ticket=synthetic-query-marker#token=synthetic-fragment-marker",
+          "token": "synthetic-field-marker", "reused": False,
+          "protocol_version": 2, "service_version": "0.1.0-alpha.1"}
 
 
 def initialize(request_id=1, version="2025-11-25"):
@@ -41,7 +46,7 @@ class FakeService:
 class McpProtocolTest(unittest.TestCase):
     def setUp(self):
         self.session = McpSession(FakeService(), data_dir=Path("/tmp/unused-mcp-data"),
-                                  version="0.1.0-alpha.1", console_opener=lambda *_args, **_kwargs: {"url": "http://127.0.0.1:1234/#token=test"})
+                                  version="0.1.0-alpha.1", console_opener=lambda *_args, **_kwargs: OPENED)
 
     def ready(self):
         result = self.session.handle(initialize())
@@ -78,7 +83,12 @@ class McpProtocolTest(unittest.TestCase):
         self.assertFalse(resolved["structuredContent"]["dispatch_ready"])
         self.assertIn("blocked_reason", resolved["structuredContent"])
         self.assertEqual(json.loads(resolved["content"][0]["text"]), resolved["structuredContent"])
-        self.assertFalse(self.call("open_console")["result"]["isError"])
+        opened = self.call("open_console")["result"]
+        self.assertFalse(opened["isError"])
+        self.assertEqual(opened["structuredContent"], {"url": "http://127.0.0.1:1234/", "reused": False,
+                                                       "protocol_version": 2, "service_version": "0.1.0-alpha.1"})
+        self.assertEqual(json.loads(opened["content"][0]["text"]), opened["structuredContent"])
+        self.assertNotIn("synthetic-", json.dumps(opened))
         for name, arguments in (("get_model_preferences", {"host": "claude"}),
                                 ("resolve_subagent", {"host": "antigravity", "role": AGENT_ID})):
             result = self.call(name, arguments)["result"]
@@ -107,19 +117,42 @@ class McpProtocolTest(unittest.TestCase):
 
     def test_console_keeps_startup_preparation_identity(self):
         from native_config import ModelService
-        from native_config.server import configuration_identity
+        from native_config.console.lifecycle import configuration_identity
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw).resolve()
             # 即使指定来源暂不可用，物理路径仍属于配置身份，打开页面不能改选其他服务。
             service = ModelService(home / "state", home, preparation_source=home / "plugin")
             def opener(data_dir, host, project, *, home, open_browser, preparation_source=None):
-                return {"identity": configuration_identity(ModelService(
-                    data_dir, home, preparation_source=preparation_source))}
+                opened_service = ModelService(data_dir, home, preparation_source=preparation_source)
+                self.assertEqual(configuration_identity(opened_service), configuration_identity(service))
+                return OPENED
             self.session = McpSession(service, data_dir=service.data_dir, home=home,
                                       version="test", console_opener=opener)
             self.ready()
-            result = self.call("open_console")["result"]["structuredContent"]
-            self.assertEqual(result["identity"], configuration_identity(service))
+            self.assertFalse(self.call("open_console")["result"]["isError"])
+
+    def test_console_open_browser_failure_keeps_public_status_and_private_launch(self):
+        from native_config import ModelService
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw).resolve()
+            service = ModelService(home / "state", home)
+            self.session = McpSession(service, data_dir=service.data_dir, home=home, version="test")
+            self.ready()
+            secret = "synthetic-browser-marker"
+            record = {"port": 43210, "token": secret, "protocol_version": 2, "service_version": "0.1.0-alpha.1"}
+            for browser_outcome in (True, False, RuntimeError(secret)):
+                with self.subTest(browser_outcome=browser_outcome), \
+                        mock.patch("native_config.console.lifecycle.reusable_connection", return_value=record), \
+                        mock.patch("native_config.console.lifecycle.webbrowser.open", return_value=browser_outcome is True,
+                                   side_effect=browser_outcome if isinstance(browser_outcome, Exception) else None) as browser:
+                    result = self.call("open_console", {"open_browser": True})["result"]
+                    browser.assert_called_once_with(f"http://127.0.0.1:43210/#token={secret}&host=codex")
+                    self.assertFalse(result["isError"])
+                    public = result["structuredContent"]
+                    self.assertEqual(public["url"], "http://127.0.0.1:43210/")
+                    self.assertIs(public["browser_opened"], browser_outcome is True)
+                    self.assertEqual(json.loads(result["content"][0]["text"]), public)
+                    self.assertNotIn(secret, json.dumps(result))
 
     def test_version_negotiation_and_malformed_json_capacity_recovery(self):
         negotiated = self.session.handle(initialize(version="2099-01-01"))["result"]
@@ -180,6 +213,16 @@ class McpSubprocessTest(unittest.TestCase):
         self.send(child, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         return child
 
+    def test_stdio_startup_does_not_load_the_http_adapter(self):
+        entry = ("import sys\nfrom native_config.cli import main\nresult = main(sys.argv[1:])\n"
+                 "assert 'native_config.server' not in sys.modules\n"
+                 "assert 'http.server' not in sys.modules\nraise SystemExit(result)")
+        result = subprocess.run([sys.executable, "-B", "-c", entry, "mcp",
+                                 "--data-dir", str(self.data_dir), "--home", str(self.home)], cwd=ROOT,
+                                input=json.dumps(initialize()).encode() + b"\n", capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(json.loads(result.stdout)["result"]["protocolVersion"], "2025-11-25")
+
     def send(self, child, message):
         child.stdin.write(json.dumps(message).encode() + b"\n")
         child.stdin.flush()
@@ -221,6 +264,10 @@ class McpSubprocessTest(unittest.TestCase):
         self.assertEqual(first_url, second_url)
         record = read_connection(self.data_dir / "console")
         self.console_pid = record["pid"]
+        self.assertEqual(first_url, f"http://127.0.0.1:{record['port']}/")
+        for result in opened:
+            self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+            self.assertNotIn(record["token"], json.dumps(result))
         self.assertNotIn(self.console_pid, [first.pid, second.pid])
         self.assertEqual(sorted(result["structuredContent"]["reused"] for result in opened), [False, True])
         self.assertFalse((self.project / ".agent-workflow").exists())
@@ -232,6 +279,44 @@ class McpSubprocessTest(unittest.TestCase):
             self.assertEqual(child.stdout.read(), b"", "stdout 只能包含已读取的协议响应")
             self.assertEqual(child.stderr.read(), b"")
         self.assertTrue((self.data_dir / "console" / "connection.json").exists(), "MCP 结束不应关闭其他会话复用的网页服务")
+
+    def test_real_stdio_keeps_native_inspection_when_preferences_are_invalid(self):
+        from native_config.preference_contract import preference_path
+        target = preference_path("codex", self.home)
+        target.parent.mkdir(parents=True)
+        limit = sys.int_info.str_digits_check_threshold
+        body = b'{"synthetic-private-marker":' + b"1" * (limit + 1) + b"}"
+        target.write_bytes(body)
+        with mock.patch.dict(os.environ, {"PYTHONINTMAXSTRDIGITS": str(limit)}):
+            child = self.start()
+            doctor = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "agent_config.py"), "doctor",
+                                     "--data-dir", str(self.data_dir), "--home", str(self.home), "--host", "codex"],
+                                    capture_output=True, cwd=self.temporary.name, timeout=5)
+        result = self.call(child, "get_model_preferences")["result"]
+        self.assertFalse(result["isError"], result)
+        context = result["structuredContent"]
+        self.assertEqual(json.loads(result["content"][0]["text"]), context)
+        self.assertNotIn("dispatch_preferences", context)
+        row, = context["roles"]
+        resolved = self.call(child, "resolve_subagent", {"role": row["role"]})["result"]
+        self.assertFalse(resolved["isError"], resolved)
+        view = resolved["structuredContent"]
+        self.assertEqual(json.loads(resolved["content"][0]["text"]), view)
+        self.assertEqual(view["dispatch"], {})
+        for native in (row, view):
+            self.assertEqual(native["overrides"], {"model": "gpt-old"})
+            self.assertEqual(native["sources"], {"model": "project", "effort": "host_unresolved"})
+            self.assertFalse(native["dispatch_ready"])
+            self.assertFalse(native["writable"])
+        for response in (context, view):
+            issue = next(row for row in response["diagnostics"] if row["code"] == "dispatch_preferences_invalid")
+            self.assertEqual(issue["source"], str(target))
+            self.assertNotIn("synthetic-private-marker", json.dumps(response))
+        self.assertEqual(doctor.returncode, 1)
+        self.assertEqual(json.loads(doctor.stdout)["code"], "dispatch_preferences_invalid")
+        self.assertNotIn(b"synthetic-private-marker", doctor.stdout)
+        self.assertEqual(target.read_bytes(), body)
+        self.assertFalse(self.data_dir.exists())
 
     def test_real_stdio_unknown_method_and_sigterm(self):
         child = self.start()

@@ -24,30 +24,21 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+from time import monotonic
 from typing import Any
 
 sys.dont_write_bytecode = True
 
-if __package__:
-    from lib.delivery.qa_handoff_cli import QAHandoffError, validate_qa_handoff
-    from lib.task_graph import TaskGraphError, request_closure, delivery_complete
-    from lib.task_graph_cli import _execute, _tasks
-    from lib.task_graph_records import read_record, decode, document_digest, file_digest
-    from lib.task_sources import PLUGIN_ENV, TaskSourceError, validate_task_source
-    from lib.standard_paths import builtin_source_path
-    from lib.project.validate_project_config import validate_docs
-    from lib.validate_project_docs import validate as validate_documents
-    from lib.worktree_policy import WorktreePolicyError, revision, settings
-else:
-    from lib.delivery.qa_handoff_cli import QAHandoffError, validate_qa_handoff
-    from lib.task_graph import TaskGraphError, request_closure, delivery_complete
-    from lib.task_graph_cli import _execute, _tasks
-    from lib.task_graph_records import read_record, decode, document_digest, file_digest
-    from lib.task_sources import PLUGIN_ENV, TaskSourceError, validate_task_source
-    from lib.standard_paths import builtin_source_path
-    from lib.project.validate_project_config import validate_docs
-    from lib.validate_project_docs import validate as validate_documents
-    from lib.worktree_policy import WorktreePolicyError, revision, settings
+from lib.delivery.qa_handoff_cli import QAHandoffError, validate_qa_handoff
+from lib.harness.task_graph.model import TaskGraphError, request_closure, delivery_complete
+from lib.harness.task_graph.cli import _execute
+from lib.harness.task_graph.snapshot import decode_tasks
+from lib.harness.task_graph.records import read_record, decode, document_digest, file_digest
+from lib.runtime.task_sources import PLUGIN_ENV, TaskSourceError, validate_task_source
+from lib.documents.standard_paths import builtin_source_path
+from lib.project.validate_project_config import validate_docs
+from lib.documents.validate_project_docs import validate as validate_documents
+from lib.delivery.worktree_policy import WorktreePolicyError, revision, settings
 
 
 class DeliveryError(ValueError):
@@ -67,7 +58,8 @@ def local_objects_only():
         _LOCAL_OBJECTS_ONLY.reset(token)
 
 
-def git(repo: Path, *arguments: str, allowed: tuple[int, ...] = (0,), stdin: bytes | None = None) -> bytes:
+def git(repo: Path, *arguments: str, allowed: tuple[int, ...] = (0,), stdin: bytes | None = None,
+        deadline: float | None = None) -> bytes:
     """始终使用参数数组与明确 cwd；拒绝环境变量把操作重定向到其他 Git 仓库。
 
 保留用户 Git 配置和 hooks，不借工作流取消安全检查。读取 diff 禁止外部 diff 和
@@ -82,32 +74,39 @@ textconv，避免审计指纹依赖可执行转换器或用户显示偏好。
         # 在清理外部 GIT_* 之后设置，使嵌套的修订解析、diff 和 status 同样受约束。
         # 旧版 Git 即便不认识 NO_LAZY_FETCH，也不能通过本地文件或网络传输补对象。
         environment.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    timeout: float = 45
+    if deadline is not None:
+        # 多步核对共用同一个绝对截止，每次启动时重新扣除已经消耗的时间。
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise DeliveryError(f"Git deadline expired before git {arguments[0]}")
+        timeout = min(timeout, remaining)
     result = subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *arguments],
                             env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            input=stdin, check=False, timeout=45)
+                            input=stdin, check=False, timeout=timeout)
     if result.returncode not in allowed:
         raise DeliveryError(result.stderr.decode("utf-8", errors="replace").strip()
                             or f"git {arguments[0]} failed ({result.returncode})")
     return result.stdout
 
 
-def repository(path: Path) -> Path:
+def repository(path: Path, *, deadline: float | None = None) -> Path:
     """调用者必须给仓库根，而不是让相对路径或子目录偷偷扩大文件作用域。"""
     root = path.resolve(strict=True)
-    actual = Path(git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve(strict=True)
+    actual = Path(git(root, "rev-parse", "--show-toplevel", deadline=deadline).decode().strip()).resolve(strict=True)
     # WindowsPath相等会隐含折叠大小写，不能用它证明真实卷上的根目录身份。
     if not root.samefile(actual):
         raise DeliveryError("--repo must identify the exact repository/worktree root")
     return root
 
 
-def common_dir(repo: Path) -> Path:
-    return (repo / git(repo, "rev-parse", "--git-common-dir").decode().strip()).resolve(strict=True)
+def common_dir(repo: Path, *, deadline: float | None = None) -> Path:
+    return (repo / git(repo, "rev-parse", "--git-common-dir", deadline=deadline).decode().strip()).resolve(strict=True)
 
 
-def private_dir(repo: Path) -> Path:
+def private_dir(repo: Path, *, deadline: float | None = None) -> Path:
     """Git原生返回每个checkout的私有目录；共用对象库不能代替独立HEAD/index。"""
-    return Path(git(repo, "rev-parse", "--absolute-git-dir").decode().strip()).resolve(strict=True)
+    return Path(git(repo, "rev-parse", "--absolute-git-dir", deadline=deadline).decode().strip()).resolve(strict=True)
 
 
 def object_id(repo: Path, value: str) -> str:
@@ -136,9 +135,13 @@ def clean(repo: Path) -> None:
             raise DeliveryError(f"unfinished Git operation in {repo}: {marker}")
 
 
-def primary_worktree(repo: Path) -> Path:
-    """从 Git 的登记顺序和私有目录识别主 checkout，不猜工作树名或 .git 的父路径。"""
-    listing = git(repo, "worktree", "list", "--porcelain", "-z")
+def primary_worktree(repo: Path, *, deadline: float | None = None) -> Path:
+    """返回 Git 登记且已核对目录身份的主 checkout。
+
+    deadline 为可选的 monotonic 绝对截止，覆盖全部 Git 调用。无剩余预算时抛出
+    DeliveryError，正在执行的 Git 超时则传播 subprocess.TimeoutExpired。
+    """
+    listing = git(repo, "worktree", "list", "--porcelain", "-z", deadline=deadline)
     # porcelain 首条工作树记录属于主树。裸仓库没有可核对项目适配器的主 checkout；
     # 列表或目录身份缺失时，不使用当前 cwd 的适配器替代另一棵树的授权。
     fields = listing.split(b"\0\0", 1)[0].split(b"\0")
@@ -147,9 +150,12 @@ def primary_worktree(repo: Path) -> Path:
     path = Path(os.fsdecode(fields[0][len(b"worktree "):]))
     if not path.is_absolute():
         raise DeliveryError("primary worktree must be an absolute registered root")
-    primary = repository(path)
-    if not private_dir(primary).samefile(common_dir(repo)):
+    primary = repository(path, deadline=deadline)
+    if not private_dir(primary, deadline=deadline).samefile(common_dir(repo, deadline=deadline)):
         raise DeliveryError("primary worktree does not own the repository common directory")
+    # 子进程结束后的目录身份核对也可能跨过截止，不能把迟到结果交给调用方。
+    if deadline is not None and monotonic() >= deadline:
+        raise DeliveryError("Git deadline expired before primary worktree verification completed")
     return primary
 
 
@@ -284,7 +290,7 @@ def merge_check(repo: Path, config: Path, payload: dict[str, Any]) -> dict[str, 
     record = graph.get("worktree_integrations", {}).get(request_id)
     if record is None:
         raise DeliveryError("delivery requires this request's worktree integration")
-    tasks = _tasks(graph)
+    tasks = decode_tasks(graph)
     closure = request_closure(tasks, request_id)
     selected = [task for task in graph["tasks"] if task["id"] in closure]
     indexed = {task["id"]: task for task in selected}
@@ -391,7 +397,7 @@ def merge_check(repo: Path, config: Path, payload: dict[str, Any]) -> dict[str, 
     if projection_receipt and not {entry["path"] for entry in projection_receipt["documents"]} <= set(projection):
         raise DeliveryError("delivery must include all post-QA projected paths")
     if projection:
-        from lib.qa_projection import projection_kind
+        from lib.harness.qa.projection import projection_kind
         # PM 投影须同时处于主配置与候选配置允许的文档边界；修改适配器不能借此
         # 扩张 PM 的写权限。真正文档校验绑定候选文件和候选字节，保留 validator
         # 对配置根目录的安全检查，不把主目录文件伪装成集成目录中的文件。
@@ -503,7 +509,7 @@ def merge_check(repo: Path, config: Path, payload: dict[str, Any]) -> dict[str, 
     else:
         raise DeliveryError("merge authorization.mode must be confirm or auto")
     from lib.delivery.native_handoff import decode_handoff_json
-    from lib.foundation_qa import current_request_receipt
+    from lib.harness.qa.foundation import current_request_receipt
     reviewer = current_qa[0]
     # 原有实际 Git 范围、写入归属和用户授权核对继续各自生效；最终使用的
     # 包和结论还必须是同一 Reviewer 已通过 accept_request 写入图的证据。

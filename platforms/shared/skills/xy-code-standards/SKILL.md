@@ -17,7 +17,7 @@ approval, QA or record stage.
 
 ## Read-only review and evidence
 
-按验收项对照真实变更路径与受影响调用方，使用[工程条款](references/rules.md)的标题、规则 ID 和项目特定规范定位适用条款；同时独立检查包内遗漏。展开完整条款、适用条件、例外和交叉引用，用当前源代码或可核验的日志形成结论。合同要求全文的来源仍完整读取。架构、语言和设计模式案例按下方的实际问题选读。
+Map each acceptance item to actual changed paths and affected callers. Use [engineering rule](references/rules.md) headings, rule IDs and project-specific standards to locate applicable clauses, and independently check for omissions in the pack. Read complete clauses, conditions, exceptions and cross-references. Ground conclusions in current source or verifiable logs. Read sources in full whenever the contract requires it. Select architecture, language and design-pattern examples for the specific question below.
 
 Read-only review does not write code. Findings include a concrete location, trigger, actual impact and supporting
 evidence. Distinguish proven defects, evidence gaps and design preferences; naming, line counts or missing evidence
@@ -28,12 +28,12 @@ the applicable `xy-build-verify` branch.
 
 ## Read by actual boundary
 
-下方相对链接用于已发现的 Skill 内导航。通过插件的 `source_pack.py resource` 定位或以 `helper` 调用 `context_read.py` 分页时，从已验证的插件包读取，使用以 `platforms/shared/skills/xy-code-standards/references/` 开头的路径，例如 `platforms/shared/skills/xy-code-standards/references/architecture.md`。
+The relative links below navigate within the discovered Skill. When using the plugin's `source_pack.py resource` or paging through `context_read.py` with `helper`, read from the verified package using paths starting with `platforms/shared/skills/xy-code-standards/references/`, such as `platforms/shared/skills/xy-code-standards/references/architecture.md`.
 
-- 编写或重构代码时使用架构参考中的 [Choose implementation from facts](references/architecture.md#choose-implementation-from-facts)。
-- 需要判断职责拆分、依赖方向、公开封装或兼容迁移时，按当前问题阅读[架构设计与增量演进](references/architecture.md)。
-- 需要判断是否采用某种设计模式时，按当前问题选读[设计模式案例](references/design-patterns.md)。
-- 需要在实际语言、框架和支持版本内选择惯用做法时，按任务选读 [Swift](references/swift.md)、[Kotlin](references/kotlin.md)、[Python](references/python.md) 或 [Go](references/go.md)。
+- When writing or refactoring code, use [Choose implementation from facts](references/architecture.md#choose-implementation-from-facts).
+- For responsibility boundaries, dependency direction, public encapsulation or compatible migration, consult [architecture and incremental evolution](references/architecture.md).
+- When deciding whether a pattern fits the problem, consult [design pattern examples](references/design-patterns.md).
+- For idioms supported by the actual language, framework and versions, consult [Swift](references/swift.md), [Kotlin](references/kotlin.md), [Python](references/python.md) or [Go](references/go.md) as applicable.
 - When a change/review involves external input, mutable state, resource lifecycles or durable publication,
   read only relevant parts of [boundary reasoning](references/boundary-reasoning.md); do not load every
   specialist topic for an ordinary local change.

@@ -14,7 +14,7 @@ import stat
 from uuid import uuid4
 
 from lib.documents import validate_prototype_workspace as workspace
-from lib.platform_fs import user_storage_root
+from lib.runtime.platform_fs import user_storage_root
 from product.release_channels import parse_version
 
 

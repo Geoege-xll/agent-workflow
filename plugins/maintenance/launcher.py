@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from component_store import (ComponentError, PRODUCT, descriptor, installed, installations,
                              physical, prepare, private_directory, storage_parent)
-from lib.platform_fs import user_storage_root
+from lib.runtime.platform_fs import user_storage_root
 
 
 class InputError(Exception):

@@ -79,41 +79,6 @@
         "agent-desktop": "skills/agent-desktop/SKILL.md"
       }
     },
-    "grill-me": {
-      "commit": "5863806dd4e15c63174bee4e7515a4256792ecfa",
-      "files": {
-        "LICENSE": {
-          "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-          "size": 1068
-        },
-        "skills/productivity/grill-me/SKILL.md": {
-          "sha256": "caaf8b8de1684f96e26b28f3c29189db5c89cce4b73e1c93d86164f66ef88637",
-          "size": 157
-        },
-        "skills/productivity/grill-me/agents/openai.yaml": {
-          "sha256": "c061e39c3e0f9d865fb1b97556d485704af2a8a58f4b8221a8917a5c2074a32b",
-          "size": 137
-        },
-        "skills/productivity/grilling/SKILL.md": {
-          "sha256": "a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2",
-          "size": 2077
-        },
-        "skills/productivity/grilling/agents/openai.yaml": {
-          "sha256": "1411d7df7d99b7e621a1ff8283c8133cc2464be63d064e52d8ce169c6800ee9b",
-          "size": 113
-        }
-      },
-      "license": "LICENSE",
-      "repository": "https://github.com/mattpocock/skills",
-      "roots": [
-        "skills/productivity/grill-me",
-        "skills/productivity/grilling"
-      ],
-      "skills": {
-        "grill-me": "skills/productivity/grill-me/SKILL.md",
-        "grilling": "skills/productivity/grilling/SKILL.md"
-      }
-    },
     "impeccable": {
       "archive_sha256": "518c9f7e69ca32d80221b3cd7e1a5f5755762e5e6d748137da101454caac0f44",
       "commit": "b49177d32788f2dc585c42831d845dacf1ebed2c",

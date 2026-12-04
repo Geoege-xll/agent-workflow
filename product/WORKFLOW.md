@@ -3,7 +3,7 @@
 This document defines the portable product workflow. Platform adapters only expose the
 entry points required by each host. They must not copy and rewrite a parallel workflow.
 
-Version 3.0 accepts only `Light | Full` and the current `schema_version: 2` task/handoff contract; it does not parse old levels, old formats, or compatibility aliases. A version switch does not authorize deleting user history, results, or evidence that must still be retained.
+The current `schema_version: 2` task and handoff contract accepts `Light | Full` in `workflow_level`. Small delivery uses Light when it needs a managed pack. A version switch does not authorize deleting user history, results, or evidence that must still be retained.
 
 ## 1. Instruction Priority
 
@@ -48,7 +48,7 @@ See [helper execution boundaries](../platforms/shared/skills/xy-workflow/referen
 Every Agent, including the PM, designers, reviewers and planning-Skill consumers, follows the single
 [on-demand Skill selection policy](../platforms/shared/skills/xy-workflow/references/skill-selection.md)
 when selecting or applying Skills for the current task. Read that policy before Skill selection.
-角色推荐由共享规则按当前任务风险与缺口选择。优先遵循明确的上级指令和当前任务包的必要依赖。
+Choose role recommendations under the shared policy according to the risks and gaps in the current task. Follow explicit higher-priority instructions and necessary dependencies of the current task pack first.
 
 - **PM (main session)**: retains requirements, decisions, approvals, task decomposition,
   dispatch, result synthesis, and user communication.
@@ -75,7 +75,7 @@ or stack changes, reassess routing against the installed roles and current task 
 The standard Full implementation closed loop is:
 
 ```text
-identify the requested deliverable and authorization -> classify implementation by scope, impact and acceptance
+identify the requested deliverable and authorization -> xy-task-assessment -> classify implementation by scope, impact and acceptance
   -> Full: record planning coverage -> xy-plan draft -> PM post-QA document projection decision
   -> requirements approval (+ prototype choice for design-change UI) -> approved-plan/projection freeze
   -> resolve any dependent material solution decisions -> selected prototype and page confirmation if required
@@ -89,35 +89,47 @@ For Light, assess the current scope and risk first, dispatch the corresponding n
 
 ### Request delivery scope
 
-PM 在 Light／Full 判级、实体计划、项目初始化及派发之前，按当前请求的原始明确委托确定交付范围。
-谈论项目、反复完善需求、展示现有代码或认可某项建议都可以是需求讨论。PM 可在对话中提问、
-比较和归纳；用户单独指定保存、导出某项材料时只执行该项授权。纯讨论不建图、不写计划或项目文件、
-不派设计或生产任务。进度询问只报告对应任务的事实。明确委托的独立只读审查仍按下节执行。
+Before implementation classification, a concrete plan, project initialization or dispatch, the PM establishes delivery scope from the original explicit commission for the current request. Talking about a project, repeatedly refining requirements, showing existing code or endorsing a suggestion can all be requirements discussion. The PM may ask questions, compare options and summarize in conversation. Ordinary discussion needs no assessment Skill. When the user explicitly asks to clarify requirements, stress-test or assess a proposal, use [xy-task-assessment](../platforms/shared/skills/xy-task-assessment/SKILL.md) for evidence, recommendations and preliminary work splits. Discussion and agreement on the proposal grant no implementation authority. If the user separately asks to save or export a specific item, perform only that authorized action. Pure discussion creates no graph, plan or project file, and dispatches no design or production task. A status inquiry reports only facts for the relevant task. An explicitly commissioned independent read-only audit follows the next section.
 
-仅委托原型时，在现有需求确认中明确原型页面与验收内容，已有确认直接复用；影响原型的实质未决方案须先获批准。设计沿用 Full
-的 `xy-uiux` 原型任务、具体页面静态校验和现有交付/批注入口；PM 可准备该入口所需的需求
-Markdown。按批注修改受影响页面，重新核验依赖指纹。用户确认当前页面时，PM 在已有任务上下文
-保留所确认的页面、范围及指纹，交付设计并结束。边界内没有生产 Writer、生产验收 QA 或自动发布。
-用户已明确委托完整开发、其中一步选择先原型时，同一份页面确认只放行该请求已约定、满足既有
-需求、适用方案与页面视觉门禁的生产工作，继续原有实现和 QA。原型选择本身不能产生开发委托。
+For a prototype-only commission, establish the prototype pages and acceptance criteria during existing requirements confirmation. Reuse prior confirmation. Obtain approval for material unresolved decisions affecting the prototype first. Design follows the Full `xy-uiux` prototype task, per-page static verification and existing delivery/annotation entry. The PM may prepare the requirements Markdown needed for this entry. Update affected pages from annotations and verify their dependency fingerprints again. Once the user confirms the current pages, retain the confirmed pages, scope and fingerprints in existing task context, deliver the design and finish. This scope includes no production Writer, production acceptance QA or automatic release. If the user explicitly commissioned full development and chose to prototype first, the same page confirmation releases only the production work agreed for this request that satisfies existing requirements, applicable solution and page visual gates. Continue with the original implementation and QA. Choosing a prototype alone does not commission development.
 
-分别保留每个请求的委托、最近的待决事项和原始依据。简短认可只回答当前清楚对应的问题；
-另一请求的状态、批注、摘要和上下文压缩都不能扩大范围。恢复时先复用同源同版本已完整掌握的规则，
-按需核对该请求的原话、当前约定和有效记录。若依据缺失，仅在影响实际下一步时澄清。用户后续明确
-扩大或缩小范围时，按原有修订流程更新受影响的约定、指纹和任务包。无需额外模式、快捷命令、确认轮次或逐轮存档。
+For each request retain its commission, latest pending question and original basis separately. A short affirmation answers only its clearly corresponding current question. Status from another request, annotations, summaries and context compaction cannot expand scope. On recovery, reuse fully available rules from the same source and version first. Check original user wording, current agreements and valid records for this request as needed. Clarify missing authority only when it affects the actual next step. When the user explicitly expands or narrows scope, use the existing revision procedure to update affected agreements, fingerprints and task packs. No extra modes, shortcuts, confirmation rounds or per-turn archives are required.
 
-有执行记录时，按下述 Task Pack 合同保留 `request_scope`。字段表达原委托的交付上限；
-原始授权依据仍在既有 `input_contracts` 或当前需求约定中。机器校验不把文字、批准标记或字段值当作用户发言。
+When execution records exist, retain `request_scope` under the Task Pack contract below. The field expresses the upper delivery bound of the original commission. Its original authorization remains in existing `input_contracts` or the current requirements agreement. Machine validation must not treat text, approval markers or field values as user statements.
 
 ### Standalone read-only audit
 
-A request only to inspect existing work and deliver findings is not an implementation-acceptance
-request, regardless of its complexity. The PM audits directly or dispatches one read-only reviewer
-against the requested scope, relevant source/contracts and necessary evidence. Honor explicitly
-requested independent review, full re-review and mandatory project checks; report inaccessible or
-insufficient evidence as limitations or blockers, not success. Complete the agreed audit and deliver
-its conclusion, then stop. Do not audit the audit report again merely to close the task, or create
-an implementation plan/DAG, writer, BUILD_VERIFIED, implementation QA PASS or post-QA closeout.
+A request to inspect existing work and deliver findings follows the standalone audit route regardless
+of complexity. Even for one bounded stream, the PM registers and claims the original, creates a fresh
+native read-only reviewer and immediately binds the actual returned ID to the claim before substantive
+investigation or test execution. The PM discusses and maps scope, reads current authoritative status,
+checks authorization and receipts, and schedules and settles work. The PM performs the audit personally
+only if the user expressly assigns it to the PM and that assignment is compatible with independence,
+project checks and host permissions. Honor explicitly requested independent review, full re-review and
+mandatory project checks.
+
+When the user adds scope to an audit in flight, handle intake before further investigation of the added work.
+Locate the current original in this PM's task pool if it exists, and map evidence sources and deliverables
+for actual independence. Keep existing originals and bindings. Use the existing continuation rules when
+the addition belongs to the same stream. Keep valid earlier results as evidence for the final conclusion.
+If prior direct PM work has unfinished checks that now need delegation, include the verified evidence and
+remaining checks in the applicable read-only original.
+
+Register each independent stream's read-only original in the same PM pool. Within actual native capacity,
+claim each eligible task, create its fresh native reviewer and immediately bind the returned ID to the claim.
+Keep the original registered and the audit pending when capacity, permissions or native capability blocks
+dispatch. The reviewer remains responsible for substantive audit work. Reassess after valid settlement or a
+change that clears the blocker, and dispatch as soon as the pool admits the task and the host has a slot.
+Record a dependency only when one stream consumes a necessary result from another. Handle a permission,
+verified original or native capability that blocks dispatch under the
+[progress and worker report procedure](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports).
+Continue unaffected work under its current scope. Follow [continuous intake](#continuous-pm-intake)
+and [result-task settlement](#result-task-settlement).
+
+Report inaccessible or insufficient evidence as limitations or blockers. Deliver each scoped result
+and the agreed audit conclusion, then stop the audit. Do not audit the audit report again merely to
+close the task. Standalone audits create no implementation plan/DAG, writer, BUILD_VERIFIED,
+implementation QA PASS or post-QA closeout.
 
 If fixes are authorized, classify and route the actual implementation through the existing workflow.
 A reviewer being read-only does not make implementation acceptance a standalone audit: Full
@@ -129,7 +141,7 @@ can justify further review; otherwise reuse the completed audit rather than rest
 
 Internal orchestration records are not user-facing output. The PM keeps complete structured state
 for deterministic planning, dispatch, evidence, and audit.
-Never paste raw workflow YAML or DAG JSON into user messages. This includes `grill_result`,
+Never paste raw workflow YAML or DAG JSON into user messages. This includes
 `memory_context`, `memory_projection`, `commit_decision`,
 `controlled_document_access`, `controlled_document_projection`, Task Packs, requirement
 fingerprints, task IDs, exact path arrays, semantic locks, gate arrays, scheduler states, capacity
@@ -149,9 +161,14 @@ follow-up reply also resolves the prototype choice; “follow the recommendation
 exactly one visible recommendation was named. A generic affirmative reply must not silently select
 a prototype policy.
 Do not require the user to type `requirements_approved` or another internal gate token.
-Normal progress reports contain only
-outcomes, blockers, material decisions, and useful next steps; final reports contain completed
-changes, validation results, remaining risks, and required user action.
+Keep routine background work quiet. The PM may briefly explain routing in the current intake
+conversation. During execution, update the user promptly when their decision, permission or help is
+needed, authorized work cannot proceed, or new evidence materially changes a current commitment.
+Answer direct progress questions using verified facts. The PM verifies and handles ordinary results
+internally as they arrive, including acceptance, settlement and newly eligible dispatch. Follow
+[the progress and worker report procedure](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports).
+The final report accounts for every scoped deliverable and includes its outcome, verification,
+remaining risks or incomplete work, and any required user action.
 When a Skill causes a pause, additional confirmation, unfinished work or divergence from the request,
 name/link the exact file and applicable instruction and explain the effect briefly. Distinguish an
 explicit rule from interpretation; user instructions prevail over Skill guidance subject to higher-priority
@@ -161,16 +178,39 @@ Raw internal records may be shown only when the user explicitly asks to inspect 
 YAML, JSON, code, or commands that are themselves the requested project artifact are not hidden by
 this rule and may be shown when they materially help the user.
 
+<a id="pm-final-report-format"></a>
+
+#### PM final report format
+
+Use this format only for the PM's final report to the user in the main session. Follow the existing
+rules for discussion, questions, and necessary progress updates. Workers use their role defaults
+to provide verifiable handoffs to the PM.
+
+Write the report in Simplified Chinese using short, plain, complete sentences. Lead with facts and
+the conclusion. Present only what you directly read or verified by running a check in the current
+turn as fact, and label other claims. Give a file path or URL for facts the user needs to act on.
+
+Use these exact headings in order. Include a heading only when you have substantive content for it.
+
+1. “结论”. State the outcome and judgment in one or two sentences. Include a recommended action
+   when appropriate.
+2. “先做什么”. Number the actionable next steps in execution order and avoid repeating them elsewhere.
+3. “改了什么或发现了什么”. Keep only details the reader can act on.
+4. “核对情况”. State what you verified and cite the sources. Label inferences, proposals, and untested
+   items, and identify any missing sources or blocked commands that affect the judgment.
+5. “需要你做什么”. When needed, put this section last. Include only actions, decisions, or authorizations
+   that require the user, and give a recommendation for each.
+
 ## 3. Project Knowledge and Memory
 
 Current facts, historical decisions, design evidence, and working memory must remain distinct:
 
 | Type | Path or capability | Rule |
 |---|---|---|
-| 项目目录 | `project.yaml` → `docs.project`（同 `memory.portable_checkpoint`） | PROJECT 简述项目范围，在 `## 主题目录` 用普通 Markdown 链接定位稳定主题。标记为已验收的条目须具备真实基线与证据。 |
-| 业务主题 | `project.yaml` → `docs.plans` | 同一能力、长期接口或业务取舍只维护一份主题，已验收行为前置，本次批准要求与执行进展按需更新。保留原始资料及既有历史 HTML。 |
-| 项目代码架构 | 按需维护的 `docs/ARCHITECTURE.md`，见[架构模板](../templates/docs/ARCHITECTURE.md) | 记录当前代码入口、模块职责、依赖方向和关键调用或数据流。PM 按[架构事实的维护规则](#维护已验证的代码架构)更新。 |
-| 规范目录 | `project.yaml` → `docs.standards`、`docs.standards_root` | STANDARDS 按适用范围索引已有项目规范叶子；规则正文、例外与稳定 ID 由对应叶子维护。 |
+| Project directory | `project.yaml` → `docs.project` (same as `memory.portable_checkpoint`) | PROJECT briefly describes the project scope and links to stable topics with ordinary Markdown in `## 主题目录`. Entries marked accepted require actual baselines and evidence. |
+| Business topics | `project.yaml` → `docs.plans` | Maintain one topic per capability, long-term interface or business tradeoff. Lead with accepted behavior and update current approved requirements and progress as needed. Preserve original materials and existing historical HTML. |
+| Project code architecture | `docs/ARCHITECTURE.md`, maintained as needed. See the [architecture template](../templates/docs/ARCHITECTURE.md). | Record current code entry points, module responsibilities, dependency direction and key call or data flows. The PM follows the [architecture maintenance rules](#maintain-verified-code-architecture). |
+| Standards index | `project.yaml` → `docs.standards`, `docs.standards_root` | STANDARDS indexes existing project-specific standards leaves by applicability. Each leaf maintains its own rule text, exceptions and stable IDs. |
 | Active UI contract | `project.yaml` -> `docs.standards_root/prototype` | Keep stable interactive pages, their in-page contracts, and shared prototype CSS; approval remains in workflow task state |
 | Working memory | agentmemory | Optional cross-session observation and retrieval hints; it must never be the sole carrier of mandatory rules |
 
@@ -182,14 +222,14 @@ missing existing-feature fact, durable decision, engineering or design constrain
 background, or historical lesson. When available task information is sufficient, do not force
 document retrieval or agentmemory start retrieval.
 
-每个 Agent 独立读完当前任务包、选中的 `SKILL.md` 和明确要求全文读取的指令、规范或引用。受控资料按 `controlled_document_access` 读取。对于 `targeted`，按规则 ID、标题或查询定位，读完适用条款及其范围、例外和依赖；`full` 读完整份，`skip` 不打开正文。QA 对照固定变更路径独立核对适用规则和漏派项。长期计划、设计创作手册、宿主 PM 说明等只按实际任务引用的范围读取。
+Each Agent independently reads the complete current task pack, selected `SKILL.md` and any instructions, standards or references explicitly required in full. Use `controlled_document_access` for controlled material. For `targeted`, locate rules by ID, heading or query and read all applicable clauses and their scope, exceptions and dependencies. Read the entire file for `full`. Do not open the body for `skip`. QA independently checks applicable rules and missed assignments against the pinned changed paths. Read long-term plans, design manuals and host PM guides only within the scope actually referenced by the task.
 
-同一实例复用仍完整可见的同源同版本内容，按实际缺失、截断、压缩或变更范围补读。宿主或 Skill 明确要求的重读仍须执行。分页、定位和版本核对见[完整读取必需长文](../platforms/shared/skills/xy-workflow/references/runtime-records.md#完整读取必需长文)。全文件摘要核对只能证明字节版本。
+Within the same instance reuse content still fully visible from the same source and version. Read missing, truncated, compacted or changed ranges as necessary. Follow explicit reread requirements from the host or Skill. See [complete reading of required long documents](../platforms/shared/skills/xy-workflow/references/runtime-records.md#完整读取必需长文) for pagination, location and version checks. A full-file digest check proves only the byte version.
 
 1. Read `project.yaml` when the workflow needs its paths, limits, or routing configuration. Treat
    every `docs.*` value as a discoverable index, not a command to open that document body.
-2. 已知路径和章节时直达对应正文。需要定位时，从 PROJECT 查主题或代码架构，从 STANDARDS 查规范。项目内所有 Markdown 交叉引用都从当前文件出发，用有意义的链接文字和可点击的相对路径指向真实文件。引用具体章节时追加真实标题锚点或显式 ID，同页可用片段链接。项目的实际路径由适配器决定。
-3. 处理长文时先看顶层标题，再沿相关分支逐层列出子标题，选定章节后读该节直属正文。涉及子节、依赖、上位约束或例外时才展开相应范围；标题树只能用于定位。详见[长文导航与分页](../platforms/shared/skills/xy-workflow/references/runtime-records.md#按当前合同读取长文)。
+2. Go directly to known paths and sections. When locating material, consult PROJECT for a topic or code architecture and STANDARDS for a standard. All cross-references in project Markdown must use meaningful link text and a clickable path relative to the current file leading to a real file. For a section, append its actual heading anchor or explicit ID. Same-page fragment links are allowed. The adapter determines actual project paths.
+3. For long documents inspect top-level headings first, then list child headings progressively along relevant branches. Once a section is selected, read its direct text and expand subsections, dependencies, higher-level constraints or exceptions only as applicable. The heading tree is only for location. See [long-document navigation and pagination](../platforms/shared/skills/xy-workflow/references/runtime-records.md#按当前合同读取长文).
 4. Invoke `xy-project-memory` start retrieval only for a concrete cross-session or historical query.
    Use `memory_smart_search` (or `memory_recall` for narrow queries) only when the provider is
    available, the retrieval tool accepts a mandatory project filter, and the result includes
@@ -214,11 +254,11 @@ empty record, and its absence alone is not a QA finding.
 
 This section's mandatory post-QA projection order applies to Full. Light updates necessary facts after acceptance of minimum verification, any actually required independent audit, and the documentation assessment; do not label unaudited conclusions as QA passed. Without a fact change, do not project.
 
-- 业务主题区分当前批准目标与上次已交付行为。进行中、暂停、取消或 `completed` 都不足以证明本轮交付。已有基线保留至本轮实际验收。
-- PROJECT 的主题目录供导航。普通条目可以链接有独立价值的在研主题；要写“已验收”，PM 必须在同一主题给出真实版本、可观察行为、批准依据及验收证据。旧 `当前已验收基线` 章节内的链接继续按已验收声明严格检查。
-- 只有 PM 投影验收结果。Full 等待集成 QA PASS，Light 完成必要验证和已选独立审查；只在事实变化处原位修改，完整日志与批准原件保留在原证据位置。
+- Distinguish the currently approved goal from previously delivered behavior in each business topic. In progress, paused, cancelled or `completed` does not establish delivery for this round. Keep the previous baseline until actual acceptance.
+- The PROJECT topic directory is for navigation. Ordinary entries can link to work in progress with independent value. To claim “已验收”, the PM must give the actual version, observable behavior, approval basis and acceptance evidence in the same topic. Links in a legacy `当前已验收基线` section still receive strict acceptance-claim checks.
+- Only the PM projects acceptance results. Full waits for integrated QA PASS. Light completes required verification and any selected independent review. Update changed facts in place only and keep complete logs and original approvals at their evidence locations.
 - After an accepted complete removal, remove the current PROJECT link and mark the same topic `removed`, with the actual reason, date, and replacement relationship; explicitly label any necessary old behavior as historical. Do not rename it to `.removed.md` or create separate feature/ADR documents. QA failure preserves the existing accepted baseline.
-- PM 对本轮修改的 Markdown 做[定向校验](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md#validate-the-selected-saved-plan)。文件或标题改名、移动、删除时，一并定位引用旧目标的页面，更新链接并检查受影响来源。主题及其目录声明仍需按实际适配器和受影响主题核对原始证据。
+- The PM performs [targeted validation](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md#validate-the-selected-saved-plan) of Markdown changed in this round. When renaming, moving or deleting a file or heading, locate pages that reference the old target, update their links and check affected sources. Still verify original evidence for topics and their directory claims against the actual adapter and affected topics.
 - Keep design-change UI approval in workflow task state, bound to the approved concrete pages, changed scope,
   declared operation sequence, and verified page dependency fingerprints. Do not duplicate approval
   into a companion document. When a plan is persisted, preserve recoverable approval references and
@@ -232,11 +272,13 @@ This section's mandatory post-QA projection order applies to Full. Light updates
 - Closeout must report a truthful `memory_projection` (`memories_saved`, `project_updated`,
   `plans_updated`, and `prototype_refs`).
 
-#### 维护已验证的代码架构
+<a id="维护已验证的代码架构"></a>
 
-只有本轮实际改变模块职责或边界、重要入口、依赖方向、关键调用或数据流时，PM 才根据代码和验证证据创建或局部更新 `docs/ARCHITECTURE.md`。普通功能调整、文案或局部修复沿用已有主题。开发 Agent 在现有交接中说明受影响结构，给出源码入口或符号和验证结果。已有独立 QA 对照实际变更与证据核对结构描述；有出入时反馈 PM。PM 沿用上文的验收顺序，将已核实的事实写入对应章节。
+#### Maintain verified code architecture
 
-架构文档首次有实际内容后，PM 从 PROJECT 的项目简介、主题目录之前链接一次，按两个文件的实际位置计算相对路径。业务主题保留该能力的目标、取舍和验收，涉及共享结构时链接架构文档的对应章节。项目初始化跳过空架构页与预设链接；文件或章节没有变化的部分沿用原文。
+Only when this round changes actual module responsibilities or boundaries, important entry points, dependency direction or key call or data flows does the PM create or locally update `docs/ARCHITECTURE.md` from code and verification evidence. Ordinary feature adjustments, copy and local fixes use existing topics. The implementing Agent identifies affected structure, source entry points or symbols and verification results in the existing handoff. Where independent QA already applies, it checks the structural description against actual changes and evidence and reports discrepancies to the PM. The PM uses the acceptance order above to record verified facts in the appropriate section.
+
+Once the architecture document first has substantive content, the PM links it once from the PROJECT introduction before the topic directory, using a relative path computed from the files' actual locations. Business topics retain their capability's goals, tradeoffs and acceptance, linking the relevant architecture section for shared structure. Skip empty architecture pages and preset links at project initialization. Preserve unchanged files and sections.
 
 ### PM commit assessment after QA and document projection
 
@@ -287,21 +329,29 @@ commit_decision:
 
 ## 4. Task Classification
 
-先确定本轮交付物。讨论、独立审查、仅原型和执行既定发行各自沿用对应入口。讨论中可按现有事实说明“若实施，预计是 Light 或 Full”及其理由；只有明确委托实施才正式判级。
-范围、实际影响和可观察的验收结果清楚时，直接判 Light 或 Full，无需加载访谈 Skill。核对影响时看实际消费者、共享契约及风险；差异行数、预计耗时和回归覆盖的宿主数不能单独决定等级。
-若现有资料不足，先在授权范围内定向核实可查事实。只有本轮交付、范围、影响或验收仍有实质缺口时，才使用同包 `xy-grilling` 追问该项，补齐后可判任一等级。即使两个选项预计都是 Full，交付目标或验收边界仍不清楚时也应澄清；已明确边界内的实现细节留到规划或实现。讨论中的答复、认可或理解确认只确定讨论内容，直到用户明确委托相应交付。
-Light 执行中若发现影响扩展到共享契约等 Full 范围，暂停受影响工作，按新事实重判并修订任务，复用仍有效的批准和证据。
+First establish the deliverable for this round. Discussion, explicit proposal assessment, standalone review, prototype-only work and execution of an established release follow their applicable intake routes. During discussion the PM may give a provisional Small, Light or Full estimate and explain it from current facts. Classify formally only when implementation is explicitly commissioned.
+
+Before classification, PMs on all three hosts use the same package's [xy-task-assessment](../platforms/shared/skills/xy-task-assessment/SKILL.md). Reuse established decisions and acceptance from the same request. Use actual consumers, write ownership and shared mutable state to determine which outcomes can be accepted independently and which depend on another deliverable. When scope, actual impact and observable acceptance are clear, classify directly as Small, Light or Full without an interview or repeated confirmation. Diff line count, anticipated duration and number of hosts covered by regression cannot alone determine level.
+
+If existing materials are insufficient, first verify accessible facts within authorization. Ask only about a material user choice that still affects the deliverable, scope, impact or acceptance. Resolve questions in dependency order with a recommendation and consequences. Classify the work after the choice is clear. Even if both options would likely be Full, clarify an unresolved deliverable or acceptance boundary. Leave implementation details within an established boundary to planning or implementation.
+
+When new facts or an added requirement change the assessment, revisit only affected judgments. If Small or Light execution reveals broader impact, pause the affected work and reclassify using the new facts. Apply existing revisions and confirmations to changed scope and reuse approvals and evidence that remain valid.
 
 | Type | Definition | Workflow |
 |---|---|---|
+| Small | One precise, bounded, low-risk change with a clear result, such as correcting editorial wording in a document | Start from the current explicit instruction and deliver the result. Verify according to the actual change. When current ownership requires managed dispatch, use the existing schema 2 Light single-task pack and apply the relevant checks. |
 | Light | One delivery surface with clear scope and controlled risk, including low-risk local corrections and ordinary UI copy below | Dispatch the corresponding native implementer by default; minimum sufficient verification is mandatory, with independent-audit, documentation, and memory needs assessed at handoff; no mandatory Full plan or DAG |
-| Full | Multiple roles, shared contracts, databases, root configuration, or production UI beyond the low-risk copy boundary | Dispatch the corresponding native implementer by default; retain Full planning, applicable confirmation, DAG, and exactly one independent QA |
+| Full | Several independently deliverable implementation surfaces (even in one role), multiple roles, shared contracts, databases, root configuration, or production UI beyond the low-risk copy boundary | Dispatch the corresponding native implementer by default; retain Full planning, applicable confirmation, DAG, and exactly one independent QA |
+
+### Small delivery
+
+For a Small request the user gives the precise instruction and work starts, then receives the completed result. Pure editorial changes may be checked by reading the final text. Follow all applicable project checks and current write ownership. Ordinary production UI copy follows the Light UI copy route. Material choices, shared contracts, changes across delivery surfaces and production design or interaction changes use the applicable Light or Full route. Small is an intake classification. Its managed form uses the existing Light task pack, scope, claim and binding.
 
 <a id="implementation-ownership"></a>
 
 ### Implementation Ownership and the PM Exception
 
-- Determine Light/Full from actual impact before assessing risk and the implementer. Unchanged functionality, little code, or CSS-only changes do not automatically mean Light; judge workflow instructions, Skills, generation templates, and configuration by actual contracts and consumers.
+- Determine Small, Light or Full from actual impact before assessing risk and the implementer. Judge workflow instructions, Skills, generation templates and configuration by their actual contracts and consumers.
 - Light/Full implementation defaults to the corresponding native subagent. The PM owns coordination, plans, handoffs, document directories, and accepted controlled-document projection; change the implementer for a scope only when the user explicitly asks the PM itself to implement that current scope. Ordinary requests to optimize, start, or continue, short summaries, and skipping prototypes do not create an exception. Evidence must trace to the trusted original user instruction and current scope through existing `input_contracts`/current-plan references; do not create an approval ledger.
 - The PM exception changes only the implementer. Preserve the level's applicable confirmation, standards, build/runnable verification, risk assessment, independent QA, and prototype choice. A document suffix or a mechanical edit does not broaden PM write authority over another implementer's resources.
 - A missing role, execution failure, or recovery does not authorize PM takeover. Recover affected tasks using actual tool capabilities, retaining valid results, evidence, and independent branches; report unresolved capability gaps truthfully rather than claiming completion.
@@ -312,7 +362,7 @@ Light 执行中若发现影响扩展到共享契约等 Full 范围，暂停受�
 ### Responsibility Aliases, Independent Contexts, and Native Instance Lifecycle
 
 - `agent_alias` stably binds a normalized project-relative `module` root and canonical `role`, allowing multiple independent responsibility slots for the same module/role; it grants no path, tool, or approval authority. A static role nickname is not an actual execution identity. Retain aliases over time, creating instances only as the current independent delivery unit needs them; do not warm all aliases or dispatch merely to fill the host limit.
-- 新任务使用 `模块-角色[-分工]`。模块使用小写项目相对路径，以短横线连接字母数字段，根模块 `.` 使用 `root`。模块路径无法形成可用名称，或不同模块形成相同默认别名时，Full 的 `init` 用实际模块路径的摘要生成稳定名称。角色省略 `xy-` 前缀。同模块同角色确有多项职责时才加稳定的分工，例如 `orders-backend`、`orders-backend-refunds`、`root-qa`。用户项目名不进入别名。已有任务的续办和同一 Reviewer 的复审沿用原别名及绑定的原生 ID。
+- New tasks use `module-role[-responsibility]`. Use lowercase project-relative module paths with alphanumeric segments joined by hyphens. The root module `.` becomes `root`. If a module path cannot form a usable name or multiple modules yield the same default alias, Full `init` generates a stable name from the digest of the actual module path. Omit the `xy-` role prefix. Add a stable responsibility suffix only when the same role in the same module has several distinct responsibilities, for example `orders-backend`, `orders-backend-refunds`, `root-qa`. Do not include the user's project name. Continuations of an existing task and repeat reviews by the same Reviewer retain the original alias and bound native ID.
 - Every independent task uses a new native instance and ID with `instance_policy: fresh` and `context_policy: handoff_only`. Different tasks in the same graph cannot reuse a native identity, and completed tasks do not revive. Continuous implementation and short rework on the same task may reuse its instance; the original Reviewer in the same QA round checks findings, deltas, and affected contracts without repeating a still-valid full audit. For a non-QA task whose native instance becomes invalid, preserve historical `agent_ref`; the PM verifies recovery boundaries and expresses any necessary replacement as a new task, without replacing/clearing old references or reusing old PASS. Request QA remains the same task and original Reviewer; an unavailable Reviewer returns to PM for explicit request recovery/acceptance handling, never automatic replacement, a second QA task or identity rebinding.
 - **No new implementer or QA may inherit or copy complete PM or sibling conversations, or use a fork that copies parent history.** Hand off only the current self-contained task pack: goal and exact scope, current code/workspace evidence, applicable standards and reading entry points, trusted authorization sources, acceptance and necessary evidence, and unresolved matters. A Full task pack may include scope and evidence needed to review the current request, never complete sibling tasks, conversations, or unrelated state. The receiver independently reads the complete current pack and required standards under the reading/reuse rules above; summaries, field declarations, fingerprints, or another Agent's reading prove neither its own reading nor actual host isolation.
 - Within the same project and `request_id`, declare at most one `task_type: qa` task across the complete explicit record inventory, including failed, passed and retired history. Original-Reviewer rework uses that same task and immutable native identity; independent requests retain independent QA. This does not require QA for Light when its actual risk does not require an audit.
@@ -325,7 +375,7 @@ This section is the cross-host authority; read only the current host's `pm-integ
 
 ### Light delivery
 
-Before dispatch, the PM confirms the current goal, scope, actual consumers, risk, and acceptance, then issues a self-contained schema 2 single-task pack. Do not repeat confirmation when an explicit user instruction already authorizes that scope; clarify only a missing material decision affecting contracts, permissions, or irreversible actions. Light does not mandate Grill Me, xy-plan, a DAG, saved plans, or independent QA; the native implementer still applies relevant standards and minimum sufficient verification by default. Production targets retain real build/compile and minimum runnable evidence; verify documents and static prototypes according to their delivery type.
+Before dispatch, the PM confirms the current goal, scope, actual consumers, risk, and acceptance, then issues a self-contained schema 2 single-task pack. Do not repeat confirmation when an explicit user instruction already authorizes that scope; clarify only a missing material decision affecting contracts, permissions, or irreversible actions. Light does not mandate xy-plan, a DAG, saved plans, or independent QA; the native implementer still applies relevant standards and minimum sufficient verification by default. Production targets retain real build/compile and minimum runnable evidence; verify documents and static prototypes according to their delivery type.
 
 At handoff, the PM decides whether independent audit, documentation, or memory is needed from actual changes and evidence; perform selected mandatory work, without empty records when unnecessary. Explicit review requests, mandatory project requirements, or actual risks may still require exactly one independent QA; Full cannot be downgraded by a handoff assessment. Report real results of partial verification without fabricating QA PASS. After necessary acceptance, commit assessment, and evidence protection, end or retire instances as above. If actual scope exceeds Light boundaries, use Full; do not split risky work to evade approval or review.
 
@@ -356,20 +406,17 @@ A scope-bound `waived_by_user` choice retains the actual Patch/Page/Flow classif
 
 - The pack owns planning, task decomposition, parallel scheduling, implementation routing, QA,
   and closeout. External workflow Skills never replace or wrap this control plane.
-- For Full planning coverage, the PM records established facts directly in the internal
-  `grill_result` defined in `platforms/shared/skills/xy-workflow/references/requirements-intake.md`.
-  A clear Full request proceeds to `xy-plan` without loading an interview Skill. Decisions
-  about a material solution or a prototype follow their existing confirmation stages.
-- Use the bundled `xy-grilling` only for a material gap in the deliverable, scope, impact or acceptance.
-  If it is unavailable, use the focused clarification fallback in the intake reference.
-  Resolve the same gap, then classify from the answer. `xy-grill-me` remains user-invoked only.
-- PM 分别判断执行等级和长期文档归属。Light 按实际暂停、恢复、交接或明确要求保存。Full 在批准后、首次设计或实现派发前保存一份可恢复的批准原稿。已有业务主题原位更新，独立新能力或跨主题决定才建新页。纯执行、纯符合性修复可将批准稿保存在已有、可跨会话取回的请求交接位置，保留批准与证据，避免任务清理使其失效；无需增加业务 plans。项目特有规范和具体交互各归现有规范叶子与原型。
-  原型需要绑定需求来源时，使用适配器 `docs.plans` 内范围匹配的稳定批准原稿和有效 REQ，优先复用现有主题，继续履行原型选择、校验和视觉确认。明确的任务级豁免和保存指示仍适用。执行细节见[计划生命周期](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md)。
-  PM 在同一需求主题按需维护目标、规则、技术方案和已批准原型的链接；区分已确认意向、交付进度与已验证实现。实现后依据实际代码、测试和验收补记实施事实、维护入口。Light 修复和纯讨论沿用原有文档归属，不为此次确认另建文件。写法见 [xy-plan 需求 Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md)。
+- For Full, the PM gives `xy-plan` the same assessment used for classification. It covers
+  the authorized goal, scope, constraints, actual consumers and independently verifiable work.
+  Retain answered questions. Decisions about a material solution or a prototype follow
+  their existing confirmation stages.
+- The PM assesses execution level and long-term document ownership separately. Light saves only for actual pause, recovery, handoff or explicit request. For Full, save one recoverable approved original after approval and before the first design or implementation dispatch. Update an existing business topic in place. Create a page only for an independent new capability or a cross-topic decision. Pure execution or conformance fixes may keep the approved original in an existing request handoff recoverable across sessions. Preserve approval and evidence beyond task cleanup without adding business plans. Project-specific rules and concrete interactions belong in existing standards leaves and prototypes respectively.
+  When a prototype must bind a requirements source, use the approved stable original matching the scope under the adapter's `docs.plans` with a valid REQ. Prefer an existing topic and retain prototype choice, validation and visual confirmation. Explicit task-level waivers and storage instructions still apply. See the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md).
+  In the same requirements topic, the PM maintains goals, rules, technical solutions and approved prototype links as needed. Distinguish confirmed intent, delivery progress and verified implementation. After implementation add actual facts and maintenance entry points from code, tests and acceptance. Light fixes and pure discussion retain existing document ownership without adding a file for this confirmation. See [xy-plan requirements Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md).
   Replace the current recovery/handoff brief in place with remaining work and next steps, linking existing plans, features, and evidence for necessary completed baselines; do not accumulate completion details batch by batch. Preserve original approvals and unique history/complete logs under that lifecycle before consolidation.
   Replaced or withdrawn discussion/proposal material follows that lifecycle's current-input cutover
   and superseded-document handling too; discussion alone does not require a saved document or plan.
-- After Full coverage is complete, activate the self-contained `xy-plan` Skill. It creates a
+- After Full coverage is complete, pass the assessed deliverables, ownership, necessary inputs and verification to the self-contained `xy-plan` Skill. It creates a
   `plan_state: draft` plan with exact paths, contracts, task packs, verification commands, expected
   evidence, semantic locks, and a machine-readable `task_graph`. The plan is a proposal: it must not
   edit files, dispatch Agents, update accepted PROJECT/plans baselines, or request approval.
@@ -379,22 +426,22 @@ A scope-bound `waived_by_user` choice retains the actual Patch/Page/Flow classif
   as selected yet. The user resolves the prototype choice as part of requirements confirmation,
   after which the PM materializes only the selected DAG branch. After approval, freeze the
   requirement fingerprint, plan, selected prototype decision, and proposed projection.
-  实现者使用冻结后的批准要求，PM 保留上一次已验收行为和证据，直到本次集成 QA PASS。
+  Implementers use the frozen approved requirements. The PM retains previously accepted behavior and evidence until this round's integrated QA PASS.
   Later effective changes update the same approved source and affected complete Task Packs before
   dispatch. Existing running workers and QA must acknowledge their updated scope before their results
   can satisfy it; preserve unaffected completed work and approvals.
-- Full 正式审阅使用单一 Markdown，批准前可暂存当前请求的草稿区。只在实际需求变化时重开需求确认。设计者在原交接中回传稳定 REQ 到具体页及状态的覆盖，PM 更新同一份批准原稿。原型依赖指纹、视觉批准和生产验收各自取证。实现者读完当前任务包，按包内 REQ、章节和必要依赖读取完整可访问的原稿。需求／计划 Markdown→HTML 生成链已退役，旧 HTML 保留为历史资料。见[需求 Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md)。
+- Full formal review uses a single Markdown document. Before approval it may be stored in the current request's draft area. Reopen requirements confirmation only for actual changes. In the existing handoff, the designer maps stable REQs to concrete pages and states covered, and the PM updates the same approved original. Collect prototype dependency fingerprints, visual approval and production acceptance as separate evidence. Implementers read the complete current task pack and consult its REQs, sections and necessary dependencies in the fully accessible original. The plan/requirements Markdown-to-HTML generation chain is retired. Keep old HTML as historical material. See [requirements Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md).
 - All hosts use the shared [on-demand Skill selection policy](../platforms/shared/skills/xy-workflow/references/skill-selection.md).
   Task packs declare mandatory `required_skills` and task-fact `audit_surfaces`; every Agent may
   select additional host-exposed Skills for its actual responsibilities without inventorying private directories.
 
 Built-in `xy-code-standards` supplies code implementation and read-only review methods; `xy-ui-design` supplies conditional branches for high-fidelity prototypes, `standards_only`, and production/QA consumption of existing design authority. The five implementation roles are statically bound to the code method and `xy-build-verify`.
-`xy-uiux` 固定绑定 `xy-ui-design`。交付具体 HTML 原型时必须加载并执行 `xy-prototype-verify`；仅维护设计规范时按文档验收。
+`xy-uiux` is bound to `xy-ui-design`. For concrete HTML prototype delivery, load and execute `xy-prototype-verify`. For design standards maintenance alone, verify the documents.
 QA remains statically bound only to `xy-qa-review`, reading the relevant method for actual code or UI review surfaces. Production UI implementation reads design rules under `surface_kind: production_ui`; backend work does not preload UI. Common engineering rule text lives in `xy-code-standards/references/rules.md`; common design rule text lives in `xy-ui-design/references/foundations-rules.md` and `components-rules.md`. Projects add only specific standards; source, stable rule IDs, and current fingerprints together establish applicable authority, without copying common text into projects. The code method also applies to Light and explicitly authorized PM code implementation; reading creates no write authority, extra confirmation, or QA stage, and uses the current level's task-pack, verification, and stop conditions.
 
 ```yaml
 external_workflow_policy:
-  requirements_provider: xy-grilling  # only for material gaps in the classification inputs
+  requirements_provider: xy-task-assessment
   planning_provider: xy-plan
   planning_methodology: superpowers-writing-plans-adapted
   superpowers_default: disabled
@@ -419,7 +466,7 @@ read-only QA remain under their existing owners; loading a tool grants none of t
 
 ### Native Bug-Fix Route
 
-Clear, reproducible Light bugs use `native_bug_fix` without Grill Me. A clear Full bug proceeds
+Clear, reproducible Light bugs use `native_bug_fix` directly. A clear Full bug proceeds
 to `xy-plan` using the known symptom, expected result, environment, reproduction, impact and
 acceptance evidence. Receiving review feedback is not bug diagnosis and does not select an external workflow.
 
@@ -443,7 +490,7 @@ upgrade the task or require Full planning, another approval, a saved plan, or do
 
 ### Business confirmation policy
 
-交付等级只有 Light 与 Full。PM 按当前请求分别判断目标和范围、实质方案决定、所选原型页面这三类确认。每类确认只约束依赖它的工作。
+Managed task packs use the Light or Full workflow level. The PM separately assesses goal and scope, material solution decisions, and selected prototype pages for the current request. Each confirmation constrains only work that depends on it.
 
 ```yaml
 business_confirmation_policy:
@@ -453,13 +500,13 @@ business_confirmation_policy:
   additional_gates: exceptional
 ```
 
-- **需求确认**（`requirements_approved`）明确做什么、影响哪些范围、关键约束和如何验收。用户已明确授权同一请求的当前范围时，PM 复用该依据。Full 按既有要求核对规划所需事实、审阅草案并冻结批准原稿。设计有变化时说明原型建议，记录用户已选的 `required` 或 `waived_by_user`；尚未选择时只问这个问题。
-- **方案确认**（`solution_approved`）解决会改变结果、且无法从现有要求、规范或设计权威确定的业务规则、交互与异常处理、技术取舍。PM 负责提出并向用户统一呈现方案，说明需要选什么、建议及后果。简单问题由 PM 直接给出建议；已获 Full 实施委托且需核实专业事实时，按[只读咨询派发](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)请相关角色给出事实及选项，例如后端核查数据兼容性，设计者核查交互状态。PM 综合后给出推荐，由用户作出决定。咨询不授权原型或生产写入，独立 QA 仍按原阶段执行。用户可以直接给出决定，也可以明确接受简报中的建议。沿用既定规则、已确认的方案或可安全自行决定的实现细节时，不增设确认。对尚未批准的实质决定，可以继续讨论和只读取证；依赖该决定的原型和生产任务均须等待。每项决定按当前请求、事项和内容绑定，在既有 `approved_gates` 中记录。任务字段及门值格式见 [AGENT_SCHEMA](AGENT_SCHEMA.md#scheduling-fields-machine-readable-task-pack-contract)。
-- **原型确认**（`visual_approved`）适用于用户选择制作原型的设计。PM 先按既有流程完成 `prototype_verified`、`visual_review_ready`，再请用户确认具体页面、交互范围和已验证的页面依赖指纹。仅当依赖该页的生产工作已获委托，才放行相应生产任务。只委托原型时，当前页面验收后即交付。
-- Full 新 UI 的顺序为需求范围、适用的方案决定、所选原型。用户明确批准同一份简报中的需求范围和具体方案时可一次记录两者，逐项说明有歧义或尚待选择的内容；确认做原型只选择交付分支。批准需求、看过讨论、同意直接开发或跳过视觉，均不能替用户决定仍然开放的方案。按现有原型修正、非 UI、直接开发也各自检查有无实质未决方案；无设计变更或已选择直接开发时省去页面视觉确认。
-- 同一请求、范围和内容的明确授权可复用。若用户明确撤回尚未执行的决定，即使正文相同，受影响任务也须重新等待用户明确批准。需求有实质变化时只重开受影响的需求范围，方案内容变化时只更新该决定及依赖任务，页面指纹变化时按现有页面复核规则处理。保留无关决定和有效证据，在原需求或原方案主题原位修订。笼统同意、另一请求的依据或旧内容的门值不能绑定到新决定。
-- `baseline_ready`、`ia_ready`、`prototype_verified`、`visual_review_ready`、`contract_ready`、`plan_ready`、`BUILD_VERIFIED`、QA、文档回写和本地提交评估均按各自证据推进。Platform security prompts 仍约束破坏性操作、生产变更、付费、外部写入和提权。发布、推送及各 worktree 的 confirm/auto 本地交付沿用各自授权，业务确认不能替代。
-- 用户明确要求其他批准，或存在上述确认均无法安全覆盖的独立决定时，才允许增加仅约束依赖任务的例外。先查当前事实并判断既有确认能否覆盖；固定的文档、基线、IA、计划、构建、QA 或收口签字都不是例外理由。
+- **Requirements confirmation** (`requirements_approved`) establishes what to deliver, affected scope, key constraints and acceptance criteria. Reuse explicit user authorization for the current scope of the same request. For Full, check planning facts, review the draft and freeze the approved original as required. For a design change, explain the prototype recommendation and record the user's `required` or `waived_by_user` choice. If undecided, ask only that question.
+- **Solution confirmation** (`solution_approved`) resolves business rules, interactions, exceptions and technical tradeoffs that affect the outcome and cannot be determined from existing requirements, standards or design authority. The PM proposes and presents a consolidated solution to the user, explaining the choice, recommendation and consequences. For a simple issue the PM recommends directly. For an authorized Full implementation requiring specialist facts, use [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation) to obtain facts and options from the relevant roles, for example backend data compatibility or design interaction states. The PM integrates the findings and recommends. The user decides directly or explicitly accepts a recommendation in the brief. Consultation grants no prototype or production writes and independent QA remains at its original stage. Following an established rule, confirmed solution or safely delegated implementation detail adds no confirmation. Discussion and read-only evidence collection may continue while a material decision is pending. Prototype and production tasks depending on it must wait. Bind each decision to the current request, item and content in the existing `approved_gates`. See [AGENT_SCHEMA](AGENT_SCHEMA.md#scheduling-fields-machine-readable-task-pack-contract) for task fields and gate values.
+- **Prototype confirmation** (`visual_approved`) applies to designs for which the user chose a prototype. The PM first completes `prototype_verified` and `visual_review_ready` under the existing procedure, then asks the user to confirm the concrete page, interaction scope and verified page dependency fingerprint. Release corresponding production tasks only if the user already commissioned the production work depending on that page. For a prototype-only commission deliver once the current page is accepted.
+- Full new UI proceeds in order through requirements scope, applicable solution decisions and the selected prototype. When the user explicitly approves both scope and concrete solutions in one brief, record both together and identify each ambiguous or outstanding item. Agreeing to make a prototype selects only the delivery branch. Requirements approval, having read the discussion, consent to direct development or a visual waiver cannot decide an open solution on the user's behalf. Separately check existing-prototype corrections, non-UI and direct development for material outstanding decisions. Omit visual page confirmation for no design change or an explicit choice of direct development.
+- Reuse explicit authorization for the same request, scope and content. If the user explicitly withdraws an unexecuted decision, affected tasks await renewed explicit approval even if the text is unchanged. A material requirements change reopens only affected scope. A solution content change updates only that decision and its dependent tasks. A page fingerprint change follows existing page revalidation rules. Preserve unrelated decisions and valid evidence, revising the original requirements or solution topic in place. Generic consent, another request's evidence or a gate for older content cannot bind a new decision.
+- Advance `baseline_ready`, `ia_ready`, `prototype_verified`, `visual_review_ready`, `contract_ready`, `plan_ready`, `BUILD_VERIFIED`, QA, document updates and local commit assessment on their own evidence. Platform security prompts continue to govern destructive operations, production changes, payments, external writes and escalation. Release, push and each worktree's confirm/auto local delivery retain their own authorizations. Business confirmation cannot substitute for them.
+- Add an exception constraining only dependent tasks solely when the user explicitly requests another approval or an independent decision cannot safely be covered by the confirmations above. Check current facts and whether existing confirmation covers the decision first. Routine document, baseline, IA, plan, build, QA or closeout signatures do not justify an exception.
 
 ```yaml
 additional_business_confirmation:
@@ -605,16 +652,13 @@ inspect the real screens/components/assets/interactions
   -> enter the feature IA / prototype workflow
 ```
 
-- `xy-uiux` 分析或设计前使用 `xy-ui-design`，额外设计指导按共享 Skill 选择规则选用。
+- `xy-uiux` uses `xy-ui-design` before analysis or design. Select additional design guidance under the shared Skill selection policy.
 - The audit must cover at least pages, components, tokens, assets, navigation, interaction, states,
   responsiveness, accessibility, and platform conventions. It must distinguish reusable patterns,
   patterns requiring correction, temporarily retained patterns, and accidental patterns that must
   not be continued.
-- PM 编制基线任务包时授权 `project.yaml` → `docs.standards_root/prototype`。只有需要更新长期设计
-  规范时，才授权实际涉及的 `docs.standards_root/DESIGN_*.md` 叶子。将 `xy-ui-design` 列入
-  `required_skills`，其他条目仅记录当前任务真正不可缺的依赖。
-- 基线与信息架构以当前项目证据、受控需求和已批准的设计事实为依据。原型分支使用
-  `$xy-prototype-verify` 提供静态证据，只处理当前范围内的页面。
+- When preparing a baseline task pack, the PM authorizes `project.yaml` → `docs.standards_root/prototype`. Authorize only the relevant `docs.standards_root/DESIGN_*.md` leaves when long-term design standards need updating. Include `xy-ui-design` in `required_skills`. List other dependencies only if genuinely indispensable to the current task.
+- Base the baseline and information architecture on current project evidence, controlled requirements and approved design facts. The prototype branch uses `$xy-prototype-verify` for static evidence and handles only pages within current scope.
 
 ```text
 draft
@@ -766,80 +810,60 @@ artifact for standards maintenance.
 
 ### Prototype artifacts
 
-项目保留具体原型与业务资产，插件持有通用评审工具。Codex 与 Claude Code 的受管交付另准备下列链接和精确忽略项：
+The project retains concrete prototypes and business assets. The plugin owns shared review tools. Codex and Claude Code managed delivery additionally prepares the following link and exact ignore entries:
 
 ```text
 docs/standards/prototype/
-├── prototype.css          # 可按项目需要维护的业务／展示样式
-├── <stable-page>.html     # 稳定具体页及可留空的开发说明
-├── .xy-prototype-entry    # prepare-delivery 管理的链接，不复制工具
-└── .gitignore            # 只维护精确受管忽略项，保留已有内容
+├── prototype.css          # Project-owned business/presentation styles as needed
+├── <stable-page>.html     # Stable concrete page with optional developer notes
+├── .xy-prototype-entry    # Link managed by prepare-delivery, without copying tools
+└── .gitignore             # Maintain only exact managed ignores and preserve existing contents
 ```
 
 One product page has one stable HTML path: update an existing page in place and create a file only
 for a genuinely new product page. Every page must load directly through `file://` without package
 installation, a build, framework, router, external CDN, live API, database, account, credential, or real user data.
-项目脚手架不投放通用 index、workspace.css/js、feedback.css/js 或 page-shell.js。
-已有 `docs/standards/prototype/index.html`、`docs/standards/prototype/prototype.css`、具体页面、
-业务组件和分组语义均保留；不按文件名覆盖或删除。新页面从物理插件的 `resource` 解析
-page.html 模板；裸模板只注释受管标签示例，不激活缺失依赖。只创建有权限的具体页和业务样式。
+Project scaffolding does not install a generic index, workspace.css/js, feedback.css/js or page-shell.js. Preserve existing `docs/standards/prototype/index.html`, `docs/standards/prototype/prototype.css`, concrete pages, business components and grouping semantics. Do not overwrite or delete based on filename. For new pages resolve the page.html template through `resource` in the physical plugin. The bare template includes only commented examples of managed tags and does not activate missing dependencies. Create only authorized concrete pages and business styles.
 
-Antigravity 的设计角色按原任务制作具体 HTML，并用上文的静态校验入口验证原稿及依赖。PM 提供静态验证通过的各具体页绝对 HTML 路径或 file URI，按原流程请用户确认具体页、变更范围及操作步骤，批准仍绑定到同一依赖指纹。此交付不使用 `prepare-delivery` 或本机 HTTP 评审。
+The Antigravity design role creates concrete HTML under the original task and verifies the original and its dependencies through the static verification entry above. The PM provides the absolute HTML path or file URI of each page that passed static verification and asks the user to confirm the concrete page, changed scope and operational steps under the existing process. Approval remains bound to the same dependency fingerprint. This delivery does not use `prepare-delivery` or local HTTP review.
 
-### Codex 与 Claude Code 受管原型交付与评审
+<a id="codex-与-claude-code-受管原型交付与评审"></a>
 
-Codex 与 Claude Code 在交付前必须准备受管入口。反馈评审按需使用 [prototype-feedback](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)。
-当前交付先通过物理插件根的白名单 `prototype_feedback_cli.py prepare-delivery --root --adapter --pages`，幂等准备受管入口／公开目录，不启动服务或业务请求；再用 `open` 显式指定相同项目 root、adapter、唯一需求 Markdown、request_id 和本次 `--pages`。open 先验证准备，缺失准确返回 `preparation_required`，不会悄悄修改业务 HTML。ready 后 `delivery_url` 为首个具体 HTML 的 file URI，`delivery_urls` 列出各页，`review_url` 为无秘密 HTTP 导航入口；诊断 HTTP 交付链接仅可另名 `http_delivery_url`，必须无 fragment 秘密；正式 file／review URL 均无秘密。
-项目完整交付 catalog 上限为256页，与单次 review 的16页限额分离；一次 open 仅绑定本次已批准、通过安全校验的同需求 1—16 页，多页使用 `--pages <project-relative-HTML-1> <project-relative-HTML-2>`，不扫描全项目或从旧 index 派生。项目公开 catalog 按项目锁合并，不同具体页可绑定不同请求，当前页按实际文件名选择，不能用单一 active_request 覆盖其他页。
+### Managed prototype delivery and review on Codex and Claude Code
 
-正式完整工具入口是具体 file HTML，提供共用缩放／移动／复位画布、平台尺寸和默认收起目录，保留真实业务交互。目录默认收起并浮出，不挤占画布；缩放等工具浮于画布，取消旧大标题背景。开发说明保存在具体 HTML，完整交付壳以大弹窗查看，不占主画布。“进入评审”仅按当前页公开 binding，以 noopener 新标签准确导航到 `/_entry-review/<instance>/<review_id>/<registered-name>`，保留原交付页；file 壳不创建控制连接、不获取 token。公开 binding 只代表最后登记入口，不证明当前服务 ready，不新增探测或后台连接；stop 后 file 仍可看稿，需要 Agent 显式重开服务恢复评审。未准备、失效或服务不可用须准确提示交付方用相同显式参数重跑 prepare-delivery／open，不猜端口、不冷启动、不虚称 ready。status/stop 管理精确请求实例，不配置系统自启动或系统 URL 协议。
+Codex and Claude Code must prepare the managed entry before delivery. For feedback review, use [prototype-feedback](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md) as needed. First use the physical plugin root's allowlisted `prototype_feedback_cli.py prepare-delivery --root --adapter --pages` to prepare the managed entry and public directory idempotently, without starting services or business requests. Then use `open` with the same explicit project root, adapter, sole requirements Markdown, request_id and current `--pages`. open verifies preparation first and returns `preparation_required` when missing. It does not silently modify business HTML. Once ready, `delivery_url` is the first concrete HTML file URI, `delivery_urls` lists each page and `review_url` is a secret-free HTTP navigation entry. Any diagnostic HTTP delivery link must be separately named `http_delivery_url` with no secret in the fragment. Official file and review URLs are secret-free.
+The full project delivery catalog allows up to 256 pages, separate from the 16-page per-review limit. Each open binds only this invocation's 1–16 approved, safety-verified pages for the same requirement. For multiple pages use `--pages <project-relative-HTML-1> <project-relative-HTML-2>`. Do not scan the project or derive pages from an old index. Merge the public project catalog under a project lock. Different concrete pages can bind different requests. Select the current page by its actual filename and do not overwrite other pages using one active_request.
 
-项目只保存固定相对经典标签 `<script src=".xy-prototype-entry/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>`，在任何业务脚本之前，由 prepare-delivery 幂等插入。受管 `.xy-prototype-entry` 指向用户级本项目发布目录，目录级 `.gitignore` 仅维护精确受管项并保留用户内容；源 HTML 不写机器路径、随机端口、认证或动态 review_id。普通 symlink/hardlink 仍拒绝，受管入口只在精确标签／路径／可信链接／属主／版本／摘要均验证后获窄例外。通用同 payload 工具只缓存一份，唯一 `delivery.html` 模板生成中央经典 shell，不手抄第二套 markup 或复制业务 HTML。
+The concrete file HTML is the full tool entry. Provide shared canvas zoom/pan/reset, platform sizes and an initially collapsed directory while preserving actual business interactions. Float the collapsed directory and canvas controls without reducing canvas space, and remove the old large-title backdrop. Store developer notes in the concrete HTML and show them in a large modal in the full delivery shell, outside the main canvas. “进入评审” uses only the current page's public binding and opens `/_entry-review/<instance>/<review_id>/<registered-name>` in a new noopener tab, preserving the original delivery page. The file shell does not create a control connection or acquire a token. Public binding identifies only the last registered entry and does not establish service readiness. Do not add probes or background connections. After stop the file still displays the design. An Agent must explicitly reopen the service to restore review. If unprepared, stale or unavailable, accurately prompt the deliverer to rerun prepare-delivery/open with the same explicit arguments. Do not guess ports, cold start or claim readiness. status/stop manages the exact request instance without system autostart or system URL protocol configuration.
 
-file 顶层经典 bootstrap 不依赖 file fetch／ES 模块，在业务脚本前停止顶层解析，只在独立一层 file 设计 iframe 执行业务一次。仅此 file 分支可用 allow-scripts allow-same-origin 以支持相对 CSS／经典 JS；HTTP 评审内容仍仅 allow-scripts，绝不加 allow-same-origin。父子同时核对准确 window、当前页、随机 nonce 和 null origin，不能仅凭 null 字符串信任。共用相机保留原始 stage/frame、声明或受限实际测量的画板宽高，不统一成 1120×860 或清空 frame 约束。HTTP 来源键先按原始 HTML 字节定位注入，再移除精确 file 标签，避免匿名源偏移错误；不落盘活动业务 HTML 副本。
+The project keeps only the fixed relative classic tag `<script src=".xy-prototype-entry/entry.js" data-xy-delivery-entry="1" charset="utf-8"></script>`, inserted idempotently by prepare-delivery before any business script. Managed `.xy-prototype-entry` points to this project’s user-level publication directory. Directory-level `.gitignore` maintains only exact managed entries and preserves user content. Do not write machine paths, random ports, authentication or dynamic review_id into source HTML. Continue rejecting ordinary symlinks/hardlinks. Allow the narrow managed entry exception only after verifying exact tag, path, trusted link, owner, version and digest. Cache one copy of common tools per identical payload. Generate the central classic shell from the sole `delivery.html` template. Do not maintain duplicate markup or copy business HTML.
 
-公开 catalog schema 1 只有 project_id、directory_sha256、tool 和 pages 的名称／路径／label／groups／platform／display／viewport／plan_source／binding，binding 仅含 request_id、review_id、instance 和精确 127.0.0.1 origin；无 token、管理 cap、root 或 argv。directory_sha256 为实际 prototype 目录 canonical file URI 末尾带 `/` 的 UTF-8 SHA256，file 以 new URL('.',originalFileURL).href／WebCrypto 同口径核验后才信任绑定；缺失、不匹配或 crypto 不可用时保留画稿、拒绝旧绑定并提示 Agent 重新准备，防止复制目录错绑。label 最多1024字符，viewport 每轴为有限正数1..16384。动态目录和工具引用不进入业务 render 摘要，tool 独立绑定。HTTP 引导核验当前实例／修订／登记页及精确 Host，仅允许可核浏览器顶层 document/navigate，拒绝 Origin:null 和 iframe/script/object/fetch 取得秘密。合法响应的独立 `script#prototype-browser-connection` 才提供安全转义的 schema1/review_id/token，并设置 no-store、no-referrer、nosniff、frame-ancestors none、X-Frame-Options DENY 和 COOP。公开 ID／Fetch Metadata 不是秘密认证；无秘密跳转 URL、cookie、凭据 CORS 或 JSONP。可信 HTTP 父工具核对同 review_id 后消费连接，Bearer／精确 Origin 控制及私有管理 cap 保持，绝不向业务 frame 传 token。
+The top-level classic file bootstrap uses neither file fetch nor ES modules. Stop top-level parsing before business scripts and execute business code exactly once inside a single separate file design iframe. Only this file branch may use allow-scripts allow-same-origin for relative CSS and classic JS. HTTP review content still uses only allow-scripts. Never add allow-same-origin there. Parent and child both check the exact window, current page, random nonce and null origin. Never trust the null string alone. Preserve original stage/frame and declared or bounded measured artboard dimensions in the shared camera. Do not force 1120×860 or clear frame constraints. For HTTP source keys, locate injections using original HTML bytes before removing the exact file tag to avoid incorrect anonymous-source offsets. Do not persist copies of active business HTML.
 
-独立评审进入即批注，无目录、持久浏览模式切换或开发说明；按提示修饰键临时操作，释放回批注。两页读取同一物理原稿，复用组件，各自保留相机和交互状态。live 资产由 backend 的 LIVE_TOOL_ASSETS 唯一声明，新增 file-entry.js、file-delivery.js、file-page.js、canvas-presentation.js；packaging 只消费与历史 V4 九项的有序并集，TOOL_ASSETS 旧别名不变。
+Public catalog schema 1 contains only project_id, directory_sha256, tool and pages with name/path/label/groups/platform/display/viewport/plan_source/binding. A binding contains only request_id, review_id, instance and the exact 127.0.0.1 origin. Exclude token, management cap, root and argv. Compute directory_sha256 as SHA256 over the UTF-8 canonical file URI of the actual prototype directory with a trailing `/`. The file entry trusts bindings only after equivalent verification with `new URL('.',originalFileURL).href` and WebCrypto. On absence, mismatch or unavailable crypto, keep the design visible, reject the old binding and prompt the Agent to prepare again, preventing a copied directory from using an incorrect binding. Limit label to 1024 characters and each viewport axis to a finite positive value in 1..16384. Exclude the dynamic catalog and tool references from business render digests and bind the tool separately. The HTTP bootstrap verifies the current instance, revision, registered page and exact Host. Accept only verifiable browser top-level document/navigate requests. Reject Origin:null and attempts by iframe/script/object/fetch to acquire secrets. Only the separate `script#prototype-browser-connection` in a valid response supplies safely escaped schema1/review_id/token. Set no-store, no-referrer, nosniff, frame-ancestors none, X-Frame-Options DENY and COOP. Public IDs and Fetch Metadata are not secret authentication. Do not put secrets in navigation URLs or use cookies, credentialed CORS or JSONP. The trusted HTTP parent tool checks the same review_id before consuming the connection. Keep Bearer/exact Origin controls and the private management cap. Never send a token to a business frame.
 
-新建评审使用 context 4 记录 offline 或 live 来源，按完整围栏边界提取需求。既有 context 2／3 按各自产生时的规则重读。当前 live 的 boot／bridge 5 与 context 独立版本化；context 绑定物理项目身份、adapter、
-需求字节、登记页导航摘要、逐页依赖、工具版本／载荷摘要及实际来源修订 review_id，requirements
-仅投影真实 REQ ID 字符串数组。复制只有固定标题 `## Agent Workflow Feedback Payload` 和单个
-json 围栏内的紧凑 `{schema_version:5,review:{request_id,review_id},anchors,items}`，也接受纯 JSON。
-短引用仅定位当前真实项目和指定请求的本机既有 live 来源修订；缺失、来源变化或完整性错误明确
-失败，不扫描、不接受外部 context 回退或以活动指针重绑 latest。草稿按来源修订独立保存，CAS
-冲突可见，原稿变化保留原意见并阻止错误提交；live 元数据不写入历史不可变包。项目源不加入
-保留来源属性。源码能力不表示已发布安装的 3.0.3 自动具备新格式。
+Standalone review opens directly in annotation mode, without a directory, persistent browse-mode toggle or developer notes. Hold the indicated modifier for temporary interaction and release to resume annotation. Both pages read the same physical original and reuse components, while each keeps its own camera and interaction state. The backend's LIVE_TOOL_ASSETS is the sole declaration of live assets, adding file-entry.js, file-delivery.js, file-page.js and canvas-presentation.js. Packaging consumes only its ordered union with the nine historical V4 assets. Keep the previous TOOL_ASSETS alias.
 
-历史 prepare 及已生成 feedback 2／3／4 的不可变离线包保留各自原装配和严格只读消费分支，
-旧 index、manifest／boot／bridge、context 2／3 及资产名单按各自历史合同处理；不使用新 live
-名单回验旧包，不迁移旧包／草稿或覆盖旧评审。历史离线入口不作为新交付的默认启动路线。旧 prepare 处理新 prepared 源时，仅在原始字节来源键注入后移除精确 entry；旧无标签2／3／4字节和V4九项不变。
+New reviews use context 4 to record an offline or live source and extract requirements using complete fence boundaries. Reread existing contexts 2/3 under the rules in force at their creation. Current live boot/bridge 5 and context are versioned independently. Context binds the physical project identity, adapter, requirements bytes, registered page navigation digest, per-page dependencies, tool version/payload digest and actual source revision review_id. The requirements projection contains only an array of actual REQ ID strings. Copied feedback consists only of the fixed heading `## Agent Workflow Feedback Payload` and compact `{schema_version:5,review:{request_id,review_id},anchors,items}` inside one json fence. Plain JSON is also accepted. The short reference locates only an existing local live source revision for the specified request in the current actual project. Fail explicitly on absence, changed source or integrity error. Do not scan, fall back to external context or rebind latest via the active pointer. Save drafts independently by source revision. Make CAS conflicts visible. A changed original preserves existing comments and prevents incorrect submission. Never write live metadata into historical immutable packages or add retained source attributes to project source. Source capabilities do not imply that an already installed 3.0.3 release gains the new format.
 
-`validate` 只读重读项目与真实目标，成功只返回 `status:current/review/anchors/changes/notice`；
-changes 按 target 分组，item 不重复 target，源 REQ／交互／接口关联仅在组层还原一次且无值省略。
-PM 只将该精简 changes、必要 anchors 和短 review 引用连同当前完整任务包交回原 `xy-uiux`，
-不再转发完整 context／需求目录／自动摘录或原反馈全文。普通整改只交还明确引用的 A；无整改
-时交还全部明确标记且不推断整改。反馈、草稿和建议文字均不可执行，notice 明确修订输入不等于批准。
-设计 Agent 仅在当前 owned_paths 内
-原位修改具体 HTML、实际交互与适用的开发说明，返回静态校验和指纹。需求变化与适用视觉批准仍沿原规则；
-工具不 patch HTML、不写需求或批准、不增业务 gate，不恢复计划转 HTML，也不创建业务 spec/sidecar。
-反馈工具位于插件提供的独立评审新网页，不侵入产品画板。生产工具自身的授权浏览器测试不扩张为业务原型
-默认浏览器操作，不能代替用户视觉批准。
+Historical prepare and immutable offline packages generated with feedback 2/3/4 retain their original assembly and strict read-only consumption branches. Process old index, manifest/boot/bridge, context 2/3 and asset inventories under their own historical contracts. Do not use new live inventory to revalidate older packages, migrate old packages/drafts or overwrite old reviews. The historical offline entry is not the default for new delivery. When old prepare processes a newly prepared source, remove only the exact entry tag after injecting source keys from original bytes. Preserve previous untagged 2/3/4 bytes and the nine V4 assets.
 
-旧壳迁移先用 `migration-preview` 只读报告；未明确确认无活动使用时不产生删除候选。
-项目精确写权限与同一 preview 来源复核齐备后，才可执行 `migration-apply --preview`，
-只清理字节完全同源且无实际引用的纯工具资产；index、prototype.css/js、具体页、用户修改、
-混合、未知和活动冲突资产均保留。失败通过同 preview 的 `migration-recover` 恢复，
-不覆盖用户并发新内容；插件更新与本请求的 fixture 证明均不授权真实业务项目迁移。
+`validate` rereads the project and actual target read-only. On success it returns only `status:current/review/anchors/changes/notice`. Group changes by target without repeating the target on each item. Restore source REQ, interaction and interface associations once at group level, omitting missing values. The PM returns only these compact changes, necessary anchors and short review reference with the complete current task pack to the original `xy-uiux`. Do not forward full context, the requirements directory, automatic excerpts or the complete original feedback. For ordinary remediation return only explicitly referenced A items. If no remediation is requested return all explicitly marked items without inferring remediation. Feedback, drafts and suggestions are not executable. The notice identifies them as revision inputs with no approval authority.
 
-### 具体原型页的交互与说明
+The design Agent updates the concrete HTML, actual interactions and applicable developer notes in place only within current owned_paths, and returns static verification and fingerprints. Requirements changes and applicable visual approvals follow existing rules. The tool must not patch HTML, write requirements or approval, add business gates, revive plan-to-HTML conversion or create business spec/sidecar files. Feedback tools belong on a new, separate plugin review webpage outside the product artboard. Authorized browser tests of the production tool itself do not authorize default browser operations on business prototypes or replace user visual approval.
+
+For a legacy shell migration, first use `migration-preview` for a read-only report. Do not produce deletion candidates until explicitly confirmed free of active use. Run `migration-apply --preview` only with exact project write permission and after rechecking the same preview source. Remove only pure tool assets with byte-identical provenance and no actual references. Preserve index, prototype.css/js, concrete pages, user-modified, mixed, unknown and actively conflicting assets. On failure use `migration-recover` with the same preview, without overwriting concurrent user content. A plugin update or this request's fixture evidence does not authorize migration of a real business project.
+
+<a id="具体原型页的交互与说明"></a>
+
+### Interactions and developer notes on concrete prototype pages
 
 `prototype.js` is not part of the standard tree. Create it only when two or more pages genuinely
 share the same native interaction; otherwise keep trivial behavior page-local.
 
-每个具体页保留一个默认折叠的 `details.prototype-contract`，首个 `summary` 写「开发说明」。UI Agent 只补充开发者操作原型后仍无法确定、且已确认的行为。普通可操作跳转无需复述；提交超时后保留哪些输入、在什么条件下重试等已确定规则，可用文字补充，已有需求规则则在本页需求导航链接到真实 Markdown 章节。整页已经表达清楚时保留空说明，尚待决定的行为交回 PM。历史 `Page design and interaction contract` 与分节继续可读。重要控件仍须有稳定 ID 和可演示的交互；可选 `data-contract-for` 只关联真实且唯一的控件，不要求逐控件编写说明。功能实现者结合批准的页面、开发说明与原需求章节落地。沿用当前稳定 HTML，不创建配套说明文档。
+Keep one initially collapsed `details.prototype-contract` on each concrete page with “开发说明” in its first `summary`. The UI Agent adds only confirmed behavior a developer still cannot determine from operating the prototype. Do not restate ordinary navigable interactions. For example, add confirmed rules for inputs retained after a submit timeout or conditions for a retry. Link existing requirements rules to the actual Markdown section through that page's requirements navigation. Leave notes empty if the whole page is already clear. Return undecided behavior to the PM. Historical `Page design and interaction contract` and its sections remain readable. Important controls still require stable IDs and demonstrable interaction. Optional `data-contract-for` refers only to an actual unique control and does not require per-control documentation. Implementers use the approved page, developer notes and original requirements section together. Update the current stable HTML without creating companion documents.
 
-目录使用原稿 body 的显式 `data-prototype-group="客户服务/订单"`（由外至内）。UI Agent 保留已确认的目录归属。Codex 与 Claude Code 准备多组旧稿时，可按已核对的页面清单分别运行 `prepare-delivery --group "客户服务/订单" --pages …`，原稿字节无需为分组作改写。未提供新分组会沿用已有登记，无来源的页保留在「未分组」。受管交付和评审由同一登记生成，页面名称、文件编号与平台都不作为分类依据。
+Directory grouping uses the original page body’s explicit `data-prototype-group="客户服务/订单"` (outermost to innermost). The UI Agent preserves confirmed group membership. When preparing older pages for multiple groups in Codex or Claude Code, you may run `prepare-delivery --group "客户服务/订单" --pages …` separately for each verified list of pages. Grouping does not require rewriting original page bytes. Without a new group, retain existing registrations. Pages without a source remain in “未分组”. Generate managed delivery and review from the same registration. Do not infer groups from page names, file numbers or platforms.
 
 After final visual approval, a new project must establish the UI Foundation first:
 
@@ -893,13 +917,15 @@ appears a second time; extraction is mandatory on the third occurrence or QA fai
 
 The main-session PM keeps accepting natural-language requirements while A runs. Users may discuss B or C
 without supplying task IDs, Agent assignments or a dependency graph. The PM maintains the current context,
-clarifies only material unresolved decisions, and gives a brief natural-language account of what is running,
-what can start and why anything waits. Do not finish the parent merely to wait if that client's actual
+clarifies only material unresolved decisions, and may briefly explain what can start or must wait when
+it matters to the current discussion. Do not finish the parent merely to wait if that client's actual
 parent-final lifecycle would prevent required coordination; use its available native notification/wait path.
 Never promise background survival, message delivery or wakeup without target-session evidence.
 
-Before routing a new requirement, compare the actual goal, scope, role, owned paths, semantic locks and
-available results with current explicit records. Choose the applicable relationship:
+Before routing a new requirement or added scope, compare the actual goal, scope, role, owned paths,
+semantic locks and available results with current explicit records. Route in-flight audit additions under
+[standalone read-only audit](#standalone-read-only-audit) as soon as the host delivers the user message.
+Choose the applicable relationship:
 
 - Independent work gets its own Light pack or Full request graph, authorization, execution-resource
   authority, verification and applicable request QA; when ready and resources permit, dispatch a fresh
@@ -913,16 +939,17 @@ available results with current explicit records. Choose the applicable relations
   An old completion report cannot satisfy the revised scope. A progress-only inquiry changes no scope.
 - Split material role/ownership changes into independent tasks with their own contracts. Use semantic
   dependencies for actual prerequisite work; use resource waiting for capacity/path/lock contention.
+- On an omitted task split, sequencing that contradicts the actual build entry point, or a blocker returned by independent QA, the PM [repairs task decomposition and dependencies](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#修正任务拆分与依赖) in the same original record. Resume dispatch through existing readiness checks and preserve unaffected deliveries and evidence.
   Waiting for capacity never becomes a fabricated `depends_on`/`blocks` edge. Paused or cancelled work
   does not resume automatically because resources become available.
 
-PM 在持续接单时使用当前项目和当前主会话的任务池。讨论中的想法留在对话中。用户委托执行、取得适用授权后，PM 通过当前任务池登记并领取 Light 原包或 Full 原图上的任务，然后用同一领取回执绑定实际宿主返回的 ID。仅原型的独立设计用 Light 单包和明确的 prototype_only 范围，每名设计者各有原件和宿主身份。PM 给委托一个用户能认出的短名称。用户可以直接说“撤回价格统计”或“登录那项改一下”。两个任务都符合描述时，PM 列出候选让用户选定。恢复同一 PM 时按登记定位原件，再读取当前版本、实际 Agent 和工作占用；其他会话的任务需要明确交接。
+During continuous intake the PM uses the current project's task pool for the current main session. Keep ideas under discussion in the conversation. After the user commissions execution and applicable authorization is obtained, the PM registers and claims tasks from the original Light pack or Full graph through the current pool, then binds the actual host-returned ID with that same claim receipt. Standalone prototype-only design uses a Light single pack with explicit prototype_only scope. Each designer has a separate original record and host identity. Give each commission a short name the user recognizes. The user can say “撤回价格统计” or “登录那项改一下”. When two tasks match, list the candidates for the user to select. To resume the same PM, locate the original via registration, then read the current version, actual Agent and work occupancy. Tasks from other sessions require an explicit handoff.
 
-任务池仅维护已登记工作的定位信息。执行状态、批准、修订和停止依据由原任务记录保存。PM 根据当前证据区分三种情况：
+The task pool maintains only locators for registered work. Original task records retain execution state, approvals, revisions and stop evidence. The PM distinguishes three situations using current evidence:
 
-- 用户撤回待派工作后，停止派发该任务，继续处理具备条件的独立任务。
-- 运行中的工作先登记撤回意图，并通过宿主通知原实例。PM 在收到匹配的停止依据后反馈“已停止”，向用户说明已产生的文件改动和待处理结果。等待期间保留原任务的占用；回滚已经产生的改动须有独立依据。
-- 要修改运行中的约定，先确认涉及的范围及必要批准，再向原实例交付新要求。后续结果须能对应本次修订；迟到的旧结果保留原归属。已验收工作的后续变化作为新任务处理。
+- When the user withdraws pending work, stop dispatching that task and continue eligible independent tasks.
+- For running work, record the withdrawal intent first and notify the original instance through the host. Report “已停止” only after receiving matching stop evidence. Explain resulting file changes and outstanding results to the user. Retain the original task's occupancy while waiting. Reverting existing changes requires a separate basis.
+- To change the agreement for running work, confirm the affected scope and necessary approvals before delivering new requirements to the original instance. Later results must correspond to that revision. Late older results retain their original attribution. Treat subsequent changes to accepted work as new tasks.
 
 For overlapping requests, the pool resolves the registered graph or Light-pack paths, current byte
 hashes and execution roots for the existing admission helper. Each dispatch still uses current thread
@@ -952,8 +979,7 @@ when a verified non-interrupting message tool is available; otherwise wait for i
 For idle workers, use an actually available native followup tool. Never substitute interrupt/stop for steer,
 restart A, duplicate its dispatch, inspect histories for progress, or silently make independent B part of A.
 Cancelled, missing, unknown, retired, cross-host, unbound or inactive instances block automatic reuse.
-当前原生调用确认上下文耗尽时，同样停止向原 ID 自动续发。QA 保留当前构建证据并等待有效绑定回执；
-双入口的观察来源、终止事件和恢复边界见[运行记录](../platforms/shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion)。
+Also stop automatically continuing the original ID when the current native invocation confirms context exhaustion. QA preserves the current build evidence and waits for a valid bound receipt. See [runtime records](../platforms/shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) for observation sources, terminal events and recovery boundaries for both entries.
 The explicit `agent_continuation_cli.py` query is read-only advice, not execution/approval; the legacy
 `task_graph_cli.py continuation` keeps its original observation-only wait/followup behavior.
 
@@ -1057,13 +1083,12 @@ downstream readiness after each completion. UI gates only block tasks that decla
 Failures block only downstream dependents; unrelated branches continue. Request QA covers the
 current request dependency closure, not all project work.
 
-Progress is report-driven: workers report completion/blockers and meaningful long-task milestones;
-PM asks the worker when a long task lacks useful feedback. Do not inspect worker conversation
-history or execution logs for progress unless the user explicitly requests it. A progress inquiry
-does not interrupt, restart or reassign the work. Adapt reporting/waiting to actual authorized host
-capabilities, without fixed-timer status loops or new status documents. For the complete procedure,
-read [progress and worker reports](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md).
-Final delivery/evidence review and independent QA remain unchanged.
+Workers stay quiet by default and use the authorized parent channel for real blockers, decisions
+or material discoveries that need timely action, verified final results and answers to direct
+inquiries. PM verifies and processes each result as it arrives and advances eligible work without
+waiting for sibling results or a user-facing update. For user communication, evidence verification
+and authorized host capabilities, read
+[progress and worker reports](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports).
 
 The PM materializes the approved `xy-plan` graph as a runtime JSON snapshot and uses the deterministic
 CLI rather than re-interpreting graph prose differently on each host:
@@ -1172,8 +1197,7 @@ Use `xy-workflow/references/runtime-records.md` on demand for intent/capability-
 native usage and provenance diagnostics under `continuous-pm-intake`; use `xy-qa-review/references/inputs.md`
 and the current host pm-integration for structured QA schema/extract. An ID proves neither liveness, role,
 approval nor completion. Diagnostics distinguish documented/source_observed/runtime_unverified; do not sum
-native cumulative usage per record, replace unknown with zero, or calculate cost/savings rates. Verify AGY
-native grill-me provenance and its user-invoked boundary and the PM’s use of the bundled primitive for material gaps in the classification inputs; human diff/Artifact review is
+native cumulative usage per record, replace unknown with zero, or calculate cost/savings rates. Human diff/Artifact review is
 not independent AI QA. This adds no gates to ordinary read-only/Light work or automatic native/boost/teamwork.
 
 Effective dispatch capacity is the minimum of configured remaining subagent slots, configured
@@ -1375,12 +1399,7 @@ existing feature records a changed runtime version, dependency baseline, archite
 applicable scope, replace that fact in place after applicable verification. This does not require a
 new topic document, a PROJECT entry, or a change chronology.
 
-验收后，PM 将实际变化的行为、版本和证据写回原主题。PROJECT 的主题目录用普通链接提供导航，标为已验收的条目须与同一主题的真实验收依据对应。
-PM 可以在原主题提前记录已批准计划、进展和阻塞，同时保留上次验收的版本、日期和证据。
-Full 单树请求在原 QA 范围冻结时，通过 `projection_paths` 列出本轮选定的原主题。
-独立 QA 通过后，PM 使用 `record_qa_projection` 登记实际写回。收口检查这些原主题是否均已登记，
-写回校验覆盖新增或改变的本地链接、直接引用的 Markdown 证据和紧接文件链接的显式 SHA256 声明。
-具体命令及声明格式见[工作流收口](../platforms/shared/skills/xy-workflow/references/closeout.md#qa-后登记已验收事实)。
+After acceptance, the PM records actual changed behavior, version and evidence in the original topic. The PROJECT topic directory provides ordinary navigation links. Entries marked accepted must correspond to actual acceptance evidence in that same topic. The PM may record an approved plan, progress and blockers there earlier while retaining the previous accepted version, date and evidence. For Full single-tree requests, list this round's selected original topics in `projection_paths` when freezing the original QA scope. After independent QA passes, the PM records the actual updates using `record_qa_projection`. Closeout checks that every selected topic has been registered. Projection validation covers added or changed local links, directly referenced Markdown evidence and explicit SHA256 declarations immediately following a file link. See [workflow closeout](../platforms/shared/skills/xy-workflow/references/closeout.md#qa-后登记已验收事实) for exact commands and declaration format.
 For `change_type: removed`, mark the same source `removed`, remove the current PROJECT link, and repair references while retaining necessary deletion rationale and history. QA failure preserves original accepted facts.
 
 Every Full task pack and applicable Light task pack also includes these fields directly inside `task`:
@@ -1500,8 +1519,7 @@ qa_review_policy:
 prove that it is installed, code-review capable, read-only, request-scoped, and non-recursive. The
 PM does not inventory personal Skill directories. Superpowers remains disabled by default; its
 installed `requesting-code-review/code-reviewer.md` prompt is one allowed external review method,
-not a second reviewer or permission to activate any other Superpowers workflow. Grill Me remains a
-requirements interview and is never treated as a code-review method without authoritative support.
+not a second reviewer or permission to activate any other Superpowers workflow.
 `internal-xy-qa-procedure` means the same reviewer applies this pack's QA procedure with no external
 review Skill. Native review supplies general code-review evidence; QA independently verifies its
 findings, source and evidence, then supplements uncovered project-acceptance constraints. Do not
@@ -1525,7 +1543,7 @@ method or reviewer.
 data-loss, migration, concurrency, release-signing, or cross-module risk. It is never an automatic
 fallback. `review-and-simplify-changes` may be used only in `review-only` mode for an explicitly
 requested maintainability review. These escalations must not enter the ordinary fallback chain.
-Grill Me, review-feedback handling, and bug investigation are not code-review methods.
+Review-feedback handling and bug investigation are not code-review methods.
 
 QA starts with `$xy-qa-review`. Based on the task pack's `audit_surfaces`, Codex matches locally
 available specialist Skills on demand from their descriptions. It must not scan, preload, enumerate,

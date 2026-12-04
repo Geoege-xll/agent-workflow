@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from tests.workflow.test_scheduler_boundaries import v2_graph, with_builtin_standards
+from tests.harness.task_graph.test_scheduler_boundaries import v2_graph, with_builtin_standards
 
 
 PACK = Path(__file__).resolve().parents[2]

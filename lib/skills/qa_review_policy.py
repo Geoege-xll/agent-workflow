@@ -114,7 +114,6 @@ def _prose_policy_errors(relative: str, body: str) -> list[str]:
     for phrase in (
         "Findings or `FAIL` never switch review method or reviewer",
         "requesting-code-review/code-reviewer.md",
-        "Grill Me remains requirements-only",
     ):
         if phrase not in normalized:
             errors.append(f"{relative} missing QA review-method boundary: {phrase}")

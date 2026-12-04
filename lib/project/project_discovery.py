@@ -16,10 +16,7 @@ if not __package__:
 
 from collections.abc import Sequence
 import json
-if __package__:
-    from lib.platform_fs import os
-else:
-    from lib.platform_fs import os
+import os
 import re
 import stat
 import tomllib

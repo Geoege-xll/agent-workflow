@@ -1,22 +1,22 @@
-# 当前请求的需求、方案与原型确认
+# Confirm requirements, solution choices and prototypes for the current request
 
-按 `product/WORKFLOW.md#business-confirmation-policy` 判断当前工作依赖哪项决定。Light 与 Full 是交付等级。明确的同请求决定可以来自用户本轮委托或之前的答复；PM 核对它指向的对象、内容、范围和条件，复用仍有效的决定，只问真正待决的一项。
+Use `product/WORKFLOW.md#business-confirmation-policy` to determine which decision the current work depends on. Light and Full are delivery levels. An explicit decision for the same request can come from the current commission or an earlier answer. Check its subject, content, scope and conditions. Reuse valid decisions and ask only about an actual open choice.
 
-1. **确认做什么。** 给用户说明目标、服务对象、范围与非目标、关键约束和可观察的验收结果。Full 先用已确定的范围、影响与验收依据完成规划覆盖及 xy-plan 草稿，说明主要工作、顺序、风险、验收和验收后的文档去向；随后确认当前需求（`requirements_approved`）。可把已明确的原型或直接开发选择随需求记录；尚未选择时给出有理由的建议，确认具体受影响表面。此选择只决定是否做原型。
-2. **按需确认怎样工作。** 面向影响交付的实际分歧，用可验证的行为描述方案，例如谁有权操作、正常状态和失败恢复、是否保留输入、认证接口和兼容性、数据迁移及回滚。说明选项、后果和推荐；同次答复若已明确覆盖需求和方案，就分别沿用。关键行为或异常尚未确定时，先确认方案，再派发依赖它的原型或生产任务。无 UI 的高风险变更同样适用，直接开发或用户免原型只去掉视觉确认。可逆内部实现（如不改变验证语义的正则写法）由实现者决定；按冻结依据恢复现有间距、样式或文案时直接复用适用授权。
-3. **按需确认实际页面。** 选择原型时，先由设计者依据已确认行为交付具体 HTML 和状态。PM 核对静态证据并展示真实页面；用户明确同意当前展示的页面后，才为对应范围和依赖指纹记录 `visual_approved`。选了原型或认可方案都不能代替这一步。若评审意见改变行为或范围，先回到受影响决定，更新同一主题后再修订相关页面。
+1. **Confirm what to deliver.** Explain the goal, intended users, scope, exclusions, key constraints and observable acceptance. For Full, first use the established scope, impact and acceptance basis to cover planning and draft the plan with xy-plan. Present the main work, order, risks, acceptance and which documents will be updated after acceptance. Then confirm the current requirements (`requirements_approved`). Record an already clear prototype or direct-development choice with the requirements. If undecided, give a reasoned recommendation and confirm the exact affected surface. This choice settles only whether to produce a prototype.
+2. **Confirm how it will work when needed.** Describe material alternatives that affect delivery in verifiable terms, such as who can act, normal states and recovery, whether input survives, authentication interfaces and compatibility, or data migration and rollback. Explain the options, consequences and recommendation. A single answer may explicitly settle both requirements and solution. Reuse each decision. If key behavior or exceptions remain unsettled, confirm the solution before dispatching dependent prototype or production tasks. This also applies to high-risk changes without UI. Direct development or a prototype waiver removes only visual confirmation. Implementers decide reversible internal details such as equivalent regex syntax. Reuse applicable authority directly when restoring existing spacing, style or copy against a frozen baseline.
+3. **Confirm concrete pages when needed.** If a prototype is selected, the designer delivers concrete HTML and states implementing the confirmed behavior. The PM checks static evidence and presents the actual pages. Record `visual_approved` for the matching scope and dependency fingerprints only after the user explicitly approves the pages shown. Choosing a prototype or approving a solution cannot supply visual approval. If feedback changes behavior or scope, reopen the affected decision and update the same topic before revising the pages.
 
-普通讨论到对话结论为止；仅原型只解决设计范围内的行为与验收，交付获准的原型后结束。开发委托、宿主安全提示、独立 QA 以及最终本地合并的 confirm/auto 策略分别按原规则执行。
+Ordinary discussion ends with a conversational conclusion. A prototype-only request resolves behavior and acceptance within the design scope and ends after delivery of the approved prototype. Development authorization, host security prompts, independent QA and the confirm/auto policy for a final local merge each follow their existing rules.
 
-## 谁提出方案
+## Who proposes the solution
 
-PM 是面向用户的方案负责人。简单问题由 PM 直接提出选项、推荐和理由。技术或交互事实不足时，PM 可按需请负责该模块的工程或设计角色在现有权限内只读核实接口、状态及限制，返回可行选项、代价和依据；此时不写生产代码或正式原型。PM 综合这些意见，向用户提出一份明确推荐，把用户决定写回同一主题，然后才派发依赖它的正式设计或实现。只咨询必要事实，无需专设方案 Worker。独立 QA 审查已批准目标、方案和实际证据，不担任方案作者。只讨论或只要原型时仍遵守既有委托范围。
+The PM owns the proposal presented to the user. For a straightforward choice, present options, a recommendation and reasons directly. When technical or interaction facts are missing, consult the engineering or design role responsible for that module as needed. Within existing permissions, it may inspect interfaces, states and constraints read-only and return feasible options, costs and evidence. It must not write production code or a formal prototype at this stage. The PM synthesizes the findings into one clear recommendation, records the user's decision in the same topic and only then dispatches dependent formal design or implementation. Consult only for necessary facts. No dedicated solution Worker is needed. Independent QA reviews approved goals, decisions and actual evidence. It does not author the solution. Discussion-only and prototype-only commissions retain their scope.
 
-## PM 交接
+## PM handoff
 
-用自然语言呈现完整决定信息后再提问；接受可明确对应所问内容的肯定答复，无需用户输入内部令牌。多个候选、跨请求或含义不明的“可以”只澄清其对象。仅当用户明示采纳一项明确建议时，“按你推荐的”才确定对应选择。PM 在同一需求主题区分目标、拟定方案、已确认行为、实际页面和已验证交付，注明真实批准出处；文件落盘、访谈、设计稿或 QA 结果都不产生用户授权。
+Explain everything the user needs to decide in ordinary language before asking. Accept an affirmative reply that clearly answers the question without requiring an internal token. If “可以” could refer to several candidates or requests, clarify only its referent. “按你推荐的” settles a choice only when the user explicitly adopts one clear recommendation. In the same requirements topic, distinguish the goal, proposal, confirmed behavior, concrete pages and verified delivery. Cite the actual source of approval. Saving a file, interviewing the user, producing a design or obtaining QA results grants no user authorization.
 
-依赖某个实质决定的任务携带 `solution_decisions` 及对应 `solution_approved:<id>@<sha256>`，用同一请求 ID、决定 ID 和完整决定正文限定批准。需求已有明确授权时，尚待用户选择的方案只拦住依赖任务；其余已就绪的工作遵循既有调度。改范围时核对受影响的需求，改重试或权限等行为时重开对应方案，纯视觉调整按原页面规则处理。记录和更新操作见[派发规则](dispatch.md)。
+A task dependent on a material decision carries `solution_decisions` and its matching `solution_approved:<id>@<sha256>`. Bind approval to the same request ID, decision ID and full decision text. Once the requirements have explicit authorization, an open solution choice blocks only its dependent tasks. Schedule other ready work as usual. On a scope change, revisit the affected requirements. For a change to behavior such as retries or permissions, reopen the affected solution decision. Handle purely visual revisions under the existing page rules. See the [dispatch rules](dispatch.md) for how to record and update decisions.
 
 - An exceptional confirmation must be represented in the task pack and omitted otherwise:
 

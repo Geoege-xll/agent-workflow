@@ -34,6 +34,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from product.release_channels import VERSION, compare_versions, validate_channel
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
+RELEASE_PAYLOAD = frozenset({
+    "BUILD.json",
+    "README.md",
+    "native_config/VERSION",
+    "native_config/__init__.py",
+    "native_config/__main__.py",
+    "native_config/activation.py",
+    "native_config/activation_codecs.py",
+    "native_config/adapters.py",
+    "native_config/candidates/__init__.py",
+    "native_config/candidates/hosts.py",
+    "native_config/candidates/maintenance.py",
+    "native_config/candidates/sources.py",
+    "native_config/cli.py",
+    "native_config/codecs.py",
+    "native_config/commands.py",
+    "native_config/console/__init__.py",
+    "native_config/console/browser_sessions.py",
+    "native_config/console/lifecycle.py",
+    "native_config/contracts.py",
+    "native_config/inventory.py",
+    "native_config/mcp.py",
+    "native_config/models/__init__.py",
+    "native_config/models/antigravity.py",
+    "native_config/models/catalog.py",
+    "native_config/models/claude.py",
+    "native_config/models/codex.py",
+    "native_config/preference_contract.py",
+    "native_config/preferences.py",
+    "native_config/preparation.py",
+    "native_config/server.py",
+    "native_config/service.py",
+    "native_config/storage.py",
+    "native_config/transport.py",
+    "native_config/version_probe.py",
+    "native_config/web/connection.js",
+    "native_config/web/console.css",
+    "native_config/web/console.js",
+    "native_config/web/index.html",
+    "native_config/web/native-definitions.js",
+    "product/__init__.py",
+    "product/command_identity.json",
+    "product/command_identity.py",
+    "product/release_channels.py",
+    "scripts/agent_config.py",
+    "scripts/agent_config.sh",
+    "scripts/python_runtime.sh",
+    "templates/prototype/solid-glass-LICENSE.txt",
+    "templates/prototype/tool-theme.css",
+})
 
 
 class ComponentError(Exception):
@@ -141,15 +191,9 @@ def checked_build(bodies, expected_version):
 def checked_release_payload(bodies, expected_version):
     """当前发行/运行入口的完整 ABI；新输入、当前活动版本和登记重试都必须满足。"""
     build = checked_build(bodies, expected_version)
-    required = {"scripts/agent_config.sh", "scripts/agent_config.py", "scripts/python_runtime.sh",
-                "native_config/__init__.py", "native_config/cli.py", "native_config/VERSION", "product/command_identity.json", "product/command_identity.py", "product/release_channels.py", "product/__init__.py",
-                "native_config/web/index.html", "native_config/web/console.js", "native_config/web/console.css",
-                "native_config/web/connection.js", "native_config/web/native-definitions.js",
-                "templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt",
-                "native_config/browser_sessions.py", "README.md"}
-    # 当前入口必须真正携带派生会话校验、页面拆分脚本及共享主题与许可；仅通过文件名白名单或
-    # 重算 BUILD 摘要不能补足运行能力。历史库存仍只由 checked_build 逐字节认证。
-    if not required.issubset(bodies):
+    # 当前发行使用唯一的文件布局。重算 BUILD 不能补足缺失的运行资源，也不能夹入旧模块。
+    # 历史库存仍由 checked_build 和原始 ZIP 摘要逐字节认证。
+    if RELEASE_PAYLOAD != bodies.keys():
         raise ComponentError("invalid_build_manifest")
     return build
 

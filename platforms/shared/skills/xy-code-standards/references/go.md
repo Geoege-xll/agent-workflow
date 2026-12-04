@@ -1,13 +1,13 @@
-# Go 架构案例
+# Go architecture examples
 
-在实际 Go 任务需要判断包、调用方接口或错误边界时选读。通用方法见[架构设计与增量演进](architecture.md)，官方依据见[来源记录](sources.md#go)。
+Consult this reference when a Go task requires a package, caller interface or error boundary decision. See [architecture and incremental evolution](architecture.md) for the general approach and [sources](sources.md#go) for official guidance.
 
-## 从包和调用点确定公开边界
+## Determine public boundaries from packages and call sites
 
-- 根据实际导入关系组织包。命令的启动与参数装配可留在现有 `main` 入口，同一职责的实现可放在同一个包。只在有相应模块布局和导入限制需求时使用 `internal`。稳定的单一实现可直接通过具体类型或函数协作。
-- 多种来源确实共享调用方所需的行为时，优先复用合适的小接口，例如 `io.Reader`。需定义新接口时，从消费方实际用到的方法确定范围。类型通过方法集隐式满足接口，构造入口仍可提供具体类型。
+- Organize packages by actual import relationships. Keep command startup and argument wiring in the existing `main` entry and related implementation in one package. Use `internal` only when the module layout and import restrictions warrant it. A stable single implementation can use concrete types or functions directly.
+- When different sources share behavior a caller actually needs, prefer an existing small interface such as `io.Reader`. Define a new interface from methods its consumer actually uses. Types satisfy interfaces implicitly through method sets. Constructors can still return concrete types.
 
-## 文件输入与错误处理
+## File input and error handling
 
-- 例如导入命令用 `os.Open` 打开文件，检查打开错误后在文件所有者所在作用域用 `defer` 安排关闭。若导入还支持标准输入，解析函数可接受 `io.Reader` 并由调用方保管连接或文件的生命周期。显式检查读取和解析返回的错误，按项目契约附上必要的操作上下文。
-- 如果公开契约允许调用方通过 `errors.Is` 识别底层错误，且支持版本提供该能力，可用 `%w` 保留底层错误。可被调用方识别的底层错误会成为 API 的一部分，错误是否向外暴露按已有契约决定。沿真实入口核对有效文件、文件不存在和内容无效时的结果与错误，并确认入口打开的文件在解析退出后释放。
+- For example, an import command can open a file with `os.Open`, check the open error and `defer` closing it in the owning scope. If standard input is also supported, the parser can accept `io.Reader` while the caller manages the connection or file lifecycle. Check read and parse errors explicitly and add necessary operation context under the project contract.
+- If the public contract allows callers to recognize an underlying error with `errors.Is` and the supported version provides it, use `%w` to preserve the cause. Recognizable errors become part of the API. Follow the existing contract when deciding what to expose. Through the real entry, check valid, missing and invalid files and confirm that a file opened by the entry is released after parsing ends.

@@ -1,0 +1,318 @@
+"""Verify quiet result recovery through the packaged Claude Code Hook entry."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+from lib.harness.task_graph.records import digest
+from tests.harness.dispatch.test_dispatch_admission import plugin_helper
+from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
+from tests.harness.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
+from tests.harness.task_graph.test_task_graph_records import graph
+from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
+
+
+SESSION = "57dd272b-12a8-441e-b88c-aa0092695217"
+POOL = "lib/task_pool_cli.py"
+GRAPH = "lib/task_graph_cli.py"
+
+
+class ClaudeProgressTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.project = self.work / "project"
+        self.project.mkdir()
+        (self.project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
+        (self.project / "src").mkdir()
+        self.plugin = self.work / "plugin"
+        self.plugin.mkdir()
+        builder.unpack_archive(builder.build(PACK, self.work / "archives", "claude"), self.plugin)
+        state = self.work / "pool-state"
+        state.mkdir(mode=0o700)
+        self.env = isolated_environment(self.work)
+        self.env.update(TMPDIR=str(self.work), AWF_TASK_POOL_STATE_HOME=str(state),
+                        CLAUDE_PLUGIN_ROOT=str(self.plugin), CLAUDE_PROJECT_DIR=str(self.project))
+
+    def helper(self, entry, *args):
+        result = subprocess.run([*plugin_helper(self.plugin, self.project, entry), *map(str, args)],
+                                cwd=self.project, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def pool(self, action, *args):
+        return self.helper(POOL, action, "--root", self.project, "--pm-id", "claude:" + SESSION, *args)
+
+    def native_hook(self, event, *, project_dir=None):
+        hooks = json.loads((self.plugin / "hooks/hooks.json").read_bytes())["hooks"]
+        spec = hooks.get(event["hook_event_name"], [])
+        selector = event.get("tool_name", event.get("source", ""))
+        commands = [item["command"] for route in spec
+                    if re.search(route.get("matcher", ".*"), selector)
+                    for item in route["hooks"]]
+        if not commands:
+            return ""
+        self.assertEqual(1, len(commands))
+        payload = {"cwd": str(self.project), "session_id": SESSION, **event}
+        env = {**self.env, "CLAUDE_PROJECT_DIR": str(project_dir or self.project)}
+        hook = subprocess.run(["bash", "-c", commands[0]], cwd=payload["cwd"], env=env, input=json.dumps(payload),
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual((0, ""), (hook.returncode, hook.stderr))
+        return hook.stdout
+
+    def claim_and_arm(self, request):
+        original = self.project / f"{request}-task.json"
+        claim = self.work / f"{request}-claim.json"
+        source = graph()
+        source.update(request_id=request, active_paths=[], active_semantic_locks=[])
+        task = source["tasks"][0]
+        path = "src/" + request + ".txt"
+        task.update(request_id=request, owned_paths=[path], semantic_locks=[request])
+        for document in task["controlled_document_access"]["documents"]:
+            document["applies_to"] = [path]
+        original.write_text(json.dumps(source), encoding="utf-8")
+        pack = self.helper(GRAPH, "task", "--input", original, "--task-id", task["id"])
+        pack["task"]["workflow_level"] = "Light"
+        original.write_text(json.dumps(pack), encoding="utf-8")
+        self.pool("register", "--record", original, "--expect-sha256", digest(original.read_bytes()))
+        scope = ("--record", original, "--request-id", request, "--task-id", task["id"])
+        receipt = self.pool("claim", *scope, "--expect-sha256", digest(original.read_bytes()),
+                            "--configured-subagents", 2, "--configured-writers", 2, "--host-available-subagents", 2)
+        claim.write_text(json.dumps(receipt), encoding="utf-8")
+        self.helper(GRAPH, "scratch", "--root", self.project, "--request-id", request)
+        self.pool("arm-claude-observation", *scope, "--expect-sha256", digest(original.read_bytes()))
+        return original, task["id"], claim, scope
+
+    def test_current_package_routes_only_its_native_pm_and_exact_approved_revision(self):
+        # Run the actual packaged hook command. Paths in the payload are references, not Hook input files.
+        start = {"hook_event_name": "SessionStart", "source": "startup", "agent_type": "xy-workflow:pm",
+                 "transcript_path": str(self.work / "unused transcript.jsonl")}
+        native = json.loads(self.native_hook(start))["hookSpecificOutput"]
+        self.assertEqual("SessionStart", native["hookEventName"])
+        values, route = native["additionalContext"].split(": ", 1)[1].split(". For an explicit", 1)
+        actual = json.loads(values)
+        self.assertEqual("claude:" + SESSION, actual["pm_id"])
+        self.assertEqual(str(self.project), actual["project_root"])
+        self.assertEqual(str(self.plugin), actual["plugin_root"])
+        manifest = json.loads((self.plugin / ".claude-plugin/plugin.json").read_bytes())
+        self.assertEqual((manifest["name"], manifest["version"]), (actual["plugin_name"], actual["plugin_version"]))
+        self.assertIn("Skill xy-workflow:xy-workflow first", route)
+        for rejected in ({"agent_type": "other:pm"}, {"agent_type": "pm"}, {"agent_id": "child-id"},
+                         {"agent_type": "xy-workflow:xy-backend"}, {"session_id": "other-session"}):
+            with self.subTest(rejected=rejected):
+                self.assertEqual("", self.native_hook({**start, **rejected}))
+
+        new_id = "f3e0672f-49cd-4dd0-9371-9acc74369a17"
+        cleared = self.native_hook({**start, "source": "clear", "session_id": new_id})
+        self.assertIn("claude:" + new_id, cleared)
+        self.assertNotIn(SESSION, cleared)
+        for source in ("resume", "compact"):
+            recovered = self.native_hook({**start, "source": source})
+            self.assertIn("claude:" + SESSION, recovered)
+            self.assertIn("batch-reports", recovered)
+        self.assertNotIn("batch-reports", cleared)
+
+        draft = "# Draft revision\nUser changed the scope.\n"
+        approved = "# 已批准修订\nOnly the confirmed scope.\n"
+        plan_path = self.work / "unread native plan.md"
+        approval = {"hook_event_name": "PostToolUse", "agent_type": start["agent_type"],
+                    "tool_name": "ExitPlanMode", "tool_use_id": "call_current_exact_approval",
+                    "tool_input": {"plan": draft}, "permission_mode": "plan",
+                    "tool_response": {"plan": approved, "filePath": str(plan_path), "isAgent": False}}
+        continued = json.loads(self.native_hook(approval))["hookSpecificOutput"]
+        self.assertEqual("PostToolUse", continued["hookEventName"])
+        context = continued["additionalContext"]
+        values = context.split("Approval facts: ", 1)[1].split(". Continue", 1)[0]
+        self.assertEqual({"pm_id": "claude:" + SESSION, "project_root": str(self.project),
+                          "tool_use_id": approval["tool_use_id"], "native_plan_path": str(plan_path),
+                          "approved_plan_sha256": digest(approved.encode("utf-8"))}, json.loads(values))
+        self.assertNotIn(draft, context)
+        self.assertNotIn(approved, context)
+        self.assertFalse(plan_path.exists())
+        supported_without_path = self.native_hook({**approval, "tool_response": {"plan": approved, "isAgent": False}})
+        self.assertIn(digest(approved.encode("utf-8")), supported_without_path)
+        self.assertNotIn("native_plan_path", supported_without_path)
+        for rejected in ({"hook_event_name": "PostToolUseFailure"}, {"is_error": True}, {"agent_id": "child"},
+                         {"tool_response": "User rejected the plan"}, {"tool_use_id": ""},
+                         *({"tool_response": {**approval["tool_response"], **invalid}} for invalid in (
+                             {"plan": None}, {"filePath": "relative-plan.md"}, {"isAgent": True},
+                             {"awaitingLeaderApproval": True}))):
+            with self.subTest(rejected=rejected):
+                self.assertEqual("", self.native_hook({**approval, **rejected}))
+        self.assertEqual(0, self.pool("view")["registered_records"])
+
+        # 原生 Hook 只提供当前同会话回执定位。旧版本以及其它 PM 的结果不会写入待派原件。
+        stale = {**approval, "tool_use_id": "call_earlier_revision",
+                 "tool_response": {**approval["tool_response"], "plan": draft}}
+        old_context = self.native_hook(stale)
+        self.assertIn(digest(draft.encode("utf-8")), old_context)
+        self.assertNotIn(digest(approved.encode("utf-8")), old_context)
+        other_pm_context = self.native_hook({**approval, "session_id": new_id})
+        self.assertIn("claude:" + new_id, other_pm_context)
+        self.assertNotIn(SESSION, other_pm_context)
+        self.assertEqual("", self.native_hook({**approval, "cwd": str(self.work)}))
+
+        # 模拟 PM 已核对当前用户决定后走打包的正常接单入口，测试不把 Hook 提示当批准。
+        chosen = decisions()
+        chosen.update(request_id="native-approved", requirements_fingerprint=digest(approved.encode("utf-8")))
+        chosen["standards"]["required_engineering_rule_ids"] = ["eng-common-005"]
+        chosen["standards"]["leaves"] = chosen["standards"]["leaves"][:1]
+        current_task = chosen["tasks"][0]
+        current_task.update(selected_standards=[BUILTIN_ENGINEERING], owned_paths=["src/approved.py"])
+        for request, gates in (("unrelated-pending", []), (chosen["request_id"], ["requirements_approved"])):
+            selected = {**chosen, "request_id": request, "approved_gates": gates}
+            if not gates:
+                selected["tasks"] = [{**current_task, "owned_paths": ["src/other.py"]}]
+            decision_path = self.project / f"{request}-decisions.json"
+            decision_path.write_text(json.dumps(selected), encoding="utf-8")
+            original = self.project / f"{request}.json"
+            initialized = self.helper(GRAPH, "init", "--root", self.project, "--input", decision_path,
+                                      "--output", original)
+            self.pool("register", "--record", original, "--expect-sha256", initialized["sha256"])
+        pending = self.project / "unrelated-pending.json"
+        current = self.project / "native-approved.json"
+        pending_body = pending.read_bytes()
+        current_body = current.read_bytes()
+        self.native_hook(stale)
+        self.native_hook({**approval, "session_id": new_id})
+        self.native_hook(approval)
+        self.assertEqual((pending_body, current_body), (pending.read_bytes(), current.read_bytes()))
+        self.assertEqual([], self.helper(GRAPH, "ready", "--input", pending)["ready"])
+        self.assertEqual(["api"], self.helper(GRAPH, "ready", "--input", current)["ready"])
+        claim = self.pool("claim", "--record", current, "--request-id", chosen["request_id"],
+                          "--task-id", "api", "--expect-sha256", digest(current_body),
+                          "--configured-subagents", 1, "--configured-writers", 1, "--host-available-subagents", 1)
+        self.assertEqual(chosen["request_id"], claim["target"]["request_id"])
+
+        (self.plugin / "agents/pm.md").write_text("different source", encoding="utf-8")
+        self.assertEqual("", self.native_hook(start))
+        self.assertEqual("", self.native_hook(approval))
+
+    def test_a_managed_worker_can_use_tools_only_after_its_own_original_is_bound(self):
+        agent = "a4d2c8f1e0b3a297"
+        current, _, claim, _ = self.claim_and_arm("bound-native-worker")
+        legacy, _, _, _ = self.claim_and_arm("legacy-occupied-worker")
+        worker = {"hook_event_name": "PreToolUse", "tool_name": "Read", "agent_id": agent,
+                  "agent_type": "xy-workflow:xy-backend", "tool_input": {"file_path": "src/one"}}
+
+        def assert_deferred(event, **kwargs):
+            specific = json.loads(self.native_hook(event, **kwargs))["hookSpecificOutput"]
+            self.assertEqual("deny", specific["permissionDecision"])
+            return specific["permissionDecisionReason"]
+
+        # 先走正常登记及领取，再在隔离夹具复现同一原件切换到已认证的旧来源。
+        past = json.loads(legacy.read_bytes())
+        freeze_engineering_source(past, HISTORICAL_ENGINEERING_SHA)
+        legacy.write_text(json.dumps(past), encoding="utf-8")
+        frozen = legacy.read_bytes()
+
+        assert_deferred(worker)
+        self.pool("bind", "--host", "claude", "--agent-id", agent, "--receipt", claim)
+        current_body = current.read_bytes()
+        view = self.pool("view", "--configured-subagents", 2, "--configured-writers", 2,
+                         "--host-available-subagents", 2)
+        self.assertEqual([], view["errors"])
+        self.assertEqual(2, view["admission"]["active_writers"])
+        self.assertEqual(1, view["admission"]["unbound_claims"])
+        self.assertEqual(frozen, legacy.read_bytes())
+        self.assertEqual("", self.native_hook(worker))
+        for different in ({"agent_id": "other-agent"}, {"agent_type": "xy-workflow:xy-qa"},
+                          {"session_id": "a4d2c8f1-e0b3-4a29-9a4d-2c8f1e0b3a29"}):
+            with self.subTest(different=different):
+                assert_deferred({**worker, **different})
+        neighboring = self.work / "another project"
+        neighboring.mkdir()
+        assert_deferred({**worker, "cwd": str(neighboring)})
+        assert_deferred({**worker, "cwd": str(neighboring)}, project_dir=neighboring)
+        for unrelated in ("Explore", "another-plugin:xy-backend", "xy-workflow:pm"):
+            with self.subTest(unrelated=unrelated):
+                self.assertEqual("", self.native_hook({**worker, "agent_type": unrelated}))
+
+        # 源无法认证以及原登记身份不再匹配都要继续阻断。Hook 只返回普通拒绝，诊断保留在池读回。
+        tampered = json.loads(frozen)
+        tampered["task"]["agent_alias"] = "root-backend-replaced"
+        unknown_sha = "b" * 64
+        freeze_engineering_source(past, unknown_sha)
+        for record, error_text in (
+            (past, "unrecognized historical builtin standards source"),
+            (tampered, "registered task identity or execution root changed"),
+        ):
+            with self.subTest(reason=error_text):
+                legacy.write_text(json.dumps(record), encoding="utf-8")
+                attempted = legacy.read_bytes()
+                error, = self.pool("view")["errors"]
+                self.assertEqual(str(legacy), error["record"])
+                self.assertIn(error_text, error["error"])
+                reason = assert_deferred(worker)
+                self.assertNotIn(str(legacy), reason)
+                self.assertNotIn(unknown_sha, reason)
+                self.assertEqual(attempted, legacy.read_bytes())
+                self.assertEqual(current_body, current.read_bytes())
+    def test_quiet_stop_recovers_only_the_current_bound_background_result(self):
+        request, agent = "quiet-background", "background-agent"
+        # Claude 的 cwd 可随 cd 改变。父子事件仍需在启动时的项目池恢复。
+        cwd = str(self.project / "src")
+        stop = {"hook_event_name": "Stop", "cwd": cwd, "stop_hook_active": False,
+                "background_tasks": [], "session_crons": []}
+
+        def agent_return(identity, status):
+            return {"hook_event_name": "PostToolUse", "cwd": cwd, "tool_name": "Agent",
+                    "tool_use_id": "call-" + identity,
+                    "tool_response": {"agentId": identity, "status": status}}
+
+        def child_stop(identity):
+            return {"hook_event_name": "SubagentStop", "cwd": cwd, "agent_id": identity,
+                    "transcript_path": str(self.work / f"{SESSION}.jsonl"),
+                    "agent_transcript_path": str(self.work / SESSION / "subagents" / f"agent-{identity}.jsonl"),
+                    "last_assistant_message": "private child result body"}
+
+        other, _, other_claim, _ = self.claim_and_arm("quiet-foreground")
+        self.pool("bind", "--host", "claude", "--agent-id", "foreground-agent", "--receipt", other_claim)
+        self.assertEqual("", self.native_hook(agent_return("foreground-agent", "completed")))
+        self.assertEqual("", self.native_hook(stop))
+        other_body = other.read_bytes()
+
+        original, task_id, claim, scope = self.claim_and_arm(request)
+        self.assertEqual("", self.native_hook(agent_return(agent, "async_launched")))
+        self.assertEqual("", self.native_hook(child_stop("different-agent")))
+        self.assertEqual("", self.native_hook(stop))
+        self.assertEqual("", self.native_hook(child_stop(agent)))
+        self.assertEqual("", self.native_hook(stop))  # The original claim still awaits its native binding.
+        self.pool("bind", "--host", "claude", "--agent-id", agent, "--receipt", claim)
+        original_body = original.read_bytes()
+
+        for event in ({**stop, "session_id": "other-session"}, {**stop, "stop_hook_active": True},
+                      {**stop, "cwd": str(self.work)},
+                      {**stop, "background_tasks": [{"type": "subagent", "id": agent}]},
+                      {**stop, "session_crons": [{"id": "other-timer"}]},
+                      {**stop, "session_crons": None}):
+            with self.subTest(event=event):
+                self.assertEqual("", self.native_hook(event))
+
+        output = json.loads(self.native_hook({**stop, "last_assistant_message": "private parent message"}))
+        self.assertEqual({"hookSpecificOutput"}, set(output))
+        payload = output["hookSpecificOutput"]
+        self.assertEqual({"hookEventName", "additionalContext"}, set(payload))
+        self.assertEqual("Stop", payload["hookEventName"])
+        context = payload["additionalContext"]
+        self.assertNotIn("private child result body", context)
+        self.assertNotIn("private parent message", context)
+        self.assertEqual([{"agent_id": agent, "record": str(original), "request_id": request, "task_id": task_id}],
+                         json.loads(context.split("Current run identities: ", 1)[1]))
+        self.assertEqual("", self.native_hook({**stop, "stop_hook_active": True}))
+        self.assertEqual("", self.native_hook(stop))  # The same armed run receives one reminder.
+        self.assertEqual((original_body, other_body), (original.read_bytes(), other.read_bytes()))
+        observed = self.pool("claude-observation", *scope)
+        self.assertEqual("observed", observed["status"])
+        self.assertEqual("claude:" + SESSION, observed["claude_completion"]["pm_id"])
+        self.assertEqual("", self.native_hook({**stop, "cwd": str(self.work)}))
+        self.assertEqual(observed, self.pool("claude-observation", *scope))
+
+        # 观察到子运行终态之后，任务占用仍由结算处理，宿主当下可用名额仍由实际准入输入决定。
+        capacity = ("--configured-subagents", 3, "--configured-writers", 3, "--host-available-subagents")
+        for native_slots in (0, 1):
+            admission = self.pool("view", *capacity, native_slots)["admission"]
+            self.assertEqual(2, admission["active_writers"])
+            self.assertEqual(native_slots, admission["remaining_subagent_slots"])

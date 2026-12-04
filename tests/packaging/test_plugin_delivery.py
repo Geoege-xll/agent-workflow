@@ -82,7 +82,7 @@ class ArchiveModesTest(unittest.TestCase):
             self.assertEqual(originals, {path: path.read_bytes() for path in originals})
 
     def test_host_profile_rejects_layout_and_projection_overrides(self):
-        relative = "plugins/antigravity/host_profile.json"
+        relative = "platforms/antigravity/host_profile.json"
         original = (PACK / relative).read_bytes()
         # 直接走实际装配读取入口，保证包配置无法声明跨宿主、共享载荷或任意变换。
         cases = (
@@ -91,8 +91,8 @@ class ArchiveModesTest(unittest.TestCase):
             ({"extra": "unknown"}, {}, "unknown fields"),
             ({"role_projection": "codex-native-templates"}, {}, "role projection"),
             ({}, {"target": "product/WORKFLOW.md"}, "allowed layout"),
-            ({}, {"source": "plugins/antigravity/../codex/plugin.json.in"}, "canonical relative"),
-            ({}, {"source": "plugins/codex/hooks/hooks.json"}, "allowed root"),
+            ({}, {"source": "platforms/antigravity/../codex/plugin.json.in"}, "canonical relative"),
+            ({}, {"source": "platforms/codex/hooks/hooks.json"}, "allowed root"),
             ({}, {"transform": "main-session-rules"}, "transform"),
         )
         with tempfile.TemporaryDirectory(prefix="awf-host-profile-") as temporary:
@@ -171,13 +171,13 @@ class ArchiveModesTest(unittest.TestCase):
 
 class GuidanceProjectionTest(unittest.TestCase):
     def test_guidance_stays_discoverable_without_unconditional_native_role_preload(self):
-        from lib.skills.role_skills import CLAUDE_ROLE_SKILLS, ANTIGRAVITY_ROLE_SKILLS
         optional = {"xy-web-guidance", "xy-apple-guidance", "xy-mobile-ui"}
         mobile_consumers = {"xy-uiux", "xy-apple", "xy-android", "xy-web", "xy-qa"}
         self.assertTrue(optional <= builder.CORE_SKILLS)
         for host in builder.HOSTS:
             envelope_path = "plugins/antigravity/plugin-context.md" if host == "antigravity" else "plugins/plugin-context.md"
-            envelope = (PACK / envelope_path).read_bytes()
+            envelope_source = "platforms/antigravity/plugin-context.md" if host == "antigravity" else envelope_path
+            envelope = (PACK / envelope_source).read_bytes()
             for skill in optional:
                 # 走与实包相同的三端渲染入口，保留可发现 frontmatter 和完整共享正文。
                 original = (PACK / "platforms/shared/skills" / skill / "SKILL.md").read_bytes()
@@ -201,10 +201,6 @@ class GuidanceProjectionTest(unittest.TestCase):
                     for skill in optional:
                         native = (builder.PLUGIN_NAME + ":" if host == "claude" else "skills/") + skill
                         self.assertNotIn(("  - " + native + "\n").encode(), header)
-        for skills in CLAUDE_ROLE_SKILLS.values():
-            self.assertTrue(optional.isdisjoint(skills))
-        for skills in ANTIGRAVITY_ROLE_SKILLS.values():
-            self.assertTrue({"skills/" + name for name in optional}.isdisjoint(skills))
 
 
 class PluginDeliveryTest(unittest.TestCase):
@@ -261,10 +257,23 @@ class PluginDeliveryTest(unittest.TestCase):
         }
         for host, root in self.installed.items():
             with self.subTest(host=host):
+                filename = {"codex": "native-agent-context.md", "claude": "pm.md",
+                            "antigravity": "plugin-context.md"}[host]
+                packaged = f"plugins/{host}/{filename}"
+                physical = f"platforms/{host}/{filename}"
+                metadata = json.loads((root / "sources.json").read_bytes())
+                originals = json.loads((root / "workflow-sources.json").read_bytes())["files"]
+                content = (PACK / physical).read_bytes()
+                expected = hashlib.sha256(content).hexdigest()
+                self.assertEqual(content, (root / packaged).read_bytes())
+                self.assertEqual({"source": physical, "transform": "identity"}, metadata["projections"][packaged])
+                self.assertEqual(expected, metadata["source_files"][physical])
+                self.assertEqual(expected, metadata["source_files"][packaged])
+                self.assertEqual(expected, metadata["payload_sha256"][packaged])
+                self.assertEqual(expected, originals[packaged])
                 manifest = json.loads((root / builder.MANIFESTS[host]).read_bytes())
                 self.assertEqual(allowed[host], set(manifest))
-                # 从三个真实解包目录检查宿主直接发现的描述。正文、显示名称及
-                # 第三方原件可保留原语言；仅防止中文描述重新投影到发现面。
+                # 从真实宿主装配检查发现描述；界面显示名称由读者语言决定。
                 descriptions = [manifest["description"]]
                 for entry in [*root.glob("skills/*/SKILL.md"), *root.glob("agents/*.md")]:
                     header, _ = builder.split_frontmatter(entry.read_bytes())
@@ -300,6 +309,33 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertNotIn(b"tools:", header)
                     self.assertNotIn(b"permissionMode:", header)
                     self.assertNotIn(b"skills:", header)
+
+    def test_packaged_first_party_instructions_use_english(self):
+        # 验证模型实际读取的正文。引文、固定标记、旧链接和用户侧文档有自己的语言约定。
+        literal = re.compile(r'<a id="[^"]+"></a>|\]\([^)]+\)|`[^`]+`|“[^”]+”')
+        for host, root in self.installed.items():
+            paths = {
+                *root.glob("skills/xy-*/**/*.md"), *root.glob("roles/*.md"),
+                *root.glob("agents/*.md"), *root.glob("rules/*.md"),
+                *root.glob("platforms/*/references/*.md"), *root.glob("platforms/*/WORKER_CONSTRAINTS.md"),
+                *root.glob("plugins/**/plugin-context.md"), *root.glob("plugins/**/native-agent-context.md"),
+                root / "main-session-context.md", root / "platforms/shared/HOOKS.md", root / "product/WORKFLOW.md",
+                root / "product/AGENT_SCHEMA.md", root / "product/GLOBAL_CONSTRAINTS.md",
+            }
+            paths.update(root.glob("native-agent-templates/codex/*.toml"))
+            for path in sorted(paths):
+                with self.subTest(host=host, path=path.relative_to(root)):
+                    body = path.read_text(encoding="utf-8")
+                    if path.suffix == ".toml":
+                        body = tomllib.loads(body)["developer_instructions"]
+                    if path.name == "candidate-receipt.md":
+                        body = body.partition("## 安装或更新候选")[0]
+                    fenced = False
+                    for number, line in enumerate(body.splitlines(), 1):
+                        if line.lstrip().startswith("```"):
+                            fenced = not fenced
+                        elif not fenced and line != "资源绝对根是：__XY_WORKFLOW_PLUGIN_ROOT__":
+                            self.assertNotRegex(literal.sub("", line), r"[\u3400-\u9fff]", f"{path.name}:{number}")
 
     def test_codex_preparation_templates_are_complete_non_discovered_and_digest_bound(self):
         # 检查真实 ZIP 解包产物：生成资源不能冒充宿主发现条目，每份 TOML
@@ -353,7 +389,7 @@ class PluginDeliveryTest(unittest.TestCase):
         # 权限字段可被正文意外逃逸生成，准备组件随后再对路径安全序列化。
         body = b'---\nname: xy-backend\ndescription: literal "quoted" role\n---\n\nvalue = "x"\\path\nsecond line\n'
         description, encoded = builder.render_codex_native_template(
-            "xy-backend", body, b"constraints\n", (PACK / builder.CODEX_NATIVE_CONTEXT).read_bytes(), b"roles\n")
+            "xy-backend", body, b"constraints\n", (PACK / "platforms/codex/native-agent-context.md").read_bytes(), b"roles\n")
         definition = tomllib.loads(encoded.decode("utf-8"))
         self.assertEqual('literal "quoted" role', description)
         self.assertEqual({"name", "description", "developer_instructions"}, set(definition))
@@ -362,70 +398,117 @@ class PluginDeliveryTest(unittest.TestCase):
     def test_packaged_tool_permissions_belong_to_each_native_host(self):
         # Inspect the host-discovered files in the unpacked distributables. An additional
         # handler or matcher changes the contract even if it never recognizes today's tools.
+        def command_group(command, *, matcher=None, **options):
+            group = {"hooks": [{"type": "command", "command": command, **options}]}
+            if matcher is not None:
+                group["matcher"] = matcher
+            return group
+
         runner = 'bash "${PLUGIN_ROOT}/lib/python_runtime.sh"'
         observer = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -B -X utf8 '
                     '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude')
+        claude_entry = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -I -B -X utf8 '
+                        '"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py"')
         hooks = {
             "codex": {
-                "SessionStart": ("^(startup|resume|clear|compact)$",
-                                 runner + ' -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"'),
-                "Stop": (None, runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"'),
+                "SessionStart": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"',
+                                               matcher="^(startup|resume|clear|compact)$",
+                                               statusMessage="Loading Agent Workflow entry", additionalContextLimit=1300)],
+                "Stop": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"',
+                                       statusMessage="Checking registered result tasks", timeout=10)],
             },
-            "claude": {"PostToolUse": ("^(Agent|Task)$", observer), "SubagentStop": (None, observer),
-                       "Stop": (None, observer)},
-            "antigravity": {},
+            "claude": {
+                "SessionStart": [command_group(claude_entry, matcher="^(startup|resume|clear|compact|fork)$")],
+                "PreToolUse": [command_group(claude_entry)],
+                "PostToolUse": [command_group(claude_entry, matcher="^ExitPlanMode$"),
+                                command_group(observer, matcher="^(Agent|Task)$")],
+                "SubagentStop": [command_group(observer)],
+                "Stop": [command_group(observer)],
+            },
         }
         for host, expected in hooks.items():
             with self.subTest(host=host):
                 root = self.installed[host]
                 self.assertFalse((root / "hooks.json").exists())
                 hook_dir = root / "hooks"
-                entries = {p.name for p in hook_dir.iterdir()} if hook_dir.exists() else set()
-                files = {"hooks.json"} if expected else set()
+                entries = {p.name for p in hook_dir.iterdir()}
+                files = {"hooks.json", "session_start.py"}
                 if host == "codex":
-                    files.update(("session_start.py", "result_closeout.py"))
+                    files.add("result_closeout.py")
                 self.assertEqual(files, entries)
-                if expected:
-                    manifest = json.loads((hook_dir / "hooks.json").read_bytes())
-                    self.assertEqual({"hooks"}, set(manifest))
-                    self.assertEqual(set(expected), set(manifest["hooks"]))
-                    for event, (matcher, command) in expected.items():
-                        group, = manifest["hooks"][event]
-                        handler, = group["hooks"]
-                        self.assertEqual((matcher, "command", command),
-                                         (group.get("matcher"), handler["type"], handler["command"]))
+                self.assertEqual({"hooks": expected}, json.loads((hook_dir / "hooks.json").read_bytes()))
                 if host == "claude":
+                    entry = "hooks/session_start.py"
+                    source = "platforms/claude/" + entry
+                    self.assertEqual((PACK / source).read_bytes(), (root / entry).read_bytes())
+                    fingerprint = hashlib.sha256((root / entry).read_bytes()).hexdigest()
+                    provenance = json.loads((root / "sources.json").read_bytes())
+                    self.assertEqual(fingerprint, provenance["source_files"][source])
+                    self.assertEqual(fingerprint, provenance["payload_sha256"][entry])
                     self.assertEqual({"agent": "pm"}, json.loads((root / "settings.json").read_bytes()))
+
+        root = self.installed["antigravity"]
+        hooks = json.loads((root / "hooks.json").read_bytes())
+        handoff = "xy-workflow-native-handoff"
+        progress = "xy-workflow-native-progress"
+        self.assertEqual({handoff, progress}, set(hooks))
+        self.assertEqual({"PreToolUse"}, set(hooks[handoff]))
+        self.assertEqual({"PreInvocation", "Stop"}, set(hooks[progress]))
+        group, = hooks[handoff]["PreToolUse"]
+        self.assertEqual(".*", group["matcher"])
+        handler, = group["hooks"]
+        self.assertEqual({"type": "command", "timeout": 20,
+                          "command": "bash ./lib/python_runtime.sh -I -B -X utf8 ./hooks/native_dispatch.py"}, handler)
+        for event in ("PreInvocation", "Stop"):
+            observer, = hooks[progress][event]
+            self.assertEqual({"type": "command", "timeout": 10,
+                              "command": "bash ./lib/python_runtime.sh -I -B -X utf8 ./hooks/native_progress.py"}, observer)
+        self.assertEqual({"native_dispatch.py", "native_progress.py"}, {p.name for p in (root / "hooks").iterdir()})
+        stop, = hooks[progress]["Stop"]
+        result = subprocess.run(stop["command"].split(), cwd=root, capture_output=True, text=True, timeout=stop["timeout"],
+                                env=isolated_environment(self.root / "agy-hook-home"),
+                                input=json.dumps({"hookEventName": "Stop", "executionNum": 0,
+                                                  "terminationReason": "USER_CANCELED", "fullyIdle": True,
+                                                  "continuationActive": False}))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"decision": "allow"}, json.loads(result.stdout))
 
     def test_codex_hooks_package_entry_and_result_closeout_under_native_trust(self):
         root = self.installed["codex"]
-        hook = json.loads((root / "hooks/hooks.json").read_bytes())
-        self.assertNotIn("fork", hook["hooks"]["SessionStart"][0]["matcher"])
-        handler, = hook["hooks"]["Stop"][0]["hooks"]
+        hooks = json.loads((root / "hooks/hooks.json").read_bytes())["hooks"]
+        start = hooks["SessionStart"][0]
+        self.assertNotIn("fork", start["matcher"])
+        handler, = hooks["Stop"][0]["hooks"]
         self.assertEqual("command", handler["type"])
         self.assertFalse(handler.get("async", False))
         self.assertIn("${PLUGIN_ROOT}/hooks/result_closeout.py", handler["command"])
         metadata = json.loads((root / "sources.json").read_bytes())
         expected = hashlib.sha256((root / "hooks/result_closeout.py").read_bytes()).hexdigest()
-        self.assertEqual(expected, metadata["source_files"]["plugins/codex/hooks/result_closeout.py"])
+        self.assertEqual(expected, metadata["source_files"]["platforms/codex/hooks/result_closeout.py"])
         self.assertEqual(expected, metadata["payload_sha256"]["hooks/result_closeout.py"])
         for host in ("claude", "antigravity"):
             self.assertFalse((self.installed[host] / "hooks/result_closeout.py").exists())
-        result = subprocess.run([sys.executable, "-B", str(root / "hooks/session_start.py")],
-                                cwd=self.root, env=isolated_environment(self.root / "hook-home"),
+        env = {**isolated_environment(self.root / "hook-home"), "PLUGIN_ROOT": str(root)}
+        run_start, = start["hooks"]
+        result = subprocess.run(["bash", "-c", run_start["command"]],
+                                cwd=self.root, env=env,
                                 input='{"source":"startup"}', capture_output=True, text=True, timeout=15)
         self.assertEqual(0, result.returncode, result.stderr)
         output = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual("SessionStart", output["hookEventName"])
         self.assertIn(str(root / "skills/xy-workflow/SKILL.md"), output["additionalContext"])
+        self.assertIn("platforms/codex/references/pm-integration.md", output["additionalContext"])
+        self.assertIn("private workflow storage", output["additionalContext"])
+        self.assertIn("normal Codex sandboxing and approval", output["additionalContext"])
         self.assertIn("only for a material gap in the deliverable, scope, impact or acceptance", output["additionalContext"])
         self.assertNotIn("requirements_approved", output["additionalContext"])
+        self.assertLessEqual(len(output["additionalContext"].encode("utf-8")), run_start["additionalContextLimit"] * 4)
         self.assertFalse((self.root / "hook-home").exists())
         self.assertTrue(metadata["hook_trust_required"])
 
     def test_codex_session_start_exposes_only_current_root_identity(self):
         root = self.installed["codex"]
-        command = ["bash", str(root / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+        command = ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8",
                    str(root / "hooks/session_start.py")]
         env = isolated_environment(self.root / "hook-home")
         session_id = "01a22506-2713-7550-bc68-97093b6550ed"
@@ -445,12 +528,14 @@ class PluginDeliveryTest(unittest.TestCase):
             return output["additionalContext"]
 
         baseline = context("")
-        identity = f"Current Codex PM task-pool identity: codex:{session_id}\n\n"
+        identity = f"Current Codex PM task-pool identity: codex:{session_id}\n"
+        cwd = json.dumps(str(self.root.resolve()))
         for source in ("startup", "resume", "clear", "compact"):
             with self.subTest(source=source):
                 current = context(json.dumps({**event, "source": source}))
-                self.assertEqual(1, current.count(identity))
-                self.assertEqual(baseline, current.replace(identity, "", 1))
+                native = f"{identity}Native SessionStart source: {source}. Physical working directory: {cwd}.\n\n"
+                self.assertEqual(1, current.count(native))
+                self.assertEqual(baseline, current.replace(native, "", 1))
 
         rejected = {
             "legacy": '{"source":"startup"}',
@@ -459,6 +544,10 @@ class PluginDeliveryTest(unittest.TestCase):
             "other_event": json.dumps({**event, "hook_event_name": "PreToolUse"}),
             "subagent": json.dumps({**event, "hook_event_name": "SubagentStart", "agent_id": session_id}),
             "mixed_envelope": json.dumps({**event, "agent_type": "xy-backend"}),
+            "child_transcript": json.dumps({**event, "agent_transcript_path": str(transcript)}),
+            "missing_cwd": json.dumps({key: value for key, value in event.items() if key != "cwd"}),
+            "different_cwd": json.dumps({**event, "cwd": str(root)}),
+            "relative_cwd": json.dumps({**event, "cwd": "."}),
             "fork": json.dumps({**event, "source": "fork"}),
             "invalid_id": json.dumps({**event, "session_id": "not-a-session"}),
             "nil_id": json.dumps({**event, "session_id": "00000000-0000-0000-0000-000000000000"}),
@@ -473,14 +562,14 @@ class PluginDeliveryTest(unittest.TestCase):
         # 原生 CLI 已证明旧通用适配会让主技能超过 24KB；核对每个实际发现技能
         # 的完整源正文、真实适配来源和字节预算，不能靠删掉流程末尾通过校验。
         root = self.installed["antigravity"]
-        adapter_source = "plugins/antigravity/plugin-context.md"
-        adapter = (PACK / adapter_source).read_bytes()
-        self.assertIn("完整连续覆盖".encode("utf-8"), adapter)
-        self.assertIn("按缺失行范围续读".encode("utf-8"), adapter)
-        self.assertIn("不重复读取已覆盖内容".encode("utf-8"), adapter)
+        adapter_path = "plugins/antigravity/plugin-context.md"
+        adapter = (PACK / "platforms/antigravity/plugin-context.md").read_bytes()
+        self.assertIn("continuous coverage of the required range".encode("utf-8"), adapter)
+        self.assertIn("resume at the missing lines".encode("utf-8"), adapter)
+        self.assertIn("skip already covered content".encode("utf-8"), adapter)
         metadata = json.loads((root / "sources.json").read_bytes())
-        self.assertEqual(adapter, (root / adapter_source).read_bytes())
-        self.assertEqual(hashlib.sha256(adapter).hexdigest(), metadata["source_files"][adapter_source])
+        self.assertEqual(adapter, (root / adapter_path).read_bytes())
+        self.assertEqual(hashlib.sha256(adapter).hexdigest(), metadata["source_files"][adapter_path])
         for skill in builder.CORE_SKILLS:
             relative = f"skills/{skill}/SKILL.md"
             original = (PACK / "platforms/shared" / relative).read_bytes()
@@ -494,9 +583,9 @@ class PluginDeliveryTest(unittest.TestCase):
             self.assertNotIn(adapter, locator)
             targets = re.findall(rb"\]\(([^)]+)\)", locator)
             self.assertEqual(1, len(targets))
-            self.assertEqual(root / adapter_source,
+            self.assertEqual(root / adapter_path,
                              ((root / relative).parent / targets[0].decode()).resolve())
-            self.assertEqual(adapter_source, metadata["projections"][relative]["adapter"])
+            self.assertEqual(adapter_path, metadata["projections"][relative]["adapter"])
             self.assertLessEqual(len(builder.split_frontmatter(generated)[1].strip()), 24_000)
 
     def test_antigravity_rejects_native_truncation_before_creating_an_archive(self):
@@ -522,8 +611,18 @@ class PluginDeliveryTest(unittest.TestCase):
             builder.validate_manifest("codex", manifest, "3.0.0-alpha.1")
 
     def test_package_has_no_external_links_installers_or_paused_delivery_assets(self):
+        # 根层是已发布的五个 helper、两个历史 Python 导入及两个启动依赖。
+        public_root = {
+            "__init__.py", "python_runtime.sh", "task_graph.py", "dispatch_admission.py",
+            "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py",
+            "task_pool_cli.py", "validate_project_docs.py",
+        }
+        self.assertEqual(public_root, {path.name for path in (PACK / "lib").iterdir()
+                                       if path.is_file() and path.suffix in {".py", ".sh"}})
         for host, archive in self.archives.items():
             with self.subTest(host=host), zipfile.ZipFile(archive) as files:
+                self.assertEqual(public_root, {Path(path).name for path in files.namelist()
+                                               if Path(path).parent == Path("lib") and not path.endswith("/")})
                 for entry in files.infolist():
                     name = entry.filename
                     self.assertFalse(stat.S_ISLNK(entry.external_attr >> 16), name)
@@ -546,6 +645,16 @@ class PluginDeliveryTest(unittest.TestCase):
                 for relative in ("templates/docs/ARCHITECTURE.md", "lib/documents/markdown_headings.py",
                                  "lib/documents/markdown_links.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
+                # 共享任务记录在三个包中均须可结算和复核，AGY 取证代码只随其宿主交付。
+                for relative in ("lib/harness/settlement/result.py", "lib/harness/settlement/closeout.py",
+                                 "lib/harness/qa/projection.py", "lib/harness/feedback/replan.py",
+                                 "lib/prototype/review_assembly.py"):
+                    self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
+                agy_pool = "lib/hosts/antigravity_pool.py"
+                if host == "antigravity":
+                    self.assertEqual((PACK / agy_pool).read_bytes(), files.read(agy_pool))
+                else:
+                    self.assertNotIn(agy_pool, files.namelist())
                 # 文档和明确模板闭包进入三端包，不能依靠开发仓补齐反馈依赖。
                 for relative in ("lib/documents/prototype_feedback.py",
                                  "lib/prototype/__init__.py", "lib/prototype/feedback.py",
@@ -586,12 +695,20 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertNotIn(script, files.namelist())
                 self.assertTrue({"mcp.json", ".mcp.json", "mcp_config.json"}.isdisjoint(files.namelist()))
 
+    def repository_source(self, relative, metadata):
+        # 宿主旧包键只用于安装后读取原文。核对仓库字节或重建夹具时，沿原样投影回到物理源码。
+        if relative in builder.PACKAGED_HOST_ORIGINALS:
+            projection = metadata["projections"][relative]
+            self.assertEqual("identity", projection["transform"], relative)
+            return projection["source"]
+        return relative
+
     def copy_core_sources(self, source):
         source.mkdir()
         originals = set()
         for root in self.installed.values():
             metadata = json.loads((root / "sources.json").read_bytes())
-            originals.update(metadata["source_files"])
+            originals.update(self.repository_source(relative, metadata) for relative in metadata["source_files"])
             originals.update(metadata["validation_sources"])
         for relative in originals:
             target = source / relative
@@ -729,10 +846,12 @@ class PluginDeliveryTest(unittest.TestCase):
                 sources = json.loads((root / "workflow-sources.json").read_bytes())
                 self.assertEqual({"schema_version", "files"}, set(sources))
                 self.assertEqual(1, sources["schema_version"])
-                for relative, expected in sources["files"].items():
-                    self.assertEqual((PACK / relative).read_bytes(), (root / relative).read_bytes(), relative)
-                    self.assertEqual(expected, hashlib.sha256((root / relative).read_bytes()).hexdigest())
                 metadata = json.loads((root / "sources.json").read_bytes())
+                for relative, expected in sources["files"].items():
+                    physical = self.repository_source(relative, metadata)
+                    packaged = (root / relative).read_bytes()
+                    self.assertEqual((PACK / physical).read_bytes(), packaged, relative)
+                    self.assertEqual(expected, hashlib.sha256(packaged).hexdigest(), relative)
                 self.assertFalse(metadata["runtime_verified"])
                 self.assertEqual("workflow-core", metadata["product"])
                 self.assertNotIn("model_service_included", metadata)
@@ -741,6 +860,70 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertFalse(any(name.startswith(("plugin_runtime/", "manager/"))
                                      for name in metadata["source_files"]))
                 self.assertTrue(metadata["pending_acceptance"])
+
+    def test_packaged_admission_selects_in_order_and_rejects_invalid_capacity(self):
+        from tests.harness.task_graph.test_scheduler_boundaries import v2_task
+        from tests.harness.task_graph.test_task_graph_records import graph
+
+        project = self.root / "admission-project"
+        project.mkdir(exist_ok=True)
+        value = graph()
+        value.update(active_paths=[], active_semantic_locks=[])
+        # 倒序提供两个只读任务。两个名额应选中 Writer 和排序靠前的只读任务。
+        for name in ("read-z", "read-a"):
+            value["tasks"].append(v2_task({"id": name, "request_id": value["request_id"],
+                                           "task_type": "read_only", "state": "DECLARED", "depends_on": [],
+                                           "blocks": [], "gates": [], "owned_paths": [], "semantic_locks": []}))
+        record = project / "graph.json"
+        record.write_text(json.dumps(value), encoding="utf-8")
+        capacity = {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}
+        descriptor = {"path": str(record), "sha256": hashlib.sha256(record.read_bytes()).hexdigest(),
+                      "execution_roots": {task["id"]: str(project) for task in value["tasks"]}}
+        manifest = {"schema_version": 1, "project_root": str(project), "records": [descriptor]}
+        path = project / "manifest.json"
+        for host, root in self.installed.items():
+            with self.subTest(host=host):
+                python = ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8"]
+                env = isolated_environment(self.root)
+                # 对外的旧 Python 导入不会由 helper 自动加载，须在没有源码仓的解包环境单独核验。
+                probe = """
+import pickle
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lib.dispatch_admission import RecordView, ResourceIdentity, _overlap, select_candidates, task_key
+from lib.harness.dispatch import admission
+from lib.harness.task_graph import model
+from lib.task_graph import Task, TaskGraphError
+assert RecordView is admission.RecordView and ResourceIdentity is admission.ResourceIdentity
+assert Task is model.Task and TaskGraphError is model.TaskGraphError
+assert pickle.loads(b"clib.task_graph\\nTask\\n.") is model.Task
+sys.path.insert(0, str(Path(sys.argv[1]) / "lib"))
+import task_graph
+assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.TaskGraphError
+"""
+                imported = subprocess.run([*python, "-c", probe, str(root)], cwd=project, env=env,
+                                          capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, imported.returncode, imported.stderr)
+                command = [*python, str(root / "plugins/source_pack.py"), "helper", "--project", str(project),
+                           "lib/dispatch_admission_cli.py", "view", "--input", str(path)]
+                def view(limits):
+                    path.write_text(json.dumps({**manifest, "capacity": limits}), encoding="utf-8")
+                    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=60)
+                    with (self.root / f"delivery-admission-{host}.log").open("a", encoding="utf-8") as log:
+                        log.write(json.dumps({"command": command, "capacity": limits, "exit_code": result.returncode})
+                                  + "\n" + result.stdout + result.stderr)
+                    return result
+
+                result = view(capacity)
+                self.assertEqual(0, result.returncode, result.stderr)
+                projection = json.loads(result.stdout)
+                self.assertEqual(["api", "read-a"], [row["task_id"] for row in projection["candidates"]])
+                self.assertEqual([("read-z", ["thread_capacity"])],
+                                 [(row["task_id"], row["reasons"]) for row in projection["waiting"]])
+                denied = view({**capacity, "configured_writers": True})
+                self.assertEqual(2, denied.returncode, denied.stdout + denied.stderr)
+                self.assertIn("configured_writers must be integer", json.loads(denied.stderr)["error"])
 
     def test_dispatch_reader_is_identical_to_its_only_standard_library_source(self):
         expected = (PACK / builder.PREFERENCE_SOURCE).read_bytes()
@@ -876,7 +1059,7 @@ class PluginDeliveryTest(unittest.TestCase):
         from lib.skills.selected_skills import VENDOR, skill_path
         root = self.installed["codex"]
         command = [sys.executable, "-B", str(root / "plugins/source_pack.py"), "selected-skills", "check"]
-        target = root / skill_path("grilling")
+        target = root / skill_path("impeccable")
         original = target.read_bytes()
         extra = root / VENDOR / "unexpected-file"
         environment = isolated_environment(self.root / "selected-rejection")
@@ -889,7 +1072,7 @@ class PluginDeliveryTest(unittest.TestCase):
             target.write_bytes(original + b"tampered")
             rejected()
             target.unlink()
-            target.symlink_to(root / skill_path("grill-me"))
+            target.symlink_to(root / skill_path("playwright-cli"))
             rejected()
             target.unlink()
             target.write_bytes(original)
@@ -936,7 +1119,7 @@ class PluginDeliveryTest(unittest.TestCase):
                                   capture_output=True, text=True, timeout=20)
 
         # 两条真实入口面对同一损坏安装时有不同范围。读 Impeccable 仍可用，显式 check 拒绝缺项。
-        unrelated = root / skill_path("grilling")
+        unrelated = root / skill_path("playwright-cli")
         original = unrelated.read_bytes()
         try:
             unrelated.unlink()
@@ -992,7 +1175,7 @@ class PluginDeliveryTest(unittest.TestCase):
             target.write_bytes(document)
 
         for name, change in (
-                ("lib/skills/role_skills.py", b'\nSELECTED_SKILL_ALIASES["xy-impeccable"] = "grilling"\n'),
+                ("lib/skills/role_skills.py", b'\nSELECTED_SKILL_ALIASES["xy-impeccable"] = "unused"\n'),
                 ("product/command_identity.py", b'\nraise RuntimeError("tampered identity module ran")\n'),
                 ("product/command_identity.json", b"\n")):
             with self.subTest(source=name):
@@ -1080,21 +1263,9 @@ class PluginDeliveryTest(unittest.TestCase):
                     adapter_path = "plugins/selected-skills/" + alias + "/SKILL.md"
                     adapter = (PACK / adapter_path).read_bytes()
                     target = "skills/" + alias + "/SKILL.md"
-                    if canonical in ("grill-me", "grilling"):
-                        # 宿主只加载发现入口。直接比对原版完整字节与投影来源，同时检查
-                        # 外层元数据仍归适配，单独进入此 Skill 不会收到执行前置命令。
-                        upstream = skill_path(canonical)
-                        self.assertEqual(adapter + b"\n" + originals[upstream], (root / target).read_bytes())
-                        projection = metadata["projections"][target]
-                        self.assertEqual(adapter_path, projection["source"])
-                        self.assertEqual({upstream: hashlib.sha256(originals[upstream]).hexdigest()},
-                                         projection["dependencies"])
-                        self.assertNotIn(b"selected-skills check", adapter)
-                        self.assertNotIn(b"source_pack.py", adapter)
-                        header, _ = builder.split_frontmatter(adapter)
-                        self.assertEqual(canonical == "grill-me", b"disable-model-invocation: true" in header)
-                    else:
-                        self.assertEqual(adapter, (root / target).read_bytes())
+                    self.assertEqual(adapter, (root / target).read_bytes())
+                    self.assertEqual({"source": adapter_path, "transform": "identity"},
+                                     metadata["projections"][target])
                     self.assertFalse((root / "skills" / canonical).exists())
                 desktop = originals[skill_path("agent-desktop")]
                 self.assertEqual(desktop, (root / DESKTOP_SKILL_ROOT / "SKILL.md").read_bytes())
@@ -1186,7 +1357,7 @@ class PluginDeliveryTest(unittest.TestCase):
         from tests.prototype.test_prototype_workspace import (
             INDEX_HTML, PROTOTYPE_CSS, PAGE_HTML, bind_requirement_documents, tree_snapshot,
         )
-        from tests.workflow.test_plugin_workflow_contract import visual_request
+        from tests.harness.integration.test_plugin_workflow_contract import visual_request
 
         for host, root in self.installed.items():
             with self.subTest(host=host):
@@ -1710,7 +1881,7 @@ class PluginDeliveryTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         # guidance 已纳入当前可发现技能，原生清单必须与唯一产品声明完整一致，
         # 不能继续硬编码旧的 13 项，也不能仅凭总数正确就漏验实际名称。
-        skills = sorted(builder.CORE_SKILLS | set(builder.IDENTITY["skill_aliases"]) | {"agent-desktop"})
+        skills = sorted(builder.CORE_SKILLS | builder.SELECTED_SKILLS | {builder.CONFIG_SKILL, "agent-desktop"})
         self.assertIn("Skills (" + str(len(skills)) + ")  " + ", ".join(skills), result.stdout)
         self.assertIn("xy-config", result.stdout)
         self.assertIn("Agents (8)", result.stdout)

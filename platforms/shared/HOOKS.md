@@ -1,9 +1,9 @@
-# 3.x 插件的宿主入口
+# Host entry points for the 3.x plugin
 
-工具权限、沙箱、审批和用户自有 Hook 由当前宿主管理。插件任务原件中的批准范围、角色、工作树和验证要求用于任务派发与验收。原生工具调用遵循宿主的权限决定。
+The current host manages tool permissions, sandboxing, approvals and user-owned Hooks. Dispatch and acceptance use the approved scope, role, worktree and verification requirements in the original plugin task record. Native tool calls follow the host's permission decisions.
 
-- Codex 包声明 `SessionStart` 与 `Stop`。用户在官方 `/hooks` 审阅并信任后，新会话可收到主会话入口提示。Stop 在本轮结束前只读查询当前物理工作目录与原生 PM 会话对应的任务池。有已绑定且仍占用的只读或证据任务时，提示 PM 核对原生结果和验收证据。结算与后续领取由 PM 执行。[Codex 收尾说明](../codex/references/pm-integration.md#codex-原生结果收尾)
-- Claude Code 使用插件的 PM Agent 和原生默认设置。`PostToolUse` 仅观察 `Agent`、`Task` 的结果，`Stop` 观察同一 PM 的收尾事件，为登记的任务留存完成凭据。[Claude 完成凭据](../claude/references/pm-integration.md#claude-正常完成凭据)
-- Antigravity App 和 CLI 使用包内规则和原生 Agent。首次绑定时插件核对派发回执，结算时核对登记的任务和验证证据。[Antigravity 派发与验收](../antigravity/references/pm-integration.md)
+- The Codex package declares `SessionStart` and `Stop`. Once the user reviews and trusts them in official `/hooks`, new sessions can receive the main-session entry prompt. Before the turn ends, Stop queries the task pool read-only for the current physical working directory and native PM session. A bound read-only or evidence task still occupying a slot prompts the PM to verify the native result and acceptance evidence. The PM handles settlement and subsequent claims. [Codex closeout](../codex/references/pm-integration.md#codex-native-result-closeout)
+- Claude Code uses the plugin PM Agent and native defaults. `PostToolUse` observes only `Agent` and `Task` results. `Stop` observes closeout events for the same PM to preserve completion evidence for registered tasks. [Claude completion evidence](../claude/references/pm-integration.md#claude-normal-completion-evidence)
+- The Antigravity App and CLI use packaged rules and native Agents. The `invoke_subagent` Hook fills the workflow placeholder from the current PM's unique unbound claim and leaves ordinary calls to host policy. Initial binding checks actual native creation and child input. The invocation hooks prompt the PM to report a verified arrival in chat and continue within the current scope. Settlement still uses the registered task and verification evidence. [Antigravity dispatch and acceptance](../antigravity/references/pm-integration.md) · [Antigravity progress](../antigravity/references/native-progress.md)
 
-安装、信任、事件执行和 PM 实际接管分别核验。首次业务任务、追加任务及独立 QA 使用当前宿主的实际入口验证。安装命令和平台差异见随包的 `INSTALL.md`。
+Verify installation, trust, event execution and actual PM takeover separately. For initial business tasks, appended tasks and independent QA, verify through the actual entry point of the current host. See the packaged `INSTALL.md` for installation commands and platform differences.

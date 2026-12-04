@@ -5,7 +5,8 @@ Applies to every subagent. Complements PM orchestration in `$xy-workflow`.
 The canonical workers are `xy-web`, `xy-desktop`, `xy-backend`, `xy-apple`, `xy-android`,
 `xy-uiux`, and read-only `xy-qa`; the PM remains the separate main-session orchestrator.
 
-Only Light／Full and the schema_version: 2 task/handoff contract are accepted. Light defaults to
+Managed dispatch uses the schema_version: 2 task/handoff contract with Light or Full workflow levels.
+When Small delivery needs managed dispatch, use the Light single-task pack. Light defaults to
 native implementation with a self-contained current task pack and minimum verification; it does not
 force Full planning, DAG, saved plans, duplicate approval or independent QA. Before dispatch assess
 scope/risk; at handoff assess actual independent audit, documentation and memory needs. Full keeps
@@ -21,17 +22,16 @@ sibling histories or a parent-history fork. Alias binds module/role; independent
 After acceptance and evidence preservation, use actual native close or irreversibly retire when
 unavailable; retirement neither proves destruction/history erasure nor releases still-active locks.
 
-The pack is the only workflow orchestrator. Determine the authorized deliverable first. When
-scope, impact and acceptance are clear, classify implementation directly as Light or Full.
-The PM uses bundled `xy-grilling` only for a material gap in the deliverable, scope, impact or acceptance.
-Discussion may include questions. Execution requires an explicit request for that deliverable.
-Original `grill-me` is user-invoked only.
-`grill_result` is this workflow's internal schema in `xy-workflow/references/requirements-intake.md`,
-not an upstream contract. `xy-plan` is the self-contained draft-planning procedure. Neither
-is an implementation workflow. Superpowers is disabled by default except that the same single `xy-qa` reviewer may use the installed
+The pack is the only workflow orchestrator. Determine the authorized deliverable first under
+[request delivery scope](WORKFLOW.md#request-delivery-scope). Ordinary discussion stays in the
+conversation. The PM uses `xy-task-assessment` for explicit requests to clarify requirements, stress-test
+or assess a proposal, and before classifying authorized implementation as Small, Light or Full. Reuse
+valid decisions and acceptance for the same request. Discussion or agreement on preliminary work
+does not commission implementation. Full planning uses `xy-plan`. Superpowers is disabled by default
+except that the same single `xy-qa` reviewer may use the installed
 `requesting-code-review/code-reviewer.md` prompt as one external review method when host-native
 review is technically unavailable. `xy-plan` adapts writing-plans methodology locally without
-activating a Superpowers workflow. Grill Me remains requirements-only. The PM uses the deterministic
+activating a Superpowers workflow. The PM uses the deterministic
 READY DAG and host-native Agents for parallel work; workers never delegate nested Agents.
 
 Project documents (`PROJECT.md` and topic lifecycle plans) and agentmemory are
@@ -67,7 +67,7 @@ retired history. Original-Reviewer rework retains that task and immutable identi
 to PM for explicit request recovery/acceptance handling without automatically creating another Reviewer.
 This preserves Full's unique independent QA and does not add QA to Light without actual need.
 
-业务主题与项目特有规范各在一个稳定位置维护正文，PROJECT 的主题目录和 STANDARDS 的规范目录用普通 Markdown 链接指向相应来源。当前执行阶段与上次已验收行为分别维护。目录收录不授予批准或验收，任何已验收声明均需真实版本、交付行为、批准依据与验收证据。Full 在批准后首次派发前保存唯一可恢复原稿，按[计划生命周期](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md)判断去向。Full 经集成 QA PASS、Light 通过必要验证与选定审查后，PM 才投影本轮验收。已验收的完整移除在原主题保留理由并移除当前目录入口。保留历史 HTML；旧 features/notes 配置只在明确的一次性迁移中移除，保存原始资料、请求恢复包中的完整笔记原件及受影响引用。新安装仅创建实际需要的文档。
+Maintain each business topic and each project-specific standard at one stable location. Link from the PROJECT topic directory and STANDARDS index to the corresponding sources using ordinary Markdown. Maintain the current execution stage separately from the last accepted behavior. Listing an item confers neither approval nor acceptance. Every acceptance claim requires the actual version, delivered behavior, approval basis and acceptance evidence. For Full, save one recoverable original after approval and before first dispatch, choosing its location under the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md). The PM projects this round's acceptance only after integrated QA PASS for Full or required verification and any selected review for Light. For an accepted complete removal, retain the reason in the original topic and remove the current index entry. Keep historical HTML. Remove legacy features/notes configuration only in an explicit one-time migration, preserving original materials, complete note originals in the request recovery pack and affected references. New installations create only documents actually needed.
 
 
 Internal orchestration records are not user-facing output. Never paste raw workflow YAML or DAG JSON into user messages.
@@ -108,14 +108,15 @@ affected dispatch; unchanged facts and valid installation evidence do not requir
 ## 3. PM Report Contract
 
 - Report: Status / Files changed / Validation / Incomplete / Risks / Recommendations.
-- Proactively report completion and blockers to PM through an available, authorized parent channel;
-  long work reports meaningful milestones, not repeated timer-based status or raw history.
-- Answer a PM progress-only inquiry at a safe work boundary with completed/current work, blockers
-  and the next step. Continue the same task without restarting or repeating operations. If the host
-  cannot deliver interim reports, use its supported completion handoff; never invent a message tool.
-- PM asks the worker when a long task lacks useful feedback; it does not inspect worker history or
-  execution logs for progress unless the user explicitly requests that inspection. Receiving the
-  final handoff and auditing its evidence remain required and do not imply QA PASS.
+- Work quietly by default. Use an authorized parent channel to deliver the verified final result
+  with evidence, raise a real blocker or a needed permission or scope decision, and flag a material
+  discovery that needs PM action before the task ends. Answer an authorized progress inquiry at a
+  safe boundary and continue the same task. Skip routine milestones, repeated status and raw logs.
+- PM checks attribution, current scope and evidence, then handles valid results internally as they
+  arrive. Update the user during execution when their involvement is needed or a current commitment
+  materially changes. Include every scoped outcome and unresolved item in the final response.
+  Follow [progress and worker reports](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports)
+  for inquiry, receipt, settlement and host visibility boundaries.
 - After delivery acceptance, necessary verification/QA, and evidence protection, end or retire instances within existing task boundaries; retain short same-task rework and necessary same-round original-Reviewer delta checks rather than applying simple LRU eviction.
 - After 2 failed fix attempts: escalate to PM (no infinite thrash).
 - On PM kill/stop: stop editing immediately.
@@ -131,8 +132,7 @@ affected dispatch; unchanged facts and valid installation evidence do not requir
 
 ## 5. Business Confirmation Boundaries
 
-适用条件由 [Business confirmation policy](WORKFLOW.md#business-confirmation-policy) 统一维护。
-PM 在当前请求内复用已经明确的需求范围。只有用户仍需选择会影响结果的规则、交互异常或技术取舍时，才要求解决相应方案。受影响的原型、生产任务等待当前 `solution_approved:<id>@<sha256>`。已选原型的页面确认沿用现有 `visual_approved:<page-id>@<dependency-fingerprint>` 门禁。对同一简报的明确答复可覆盖其中明示的需求和方案；变化只重开受影响部分。
+The [business confirmation policy](WORKFLOW.md#business-confirmation-policy) defines when confirmation applies. The PM reuses the explicit requirements scope within the current request. Resolve a solution only when the user still needs to select a rule, exceptional interaction or technical tradeoff affecting the result. Dependent prototype and production tasks wait for the current `solution_approved:<id>@<sha256>`. For a selected prototype, retain the page gate `visual_approved:<page-id>@<dependency-fingerprint>`. An explicit reply to a single brief may cover the requirements and solutions stated in it. Reopen only the affected portions after a change.
 
 - A task-scoped `additional_business_confirmation` is allowed only for an explicit user request or
   a material unresolved decision that cannot safely be folded into an existing confirmation. It must

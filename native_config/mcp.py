@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 from .contracts import HOSTS
-from .server import parse_json, service_error, service_version, validate_location
+from .transport import parse_json, service_error, service_version, validate_location
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 131072
@@ -30,7 +30,7 @@ def tool_definitions():
                           "description": "可选绝对项目目录，省略时使用启动上下文"}}
     definitions = []
     for name, description, extra, required in (
-        ("get_model_preferences", "查询模型偏好、逐字段来源与能力；不发现模型目录、不保存配置。",
+        ("get_model_preferences", "查询模型偏好、逐字段来源与能力；偏好无效时返回可读的原生定义和诊断。不发现模型目录、不保存配置。",
          {"scope": {"type": "string", "enum": ["global", "project"]}}, []),
         ("resolve_subagent", "读取发现清单中原生 Agent 的设置和已观察调用能力；不推断宿主未提供的调用字段，保存不代表运行生效。",
          {"role": {"type": "string", "maxLength": 200, "description": "get_model_preferences 返回的 opaque Agent ID"}}, ["role"]),
@@ -56,7 +56,7 @@ class McpSession:
         self.initialized = False
         self.ready = False
         if console_opener is None:
-            from .cli import open_console
+            from .console.lifecycle import open_console
             console_opener = open_console
         self.console_opener = console_opener
 
@@ -162,13 +162,14 @@ class McpSession:
             elif name == "resolve_subagent":
                 result = self.service.resolve_subagent(host, role, project=project)
             else:
+                from .console.lifecycle import public_console_result
                 options = {"home": self.home, "open_browser": arguments.get("open_browser", False)}
                 # 只转发会话服务启动时已绑定的来源。省略来源的旧调用沿用原参数，
                 # 显式绑定的调用则与 CLI 使用相同服务身份，避免误启另一个控制台。
                 source = getattr(self.service, "preparation_source", None)
                 if source is not None:
                     options["preparation_source"] = source
-                result = self.console_opener(self.data_dir, host, project, **options)
+                result = public_console_result(self.console_opener(self.data_dir, host, project, **options))
             # 同时提供 text 和 structuredContent，兼容旧客户端及结构化消费者。
             return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)}],
                     "structuredContent": result, "isError": False}

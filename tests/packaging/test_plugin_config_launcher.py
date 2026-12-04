@@ -319,7 +319,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         """按真实 alpha.4 的 30 成员和 29 项 BUILD 名录模拟旧安装库存。
 
         名录来自正式 ZIP d6a1f370df4c0015eda0a2ae3c06e57c537ec586ab031bc134dbaf435f473851。
-        夹具用当前同名文件构造自洽的旧形态 ZIP 和登记。旧组件不作为运行入口执行，
+        夹具通过当前对应文件构造自洽的 ZIP 和登记，归档成员仍保留原名。旧组件不作为运行入口执行，
         回归可离线验证旧库存保全及当前 ABI 拒绝。
         """
         version = "0.1.0-alpha.4"
@@ -354,7 +354,13 @@ class PluginConfigLauncherTest(unittest.TestCase):
             "scripts/agent_config.sh",
             "scripts/python_runtime.sh",
         )
-        bodies = {name: self.bodies[name] for name in historical_files}
+        relocated = {
+            "native_config/agy_models.py": "native_config/models/antigravity.py",
+            "native_config/catalog.py": "native_config/models/catalog.py",
+            "native_config/claude_models.py": "native_config/models/claude.py",
+            "native_config/codex_models.py": "native_config/models/codex.py",
+        }
+        bodies = {name: self.bodies[relocated.get(name, name)] for name in historical_files}
         bodies["native_config/VERSION"] = (version + "\n").encode("ascii")
         manifest = {"name": store.PRODUCT, "version": version, "third_party_dependencies": [],
                     "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}}

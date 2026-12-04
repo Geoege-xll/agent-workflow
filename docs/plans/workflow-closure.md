@@ -66,7 +66,7 @@ PM 先确认目标与交付范围，依据现有事实提出方案。需要由�
 
 持续接单的任务池已通过本地独立验收。通过当前项目和 PM 身份可以恢复已登记工作，并核对修订与停止进度。
 
-相邻工作的验证边界保留在各自证据中。此前 Claude 的 A/B 讨论试验覆盖了五轮交流；隔离安装的原型试验在宿主权限提示处停止，实际 HTML 交付仍待观察。Quotio 后台评审的跨阶段恢复和整轮用量也须在真实会话中核对。[多轮讨论剧本](../../tests/workflow/fixtures/conversation_scope/README.md) · [请求范围验收](../../dist/evidence/workflow-closure/conversation-scope-20261119/qa-result.json)
+相邻工作的验证边界保留在各自证据中。此前 Claude 的 A/B 讨论试验覆盖了五轮交流；隔离安装的原型试验在宿主权限提示处停止，实际 HTML 交付仍待观察。Quotio 后台评审的跨阶段恢复和整轮用量也须在真实会话中核对。[多轮讨论剧本](../../tests/harness/fixtures/conversation_scope/README.md) · [请求范围验收](../../dist/archive/pre-3.1.6/workflow-closure/conversation-scope-20261119/qa-result.json)
 
 ### 3.0.8 候选版待联合审计
 
@@ -74,7 +74,7 @@ PM 先确认目标与交付范围，依据现有事实提出方案。需要由�
 
 | 待办 | 已知事实与复验条件 |
 | --- | --- |
-| Claude Code 普通 Auto 会话派发 | Quotio 的现场会话记录显示，Auto 两次以 `Code from External` 拦截包外的 `verify_claude_candidate.py`，第二次发生在用户确认之后。两次调用均未执行。隔离授权只验证了该条件下的派发。复验时，在 Quotio 新建普通 Auto 会话，直接提交业务任务，核对 PM 完成候选来源校验并实际派发原生子代理，全程无需为校验切换模式、重复确认或增加永久权限。[RC2 隔离验收回执](../../dist/evidence/release-candidate-3.0.8-rc2/live-verification.json) |
+| Claude Code 普通 Auto 会话派发 | Quotio 的现场会话记录显示，Auto 两次以 `Code from External` 拦截包外的 `verify_claude_candidate.py`，第二次发生在用户确认之后。两次调用均未执行。隔离授权只验证了该条件下的派发。复验时，在 Quotio 新建普通 Auto 会话，直接提交业务任务，核对 PM 完成候选来源校验并实际派发原生子代理，全程无需为校验切换模式、重复确认或增加永久权限。[RC2 隔离验收回执](../../dist/archive/pre-3.1.6/release-candidate-3.0.8-rc2/live-verification.json) |
 | Codex 原型任务登记 | mt-shop 的“优化门店端首页原型图”会话已交付两个原型，未见对应的任务池登记和原生实例绑定。复验应能从池中分别恢复两个已委托任务，并核实修改或撤回其中一个时，另一个仍可继续。 |
 | 原型 HTML 开发说明 | 已确认交接范围，同轮落实。具体规则与验收条件见[开发说明的交接范围](workflow-document-lifecycle.md#开发说明的交接范围)。 |
 
@@ -105,19 +105,19 @@ PM 先确认目标与交付范围，依据现有事实提出方案。需要由�
 
 任务池从现有任务记录恢复执行状态。待派任务撤回后退出候选；已领取任务在确证前保留占用。修订后的回报须与实例和版本相符。
 
-开发派发与交付会复核共享决定、实际原型及适用的阶段验收。独立 QA 可以核对采用的方案正文与批准来源。复核旧回执表明，按范围补记验收结果后原回执仍有效，改变业务要求则需要重新验收。[持续回归用例](../../tests/workflow/integration/test_workflow_closure.py)
+开发派发与交付会复核共享决定、实际原型及适用的阶段验收。独立 QA 可以核对采用的方案正文与批准来源。复核旧回执表明，按范围补记验收结果后原回执仍有效，改变业务要求则需要重新验收。[持续回归用例](../../tests/harness/integration/test_workflow_closure.py)
 
-PM 统一提出方案，同一决定获批后，设计与开发可以共同使用这次确认。用户撤回决定时，待派的相关任务重新等待；已有原型进入返工时，依赖它的开发任务同样等待。以 mt-shop 登录主题的隔离副本验证文档维护，更新了原主题并核对三个 HTML 状态锚点，已有的登录异常重试测试通过。[三平台派发回归](../../tests/workflow/test_plugin_workflow_contract.py) · [需求主题的维护方式](../usage.md#同一份需求怎样维护)
+PM 统一提出方案，同一决定获批后，设计与开发可以共同使用这次确认。用户撤回决定时，待派的相关任务重新等待；已有原型进入返工时，依赖它的开发任务同样等待。以 mt-shop 登录主题的隔离副本验证文档维护，更新了原主题并核对三个 HTML 状态锚点，已有的登录异常重试测试通过。[三平台派发回归](../../tests/harness/integration/test_plugin_workflow_contract.py) · [需求主题的维护方式](../usage.md#同一份需求怎样维护)
 
 PM 和五个开发角色按当前阶段读取工作流与验证说明。PM 先区分讨论、仅原型、独立审查和已委托开发，真正选用其他 Skill 时再应用共享选择政策。需要读取安装资源且当前实例缺少宿主说明时，首批只取该说明，成功后再读适用条款。开发验证按实际产物保留必做的编译、运行、测试、失败诊断与完整日志。普通讨论、仅原型和完整开发的授权边界仍由原工作流决定。[PM 入口](../../platforms/shared/skills/xy-workflow/SKILL.md) · [开发验证入口](../../platforms/shared/skills/xy-build-verify/SKILL.md)
 
-2026-11-19 的 Claude 六轮冷启动对照覆盖了讨论 B、简短认可、压缩恢复 A 和明确委托 B。最终候选在实施委托前没有业务工具调用或项目写入；仅原型请求首次读取宿主说明被拒后停止。真实宿主受此权限限制，原型产出和 B 的原生 Worker 启动仍待实测。三端发行包的范围与准入用例验证了独立领取、冲突等待和重复领取拒绝；编译成功但关键入口退出 3 的 CLI 对照保持阻塞。独立 QA 通过。[验收场景与观察口径](../../tests/workflow/fixtures/conversation_scope/README.md)
+2026-11-19 的 Claude 六轮冷启动对照覆盖了讨论 B、简短认可、压缩恢复 A 和明确委托 B。最终候选在实施委托前没有业务工具调用或项目写入；仅原型请求首次读取宿主说明被拒后停止。真实宿主受此权限限制，原型产出和 B 的原生 Worker 启动仍待实测。三端发行包的范围与准入用例验证了独立领取、冲突等待和重复领取拒绝；编译成功但关键入口退出 3 的 CLI 对照保持阻塞。独立 QA 通过。[验收场景与观察口径](../../tests/harness/fixtures/conversation_scope/README.md)
 
 Quotio 后台评审曾在保存回执时遇到脚本语法错误，随后因上下文超限终止，业务验收仍待完成。当前源码按单项验收问题定位符号、调用方和同版行段，缺少依据时继续展开；完整任务包、必读规则和独立复核要求保持。缺少原生结构化输出时，由原 Reviewer 提供判定与证据，固定命令 `compose` 生成绑定当前包的回执，经校验后才可交接。真实宿主能否完成该轮业务验收仍需单独验证。[取证方式](../../platforms/shared/skills/xy-qa-review/references/implementation-acceptance.md) · [回执合同](../../platforms/shared/skills/xy-qa-review/references/inputs.md)
 
 本轮 168 项集成测试通过。Quotio 的历史读取窗口逐行匹配冻结差异；查证其中两项费用语义的定位及展开共返回 3,309 个字符，原窗口返回 28,272 个。此样本仅度量这两项查证。独立 Codex Reviewer 在相同验收要求下识别了基础测试漏掉的等值门槛缺陷，并接受正确对照。三端的本机候选仍标记为 3.0.7，已核对实际加载目录。整轮 Claude 新会话的 token 用量及最终交接留待实际任务验证。
 
-Quotio 的后台 Reviewer 两次遇到 Claude 原生空摘要终止事件。PM 最终保留了独立验收待完成状态。候选新增同 ID 原生事件检查，两条真实事件的只读回放均阻止向原实例续发。恢复及回执的 42 项回归通过，三宿主候选已构建并通过独立 QA。评审恢复依赖 PM 将当前实例的最新终止事实传给查询入口。[故障与验收证据](../../dist/evidence/workflow-closure/reviewer-recovery-20261119/evidence.sha256)
+Quotio 的后台 Reviewer 两次遇到 Claude 原生空摘要终止事件。PM 最终保留了独立验收待完成状态。候选新增同 ID 原生事件检查，两条真实事件的只读回放均阻止向原实例续发。恢复及回执的 42 项回归通过，三宿主候选已构建并通过独立 QA。评审恢复依赖 PM 将当前实例的最新终止事实传给查询入口。[故障与验收证据](../../dist/archive/pre-3.1.6/workflow-closure/reviewer-recovery-20261119/evidence.sha256)
 
 历史 3.0.0-alpha.6 验收覆盖三个工作流闭环：同一 Reviewer 分阶段审查、插件权威与候选项目规范的精确读取、使用候选适配器的安全 PM 文档投影。阶段 PASS 不能代替最终请求 PASS，Foundation 返工使放行依据失效；项目配置不能借候选变更扩大 PM 写入或自动合并权限。该版回执对应当时的确认流程和原生 Reviewer 身份。
 

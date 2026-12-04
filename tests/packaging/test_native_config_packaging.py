@@ -112,7 +112,17 @@ class StandalonePackageTest(unittest.TestCase):
         preview = call("preview", *inputs)
         self.assertEqual(preview["status"], "pending_native_review")
         self.assertEqual(preview["requests"]["codex"]["pending_hook_events"], ["SessionStart", "Stop"])
-        self.assertIsNone(preview["requests"]["antigravity"]["hooks_sha256"])
+        agy_row = next(row for row in manifest["artifacts"]
+                       if row.get("host") == "antigravity" and row["kind"] == "plugin")
+        with zipfile.ZipFile(candidate / agy_row["path"]) as archive:
+            hook_declaration = archive.read("hooks.json")
+        self.assertEqual(json.loads((ROOT / "platforms/antigravity/hooks.json").read_bytes()),
+                         json.loads(hook_declaration))
+        self.assertEqual(hashlib.sha256(hook_declaration).hexdigest(),
+                         preview["requests"]["antigravity"]["hooks_sha256"])
+        self.assertFalse(preview["native_registration_verified"])
+        self.assertFalse(preview["native_trust_verified"])
+        self.assertFalse(preview["runtime_verified"])
         for host, request in preview["requests"].items():
             for kind, archive in request["archives"].items():
                 item = next(row for row in manifest["artifacts"] if row.get("host") == host and row["kind"] == kind)
@@ -166,6 +176,9 @@ class StandalonePackageTest(unittest.TestCase):
         self.assertEqual(first.read_bytes(), second.read_bytes())
         with zipfile.ZipFile(first) as package:
             names = package.namelist()
+            store = runpy.run_path(str(ROOT / "plugins/maintenance/component_store.py"))
+            self.assertEqual(store["RELEASE_PAYLOAD"], set(names))
+            self.assertEqual(len(names), len(set(names)))
             shared_assets = {"templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt"}
             self.assertTrue(all(name.startswith(("native_config/", "scripts/")) or name in shared_assets | {"README.md", "BUILD.json", "product/command_identity.json", "product/command_identity.py", "product/release_channels.py", "product/__init__.py"} for name in names))
             # 独立产品只携带相同物理源的主题和完整许可，不借主题把原型工具带入包中。
@@ -180,6 +193,7 @@ class StandalonePackageTest(unittest.TestCase):
             self.assertIn("native_config/activation.py", names)
             self.assertIn("native_config/activation_codecs.py", names)
             self.assertIn("native_config/preparation.py", names)
+            self.assertIn("native_config/console/browser_sessions.py", names)
             record = json.loads(package.read("BUILD.json"))
             self.assertEqual(record["third_party_dependencies"], [])
             for name, digest in record["files"].items():
@@ -236,7 +250,10 @@ class StandalonePackageTest(unittest.TestCase):
         self.children.append(server)
         started = self.read_line(server)
         parsed = urlsplit(started["url"])
-        headers = {"Authorization": "Bearer " + parse_qs(parsed.fragment)["token"][0],
+        launch = parse_qs(parsed.fragment)
+        self.assertEqual(launch["host"], ["codex"])
+        self.assertEqual(launch["project"], [str(self.project)])
+        headers = {"Authorization": "Bearer " + launch["token"][0],
                    "Origin": f"http://127.0.0.1:{parsed.port}", "Content-Type": "application/json"}
 
         def api(method, path, data=None, expected=200):
@@ -304,9 +321,16 @@ class StandalonePackageTest(unittest.TestCase):
         preferences = self.read_line(mcp)["result"]["structuredContent"]
         self.assertEqual(preferences["roles"][0]["overrides"]["model"], "future-model")
         self.send(mcp, {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "open_console"}})
-        opened = self.read_line(mcp)["result"]["structuredContent"]
-        self.assertEqual(opened["url"], started["url"])
-        self.assertTrue(opened["reused"])
+        opened = self.read_line(mcp)["result"]
+        self.assertIs(opened["isError"], False)
+        # 私有启动片段供上面的 HTTP 客户端使用；两种 MCP 回执只交付同一服务的公开地址和状态。
+        public = {"url": f"http://127.0.0.1:{parsed.port}/", "reused": True,
+                  "protocol_version": started["protocol_version"], "service_version": started["service_version"]}
+        self.assertFalse(launch["token"][0] in json.dumps(opened), "MCP 回执包含私有启动令牌")
+        self.assertEqual(opened["structuredContent"], public)
+        text_block, = opened["content"]
+        self.assertEqual(text_block["type"], "text")
+        self.assertEqual(json.loads(text_block["text"]), public)
         mcp.stdin.close()
         mcp.stdin = None
         self.assertEqual(mcp.wait(timeout=5), 0)
@@ -347,23 +371,30 @@ class StandalonePackageTest(unittest.TestCase):
                     payload(source)
         self.assertFalse((self.base / "invalid").exists())
 
-    def test_current_abi_rejects_missing_session_and_web_resources_with_valid_build(self):
+    def test_current_abi_rejects_incomplete_or_mixed_layout_with_valid_build(self):
         """摘要自洽仍不足以执行当前包；历史认证与当前 ABI 拒绝保持两条边界。"""
         store = runpy.run_path(str(ROOT / "plugins/maintenance/component_store.py"))
         archive = self.build(self.base / "build")
         with zipfile.ZipFile(archive) as package:
             complete = {name: package.read(name) for name in package.namelist()}
         version = complete["native_config/VERSION"].decode("ascii").strip()
-        # 每次只移除一个实际运行资源，并同步重算 BUILD 与 ZIP 摘要，防止
-        # 普通完整性报错遮蔽当前 ABI 的缺失拒绝。无需启动或修改任何用户组件。
+        # 每次移除一个实际运行资源或加入一个旧模块。重算 BUILD 与 ZIP 摘要，
+        # 让拒绝来自布局校验。无需启动或修改任何用户组件。
         rejected = self.base / "incomplete.zip"
-        for missing in ("native_config/web/connection.js", "native_config/web/native-definitions.js",
-                        "native_config/browser_sessions.py", "templates/prototype/tool-theme.css",
-                        "templates/prototype/solid-glass-LICENSE.txt"):
-            with self.subTest(missing=missing):
-                bodies = {name: body for name, body in complete.items() if name != missing}
-                manifest = json.loads(bodies["BUILD.json"])
-                del manifest["files"][missing]
+        missing = ("native_config/web/connection.js", "native_config/web/native-definitions.js",
+                   "native_config/console/browser_sessions.py", "native_config/console/lifecycle.py",
+                   "native_config/candidates/__init__.py", "native_config/candidates/maintenance.py",
+                   "native_config/models/__init__.py", "native_config/models/catalog.py",
+                   "native_config/transport.py", "templates/prototype/tool-theme.css",
+                   "templates/prototype/solid-glass-LICENSE.txt")
+        layouts = {name: {path: body for path, body in complete.items() if path != name} for name in missing}
+        layouts["mixed"] = {**complete, "native_config/browser_sessions.py":
+                            complete["native_config/console/browser_sessions.py"]}
+        for case, bodies in layouts.items():
+            with self.subTest(case=case):
+                manifest = json.loads(complete["BUILD.json"])
+                manifest["files"] = {name: hashlib.sha256(body).hexdigest()
+                                     for name, body in bodies.items() if name != "BUILD.json"}
                 bodies["BUILD.json"] = json.dumps(manifest, sort_keys=True).encode()
                 self.assertEqual(store["checked_build"](bodies, version), manifest)
                 with zipfile.ZipFile(rejected, "w") as package:

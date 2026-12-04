@@ -23,17 +23,19 @@ if sys.version_info < (3, 11):
     raise SystemExit("Python >= 3.11 is required; use bash lib/python_runtime.sh -B -X utf8 packaging/build_plugin.py")
 sys.path.insert(0, str(ROOT))
 from lib.skills.business_confirmation_policy import (
+    ANTIGRAVITY_CONTEXT_SOURCE, ANTIGRAVITY_CONTEXT_TARGET,
     validate_business_confirmation_pack, validate_business_confirmation_texts,
 )
 from lib.skills.qa_review_policy import validate_pack_qa_review_policy
-from lib.skills.role_skills import CORE_SKILLS, IMPLEMENTER_ROLES, ROLE_SKILLS
+from lib.skills.role_skills import CORE_SKILLS, IMPLEMENTER_ROLES, ROLE_SKILLS, SELECTED_SKILLS
 from lib.hosts.factory import ENTRY as HOST_ADAPTER_ENTRY, MANIFESTS
-from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS, V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
+from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS
+from lib.prototype.review_assembly import V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
 from product.command_identity import load_identity
 from product.release_channels import version_channel
 from lib.skills.selected_skills import (
     DESKTOP_SKILL_ROOT, LOCK as SELECTED_LOCK, VENDOR as SELECTED_VENDOR,
-    skill_path as selected_skill_path, snapshot as selected_snapshot,
+    snapshot as selected_snapshot,
 )
 
 
@@ -88,6 +90,10 @@ PREFERENCE_PROJECTION = "plugins/dispatch_preferences.py"
 # Codex 候选放在宿主不会自动发现的资源目录；显式准备组件消费此索引后，
 # 才能创建用户或项目的原生定义。插件清单不因此增加未文档化的 agents 字段。
 CODEX_NATIVE_CONTEXT = "plugins/codex/native-agent-context.md"
+CLAUDE_PM_ORIGINAL = "plugins/claude/pm.md"
+# 这些包内原文已有按路径验摘要的消费者。源码归入 platforms 后，仍保留原文键，
+# 同时在 projections 指明实际仓库来源，让原生准备组件和已发布的资源查询可继续使用。
+PACKAGED_HOST_ORIGINALS = {CODEX_NATIVE_CONTEXT, CLAUDE_PM_ORIGINAL, ANTIGRAVITY_CONTEXT_TARGET}
 CODEX_NATIVE_INDEX = "native-agent-templates/codex/index.json"
 CODEX_PLUGIN_ROOT_PLACEHOLDER = "__XY_WORKFLOW_PLUGIN_ROOT__"
 # 官方 CLI 1.5.5 的真实严格校验确认：技能正文最多加载 24,000 个 UTF-8
@@ -105,16 +111,29 @@ PRODUCT_FILES = (
     "__init__.py", "command_identity.json", "command_identity.py", "release_channels.py",
 )
 LIB_FILES = (
-    "__init__.py", "safe_text.py", "agent_continuation.py", "agent_continuation_cli.py", "platform_fs.py", "plugin_resources.py",
-    "python_runtime.sh", "task_sources.py", "standard_paths.py", "task_graph.py", "request_scope.py", "solution_confirmation.py", "shared_solution_records.py", "writer_prerequisites.py", "visual_authority.py",
-    "dispatch_admission.py", "dispatch_admission_cli.py", "task_settlement.py", "foundation_qa.py", "qa_projection.py",
-    # 三个宿主共用同一任务池。原图、准入与更新入口也会读取撤回和改版合同，
-    # 因此任务意图模块属于包内运行依赖，即使调用者继续使用旧 CLI 也必须随包交付。
-    "task_pool.py", "task_pool_cli.py", "task_closeout.py", "task_intent.py", "verification_inputs.py",
-    "task_graph_cli.py", "task_graph_init.py", "task_graph_records.py",
-    "validate_project_docs.py", "worktree_policy.py",
-    # 新反馈模块仅按这三个固定文件入包，旧 documents 入口仍可转发。
-    "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py",
+    # 直接使用的公开 CLI、旧版导入与解释器入口保留在根层。各端装入同一组归属模块。
+    "__init__.py", "python_runtime.sh", "task_graph.py", "dispatch_admission.py",
+    "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py", "task_pool_cli.py",
+    "validate_project_docs.py",
+    "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
+    "runtime/plugin_resources.py", "runtime/task_sources.py",
+    "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
+    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/continuation_cli.py",
+    "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py",
+    "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
+    "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
+    "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
+    "harness/task_graph/cli.py", "harness/task_graph/initialize.py", "harness/task_graph/records.py",
+    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py",
+    "harness/task_graph/shared_solution_records.py", "harness/task_graph/solution_confirmation.py",
+    "harness/task_graph/writer_prerequisites.py",
+    "harness/feedback/__init__.py", "harness/feedback/replan.py",
+    "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/closeout.py",
+    "harness/settlement/batch_reporting.py",
+    "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
+    "harness/qa/verification_inputs.py",
+    "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
+    "prototype/visual_authority.py",
 )
 HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_contract.py", "handoff.py")
 # 维护入口单独封闭白名单：既不遍历维护目录，也不读取独立产品源码或网页。
@@ -139,9 +158,13 @@ HOST_RESOURCE_TARGETS = {
     "codex": {CODEX_NATIVE_CONTEXT: "identity", "skills/" + CONFIG_SKILL + "/agents/openai.yaml": "identity",
               "hooks/hooks.json": "identity", "hooks/session_start.py": "identity",
               "hooks/result_closeout.py": "identity"},
-    "claude": {"agents/pm.md": "main-session-entry", "settings.json": "identity", "hooks/hooks.json": "identity"},
+    "claude": {"agents/pm.md": "main-session-entry", "settings.json": "identity",
+               "hooks/hooks.json": "identity", "hooks/session_start.py": "identity"},
     "antigravity": {"rules/AGENTS.md": "main-session-rules",
-                    "lib/hosts/antigravity_dispatch.py": "identity", "lib/hosts/antigravity_handoff.py": "identity"},
+                    "lib/hosts/antigravity_dispatch.py": "identity", "lib/hosts/antigravity_handoff.py": "identity",
+                    "lib/hosts/antigravity_pool.py": "identity", "lib/hosts/antigravity_native_hook.py": "identity",
+                    "lib/hosts/antigravity_progress.py": "identity", "hooks.json": "identity",
+                    "hooks/native_dispatch.py": "identity", "hooks/native_progress.py": "identity"},
 }
 HOST_FIXED_RESOURCE_SOURCES = {
     "skills/" + CONFIG_SKILL + "/agents/openai.yaml": MAINTENANCE_CODEX_POLICY,
@@ -149,6 +172,12 @@ HOST_FIXED_RESOURCE_SOURCES = {
     # 只有 AGY 配置可映射原生日志与项目内交接策略；其它端仅装配共同合同。
     "lib/hosts/antigravity_dispatch.py": "lib/hosts/antigravity_dispatch.py",
     "lib/hosts/antigravity_handoff.py": "lib/hosts/antigravity_handoff.py",
+    "lib/hosts/antigravity_pool.py": "lib/hosts/antigravity_pool.py",
+    "lib/hosts/antigravity_native_hook.py": "lib/hosts/antigravity_native_hook.py",
+    "lib/hosts/antigravity_progress.py": "lib/hosts/antigravity_progress.py",
+    "hooks.json": "platforms/antigravity/hooks.json",
+    "hooks/native_dispatch.py": "platforms/antigravity/hooks/native_dispatch.py",
+    "hooks/native_progress.py": "platforms/antigravity/hooks/native_progress.py",
 }
 MANIFEST_FIELDS = {
     "codex": {"name", "version", "description", "author", "skills", "hooks"},
@@ -237,7 +266,7 @@ def _read_host_source(source: Path, relative: str) -> bytes:
 
 def load_host_profile(source: Path, host: str) -> tuple[dict, dict[str, str]]:
     """读取宿主装配规则，验证路径及变换合同并返回本次读取的来源摘要。"""
-    relative = f"plugins/{host}/host_profile.json"
+    relative = f"platforms/{host}/host_profile.json"
     body = _read_host_source(source, relative)
 
     def unique_fields(items: list[tuple[str, object]]) -> dict:
@@ -257,7 +286,7 @@ def load_host_profile(source: Path, host: str) -> tuple[dict, dict[str, str]]:
         raise ValueError("host profile identity or schema does not match the build host: " + relative)
     if profile["manifest_target"] != MANIFESTS[host]:
         raise ValueError("host profile must use its official manifest target: " + relative)
-    expected_context = "plugins/antigravity/plugin-context.md" if host == "antigravity" else "plugins/plugin-context.md"
+    expected_context = ANTIGRAVITY_CONTEXT_SOURCE if host == "antigravity" else "plugins/plugin-context.md"
     if profile["resource_context_source"] != expected_context:
         raise ValueError("host profile must use its resource context: " + relative)
     expected_roles = "codex-native-templates" if host == "codex" else "native-agents"
@@ -282,7 +311,7 @@ def load_host_profile(source: Path, host: str) -> tuple[dict, dict[str, str]]:
             raise ValueError("host resource source must be a canonical relative path: " + relative)
         fixed_source = HOST_FIXED_RESOURCE_SOURCES.get(target)
         if (fixed_source and source_name != fixed_source) or (
-            not fixed_source and not source_name.startswith(f"plugins/{host}/")
+            not fixed_source and not source_name.startswith(f"platforms/{host}/")
         ):
             raise ValueError("host resource source is outside its allowed root: " + source_name)
         seen.add(target)
@@ -329,20 +358,22 @@ def render_skill(body: bytes, adapter_source: str, *, conversation_entry: bool =
     不跨实例共享已读状态，也不把开发机的绝对路径固化到可搬移的插件包中。
     """
     locator = (
-        f"从本 Skill 的物理目录向上两级确定插件根。使用同包的[宿主资源说明](../../{adapter_source})。"
-        "当前实例已具备同一物理来源、同一版本的完整说明时直接复用；"
-        "独立启动或内容缺失时补读，来源或版本变化时重新读取。\n"
+        "Resolve the plugin root two directories above this Skill's physical directory. "
+        f"Use the [host resource instructions](../../{adapter_source}) from this package. "
+        "This instance may reuse the complete instructions from the same physical source and version. "
+        "Read them on an independent start or when missing. Reread them if the source or version changes.\n"
     )
     if conversation_entry:
         # 三端发现入口共用这个前缀。先区分无需读盘的对话，再说明资源解析的先后：
         # 如果把宿主说明和业务引用列为同批读取，来源尚未获准就会触发多个额外弹窗。
         # 只有缺失说明时才串行等它返回；同源同版本已完整载入时仍直接复用。
-        locator = ("用户仅想讨论、澄清或归纳且对话材料已足够时，直接在对话中回答，"
-                   "跳过以下资源定位步骤，无须读取项目、适配器或插件文件。"
-                   "已委托的工作需要访问资源、且当前缺少宿主资源说明时，"
-                   "第一批只读取下方链接的宿主资源说明，等它成功返回后再选当前阶段所需材料。"
-                   "不要把产品全文、阶段引用或项目文件并入这次读取。"
-                   "读取被拒时暂停依赖它的操作，不得换工具绕过。\n" + locator)
+        locator = ("For discussion, clarification, or a summary, answer directly when the conversation "
+                   "already provides enough information. Skip project, adapter, and plugin reads. "
+                   "If delegated work needs resources and this instance lacks the host instructions, "
+                   "first read only the linked host resource instructions. Wait for that read to succeed "
+                   "before selecting material for the current stage. Keep the full product workflow, "
+                   "stage references, and project files out of that first read. If access is denied, "
+                   "stop dependent work and respect the denial across tools.\n" + locator)
     return with_preamble(body, locator.encode("utf-8"))
 
 
@@ -364,10 +395,11 @@ def render_main_context(body: bytes, host: str, envelope_source: str) -> bytes:
         # AGY 始终加载 rules/AGENTS.md。明确只有配置维护依赖显式调用，
         # 否则宿主容易把通用开头理解成业务开发必须先由用户手动调用 Skill。
         body = body.replace(b"**Delegated work.**", (
-            "自然语言委托开发、设计交付或独立 QA 即进入 xy-workflow。"
-            "同范围明确授权继续有效，独立 QA 仍须真实 Reviewer；保留纯讨论和显式维护。\n"
-            "请按宿主派发说明使用 pool handoff 的当前完整 Prompt，"
-            "以原样 dispatch_marker 调用原生 invoke_subagent 并绑定真实回执。\n\n"
+            "An ordinary request for development, a design deliverable, or independent QA enters "
+            "xy-workflow. Prior explicit authorization still applies to the same scope. Independent QA "
+            "requires an actual reviewer. Use the discussion and explicit maintenance routes when applicable.\n"
+            "Follow the host dispatch instructions. Send the current complete prompt from pool handoff "
+            "to native invoke_subagent with the exact dispatch_marker, then bind the actual receipt.\n\n"
             "**Delegated work.**"
         ).encode("utf-8"))
     return render_maintenance_route(body, host).replace(b"@BUSINESS_ADAPTER@", envelope_source.encode("ascii"))
@@ -453,7 +485,7 @@ def render_codex_native_template(role: str, body: bytes, constraints: bytes,
     provenance = {"roles/" + role + ".md": digest(body),
                   "platforms/codex/WORKER_CONSTRAINTS.md": digest(constraints),
                   "product/ROLES.yaml": digest(metadata), CODEX_NATIVE_CONTEXT: digest(context)}
-    instructions = (context.decode("utf-8") + "\n\n准备时规范来源摘要：\n"
+    instructions = (context.decode("utf-8") + "\n\nSource digests captured at preparation\n"
                     + json.dumps(provenance, ensure_ascii=False, sort_keys=True) + "\n\n"
                     + constraints.decode("utf-8") + "\n\n" + body.decode("utf-8"))
     fields = {"name": role, "description": description, "developer_instructions": instructions}
@@ -547,14 +579,23 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         body = reader(source, relative)
         result[target or relative] = body
         source_files[relative] = digest(body)
+        if target and target != relative:
+            projections[target] = {"source": relative, "transform": "identity"}
+            if target in PACKAGED_HOST_ORIGINALS:
+                source_files[target] = source_files[relative]
 
     # documents 提供原型评审及共享文档读写依赖，反馈实现由 LIB_FILES 明确装配。
     for name in PRODUCT_FILES:
         copy("product/" + name)
-    for folder in ("roles", "platforms/shared", "platforms/" + host,
+    # 宿主目录同时维护打包配置和运行时文档，仅 references 和既有两份宿主说明原样分发。
+    for folder in ("roles", "platforms/shared", f"platforms/{host}/references",
                    "lib/documents", "lib/delivery", "lib/project", "lib/skills"):
         for relative in tree_files(source, folder):
             copy(relative)
+    if host == "codex":
+        copy("platforms/codex/WORKER_CONSTRAINTS.md")
+    elif host == "claude":
+        copy("platforms/claude/hooks/README.md")
     for relative in TEMPLATE_FILES:
         copy("templates/" + relative)
     for name in LIB_FILES:
@@ -591,9 +632,8 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         validate_antigravity_skill_body(DESKTOP_SKILL_ROOT + "/SKILL.md", desktop_body)
     # 其余精选上游技能仍由现有 xy 别名薄适配公开；原名、正文和元数据保留在 vendor。
     adapters = tree_files(source, "plugins/selected-skills")
-    public = set(IDENTITY["skill_aliases"]) - {CONFIG_SKILL}
-    if {path.split("/")[2] for path in adapters} != public:
-        raise ValueError("selected adapters must match the unique public identity")
+    if {path.split("/")[2] for path in adapters} != SELECTED_SKILLS:
+        raise ValueError("selected adapters must match the workflow skill registry")
     for adapter in adapters:
         copy(adapter)
         target = adapter.replace("plugins/selected-skills/", "skills/", 1)
@@ -604,14 +644,6 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             name = target.split("/")[1]
             if not re.search(rb"(?m)^name: " + name.encode("ascii") + rb"$", header) or re.search(rb"(?m)^(hooks|allowed-tools):", header):
                 raise ValueError("selected adapter must use its public name without permission/hook metadata")
-            canonical = IDENTITY["skill_aliases"][name]
-            if canonical in ("grill-me", "grilling"):
-                # 两份短访谈原文直接随宿主 Skill 交付。只追加同一批锁校验过的完整字节，
-                # 外层 frontmatter 始终来自适配；更新 vendor 后重新构建就能同步所有宿主。
-                upstream = selected_skill_path(canonical)
-                result[target] += b"\n" + selected_files[upstream]
-                projections[target] = {"source": adapter, "transform": "append_locked_skill",
-                                       "dependencies": {upstream: source_files[upstream]}}
         if host == "antigravity" and target.endswith("/SKILL.md"):
             validate_antigravity_skill_body(target, result[target])
     # 唯一允许进入工作流插件的独立配置来源：只读合同按字节原样投影，包内不建
@@ -639,12 +671,12 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         }
     # 完整适配仍随包交付给独立实例，原生角色也保留其权限边界。核心 Skill
     # 只引用本宿主的适配文件；通过来源记录可核对链接实际指向的包内字节。
-    envelope_source = profile["resource_context_source"]
-    if envelope_source not in result:
-        copy(envelope_source, single_link=True)
-    envelope = result[envelope_source]
+    envelope_path = ANTIGRAVITY_CONTEXT_TARGET if host == "antigravity" else profile["resource_context_source"]
+    if envelope_path not in result:
+        copy(profile["resource_context_source"], envelope_path, single_link=True)
+    envelope = result[envelope_path]
     copy("plugins/main-session-context.md", single_link=True)
-    main_context = render_main_context(result["plugins/main-session-context.md"], host, envelope_source)
+    main_context = render_main_context(result["plugins/main-session-context.md"], host, envelope_path)
     # 规范源保留原样用于摘要；只对主会话实际加载的投影应用固定宿主适配。
     result["main-session-context.md"] = main_context
     projections["main-session-context.md"] = {"source": "plugins/main-session-context.md",
@@ -655,8 +687,8 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         if target in result:
             raise ValueError("host resource must not replace a shared payload file: " + target)
         if transform == "main-session-entry":
-            copy(relative, single_link=True)
-            result[target] = with_preamble(result[relative], main_context)
+            copy(relative, CLAUDE_PM_ORIGINAL, single_link=True)
+            result[target] = with_preamble(result[CLAUDE_PM_ORIGINAL], main_context)
             projections[target] = {"source": relative, "transform": "main-session-entry-route-v1",
                                    "adapter": "plugins/main-session-context.md"}
         elif transform == "main-session-rules":
@@ -666,8 +698,6 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         else:
             # 原生声明只在包里投影为资源；客户端继续管理发现、Hook 信任与运行。
             copy(relative, target, single_link=True)
-            if target != relative:
-                projections[target] = {"source": relative, "transform": "identity"}
     for name in MAINTENANCE_FILES:
         copy("plugins/maintenance/" + name)
     validate_maintenance_descriptor(source)
@@ -684,7 +714,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             continue
         target = relative.removeprefix("platforms/shared/")
         if relative.endswith("/SKILL.md"):
-            result[target] = render_skill(result[relative], envelope_source,
+            result[target] = render_skill(result[relative], envelope_path,
                                           conversation_entry=relative == "platforms/shared/skills/xy-workflow/SKILL.md")
             if host == "antigravity":
                 validate_antigravity_skill_body(target, result[target])
@@ -694,13 +724,13 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             transform = "identity"
         projections[target] = {"source": relative, "transform": transform}
         if transform != "identity":
-            projections[target]["adapter"] = envelope_source
+            projections[target]["adapter"] = envelope_path
     if profile["role_projection"] == "native-agents":
         for role in sorted(ROLE_SKILLS):
             relative, target = "roles/" + role + ".md", "agents/" + role + ".md"
             result[target] = render_agent(role, result[relative], envelope, host)
             projections[target] = {"source": relative, "transform": host + "-agent-frontmatter-envelope-v1",
-                                   "adapter": envelope_source}
+                                   "adapter": envelope_path}
     else:
         entries = []
         dependencies = {name: digest(result[name]) for name in
@@ -724,7 +754,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             "source_sha256": digest(result["product/ROLES.yaml"]),
             "projection_sha256": digest(result[CODEX_NATIVE_INDEX]),
             "dependencies": {item["path"]: item["sha256"] for item in entries}}
-    template = "plugins/" + host + "/plugin.json.in"
+    template = f"platforms/{host}/plugin.json.in"
     template_body = _read_host_source(source, template)
     manifest = json.loads(template_body.decode("utf-8").replace("@PLUGIN_VERSION@", version).replace("@PLUGIN_NAME@", PLUGIN_NAME))
     validate_manifest(host, manifest, version)

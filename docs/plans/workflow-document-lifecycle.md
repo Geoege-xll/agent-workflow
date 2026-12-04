@@ -192,7 +192,7 @@ prepare-delivery是显式受管写操作；open只验证准备结果、启动／
 
 开发手册旧index／prepare路线及首段版本已按同一REQ1101—1110同步，原Reviewer仅做文档和实际发行事实delta，未重做已通过功能审查。最终完整Pack SHA `25cde05b131450a5e244e8f1dcc94e46c3a1a410379646cbaeaf8bc80e8bfc8c`、交接SHA `0d6bd2b376b220c488c78b83cbc04e83e35d6b15137cf6eb82b99ef4139e4317`，PM实际validate有效、47项源指纹匹配，42实改与69条规范闭合。所有实例完成并逻辑退休，不宣称物理清空上下文。
 
-完整源码diff、Pack、QA原FAIL与PASS、全部命令及成功／失败日志、浏览器YAML、正式发行／安装与mt-shop旧纯导航原件已私有归档到`dist/evidence/stable-product-release/stable-304-013-delivery-evidence.zip`，SHA `a034ae66b4ac9dd25135347f6729116af1b7f5fcc2f3a44cf4183f0e45c0b7d2`。保留594个文件及索引，13个链接仅记录目标不跟随；6994项可恢复的正式CI容器或已展开包不重复保存，恢复来源及摘要在索引中，原未发布first三包与F1代表包保留。归档全量CRC及内容摘要已复核。
+完整源码diff、Pack、QA原FAIL与PASS、全部命令及成功／失败日志、浏览器YAML、正式发行／安装与mt-shop旧纯导航原件已私有归档到`dist/archive/pre-3.1.6/stable-product-release/stable-304-013-delivery-evidence.zip`，SHA `a034ae66b4ac9dd25135347f6729116af1b7f5fcc2f3a44cf4183f0e45c0b7d2`。保留594个文件及索引，13个链接仅记录目标不跟随；6994项可恢复的正式CI容器或已展开包不重复保存，恢复来源及摘要在索引中，原未发布first三包与F1代表包保留。归档全量CRC及内容摘要已复核。
 
 请求scratch已通过只读预览、元数据快照绑定后精确回收7601文件和1025目录，操作回执在同证据目录的`cleanup-304-*.json`。清理后正式mt-shop服务再次报告ready，用户级数据、项目稿件和原有其他服务保留。无本轮待实施事项；GUI新会话、指定模型采纳及完整读屏仍按各自范围判断，实际业务原型未自动化，不以本轮工具验收代替用户视觉确认。
 
@@ -201,10 +201,10 @@ prepare-delivery是显式受管写操作；open只验证准备结果、启动／
 - **初始审计：** 旧实现把原28项需求的11,271字节正文当作标签，实际校验层复现context12,279字节超过8KiB；原结论和旧导出样本保留，不改写为整链成功。
 - **已实现并验证：** 核心32项及后补匿名目标单节点通过；当前真实34REQ的公开prepare／validate通过，context为1,186字节。生产file浏览器完成跨页A、三类整改、建议文字、复制拒绝备用／实际下载及公开validate；真实导出3项整改和1个引用A共1,123字节。跨页ready先于catalog的时序误拒已修复，原失败与握手／原子草稿负控保留。
 - **交付与体积：** 三端两个精准节点通过；网页最终资源冻结后，仅刷新三端包和真实formatter／公开入口消费，同源验证通过。既有同语义两整改格式对比为全文2,293→609字节、紧凑JSON1,589→561字节；该对比不代表旧review能按新格式校验，也不代表真实token节省。
-- **独立验收：** 唯一Reviewer对25项声明路径、21项实际改动及51条适用规范给出PASS，PM已实际校验当前绑定交接为valid。未重跑已有效测试；原失败、源码、真实输出及不可变快照归`dist/evidence/plugin-prototype-viewer/compact-feedback-evidence.zip`，归档内`request/qa-handoff.json`为原始结果。
+- **独立验收：** 唯一Reviewer对25项声明路径、21项实际改动及51条适用规范给出PASS，PM已实际校验当前绑定交接为valid。未重跑已有效测试；原失败、源码、真实输出及不可变快照归`dist/archive/pre-3.1.6/plugin-prototype-viewer/compact-feedback-evidence.zip`，归档内`request/qa-handoff.json`为原始结果。
 - **恢复入口：** REQ-901—906已完成源码验收，无待修复的本轮QA发现；发布与本机安装不在本次实施范围。正式组合仍为3.0.2／0.1.2，记录见第5节和[发行主题](stable-product-release.md)。Windows暂停，三个业务项目的具体原型未迁移。
 
-最终84成员完整原型与历史日志证据在 `dist/evidence/plugin-prototype-viewer/rectification-no-severity-evidence.zip`，SHA `0067a375016b91b2da68600e18cb0b4b4f02e3d99980f596bba305d810975003`。归档包含精修前完整本主题、各轮原型、成功与失败日志、上游原文和许可，前版归档均保留，替换的历史讨论不再作为当前执行输入。
+最终84成员完整原型与历史日志证据在 `dist/archive/pre-3.1.6/plugin-prototype-viewer/rectification-no-severity-evidence.zip`，SHA `0067a375016b91b2da68600e18cb0b4b4f02e3d99980f596bba305d810975003`。归档包含精修前完整本主题、各轮原型、成功与失败日志、上游原文和许可，前版归档均保留，替换的历史讨论不再作为当前执行输入。
 
 历史缺口继续明确：2026-11-13核实旧 `/private/tmp/awf-prototype-feedback` 和 `awf-prototype-feedback-evidence` 已缺失，原因未知；Git源码及摘要不能替代缺失原件。后续alpha.9／3.0.1有各自实际交付证据，不反推旧日志已恢复。
 
@@ -212,7 +212,7 @@ prepare-delivery是显式受管写操作；open只验证准备结果、启动／
 
 ### 3.1.3 候选的 PM 文档回填
 
-2026-11-28，独立 QA 在三个宿主的插件包内验证了 REQ-1112 至 REQ-1114。Full 请求在原计划完成有效回填后可以归档。当前验收所引的证据和历史记录可回查。文件缺失、摘要过期和同批更新的直接证据文档存在断链，均会阻止回填。源码见[文档投影](../../lib/qa_projection.py)和[证据链接检查](../../lib/documents/document_links.py)。本条验收对应文档回填功能，本机三个客户端的升级另行核实。
+2026-11-28，独立 QA 在三个宿主的插件包内验证了 REQ-1112 至 REQ-1114。Full 请求在原计划完成有效回填后可以归档。当前验收所引的证据和历史记录可回查。文件缺失、摘要过期和同批更新的直接证据文档存在断链，均会阻止回填。源码见[文档投影](../../lib/harness/qa/projection.py)和[证据链接检查](../../lib/documents/document_links.py)。本条验收对应文档回填功能，本机三个客户端的升级另行核实。
 
 3.0.4 原验收记录
 
@@ -290,16 +290,16 @@ QA 检查当前受影响链接、主题归属与实际变更，不把本次文�
 
 本轮批准依据：用户明确具体file HTML应为交付入口、点击进入同页独立评审，并在确认该偏差后指令“开始整改”；随后再次要求落实上轮全部交付HTML规范。已确认的视觉／交互沿用，不新增原型确认；必要单独业务视觉批准仍由用户给出。本轮验收证据尚待生成，不以旧3.0.3交接替代。
 
-本轮完整功能、CI窄修复及发行／安装证据见[发行主题](stable-product-release.md)与`dist/evidence/stable-product-release/stable-303-013-delivery-evidence.zip`；原功能Pack SHA `e62382c391f40e81d236b6ad0a14d6abf3e9120be61de3af9bf49f2add2044a8`／交接SHA `691aa2b2c67789f7364fd6081fd74ab3e6b4d1e03e4266f210250e551befe0b2`，CI窄修复Pack SHA `7d068753efc3a1110336e70117da996b03ca26d22ecd3400bb821a2823265e5f`／交接SHA `d47b0bc8f9642e9261137b974b6a97e36338441218bc0111a9c4ec7fc735b085`均经PM实际validate valid。以下旧证据保留为历史，不冒称新一轮QA。
+本轮完整功能、CI窄修复及发行／安装证据见[发行主题](stable-product-release.md)与`dist/archive/pre-3.1.6/stable-product-release/stable-303-013-delivery-evidence.zip`；原功能Pack SHA `e62382c391f40e81d236b6ad0a14d6abf3e9120be61de3af9bf49f2add2044a8`／交接SHA `691aa2b2c67789f7364fd6081fd74ab3e6b4d1e03e4266f210250e551befe0b2`，CI窄修复Pack SHA `7d068753efc3a1110336e70117da996b03ca26d22ecd3400bb821a2823265e5f`／交接SHA `d47b0bc8f9642e9261137b974b6a97e36338441218bc0111a9c4ec7fc735b085`均经PM实际validate valid。以下旧证据保留为历史，不冒称新一轮QA。
 
 当前迭代批准依据为用户明确区分“交付目录／评审工作”，确认共用画布、唯一原稿、新网页对照后，在2026-11-16下达“开始优化”，并明确选择交付时启动服务。适用REQ-1001—1008。验收证据为原唯一Reviewer的`qa-handoff-delta.json`，SHA `691aa2b2c67789f7364fd6081fd74ab3e6b4d1e03e4266f210250e551befe0b2`，绑定完整Pack `e62382c391f40e81d236b6ad0a14d6abf3e9120be61de3af9bf49f2add2044a8`；PM实际validate退出0。当前完整源／脚本／红绿日志／三端消费及初审FAIL仍位于本请求scratch，待发行收口统一保全；以下为历史验收，不替代本轮证据。
 
-本轮精简反馈批准依据为用户在必要内容方案后明确“开始优化”，范围REQ-901—906。验收证据为本请求唯一Reviewer的`qa-handoff.json`，SHA `e4c13c662730b8db0d2d39dc0bdef05cc68672a231a5df366cc53e3c03602a10`，绑定Pack SHA `b4b37e7f540b586316690be60435d83786c9892025dbe3e8af96386f768dad04`；PM实际交接校验退出0。完整原命令、成功／失败日志、源码diff、真实导出及不可变快照保全于`dist/evidence/plugin-prototype-viewer/compact-feedback-evidence.zip`。其中固定指导原文与查询内容可解析，原canonical／search终端退出状态未保留，不补称退出0；这不替代已完成的源码与消费验收。以下为正式3.0.2及更早的原验收历史。
+本轮精简反馈批准依据为用户在必要内容方案后明确“开始优化”，范围REQ-901—906。验收证据为本请求唯一Reviewer的`qa-handoff.json`，SHA `e4c13c662730b8db0d2d39dc0bdef05cc68672a231a5df366cc53e3c03602a10`，绑定Pack SHA `b4b37e7f540b586316690be60435d83786c9892025dbe3e8af96386f768dad04`；PM实际交接校验退出0。完整原命令、成功／失败日志、源码diff、真实导出及不可变快照保全于`dist/archive/pre-3.1.6/plugin-prototype-viewer/compact-feedback-evidence.zip`。其中固定指导原文与查询内容可解析，原canonical／search终端退出状态未保留，不补称退出0；这不替代已完成的源码与消费验收。以下为正式3.0.2及更早的原验收历史。
 
-正式3.0.2最终源码验收为完整32路径、原唯一Reviewer的published绑定delta PASS：Pack SHA `df57db345fe636c61b8a566a3228b81b7f4413f6f21243d6ab98591119d4fce1`，交接 `qa-handoff-published-pass.json` SHA `d0cda1bbdb08b150c3a1c1e7a73e4966e622d1c2617465894ceb74b2870c3e7b`，PM实际validate退出0。原30路径功能返工PASS、EOF格式delta、CI两项旧测试修复及原FAIL全部保留。初审114成员完整源／Pack／失败日志归档 `dist/evidence/plugin-prototype-viewer/workbench-302-initial-qa-evidence.zip`，SHA `9925ac62144e9e70b0d30dee701e72cb5bd085ec9fa4f96352af440fe0fd46bc`；最终成功、QA003全文预算复现、CI／发行／本机回执保全于 `dist/evidence/stable-product-release/stable-302-012-delivery-evidence.zip`，摘要和操作复核见[发行主题](stable-product-release.md)。
+正式3.0.2最终源码验收为完整32路径、原唯一Reviewer的published绑定delta PASS：Pack SHA `df57db345fe636c61b8a566a3228b81b7f4413f6f21243d6ab98591119d4fce1`，交接 `qa-handoff-published-pass.json` SHA `d0cda1bbdb08b150c3a1c1e7a73e4966e622d1c2617465894ceb74b2870c3e7b`，PM实际validate退出0。原30路径功能返工PASS、EOF格式delta、CI两项旧测试修复及原FAIL全部保留。初审114成员完整源／Pack／失败日志归档 `dist/archive/pre-3.1.6/plugin-prototype-viewer/workbench-302-initial-qa-evidence.zip`，SHA `9925ac62144e9e70b0d30dee701e72cb5bd085ec9fa4f96352af440fe0fd46bc`；最终成功、QA003全文预算复现、CI／发行／本机回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-302-012-delivery-evidence.zip`，摘要和操作复核见[发行主题](stable-product-release.md)。
 
 - 批准依据：用户采用最终工作台布局和整改流程，明确要求历史讨论已定需求全部正式实现，验收后发布和升级本机；具体原型与指纹见第3节。早期“沿用规范直接实现”的选择不取代当前已采用原型。
-- 验收证据：[本轮文档回填独立 QA 回执](../../dist/evidence/workflow-closure/lifecycle-3.1.3-01a2217d/038ab26/document-qa.json) SHA256=6974e6f2f6e4cb1207fe702c78f9061528da6eac7f6fcdc410cb6f39dab5e6c8
+- 验收证据：[本轮文档回填独立 QA 回执](../../dist/archive/pre-3.1.6/workflow-closure/lifecycle-3.1.3-01a2217d/038ab26/document-qa.json) SHA256=6974e6f2f6e4cb1207fe702c78f9061528da6eac7f6fcdc410cb6f39dab5e6c8
 - 早期验收历史：旧Reviewer对31路径及57项规范给出PASS，交接当时校验valid。QA包SHA `2400015a37749c1cdabba501d1195a2949be50cf31d25cbb3a567c91354504f2`；交接SHA `f823269ff498663959665028f03b73f8db42b13921fd56612ed4eb3384aab5c3`；完整tracked／untracked差异SHA `9f8a76d6a36401fcad0cede840104fc3ce3e0cc40ba4a5d5d0b0c14d003e5735`。当时请求证据区为 `/private/tmp/awf-prototype-feedback-evidence`；2026-11-13已核实缺失，目前仅有本页历史记录、摘要及Git源码，不补造缺失原件。
 - 浏览器权限依据：用户对本轮唯一最小 fixture 的临时文件访问明确回复“授权”；已完成 file:// 验收并关闭对应浏览器，未扩大到业务／账号、旧 Hook 信任或其他安装发布操作。
 - 参考边界：已静态查看外部 smyw 固定提交 `1f6d786dddd36a33b002ce8afff70d43d08a9460`，借鉴稳定节点、分级意见、局部差异和增量反馈；不复用其宽泛默认触发、线框代替高保真、数字版本代替原型指纹或导出文本即批准的语义。具体来源与采用关系如下。
@@ -323,7 +323,7 @@ QA 检查当前受影响链接、主题归属与实际变更，不把本次文�
 
 ### 资源归属升级验收
 
-核心实际验证、Chromium `file://` 生产工具交互、三端包外 prepare／复用／validate 及独立源码审查通过。唯一 QA 曾发现合法 standalone 页面没有 `--prototype-focus` 时定位高亮失效；局部明暗 fallback 修复保留业务 token 优先，无 token／有 token × 明暗四场景及旧 CSS 负控通过，原 Reviewer 完成增量 PASS。最终为 31 路径，当前 Pack SHA `6d851f75348e2370f532629c0457fb694f7e1520d1a77321f24a14e027d69e66`、diff SHA `749b2578bcddb12458128218a5ef0add2bad43f524b66c05970c04dd6bbc0537`；PM 已实际验证 schema 2 交接。完整成功、初始失败、原交接和修复证据保留于 `dist/evidence/plugin-prototype-viewer/` 与本请求 scratch，未重复未变测试。
+核心实际验证、Chromium `file://` 生产工具交互、三端包外 prepare／复用／validate 及独立源码审查通过。唯一 QA 曾发现合法 standalone 页面没有 `--prototype-focus` 时定位高亮失效；局部明暗 fallback 修复保留业务 token 优先，无 token／有 token × 明暗四场景及旧 CSS 负控通过，原 Reviewer 完成增量 PASS。最终为 31 路径，当前 Pack SHA `6d851f75348e2370f532629c0457fb694f7e1520d1a77321f24a14e027d69e66`、diff SHA `749b2578bcddb12458128218a5ef0add2bad43f524b66c05970c04dd6bbc0537`；PM 已实际验证 schema 2 交接。完整成功、初始失败、原交接和修复证据保留于 `dist/archive/pre-3.1.6/plugin-prototype-viewer/` 与本请求 scratch，未重复未变测试。
 
 旧 `hosts` 组两条 direct Antigravity 整链仍在退役合同处失败，原记录保留；当前 CI 和正式插件消费不调用它们，没有删除或 skip 造绿，也不声称 `hosts` 全通过。其它浏览器、Windows 和三宿主模型实际运行不属于此验收。
 

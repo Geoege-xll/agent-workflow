@@ -20,8 +20,9 @@ import re
 import sys
 
 from lib.documents.markdown_headings import atx_section_bounds, heading_ranges
-from lib.safe_text import read_file
-from lib.task_sources import PLUGIN_ENV, project_root, validate_task_source, validate_pack_source
+from lib.documents.safe_documents import identity
+from lib.runtime.safe_text import read_file
+from lib.runtime.task_sources import PLUGIN_ENV, project_root, validate_task_source, validate_pack_source
 
 
 # 预算只约束返回的文本字符数，不假定不同宿主／模型的 token 编码相同。
@@ -36,12 +37,6 @@ SNIPPET_CHARS = 96
 
 class ContextReadError(ValueError):
     """输入、安全读取或版本绑定不满足分页合同；错误消息不包含文件正文。"""
-
-
-def _identity(info) -> tuple[int, ...]:
-    """比较内容与节点相关元数据；不比较可能因本次读取改变的访问时间。"""
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
-            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _find_matches(text: str, literal: str, offset: int, limit: int, max_matches: int) -> dict[str, object]:
@@ -208,7 +203,7 @@ def read_page(
         shared_source_path = None
         if PLUGIN_ENV in os.environ:
             # 先经现有资源所有者核对实际插件根和规范入口；共享副本不能扩展项目读取范围。
-            from lib.plugin_resources import read_pager_source, resource_path
+            from lib.runtime.plugin_resources import read_pager_source, resource_path
             if shared_rule_reader is not None:
                 logical_path = resource_path(path, selected_root)
                 if logical_path is not None:
@@ -231,7 +226,7 @@ def read_page(
             before = path.lstat()
             body = read_file(path)
             after = path.lstat()
-            if body is None or _identity(before) != _identity(after) or len(body) != before.st_size:
+            if body is None or identity(before) != identity(after) or len(body) != before.st_size:
                 raise ContextReadError("文件在读取期间发生变化，请从 offset 0 重新读取")
         text = body.decode("utf-8", errors="strict")
     except ContextReadError:

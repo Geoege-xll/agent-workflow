@@ -18,6 +18,22 @@
   const locationKey = location => JSON.stringify([location.host, location.scope, location.scope === "project" ? location.project : null]);
   const sourceLabel = value => SOURCE_LABELS[value] || (typeof value === "string" && value ? value : "来源未提供");
   const fieldValue = value => value === null || value === undefined ? "删除本层覆盖" : value === "inherit" ? "直接跟随宿主（inherit）" : value;
+  const INVOCATION_REASON_COPY = new Map([
+    ["This definition is shadowed, ambiguous, disabled, or plugin enablement is unobserved.", "当前定义可能被其他来源遮蔽、存在歧义、已停用，或插件启用状态尚未核实"],
+    ["Native discovery or the invocation namespace is incomplete; a unique official named definition cannot be confirmed.", "原生发现结果或调用命名空间不完整，无法确认唯一可按名称调用的宿主定义"],
+    ["The invoke_subagent argument schema is unobserved; no invocation model parameter is invented.", "尚未核实 Antigravity 的 invoke_subagent 参数结构，无法确认调用模型参数"],
+    ["Full Claude model IDs are valid in native definitions, but the Agent call model override accepts aliases only.", "原生定义可使用完整 Claude 模型 ID，Agent 单次调用的模型覆盖只接受别名"],
+    ["The native effort is outside the observed spawn_agent reasoning_effort enum; only the named definition is used.", "原生推理级别超出已观察到的 spawn_agent reasoning_effort 取值范围，按名称调用时沿用原生定义"],
+    ["The optional per-invocation effort override requires an observed Claude Code >= 2.1.292; the native definition effort remains independently writable.", "单次调用覆盖推理级别要求已确认 Claude Code 版本为 2.1.292 或更高，原生定义的写入权限独立判定"],
+  ]);
+  // 服务以分号拼接多条原因，单条原因也可能包含分号。按完整的已知原文匹配，保留未知内容。
+  const INVOCATION_REASON_PATTERN = new RegExp("(^|; )(" +
+    [...INVOCATION_REASON_COPY.keys()].map(reason => reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") +
+    ")(?=$|; )", "g");
+  function invocationReasonText(value) {
+    return typeof value === "string" ? value.replace(INVOCATION_REASON_PATTERN,
+      (_, separator, reason) => separator + INVOCATION_REASON_COPY.get(reason)) : "";
+  }
 
   class ApiError extends Error {
     constructor(code, message, status = 0) { super(message); this.code = code; this.status = status; }
@@ -78,6 +94,41 @@
     return applyFailed(value) || Boolean(value.recovery?.length) || Boolean(value.cleanup_pending?.length);
   }
 
+  function savedReadbackNotice(value) {
+    if (value.context || value.context_unavailable !== true || applyFailed(value)) return null;
+    return { text: "配置已保存，回读失败。草稿已保留，请关闭结果后重新读取。", tone: "warning" };
+  }
+
+  function previewNotices(value, kind) {
+    const activation = kind === "workflow_activation";
+    const preferences = kind === "dispatch_preferences";
+    const effect = activation ? "保存后待新会话加载，当前会话保留已加载的上下文。实际运行未验证。" :
+      preferences ? "供后续派发读取，当前会话保持原配置。工具参数、原生定义优先级和实际运行仍须宿主确认。" :
+        "宿主需重新加载或发现定义，实际运行未验证。跨文件系统保存多份文件时，崩溃可能只留下部分更改。";
+    // 预览接口把通用效果和能力信息也放在 warnings。只折叠已有说明覆盖的已知原文，
+    // 避免吞掉服务后来新增的警告；调用偏好的 false 表示等待映射，不能当成原生派发受阻。
+    const covered = preferences ? [
+      "调用偏好保存后供下一次派发前只读解析；实际工具参数、原生完整定义优先级与模型执行仍须宿主确认。",
+    ] : activation ? [
+      "保存只改变原生配置；新会话加载与实际工作流运行仍未验证。",
+      "停用后请保留独立配置工具的重新打开命令及官方恢复步骤；当前会话已经加载的上下文不会被清除。",
+    ] : ["Native files are saved directly; current-session loading and actual execution are unverified."];
+    covered.push("Reasoning capability metadata was observed; actual model execution remains unverified.");
+    const capabilityWarnings = new Map([
+      ["Model and effort capability are unverified; saving a definition does not verify execution.", "当前模型或推理能力未核实。"],
+      ["Model capability remains unverified for this definition.", "当前模型或推理能力未核实。"],
+      ["Model capability source is unavailable; capability remains unverified.", "模型能力来源不可读，当前能力未核实。"],
+      ["Reset clears model/effort only in writable definitions of the selected scope; plugin assets and agent bodies are preserved.", "只清除本范围可写定义的模型与推理字段，保留其余原生定义内容。"],
+    ]);
+    const warnings = [...new Set(value.warnings.map(String)
+      .filter(warning => !covered.includes(warning))
+      .map(warning => capabilityWarnings.get(warning) || warning))];
+    if (activation || preferences || value.dispatch_ready === true) return { effect, warnings };
+    if (value.dispatch_ready !== false) return { effect, warnings, status: "派发状态未知。", tone: "info" };
+    const reason = invocationReasonText(value.blocked_reason) || "服务未提供原因，请重新读取。";
+    return { effect, warnings, status: "可保存配置。当前派发受阻：" + reason, tone: "warning" };
+  }
+
   function contextContract(value) {
     // 先核验当前界面实际消费的必需字段；新增的来源/权限字段保留原样，不猜测其含义。
     if (!object(value) || !HOSTS.includes(value.host) || !["global", "project"].includes(value.scope) ||
@@ -99,6 +150,13 @@
       if (value.workflow_activation.scope !== value.scope) throw new ApiError("invalid_response", "工作流配置范围不一致，草稿已保留。");
     }
     return value;
+  }
+
+  function preferenceEmptyState(context, loading) {
+    if (loading) return "正在读取当前平台的 Agent…";
+    if (!context) return "配置尚未载入。请在诊断中重新读取，或检查项目路径。";
+    if (!context.dispatch_preferences) return "当前无法编辑调用偏好。请在「诊断与帮助」查看原因，或转到「原生定义」查看。";
+    return "未发现独立调用身份。仍可在上方编辑通用默认。";
   }
 
   function preferenceContract(value) {
@@ -477,7 +535,7 @@
   }
 
   // Node 用例直接消费同一协议、草稿和菜单监听逻辑，避免测试内另写一份生产规则。
-  if (typeof module !== "undefined" && module.exports) module.exports = { ModelApi, ApiError, Draft, ActivationDraft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, locationKey, preferenceContract, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices, bindContextMenus };
+  if (typeof module !== "undefined" && module.exports) module.exports = { ModelApi, ApiError, Draft, ActivationDraft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, savedReadbackNotice, locationKey, preferenceContract, preferenceEmptyState, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices, bindContextMenus, previewNotices, invocationReasonText };
   if (typeof document === "undefined") return;
 
   const $ = id => document.getElementById(id);
@@ -752,7 +810,7 @@
       const shared = sets[0]?.filter(value => sets.every(values => values.includes(value))) || [];
       for (const option of [...$("batch-effort").options]) if (option.value && !shared.includes(option.value)) option.remove();
     }
-    $("batch-effort-help").textContent = mixed ? "所选目标使用不同模型，仅提供各模型共有推理档位；不使用档位并集。" : "推理选项按批量目标模型计算；未核实能力会明确标记。";
+    $("batch-effort-help").textContent = mixed ? "所选模型不同，只提供共有推理档位。" : "";
   }
   function renderModels() {
     const values = new Map(modelCandidates(active.context, currentCatalog(), preferenceMode()).map(row => [row.id, row.label || row.id]));
@@ -762,7 +820,10 @@
   }
   function renderCapabilities() {
     const caps = editorCaps();
-    $("capability-status").textContent = preferenceMode() ? "调用偏好独立保存，供下一次派发前读取；当前工具参数与真实运行未验证。" + (caps.model_format === "alias" ? " Claude 调用覆盖仅接受别名，完整模型 ID 只适用于原生定义。" : caps.model_format === "tier" ? " 子代理使用 inherit / flash / pro tier；agy 会话模型 ID 不用于此处。" : "") : "原生文件是完整定义；插件缓存只读。保存后需由宿主重新加载，实际运行未验证。";
+    $("capability-status").textContent = !preferenceMode() ? "" : caps.model_format === "alias" ?
+      "Claude 调用偏好使用别名，完整模型 ID 用于原生定义。" : caps.model_format === "tier" ?
+        "Antigravity 子代理使用 inherit、flash 或 pro。" : "";
+    $("capability-status").hidden = !$("capability-status").textContent;
     const catalog = currentCatalog();
     $("catalog-status").textContent = active.catalogFailure || (catalog ? "本范围模型目录已读取 · " + catalog.models.length + " 项；候选可见不证明账户可调用。" : active.catalog ? "上下文已变化，旧目录已失效；开始编辑时重新读取。" : "开始编辑时按需读取本机目录，也可显式刷新。");
     const list = $("catalog-sources"); list.replaceChildren();
@@ -811,8 +872,8 @@
       const fact = node("div"); fact.append(node("dt", "", label), node("dd", "", text)); facts.append(fact);
     }
     $("activation-state").value = ACTIVATION_STATES.includes(active.activation.value) ? active.activation.value : "";
-    $("activation-status").textContent = active.activation.dirty ? "工作流启停有未保存草稿；请独立预览后保存。" : "工作流启停无未保存更改。";
     $("activation-readonly").textContent = !value ? "工作流状态尚未读取，暂不可编辑。" : value.supported === false ? "当前平台不支持此启停设置。" + (value.read_only_reason || "") : value.writable !== true ? value.read_only_reason || "当前来源无法安全写入。" : "";
+    $("activation-readonly").hidden = !$("activation-readonly").textContent;
     const diagnostics = $("activation-diagnostics"); diagnostics.replaceChildren();
     for (const item of value?.diagnostics || []) diagnostics.append(node("li", "", item.message + "（" + item.code + "）"));
     diagnostics.hidden = !diagnostics.childElementCount;
@@ -847,7 +908,7 @@
     $("select-all").disabled = !available || !selectable.length;
     $("select-all").checked = selectable.length > 0 && selectable.every(row => editorDraft().selected.has(row.role));
     $("select-all").indeterminate = selectable.some(row => editorDraft().selected.has(row.role)) && !$("select-all").checked;
-    $("batch-summary").textContent = "已选 " + editorDraft().selected.size + " 个 Agent · 仅更新勾选字段，预览后保存";
+    $("batch-summary").textContent = "已选 " + editorDraft().selected.size + " 个 Agent";
     $("draft-status").textContent = current.dirty ? (activation ? "1 项未保存更改" : editorDraft().count + " 项未保存更改") : "无未保存更改";
     if (!activation && invalid) $("draft-status").textContent += " · 有身份已消失或变为只读，请先放弃草稿";
     if (active.conflicted) $("draft-status").textContent += " · 需重新读取";
@@ -856,7 +917,6 @@
     $("view-receipt").hidden = !active.receipt;
     $("view-receipt").disabled = mutation;
     $("draft-context").textContent = describeLocation(active.location) + " · " + kindName();
-    $("save-boundary").textContent = (activation || !preferenceMode() ? "等待新会话加载" : "供后续派发读取") + " · 实际运行未验证";
     $("save-bar").dataset.dirty = String(current.dirty);
     $("save-bar").hidden = section === "diagnostics";
     $("nav-models").dataset.dirty = active.preferences.count ? String(active.preferences.count) : "";
@@ -890,7 +950,9 @@
       const group = node("div", "default-state-actions"); group.append(status, reset);
       target.prepend(node("span", "state-label", "当前层"), group);
     } else target.append(reset);
-    if (!preferenceMode() && row.dispatch_ready === false) target.append(node("p", "blocked-reason", "派发受阻：" + (row.blocked_reason || "当前调用能力未确认")));
+    if (!preferenceMode() && row.dispatch_ready === false) {
+      target.append(node("p", "blocked-reason", "派发受阻：" + (invocationReasonText(row.blocked_reason) || "当前调用能力未确认")));
+    }
     if (object(row.per_invocation) && row.per_invocation.ready === false) target.append(node("p", "row-hint", "单次调用覆盖受阻；原生文件可写性独立判断。"));
   }
   function fieldControl(row, field, index) {
@@ -966,7 +1028,7 @@
     $("batch-toggle").hidden = !rows.some(writable);
     if (!rows.some(writable)) { $("batch-panel").hidden = true; $("batch-toggle").setAttribute("aria-expanded", "false"); }
     $("empty-state").hidden = rows.length > 0;
-    $("empty-state").textContent = loading ? "正在读取当前平台的 Agent…" : active.context ? preferenceMode() ? "未发现独立调用身份。仍可在上方编辑通用默认。" : "当前范围未发现原生定义；可返回调用偏好，或载入所属项目。" : "配置尚未载入。请在诊断中重新读取，或检查项目路径。";
+    $("empty-state").textContent = preferenceEmptyState(active.context, loading);
     rows.forEach((row, index) => {
       const tr = node("tr"); tr.dataset.row = row.role;
       const identity = node("th"); identity.scope = "row";
@@ -978,7 +1040,7 @@
       const details = node("details", "row-details"); details.append(node("summary", "", "身份与来源详情"));
       for (const [caption,value] of [["稳定身份",row.role],["调用名",row.invoke_name],["原生名称",row.native_name],["文件",row.source_path],["范围",sourceLabel(row.scope || active.location.scope)],["定义状态",DEFINITION_LABELS[row.definition_status] || row.definition_status],["遮蔽来源",row.shadowed_by]]) if (value) details.append(node("p", "", caption + "：" + value));
       if (!writable(row)) details.append(node("p", "", readOnlyReason(row)));
-      if (row.per_invocation?.blocked_reason) details.append(node("p", "", "单次调用覆盖：" + row.per_invocation.blocked_reason));
+      if (row.per_invocation?.blocked_reason) details.append(node("p", "", "单次调用覆盖：" + invocationReasonText(row.per_invocation.blocked_reason)));
       identity.append(details); tr.append(identity);
       for (const field of FIELDS) { const td = node("td"); td.append(fieldControl(row, field, index)); tr.append(td); }
       const state = node("td", "state-cell"); tr.append(state); body.append(tr);
@@ -1017,7 +1079,8 @@
     const copy = node("div"); copy.append(node("h3", "", row.name || row.role), node("p", "help", row.invoke_name || row.native_name || row.role));
     title.append(copy, node("span", "row-state", writable(row) ? "可编辑" : "只读")); detail.append(title);
     const source = node("section", "definition-source sg-card"); source.append(node("h4", "", "定义来源"), node("p", "", sourceLabel(row.origin)),
-      node("code", "location", row.source_path || "宿主未提供来源路径"), node("p", "help", writable(row) ? "仅编辑此稳定身份对应的原生模型与推理字段；预览后保存。" : readOnlyReason(row)));
+      node("code", "location", row.source_path || "宿主未提供来源路径"));
+    if (!writable(row)) source.append(node("p", "help", readOnlyReason(row)));
     detail.append(source);
     const fields = node("div", "definition-edit-fields"); fields.dataset.row = row.role;
     fields.append(fieldControl(row, "model", "native"), fieldControl(row, "effort", "native"), node("div", "state-cell"));
@@ -1026,8 +1089,7 @@
     for (const [label, value] of globalThis.ConsoleNativeDefinitions.facts(row)) {
       const item = node("div"); item.append(node("dt", "", label), node("dd", "", label === "定义状态" ? DEFINITION_LABELS[value] || value : value)); facts.append(item);
     }
-    detail.append(facts, node("h4", "", "职责摘要"), node("p", "definition-description", row.description || "宿主未提供职责说明。"),
-      node("p", "help native-status", "原生定义遵循宿主读取顺序；文件保存、会话加载与真实模型运行分别核实。"));
+    detail.append(facts, node("h4", "", "职责摘要"), node("p", "definition-description", row.description || "宿主未提供职责说明。"));
     refreshFieldDisplays();
   }
   function announceSwitch() {
@@ -1051,10 +1113,9 @@
     $("scope-location").textContent = describeLocation(location);
     $("scope-subtitle").textContent = location.scope === "global" ? "此平台的所有项目默认使用" : "仅此项目覆盖 · 其他项目继承用户级";
     $("editor-title").textContent = preferenceMode() ? "调用偏好" : "原生定义";
-    $("editor-eyebrow").textContent = preferenceMode() ? location.scope === "project" ? "项目级偏好" : "用户级偏好" : "宿主原生配置";
     document.title = (section === "models" ? $("editor-title").textContent : section === "activation" ? "工作流启停" : "诊断与帮助") + " · Agent 配置工作台";
-    $("context-summary").textContent = loading ? "正在读取配置…" : preferenceMode() ? "为后续派发设置偏好，未设置的字段按来源继承。" : "完整定义独立保存，宿主规则决定优先级。";
-    $("inherit-help").textContent = preferenceMode() ? "* 是通用默认目标，不是原生 Agent；清除覆盖后若上层值被遮蔽，由真实预览解析。" : "原生字段留空只删除对应字段；宿主决定默认值与同名来源优先级。";
+    $("context-summary").textContent = loading ? "正在读取配置…" : preferenceMode() ? "为后续派发设置模型与推理偏好。" : "直接编辑可写的宿主定义文件。";
+    $("inherit-help").textContent = preferenceMode() ? "上层值被覆盖时，可在预览中查看清除后的继承值。" : "留空仅清除对应原生字段。";
     $("editing-help").textContent = preferenceMode() ? "用户通用 → 用户该 Agent → 项目通用 → 项目该 Agent。完整原生定义可能按宿主规则优先。" : "每份原生文件是完整定义；其他范围和插件缓存只读。";
     $("preference-location").textContent = preferenceMode() && active.context?.dispatch_preferences?.source_path ? "偏好保存位置：" + active.context.dispatch_preferences.source_path : "";
     $("save-result").textContent = active.lastSave;
@@ -1134,34 +1195,45 @@
     if (!connection.ready || loading || mutation) return null;
     const draft = active;
     if (!force && currentCatalog() && !catalogLoader.inflight) return currentCatalog();
-    if (catalogLoader.inflight?.draft !== draft) message("正在读取当前平台的模型目录；已有选择与草稿会保留。");
+    const previousFailure = draft.catalogFailure && catalogFailureMessage(draft.catalogFailure);
+    if (force && catalogLoader.inflight?.draft !== draft) message("正在读取模型目录…");
     try {
       const catalog = await catalogLoader.load(draft, force);
-      if (active === draft && catalog) message("模型目录已读取。已有字段与草稿未被重置。");
+      if (active === draft && catalog) {
+        if (force) message("模型目录已刷新。");
+        else if (previousFailure === $("feedback").textContent) message("");
+      }
       return catalog;
     } catch (error) {
       if (active !== draft || error.code === "cancelled" || !connection.ready) return null;
-      message(error.message + " 目录读取失败，已有选择与草稿已保留。", "error");
+      message(catalogFailureMessage(error.message), "error");
       return null;
     }
+  }
+  function catalogFailureMessage(reason) {
+    return reason + " 目录读取失败，已有选择与草稿已保留。";
   }
   function renderPreview(value, reset, kind = "model") {
     choices.close(false);
     const activation = kind === "workflow_activation";
     const preferences = kind === "dispatch_preferences";
     const changes = $("preview-changes-list"); changes.replaceChildren();
+    const shownBlockers = new Set();
     $("preview-title").textContent = activation ? "确认工作流启停" : preferences ? reset ? "确认清除本范围调用偏好" : "确认调用偏好更改" : reset ? "确认清除本范围模型覆盖" : "确认模型配置更改";
     $("preview-location").textContent = describeLocation(active.location);
     for (const change of value.changes) {
       if (activation) {
         const item = node("section", "change-item"); item.append(node("h3", "", "工作流插件 · " + change.plugin_id));
-        item.append(node("p", "help", "目标范围：" + (change.scope === "global" ? "用户级默认" : active.location.host === "claude" ? "仅本机当前项目（local）" : "当前项目")), node("p", "help", "目标路径：" + change.source_path));
+        item.append(node("p", "location", change.source_path));
+        if (change.scope === "project" && active.location.host === "claude") item.append(node("p", "help", "仅本机当前项目（local）。"));
         const values = node("div", "change-values");
         for (const [label, raw] of [["保存前", change.before], ["保存后", change.after]]) {
           const part = node("div"); part.append(node("small", "", label), node("span", "", activationLabel(raw))); values.append(part);
         }
         item.append(values, node("p", "change-effective", "已观察配置结果：" + activationLabel(change.effective_before) + " → " + activationLabel(change.effective_after)));
-        item.append(node("p", "help", change.after === "inherit" ? "仅移除本层覆盖；Claude 项目仍可能继承共享项目设置。" : change.after === "disabled" ? "停用写入本层配置；当前会话已经加载的上下文不会因此清除。" : "启用写入本层配置；宿主信任、启动参数和托管策略仍由宿主决定。"));
+        if (change.after === "inherit" && change.scope === "project" && active.location.host === "claude") {
+          item.append(node("p", "help", "移除本层覆盖后仍可能继承共享项目设置。"));
+        }
         changes.append(item); continue;
       }
       const identity = preferences ? change.target : change.role;
@@ -1173,26 +1245,50 @@
         const part = node("div"); part.append(node("small", "", label), node("span", "", fieldValue(raw))); values.append(part);
       }
       item.append(values);
-      item.append(node("p", "change-effective", (preferences ? "解析偏好：" : "定义值：") + fieldValue(change.effective_before) + " → " + fieldValue(change.effective_after) + " · " + sourceLabel(change.source_before) + " → " + sourceLabel(change.source_after)));
+      const distinctValues = change.effective_before !== change.before || change.effective_after !== change.after;
+      const effectiveValues = distinctValues ? (preferences ? "解析偏好：" : "定义值：") +
+        fieldValue(change.effective_before) + " → " + fieldValue(change.effective_after) + " · " : "";
+      const sources = change.source_before === change.source_after ? sourceLabel(change.source_before) :
+        sourceLabel(change.source_before) + " → " + sourceLabel(change.source_after);
+      item.append(node("p", "change-effective", effectiveValues + "来源：" + sources));
+      if (preferences && identity !== "*" && row?.invoke_name_verified === false && row.blocked_reason && !shownBlockers.has(identity)) {
+        shownBlockers.add(identity);
+        item.append(node("p", "blocked-reason", invocationReasonText(row.blocked_reason)));
+      }
       changes.append(item);
     }
     if (!value.changes.length) changes.append(node("p", "help", "此范围没有需要保存的字段更改。"));
-    const blocked = value.dispatch_ready === false;
-    message(activation ? "此预览仅保存工作流启停；其他两类草稿会保留。文件保存后等待新会话加载，实际运行未验证。" : preferences ? "此预览仅保存调用偏好；原生文件与启停草稿保留。保存后供后续派发前读取，不改变当前会话；实际运行未验证。" : blocked ? "配置可以保存，但当前派发受阻。原因：" + (value.blocked_reason || "服务端未提供具体原因，请重新读取。") : value.dispatch_ready === true ? "预览已生成；保存后仍需由宿主采纳，实际运行尚未验证。" : "预览已生成；派发状态未知。", !activation && blocked ? "warning" : "info", $("preview-status"));
-    $("preview-activation-recovery").hidden = !activation;
-    if (activation) renderActivationRecovery($("preview-activation-recovery"), active.activation.saved);
-    $("preview-effect").textContent = preferences ? "调用偏好保存后供下一次派发前读取；当前会话不会因此改用模型。原生完整定义的优先级、当前工具参数与实际模型执行仍须宿主确认。" : activation ? "启停保存只改变本层文件，等待新会话加载；当前会话已加载上下文不受影响，实际工作流运行未验证。" : "原生定义保存后需要宿主重新加载或重新发现。当前 Agent 不会因此切换模型，实际模型运行未验证；多文件发布不具有跨文件系统崩溃原子性。";
+    const notices = previewNotices(value, kind);
+    message(notices.status || "", notices.tone, $("preview-status"));
+    $("preview-effect").textContent = notices.effect;
+    const recovery = $("preview-activation-recovery");
+    recovery.open = false;
+    recovery.hidden = !activation || !value.changes.some(change => change.after === "disabled" || change.effective_after === "disabled");
+    if (!recovery.hidden) renderActivationRecovery($("preview-recovery-steps"), active.activation.saved);
     const warnings = $("warning-list"); warnings.replaceChildren();
-    for (const warning of value.warnings) warnings.append(node("li", "", String(warning)));
-    $("preview-warnings").hidden = !value.warnings.length;
+    for (const warning of notices.warnings) warnings.append(node("li", "", warning));
     if (reset && (preferences ? active.preferences.dirty : active.dirty)) {
-      warnings.append(node("li", "", "本次清除操作将替代当前范围的未保存草稿；取消预览会保留草稿。"));
-      $("preview-warnings").hidden = false;
+      warnings.append(node("li", "", "确认清除将替代当前范围的草稿。"));
     }
+    $("preview-warnings").hidden = !warnings.childElementCount;
+    $("preview-body").setAttribute("aria-label", "预览与保存明细");
+    $("close-preview").hidden = false;
+    $("confirm-apply").hidden = false;
     $("confirm-apply").disabled = !value.changes.length;
     $("cancel-preview").textContent = "取消";
     message("", "info", $("apply-feedback"));
     $("apply-results").replaceChildren(); $("apply-results").hidden = true;
+  }
+  function showPreviewDialog() {
+    $("preview-dialog").showModal();
+    $("preview-body").scrollTop = 0;
+  }
+  function setPreviewResultMode(title) {
+    $("preview-title").textContent = title;
+    $("preview-body").setAttribute("aria-label", "保存与恢复明细");
+    $("close-preview").hidden = true;
+    $("confirm-apply").hidden = $("confirm-apply").disabled = true;
+    $("cancel-preview").textContent = "关闭结果";
   }
   async function openPreview(reset = false, kind = editorMode) {
     choices.close(false);
@@ -1219,7 +1315,7 @@
       const value = activation ? await api.previewActivation(draft.location, draft.context.revision, draft.activation.value, ticket.signal) : preferences ? await api.previewPreferences(draft.location, draft.context.revision, reset ? {} : draft.preferences.payload(), reset, ticket.signal) : await api.preview(draft.location, draft.context.revision, reset ? {} : draft.payload(), reset, ticket.signal);
       if (!previewOwner.current(ticket) || active !== draft) return;
       preview = { value, draft, kind }; renderPreview(value, reset, kind);
-      $("preview-dialog").showModal(); $("preview-title").focus();
+      showPreviewDialog();
     } catch (error) {
       if (!previewOwner.current(ticket) || active !== draft || error.code === "cancelled") return;
       if (error.code === "conflict") draft.conflicted = true;
@@ -1240,6 +1336,7 @@
       const control = section === "activation" ? $("activation-state-picker") : document.querySelector("#section-models .picker-trigger:not(:disabled)");
       if (control && !control.disabled && control.getClientRects().length) { control.focus(); return; }
     }
+    if (active.conflicted && !$("recovery-context").hidden) { $("recovery-context").focus(); return; }
     section = "diagnostics"; render(); $("reload-context").focus();
   }
   function renderSaveDetails(result, draft) {
@@ -1249,7 +1346,9 @@
     const flags = [["published", "新内容正式发布"], ["namespace_touched", "文件命名空间变动"], ["temporary_visibility_gap", "曾出现短暂可见性缺口"]];
     for (const [key, label] of flags) if (own(result, key)) details.append(node("p", "", label + "：" + (result[key] ? "是" : "否")));
     if (result.finalization_failed === true) details.append(node("p", "", "最终收尾未完成：已发生的发布与命名空间变动仍以本收据为准；当前位置可能未核实。"));
-    if (typeof result.effect.pending_reload === "boolean") details.append(node("p", "", result.effect.pending_reload ? "宿主状态：待重新加载" : "宿主状态：未声明待重载，实际加载仍未观察"));
+    if (result.effect.kind !== "dispatch_preferences" && typeof result.effect.pending_reload === "boolean") {
+      details.append(node("p", "", result.effect.pending_reload ? "宿主状态：待重新加载" : "宿主状态：未声明待重载，实际加载仍未观察"));
+    }
     if (typeof result.retention_policy === "string") details.append(node("p", "", "保留策略：" + (result.retention_policy === "until_explicit_safe_cleanup_contract" ? "等待明确的安全清理约定；本页只展示资料" : result.retention_policy)));
     for (const directory of result.created_directories || []) details.append(node("p", "", "请求期间创建过的目录（原声明位置，当前位置请自行核对）：" + directory));
     for (const entry of result.created_files || []) {
@@ -1293,7 +1392,10 @@
     details.hidden = false;
   }
   function applyReloadState(result) {
-    return result.effect.kind === "dispatch_preferences" ? "待后续派发前读取（当前会话不变）" : result.effect.pending_reload === true ? "宿主待重新加载（内容发布或命名空间曾变动）" : "宿主重新加载状态未知";
+    if (result.effect.kind === "dispatch_preferences") {
+      return result.saved === true && result.effect.saved !== false ? "供后续派发读取" : "后续派发的偏好尚未确认";
+    }
+    return result.effect.pending_reload === true ? "宿主待重新加载（内容发布或命名空间曾变动）" : "宿主重新加载状态未知";
   }
   function showApplyAttention(result, draft, error, kind = "model") {
     const failed = Boolean(error) || applyFailed(result);
@@ -1308,7 +1410,7 @@
     const summary = mixed ? "服务报告文件已保存，同时返回错误或清理事项。请检查逐项结果与保留资料，关闭结果后重新读取。" : failed ?
       (result.finalization_failed === true && result.published === true ? "新内容已发生发布，但完整请求的最终收尾未获确认。" : "配置未完整保存。") +
       "请检查逐项结果与保留资料；当前编辑已保留，关闭结果后重新读取。" : "配置已保存。" + (cleanup ? "另有暂存文件待清理。" : "") + "服务保留的原文件对象与前像资料如下。";
-    message((error ? "HTTP " + error.status + "：" + error.message + " " : "") + summary + applyReloadState(result) + "；实际运行未验证。", mixed || (!failed && cleanup) ? "warning" : failed ? "error" : "success", $("apply-feedback"));
+    message((error ? "HTTP " + error.status + "：" + error.message + " " : "") + summary + " " + applyReloadState(result) + "。实际运行未验证。", mixed || (!failed && cleanup) ? "warning" : failed ? "error" : "success", $("apply-feedback"));
     render();
   }
   async function applyPreview() {
@@ -1317,23 +1419,29 @@
     $("confirm-apply").textContent = "正在保存…";
     $("cancel-preview").disabled = true; $("close-preview").disabled = true; setControls();
     message("正在保存，请等待服务端确认。", "info", $("apply-feedback"));
+    $("preview-body").scrollTop = 0;
+    $("preview-body").focus();
     try {
       const result = await api.apply(plan.value.preview_id);
       const reload = applyReloadState(result);
-      if (applyNeedsAttention(result)) {
-        showApplyAttention(result, plan.draft, undefined, plan.kind);
-      } else if (!result.context) {
-        // 原生文件已完成发布而回读失败是独立结果，不能把已知保存成功降级成“请求失败”，
-        // 也不能清空旧基线上的草稿后继续编辑；先保留逐项收据，再要求重新读取。
+      const readback = savedReadbackNotice(result);
+      if (readback) {
+        // 保存成功仍可能回读失败并同时附带恢复或清理资料。优先提示重新读取，
+        // 保留服务收据和旧基线上的草稿，不能按普通保存成功解锁编辑。
         plan.draft.conflicted = true; preview = null;
+        plan.draft.lastSave = "已保存 · 配置回读失败";
         plan.draft.receipt = {result};
         renderSaveDetails(result, plan.draft);
-        message("原生文件已保存，但配置回读失败。草稿暂时保留，请保留逐项结果并在关闭预览后重新读取。" + reload + "；实际运行未验证。", "warning", $("apply-feedback"));
+        render();
+        message(readback.text + " " + reload + "。实际运行未验证。", readback.tone, $("apply-feedback"));
+      } else if (applyNeedsAttention(result)) {
+        showApplyAttention(result, plan.draft, undefined, plan.kind);
       } else {
         plan.draft.accept(result.context, plan.kind);
         plan.draft.lastSave = "已保存 · " + reload + " · 实际运行未验证";
         const gap = result.temporary_visibility_gap === true ? " · 文件曾有短暂可见性缺口" : "";
-        message((plan.kind === "workflow_activation" ? "工作流启停已保存；其他草稿已保留" : plan.kind === "dispatch_preferences" ? "调用偏好已保存；原生字段与启停草稿已保留" : "原生字段已保存；调用偏好与启停草稿已保留") + " · " + reload + gap + " · 实际运行未验证。", "success");
+        const savedKind = plan.kind === "workflow_activation" ? "工作流启停" : plan.kind === "dispatch_preferences" ? "调用偏好" : "原生字段";
+        message(savedKind + "已保存 · " + reload + gap + " · 实际运行未验证。", "success");
         preview = null; $("preview-dialog").close(); render();
       }
     } catch (error) {
@@ -1346,9 +1454,12 @@
     } finally {
       mutation = false; $("confirm-apply").textContent = "确认保存";
       $("cancel-preview").disabled = false; $("close-preview").disabled = false;
-      $("cancel-preview").textContent = preview ? "取消" : "关闭结果";
-      $("confirm-apply").disabled = !preview; setControls();
+      setControls();
       if (!$("preview-dialog").open) restorePreviewFocus();
+      else {
+        setPreviewResultMode($("apply-results").hidden ? "保存结果" : "保存收据与恢复资料");
+        $("preview-body").scrollTop = 0;
+      }
     }
   }
 
@@ -1398,15 +1509,14 @@
   $("view-receipt").addEventListener("click", () => {
     if (!active.receipt || mutation) return;
     dialogTrigger = document.activeElement; preview = null;
-    $("preview-title").textContent = "保存收据与恢复资料";
     $("preview-location").textContent = describeLocation(active.location);
     $("preview-changes-list").replaceChildren(); $("preview-warnings").hidden = true; $("preview-activation-recovery").hidden = true;
-    message("原始保存收据已保留；本页仅展示恢复路径，不根据路径自动回滚或清理。", "info", $("preview-status"));
+    message("", "info", $("preview-status"));
     message("", "info", $("apply-feedback"));
     renderSaveDetails(active.receipt.result, active);
-    $("preview-effect").textContent = "此处展示服务端原始保存与恢复收据。文件保存、宿主加载与实际运行分别核实；本页不根据路径自动恢复或清理文件。";
-    $("confirm-apply").disabled = true; $("cancel-preview").textContent = "关闭结果";
-    $("preview-dialog").showModal(); $("preview-title").focus();
+    $("preview-effect").textContent = "收据记录文件保存情况。恢复资料供核对，需手动处理。实际运行未验证。";
+    setPreviewResultMode("保存收据与恢复资料");
+    showPreviewDialog();
   });
   $("refresh-catalog").addEventListener("click", () => refreshCatalog());
   $("activation-state").addEventListener("change", () => { active.activation.set($("activation-state").value); renderActivation(); setControls(); });

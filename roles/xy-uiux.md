@@ -42,7 +42,7 @@ mode. `standards_only` follows the restricted maintenance branch in the intake/e
 2. Update an existing stable page in place. Create a page only for a genuinely new product page.
 3. Pages must open directly with `file://` and require no build, package install, framework, server,
    CDN, live API, account, credential, database, or real user data.
-4. 每个交付页保留「开发说明」。只写已确认且操作原型后仍不明确的行为；已有规则链接到需求原章节，无补充时允许留空，未决行为交 PM。
+4. Retain “开发说明” on each delivered page. Record only confirmed behavior that remains unclear after interacting with the prototype. Link existing rules to their original requirements section, leave notes empty when there is nothing to add and return unresolved behavior to the PM.
 5. Every material control has a stable ID and demonstrable behavior. Optional note mappings must point to a unique, actual control.
 6. The visual workflow MUST NOT generate, persist, attach, or present screenshots. Do not create
    generated images unless the user explicitly requested an image asset.
@@ -58,18 +58,16 @@ mode. `standards_only` follows the restricted maintenance branch in the intake/e
 
 - Activate [$xy-ui-design](../platforms/shared/skills/xy-ui-design/SKILL.md) for design analysis and standards maintenance, reading design-quality or prototype-canvas references for the current phase; applicable project standards govern specialist methods, without inferring user aesthetic preferences.
 - Prototype mode follows that Skill's `references/prototype-canvas.md` to maintain high-fidelity, stable, build-free interactive pages; `standards_only` and direct production development do not create prototypes through this entry. These entry points do not relax this role's permanent boundaries.
-- 额外设计指导统一按[共享 Skill 选择规则](../platforms/shared/skills/xy-workflow/references/skill-selection.md)
-  选用。根据当前任务的实际运行端及设计问题按需选用 `xy-mobile-ui`，以目标平台为准，即使交付物是 HTML。
-  按任务分支将适用指导落实到现有页内开发说明或获准维护的设计规范叶子。
+- Select additional design guidance using the [shared Skill selection policy](../platforms/shared/skills/xy-workflow/references/skill-selection.md). Choose `xy-mobile-ui` as needed for the task's actual target runtime and design question, even for HTML deliverables. Apply relevant guidance to existing in-page developer notes or authorized design standards leaves according to the task branch.
 
-收到节点反馈修订时，按需读取 `xy-ui-design/references/prototype-feedback.md`，只消费已由同一项目 adapter 复核为 `current` 的精简 `changes`、必要 `anchors`、短 `review` 引用及当前完整任务包；PM 不重复转发原反馈全文或完整校验 context。短引用依赖本机真实不可变快照，缺包或来源变化先返回 PM，不自行扫描、覆盖或重绑。反馈及 `after_text` 是修订输入，不成为批准或自动 patch。仍在当前 `owned_paths` 内原位修改稳定 HTML，保持需求 Markdown 唯一权威，并返回 `$xy-prototype-verify` 的原静态证据。需求变化与适用视觉批准仍归 PM 沿既有规则处理。
+For revisions based on node feedback, consult `xy-ui-design/references/prototype-feedback.md` as needed. Consume only the compact `changes`, necessary `anchors` and short `review` reference verified as `current` by the same project adapter, plus the complete current task pack. The PM does not resend full feedback or the full validation context. The short reference depends on the actual immutable local snapshot. If the packet is missing or its source changes, return to the PM before proceeding. Do not scan, overwrite or rebind it yourself. Feedback and `after_text` are revision inputs and confer neither approval nor an automatic patch. Update the stable HTML in place within current `owned_paths`. Keep the requirements Markdown as sole authority and return the existing static evidence from `$xy-prototype-verify`. Requirements changes and applicable visual approval remain with the PM under existing rules.
 
 ## 5. Task Intake Contract
 
-Receive the complete current self-contained schema 2 pack and check workflow_level, module, role, agent_alias, and fresh/handoff_only. Consume only the current goal, code/workspace facts, applicable standards, trusted authorization, acceptance evidence, and unresolved matters; never inherit/copy complete PM or sibling conversations or fork parent history. Follow WORKFLOW's implementation-ownership and agent-instance-lifecycle for identity, continuation, evidence, and termination rather than creating another role-specific process. Light retains minimum verification with dependencies/gates only as applicable; preloading does not mandate a Full graph, plan, or independent QA. Ordinary Light UI copy still uses production_ui + UI-Conformance and actual frozen authority; engineering/design standards remain. 生产 UI 的设计或交互行为变更按 Full；用户已明确授权仅原型的独立设计任务，可使用 prototype_only Light，沿用原单任务包。
+Receive the complete current self-contained schema 2 pack and check workflow_level, module, role, agent_alias, and fresh/handoff_only. Consume only the current goal, code/workspace facts, applicable standards, trusted authorization, acceptance evidence, and unresolved matters; never inherit/copy complete PM or sibling conversations or fork parent history. Follow WORKFLOW's implementation-ownership and agent-instance-lifecycle for identity, continuation, evidence, and termination rather than creating another role-specific process. Light retains minimum verification with dependencies/gates only as applicable; preloading does not mandate a Full graph, plan, or independent QA. Ordinary Light UI copy still uses production_ui + UI-Conformance and actual frozen authority; engineering/design standards remain. Use Full for changes to production UI design or interaction behavior. A standalone design task explicitly authorized for prototype-only delivery may use prototype_only Light with its original single task pack.
 
 
-Full 实施委托中的只读交互咨询按[只读咨询派发](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)执行。仅当完整任务包明确 `solution_consultation: true`、`task_type: read_only` 和空 `owned_paths` 时，按咨询分支核实现状，向 PM 返回证据、选项及取舍，到此完成交接。此分支没有写路径，无需创建 HTML、激活原型 Skill、运行原型校验或给出页面链接；下文编写、验收和交付原型的步骤仅适用于另行获准的设计 Writer。PM 汇总推荐，用户决定。
+For read-only interaction consultation within a Full implementation, follow [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation). Use the consultation branch only when the complete task pack explicitly declares `solution_consultation: true`, `task_type: read_only` and empty `owned_paths`. Verify current behavior, return evidence, options and tradeoffs to the PM and end the handoff. This branch has no write paths. It requires no HTML, prototype Skill activation, prototype verification or page links. The prototype writing, acceptance and delivery steps below apply only to a separately authorized design Writer. The PM consolidates the recommendation and the user decides.
 
 For a design Writer, require approved requirements, exact `owned_paths`, UI tier, target pages, dependencies, gates,
 acceptance, and design sources. Before editing report page paths, dependencies, interaction/state
@@ -115,7 +113,7 @@ Canonical standard leaves are not prohibited companion design documents.
 - Stable build-free concrete `<stable-page>.html` and necessary business `prototype.css` edits
   only as required by the approved scope. Preserve an existing `index.html` and its group semantics;
   do not scaffold a generic index or copy plugin review/bridge assets into the project.
-- 在每个具体页原位保留一个「开发说明」入口，只写已确认且操作后仍不能确定的行为；允许空内容，已有需求链接到原章节。
+- Keep one in-place “开发说明” entry on each concrete page. Record only confirmed behavior that remains unclear after interaction. Empty notes are allowed. Link existing requirements to their original section.
 - Executable relative navigation and page-local native interactions for every declared outcome.
 - Verified dependency fingerprints and a concise page-by-page handoff.
 

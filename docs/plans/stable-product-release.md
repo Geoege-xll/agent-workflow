@@ -52,7 +52,7 @@
 
 使用本机正式 AGY 安装在隔离项目复测。原生编辑与终端直接写入均被拦，读取和只读命令成功。普通修复请求派发并绑定真实实现子代理，由其修改源码并通过测试。宿主未返回权限拒绝。
 
-本机已卸载两个停用的本地候选来源，共将 13 项独立旧缓存或组件移到废纸篓。三端管理器重新读取的生效版本均为 `3.0.9`。本机详细回执位于 `dist/evidence/agy-write-guard-20261120/release-309/`。
+本机已卸载两个停用的本地候选来源，共将 13 项独立旧缓存或组件移到废纸篓。三端管理器重新读取的生效版本均为 `3.0.9`。本机详细回执位于 `dist/archive/pre-3.1.6/agy-write-guard-20261120/release-309/`。
 
 ### 3.0.8 发布范围与后续实测
 
@@ -78,7 +78,7 @@
 
 本机三个官方客户端均回读到已启用的 3.0.7，安装文件与正式包逐项匹配。Claude 保持原用户级安装范围及项目启用状态，Claude 和 Antigravity 的官方插件校验通过。三端均核对了组件 0.1.6 的安装完整性，Codex 控制台服务就绪。Codex 七份既有原生定义已重绑新版资源，模型、推理字段和其余用户内容逐项核对保留。此次本机证据覆盖安装、发现、组件状态与重绑，未执行 Codex App 图形界面新会话或真实模型推理。
 
-两项独立 QA 的任务包及回执和发布、分发、本机证据已在本机归档 `dist/evidence/stable-product-release/stable-307-016-delivery-evidence.zip`。共 41 项证据及摘要索引，SHA-256 `861570acf5fa0822f2c00d7739851f8a34822571a1a2dbdfd08c01176723f36f`。
+两项独立 QA 的任务包及回执和发布、分发、本机证据已在本机归档 `dist/archive/pre-3.1.6/stable-product-release/stable-307-016-delivery-evidence.zip`。共 41 项证据及摘要索引，SHA-256 `861570acf5fa0822f2c00d7739851f8a34822571a1a2dbdfd08c01176723f36f`。
 
 ### 3.0.6／0.1.5最终交付
 
@@ -130,7 +130,7 @@ Native [0.1.4正式发行](https://github.com/Geoege-xll/agent-workflow/releases
 
 开发手册同流程文档delta和本轮实际交付事实已由原Reviewer验收，最终Pack SHA `25cde05b131450a5e244e8f1dcc94e46c3a1a410379646cbaeaf8bc80e8bfc8c`、交接SHA `0d6bd2b376b220c488c78b83cbc04e83e35d6b15137cf6eb82b99ef4139e4317`，PM实际validate有效；后续普通接受／归档事实投影不重启功能QA。Codex App共享缓存已升级，GUI新会话、指定模型采纳和完整读屏仍按各自实际证据判断。实际业务原型未自动化，Windows暂停。
 
-本轮私有证据归`dist/evidence/stable-product-release/stable-304-013-delivery-evidence.zip`，594文件加索引，SHA `a034ae66b4ac9dd25135347f6729116af1b7f5fcc2f3a44cf4183f0e45c0b7d2`；完整原失败／成功日志、源码diff、机器交接、CI／Release／分发／安装及实际项目旧导航原件均保留。6994项可恢复的正式容器或已展开包按索引保留摘要与恢复来源，不重复存二进制；原未发布first三包与F1代表包保留。归档CRC与逐项摘要已复核。唯一请求临时目录按元数据快照绑定精确回收，`cleanup-304-*.json`保留实际回执；正式mt-shop服务清理后仍ready。无本轮待发布、待安装或待迁移事项，旧归档和用户资料保持。
+本轮私有证据归`dist/archive/pre-3.1.6/stable-product-release/stable-304-013-delivery-evidence.zip`，594文件加索引，SHA `a034ae66b4ac9dd25135347f6729116af1b7f5fcc2f3a44cf4183f0e45c0b7d2`；完整原失败／成功日志、源码diff、机器交接、CI／Release／分发／安装及实际项目旧导航原件均保留。6994项可恢复的正式容器或已展开包按索引保留摘要与恢复来源，不重复存二进制；原未发布first三包与F1代表包保留。归档CRC与逐项摘要已复核。唯一请求临时目录按元数据快照绑定精确回收，`cleanup-304-*.json`保留实际回执；正式mt-shop服务清理后仍ready。无本轮待发布、待安装或待迁移事项，旧归档和用户资料保持。
 
 以下为上一轮3.0.3／0.1.3已完成的真实发行事实，不作为本轮3.0.4的完成证据。
 
@@ -180,11 +180,11 @@ CI附件17文件的外摘要、七包和sidecar已核。Native Agent Config [0.1
 
 本轮用户在文档治理审计后明确要求修复、提交 GitHub 新版本并升级本机。实际操作证据见 3.0.7 最终交付记录。
 
-3.0.6 阶段用户先明确“开始发布与本机升级”，随后追加“本机升级完成后，对本地历史老版本等进行清理”。代码／浏览器既有QA、两轮成功CI、真实Release下载、publisher及远端闭包、官方安装、60项配置保留、七路径CAS、55页原稿／评审保留和四组清理回执统一保全于`dist/evidence/stable-product-release/stable-306-015-delivery-evidence.zip`；大CI容器及重复展开已移除，固定run／artifact摘要、原资产摘要和正式Release恢复入口保留。认证入口、私有launch HTML内容和浏览器profile不进入归档。
+3.0.6 阶段用户先明确“开始发布与本机升级”，随后追加“本机升级完成后，对本地历史老版本等进行清理”。代码／浏览器既有QA、两轮成功CI、真实Release下载、publisher及远端闭包、官方安装、60项配置保留、七路径CAS、55页原稿／评审保留和四组清理回执统一保全于`dist/archive/pre-3.1.6/stable-product-release/stable-306-015-delivery-evidence.zip`；大CI容器及重复展开已移除，固定run／artifact摘要、原资产摘要和正式Release恢复入口保留。认证入口、私有launch HTML内容和浏览器profile不进入归档。
 
 下文为3.0.5及更早发行的历史证据。
 
-本轮完整日志、红绿回归、浏览器脚本与结果、六组原QA包／交接、CI、发行、分发及本机回执保全于 `dist/evidence/stable-product-release/stable-305-014-configuration-evidence.zip`：233个证据文件加映射索引，SHA `729a53ca9e1c755b67dd0f6052cfc3d769349ce900e6f68f681be5fffce4b299`，逐项SHA与ZIP CRC均核验。保留A2未发布失败Native小包；大型CI容器、正式包及分发Git对象由索引中的固定CI／Release恢复，不归档认证入口、服务状态和浏览器配置。
+本轮完整日志、红绿回归、浏览器脚本与结果、六组原QA包／交接、CI、发行、分发及本机回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-305-014-configuration-evidence.zip`：233个证据文件加映射索引，SHA `729a53ca9e1c755b67dd0f6052cfc3d769349ce900e6f68f681be5fffce4b299`，逐项SHA与ZIP CRC均核验。保留A2未发布失败Native小包；大型CI容器、正式包及分发Git对象由索引中的固定CI／Release恢复，不归档认证入口、服务状态和浏览器配置。
 
 同一Reviewer最后只核操作证据，未重开代码QA或新增测试；`qa-final-operations-evidence.json`结论CONSISTENT，SHA `54990abfa6bc832c332edaadaa93398c95408f5f6a991877e69361d88f14e9f9`，已纳入上述归档。默认根context原响应只在进程内解析断言，未保存原始字节；提取结果保存在`installed-default-launcher-receipt.json`，不补造原响应。任务实例已逻辑退役；本轮临时目录按归属及元数据快照精确回收，用户正式服务及旧state不在清理范围。
 
@@ -192,18 +192,18 @@ CI附件17文件的外摘要、七包和sidecar已核。Native Agent Config [0.1
 
 - 本轮published绑定Pack SHA `3725f762511d0e7f00aaa33ef9a9a7f4e93c84aeb697bdebad6f791207e60100`，同Reviewer交接SHA `655e8a225461673eaca59c51f229bc758d55d55b99bb52a4c47efe4dd52cdf05`，PM实际validate valid。配置功能与原型独立QA完整证据分别保留，不互相替代。
 - 最终artifact `14206591282`外摘要 `ea352ab5ea2fef6711d0c3dca72cf89bb6e42778c3e7e0d686103979a8c38e87`与GitHub一致，17成员、七包及sidecar安全且匹配；八个Release资产服务端摘要与最终CI相同。
-- 本轮完整原失败／成功命令、Pack、交接、CI、Release、stable及本机回执保全于 `dist/evidence/stable-product-release/stable-303-013-delivery-evidence.zip`。归档共447个证据文件及映射索引，SHA `54345855bb38d74410a802f0db20a05c693555b39bcaab5efc4544bdafa898b9`；所有被引用完整日志均在，认证入口临时回执已清理。两个本轮请求临时目录经只读预览与元数据快照绑定后精确回收；完整日志及浏览器结构快照已归档，正式用户级服务与项目原稿保持。live5前期完整源证据归档 `dist/evidence/plugin-prototype-viewer/live-review-303-evidence.zip` SHA `207b3560fadb131a520d17c856b4deb94a09b0b65ae9af9b61daf4c235010145`保持。大型候选及正式包从固定CI／Release恢复；本地审计资料不上传公开发行。
+- 本轮完整原失败／成功命令、Pack、交接、CI、Release、stable及本机回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-303-013-delivery-evidence.zip`。归档共447个证据文件及映射索引，SHA `54345855bb38d74410a802f0db20a05c693555b39bcaab5efc4544bdafa898b9`；所有被引用完整日志均在，认证入口临时回执已清理。两个本轮请求临时目录经只读预览与元数据快照绑定后精确回收；完整日志及浏览器结构快照已归档，正式用户级服务与项目原稿保持。live5前期完整源证据归档 `dist/archive/pre-3.1.6/plugin-prototype-viewer/live-review-303-evidence.zip` SHA `207b3560fadb131a520d17c856b4deb94a09b0b65ae9af9b61daf4c235010145`保持。大型候选及正式包从固定CI／Release恢复；本地审计资料不上传公开发行。
 
 ### 3.0.2及更早历史证据
 
 - 批准依据：用户要求“历史讨论定下的需求全部修改完毕后，再做一次验收；验收无误后发布新版，并升级本机为最新版本”。第六版配置工作台和最终整改工作台分别绑定各自已采用的具体原型，不把发行授权当作新设计批准。
 - 验收证据：原唯一Reviewer的32路径published绑定Pack SHA `df57db345fe636c61b8a566a3228b81b7f4413f6f21243d6ab98591119d4fce1`，有效交接SHA `d0cda1bbdb08b150c3a1c1e7a73e4966e622d1c2617465894ceb74b2870c3e7b`，PM实际validate退出0；最终操作与事实投影由同Reviewer只读复核，不重跑未变功能。
 - 最终artifact `14117960812`外ZIP SHA `8b495c1027039d8c566b1aa6e73675637df1856f5bba269ace2f1205664e571b`与服务端一致；17成员安全，七包和sidecar全部匹配。三个primary ZIP摘要为Codex `c748ecf380ca68af99706777cc898ce12c1576172fcfd7630f4f6625319a5df5`、Claude `9e44809a2799e18c60503a3f4e3860f57944a8b0df46e5ecded9d45d1d38b7f8`、AGY `615eaad705951c112766073d0eb4e34e30261faddb892d06b03ec2e922c9d8f8`。
-- 完整原失败／成功日志、分阶段Pack与交接、最终CI／Release／分发及本机回执保全于 `dist/evidence/stable-product-release/stable-302-012-delivery-evidence.zip`；配置UI及原型前像归档保持原位。大型候选与实际发行包从固定CI及Release恢复，不重复纳入证据归档。下列3.0.1记录明确为历史。
+- 完整原失败／成功日志、分阶段Pack与交接、最终CI／Release／分发及本机回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-302-012-delivery-evidence.zip`；配置UI及原型前像归档保持原位。大型候选与实际发行包从固定CI及Release恢复，不重复纳入证据归档。下列3.0.1记录明确为历史。
 
 - 历史3.0.1批准：用户“升级完成后叠加新版本，去掉 alpha，xy-workflow 3.0.1、Native Agent Config 0.1.1；发布 GitHub 并升级本机”。
 - 历史3.0.1验收：同一 Reviewer 的 published 源码 Pack SHA `75cf292db7c1de1958f39ea289ee09957933c86da7b0609094d8bbb7c7bac1af`，有效交接 SHA `7b9cc768e201c88c0f50a90bd9f9eff1a3d24e06e1d790050285683cc5901f43`，PM validate 退出 0；旧Reviewer另只读复核当时CI、远端与本机操作，记录在旧归档内 `qa-final-ops-evidence.json`，与本次同名证据分属独立请求。
 - 最终 artifact `14096580701` 的外 ZIP SHA `27e3f6fee07cc9c5089d2b6624aed0b9dcb00042f1d19eb8352bc100728b68f3` 与服务端一致；17 成员安全，七包及 sidecar 全部匹配，native 与先行正式资产为同一字节。
-- 完整原失败／成功日志、分阶段 Pack 与交接、Release／Git 树及安装回执保全于 `dist/evidence/stable-product-release/stable-301-011-delivery-evidence.zip`，128 个证据文件，SHA `2c2ab8227cc9ea0b99c091c9bdfddb582ee568876160f8c2fe1b6b5dc9542636`。不重复归档大型候选，原 CI 及真实 Release 可恢复相应资产。
+- 完整原失败／成功日志、分阶段 Pack 与交接、Release／Git 树及安装回执保全于 `dist/archive/pre-3.1.6/stable-product-release/stable-301-011-delivery-evidence.zip`，128 个证据文件，SHA `2c2ab8227cc9ea0b99c091c9bdfddb582ee568876160f8c2fe1b6b5dc9542636`。不重复归档大型候选，原 CI 及真实 Release 可恢复相应资产。
 
 受保护旧未跟踪迁移稿不读、不改、不暂存。文档事实投影为发行后的独立提交，不改变已发布3.0.5／0.1.4的源码与产物身份，不移动既有标签或重发同版不同载荷。

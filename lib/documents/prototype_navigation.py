@@ -13,18 +13,11 @@ if not __package__:
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
-if __package__:
-    from lib.documents.markdown_headings import markdown_anchors
-    from lib.documents.plan_documents import local_target
-    from lib.documents.safe_documents import digest, normalized_relative, snapshot
-    from lib.project.validate_project_config import validate_docs
-    from lib.task_sources import validate_task_source
-else:
-    from lib.documents.markdown_headings import markdown_anchors
-    from lib.documents.plan_documents import local_target
-    from lib.documents.safe_documents import digest, normalized_relative, snapshot
-    from lib.project.validate_project_config import validate_docs
-    from lib.task_sources import validate_task_source
+from lib.documents.markdown_headings import markdown_anchors
+from lib.documents.plan_documents import local_target
+from lib.documents.safe_documents import digest, normalized_relative, snapshot
+from lib.project.validate_project_config import validate_docs
+from lib.runtime.task_sources import validate_task_source
 
 
 class RequirementNavigation:

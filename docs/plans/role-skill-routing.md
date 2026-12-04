@@ -53,6 +53,6 @@ Apple 的本机专有资源与可再分发 vendor 闭包分离。PM 已观察到
 ## 批准依据与必要证据
 
 - 批准依据：用户“ok，开始将 web、apple 两个 agent 的技能内置开始优化”，随后明确所有 Agent 都应根据需求按需加载可用 Skill。
-- 验收证据：唯一 QA Pack SHA `621beeb630ea6b2accdd12547d45e6ede8e0c707e3fe3da4c0784a9921057cda`，交接 SHA `973538a84616db73985ac8a0a065faad8db43729886fac87f25a5dd34261876d`；PM 实际 validate 退出 0，302 路径与 34 规则完整覆盖。完整来源、许可、原始运行／拒绝／短返工与 QA 证据保全于 `dist/evidence/role-skill-routing/role-skill-routing-evidence.zip`，SHA `faea6a49efff2cf9653b240e1dc5ffc501751c8df8ad2e5b380139922095d800`。
+- 验收证据：唯一 QA Pack SHA `621beeb630ea6b2accdd12547d45e6ede8e0c707e3fe3da4c0784a9921057cda`，交接 SHA `973538a84616db73985ac8a0a065faad8db43729886fac87f25a5dd34261876d`；PM 实际 validate 退出 0，302 路径与 34 规则完整覆盖。完整来源、许可、原始运行／拒绝／短返工与 QA 证据保全于 `dist/archive/pre-3.1.6/role-skill-routing/role-skill-routing-evidence.zip`，SHA `faea6a49efff2cf9653b240e1dc5ffc501751c8df8ad2e5b380139922095d800`。
 
 来源：[Apple 官方 SwiftUI 技能介绍](https://developer.apple.com/videos/play/wwdc2026/269/)、[Apple Xcode 扩展说明](https://developer.apple.com/documentation/xcode/extending-and-customizing-agents)、[GoogleChrome 发布源](https://github.com/GoogleChrome/modern-web-guidance)、[GoogleChrome 源码](https://github.com/GoogleChrome/modern-web-guidance-src)。候选固定 commit、具体许可证及完整执行日志由真实调查写回，不用 main 或名称代替内容身份。

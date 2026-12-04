@@ -25,9 +25,10 @@ import unittest
 # 使测试进入临时项目后延迟导入的 lib、product 仍来自本仓，也兼容已禁用空串的解释器。
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
-TEST_DIRECTORIES = ("workflow", "documents", "prototype", "native_config", "packaging")
-WORKFLOW_DIRECTORIES = ("task_graph", "dispatch", "settlement", "qa", "integration")
-TEST_PACKAGES = (*TEST_DIRECTORIES, *("workflow." + name for name in WORKFLOW_DIRECTORIES))
+TEST_DIRECTORIES = ("harness", "documents", "prototype", "native_config", "packaging")
+HARNESS_DIRECTORIES = ("task_graph", "dispatch", "settlement", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime")
+TEST_PACKAGES = (*TEST_DIRECTORIES, "workflow",
+                 *(group + "." + name for group in ("harness", "workflow") for name in HARNESS_DIRECTORIES))
 TEST_MODULE = r"test_[A-Za-z0-9_]+"
 TEST_TARGET = re.compile(
     rf"(tests\.(?:(?:{'|'.join(map(re.escape, TEST_PACKAGES))})\.)?{TEST_MODULE})"
@@ -44,9 +45,9 @@ def modules(*names):
 GROUPS = {
     "plugin": modules(
         "claude_first_install", "claude_candidate_source", "plugin_delivery", "plugin_resources", "selected_skills", "plugin_workflow_contract",
-        "plugin_maintenance_contract", "continuous_intake_capabilities", "conversation_scope", "agent_continuation",
+        "plugin_maintenance_contract", "continuous_intake_capabilities", "conversation_scope", "task_assessment", "feedback_loop", "agent_continuation",
         "dispatch_admission", "task_pool", "task_pool_compact_view", "task_intent", "plugin_task_pool",
-        "antigravity_dispatch_receipt",
+        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress", "claude_progress", "native_dispatch_handoff",
         "task_settlement", "task_graph", "task_graph_init", "task_graph_records",
         "scheduler_boundaries", "workflow_closure", "foundation_qa", "qa_handoff", "qa_rule_routing", "review_target", "plugin_worktree_delivery",
         "worktree_delivery", "design_standards_lifecycle", "production_only_revisions", "light_ui_copy",
@@ -81,10 +82,10 @@ def make_parser():
         description="运行 3.x 的 unittest 验证，无参数时只显示帮助。",
         epilog=("产品分组：plugin、native-config、prototype、plans、packaging。\n"
                 "current：运行上述各组与验证入口自测，用于 PR/push 门禁。\n"
-                "full：发现并运行 tests 根部、五个测试目录及 workflow 已登记子目录中的 test_*.py 模块。\n"
+                "full：发现并运行 tests 根部、五个测试目录及 harness 已登记子目录中的 test_*.py 模块。\n"
                 "节点：tests.[目录.]test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
-                "      bash scripts/test_workflow.sh tests.workflow.task_graph.test_task_graph_init\n"
+                "      bash scripts/test_workflow.sh tests.harness.task_graph.test_task_graph_init\n"
                 "任务池状态默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -103,14 +104,14 @@ def flatten(suite):
 
 
 def discover_modules():
-    # 只枚举已登记目录的直接子文件。先检查父目录，避免沿 workflow 软链进入其子目录。
+    # 只枚举已登记目录的直接子文件。先检查父目录，避免沿 harness 软链进入其子目录。
     root = Path("tests")
     if root.is_symlink():
         return {}
     directories = [root, *(root / name for name in TEST_DIRECTORIES)]
-    workflow = root / "workflow"
-    if not workflow.is_symlink():
-        directories.extend(workflow / name for name in WORKFLOW_DIRECTORIES)
+    harness = root / "harness"
+    if not harness.is_symlink():
+        directories.extend(harness / name for name in HARNESS_DIRECTORIES)
     paths = [
         path
         for directory in directories
@@ -130,6 +131,8 @@ def canonical_target(target, available, aliases, parser):
     if not match:
         parser.error("未知测试组或节点：" + target)
     module_name, case_name, method_name = match.groups()
+    # 命令行保留旧目录名；发现和导入始终使用同一物理目录，带模块域的名字保留作用域。
+    module_name = module_name.replace("tests.workflow.", "tests.harness.", 1)
     if module_name not in available:
         candidates = aliases[module_name]
         if len(candidates) > 1:
@@ -220,9 +223,8 @@ def run_selected(args, parser):
     aliases = defaultdict(list)
     for module_name, basename in available.items():
         aliases["tests." + basename].append(module_name)
-        # 旧 workflow 限定名只在原所属测试目录内解析，其他一级目录的同名模块不参与。
-        if module_name.startswith("tests.workflow."):
-            aliases["tests.workflow." + basename].append(module_name)
+        if module_name.startswith("tests.harness."):
+            aliases["tests.harness." + basename].append(module_name)
 
     selectors = []
     for selector in args.selectors:

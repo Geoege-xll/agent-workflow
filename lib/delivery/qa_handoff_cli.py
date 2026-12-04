@@ -21,30 +21,17 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-try:
-    from lib.delivery.native_handoff import (
-        HOSTS, MAX_HANDOFF_BYTES, NativeHandoffError, decode_handoff_json, extract_native_handoff, read_handoff_json,
-    )
-    from lib.skills.qa_review_policy import METHODS
-    from lib.skills.role_skills import IMPLEMENTER_ROLES
-    from lib.task_graph import TaskGraphError
-    from lib.task_graph_cli import _execute
-    from lib.task_graph_records import digest, read_record
-    from lib.agent_continuation import validate_reference
-    from lib.standard_paths import builtin_source_path, source_domain, canonical_standard_source_path
-    from lib.validate_project_docs import builtin_standard_rule_catalog
-except ImportError:
-    from lib.delivery.native_handoff import (
-        HOSTS, MAX_HANDOFF_BYTES, NativeHandoffError, decode_handoff_json, extract_native_handoff, read_handoff_json,
-    )
-    from lib.skills.qa_review_policy import METHODS
-    from lib.skills.role_skills import IMPLEMENTER_ROLES
-    from lib.task_graph import TaskGraphError
-    from lib.task_graph_cli import _execute
-    from lib.task_graph_records import digest, read_record
-    from lib.agent_continuation import validate_reference
-    from lib.standard_paths import builtin_source_path, source_domain, canonical_standard_source_path
-    from lib.validate_project_docs import builtin_standard_rule_catalog
+from lib.delivery.native_handoff import (
+    HOSTS, MAX_HANDOFF_BYTES, NativeHandoffError, decode_handoff_json, extract_native_handoff, read_handoff_json,
+)
+from lib.skills.qa_review_policy import METHODS
+from lib.skills.role_skills import IMPLEMENTER_ROLES
+from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.cli import _execute
+from lib.harness.task_graph.records import digest, read_record
+from lib.harness.dispatch.continuation import validate_reference
+from lib.documents.standard_paths import builtin_source_path, source_domain, canonical_standard_source_path
+from lib.documents.validate_project_docs import builtin_standard_rule_catalog
 
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -435,7 +422,8 @@ def _validate_scope(review_method: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _validate_standards_coverage(
-    coverage: dict[str, Any], changed_paths: tuple[str, ...], audit_result: str,
+    coverage: dict[str, Any], changed_paths: tuple[str, ...], audit_result: str, *,
+    builtin_catalog: dict | None = None,
 ) -> None:
     """逐条验证规范索引、叶规则、变更路径和证据的闭合关系。
 
@@ -503,7 +491,6 @@ def _validate_standards_coverage(
         coverage["rule_checks"], "standards_policy_coverage.rule_checks"
     )
     rule_checks: dict[str, dict[str, Any]] = {}
-    builtin_catalog = None
     for position, raw_check in enumerate(raw_rule_checks):
         label = f"standards_policy_coverage.rule_checks[{position}]"
         check = _object(raw_check, label)
@@ -542,7 +529,7 @@ def _validate_standards_coverage(
             raise QAHandoffError(f"{label}.severity must be hard or advisory")
         builtin = builtin_source_path(source_path)
         if builtin is not None:
-            # 内置规则的严重性和SHA来自当前运行时，不接受把hard改报advisory的降级。
+            # 默认使用当前运行时。历史恢复只能提供已按原图字节摘要核验的字典。
             try:
                 if builtin_catalog is None:
                     builtin_catalog = builtin_standard_rule_catalog(
@@ -696,7 +683,8 @@ def _validate_standards_coverage(
             )
 
 
-def _current_qa_pack(task_pack_body: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
+def _current_qa_pack(task_pack_body: bytes, *,
+                     builtin_catalog: dict | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """校验原始 QA 包并取得当前 Reviewer 的唯一身份，供生成和校验共用。"""
 
     # 对照真正交给Reviewer的包原字节，而非把回执自报身份或重序列化SHA当权威。
@@ -705,7 +693,7 @@ def _current_qa_pack(task_pack_body: bytes) -> tuple[dict[str, Any], dict[str, A
         pack = decode_handoff_json(task_pack_body)
         if not isinstance(pack, dict) or "task" not in pack:
             raise TaskGraphError("QA requires a self-contained task pack")
-        _execute("validate", pack)
+        _execute("validate", pack, builtin_catalog=builtin_catalog)
         task = pack["task"]
         if task.get("task_type") != "qa" or task.get("role") != "xy-qa":
             raise TaskGraphError("QA task pack requires task_type qa and role xy-qa")
@@ -735,7 +723,17 @@ def validate_qa_handoff(payload: dict[str, Any], task_pack_body: bytes) -> None:
     _validate_receipt(payload, *_current_qa_pack(task_pack_body))
 
 
-def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: dict[str, Any]) -> None:
+def validate_historical_qa_fail(payload: dict[str, Any], task_pack_body: bytes, *,
+                                builtin_catalog: dict | None) -> None:
+    """Apply the original receipt checks with the catalog verified by the recovery operation."""
+    _validate_receipt(payload, *_current_qa_pack(task_pack_body, builtin_catalog=builtin_catalog),
+                      builtin_catalog=builtin_catalog)
+    if payload["audit_result"] != "FAIL":
+        raise QAHandoffError("historical QA reconciliation requires FAIL")
+
+
+def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: dict[str, Any], *,
+                      builtin_catalog: dict | None = None) -> None:
     """校验已绑定原始字节的当前包；只有整份回执通过才可向调用方返回。"""
     if type(payload.get("schema_version")) is not int or payload["schema_version"] != 2:
         raise QAHandoffError("QA schema_version must be integer 2")
@@ -765,7 +763,7 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
         payload.get("standards_policy_coverage"), "standards_policy_coverage"
     )
     # 版本来自已经验证的当前 Task Pack；QA 结果自报路径或字段不能选择另一份核心。
-    _validate_standards_coverage(coverage, changed_paths, audit_result)
+    _validate_standards_coverage(coverage, changed_paths, audit_result, builtin_catalog=builtin_catalog)
     # 身份绑定不能掩盖旧覆盖表：当前包冻结的规范来源同样必须一致。QA可在FAIL中
     # 报告PM漏选的新规则，但PASS不能自报一组当前包根本没有采用的规则或旧来源。
     contract = pack["standards_contract"]
@@ -800,7 +798,8 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
             raise QAHandoffError("FAIL requires actionable review_details or a specific documented mandatory failure")
 
 
-def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any]:
+def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any], *,
+                      builtin_catalog: dict | None = None) -> dict[str, Any]:
     """展开 Reviewer 的明确分组。每个路径的适用规则只输入一次，反向索引生成 affected_paths。"""
     coverage = {key: contract[key] for key in ("index_path", "root", "index_fingerprint")}
     frozen_rules = _frozen_rule_sources(contract)
@@ -833,7 +832,6 @@ def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any]) -> di
         for rule in rules:
             paths_by_rule.setdefault(rule, []).extend(paths)
 
-    builtin_catalog = None
     for i, entry in enumerate(_array(decisions["rule_groups"], "rule_groups")):
         label = f"rule_groups[{i}]"
         group = _details_record(entry, label, {"rule_ids", "disposition", "evidence_refs"}, optional={
@@ -867,7 +865,8 @@ def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any]) -> di
     return coverage
 
 
-def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any]:
+def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference: dict[str, Any], *,
+                     builtin_catalog: dict | None = None) -> dict[str, Any]:
     """将同一 Reviewer 已给出的事实展开，构造过程只派生身份、冻结范围和重复元数据。"""
     _details_record(decisions, "compose", {"task_pack_sha256", "audit_result", "review_method", "skill_evidence",
                                           "review_details", "path_groups", "rule_groups"})
@@ -887,7 +886,8 @@ def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference:
     return {"schema_version": 2, "handoff_ref": reference, "audit_result": decisions["audit_result"],
             "review_method": method, "skill_evidence": decisions["skill_evidence"],
             "review_details": decisions["review_details"],
-            "standards_policy_coverage": _compose_coverage(decisions, pack["standards_contract"])}
+            "standards_policy_coverage": _compose_coverage(decisions, pack["standards_contract"],
+                                                           builtin_catalog=builtin_catalog)}
 
 
 def main() -> int:

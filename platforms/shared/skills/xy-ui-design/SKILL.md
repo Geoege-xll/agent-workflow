@@ -9,17 +9,14 @@ description: "For xy-uiux to design high-fidelity interactive HTML prototypes in
 
 ## Usage Boundaries
 
-相对链接用于已发现的 Skill 内导航。通过插件的 `source_pack.py resource` 定位或以 `helper`
-调用 `lib/documents/context_read.py` 分页时，从已验证的插件包读取，使用包内规范路径，例如
-`platforms/shared/skills/xy-ui-design/references/design-quality.md`。跨 Skill 引用使用目标 Skill
-在 `platforms/shared/skills/` 下的规范路径。
+Relative links navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as `platforms/shared/skills/xy-ui-design/references/design-quality.md`. For another Skill, use its canonical path under `platforms/shared/skills/`.
 
 Follow the current Task Pack, applicable project standards, and the permanent responsibilities of
 `xy-uiux`. Loading this Skill does not grant write authority or change the task level, implementer,
 user's prototype choice, UI-Conformance, approvals, or the single independent QA route. The PM's
 selected `design_mode` determines the applicable stage; preloading does not require every branch.
 
-方案仍待决定时，设计者可按 PM 明确的只读咨询整理选项和既有交互依据，交回 PM 统一提案。在收到含已确认范围及所依赖行为的正式设计任务包后，再动手制作页面。设计交接在原回复中列出 REQ、具体 HTML 与对应状态锚点，交 PM 回填原需求主题。新增权限、失败恢复等行为须先回到 PM。
+While the solution remains undecided, the designer may gather options and evidence of existing interactions under explicit read-only consultation from the PM. Return them to the PM for one proposal. Start making pages only after receiving the formal design Task Pack with confirmed scope and the behavior those pages depend on. In the original design handoff, map REQ items to concrete HTML and corresponding state anchors so the PM can update the original requirements topic. Return new behavior, such as permissions or failure recovery, to the PM first.
 
 - `prototype`: Work only within the currently authorized required-prototype scope and deliver
   stable, build-free, directly openable, high-fidelity interactive HTML. Early wireframes serve only
@@ -31,22 +28,24 @@ selected `design_mode` determines the applicable stage; preloading does not requ
   and applicable professional rules. Do not use this Skill to change design direction, expand
   owned_paths, or restore prototype gates for waived/UI-Conformance work.
 
-## 生产实现与 QA 只读入口
+<a id="生产实现与-qa-只读入口"></a>
 
-生产实现从当前 Writer 包取范围；QA 从 `reviewed_ui_changes` 中的各 Writer 投影或已授权设计规范差异确定验收项。在当前批准依据与项目规范索引中定位对应锚点、规则 ID 和指纹，再核对以下原文的适用条款。沿用已完整读取且仍可用的同版来源。来源访问模式要求全文时仍须读完。
+## Production implementation and read-only QA
 
-- 基线、颜色与 token、平台约束、字体或无障碍，定位[基础规则](references/foundations-rules.md)中的相应标题或 ID。
-- 组件复用、弹窗、分段控件、状态反馈或响应布局，定位[组件与交互规则](references/components-rules.md)中的相应条款。
-- 判断跨页面一致性、内容层级或中断恢复时，从[设计质量](references/design-quality.md)的基线、视觉或组件章节定位相应段落。按实际变更追到状态、调用点和项目设计权威。各类示例不构成规则白名单。
+Production implementation takes its scope from the current Writer pack. QA derives acceptance items from each Writer projection in `reviewed_ui_changes` or the authorized design standards diff. Locate the corresponding anchors, rule IDs and fingerprints in the current approval authority and project standards index. Then check applicable original clauses below. Reuse fully read and available sources of the same version. Complete full-source reads where the access mode requires them.
+
+- For baselines, colors and tokens, platform constraints, typography or accessibility, locate relevant headings or IDs in the [foundation rules](references/foundations-rules.md).
+- For component reuse, dialogs, segmented controls, state feedback or responsive layout, locate applicable [component and interaction rules](references/components-rules.md).
+- For cross-page consistency, content hierarchy or recovery from interruption, locate the relevant baseline, visual or component sections in [design quality](references/design-quality.md). Trace actual changes to states, call sites and project design authority. Examples do not limit applicable rules.
 
 <!-- workflow-contract: references/foundations-rules.md -->
 <!-- workflow-contract: references/components-rules.md -->
 <!-- workflow-contract: references/design-quality.md -->
 
-## 设计 Agent 的创作与交付
+## Design Agent authoring and delivery
 
-`xy-uiux` 按授权模式阅读设计质量中的设计分析、精修、自查及交付条款。需要额外设计方法时按[共享 Skill 选择规则](../xy-workflow/references/skill-selection.md)选用 Impeccable。若仍有具体的图表、表单无障碍、字体、配色或样式问题，可按需[查询一个专题](../xy-workflow/references/skill-selection.md#design-topic-query)。结合适用的基础与组件规则、项目索引的实际链接及相关页面分析，优先使用已批准需求与项目规则，按需核对实际采用的值和映射。
+`xy-uiux` reads the design analysis, refinement, self-check and delivery clauses in design quality for the authorized mode. When additional design methods are needed, select Impeccable under the [shared Skill selection policy](../xy-workflow/references/skill-selection.md). If a specific chart, form accessibility, typography, color or style question remains, [query one topic](../xy-workflow/references/skill-selection.md#design-topic-query) as needed. Combine applicable foundation and component rules, actual links from the project index and analysis of relevant pages. Prioritize approved requirements and project rules and check actual values and mappings when needed.
 
-组织原型页面时使用[原型画布](references/prototype-canvas.md)，并按[静态验证合同](../xy-prototype-verify/SKILL.md)验证具体页。Antigravity 直接交付具体 HTML。Codex 与 Claude Code 按[反馈消费合同](references/prototype-feedback.md)准备受管交付入口。Do not generate, save, attach, or present screenshots. Do not automate prototype browser operations by default. 仅既有验证合同允许的用户明确要求或具体故障诊断例外适用。
+Use the [prototype canvas](references/prototype-canvas.md) to organize prototype pages and verify concrete pages under the [static verification contract](../xy-prototype-verify/SKILL.md). Antigravity delivers concrete HTML directly. Codex and Claude Code prepare a managed delivery entry under the [feedback consumption contract](references/prototype-feedback.md). Do not generate, save, attach, or present screenshots. Do not automate prototype browser operations by default. Apply only the existing verification contract’s exceptions for an explicit user request or diagnosis of a specific failure.
 
 <!-- workflow-contract: references/prototype-canvas.md -->

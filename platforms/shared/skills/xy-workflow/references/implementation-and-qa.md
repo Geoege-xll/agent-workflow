@@ -6,27 +6,58 @@ or QA. Full uses the graph and single independent QA chain below. Light actually
 read-only acceptance contract; local verification cannot be relabeled QA PASS. Independent read-only audits
 stop after delivering conclusions, without creating implementers, BUILD_VERIFIED or another audit of the report.
 
+<a id="修正任务拆分与依赖"></a>
+
+### Correct task splits and dependencies
+
+If a Writer finds that another target can deliver independently through its existing build command, a planned prerequisite has no consumer, or a prerequisite input really is missing, identify the producer, consumer and runnable verification entry in the existing handoff to the PM. The PM updates affected tasks against the approved deliverables. If scope, a material solution or a page changes, handle the affected confirmation first.
+
+- **Correct an omitted split or incorrect order in Full.** Submit `replan` as a separate `--patch` with the existing `task_graph_cli.py update`, using the original record's `--expect-sha256`. Supply `request_id` and a resolvable `source`. In `change_writers`, name an existing pending, unbound Writer ID to replace its `depends_on`, or narrow its `owned_paths` and synchronize `controlled_document_access` and the delivery contracts. In `add_writers`, supply the complete Full Writer task for each omitted deliverable, with a distinct ID, responsibility alias, `DECLARED`, `depends_on` and empty `blocks`. The same update to the original graph generates reverse edges. For example, if current source proves both targets have their own build entry points, remove the incorrect dependency:
+
+  ```json
+  {"replan":{"request_id":"api-switch","source":"package.json#scripts.build:staff → scripts/staff.cjs","change_writers":{"staff":{"depends_on":[]}}}}
+  ```
+
+- **Resume dispatch.** When adding members, use the graph SHA returned by the update to run `pool register` again in the same PM slot. Run `ready` and `qa-ready` against the same original and continue under the [claim rules](dispatch.md#continuous-intake-dispatch). Existing claims retain their reservations. If replanning would alter the original pack for an AGY task already claimed but awaiting instance binding, bind the native creation receipt first, then retry using the latest graph SHA. Independent member corrections can still proceed. For a contract change within the same instance, use `revise`, a complete new pack and `ack_revision`. Dispatch new independent responsibilities to fresh instances. If Light work materially expands, reassess its impact and move to the applicable level. Valid results and evidence from the original pack may still be cited.
+- **Address a QA defect.** Identify the original Writer from the blocking items in the formal FAIL. Address every blocker within the same frozen scope before changing the task scope covered by that evidence. Submit `rework_from_qa` under the [original Writer rework rules](runtime-records.md#writer-qa-rework). The original record reopens only deliverables supported by the corresponding evidence. After the Writer re-verifies, the original Reviewer examines the new scope and reuses valid evidence for unaffected deliverables.
+
 ### Progress and worker reports
 
-- Workers report completion and blockers to PM through an available, authorized parent-reporting
-  channel; long tasks give meaningful milestone updates. Keep updates to completed/current work,
-  blockers and the next step. Do not repeat unchanged status on a fixed timer or create a status log.
-- PM consumes these reports and host completion notifications; while work runs, continue unrelated
-  READY tasks. If waiting is needed, use the host's available notification/wait mechanism and its
-  supported event cursor when applicable; do not repeatedly fetch already-delivered results.
-- If a long task has no useful feedback, PM asks that worker for a brief progress update at a safe
-  work boundary: continue the existing task, do not restart it or repeat operations. Do not keep
-  sending the same unanswered inquiry. A progress-only request does not change scope or authority.
-- Do not read a worker's conversation history or execution logs to check progress unless the user
-  explicitly requests that inspection; then inspect only the requested scope. A timeout or missing
-  report is not permission to inspect history, interrupt work, or start a duplicate worker.
-- Use only capabilities and messaging authority actually available on that host. If non-interrupting
-  messaging is unavailable, wait for the worker's next report/completion; if interim reports are not
-  supported, do not invent them. State the visibility limitation when it affects the user. Do not
-  substitute history polling, forced interruption or configuration changes for missing capabilities.
-- Completion reports include the existing concise handoff and resolvable validation evidence.
-  Receiving and reviewing that delivery/evidence is not progress polling. Self-reported completion
-  never substitutes for build verification, independent QA or validated acceptance.
+- Workers stay quiet by default. Send the PM a real blocker or a permission or scope decision needed
+  to proceed. Also report a material discovery while the PM can still act, for example before an
+  irreversible action, a change to the authorized scope or avoidable rework on a parallel task.
+  State the evidence, impact and action needed. Answer a direct, authorized progress inquiry at a
+  safe work boundary and continue the existing task. Omit routine milestones, repeated status and logs.
+- Return the verified final outcome through the authorized parent channel, with the existing concise
+  handoff, resolvable verification evidence and any incomplete work or verification limits. Preserve
+  the task's applicable build verification, independent QA and validated acceptance requirements.
+- The PM checks the source and native identity against the bound task, current request, scope,
+  revision and authority as each result or blocker arrives. Keep receipt, acceptance and settlement
+  distinct. Verify and accept or settle each eligible result promptly through its existing rules,
+  then reassess capacity and advance newly eligible work. This proceeds as each item is ready,
+  without waiting for a sibling result or a user message. A malformed, unbound, mismatched or
+  stale receipt cannot establish completion or release the reservation; verify or recover it within
+  existing authority and keep unaffected work moving.
+- The PM may explain routing briefly in the current intake discussion. Provide timely user updates
+  during execution when a decision, permission or help is needed, authorized work cannot proceed, or
+  verified new evidence materially changes a current commitment. State the affected scope, what is
+  known and the decision or next action. Keep routine claims, bindings, waits, ordinary results and
+  internally resolved issues in the background. Answer user progress questions using verified facts
+  about the corresponding work. A status inquiry changes no scope or authority.
+- Use the actual user conversation for a needed interim update. If the host cannot show it during
+  execution, give the known outcome and relevant visibility limit in the next supported response.
+  Preserve live work. Use authorized native completion, notification or wait capabilities; if no
+  non-interrupting messaging is available, use the supported completion handoff. Use an available
+  event cursor to avoid fetching already-delivered results. A PM status inquiry is appropriate when
+  information is needed for a current decision or a user's question. Do not repeatedly inquire,
+  poll worker history or execution logs, interrupt the worker, or start a duplicate merely for status.
+  Inspect history only if expressly requested by the user and only for the requested scope.
+- In the final user report, account for every scoped subtask or deliverable, including completed,
+  blocked or incomplete work. Give the verified outcomes and their evidence or limits, and state
+  any remaining risk or user action. Include ordinary results handled in the background.
+- Use [the existing PM task pool](runtime-records.md#recover-pm-batch-reports) to freeze the results
+  selected for a user-facing batch. Recover pending report state there after compaction,
+  independently of task settlement and host capacity.
 
 At prototype stage, the design Agent performs three self-checks and the user gives final confirmation;
 there is no independent prototype QA. Unified QA below still reviews production functionality, applicable
@@ -44,8 +75,9 @@ For successful `read_only`/`evidence` delivery, apply WORKFLOW's `Result-task se
 record `update` exclusive `settle` operation in [runtime records](runtime-records.md#result-task-settlement).
 Accept current-scope results and native completion first, then atomically record RESULT_VERIFIED/evidence
 and optional retirement. Never leave accepted completed result tasks RUNNING merely because close is absent.
-Unknown/running/old-scope results retain occupancy. This adds no build or implementation QA to standalone
-audits and does not change the Writer/QA loop below. Native open-thread capacity remains separately observed.
+Unknown/running/old-scope results retain occupancy. After valid settlement, reassess waiting independent
+audit streams against actual native capacity and claim the next eligible stream when a slot is available.
+This adds no build or implementation QA to standalone audits and does not change the Writer/QA loop below.
 
 The graph, qa-ready and mandatory QA steps below apply to Full. Light uses only actually applicable
 verification, handoff and audit branches. Both levels follow WORKFLOW's `agent-instance-lifecycle` for
@@ -92,9 +124,9 @@ instance identity, context and closure boundaries, without a separate pool.
    cannot authorize closeout or worktree delivery. Both checkpoints share the existing recovery limits. That same reviewer tries
    `host-native-review`, then one `installed-code-review-skill` proven installed and capable, then
    `internal-xy-qa-procedure`, moving forward only on technical unavailability. The allowed
-   Superpowers option is only its installed `requesting-code-review/code-reviewer.md` prompt;
-   Grill Me remains requirements-only. Findings or `FAIL` never switch review method or reviewer.
-   PM 与同一 Reviewer 共用[核对原生审查目标](../../xy-qa-review/references/inputs.md#核对原生审查目标)的范围与诊断。收到范围吻合的原生结果后，Reviewer 核实发现并补齐项目验收，PM 复核其回执，无需再派通用代码审查。Do not wait for unrelated project work.
+   Superpowers option is only its installed `requesting-code-review/code-reviewer.md` prompt.
+   Findings or `FAIL` never switch review method or reviewer.
+   The PM and the same Reviewer use the shared scope and diagnostics for [checking the native review target](../../xy-qa-review/references/inputs.md#verify-the-native-review-target). On receiving a native result matching that scope, the Reviewer verifies findings and completes project acceptance. The PM checks its receipt. Do not dispatch another general code review or wait for unrelated project work.
    QA receives the approved contract, applicable concrete page links/fingerprints, diff, current self-contained
    schema 2 QA pack and necessary approval/standards authority, without full sibling tasks or conversations.
    The same project/request may declare only one QA task, including failed, passed and retired history;
@@ -118,7 +150,7 @@ instance identity, context and closure boundaries, without a separate pool.
    full file and return its audit result and original location. Use the command's exit status and
    summary for the PM handoff; open the actual findings, paths, rules and evidence needed to
    substantiate the decision. Exit 0 means valid format and binding, including valid FAIL.
-   PM 在原交接保留 Reviewer [每批已核实的证据和待查项](../../xy-qa-review/references/inputs.md#分批取证)。同一授权调用支持结构化结果时使用[原生提取](../../xy-qa-review/references/inputs.md#原生结构化交接)；普通后台 Reviewer 只能用消息交接时，核实原实例和最终判定，按[固定回执构造](../../xy-qa-review/references/inputs.md#固定回执构造)生成候选文件。PM 核实实际运行、证据与最终判定后才可接纳 PASS。
+   In the existing handoff, the PM retains the Reviewer's [verified evidence and open items for each batch](../../xy-qa-review/references/inputs.md#gather-evidence-in-batches). Where the same authorized invocation supports structured results, use [native extraction](../../xy-qa-review/references/inputs.md#native-structured-handoff). If an ordinary background Reviewer can hand off only by message, verify the original instance and final verdict, then [construct the fixed receipt](../../xy-qa-review/references/inputs.md#fixed-receipt-construction) to produce a candidate file. The PM can accept PASS only after verifying actual execution, evidence and the final verdict.
    Isolated work also requires the pinned integration verification described in
    [worktree delivery](worktree-delivery.md); QA reviews the composed result, not separate branch PASSes.
    For a required prototype, deterministic validation may read the complete dependency bytes and
@@ -160,7 +192,7 @@ local artifacts. Return distilled evidence and resolvable references to the PM.
 
 ## Native bug-fix route
 
-Clear, reproducible Light bugs use `native_bug_fix` without Grill Me. A clear Full bug proceeds
+Clear, reproducible Light bugs use `native_bug_fix` directly. A clear Full bug proceeds
 to `xy-plan` using the known symptom, expected result, environment, reproduction, impact and
 acceptance evidence.
 

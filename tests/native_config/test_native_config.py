@@ -16,8 +16,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from native_config import ModelService, codex_models, storage
+from native_config import ModelService, storage
 from native_config.contracts import ConflictError
+from native_config.models import antigravity, catalog, codex
 from tests.native_config.test_native_inventory import claude_plugin, write_agent
 
 
@@ -802,7 +803,7 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertIn(b'model: "pro"', path.read_bytes())
 
     def test_official_model_list_preserves_returned_ultra_and_future_safe_effort_metadata(self):
-        models, cursor = codex_models._models({"data": [{"id": "opaque-id", "model": "future-model", "displayName": "Future",
+        models, cursor = codex._models({"data": [{"id": "opaque-id", "model": "future-model", "displayName": "Future",
                                                         "supportedReasoningEfforts": [{"reasoningEffort": "ultra"}, {"reasoningEffort": "nextlevel"}],
                                                         "defaultReasoningEffort": "ultra"}], "nextCursor": None})
         self.assertIsNone(cursor)
@@ -821,8 +822,8 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertEqual([(row["id"], row["label"]) for row in result["models"]], [("visible", "Readable Model")])
         self.assertEqual(result["models"][0]["efforts"], ["ultra", "nextlevel"])
         config.write_text('model_catalog_json=""\n')
-        native = codex_models.NativeModels((codex_models.NativeModel("native", "Native", ("high",), "high"),))
-        with patch.object(codex_models, "query", return_value=native):
+        native = codex.NativeModels((codex.NativeModel("native", "Native", ("high",), "high"),))
+        with patch.object(codex, "query", return_value=native):
             result = self.service.catalog("codex")
         self.assertEqual(result["models"][0]["id"], "native")
 
@@ -833,7 +834,7 @@ class NativeConfigServiceTest(unittest.TestCase):
         config.write_text('model_provider="first"\n')
         auth = directory / "auth.json"
         auth.write_text("do-not-read-credentials")
-        native = codex_models.NativeModels((codex_models.NativeModel("observed", "Observed", ("high",), "high"),))
+        native = codex.NativeModels((codex.NativeModel("observed", "Observed", ("high",), "high"),))
         original_read = storage.read
         def forbid_auth(path):
             self.assertNotEqual(path, auth, "auth body must never be read")
@@ -841,11 +842,11 @@ class NativeConfigServiceTest(unittest.TestCase):
         def change_provider(*_args):
             config.write_text('model_provider="second"\n')
             return native
-        with patch.object(storage, "read", side_effect=forbid_auth), patch.object(codex_models, "query", side_effect=change_provider):
+        with patch.object(storage, "read", side_effect=forbid_auth), patch.object(codex, "query", side_effect=change_provider):
             discarded = self.service.catalog("codex")
         self.assertEqual(discarded["status"], "failed")
         self.assertEqual(discarded["models"], [])
-        with patch.object(codex_models, "query", return_value=native):
+        with patch.object(codex, "query", return_value=native):
             self.assertEqual(self.service.catalog("codex")["status"], "ready")
         context = self.context()
         plan = self.service.preview({"host": "codex", "revision": context["revision"],
@@ -857,10 +858,9 @@ class NativeConfigServiceTest(unittest.TestCase):
             self.service.preview({"host": "codex", "revision": self.context()["revision"],
                                   "dispatch_preferences": {"edits": {"*": {"model": "observed", "effort": "high"}}}})
         # 可执行文件身份同样参与失效，不依赖路径字符串是否变化。
-        from native_config import catalog
         binary = self.root / "codex-fixture"
         binary.write_text("binary-one")
-        with patch.object(codex_models, "executable", return_value=str(binary)):
+        with patch.object(codex, "executable", return_value=str(binary)):
             first = catalog.source_stamp(directory, None, self.service.environment)
             binary.write_text("binary-two")
             self.assertNotEqual(first, catalog.source_stamp(directory, None, self.service.environment))
@@ -875,7 +875,7 @@ class NativeConfigServiceTest(unittest.TestCase):
             self.assertNotEqual(path, auth)
             return real_read(path)
         with patch.object(storage, "read", side_effect=forbid_credentials), \
-                patch.object(codex_models, "query", side_effect=AssertionError("context must not query a native CLI")):
+                patch.object(codex, "query", side_effect=AssertionError("context must not query a native CLI")):
             first = self.context()
             self.service.environment["OPENAI_BASE_URL"] = "https://provider-fixture.invalid"
             provider_changed = self.context()
@@ -886,7 +886,6 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertNotEqual(first["catalog_source_stamp"], provider_changed["catalog_source_stamp"])
         self.assertNotEqual(provider_changed["catalog_source_stamp"], identity_changed["catalog_source_stamp"])
         self.assertRegex(identity_changed["catalog_source_stamp"], r"^[0-9a-f]{64}$")
-        from native_config import catalog
         self.assertEqual(identity_changed["catalog_source_stamp"], catalog.source_stamp(directory, None, self.service.environment))
 
     def test_context_unavailable_catalog_source_is_null_without_disabling_preferences(self):
@@ -903,7 +902,7 @@ class NativeConfigServiceTest(unittest.TestCase):
         external = self.root / "unsafe-model-source"
         external.write_text("must-not-be-read")
         explicit.symlink_to(external)
-        with patch.object(codex_models, "query", side_effect=AssertionError("context must not query a native CLI")):
+        with patch.object(codex, "query", side_effect=AssertionError("context must not query a native CLI")):
             unavailable = self.context()
         self.assertEqual(first["revision"], unavailable["revision"])
         self.assertIsNone(unavailable["catalog_source_stamp"])
@@ -924,18 +923,17 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertEqual(saved["context"]["dispatch_preferences"]["targets"][0]["effective"], {"model": "manual-unverified"})
 
     def test_catalog_final_stamp_window_rejects_new_identity_on_old_models(self):
-        from native_config import catalog
         directory = self.home / ".codex"
         directory.mkdir()
         config = directory / "config.toml"
         config.write_text('model_provider="first"\n')
-        native = codex_models.NativeModels((codex_models.NativeModel("old-account-model", "Old", ("high",), "high"),))
+        native = codex.NativeModels((codex.NativeModel("old-account-model", "Old", ("high",), "high"),))
         original = catalog.source_stamp
         def switch_at_binding(*args, **kwargs):
             if kwargs.get("include_cache", True):
                 config.write_text('model_provider="new-account"\n')
             return original(*args, **kwargs)
-        with patch.object(codex_models, "query", return_value=native), patch.object(catalog, "source_stamp", side_effect=switch_at_binding):
+        with patch.object(codex, "query", return_value=native), patch.object(catalog, "source_stamp", side_effect=switch_at_binding):
             result = self.service.catalog("codex")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["models"], [])
@@ -946,14 +944,13 @@ class NativeConfigServiceTest(unittest.TestCase):
         directory.mkdir()
         cache = directory / "models_cache.json"
         cache.write_text(json.dumps({"identity": "old", "models": [{"id": "untrusted-cache-only"}]}))
-        native = codex_models.NativeModels((codex_models.NativeModel("official", "Official", ("high",), "high"),))
+        native = codex.NativeModels((codex.NativeModel("official", "Official", ("high",), "high"),))
         def refresh(*_args):
             cache.write_text(json.dumps({"identity": "new"}))
             return native
-        with patch.object(codex_models, "query", side_effect=refresh):
+        with patch.object(codex, "query", side_effect=refresh):
             found = self.service.catalog("codex")
         self.assertEqual([row["id"] for row in found["models"]], ["official"])
-        from native_config import catalog
         self.assertEqual(found["source_stamp"], catalog.source_stamp(directory, None, self.service.environment))
         cache.write_text(json.dumps({"identity": "another-account"}))
         self.assertNotEqual(found["source_stamp"], catalog.source_stamp(directory, None, self.service.environment))
@@ -978,21 +975,19 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertEqual(by_id["menu-id"]["usage"], "native_definition_only")
 
     def test_agy_known_text_protocol_session_scope_and_invalid_mixed_output(self):
-        from native_config import agy_models
         body = b"gemini-4-argon-medium Gemini 4 Argon (Medium)\nclaude-opus-5-5-low Claude Opus 5.5 (Low)\n"
-        parsed = agy_models.parse_output(body)
+        parsed = antigravity.parse_output(body)
         self.assertEqual(parsed[0]["label"], "Gemini 4 Argon (Medium)")
         self.assertTrue(all(row["usage"] == "session_only" for row in parsed))
         for value in (b"", body + b"Warning: internal diagnostic\n", b"bad/id Label\n"):
             with self.assertRaises(ValueError):
-                agy_models.parse_output(value)
-        with patch.object(agy_models, "query", return_value={"status": "ready", "models": parsed, "notes": []}):
+                antigravity.parse_output(value)
+        with patch.object(antigravity, "query", return_value={"status": "ready", "models": parsed, "notes": []}):
             result = self.service.catalog("antigravity")
         self.assertEqual([row["id"] for row in result["subagent_models"]], ["inherit", "flash", "pro"])
         self.assertTrue(all(row["usage"] == "session_only" for row in result["models"]))
 
     def test_agy_real_fixture_cli_bounded_output_timeout_and_process_cleanup(self):
-        from native_config import agy_models
         binary = self.root / "agy-fixture"
         marker = self.root / "agy-pid"
         binary.write_text("#!" + sys.executable + "\n" +
@@ -1004,11 +999,11 @@ class NativeConfigServiceTest(unittest.TestCase):
             "print('gemini-4-argon-medium Gemini 4 Argon (Medium)' if mode=='normal' else 'x'*2048,flush=True)\n")
         binary.chmod(0o700)
         env = {**self.service.environment, "AGY_PID": str(marker)}
-        normal = agy_models.query(str(binary), self.root, env)
+        normal = antigravity.query(str(binary), self.root, env)
         self.assertEqual(normal["status"], "ready")
         for mode in ("slow", "large"):
-            with patch.object(agy_models, "TIMEOUT_SECONDS", 0.15), patch.object(agy_models, "MAX_OUTPUT_BYTES", 512):
-                failed = agy_models.query(str(binary), self.root, {**env, "AGY_MODE": mode})
+            with patch.object(antigravity, "TIMEOUT_SECONDS", 0.15), patch.object(antigravity, "MAX_OUTPUT_BYTES", 512):
+                failed = antigravity.query(str(binary), self.root, {**env, "AGY_MODE": mode})
             self.assertEqual(failed["status"], "failed")
             pid = int(marker.read_text())
             with self.assertRaises(ProcessLookupError):

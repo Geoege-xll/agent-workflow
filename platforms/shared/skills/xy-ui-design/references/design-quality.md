@@ -19,10 +19,7 @@ and dimensions; business and mental models also remain project-specific.
   baseline, color and scale token sources, reusable components, and allowed variants. If a baseline
   is missing, propose only the candidate values needed by this task and adopt them through the existing
   confirmation process; template defaults and search results are not approved project facts.
-- Web、桌面、原生 App 和小程序按受影响的运行端核对跨页面一致性。先找到项目已批准的规则，再追到实际使用的
-  语义设计变量（token）与组件变体。有同类消费者时，选至少一个相关页面进行对照，比较同一语义的组件来源、
-  变量映射和适用状态。以 [组件规则](components-rules.md) 判断差异，已有页面的用法可提供实现证据，采用频率
-  不能作为批准依据。
+- Check cross-page consistency on each affected Web, desktop, native app or Mini Program runtime. Locate the project’s approved rule and trace it to the actual semantic design tokens and component variants. Where similar consumers exist, compare at least one relevant page for component source, token mapping and applicable states with the same meaning. Use the [component rules](components-rules.md) to judge differences. Existing pages provide implementation evidence. Frequency of use does not establish approval.
 - Organize content and action priorities first: make the main task discoverable, critical information
   scannable, and secondary explanations expandable as needed. Refine the structure with representative
   copy and data lengths close to actual tasks, rather than filling content gaps with repeated
@@ -59,13 +56,8 @@ and dimensions; business and mental models also remain project-specific.
   actions provide clear feedback and an understandable next step; failure, cancellation, and
   incompletion must not appear successful. Update demonstrable interactions together with the in-page
   contract; drawing controls that merely look operable is insufficient.
-- 按当前需求走查关键流程遇到中断之后如何继续。按实际入口核对返回、取消、失败恢复、重试与完成反馈，
-  让用户知道发生了什么、保留了哪些进度、下一步可做什么。依据已批准的产品语义决定返回时恢复的输入、
-  筛选、滚动位置或当前步骤，以及取消或完成时清理的临时状态。结合实际失败原因提供可执行的下一步，
-  例如就地修正校验错误，或在提交结果未明时先查结果。反馈的内容和形式跟随当前任务及运行端。
-- UI Agent 只在页内「开发说明」补充已经确认、操作原型后仍无法确定的行为。比如可见的重试按钮无需复述，
-  但上次提交是否已受理、保留哪些输入及允许重试的条件，可按已确认规则说明或链接原需求章节；
-  暂无补充时留空，未决事项交 PM。
+- Walk through resumption after an interruption in each critical flow affected by the requirements. Check real entry points for Back, cancellation, failure recovery, retry and completion feedback. Show the user what happened, what progress was kept and what they can do next. Use approved product semantics to decide which inputs, filters, scroll positions or current steps to restore on return and which temporary state to clear on cancellation or completion. Offer a feasible next action for the actual failure, such as correcting a validation error in place or checking an unknown submission outcome before retrying. Match feedback content and form to the task and runtime.
+- In the in-page “开发说明”, the UI Agent adds only confirmed behavior that operating the prototype cannot reveal. A visible retry button needs no explanation, but notes may explain or link to the original requirements on whether the earlier submission was accepted, which inputs survive and when retry is allowed. Leave notes empty when no clarification is needed and return undecided matters to the PM.
 - Clarify navigation destinations, back behavior, dialog exits and focus, form validation, and
   segmented-selection/panel-switching semantics. Handle touch, keyboard, accessible names, visible
   focus, foreground/background contrast, and states that do not rely solely on color for the target
@@ -126,7 +118,7 @@ files, new states, or default browser/screenshot steps. The PM checks the curren
 basis without repeating valid static checks; unified functional QA after production implementation
 continues through the original route.
 
-## 设计 Agent 的交付
+## Design Agent delivery
 
 For `prototype`, the design Agent self-checks requirement coverage, standards conformance, and
 delivery consistency, reusing `xy-prototype-verify` static verification and the in-page developer notes. Hand off results through the existing `static_checks`, `blocking_findings`, and `result`;
@@ -144,8 +136,7 @@ keep any existing HTML as historical material without requiring an update.
 The design Agent does not edit the PM's source or create a mapping report; this association does not
 change the prototype page, dependency fingerprint, or visual-approval contract.
 
-Antigravity 在静态验证通过后交付各具体 HTML 的绝对路径或 file URI。Codex 与 Claude Code 按[反馈消费合同](prototype-feedback.md)的当前交付入口先执行 `prepare-delivery`，再以同一范围执行 `open`，交付返回的各具体 HTML 的 file URI。需要批注或消费评审反馈时，按需读取该合同其余适用条款，复核来源修订后仅将有效意见交回原设计 Agent。
-交付、批注和反馈沿用当前请求的需求、实质方案及页面确认规则。
+After static verification, Antigravity delivers the absolute path or file URI for each concrete HTML page. Codex and Claude Code first run `prepare-delivery` under the [feedback consumption contract](prototype-feedback.md), then `open` with the same scope and deliver the returned file URIs for the concrete pages. For annotations or feedback consumption, read other applicable clauses on demand, verify source revision and return only valid feedback to the original design Agent. Delivery, annotations and feedback follow the current request’s requirements, material solution and page confirmation rules.
 
 For `standards_only`, return rule differences, their basis, applicability, and existing document
 validation results. Distinguish candidates, adopted rules, and completed production migration; do not
@@ -166,10 +157,8 @@ Sources support checks as needed; network access is not required for every task.
   locked Markdown and relevant references through the shared skill-selection contract. The canonical
   vendor directory includes the Apache-2.0 LICENSE and NOTICE.md. The existing design role, project
   standards and static prototype checks govern their application.
-- 跨页面一致性参考 wg-skills 的取证方法，用项目基线解释同语义组件之间的差异。固定提交附 Apache-2.0 许可。
-  [frontend-style-harmonizer](https://github.com/jiushiwon/wg-skills/blob/ff6680f4a722a057e00c54a2abde6d574f582bd7/frontend/frontend-style-harmonizer-skill/SKILL.md) · [许可证](https://github.com/jiushiwon/wg-skills/blob/ff6680f4a722a057e00c54a2abde6d574f582bd7/LICENSE)
-- 流程反馈参考 mobile-app-ui-design 按任务阶段给出状态和后续动作的思路。固定提交的 README 标注 MIT，
-  该提交缺少独立许可文件，仅参考理念。[Smart Patterns](https://github.com/ceorkm/mobile-app-ui-design/blob/0ad61f025fc647417d4b8fb0ca786cb493c5156a/SKILL.md#smart-patterns-to-apply)
+- Cross-page consistency draws on the wg-skills evidence method of using project baselines to explain differences between components with the same meaning. The pinned commit includes Apache-2.0. [frontend-style-harmonizer](https://github.com/jiushiwon/wg-skills/blob/ff6680f4a722a057e00c54a2abde6d574f582bd7/frontend/frontend-style-harmonizer-skill/SKILL.md) · [License](https://github.com/jiushiwon/wg-skills/blob/ff6680f4a722a057e00c54a2abde6d574f582bd7/LICENSE)
+- Flow feedback draws only on mobile-app-ui-design’s idea of showing status and next actions for the current task stage. The pinned README states MIT, but that commit lacks a separate license file. [Smart Patterns](https://github.com/ceorkm/mobile-app-ui-design/blob/0ad61f025fc647417d4b8fb0ca786cb493c5156a/SKILL.md#smart-patterns-to-apply)
 
 If substantive source code or text is copied in the future, first preserve the required notices and
 license materials under the applicable license; these references grant no additional rights to use

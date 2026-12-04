@@ -16,9 +16,6 @@ from lib.documents.prototype_targets import (canonical_target, validate_source_t
     MAX_TEXT_LENGTH, MAX_ID_LENGTH, MAX_INTERFACE_REFS, MAX_INTERFACE_LENGTH,
     ITEM_FIELDS, OPTIONAL_ITEM_FIELDS)
 
-from lib.documents import validate_prototype_workspace as workspace
-
-
 MARKDOWN_PAYLOAD_HEADING = "## Agent Workflow Feedback Payload"
 NOTICE = "本结果仅为用户修订输入；当前文字是浏览器摘录，建议文字是修改提案，没有可信已批准基线。不会自动修改文件或授予批准。"
 

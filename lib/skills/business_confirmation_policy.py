@@ -11,8 +11,8 @@ if not __package__:
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 
 import json
+import os
 import re
-from lib.platform_fs import os
 import stat
 import sys
 from pathlib import Path
@@ -20,7 +20,7 @@ from typing import Iterable
 
 # 直接脚本由上方可信 __file__ 引导到核心根，包模式则沿用调用方已选定的固定核心。
 from lib.skills.skill_contracts import expand_skill_contract, verification_scope_errors
-from lib.task_graph import SOLUTION_GATE_RE
+from lib.harness.task_graph.model import SOLUTION_GATE_RE
 
 
 # 只有 WORKFLOW 声明这张适用条件表。schema 和全局约束链接同一节；
@@ -54,10 +54,12 @@ HOST_INTEGRATIONS = {
     host: f"platforms/{host}/references/pm-integration.md"
     for host in ("codex", "claude", "antigravity")
 }
+ANTIGRAVITY_CONTEXT_SOURCE = "platforms/antigravity/plugin-context.md"
+ANTIGRAVITY_CONTEXT_TARGET = "plugins/antigravity/plugin-context.md"
 HOST_SOURCES = {
     "codex": ("plugins/plugin-context.md", HOST_INTEGRATIONS["codex"], "platforms/codex/WORKER_CONSTRAINTS.md"),
     "claude": ("plugins/plugin-context.md", HOST_INTEGRATIONS["claude"]),
-    "antigravity": ("plugins/antigravity/plugin-context.md", HOST_INTEGRATIONS["antigravity"]),
+    "antigravity": (ANTIGRAVITY_CONTEXT_SOURCE, HOST_INTEGRATIONS["antigravity"]),
 }
 HOST_SOURCES["all"] = tuple(dict.fromkeys(path for paths in HOST_SOURCES.values() for path in paths))
 
@@ -648,6 +650,9 @@ def validate_business_confirmation_pack(pack: Path, host: str) -> list[str]:
     errors: list[str] = []
     sources: list[tuple[Path, str]] = []
     for relative in (*COMMON_SOURCES, *HOST_SOURCES[host]):
+        # 成品中的主会话和角色仍指向既有安装路径；源码检查则读取 platforms 中的原稿。
+        if relative == ANTIGRAVITY_CONTEXT_SOURCE and (pack / "workflow-sources.json").is_file():
+            relative = ANTIGRAVITY_CONTEXT_TARGET
         path = pack / relative
         try:
             body = read_instruction_contract(pack, relative)

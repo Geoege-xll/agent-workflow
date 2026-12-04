@@ -1,12 +1,12 @@
-新页面或新流程，先核对本次目标与验收，再从同一需求主题取得影响原型的已确认方案，包括角色、状态转移、权限、失败提示与恢复。只向 `xy-uiux` 交付已就绪的范围；尚有实质分歧时由 PM 先取得对应决定，原型用于呈现和检验已定行为。仅原型同样遵守这一顺序，最后停在设计交付。详见[当前请求的确认](requirements-confirmation.md)。
+For a new page or flow, check this request's goal and acceptance first. Take confirmed decisions affecting the prototype from the same requirements topic, including roles, state transitions, permissions, failure messages and recovery. Hand only ready scope to `xy-uiux`. If a material choice remains open, the PM obtains the decision first. Use the prototype to present and test settled behavior. Follow the same order for prototype-only work and stop at design delivery. See [confirming the current request](requirements-confirmation.md).
 
-设计交接时，PM 按[任务池派发](dispatch.md#continuous-intake-dispatch)逐个领取已就绪的独立原型任务，并将每个任务绑定到宿主实际创建的 `xy-uiux` 实例。若任务需要新建具体页，PM 在派发前从当前已验证物理插件执行固定模板准备：
+At design handoff, the PM [claims each ready independent prototype task](dispatch.md#continuous-intake-dispatch) and binds it to the `xy-uiux` instance actually created by the host. If the task needs a new concrete page, the PM runs the pinned template preparation entry from the currently verified physical plugin before dispatch:
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" prototype-templates provision
 ```
 
-入口仅发布该包的官方 HTML／CSS，已有同版同字节资源经验证后复用。设计者在实际宿主按[具体原稿合同](../../xy-ui-design/references/prototype-canvas.md)独立定位并消费同版模板。
+The entry publishes only the package's official HTML/CSS and reuses existing resources once it verifies the same version and bytes. On the actual host, the designer independently locates and uses that version of the template under the [concrete prototype contract](../../xy-ui-design/references/prototype-canvas.md).
 
 - Ordinary low-risk Light UI copy uses production_ui with existing UI-Conformance, zero design delta,
   real resolved/frozen authority and engineering/design standards. Retain minimum verification and
@@ -59,9 +59,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 - Required-prototype work in existing or second-development projects without an approved design baseline first runs
   an `xy-uiux` current-product audit. Record `baseline_ready`; do not ask for another
   business confirmation.
-- PM 在基线任务包中授权 `project.yaml` → `docs.standards_root/prototype` 及需要维护的准确
-  `docs.standards_root/DESIGN_*.md` 叶子，并将 `xy-ui-design` 列入 `required_skills`。
-  额外设计方法按[共享 Skill 选择规则](skill-selection.md)选用。
+- In the baseline Task Pack, the PM authorizes `docs.standards_root/prototype` as configured in `project.yaml` and the exact `docs.standards_root/DESIGN_*.md` leaves requiring maintenance. Include `xy-ui-design` in `required_skills`. Select additional design methods under the [shared Skill selection policy](skill-selection.md).
 - With `prototype_policy: required`, `UI-Patch`: targeted artifact or fragment, then `prototype_verified` and
   `visual_review_ready`.
 - With `prototype_policy: required`, `UI-Page` and `UI-Flow`: automatic `ia_ready`, prototype work, then explicit
@@ -83,7 +81,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   contradictory, or fingerprints mismatch. The PM does not supplement missing browser evidence,
   repeat completed static verification, or create a new confirmation gate.
 - The active concrete page and its in-page developer notes are the design evidence.
-  Antigravity 使用静态验证通过的具体原稿。Codex 与 Claude Code 先显式 prepare-delivery 准备受管入口，再由 open 验证准备并返回具体页 file URI delivery_url／delivery_urls，共用画布与评审读取同一物理原稿。新项目不生成导航 index；旧 index 登记仅适用于历史分支，不能替代具体页证据。
+  On Antigravity, use the concrete original that passed static verification. On Codex and Claude Code, explicitly run prepare-delivery to prepare the managed entry, then open to verify it and return the concrete-page file URI in delivery_url/delivery_urls. Canvas and review read the same physical original. Do not generate a navigation index for a new project. An existing index registration applies only to the historical branch and cannot replace concrete-page evidence.
 - For `UI-Patch`, `UI-Page`, or `UI-Flow` with `prototype_policy: required`, at `visual_review_ready`, ask once for
   `visual_approved` bound to the concrete changed pages,
   changed scope, declared operation sequence, and verified page dependency fingerprints. Reopen
@@ -92,7 +90,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   not by itself require another user confirmation. Carry non-material changes forward only under
   WORKFLOW's scoped old/new-delta review, retained user approval and verified fingerprint rule.
 - The PM MUST provide a direct link to each concrete changed page.
-- Antigravity 直接交付具体页的绝对路径或 file URI，附变更范围和操作步骤供用户确认，使用静态验证所得依赖指纹。Codex 与 Claude Code 提供已 prepare-delivery 且 open 验证过的具体页 file URI delivery_url；file 壳仅用无秘密绑定在 noopener 新标签页引导同页 HTTP 评审，不持有控制 token；失效提示重跑显式准备／open，不猜端口或冷启动。
+- On Antigravity, deliver the concrete page by absolute path or file URI, with the changed scope and steps for the user to confirm. Use the dependency fingerprint from static verification. On Codex and Claude Code, supply the concrete-page file URI delivery_url prepared by prepare-delivery and verified by open. The file shell uses a non-secret binding only to open an HTTP review of the same page in a noopener tab. It holds no control token. If it expires, instruct the user to rerun explicit preparation and open. Do not guess a port or cold-start the service.
 - The visual-confirmation workflow MUST NOT generate, persist, attach, or present screenshots.
 - Approval remains in workflow task state. Do not create companion design, mapping, or baseline
   Markdown; a Manifest; a screenshot directory; or a companion approval file.
@@ -115,20 +113,22 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   production, paid, external-mutation, or privileged operations and retain their separate authorization.
 
 
-## 登记具体页的视觉批准
+<a id="登记具体页的视觉批准"></a>
 
-PM 核实同请求的原型 Writer 已交付，完成 `prototype_verified`、`visual_review_ready`，取得用户对具体页、范围和交互的明确答复后，以当前图 SHA 使用一次独立的 `approve_visuals` 补丁。以下字符串占位符需替换为本轮真实值。
+## Record visual approval for concrete pages
+
+Check that the prototype Writer for the same request has delivered, that `prototype_verified` and `visual_review_ready` are complete, and that the user has explicitly answered for the concrete pages, scope and interactions. The PM then submits one separate `approve_visuals` patch using the current graph SHA. Replace the string placeholders below with actual values from this round.
 
 ```json
 {
   "approve_visuals": [{
     "request_id": "checkout",
     "task_id": "web",
-    "requirements_fingerprint": "<当前已确认需求的 64 位小写 SHA-256>",
+    "requirements_fingerprint": "<64 lowercase hexadecimal digits of the approved requirements SHA-256>",
     "authority_id": "settings",
     "path": "docs/standards/prototype/settings.html",
-    "previous_fingerprint": "<图中本页当前 content_fingerprint>",
-    "dependency_fingerprint": "<本次已经验证的页面依赖指纹>",
+    "previous_fingerprint": "<current content_fingerprint of this page in the graph>",
+    "dependency_fingerprint": "<verified dependency fingerprint for this page>",
     "approval_ref": "user:checkout/settings-review",
     "changed_scope": ["保存设置时的确认范围"],
     "interactions": ["打开确认框，取消后返回设置页"]
@@ -140,9 +140,9 @@ PM 核实同请求的原型 Writer 已交付，完成 `prototype_verified`、`vi
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <project-root> lib/task_graph_cli.py update --root <project-root> --input <graph.json> --expect-sha256 <current-graph-sha256> --patch -
 ```
 
-补丁可从标准输入提供。工具核对请求、任务、需求指纹、页面 ID 和物理路径，检查该页所属原型任务及其前置，静态重算页面和本地依赖的指纹。旧图版本、旧页面绑定、实物变化或证据未就绪会拒绝写入。成功时，在同一图更新受影响 Writer 的页面权威、门值和带用户来源的批准记录。其他工作仍依据各自的当前前置执行。
+Supply the patch on standard input if desired. The tool checks the request, task, requirements fingerprint, page ID and physical path, inspects the prototype task owning the page and its prerequisites, and statically recomputes the fingerprint of the page and its local dependencies. A stale graph, obsolete page binding, changed artifact or missing evidence rejects the write. On success, the same graph update records the affected Writers' page authority and gate values and the approval record with the user's source. Other tasks continue under their own current prerequisites.
 
-首次登记使用图里现有的页面指纹作为 `previous_fingerprint`。页面返工时，PM 先协调已在执行的 Writer，再通过普通状态更新将受影响任务退回待执行。修改真实页面或依赖并重新验证后，按其实际变化核对用户对本次版本的授权，用原绑定与新指纹提交同一操作。已登记的页面若在批准后发生字节变化，原型即使重新交付，关联 Writer 的就绪、正式导出和新交付登记仍会等到页面指纹与获准范围再次匹配。无变化的已受理批准使用当前图及页面指纹重交可保持幂等。
+For first registration, use the page fingerprint currently in the graph as `previous_fingerprint`. For rework, the PM first coordinates with active Writers and uses an ordinary status update to return affected tasks to pending. After changing and re-verifying the actual page or dependencies, check the user's authorization for this version against what changed. Submit the same operation with the original binding and new fingerprint. If a registered page's bytes change after approval, redelivering the prototype alone does not release associated Writers for readiness, formal export or new delivery registration. The page fingerprint and approved scope must match again. Resubmitting an unchanged accepted approval with the current graph and page fingerprints is idempotent.
 
 
-使用 Git worktree 时，PM 按同一张图登记各 Writer 的执行树、基线、交付检查点和请求的集成树。视觉批准核对负责该页的设计 Writer 已交付的提交及其实际资源。如果已登记的集成修订包含该设计，也要核对该候选中的页面。生产 Writer 的基线须包含设计检查点，领取、交接与登记交付以它自己将要执行的工作树复核。QA 再按当前集成修订检查组合后的页面。主树可继续保留旧页面；缺失的工作树、未包含所需提交的基线、漂移的 HEAD 或页面依赖会阻止使用相关批准。既有多父提交只需满足对应祖先关系，无须让各树的 HEAD 相同。
+With Git worktrees, the PM records each Writer's execution tree, baseline and delivery checkpoint and the request's integration tree in the same graph. For visual approval, verify the design Writer's delivered commit and actual page resources. If a registered integration revision contains that design, check the page in that candidate as well. A production Writer's baseline must include the design checkpoint. Verify claims, handoffs and delivery registration against the worktree in which that Writer will actually run. QA checks the composed page at the current integration revision. The main tree may retain an old page. A missing worktree, baseline lacking the required commit, drifting HEAD or page dependencies prevent use of the affected approval. For an existing multi-parent commit, the corresponding ancestry is sufficient. Worktrees need not share a HEAD.

@@ -7,7 +7,7 @@ import re
 import sys
 from typing import Callable
 
-from lib.task_graph import TaskGraphError
+from lib.harness.task_graph.model import TaskGraphError
 
 
 # 旧记录在任何宿主都必须使用同一 UUID、nonce 和父子身份规则。这里不读取宿主日志。
@@ -15,14 +15,44 @@ AGY_CONVERSATION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}
 AGY_PARENT_ERROR = "AGY dispatch requires --pm-id antigravity:<current parent conversation UUID>"
 AGY_RELEASE_ERROR = "AGY release requires the current PM task pool and original dispatch marker"
 AGY_TASK_PACK_PROMPT = "task-pack-v1"
+AGY_TASK_PACK_REFERENCE = "task-pack-ref-v2"
+AGY_NATIVE_HANDOFF_PROMPT = "XY-WORKFLOW-NATIVE-HANDOFF"
+
+
+def agy_handoff_placeholder(event: object) -> bool:
+    if not isinstance(event, dict) or event.get("hookEventName") != "PreToolUse":
+        return False
+    tool = event.get("toolCall")
+    if not isinstance(tool, dict) or tool.get("name") != "invoke_subagent":
+        return False
+    args = tool.get("args")
+    if not isinstance(args, dict):
+        return False
+    if args.get("Prompt") == AGY_NATIVE_HANDOFF_PROMPT:
+        return True
+    # The tested transcript contract only binds one top-level creation. Catch the array form's
+    # placeholder so an unsupported shape cannot launch the workflow's empty assignment.
+    specs = args.get("Subagents")
+    return isinstance(specs, list) and any(isinstance(spec, dict) and spec.get("Prompt") == AGY_NATIVE_HANDOFF_PROMPT
+                                           for spec in specs)
 
 
 def validate_claim(claim: dict) -> None:
     fields = {"parent", "nonce"}
     if isinstance(claim, dict) and "prompt_format" in claim:
-        if claim["prompt_format"] != AGY_TASK_PACK_PROMPT:
+        prompt_format = claim["prompt_format"]
+        if prompt_format not in (AGY_TASK_PACK_PROMPT, AGY_TASK_PACK_REFERENCE):
             raise TaskGraphError("unsupported AGY claim prompt format")
         fields.add("prompt_format")
+        if prompt_format == AGY_TASK_PACK_REFERENCE:
+            fields.update({"pack_sha256", "pack_workspace"})
+            sha = claim.get("pack_sha256")
+            workspace = claim.get("pack_workspace")
+            if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+                    or not isinstance(workspace, str) or not workspace.isprintable()
+                    or not Path(workspace).is_absolute() or str(Path(workspace)) != workspace
+                    or ".." in Path(workspace).parts):
+                raise TaskGraphError("AGY claim requires a canonical workspace and task pack SHA-256")
     if (not isinstance(claim, dict) or set(claim) != fields
             or not isinstance(claim["parent"], str) or not AGY_CONVERSATION_UUID.fullmatch(claim["parent"])
             or not isinstance(claim["nonce"], str) or not re.fullmatch(r"[0-9a-f]{64}", claim["nonce"])):

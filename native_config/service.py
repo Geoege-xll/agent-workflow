@@ -12,10 +12,11 @@ import secrets
 import threading
 import time
 
-from . import activation, activation_codecs, adapters, catalog as model_catalog, codecs, inventory, preferences, preparation, storage
+from . import activation, activation_codecs, adapters, codecs, inventory, preferences, preparation, storage
 from .contracts import (ConfigError, ConflictError, FIELDS, HOSTS, MAX_BATCH,
                         MAX_INVENTORY_BYTES, absolute_path, host_name, json_bytes,
                         unique_json, validate_fields)
+from .models import catalog as model_catalog
 from .version_probe import observe_claude_version
 
 
@@ -39,6 +40,7 @@ class _Plan:
     created: float
     kind: str = "native"
     catalog_stamp: str | None = None
+    registered_local: preparation.RegisteredLocalRebind | None = None
 
     @property
     def cost(self):
@@ -77,7 +79,7 @@ class ModelService:
         self._version_status, self._catalogs, self._plans = {}, {}, {}
         self._lock = threading.RLock()
 
-    def _capture(self, host, scope="global", project=None):
+    def _capture(self, host, scope="global", project=None, *, allow_malformed_preferences=False):
         host_name(host)
         if not isinstance(scope, str) or scope not in {"global", "project"}:
             raise ConfigError("配置范围无效")
@@ -89,13 +91,17 @@ class ModelService:
         enabled = activation.capture(host, scope, path, self.host_roots[host], data_dir=self.data_dir,
                                      home=self.home if self._explicit_home else None,
                                      environment=self.environment, preparation_source=self.preparation_source)
-        preferred = preferences.capture(host, self.host_roots[host], path)
+        preferred = preferences.capture(host, self.host_roots[host], path, allow_malformed=allow_malformed_preferences)
         revision = hashlib.sha256(json_bytes([host, scope, str(path) if path else None, identity, found.revision(), enabled.revision(), preferred.revision()])).hexdigest()
         prepared = preparation.capture(self.preparation_source) if host == "codex" else None
         return _Context(host, scope, path, found, enabled, revision, preferred, prepared, identity)
 
-    def _capabilities(self, host):
-        return adapters.capabilities(host, self._versions.get(host), self._version_status.get(host, "not_probed"))
+    def _capabilities(self, state):
+        host = state.host
+        result = adapters.capabilities(host, self._versions.get(host), self._version_status.get(host, "not_probed"))
+        if state.preferences.document is None:
+            result["native_file_writes"] = False
+        return result
 
     @staticmethod
     def _writable(agent, scope):
@@ -128,6 +134,14 @@ class ModelService:
                 "blocked_reason": view["blocked_reason"], "per_invocation": view["per_invocation"],
                 "runtime_verified": False}
 
+    @staticmethod
+    def _read_only_definition(row, issue):
+        # 偏好不可解析时保留原生定义的字段与来源；不提供可消费的派发参数或写入能力。
+        reason = issue["message"]
+        return {**row, "writable": False, "read_only_reason": row["read_only_reason"] or reason,
+                "dispatch_ready": False, "invoke_ready": False, "blocked_reason": reason,
+                "per_invocation": {"parameters": {}, "ready": False, "blocked_reason": reason}}
+
     def _public(self, state):
         # 目录缓存来源与配置写入 CAS 是两个独立概念。这里只检查同源摘要，
         # 不启动宿主、不续期缓存；来源变化由界面比对 catalog.source_stamp 后
@@ -140,20 +154,33 @@ class ModelService:
                                                         self.environment, host=state.host)
         except (ValueError, OSError, TypeError, RecursionError):
             catalog_stamp = None
+            message = "模型目录来源暂时无法安全读取；现有目录不能视为最新，请修复来源后刷新。"
+            if state.preferences.document is not None:
+                message += "调用偏好仍可编辑。"
             diagnostics.append({"code": "catalog_source_unavailable",
-                                "message": "模型目录来源暂时无法安全读取；现有目录不能视为最新，请修复来源后刷新。调用偏好仍可编辑。",
+                                "message": message,
                                 "runtime_verified": False})
-        return {"host": state.host, "scope": state.scope, "project": str(state.project) if state.project else None,
-                "revision": state.revision, "catalog_source_stamp": catalog_stamp,
-                "roles": [self._row(agent, state.scope, complete=state.inventory.complete) for agent in state.inventory.agents],
-                "capabilities": self._capabilities(state.host), "diagnostics": diagnostics,
-                "workflow_activation": state.activation.public,
-                "dispatch_preferences": preferences.public(state.preferences, state.scope, state.inventory.agents),
-                "runtime_verified": False, "inventory_complete": state.inventory.complete,
-                "discovery_scope": "documented_local_files_and_observed_install_records"}
+        result = {"host": state.host, "scope": state.scope, "project": str(state.project) if state.project else None,
+                  "revision": state.revision, "catalog_source_stamp": catalog_stamp,
+                  "roles": [self._row(agent, state.scope, complete=state.inventory.complete) for agent in state.inventory.agents],
+                  "capabilities": self._capabilities(state), "diagnostics": diagnostics,
+                  "workflow_activation": state.activation.public,
+                  "runtime_verified": False, "inventory_complete": state.inventory.complete,
+                  "discovery_scope": "documented_local_files_and_observed_install_records"}
+        if state.preferences.document is not None:
+            result["dispatch_preferences"] = preferences.public(state.preferences, state.scope, state.inventory.agents)
+        else:
+            issue = preferences.diagnostic(state.preferences.path)
+            diagnostics.append(issue)
+            result["roles"] = [self._read_only_definition(row, issue) for row in result["roles"]]
+            # 继续展示实际启停观察值，禁用保存；原有启停诊断与来源不参与偏好降级。
+            enabled = state.activation.public
+            result["workflow_activation"] = {**enabled, "writable": False,
+                                             "read_only_reason": enabled["read_only_reason"] or issue["message"]}
+        return result
 
     def context(self, host, scope="global", project=None):
-        return self._public(self._capture(host, scope, project))
+        return self._public(self._capture(host, scope, project, allow_malformed_preferences=True))
 
     def _selection(self, state, values):
         cached = self._catalogs.get((state.host, str(state.project)))
@@ -318,19 +345,26 @@ class ModelService:
         """独立命令间使用内容绑定的预览摘要，预览无需服务、状态文件或写权限。"""
         with self._lock:
             state = self._capture("codex", "project" if project is not None else "global", project)
-            writes = preparation.rebind_plan(state.preparation, state, self.host_roots["codex"])
+            host_root = self.host_roots["codex"]
+            registered_local = preparation.registered_local_rebind(state.preparation, state.activation, host_root)
+            writes, registered_local_used = preparation.rebind_plan(
+                state.preparation, state, host_root, registered_local=registered_local)
             # 摘要同时绑定物理来源、明确项目、完整清单及新前后像。两个命令
             # 各自读取当前状态，不能拿另一次预览的确认去应用新出现的候选。
             changes = [(item.role, item.before.revision(), hashlib.sha256(item.after).hexdigest()) for item in writes]
-            revision = hashlib.sha256(json_bytes(["rebind-v1", state.preparation.id, state.preparation.revision,
-                                                  state.revision, changes])).hexdigest()
+            confirmation = ["rebind-v1", state.preparation.id, state.preparation.revision, state.revision, changes]
+            if registered_local_used is not None:
+                # 跨市场角色还依赖登记侧物理修订，同字节替换也须重新确认。
+                confirmation.append(registered_local_used.revision)
+            revision = hashlib.sha256(json_bytes(confirmation)).hexdigest()
             summary = {"status": "preview", "roles": [item.role for item in writes], "revision": revision}
             if confirm is None:
                 return summary
             if confirm != revision:
                 raise ConflictError("重绑来源或清单已变化，请重新预览")
             if writes:
-                result = self._apply_plan(_Plan(state, writes, time.monotonic(), "native_preparation"))
+                result = self._apply_plan(_Plan(state, writes, time.monotonic(), "native_preparation",
+                                                registered_local=registered_local_used))
                 if not result["saved"]:
                     raise ConfigError("受管原生定义重绑未完整保存，请核对实际文件")
                 if any(storage.read(item.path).body != item.after for item in writes):
@@ -353,6 +387,11 @@ class ModelService:
             if plan.kind == "native_preparation":
                 if now.preparation is None or now.preparation.revision != before.preparation.revision:
                     raise ConflictError("准备来源在预览后变化，请重新预览")
+                if plan.registered_local is not None:
+                    registered_local = preparation.registered_local_rebind(
+                        now.preparation, now.activation, self.host_roots[before.host])
+                    if registered_local != plan.registered_local:
+                        raise ConflictError("登记的本地准备来源在预览后变化，请重新预览")
             if plan.catalog_stamp is not None:
                 fresh = model_catalog.source_stamp(self.host_roots[before.host], before.project, self.environment, host=before.host)
                 if fresh != plan.catalog_stamp:
@@ -410,7 +449,8 @@ class ModelService:
         return response
 
     def catalog(self, host, project=None):
-        state = self._capture(host, "project" if project is not None else "global", project)
+        state = self._capture(host, "project" if project is not None else "global", project,
+                              allow_malformed_preferences=True)
         if host == "claude":
             try:
                 observed = observe_claude_version(self.environment)
@@ -427,7 +467,7 @@ class ModelService:
         except (ValueError, OSError, TypeError, RecursionError):
             result = {"host": host, "status": "failed", "models": [], "notes": ["Official model discovery failed; native saved values remain visible."], "runtime_verified": False}
         self._catalogs[(host, str(state.project))] = copy.deepcopy(result)
-        result = {**result, "models": copy.deepcopy(result["models"]), "capabilities": self._capabilities(host)}
+        result = {**result, "models": copy.deepcopy(result["models"]), "capabilities": self._capabilities(state)}
         known = {row["id"] for row in result["models"]}
         for agent in state.inventory.agents:
             model = agent.document.fields.get("model")
@@ -439,14 +479,19 @@ class ModelService:
     def resolve_subagent(self, host, role, project=None):
         if not isinstance(role, str) or not re.fullmatch(r"agent_[0-9a-f]{64}", role):
             raise ConfigError("必须使用发现清单中的 opaque Agent ID")
-        state = self._capture(host, "project" if project is not None else "global", project)
+        state = self._capture(host, "project" if project is not None else "global", project,
+                              allow_malformed_preferences=True)
         agent = next((agent for agent in state.inventory.agents if agent.id == role), None)
         if agent is None:
             raise ConfigError("Agent ID 不属于当前发现清单")
         row = self._row(agent, state.scope, complete=state.inventory.complete)
-        return {"host": host, **row,
-                **adapters.invocation(host, agent.invoke_name, agent.document.fields,
-                                      version=self._versions.get(host), definition_status=agent.definition_status,
-                                      resolution_complete=state.inventory.complete and agent.invoke_name_verified),
-                "capabilities": self._capabilities(host), "effect": adapters.effect(),
-                "warnings": ["Named invocation relies on the official host discovering this exact definition. Managed policy and the current session remain unobserved."]}
+        result = {"host": host, **row,
+                  **adapters.invocation(host, agent.invoke_name, agent.document.fields,
+                                        version=self._versions.get(host), definition_status=agent.definition_status,
+                                        resolution_complete=state.inventory.complete and agent.invoke_name_verified),
+                  "capabilities": self._capabilities(state), "effect": adapters.effect(),
+                  "warnings": ["Named invocation relies on the official host discovering this exact definition. Managed policy and the current session remain unobserved."]}
+        if state.preferences.document is not None:
+            return result
+        issue = preferences.diagnostic(state.preferences.path)
+        return {**self._read_only_definition(result, issue), "dispatch": {}, "diagnostics": [issue]}

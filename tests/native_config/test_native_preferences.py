@@ -184,8 +184,13 @@ class NativePreferencesTest(unittest.TestCase):
         for body in (b"{broken", b'{"schema_version":99}', b'{"schema_version":1,"schema_version":1}',
                      json.dumps({**contract.empty_document("codex"), "defaults": {"effort": None}}).encode()):
             path.write_bytes(body)
+            context = self.service.context("codex")
+            self.assertNotIn("dispatch_preferences", context)
+            self.assertTrue(any(row["code"] == "dispatch_preferences_invalid" and row["source"] == str(path)
+                                for row in context["diagnostics"]))
             with self.assertRaises(ValueError):
-                self.service.context("codex")
+                self.service.preview({"host": "codex", "revision": context["revision"],
+                                      "dispatch_preferences": {"edits": {"*": {"effort": "high"}}}})
             result = subprocess.run([sys.executable, "-B", str(Path(contract.__file__)), "--host", "codex", "--agent", "default", "--home", str(self.home)], capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(json.loads(result.stdout)["error"]["code"], "invalid_preferences")
@@ -303,6 +308,44 @@ class NativePreferencesTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(contract.resolve_preferences("codex", target, home=self.home)["preferences"], {"model": "model-a", "effort": "high"})
 
+    def test_default_model_preview_lists_only_effective_changes_in_selected_scope(self):
+        other_project = self.root / "other-project"
+        other_project.mkdir()
+        document = {**contract.empty_document("codex"), "defaults": {"model": "model-a"},
+                    "agents": {"historical": {"effort": "low"}, "pinned": {"model": "model-a"}},
+                    "projects": {
+                        str(self.project): {"defaults": {"model": "model-a"},
+                                            "agents": {"project-only": {"effort": "low"}, "pinned": {"model": "model-a"}}},
+                        str(other_project): {"defaults": {}, "agents": {"other-only": {"effort": "low"}}}}}
+        path = self.final_selection_fixture(document)
+        original = path.read_bytes()
+        edits = {"*": {"model": "model-b"}}
+        same_model = self.final_preview({"*": {"model": None}}, project=True)
+        self.assertEqual([(row["target"], row["before"], row["after"], row["effective_after"]) for row in same_model["changes"]],
+                         [("*", "model-a", None, "model-a")])
+        for project, targets in ((False, ["*", "historical", "worker"]),
+                                 (True, ["*", "historical", "project-only", "worker"])):
+            with self.subTest(project=project):
+                path.write_bytes(original)
+                preview = self.final_preview(edits, project=project)
+                source = "project_default" if project else "user_default"
+                self.assertEqual(
+                    [(row["target"], row["field"], row["before"], row["after"], row["effective_before"],
+                      row["effective_after"], row["source_before"], row["source_after"]) for row in preview["changes"]],
+                    [(target, "model", "model-a", "model-b", "model-a", "model-b", source, source) for target in targets],
+                )
+                self.assertEqual(path.read_bytes(), original)
+                saved = self.service.apply(preview["preview_id"])
+                self.assertTrue(saved["saved"])
+                self.assertEqual(saved["results"], [{"role": "dispatch_preferences", "status": "saved"}])
+                expected = json.loads(original)
+                layer = expected["projects"][str(self.project)] if project else expected
+                layer["defaults"]["model"] = "model-b"
+                self.assertEqual(json.loads(path.read_bytes()), expected)
+                no_op = self.final_preview(edits, project=project)
+                self.assertEqual(no_op["changes"], [])
+                self.assertEqual(self.service.apply(no_op["preview_id"])["results"], [])
+
     def test_final_transaction_explicit_clear_or_reselect_saves_in_both_orders(self):
         document = {**contract.empty_document("codex"), "defaults": {"model": "model-a"},
                     "agents": {"worker": {"effort": "high"}}}
@@ -314,6 +357,9 @@ class NativePreferencesTest(unittest.TestCase):
             second = self.final_preview(dict(reversed(pairs)))
             self.assertEqual(first["changes"], second["changes"])
             self.assertEqual(first["warnings"], second["warnings"])
+            self.assertEqual([(row["target"], row["field"], row["before"], row["after"]) for row in first["changes"]],
+                             [("*", "model", "model-a", "model-b"), ("worker", "effort", "high", effort),
+                              ("worker", "model", "model-a", "model-b")])
             # 两个顺序都分别实际保存同一最终文档，复用同一隔离home而不复制源树。
             one = self.service.apply(first["preview_id"])
             self.assertTrue(one["saved"])
@@ -363,6 +409,10 @@ class NativePreferencesTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), original)
 
     def test_actual_loopback_context_preview_apply_and_reader_agree(self):
+        directory = self.home / ".codex/agents"
+        write_agent(directory, "codex", "worker")
+        write_agent(directory, "codex", "pinned")
+        self.assertTrue(self.save({"*": {"model": "gpt-5"}, "pinned": {"model": "gpt-5"}})["saved"])
         server = ConsoleServer(self.service)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -383,6 +433,10 @@ class NativePreferencesTest(unittest.TestCase):
         context = request("GET", "/api/context?host=codex")
         self.assertRegex(context["catalog_source_stamp"], r"^[0-9a-f]{64}$")
         preview = request("POST", "/api/preview", {"host": "codex", "revision": context["revision"], "dispatch_preferences": {"edits": {"*": {"model": "gpt-6"}}}})
+        self.assertEqual([(row["target"], row["before"], row["after"]) for row in preview["changes"]],
+                         [("*", "gpt-5", "gpt-6"), ("worker", "gpt-5", "gpt-6")])
         result = request("POST", "/api/apply", {"preview_id": preview["preview_id"]})
         self.assertTrue(result["saved"])
+        self.assertEqual(result["results"], [{"role": "dispatch_preferences", "status": "saved"}])
         self.assertEqual(contract.resolve_preferences("codex", "default", home=self.home)["preferences"], result["context"]["dispatch_preferences"]["targets"][0]["effective"])
+        self.assertEqual(contract.resolve_preferences("codex", "pinned", home=self.home)["preferences"], {"model": "gpt-5"})

@@ -21,8 +21,7 @@ and resources remain unchanged. When availability is unclear, check the current 
 
 ## Read-only native dispatch preferences
 
-本节仅供 PM 在业务原生派发前使用；显式维护 Skill 不进入此步骤。先核对本次真正
-暴露的原生工具 schema 与目标身份，再从已加载组件的物理根执行唯一只读合同：
+This section applies to the PM before native dispatch for project work. An explicitly invoked maintenance Skill skips it. Inspect the native tool schema actually exposed for this call and the target identity first. Then run the single read-only contract from the physical root of the loaded component:
 
 ```bash
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" \
@@ -30,38 +29,17 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   --project "<absolute-project>"
 ```
 
-项目取本次宿主已明确的真实物理绝对目录；仅无明确项目时省略 `--project`。
-测试可显式传 `--home <isolated-absolute-home>`；生产尊重宿主实际配置根，不猜缓存版本、
-服务 `data_dir` 或其他项目。源包开发入口选择固定 `native_config/preference_contract.py`，
-插件入口先验证 provenance，再执行其原样投影 `plugins/dispatch_preferences.py`。
-两者不导入服务，不启动 HTTP，不准备组件、不安装 MCP、不修改配置或权限。
+Use the actual physical absolute project directory identified by the host. Omit `--project` only if no project is identified. Tests may specify `--home <isolated-absolute-home>`. In production, use the host's actual configuration root. Do not guess a cache version, service `data_dir` or another project. In source development, use the fixed `native_config/preference_contract.py`. The plugin entry verifies provenance before running its byte-identical projection, `plugins/dispatch_preferences.py`. Neither entry imports the service, starts HTTP, prepares components, installs MCP or modifies configuration or permissions.
 
-成功输出固定八字段 `schema_version/host/agent/status/configured/preferences/sources/runtime_verified`；
-逻辑偏好只有 `model/effort`，`runtime_verified` 始终为 false。缺文件或未配置字段沿用原生
-默认，不增加流程步骤。未知版本、损坏或危险来源非零退出且脱敏；PM 明确报告并阻断该次
-派发，不把失败当作无偏好。偏好按用户通用→用户该 Agent→项目通用→项目该 Agent 逐字段
-继承；`--agent '*'` 只读通用层，`*` 不是原生 Agent 名称。
+Success returns exactly eight fields: `schema_version/host/agent/status/configured/preferences/sources/runtime_verified`. The only logical preferences are `model/effort`, and `runtime_verified` is always false. For missing files or unconfigured fields, use native defaults with no additional workflow step. An unknown version, corrupt input or unsafe source produces a redacted error and nonzero exit. The PM reports it and blocks this dispatch. Do not interpret failure as no preference. Inherit each field in order: general user, per-Agent user, general project, per-Agent project. `--agent '*'` reads only the general layers. `*` is not a native Agent name.
 
-使用真实调用身份查询：通用 fresh 入口没有原生角色选择器时只用 `*`；`task_name`、
-任务角色标签及未知同名全局 `xy-*` 都不能充当 native identity。只有定义已核对到当前
-插件的 named Agent 才使用其实际 invocation name；不要导入未知全局角色的旧指令或中央 pin。
+Query using the actual invocation identity. If a generic fresh entry has no native role selector, use only `*`. A `task_name`, task role label or unknown global `xy-*` of the same name cannot identify the native Agent. Use a named Agent's actual invocation name only after verifying its definition against the current plugin. Do not import an unknown global role's old instructions or a central pin.
 
-读取后按当前 schema 的实际语义映射；不得猜字段，也不得假定逻辑字段同名就可直接传入。
-`model: inherit` 表示跟随宿主，不发送 model 覆盖；未配置 effort 不发送 effort。
-已配置 model/effort 若当前工具无法表达，说明具体字段与能力限制并阻断该次派发，不能静默
-丢弃或假称已采用。即使成功传参，也保留完整原生定义的实际优先级与运行未验状态；不能
-用静态解析、目录发现或参数回执证明最终模型已经执行。
+Map preferences according to the actual semantics of the current schema. Do not guess fields or assume a matching field name can be passed directly. With `model: inherit`, follow the host and send no model override. Send no effort when it is unconfigured. If the tool cannot express a configured model or effort, identify the field and capability limit and block this dispatch. Do not silently drop a preference or claim it was adopted. Even if the tool accepts the arguments, retain the actual precedence of the complete native definition and the unverified runtime status. Static parsing, directory discovery or an argument receipt cannot establish which model ran.
 
-- Codex：通用 spawn 仅查 `*`。当前工具确有 `model`、`reasoning_effort` 等参数时，才按其
-  已观察的含义传入；如果当前表面无此字段，不发送臆造参数。完整原生 Agent 定义中的
-  model/effort 可能高于调用参数，不能保证偏好覆盖定义。真正已核实的 named Agent 使用其
-  实际原生选择器与调用身份，不能以任务名冒充。
-- Claude：实际 Agent 使用宿主发现的 plugin-qualified `subagent_type` 查询对应偏好。
-  调用模型仅采用官方 alias；完整 ID 的原生定义编辑继续走原有路径。effort 仅在实际观察
-  客户端 >= 2.1.292 且当前 Agent schema 提供该能力时映射，否则已配置 effort 阻断。
-- Antigravity：`agy models` 的会话完整 slug 列表不是子代理模型参数。当前已核实的自定义
-  子代理 tier 仅 `inherit/flash/pro`，无独立 effort；实际 `invoke_subagent` 参数 schema
-  未证实时不生成任何覆盖参数，已配置且无法映射的非 inherit 模型阻断该次派发。
+- **Codex.** For generic spawn, query only `*`. Pass parameters such as `model` or `reasoning_effort` only when the actual tool exposes them and their meaning has been observed. Do not invent missing parameters. Model or effort in a complete native Agent definition may outrank call arguments. Do not promise an override. For a verified named Agent, use its actual native selector and invocation identity, never a task name.
+- **Claude.** Query the actual Agent with the plugin-qualified `subagent_type` discovered by the host. Use only official model aliases at invocation. Editing a full model ID in a native definition follows its existing path. Map effort only when the observed client is >= 2.1.292 and the current Agent schema exposes that capability. Otherwise a configured effort blocks dispatch.
+- **Antigravity.** The full session slugs in `agy models` are not subagent model parameters. The currently verified custom subagent tiers are `inherit/flash/pro`, without independent effort. If the actual `invoke_subagent` argument schema is unverified, generate no override parameters. A configured non-inherit model that cannot be mapped blocks this dispatch.
 
 ## Workflow helper execution
 
@@ -86,7 +64,7 @@ schema 2 contract. Use the same wrapper for ready, export, update and QA. Source
   system caches; allocate this request's unique scratch only when temporary files are necessary. Without
   new resources, create no empty records or additional Full graph, plan or QA for Light.
 - When a required Skill/instruction cannot fit completely in one reliable response, optionally use the
-  [single-file pager](runtime-records.md#完整读取必需长文). Read one page per response, following each
+  [single-file pager](runtime-records.md#read-required-long-documents-completely). Read one page per response, following each
   `next_offset` continuously with the same SHA until `eof`. Reserve host output budget for complete JSON;
   a character budget is not an exact token cap, so reduce page size when necessary. Each Agent still
   completes required reading independently; a fingerprint is not evidence of reading.
@@ -128,9 +106,11 @@ These are command-execution boundaries within existing steps, not additional wor
 
 <a id="continuous-intake-dispatch"></a>
 
-### 持续接单与恢复
+### Continuous intake and recovery
 
-当用户在 A 运行时讨论 B、问「上次那项做到哪了」或要求修改、撤回时，主会话 PM 默认通过任务池找回当前委托。使用当前项目物理根；`--pm-id` 取自宿主真实主会话身份（例如宿主名加稳定会话标识），或此前已经确认属于同一 PM 的恢复标识。用户只需描述事项。宿主未提供可靠标识、或系统临时目录清理导致索引缺失时，从当前可信交接明确引用的原件恢复，核对实际归属，再按确认的身份登记。不能按目录时间猜最近会话。
+When the user grants requirements approval through the host's planning tool, verify the actual decision against the current PM session, this request's scope and the exact bytes the user accepted. Use those facts when initializing the authoritative graph or single-task pack with the current requirements fingerprint and applicable gate. Material solution decisions retain their own exact approval references. If a still-pending original already has a matching approval, proceed through normal admission.
+
+When the user discusses B while A runs, asks “上次那项做到哪了”, or requests a change or withdrawal, the main-session PM normally recovers the current commission through the task pool. Use the current physical project root. Obtain `--pm-id` from the actual host main-session identity, such as host name plus stable session ID, or from a recovery ID previously verified for the same PM. The user only needs to describe the work. If the host supplies no reliable ID or system temporary-directory cleanup removed the index, recover the original explicitly referenced in the current trusted handoff. Verify ownership, then register under the confirmed identity. Never guess the most recent session from directory timestamps.
 
 ```bash
 pool() {
@@ -140,11 +120,15 @@ pool() {
 }
 ```
 
-- 首次派出任何原生任务，包括独立原型，都从下方池入口办理。普通非 UI 的 Light 修复可以直接取[完整单包示例](#light-non-ui-pack)填写。仅原型原件为 schema 2 的 Light 单包，顶层 `request_scope: prototype_only`，任务为 `xy-uiux / design_ui / writer`，采用 `requirements_approved`、已明确的方案及适配器内精确原型路径。多个独立原型分别保留单包；需维护真实任务依赖的现有 Full 图继续作权威原件。
-- 用户只讨论 B 时直接讨论。需要了解已有工作时用只读 `view`。仅在用户委托了实际交付并已得到原 Light 包或 Full 图时，PM 用 `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'` 登记该原件。已有活动委托也按手头已知的原件逐项登记；保存原路径到归档。初次登记与查询均不等于用户批准实施。
-- 主会话恢复时按用户描述和当前上下文用 `--query` 缩小范围。按[任务池观测与回执](runtime-records.md#task-pool-observation)定位当前状态，核对完整回执或原件再使用标题、任务、当前 SHA 等事实。多个候选会导致不同操作时，用事项描述让用户辨认。目标缺失、损坏或版本变化时先核实，不能拿先前的状态或另一个同名任务替代。
-- 已登记的原图新增任务成员后，用该图最新 SHA 再次 `register`，让新成员参与恢复与准入。普通进度或合同更新仍从原件直接回读。若返回的 `errors` 表明某条原件或绑定失效，先恢复它，再按全池计算资源。
-- 已知具体任务和当前 SHA 时，直接用下面的 `pool claim` 传入项目线程／写者上限及本轮实际宿主可用量。需要挑选候选或解释等待原因时，才用相同容量执行 `pool view`。全池已登记工作一起参与既有准入，`--query` 只筛选展示。用户问进度或修改 A 时，独立获准的 B 仍可按自己的条件开始；路径、语义锁或容量冲突要说明等待原因。
+- Use the pool entry below for the first dispatch of any native task, including an independent prototype. Fill in the [complete single-pack example](#light-non-ui-pack) for an ordinary non-UI Light fix. The prototype-only original is a schema 2 Light single pack with top-level `request_scope: prototype_only`, task `xy-uiux / design_ui / writer`, `requirements_approved`, any settled solution and exact prototype paths under the adapter. Keep separate packs for independent prototypes. An existing Full graph that must track real dependencies remains authoritative.
+- Discuss B directly when discussion is all the user requests. Use read-only `view` for existing work. Only after the user commissions delivery and an original Light pack or Full graph exists, register that original with `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'`. Register existing active requests individually using the originals at hand. Keep the original paths through archival. Neither first registration nor a query grants implementation approval.
+- On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Use `product/WORKFLOW.md#standalone-read-only-audit` for any explicit compatible assignment to the PM personally.
+- When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
+- Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, create its fresh native instance and bind the returned ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
+- When a native result or blocker arrives during dispatch or recovery, verify its attribution and current scope. Handle ordinary receipt checks, acceptance, settlement and safe binding recovery internally without waiting for a user message. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
+- On main-session recovery, narrow `--query` using the user's description and current context. [Locate the current task state](runtime-records.md#task-pool-observation) and check the full receipt or original before using its title, task, current SHA or other facts. If multiple candidates imply different actions, have the user identify the work by description. Verify a missing, damaged or changed target first. Do not substitute an earlier state or another task with the same name.
+- After adding members to a registered original graph, run `register` again with its latest SHA so the new members participate in recovery and admission. Read ordinary progress and contract updates directly from the original. If returned `errors` identify an invalid original or binding, restore it before computing pool-wide resource availability.
+- When the task and current SHA are known, call `pool claim` below with project thread and writer limits plus actual native host capacity observed for this round. Use `pool view` with the same capacity only to choose a candidate or explain a wait relevant to the current conversation. All registered pool work participates in admission. `--query` filters display only. While the user asks about or modifies A, independently authorized B may start under its own conditions.
 
 ```bash
 capacity=(--configured-subagents "$subagent_limit" --configured-writers "$writer_limit"
@@ -153,31 +137,73 @@ pool claim --register --title "$title" --record "$record" --request-id "$request
   --expect-sha256 "$record_sha" "${capacity[@]}" > "$claim_receipt"
 ```
 
-将领取命令的完整 JSON 输出保留在既有请求 scratch 的 `$claim_receipt`。首次原生调用按相应宿主交付完整当前包。首次 `--register` 显式登记并以全池检查占用；资源不足时保留已登记的待派委托。已有登记也可省略该选项。领取成功后，AGY 首发使用同包宿主说明的 `pool handoff` 生成原样 Prompt。其他宿主按[交付当前任务包](#deliver-current-task-pack)导出并交付。创建成功后立即运行 `pool bind --receipt "$claim_receipt" --host "$host" --agent-id "$native_id"`。多个并行结果分别使用自己的领取回执与返回 ID。宿主结果未知时保留占用，回查实际创建结果；不能用别名代替 ID。修改和撤回则使用[原记录操作](runtime-records.md#任务池中的修改撤回和停止)。PM 向用户说明哪些修改已生效、哪些正在等宿主回执。主会话收到后续消息、运行中 Worker 收到补充、停机确认和唤醒都取决于该次宿主会话实际提供的能力。任务池只在命令运行时读取或登记；宿主未送达的消息不能作为任何一次改版或停机的依据。
+Save the claim command's complete JSON output in `$claim_receipt` in the existing request scratch. Deliver the complete current pack on first native invocation according to the host. On the first claim, `--register` explicitly registers and checks occupancy across the pool. If resources are unavailable, keep the registered commission pending. The option may be omitted for an existing registration. For first AGY dispatch, prefer the same package's host-documented `pool agy-dispatch` to claim and obtain the complete Prompt in one operation. After binding the previous actual native ID, claim the next task in the same graph. Pass newly observed capacity and the exact original SHA on every claim. When using separate steps, `pool handoff` still generates the verbatim Prompt. On other hosts, [export and deliver the current pack](#deliver-current-task-pack).
+
+After creation succeeds, run `pool bind --receipt "$claim_receipt" --host "$host" --agent-id "$native_id"` and confirm `status: bound` before the instance starts substantive work. Pair each parallel result with the complete original receipt stored in the current PM pool and the returned child ID. If the response is lost, retry the same binding with the same receipt and identity. When creation or its proof is unresolved, keep the reservation and check the original native result. Use `pool claim-receipt` for a current unbound claim or the explicit legacy recovery path when an older original receipt has yet to be preserved in the pool.
+
+Use the [original-record operations](runtime-records.md#modify-withdraw-or-stop-a-task) for changes and withdrawals. Tell the user which changes have taken effect and which await host receipts. Delivery of a subsequent main-session message or a running Worker's supplement, stop confirmation and wake-up all depend on capabilities actually exposed in that host session. The task pool reads or records state only when a command runs. An undelivered host message cannot establish a revision or stop.
+
+#### Standalone read-only audit original
+
+Save one schema 2 single pack per independent stream in the existing request scratch. If scratch is missing, use the packaged `lib/task_graph_cli.py scratch --root "$project_root" --request-id "$request_id"` helper. This example assumes `project.yaml` and no project standards index. Take the rules SHA-256 from the current package's `source_pack.py resource` result for the declared path. Substitute the actual user commission, evidence scope, project adapter and applicable current standards. Include project standards when present. For a handoff from the PM, include verified evidence references and remaining checks in `input_contracts`. Add required read-only checks to `verification_commands` when applicable.
+
+```json
+{
+  "schema_version": 2,
+  "approved_gates": [],
+  "task": {
+    "id": "settings-audit", "request_id": "settings-audit", "role": "xy-qa",
+    "workflow_level": "Light", "module": ".", "agent_alias": "root-qa-settings",
+    "instance_policy": "fresh", "context_policy": "handoff_only", "state": "DECLARED",
+    "task_type": "read_only", "surface_kind": "non_ui", "owned_paths": [], "gates": [],
+    "audit_surfaces": ["standards-conformance"],
+    "goal": "Audit existing settings diagnostics",
+    "input_contracts": ["<original audit commission and actual sources>"],
+    "output_contracts": ["Scoped findings with evidence and limitations"],
+    "acceptance_evidence": ["Findings checked against the commissioned sources"],
+    "verification_commands": [],
+    "controlled_document_access": {
+      "adapter": "project.yaml",
+      "documents": [{
+        "path": "platforms/shared/skills/xy-code-standards/references/rules.md",
+        "mode": "targeted", "reason": "Check evidence against repository-native verification rules",
+        "sections_or_queries": ["eng-verification-001"], "rule_ids": ["eng-verification-001"],
+        "content_fingerprint": "<rules-sha256>", "applies_to": []
+      }]
+    }
+  },
+  "standards_contract": {
+    "index_path": "docs/STANDARDS.md", "root": "docs/standards", "index_fingerprint": null,
+    "required_engineering_rule_ids": ["eng-verification-001"], "required_design_rule_ids": [],
+    "protected_paths": [], "leaves": [{
+      "path": "platforms/shared/skills/xy-code-standards/references/rules.md", "domain": "engineering",
+      "rule_ids": ["eng-verification-001"], "content_fingerprint": "<rules-sha256>"
+    }]
+  }
+}
+```
+
+Run the packaged `lib/task_graph_cli.py validate --input "$record"` helper, take the SHA-256 of that original, and register it with `pool register --record "$record" --expect-sha256 "$record_sha" --title "$title"`. Consult `pool view` with the current capacity flags before applying the claim, native creation and binding sequence above. Keep the original registered and pending if capacity, access or a native capability blocks dispatch. The PM applies the reporting rules to the actual blocker while the review waits for a bound reviewer. Use the task's read-only scope and the original audit commission for authority. Results follow [result-task settlement](runtime-records.md#result-task-settlement).
 
 <a id="deliver-current-task-pack"></a>
 
-### 交付当前任务包
+### Deliver the current Task Pack
 
-独立任务按需启用新实例。全新实例接收完整当前 schema 2 包，包括任务、适用标准、有效批准、适用的 UI 权威和必要证据定位。采用 `fresh`、
-`handoff_only`，用宿主支持的一种方式交付。原生 Prompt 已含完整包时直接使用该正文。
-已经有本次任务的交接位置且接收方可读取文件时，PM 按[导出当前完整包](runtime-records.md#export-a-complete-changed-task-pack)
-用 `task --output` 保存完整包并交付准确路径及 SHA-256。发送方使用短导出回执，由接收方读完整包。
-宿主要求固定 Prompt 时原样发送。文件交接不可用时沿用宿主支持的完整包传输。
-包外如需简短说明，只写当前有效授权或批准、受影响项、下一步和真实阻塞。接收方独立核对当前授权、
-适用标准及关键证据的原件，依[按当前合同读取长文](runtime-records.md#完整读取必需长文)补齐所需依据。
+Start a fresh instance for independent work as needed. Give it the complete current schema 2 pack, including the task, applicable standards, valid approvals, applicable UI authority and necessary evidence locations. Use `fresh` and `handoff_only` and a transport supported by the host. If the native Prompt already includes the complete pack, use that text directly. If this task already has a handoff location and the recipient can read files, the PM [exports the complete current pack](runtime-records.md#export-a-complete-changed-task-pack) with `task --output` and delivers the exact path and SHA-256. The sender uses the short export receipt and the recipient reads the full pack. Send a fixed host Prompt verbatim when required. If file handoff is unavailable, use the host's supported full-pack transport. Any brief note outside the pack covers only current authorization or approval, affected items, next step and actual blockers. The recipient independently checks originals for current authorization, applicable standards and key evidence, following the [controlled reading contract](runtime-records.md#read-required-long-documents-completely).
 
-同一已绑定实例续办且任务合同未变时，仅发送新增变化、下一步、实际阻塞及可读取的当前有效证据定位。
-同一物理来源、同一版本的完整适用内容仍在该实例可用时直接复用。缺失、受截断、压缩后不可用、
-来源或版本改变时补齐所需范围。显式全文与重读要求照常。任务合同实质修订时（如范围、批准、标准或验收变化），
-引用或交付完整当前包，按[修订与接收回执](runtime-records.md#任务池中的修改撤回和停止)确认原实例接收的版本。
-首发或后续绑定的不同 QA 包各自完整交付，已有有效证据可按来源定位复核。
+Put a short [quiet reporting instruction](implementation-and-qa.md#progress-and-worker-reports) in
+each Worker and QA pack's existing `output_contracts` so it travels in every host's normal handoff,
+including fixed native Prompts. Use an authorized parent channel for verified final results, real
+blockers, needed decisions, material findings requiring timely action, and answers to direct progress
+inquiries. Keep evidence accessible and omit routine updates.
 
-### 直接提供原记录清单的既有入口
+When the same bound instance continues an unchanged task contract, send only new facts, next step, actual blockers and readable locations of current evidence. Reuse complete applicable text from the same physical source and version when it is still available in that instance. Restore the required scope if content is missing, truncated, unavailable after compaction, or the source or version changed. Honor explicit full-read and reread requirements. After a material contract revision, such as a change to scope, approval, standards or acceptance, reference or deliver the complete current pack and [confirm which revision the original instance received](runtime-records.md#modify-withdraw-or-stop-a-task). Deliver each distinct initial or subsequently bound QA pack in full. Existing valid evidence may be checked at its source.
 
-Antigravity 的新派发必须使用上方任务池。首次领取时使用 `--pm-id antigravity:<当前原生父会话 UUID>`，将回执的 `dispatch_marker` 原样放入当前完整任务的 `invoke_subagent.Prompt` 独立一行。每次只在该次工具响应中调用一个创建工具，多个任务可分别创建后并发执行。用返回的子会话 `conversationId` 和原领取回执执行 `pool bind`。该入口核对本机父会话的原生调用、任务角色及紧邻的创建回执。命名派发使用与任务一致的 `TypeName`，通用 `research` 的初始 Prompt 还须包含同包对应角色的完整正文。确认未创建时通过原 PM 的 `pool release` 核销。版本、访问权限或任务归属无法核实时保留占用并报告。Codex 和 Claude 的宿主创建和投递由 PM 按原生回执核实。已明确批准的范围不增加派发确认，真实宿主权限继续生效。
+### Existing entry for an explicit list of original records
 
-以前的 Full 图和普通 Light 原包仍能通过原 `update` 登记观察到的状态；AGY 的首次原生身份绑定使用上述任务池。孤立的 RUNNING、`agent_ref` 或事后补登记无法证明派发前已进行全池领取。恢复时如实保留这个缺口，随后新派发走上方正常入口。独立仅原型单包须由全池仲裁领取；池索引冻结这次原件 SHA 作为归属依据。公开 update 的 claim 补丁、另一 PM 登记的副本和省略竞争任务的显式清单均不能产生这份依据。导出与首次绑定核对该路径的登记和领取版本。若该池缺失，找回原索引和可信交接；恢复不明时保留占用并核对实际实例。
+New Antigravity dispatches must use the pool above. On first claim use `--pm-id antigravity:<current-native-parent-session-UUID>` and place the receipt's verbatim `dispatch_marker` on its own line in the complete current task's `invoke_subagent.Prompt`. Make only one creation tool call in a tool response. Multiple tasks may be created separately and then run concurrently. Use the returned child `conversationId` and the original claim receipt saved by the pool with `pool agy-dispatch --bind-task-id`, or explicitly pass the original receipt to `pool bind`. This entry checks the local parent session's native invocation, task role and immediately following creation receipt. Named dispatch uses the task's matching `TypeName`. A generic `research` initial Prompt must also contain the complete corresponding role text from the same package. If non-creation is confirmed, clear the claim using the original PM's `pool release`. Keep the reservation and report when version, access or task ownership cannot be verified. On Codex and Claude, the PM verifies creation and delivery against native receipts. Add no dispatch confirmation for an explicitly approved scope. Actual host permissions still apply.
+
+Earlier Full graphs and ordinary Light originals may still record observed states with the original `update`. First AGY native identity binding uses the pool above. An isolated RUNNING state, `agent_ref` or retrospective registration cannot prove that a pool-wide claim preceded dispatch. Record that gap accurately on recovery and use the normal pool entry for new dispatches. An independent prototype-only pack must be claimed through pool-wide arbitration. The pool index freezes the original SHA for that claim as ownership evidence. The public update claim patch, a copy registered by another PM or an explicit list omitting competing tasks cannot produce that evidence. Export and first binding verify the registration and claim version for that path. If the pool is missing, recover its original index and trusted handoff. If recovery is uncertain, keep the reservation and verify the actual instance.
 
 Apply `product/WORKFLOW.md#continuous-pm-intake` for relationship decisions and authority.
 Use the verified plugin source-pack entry under `workflow-helper-execution` above. The logical calls
@@ -194,7 +220,7 @@ worktrees and claims without bound IDs. Keep each record's gates and execution a
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 lib/dispatch_admission_cli.py view --input '<explicit-manifest.json>'
-# 多份原记录声明同一请求的同一决定时，在首次分别批准、撤回、改版或交接前登记。
+# When originals declare the same decision for one request, register them before the first separate approval, revocation, revision or handoff.
 bash lib/python_runtime.sh -B -X utf8 lib/dispatch_admission_cli.py bind-solutions --input '<explicit-manifest.json>'
 bash lib/python_runtime.sh -B -X utf8 lib/dispatch_admission_cli.py claim --input '<same-current-manifest.json>' \
   --record '<absolute-selected-record>' --request-id '<selected-request>' --task-id '<selected-task>'
@@ -215,11 +241,11 @@ did not occur, use the actual claim JSON with `release --input '<manifest>' --re
 and requires native-result verification before any redispatch. The helper does not create workers or a ledger.
 Refresh the transient input when actual records change. This is not a mandatory new report or a Full graph for Light.
 
-同一项目的同一请求在多份 Light 原包或 Full 权威图中声明相同的方案 ID 时，PM 把所有声明方的实际文件和当前 SHA 放入上述清单，再运行 `bind-solutions`。这也适用于已有记录。首次联合领取某个共享事项会自动登记该事项；只读 `view` 不登记。首次登记前，单文件入口只能知道本记录，未登记的独立旧文件需要 PM 明确列出。一个记录中的多个任务仍可直接使用原有命令。
+If several original Light packs or authoritative Full graphs declare the same solution ID for one request in the same project, put the actual file and current SHA of every declaring record in the list above, then run `bind-solutions`. This also applies to existing records. The first joint claim for a shared decision registers it automatically. Read-only `view` does not register it. Before initial registration a single-file entry knows only its own record, so the PM must explicitly list independent legacy files that have not been registered. Multiple tasks within one record may still use the original commands directly.
 
-登记在原记录最近的公共目录原子保存一份只含请求、事项和成员路径的 `.xy-solution-members-<摘要>.json`。公共目录须归当前用户所有、可写，且其他用户不可写。各原记录的正文、批准和执行状态仍各自在原处。保留该文件与原成员的路径供整个请求使用；扩员时提交包含所有原成员的新清单。多个请求各有自己的成员文件。该请求所有成员停止并按现有恢复/证据保留规则归档后，随其专属记录目录一并归档或清理；在复用的目录中逐项保留仍有使用者的登记。工具只访问已知事项的固定文件名和已登记成员，不搜索其他会话。
+Registration atomically saves one `.xy-solution-members-<digest>.json` in the original records' nearest common directory, containing only the request, decision and member paths. The directory must be owned and writable by the current user and not writable by other users. Each original retains its own text, approvals and execution state. Keep the file and original member paths throughout the request. To add members, supply a new list containing every original member. Each request has its own membership file. Once all members of a request have stopped and been archived under existing recovery and evidence-retention rules, archive or clean the file with its dedicated record directory. In a reused directory, retain each registration with remaining users. The tool accesses only the fixed filename for a known decision and registered members. It does not search other sessions.
 
-登记后，原 `task_graph_cli.py update` 在相同目录锁下复核成员的当前状态。`revoke_solutions` 只改指定原件，但一次撤回立即让所有依赖方等待。成员正文不一致、任一当前批准缺失或登记副本不可读时，依赖该决定的 `ready --input`、`task`、执行状态更新以及联合 `claim` 均不能放行。其余任务按自身条件继续；显式清单中的各原件仍须可读并匹配清单 SHA，因为其运行占用也参与调度。改版时逐个修订待执行成员，核清新正文及批准后逐个登记；所有声明方一致时恢复。已运行或已交付的依赖方阻止撤回和改版。成员记录未被静默理顺。重复登记同一成员集合保持幂等；某项登记失败时该项不发生半登记，核对保留的当前 SHA 后再处理。
+After registration, the existing `task_graph_cli.py update` rechecks current member state under the same directory lock. `revoke_solutions` changes only the selected original, but one revocation immediately makes every dependent wait. If member texts differ, a current approval is missing or a registered copy is unreadable, do not release dependent `ready --input`, `task`, execution-state updates or joint `claim`. Other tasks continue under their own conditions. Every original in an explicit list must still be readable and match the listed SHA because its occupancy participates in scheduling. For a revision, update pending members individually, verify the new text and approval, then register them individually. Resume when all declarations agree. A running or delivered dependent prevents revocation and revision. Never silently reconcile member records. Re-registering the same membership set is idempotent. A failed registration does not partially register that decision. Check the retained current SHA before proceeding.
 
 Within the same physical project and request, the complete explicit record inventory may declare only
 one QA task, including failed, passed and retired history. Rework uses the same task and original Reviewer.
@@ -244,6 +270,8 @@ not replace current evidence or justify passing full history.
 
 ### Light: self-contained single-task dispatch
 
+Use this same pack and claim/bind sequence when Small delivery needs managed dispatch. The user's precise instruction provides the current scope where existing rules allow it.
+
 Once the current goal, exact owned paths, acceptance, standards and minimum verification are clear, use
 a `schema_version: 2` single pack whose `task` retains current `state`, with `workflow_level: Light`,
 normalized `module` (root is `.`), `role`, stable `agent_alias` following the [new-task naming rule](#responsibility-alias), `instance_policy: fresh` and
@@ -255,7 +283,7 @@ Declaring handoff_only does not prove runtime isolation was tested.
 
 <a id="responsibility-alias"></a>
 
-新职责别名按 `product/WORKFLOW.md#agent-instance-lifecycle` 使用 `模块-角色[-分工]`。例如 `orders-backend`、`orders-backend-refunds`、`root-qa`。Full `init` 可省略基础别名，由模块和角色生成。Light 单包直接填写同格式的别名。已有任务续办和原 Reviewer 复审沿用原别名及原生 ID。
+Use `module-role[-specialization]` for new responsibility aliases under `product/WORKFLOW.md#agent-instance-lifecycle`, for example `orders-backend`, `orders-backend-refunds` or `root-qa`. Full `init` can generate a missing base alias from the module and role. Write an alias of the same form directly in a Light pack. For continuation and re-review, retain the original task or Reviewer's alias and native ID.
 
 Ordinary Light UI copy still uses production_ui＋existing UI-Conformance, design_delta:none,
 prototype_policy:not_applicable, current resolved/frozen design_authority_refs and engineering/design
@@ -271,9 +299,9 @@ export, state and identity binding.
 
 <a id="light-non-ui-pack"></a>
 
-#### 普通非 UI 修复的完整 Light 单包
+#### Complete Light pack for an ordinary non-UI fix
 
-以修复空列表求和为例。把下面的 JSON 保存为请求 scratch 中的 `$record`，根据当前任务替换请求、角色、授权来源、精确文件和实际验证命令。用当前插件取得内置工程规范的真实 `sha256`，填到两处 `<rules-sha256>`：
+This example fixes the sum of an empty list. Save the JSON below as `$record` in the request scratch and replace the request, role, authorization source, exact files and verification command with those for the current task. Obtain the current plugin's actual built-in engineering rules `sha256` and substitute it for both occurrences of `<rules-sha256>`:
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
@@ -289,17 +317,17 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
     "workflow_level": "Light", "surface_kind": "non_ui", "qa_scope": "request", "state": "DECLARED",
     "module": ".", "agent_alias": "root-backend", "instance_policy": "fresh", "context_policy": "handoff_only",
     "gates": ["requirements_approved"], "owned_paths": ["src/totals.py", "tests/test_totals.py"],
-    "goal": "让 total([]) 返回 0，保留非空输入的求和行为。",
-    "input_contracts": ["<本次用户委托的原话或可回查引用>"],
-    "output_contracts": ["修复 total 并补充空列表回归用例"],
-    "acceptance_evidence": ["报告空列表和既有非空用例的实测结果"],
+    "goal": "Make total([]) return 0 and preserve the sum for nonempty inputs.",
+    "input_contracts": ["<the user's actual commission or a retrievable reference>"],
+    "output_contracts": ["Fix total and cover the empty-list regression"],
+    "acceptance_evidence": ["Report observed results for the empty list and existing nonempty cases"],
     "verification_commands": ["python -m unittest discover -s tests -p test_totals.py"],
     "audit_surfaces": ["standards-conformance"],
     "controlled_document_access": {
       "adapter": "project.yaml",
       "documents": [{
         "path": "platforms/shared/skills/xy-code-standards/references/rules.md",
-        "mode": "targeted", "reason": "核对本次修复与验证适用的工程规则",
+        "mode": "targeted", "reason": "Check engineering rules applicable to this fix and its verification",
         "rule_ids": ["eng-verification-003"], "sections_or_queries": ["eng-verification-003"],
         "content_fingerprint": "<rules-sha256>", "applies_to": ["src/totals.py", "tests/test_totals.py"]
       }]
@@ -316,13 +344,13 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 }
 ```
 
-示例假定项目使用 `project.yaml` 且尚无规范索引。若已选用 `.awf/project.yaml`，将 `adapter` 改为该路径。使用适配器配置的索引和规范根；索引存在时填其字节 SHA，并在 `documents` 中登记索引（`rule_ids: []`）。把实际适用的硬规则、工程叶、字节 SHA、覆盖路径及保护边界同步填入读取合同与 `standards_contract`。
+The example assumes `project.yaml` and no standards index. If `.awf/project.yaml` was selected, use that path for `adapter`. Use the configured index and standards root. When the index exists, set its byte SHA and register it in `documents` with `rule_ids: []`. Keep the reading contract and `standards_contract` in sync with actual hard rules, engineering leaves, byte hashes, covered paths and protected boundaries.
 
-当前用户已明确委托这个修复、范围和验收清楚时，在 `input_contracts` 写入真实依据，将 `approved_gates` 填为 `["requirements_approved"]`，直接继续。尚缺实质决定时先澄清；纯讨论直接在会话中答复。用包内 `lib/task_graph_cli.py validate --input "$record"` 校验，取最终文件的 SHA，按[领取命令](#continuous-intake-dispatch)执行 `pool claim --register`，再按宿主说明导出、原生派发并绑定。
+When the current user has explicitly commissioned the fix and scope and acceptance are clear, put the actual basis in `input_contracts`, set `approved_gates` to `["requirements_approved"]` and proceed. Clarify an outstanding material decision first. Answer discussion-only requests in the conversation. Validate with the packaged `lib/task_graph_cli.py validate --input "$record"`, take the final file SHA, run `pool claim --register` under the [claim rules](#continuous-intake-dispatch), then export, dispatch natively and bind according to the host instructions.
 
 ### Read-only design consultation
 
-用户已委托 Full 实施，且 PM 需要核实影响方案选择的技术或交互事实时，可派相关工程或设计角色做只读咨询。以下以设计咨询为例。下列是完整 schema 2 任务的相关字段，其余身份、请求、读取范围和取证合同仍按本节填写。新图在顶层 `request_scope` 的本请求 ID 下记录 `implementation`；缺少该字段的旧图按可追溯的原始委托判定。
+For authorized Full implementation, the PM may dispatch a relevant engineering or design role for read-only consultation when technical or interaction facts affect a solution choice. The design example below shows the relevant fields of a complete schema 2 task. Fill the remaining identity, request, reading scope and evidence contracts as specified in this section. In a new graph, record `implementation` under the request ID in top-level `request_scope`. For a legacy graph missing this field, use the traceable original commission.
 
 ```yaml
 workflow_level: Full
@@ -331,12 +359,12 @@ surface_kind: design_ui
 task_type: read_only
 solution_consultation: true
 owned_paths: []
-goal: 核实提交失败后现有页面是否保留输入，并比较两种恢复方式的影响
+goal: Verify whether the current page retains input after submission fails and compare the impact of two recovery options
 ```
 
-PM 在 `input_contracts` 指向已知页面、规范或源码，在 `output_contracts` 要求返回证据位置、可行选项、代价及待决问题。设计咨询由 `xy-uiux` 使用 `design_ui`；工程咨询使用本模块工程角色和 `non_ui`，例如后端核实重试接口现有的幂等保证。两者都须显式设置 `solution_consultation: true`，使用 `read_only` 和空写路径，省略 `design_mode`、`ui_change`、`standards_exceptions` 和 Writer 专用的方案事项与门值。咨询按实际证据选择读取范围，无需原型 Skill、HTML 或构建。普通 `read_only` 和 `evidence` 任务省略该标识时，既有路径仍可用于资源锁；资源锁和咨询结果均不授予生产写权限。
+In `input_contracts`, point to known pages, standards or source. In `output_contracts`, request evidence locations, feasible choices, costs and open questions. Use `xy-uiux` with `design_ui` for design consultation. For engineering consultation, use the module's engineering role with `non_ui`, for example to verify a retry API's existing idempotency guarantee. Both must explicitly set `solution_consultation: true`, use `read_only` and empty write paths, and omit `design_mode`, `ui_change`, `standards_exceptions` and Writer-only solution items and gates. Select the reading scope for actual evidence. No prototype Skill, HTML or build is required. For ordinary `read_only` and `evidence` tasks without this flag, existing paths may still serve as resource locks. Neither locks nor consultation results grant production write access.
 
-沿用 init、ready、任务导出和原生派发准入；需要结算时，按既有 `settle` 核实咨询结果，使用 `RESULT_VERIFIED`。PM 汇总专业意见向用户推荐；用户明确决定后再放行依赖方案的原型或生产 Writer。咨询结果不能充当正式原型、用户批准或独立 QA。仅讨论或仅原型的委托仍走其既有范围，不能借此派实施咨询。
+Use the existing init, ready, task export and native dispatch admission steps. When settlement is needed, verify the consultation result with the existing `settle` and use `RESULT_VERIFIED`. The PM synthesizes the findings and recommends a choice to the user. Release dependent prototype or production Writers only after the user explicitly decides. A consultation result cannot stand in for a formal prototype, user approval or independent QA. Respect the existing scope of discussion-only and prototype-only commissions. Do not use them to dispatch implementation consultation.
 
 ### Full: planning, approval and graph dispatch
 
@@ -375,8 +403,7 @@ this reference creates no separate instance-state source.
    then read only matching feature and decision sections. Use `full` only when the whole detailed document is materially required and
    state why. `skip` means do not open the body. Read design standards only for UI work and shared
    architecture details or plans only for a relevant missing fact.
-   派发时在现有 `sections_or_queries` 写入从父到子的标题路径、规则 ID 或关键词，保留原文路径、所需依赖与当前指纹。
-   对尚未定位的长文，先列顶层标题，沿命中分支查直接子标题，确认章节后读直属正文；有明确需要再展开子树。已知章节时可直接定位。各实例按[受控文档读取约定](runtime-records.md#按当前合同读取长文)读取适用原文。
+   At dispatch, use existing `sections_or_queries` for parent-to-child heading paths, rule IDs or keywords. Retain original paths, necessary dependencies and current fingerprints. For a long document with an unknown location, list top-level headings, inspect direct child headings along the matching branch and read the target section's direct text. Expand a subtree only when needed. Go directly to a known section. Each instance follows the [controlled reading contract](runtime-records.md#read-long-documents-under-the-current-contract) for applicable original text.
    Each production-code Writer's baseline is built-in xy-code-standards/references/rules.md. Production UI
    also selects applicable design rules from xy-ui-design/references/foundations-rules.md and
    components-rules.md; xy-uiux + design_ui selects only applicable design sources. Bind all three sources
@@ -385,11 +412,15 @@ this reference creates no separate instance-state source.
    create no empty index: retain configured index_path/root and null index_fingerprint. Each source covers
    owned_paths and applicable IDs through existing fields in the complete current worker/QA pack. Missing,
    stale or insufficient coverage still blocks; do not preload the whole standards directory.
-2. Classify only an explicitly delegated implementation. When scope, impact and acceptance are
-   clear, classify directly. Retrieve a missing material fact from the narrowest authorized source.
-   Use the bundled `xy-grilling` only for a material gap in the deliverable, scope, impact or acceptance, then classify:
+2. For every explicitly delegated implementation, the PM first uses [xy-task-assessment](../../xy-task-assessment/SKILL.md)
+   to verify actual consumers, independently verifiable deliverables, shared writes and prerequisite inputs.
+   Reuse valid conclusions from the same request, including an explicit proposal assessment. If scope, impact and
+   acceptance are clear, choose Small, Light or Full directly. Otherwise check the relevant authorized source and
+   ask only for a material decision that still belongs to the user. Discussion and preliminary work splits do not
+   authorize dispatch for implementation. Reassess only affected judgments when scope changes.
+   - Small: one precise, bounded, low-risk change; use the single-pack branch above when managed dispatch applies.
    - Light: one clear, bounded-risk delivery surface, including ordinary low-risk copy; use the single-pack branch above.
-   - Full: multiple roles, shared contracts/database/root configuration, or production UI beyond low-risk copy.
+   - Full: independently deliverable implementation surfaces, multiple roles, shared contracts/database/root configuration, or production UI beyond low-risk copy.
    Light saves a brief plan only for actual pause/recovery/handoff or explicit request. Full saves after
    approval and before first dispatch. Read [plan lifecycle](plan-lifecycle.md) when saving, revising or
    recovering; saving Light does not activate Full Skills.
@@ -423,9 +454,7 @@ this reference creates no separate instance-state source.
    Do not select a prototype policy for a design-change route yet. Record the exact affected
    surfaces and prepare both consequences so the PM can recommend one branch and the user can choose
    `required` or `waived_by_user` during requirements confirmation.
-5. For Full planning coverage, read [requirements intake](requirements-intake.md) and fill the PM's
-   internal `grill_result` from established facts and any earlier clarification. A clear Full
-   request proceeds without an interview Skill. Original `grill-me` is user-invoked only.
+5. Hand planning the assessed goal, independently acceptable deliverables, write ownership and prerequisite outputs. Reuse answers already given. Claims use the corresponding tasks, paths, locks, dependencies and gates in the approved graph and current capacity. Count proposed concurrent work as dispatched only after its individual claims and actual native bindings.
 6. After Full coverage is complete, activate `xy-plan` (Codex: `$xy-plan`; Claude Code and
    Antigravity CLI: `/xy-plan`). It returns a self-contained proposal with `plan_state: draft`,
    exact paths, interfaces, task packs, verification commands and expected results, semantic locks,
@@ -445,18 +474,18 @@ this reference creates no separate instance-state source.
      reason: <why current verified project or feature truth changes or remains unchanged>
    ```
 
-   预期影响模块职责、入口、依赖或数据流时，在现有交接中请开发 Agent 给出实际变动与源码依据，供本轮 QA 独立核对。PM 只在事实得到验证后维护[架构与主题入口](plan-lifecycle.md#closeout-and-document-boundaries)。
+   When changes may affect module responsibilities, entry points, dependencies or data flow, ask developers in the existing handoff for the actual changes and source evidence for this round's QA to verify independently. The PM maintains [architecture and topic entries](plan-lifecycle.md#closeout-and-document-boundaries) only after those facts are verified.
 
-   PM 按[当前请求的确认](requirements-confirmation.md)先说明目标范围与验收，复用同请求明确答复或补齐 `requirements_approved`。对 UI 设计变更，记录用户选择的原型或直接开发分支，将 `prototype_decision` 绑定准确表面与冻结需求指纹；只在选择未明时提出一项有理由的建议。再确认影响交付的行为、异常或技术取舍。没有实质取舍的任务直接沿用既有依据。
+   The PM [confirms the current request](requirements-confirmation.md) by first explaining the goal, scope and acceptance. Reuse an explicit same-request answer or obtain `requirements_approved`. For a UI design change, record the user's choice of prototype or direct development and bind `prototype_decision` to the exact surface and frozen requirements fingerprint. Give one reasoned recommendation only while the choice is open. Then confirm any behavior, exception or technical tradeoff affecting delivery. Tasks without material tradeoffs reuse existing authority.
 
-   把每项实质决定的稳定 ID 和完整正文写在依赖任务的 `solution_decisions` 中。原型和实现都依赖该决定时，两者均声明；`init` 会生成对应的范围门。用户明确同意该正文后，PM 用现有 `task_graph_cli.py update --input <record> --expect-sha256 <current-record-sha256> --patch <patch>` 登记，补丁示例为 `{"approve_solutions":[{"request_id":"order-flow","task_id":"checkout","id":"retry-policy","content":"失败后允许手动重试一次","source_ref":"user:order-flow/retry-confirmation"}]}`。可选的 `source_ref` 指向能回查的用户原答复；已有记录缺少该字段时沿用原批准门，并保留其来源局限。已有批准只对同一请求、ID 和正文有效；遇到文件版本冲突先回读当前方案并核对用户原意。以 `ready` 和原派发准入结果决定哪些任务可开始。独立工作继续，接受用户答复或保存文件本身不等于执行。
+   Record each material decision's stable ID and complete text in the dependent task's `solution_decisions`. If both prototype and implementation depend on it, both declare it. `init` generates the matching scoped gate. After the user explicitly approves that text, the PM records it using the existing `task_graph_cli.py update --input <record> --expect-sha256 <current-record-sha256> --patch <patch>`. Example patch: `{"approve_solutions":[{"request_id":"order-flow","task_id":"checkout","id":"retry-policy","content":"失败后允许手动重试一次","source_ref":"user:order-flow/retry-confirmation"}]}`. The optional `source_ref` identifies a retrievable original user answer. For an existing record lacking the field, retain the existing approval gate and disclose the source limitation. Approval applies only to the same request, ID and text. On a file version conflict, reread the current decision and check the user's original intent. Use `ready` and existing dispatch admission to decide which tasks can start. Independent work continues. Receiving an answer or saving a file does not itself execute a task.
 
-   用户明确撤回某项尚未开始执行的方案时，即使正文未变，PM 也在当前记录的同一 CAS（`--expect-sha256`）入口单独提交 `revoke_solutions` 补丁，沿用上述请求、任务、事项和正文四个字段。对应任务重新等待明确批准；其余决定继续有效。同一门已用于运行中或已交付的 Writer 时，入口拒绝撤回。PM 先核实实际停止并按既有流程处理运行状态，对已交付部分保留原始事实与证据，另行界定待做工作。
+   If the user explicitly revokes a solution before execution begins, submit `revoke_solutions` as a separate patch through the current record's same CAS entry (`--expect-sha256`), even if the text is unchanged. Use the same four fields for request, task, decision and content. Affected tasks await explicit approval again. Other decisions remain valid. The entry rejects revocation if a running or delivered Writer has used the gate. First verify an actual stop and handle execution state through the existing procedure. Preserve original facts and evidence for delivered work and define remaining work separately.
 
-   正式从 Full 图导出带方案决定的 Writer 时，核对该任务的全部直接和间接前置任务均已达到其既有可用交付状态。即使旧页面批准仍在，依赖的原型正返工时也须等待；不在依赖链内的任务按其自身条件继续。
+   Before formal export of a Writer with solution decisions from a Full graph, verify that all direct and transitive prerequisites have reached their existing usable delivery states. Wait while a prerequisite prototype is under rework, even if its old page approval remains. Tasks outside that dependency chain continue under their own conditions.
 
-   PM 保留已批准需求指纹、适用方案与原型选择；实际影响哪个决定就更新对应任务包和批准。验收基线在 QA PASS 后回填。
-   首次设计或实现派发前，PM 按[计划生命周期](plan-lifecycle.md)把同一份批准 Markdown 保存到相应位置，保留待决事项。已有主题原位修订，纯执行或符合性修复可以用已有持久请求交接。原型依赖配置的 `docs.plans` 内稳定原稿及当前 REQ。之后在同一原稿合并生效变化，给受影响的 Writer 和 QA 更新完整任务包，保留其他已核实成果。
+   The PM retains the approved requirements fingerprint, applicable solution and prototype choice. Update the affected Task Pack and approval when a decision changes. Record the accepted baseline after QA PASS.
+   Before the first design or implementation dispatch, the PM [saves the approved Markdown](plan-lifecycle.md) at its applicable location, retaining open questions. Revise an existing topic in place. Execution-only work and conformance fixes may use an existing durable request handoff. Prototypes depend on a stable original under configured `docs.plans` and current REQs. Incorporate effective changes in the same original, update the complete packs for affected Writers and QA, and preserve other verified results.
 8. Build schema_version: 2 implementation task packs from that frozen plan with exact owned paths, dependencies,
    validation commands, expected concise evidence, and this routing contract:
 
@@ -485,11 +514,6 @@ this reference creates no separate instance-state source.
    Each task carries workflow_level, module, role, agent_alias, instance_policy: fresh and
    context_policy: handoff_only. Follow [current pack delivery](#deliver-current-task-pack) for
    native launch, same-instance follow-up and required reading.
-
-   Include a brief reporting instruction in every Worker and QA pack. Report completion and blockers
-   to PM, give meaningful milestones for long work, and answer a progress request at a safe work
-   boundary with current work, blockers and the next step while continuing the task. Use an available
-   authorized parent-reporting channel and keep original evidence accessible.
 9. Read `orchestration` limits from `project.yaml` and observe capacity using the current host's actual
    running/open-thread accounting. Create on demand, without prewarming all aliases or launching instances
    merely to fill capacity. Reserve capacity for necessary QA/integration. One path has one writer. Run
@@ -510,7 +534,7 @@ this reference creates no separate instance-state source.
     edited snapshot that has no successful validation for its current bytes:
 
     ```bash
-    # 上游快照生成失败时不要进入本段；校验失败时 && 会阻止依赖查询继续执行。
+    # Skip this block if snapshot generation failed. The && below stops dependent queries on validation failure.
     bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py validate --input "${workflow_graph:?set the resolved task graph path}" &&
       bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py ready --input "${workflow_graph}"
     ```

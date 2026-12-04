@@ -6,17 +6,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import selectors
-import signal
-import subprocess
 import sys
-import time
-import webbrowser
 
 from .contracts import HOSTS
-from .server import (ConsoleLifecycleError, ConsoleServer, ROOT, configuration_identity, console_result, private_runtime_dir,
-                     process_lock, read_connection, reusable_connection,
-                     service_version, validate_location, write_connection)
+from .console.lifecycle import open_console, public_console_result, run_console
+from .transport import service_version, validate_location
 
 
 def default_data_dir():
@@ -26,132 +20,16 @@ def default_data_dir():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "native-agent-config"
 
 
-OPEN_TIMEOUT = 10.0
-
-
-def _startup_line(child, deadline):
-    """只读取启动收据的第一行；部分行、持续滴入和无换行输出共享同一预算。"""
-    raw = bytearray()
-    with selectors.DefaultSelector() as selector:
-        selector.register(child.stdout, selectors.EVENT_READ)
-        while len(raw) <= 8192:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(timeout=remaining):
-                raise ConsoleLifecycleError("launch_timeout", "控制台服务启动超时")
-            chunk = os.read(child.stdout.fileno(), min(4096, 8193 - len(raw)))
-            if not chunk:
-                raise ConsoleLifecycleError("startup_failed", "控制台服务未能启动")
-            raw.extend(chunk)
-            if b"\n" in raw:
-                if raw.index(b"\n") >= 8192:
-                    raise ConsoleLifecycleError("startup_failed", "控制台服务启动输出超限")
-                return
-    raise ConsoleLifecycleError("startup_failed", "控制台服务启动输出超限")
-
-
-def _reap_starting_child(child, deadline):
-    """只回收本次拉起且尚未通过握手的子进程，不触碰连接记录中的旧服务。"""
-    if child.poll() is not None:
-        return
-    child.terminate()
-    try:
-        child.wait(timeout=max(0.001, min(0.5, deadline - time.monotonic())))
-    except subprocess.TimeoutExpired:
-        child.kill()
-        try:
-            child.wait(timeout=max(0.001, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            # kill 已发给本次 owned 子进程；不能为了等待 OS 回收越过客户端总预算。
-            pass
-
-
-def open_console(data_dir, host="codex", project=None, *, home=None, preparation_source=None, open_browser=False, timeout=OPEN_TIMEOUT):
-    """只有控制台请求才启动 HTTP；锁、输出、健康握手和失败回收共用总预算。"""
-    validate_location(host, project)
-    deadline = time.monotonic() + timeout
-    # 预留最多一秒给失败时的 terminate/kill；不能把每个阶段各自的超时相加。
-    work_deadline = deadline - min(1.0, timeout / 4)
-    data_dir = Path(data_dir).expanduser().resolve()
-    from .service import ModelService
-    identity = configuration_identity(ModelService(data_dir, home=home, preparation_source=preparation_source))
-    version = service_version()
-    directory = private_runtime_dir(data_dir)
-    with process_lock(directory / "launch.lock", timeout=max(0, work_deadline - time.monotonic())):
-        connection = reusable_connection(directory, version, identity,
-                                         timeout=min(1, max(0, work_deadline - time.monotonic())))
-        reused = connection is not None
-        if connection is None:
-            if time.monotonic() >= work_deadline:
-                raise ConsoleLifecycleError("launch_timeout", "控制台服务启动超时")
-            command = [sys.executable, "-B", str(ROOT / "scripts" / "agent_config.py"),
-                       "serve", "--data-dir", str(data_dir), "--host", host]
-            if home is not None:
-                command.extend(("--home", str(home)))
-            # 唯一来源由调用方显式绑定并透传，子进程不扫描插件缓存或环境猜测来源。
-            if preparation_source is not None:
-                command.extend(("--preparation-source", str(preparation_source)))
-            if project is not None:
-                command.extend(("--project", project))
-            # 只拉起独立配置工具的固定入口，不接受外部命令或启动 Agent。
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
-            try:
-                _startup_line(child, work_deadline)
-                connection = reusable_connection(directory, version, identity,
-                                                 timeout=min(1, max(0, work_deadline - time.monotonic())))
-                if connection is None:
-                    raise ConsoleLifecycleError("handshake_failed", "控制台服务启动握手失败")
-            except BaseException:
-                _reap_starting_child(child, deadline)
-                raise
-            finally:
-                child.stdout.close()
-    result = console_result(connection, host, project, reused=reused)
-    if open_browser:
-        result["browser_opened"] = bool(webbrowser.open(result["url"]))
-    return result
-
-
 def serve(data_dir, host="codex", project=None, *, home=None, preparation_source=None, port=0, idle_timeout=1800):
+    """只在 serve 入口装配 HTTP、核心服务和控制台生命周期。"""
+    from .server import ConsoleServer
     from .service import ModelService
 
-    validate_location(host, project)
-    directory = private_runtime_dir(data_dir)
-    with process_lock(directory / "service.lock", blocking=False):
-        server = ConsoleServer(ModelService(data_dir=Path(data_dir), home=home, preparation_source=preparation_source), port=port)
-        connection = server.connection()
-        previous_handlers = {}
-        stopping = False
+    def create_server():
+        service = ModelService(data_dir=Path(data_dir), home=home, preparation_source=preparation_source)
+        return ConsoleServer(service, port=port)
 
-        def stop(_signum, _frame):
-            nonlocal stopping
-            stopping = True
-
-        try:
-            write_connection(directory, connection)
-            for signum in (signal.SIGTERM, signal.SIGINT):
-                previous_handlers[signum] = signal.signal(signum, stop)
-            server.timeout = 0.25
-            print(json.dumps(console_result(connection, host, project), ensure_ascii=False), flush=True)
-            while not stopping:
-                server.handle_request()
-                if idle_timeout and time.monotonic() - server.last_activity >= idle_timeout:
-                    break
-        finally:
-            # 关闭监听并等待活跃请求的业务 finally；其目录查询组回收或原生保存结算
-            # 完成后才能清理连接身份、释放当前 data_dir 的唯一服务锁。
-            server.server_close()
-            # 仅删除自己的记录，其他服务的数据或后继实例记录不受影响。
-            try:
-                current = read_connection(directory)
-            except (ValueError, OSError):
-                # 记录被外部编辑或替换时保持原样；退出不承担修复其他记录的职责。
-                current = None
-            if current is not None and current.get("instance_id") == connection["instance_id"]:
-                (directory / "connection.json").unlink(missing_ok=True)
-            for signum, handler in previous_handlers.items():
-                signal.signal(signum, handler)
-    return 0
+    return run_console(data_dir, host, project, create_server=create_server, idle_timeout=idle_timeout)
 
 
 def candidate_parser(commands):
@@ -202,7 +80,7 @@ def main(argv=None):
     argument_parser = parser()
     args = argument_parser.parse_args(argv)
     if args.command == "candidate":
-        from .candidate_maintenance import execute as candidate_command
+        from .candidates.maintenance import execute as candidate_command
         result, code = candidate_command(args)
         print(json.dumps(result, ensure_ascii=False), flush=True)
         return code

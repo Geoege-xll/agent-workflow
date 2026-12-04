@@ -51,10 +51,9 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    preserves the existing managed tool's project identity. The legacy check applies the index and local-tool checks below.
    New projects use the concrete-page check and keep the generic shell in the plugin.
    Keep the returned per-page fingerprints as internal evidence, not a user-facing JSON report.
-3. 每个具体页保留一个默认折叠的 `details.prototype-contract`，首个 summary 写「开发说明」。
-   只核对操作原型后仍不明确、且已有决定的交互。已有规则链接至需求 Markdown 原章节，无补充时允许为空；
-   未决行为交 PM。旧稿原有分节可读。重要控件保留稳定 ID；如有 data-contract-for，目标须唯一且确实可交互。
-   保留已确认目录分组，并核对真实登记页在各自层级中只出现一次；无来源的旧页仍可访问。
+3. Keep one initially collapsed `details.prototype-contract` per concrete page. Its first summary must read “开发说明”.
+   Check only decided interactions that remain unclear after operating the prototype. Link existing rules to their original requirements Markdown section. Leave notes empty when no clarification is needed and return undecided behavior to the PM. Keep existing historical sections readable. Give important controls stable IDs. Each data-contract-for target, if present, must be unique and genuinely interactive.
+   Preserve confirmed directory groups and verify that each actually registered page appears exactly once at its own level. Legacy pages with unknown provenance remain accessible.
    Native disclosure controls may map the stable ID of a `details` element's first direct-child `summary`
    to the interaction contract. Same-name tags in ordinary containers or a second summary do not count as
    executable disclosure controls. The index may group pages with native `details/summary` inside the single
@@ -69,7 +68,7 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    an explicit src pointing to a registered page. The index rejects meta refresh, arbitrary scripts and inline
    routing. These index/controller rules apply to existing legacy workspaces only. New projects
    keep workspace.css/js, feedback.css/js and page-shell.js in the plugin and derived review bundle.
-   Codex 与 Claude Code 的 prepare-delivery 仅插入固定相对 entry 标签并准备受管链接／精确忽略项，通用工具留在中央；HTTP 内存响应在原始字节定位后移除该精确标签并装桥，不落盘业务 HTML 副本。普通 symlink/hardlink 仍拒绝，受管入口例外须验证属主／版本／摘要；历史 prepare 保持原派生包语义。
+   On Codex and Claude Code, prepare-delivery inserts only the fixed relative entry tag and prepares managed links and exact ignore entries. Generic tools stay central. After locating the original bytes, the in-memory HTTP response removes that exact tag and installs the bridge, without persisting copies of business HTML. Reject ordinary symlinks/hardlinks. Verify owner, version and digest for the managed-entry exception. Historical prepare retains its derived-bundle semantics.
    Shared feedback.css provides the outer panel and target highlight styles; it remains a real local dependency.
    Requirements-bound concrete pages declare the canonical Markdown path under configured plans with
    `body[data-prototype-plan-source]`, and provide one `data-prototype-document="markdown"` link in a
@@ -87,8 +86,8 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    task-scoped page copies.
 5. Confirm each source page opens through `file://` with its real interactions and without a
    build, package installation, framework, router, external CDN, live API, database, account,
-   credential, or real user data. Antigravity 在原稿完成静态验证后直接交付具体 HTML，不装配受管交付壳或启动本机 HTTP 评审。Codex 与 Claude Code 先执行 prepare-delivery，再由可信 open 验证；delivery_url／delivery_urls 是具体 file HTML 完整工具入口，未准备的裸模板不能作为完整交付。
-   离线 HTML 不启动 Python 或发现随机端口。受管评审服务不可用时，交付方重跑相同显式 open 参数并提供新链接。项目原稿不包含认证信息、机器路径或随机端口。
+   credential, or real user data. Antigravity delivers concrete HTML directly after static verification of the original. It does not assemble a managed delivery shell or start a local HTTP review. On Codex and Claude Code, run prepare-delivery first and then verify with trusted open. delivery_url/delivery_urls identify the concrete file HTML entry points with the full tools. An unprepared bare template is incomplete.
+   Offline HTML must not start Python or discover random ports. When managed review is unavailable, the delivery owner reruns open with the same explicit parameters and provides new links. Keep credentials, machine paths and random ports out of project originals.
 6. Use the same command's per-page dependency fingerprints, computed from the safe local transitive
    dependency closure defined by `product/WORKFLOW.md`. Do not reconstruct the algorithm in a separate
    script. To compare approved evidence, add `--expect <stable-page>.html=<approved-sha256>` for every
@@ -110,15 +109,11 @@ requesting visual approval. A preloaded Skill is not a mandate to execute an ina
    workflow task state. PM preserves recoverable approval evidence in the existing saved plan when
    the task-level policy saves one; this verifier creates no plan or companion approval document.
 
-## 按需反馈复核
+## On-demand feedback review
 
-Codex 与 Claude Code 的受管交付及已提供反馈的按需复核使用[反馈消费合同](../xy-ui-design/references/prototype-feedback.md)。
-通过插件 `source_pack.py resource` 定位或以 `helper` 调用 `lib/documents/context_read.py`
-分页时，使用 `platforms/shared/skills/xy-ui-design/references/prototype-feedback.md`。
-交付按步骤 5 执行当前宿主的流程，批注、来源校验和历史格式按需读取该合同。
-仅在当前授权范围内应用已复核的意见，修订后返回当前静态证据；保留既有需求与适用视觉批准。
+For managed delivery on Codex and Claude Code and on-demand review of feedback already provided, follow the [feedback consumption contract](../xy-ui-design/references/prototype-feedback.md). When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use `platforms/shared/skills/xy-ui-design/references/prototype-feedback.md`. Follow step 5 for host-specific delivery, consulting that contract as needed for annotations, source verification and historical formats. Apply reviewed feedback only within current authority. Return current static evidence after revision and retain existing requirements and applicable visual approvals.
 
-生产 `templates/prototype` 工具的真实浏览器集成验证用于验证模板产品本身，不能扩张为业务原型默认浏览器操作，亦不改变以下边界。
+Real browser integration checks for the production `templates/prototype` tools verify the template product itself. They grant no default browser operation on business prototypes and do not change the boundaries below.
 
 ## Prototype browser boundary
 
@@ -169,7 +164,7 @@ the real production implementation.
 
 The PM MUST provide a direct link to each concrete changed page.
 
-Antigravity 提供静态验证通过的各具体 HTML 的绝对路径或 file URI。Codex 与 Claude Code 先 prepare-delivery，再提供可信 open 验证的具体页 file URI delivery_url。根 index 和未完成的模板不能代替具体设计页。
+Antigravity supplies the absolute path or file URI of each concrete HTML page that passed static verification. On Codex and Claude Code, run prepare-delivery first and supply trusted open’s verified concrete-page file URI delivery_url. A root index or unfinished template cannot substitute for the design page.
 
 The visual-confirmation workflow MUST NOT generate, persist, attach, or present screenshots.
 Do not create image assets unless the user explicitly requests an image asset; an image never
@@ -195,9 +190,9 @@ prototype_verify:
   validator:
     command: <exact-command>
     exit_code: <integer>
-  static_checks: [] # 复用此列表记录需求覆盖、规范符合性、交付一致性及各自证据/限制
+  static_checks: [] # Use this list for requirements coverage, standards conformance and delivery consistency, with evidence and limits for each.
   blocking_findings: []
   pending_business_gate: none | visual_approved
 ```
 
-交付时 `clickable_absolute_path` 指向具体 HTML。Antigravity 直接交付该页，`localhost_url` 为 null。Codex 与 Claude Code 在 prepare-delivery 后交付该页，正文提供 open 返回的 file URI delivery_url，`localhost_url` 仅可填独立评审无秘密引导 URL 或 null。物理 HTML 是原稿权威和完整交付入口，file 不启动／发现服务或持有控制 token。
+At delivery, `clickable_absolute_path` points to concrete HTML. Antigravity delivers that page directly and sets `localhost_url` to null. On Codex and Claude Code, deliver the page after prepare-delivery with open’s file URI delivery_url in the response. Set `localhost_url` only to a separate secret-free review bootstrap URL or null. The physical HTML is the authoritative original and complete delivery entry. The file neither starts/discovers a service nor holds a control token.

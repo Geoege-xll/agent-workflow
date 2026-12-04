@@ -2,7 +2,7 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话持续作为 PM 接收需求，按任务重叠、依赖和容量协调原生子代理，按任务选择需求、方案与原型确认，并组织验证和交付。
 
-本源码为 **xy-workflow 3.1.5**。配套 Native Agent Config 的版本、发行状态和下载摘要见包内组件描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 3.1.6**。配套 Native Agent Config 的版本、发行状态和下载摘要见包内组件描述。三个 stable 来源提供正式插件，下载和装载的实际版本以 GitHub Release 和各客户端回执为准。[插件版本源](product/PLUGIN_VERSION) · [固定组件描述](plugins/maintenance/component.json) · [发行记录](docs/plans/stable-product-release.md)
 
 ## 3.1.5 更新
 
@@ -109,7 +109,7 @@ Codex／Claude 提供用户级和项目级工作流启停、恢复继承；AGY �
 
 ## 精选技能与文档
 
-工作树候选内置 Grill Me、需求访谈 primitive、Impeccable 离线设计方法和 Playwright CLI，分别通过 `xy-grill-me`、`xy-grilling`、`xy-impeccable`、`xy-playwright` 访问。`xy-uiux` 可按任务需要离线读取 Impeccable 原文和参考。原版资源、许可与薄适配分开维护；不要求另装全局 Skill 或 CLI。原有工作流方法保持，所有角色也可按任务使用宿主实际提供的其他技能。
+PM 通过项目自有的 `xy-task-assessment` 评估交付、依赖与待澄清的决定。候选内置的 Impeccable 离线设计方法和 Playwright CLI 分别通过 `xy-impeccable`、`xy-playwright` 访问。`xy-uiux` 可按任务需要离线读取 Impeccable 原文和参考。原版资源、许可与薄适配分开维护；不要求另装全局 Skill 或 CLI。原有工作流方法保持，所有角色也可按任务使用宿主实际提供的其他技能。
 
 项目已采用的规范优先，Impeccable 是主要外部设计方法。遇到具体的图表、表单错误与无障碍、字体、配色或样式问题时，设计角色可用同包 UI UX Pro Max 离线查询一个专题。用法与示例见[专题查询](platforms/shared/skills/xy-workflow/references/skill-selection.md#design-topic-query)。
 
@@ -134,7 +134,7 @@ Codex／Claude 提供用户级和项目级工作流启停、恢复继承；AGY �
 | 范围 | 判定依据与边界 |
 | --- | --- |
 | 插件版本与发行 | 工作树版本见 [PLUGIN_VERSION](product/PLUGIN_VERSION)，正式资产与来源见 GitHub Release 和对应 stable 分发记录 |
-| 独立组件 | 本版配套 Native `0.1.9`，候选版本和获取方式见[随包组件描述](plugins/maintenance/component.json) |
+| 独立组件 | 配套 Native 的版本、发行状态和获取方式见[随包组件描述](plugins/maintenance/component.json) |
 | 原生定义 | Codex 显式打开自动补齐用户级缺失定义，当前项目同名及既有定义保持；文件创建、发现、宿主加载与按名称调用分别核实 |
 | 模型与推理 | 使用实际目录和当前模型能力；目录可见、草稿选择及保存均不证明指定模型已实际运行 |
 | 本机安装与范围 | 以客户端实际列表和安装回执核对版本、载荷、启用与安装范围；不从源码或缓存存在推断 |

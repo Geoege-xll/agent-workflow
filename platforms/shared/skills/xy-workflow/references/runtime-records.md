@@ -9,33 +9,33 @@ Use the verified plugin root and the actual project for each [helper invocation]
 
 <a id="task-pool-observation"></a>
 
-## 任务池观测与回执
+## Observe the task pool and retain receipts
 
-PM 需要恢复、查进度或选择待派工作时，按当前物理项目、已核实的宿主 PM 身份和实际问题查询。
-`--query` 只缩小显示范围。判断准入还须传入当前配置限额和本次实际宿主可用量。连接、实例存活、
-审批、权限及回收仍从当前宿主和原件按职责核实。观测只查询任务状态，原始回执可落在当前请求的证据位置。
+To recover a request, check progress or select pending work, query by the current physical project, verified host PM identity and actual question. `--query` narrows display only. To determine admission, also supply the currently configured limits and actual native host capacity observed for this call. Verify connection, instance liveness, approval, permissions and release with the current host and original records under their respective owners. Observation only queries task state. The original receipt may be retained at the current request's evidence location.
 
-当前 PM 已登记该请求且已有专用 scratch 时，使用短输出。用 `--request-id` 指定当前已登记的请求 ID。
-`--receipt` 必须是该请求槽内尚不存在的绝对文件路径。回执原样保存完整 JSON。
+Use short output when the current PM has registered this request and its dedicated scratch already exists. Pass the registered request ID with `--request-id`. `--receipt` must name an absolute, nonexistent file within that request slot. It preserves the complete JSON verbatim.
 
 ```text
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py view --root "<project-root>" --pm-id "<host:native-pm-id>" --query "<query>" --display concise --request-id "<当前 PM 已登记请求 ID>" --receipt "<absolute-request-receipt>"
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py view --root "<project-root>" --pm-id "<host:native-pm-id>" --query "<query>" --display concise --request-id "<request-id-registered-by-current-pm>" --receipt "<absolute-request-receipt>"
 ```
 
-首次或上次完整观测已不可用时省略 `--known-fingerprint`。同实例重复观测且同物理来源、同版本、
-同项目、同 PM、同请求、同查询范围的上一结果仍可读取时，用上一回包的 `fingerprint` 复查。
-`receipt.path`、`receipt.sha256` 和 `receipt.exit_code` 标识该次完整输出及其实际退出状态。
-`receipt.sha256` 用于核对收据字节。`status: unchanged` 时只汇报无变化。首次和有变化时按需交代
-当前状态、实际宿主与已观察容量、退出状态以及原件定位。领取、绑定、修改、结算或独立 QA
-需要精确字段时，从完整回执或当前原件核对。`status: diagnostics` 时保留完整错误及原始回执，
-提供定位和必要上下文，并保留实际未恢复的占用与未知状态。
-尚未登记请求、请求归属不明确或缺少该请求专用证据位置时，使用默认全文 `view` 缩小范围并定位原件。
-默认查询不写回执。
-根据实际等候或新的输入再次观测。其他命令按[常用工具回执](#tool-output-handoff)保留实际证据。
+Omit `--known-fingerprint` on the first observation or when the previous complete observation is unavailable. On repeat observation by the same instance, use the prior result's `fingerprint` only if it remains readable and the physical source, version, project, PM, request and query scope still match. `receipt.path`, `receipt.sha256` and `receipt.exit_code` identify the complete output and its actual exit status. Use `receipt.sha256` to check receipt bytes. For `status: unchanged`, report only that nothing changed. On first observation or change, report the current state, actual host and observed capacity, exit status and original location as needed. For claims, binding, changes, settlement or independent QA requiring exact fields, check the full receipt or current original. On `status: diagnostics`, preserve the complete error and original receipt, give the location and necessary context, and retain actual unresolved reservations and unknown states.
 
-## 任务池中的修改、撤回和停止
+For an unregistered request, uncertain ownership or no dedicated evidence location for this request, use the default full `view` to narrow the scope and locate the original. The default query writes no receipt. Observe again in response to an actual wait or new input. Retain real evidence from other commands under the [tool receipt rules](#tool-output-handoff).
 
-主会话收到「改一下刚才那项」或「撤回导出」时，先按[持续接单与恢复](dispatch.md#continuous-intake-dispatch)从当前项目、当前 PM 的任务池查到原件。进度查询按[任务池观测与回执](#task-pool-observation)执行。对修改类操作，核对用户指向的标题、目标和现行授权，从当前完整回执或原件核对 `record`、`task_id`、`sha256`。只对这一版本调用现有更新入口：
+<a id="任务池中的修改撤回和停止"></a>
+
+## Recover PM batch reports
+
+Use the existing pool helper under the current native PM identity. After compaction, reopening or planned archive, run `pool batch-reports --request-id "$request_id"` to read saved report snapshots, current reportable tasks and original read errors for this request. Each snapshot contains the report and its original locators. The `candidates` array carries the original locator, task ID, current byte SHA and outcome kind. For an explicit batch, save those candidates' `record`, `task_id` and `sha256` fields as a JSON array in the current request scratch and pass it to `pool prepare-batch-report --request-id "$request_id" --members "$members"`. Keep the returned `report_id` for the same batch version. Repeating preparation of the same verified outcomes returns the existing report and delivery state.
+
+Publish a normal user-facing summary in the owning host. After an actual publication attempt call `pool record-batch-attempt --request-id "$request_id" --report-id "$report_id"` if visible delivery remains unresolved. A recovered pending or attempted report may have been interrupted during publication. Check real native message evidence before deciding whether to send again. Only the owning host's trusted verifier can confirm visible delivery for the exact PM, request, batch and report version. Unknown delivery stays unresolved and independent eligible work continues. Saved reports remain available after request scratch cleanup and after the original is removed from active registration.
+
+## Modify, withdraw or stop a task
+
+If a Full request omitted a separately deliverable task or its dependencies change, use a [`replan` update](implementation-and-qa.md#correct-task-splits-and-dependencies) on the same original.
+
+When the main session receives “改一下刚才那项” or “撤回导出”, use [continuous intake and recovery](dispatch.md#continuous-intake-dispatch) to locate the original in the current project's pool for this PM. Follow [task pool observation](#task-pool-observation) for progress. For a change, verify the title, goal and current authorization the user means. Check `record`, `task_id` and `sha256` against the complete current receipt or original. Call the existing update entry only for that version:
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
@@ -43,42 +43,31 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
   --expect-sha256 "$record_sha" --patch "$patch_file"
 ```
 
-下表给出 `{"tasks":{"<实际 task_id>":{…}}}` 中单个任务操作的例子。来源字段填写能回查的当前用户消息、宿主送达、同一实例明确接收或执行结果。PM 从源事件核对事实。更新返回的 `sha256` 可用于随后的独立操作。若文件在用户所见版本之后已经改变，先回读确认当前对象与意图，避免重放旧操作。
+The table illustrates individual task operations under `{"tasks":{"<actual-task-id>":{…}}}`. For a source, cite a retrievable current user message, host delivery, explicit acceptance by the same instance, or execution result. The PM checks the facts against the source event. The returned `sha256` may be used for a subsequent independent operation. If the file changed after the version the user saw, reread the current object and confirm intent before acting. Do not replay a stale operation.
 
-| 用户或宿主事件 | 对原记录的操作 |
+| User or host event | Operation on the original record |
 | --- | --- |
-| 用户修改同一任务的交付约定 | `{"revise":{"set":{"goal":"导出增加日期列"},"source":"user:当前修改消息"}}`。按原门禁核实批准，保留原路径和角色。超出所有权或发生角色变化时按既有独立任务流程办理。 |
-| 正在执行的原实例收到本版完整包 | PM 导出现行完整包（独立仅原型的 `task` 追加 `--pm-id "$pm_id"`），按[交付当前任务包](dispatch.md#deliver-current-task-pack)向已绑定实例交付，核实其明确接受的版本，再写 `{"ack_revision":{"revision":2,"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"delivery_source":"native:实际投递","ack_source":"native:同实例对本版的回执"}}`。版号取原件中的 `task_revision`。 |
-| 同一实例提交本版结果 | 按任务类型使用已有 Writer 构建验证、结果结算或 QA 验收操作，并在同一个任务操作旁附 `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"source":"native:本版结果"}`。原批准、证据和版本分别核实；迟到的旧版结论保留作历史。 |
-| 用户撤回待派任务，或要求运行中的实例停止 | `{"withdraw":{"reason":"用户撤回导出改动"}}`。待派原件变为 `WITHDRAWN`；已经领取的任务进入 `STOP_REQUESTED`，仍占用相关资源。主会话对实际实例调用受支持的停止方式，保留已有改动、唯一日志和回执。 |
-| 宿主明确观察到已绑定实例停止 | `{"confirm_stop":{"agent_ref":{"host":"codex","agent_id":"实际绑定ID"},"observed_state":"stopped","source":"native:该实例停止回执"}}`。结果未知、仅发出请求或逻辑退休时保持占用并继续核实。独立工作仍按现有准入推进。 |
+| The user changes the same task's delivery contract | `{"revise":{"set":{"goal":"导出增加日期列"},"source":"user:current-change-message"}}`. Check approval under the original gates and retain paths and role. Use the existing independent task procedure for a change outside ownership or across roles. |
+| The active original instance receives this revision's complete pack | Export the complete current pack (add `--pm-id "$pm_id"` to `task` for standalone prototype-only work), [deliver it to the bound instance](dispatch.md#deliver-current-task-pack), verify its explicit acceptance of the version, then record `{"ack_revision":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"delivery_source":"native:actual-delivery","ack_source":"native:same-instance-receipt-for-this-revision"}}`. Take the revision number from the original's `task_revision`. |
+| The same instance submits a result for this revision | Use the task type's existing Writer build verification, result settlement or QA acceptance operation. Include `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"source":"native:result-for-this-revision"}` alongside it in the same task operation. Check original approval, evidence and revision separately. Keep a late result for an older revision as history. |
+| The user withdraws pending work or asks a running instance to stop | `{"withdraw":{"reason":"用户撤回导出改动"}}`. A pending original becomes `WITHDRAWN`. A claimed task enters `STOP_REQUESTED` and retains the relevant resources. The main session uses a supported stop mechanism for the actual instance and preserves existing changes, unique logs and receipts. |
+| The host explicitly observes that the bound instance stopped | `{"confirm_stop":{"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"observed_state":"stopped","source":"native:stop-receipt-for-this-instance"}}`. If the outcome is unknown, only a stop request was sent, or the instance was logically retired, retain the reservation and continue checking. Independent work continues under existing admission rules. |
 
-用户撤回多项工作时，先核对实际受影响的任务；同一张图可以在同一个 `tasks` 补丁列出多个 `withdraw`。多个原件要分别带各自 SHA，汇报时区分已成功、仍需核实和不受影响的任务。
+When a user withdraws several tasks, identify the tasks actually affected first. On the same graph, one `tasks` patch may include multiple `withdraw` entries. Across originals, use each one's own SHA. Distinguish completed withdrawals, those awaiting verification and unaffected tasks when reporting.
 
-### Full QA 发现需要返工的缺陷
+### Handle Full QA findings that require rework
 
-如果同一请求的最新独立 `FAIL` 明确列出了原 QA 包漏派的适用规则，当前原生 PM 从任务池调用
-`supplement-qa-standards --root <物理项目> --pm-id <当前PM> --request-id <请求> --record <原图>
---task-id <原Reviewer> --expect-sha256 <原图SHA> --evidence <原包和回执引用.json>`。引用 JSON
-只含 `task_pack`、`handoff`，各自使用原始 `path` 与 `sha256`。入口通过原图 CAS 追加
-规则源、当前 Reviewer 的受控读取及失败依据。源必须是原图已声明的同指纹权威，原批准、锁、状态和
-Reviewer 身份沿用。补录完成后的范围冻结、同一 Reviewer 的复审及 PASS 接收仍走既有步骤。
+If the latest independent `FAIL` for the same request explicitly identifies applicable rules omitted from the original QA pack, the current native PM uses the task pool's `supplement-qa-standards --root <physical-project> --pm-id <current-pm> --request-id <request> --record <original-graph> --task-id <original-reviewer> --expect-sha256 <original-graph-sha> --evidence <original-pack-and-handoff-refs.json>`. The reference JSON contains only `task_pack` and `handoff`, each with original `path` and `sha256`. This entry uses CAS on the original graph to append rule sources, controlled reading for the current Reviewer and the basis for failure. Each source must already be declared authoritative in the graph with the same fingerprint. Preserve original approvals, locks, state and Reviewer identity. Use the existing scope freeze, re-review by the same Reviewer and PASS acceptance steps after supplementation.
 
-同一物理项目、同请求、同一 PM 槽登记的独立补充原件，可以把其已完成 Writer 的精确文件
-纳入原 Reviewer 的 Full 请求冻结范围。PM 验证后的 `BUILD_VERIFIED` 原件须有本次原领取、
-原生 Writer 身份及 `Build verification receipt: {"path":"<原始JSON>","sha256":"<字节SHA>"}` 证据。JSON
-包含 `schema_version: 1`、`request_id`、`task_id`、`agent_ref`、`revision`（初次领取为 `null`）、
-`claim_basis_sha256`、`files`（项目相对文件及当前字节 SHA）以及 `checks`。每条 `checks`
-包含原任务登记的 `command`、整数 `exit_code: 0` 及 `output` 的绝对路径和 SHA 引用。证据与各命令
-实际原始输出须在这个请求槽中独立保存。有修订时其 `revision_result.source` 指向同一凭据。
-正式范围冻结与验收核对原件、文件、证据及同指纹工程条款。如果原 Reviewer 未获派这些条款，
-先按原审查依据补齐。审查包中的 `qa_supplemental_writers` 是只读证据来源。
+For an independent supplementary original registered under the same physical project, request and PM slot, the original Reviewer's Full request scope may include exact files from its completed Writer. The PM-verified `BUILD_VERIFIED` original must have this run's original claim, native Writer identity and `Build verification receipt: {"path":"<original-json>","sha256":"<byte-sha256>"}`. The JSON contains `schema_version: 1`, `request_id`, `task_id`, `agent_ref`, `revision` (initial claim is `null`), `claim_basis_sha256`, `files` (project-relative files with current byte hashes) and `checks`. Each check contains the `command` registered on the original task, an integer `exit_code: 0`, and an absolute path and SHA reference in `output`. Save the evidence and each command's actual original output separately in this request slot. A revised task's `revision_result.source` points to the same receipt. Formal scope freeze and acceptance verify originals, files, evidence and engineering clauses at the same fingerprints. If the original Reviewer was not assigned those clauses, supplement them first using the original review evidence. The review pack's `qa_supplemental_writers` supplies read-only evidence.
 
-如果 Writer 在执行中接收过修订、已经交付，而本请求的独立 QA 随后返回 `FAIL`，PM 读这份回执，找到属于原 Writer 的阻断项。在该 Writer 上单独提交 `rework_from_qa`，提供 `reviewer_id`（QA 任务 ID）、`task_pack` 和 `handoff`（各自的 `path`、`sha256`）、`finding_index`（从 0 起）及 `affected_path`（受此项影响、属于该 Writer 的项目相对路径）。已有回执用硬性规则记录失败时，可用对应的 `rule_id` 代替序号。同轮有多个受影响的 Writer 时，在同一次更新中分别列出各自的依据。
+<a id="writer-qa-rework"></a>
 
-原 Writer 回到 `DECLARED` 后，PM 按既有依赖与占用将其续派给原实例。原实例接收新的 `task_revision`、确认并提交修复。复审时，普通 Full 请求按原步骤重新冻结实际变化的范围；Foundation 检查点和集成工作树按其既有阶段入口恢复。已修订的 Reviewer 继续使用原实例，确认新版后再交回结果。
+After initial or revised delivery by a Full Writer bound to a native instance, if this request's independent QA returns `FAIL`, identify the blockers belonging to that Writer from the receipt. Submit `rework_from_qa` as a separate operation on that Writer. Supply `reviewer_id` (the QA task ID), `task_pack` and `handoff` (each with `path` and `sha256`), zero-based `finding_index`, and `affected_path` (a project-relative path that the finding affects and the Writer owns). If the existing receipt records failure against a hard rule, its `rule_id` can replace the index. For multiple affected Writers in one round, list each Writer's own evidence in the same update.
 
-尚未绑定实例、宿主明确证实创建失败时，使用 `pool release --receipt "$claim_receipt" --outcome definitely_not_created "${capacity[@]}"`，沿用原始领取回执和最新观察的容量。创建结果未知时传 `--outcome unknown` 并保留回执与占用，核实后再绑定或释放。若旧版本的领取回执无法与原件可靠对应，保留占用，回查原宿主创建结果。整份原件中的任务已终结、资源占用已解除并完成证据交接后，PM 可用 `pool archive --record "$record" --expect-sha256 "$record_sha"` 移除该条索引，原记录继续保留供交接与审计。
+Once the original Writer returns to `DECLARED`, the PM resumes it on the original instance according to existing dependencies and resource reservations. The original instance receives and acknowledges the new `task_revision` and submits the repair. For ordinary Full re-review, freeze the actually changed scope again under the original procedure. For Foundation checkpoints and integration worktrees, resume at the corresponding existing stage entry. A revised Reviewer continues on the original instance and acknowledges the new revision before returning results.
+
+If no instance is bound and the host definitely confirms creation failed, run `pool release --receipt "$claim_receipt" --outcome definitely_not_created "${capacity[@]}"` with the original claim receipt and newly observed capacity. If creation is uncertain, use `--outcome unknown` and retain the receipt and reservation until verified, then bind or release. If an older claim receipt cannot be reliably matched to the original, retain the reservation and check actual host creation. Once every task in the original is terminal, reservations have cleared and evidence has been handed off, the PM may remove the index entry with `pool archive --record "$record" --expect-sha256 "$record_sha"`. Keep the original for handoff and audit.
 
 ## Prefer the existing tool
 
@@ -107,23 +96,15 @@ Reviewer 身份沿用。补录完成后的范围冻结、同一 Reviewer 的复�
 
 <a id="tool-output-handoff"></a>
 
-### 常用工具回执
+### Receipts for common tools
 
-调用和交接优先使用工具已有的原始 stdout、stderr、退出状态、输出文件或可独立读取的原生工具记录。
-实际需要保存时沿用本次任务已有的证据位置。工具或宿主支持完整留存且当前步骤只需少量字段时，直接使用现有
-短回包或按需展开，避免先把全文放进当前模型再转述。向当前模型和后续角色提供已核验的断言或变化、
-实际退出状态及原件定位。有摘要时一并提供。只有涉及派发准入时才附实际宿主和已观测名额。
-已经足够短的结果可直接使用。
-需要精确字段的原生工具和后续程序继续使用原格式原件。独立 QA 按需打开原始证据。
+For calls and handoffs, use the tool's existing original stdout, stderr, exit status, output file or independently readable native tool record. When persistence is necessary, reuse this task's evidence location. If the tool or host preserves the full result and only a few fields are needed now, use its existing short response or expand it on demand. Avoid loading the full result into the current model merely to restate it. Give the current model and next role the verified assertion or change, actual exit status and original location. Include the digest when available. Add the actual host and observed capacity only for dispatch admission. Use an already concise result directly. Native tools and downstream programs requiring exact fields continue to use the original format. Independent QA opens original evidence as needed.
 
-- `validate` 使用已有简短结果，保留被校验的当前包或原图与退出状态。依赖该结果的工具仍读取自己需要的字段。
-- Writer 构建和测试沿用 [验证证据约定](../../xy-build-verify/SKILL.md#evidence-contract)。交接指出实际验证断言、
-  退出码和完整日志定位。保留实际命令及其原始输出。
-- `bind` 或结算成功时，报告动作实际确认的原生身份或状态变化及原件定位。后续操作仍按原合同读取当前原件、
-  认可的完整包、领取回执或其要求的其他精确字段。
+- For `validate`, use the existing concise result and retain the current pack or original graph that was validated and the exit status. Dependent tools still read the fields they need.
+- For Writer builds and tests, follow the [verification evidence contract](../../xy-build-verify/SKILL.md#evidence-contract). Hand off the assertion actually verified, exit code and full log location. Retain the actual command and original output.
+- After a successful `bind` or settlement, report the native identity or state change actually confirmed and the original location. Subsequent operations still read the current original, accepted complete pack, claim receipt or other exact fields their contracts require.
 
-发生失败、限权、冲突、取消或超时时，保留实际收到的原始错误、宿主回执和必要定位。退出状态与业务状态
-各按实际结果判断。未确认创建、停止或结算时，沿用原有核对及占用保留规则。
+For failure, permission restrictions, conflict, cancellation or timeout, keep the original error received, host receipt and necessary location information. Assess exit status and business state independently from their actual results. When creation, stop or settlement is unconfirmed, follow the existing verification and reservation rules.
 
 ## Initialize a task graph
 
@@ -148,16 +129,12 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   left to the tool.
 - Use the selected real project adapter. Source development can explicitly supply paired index/root paths. Read only the selected built-in or project-specific standards leaves. An absent index has a null fingerprint. An existing index uses its real SHA. Built-in rules come from the verified plugin, project rules from the project root.
 - Each Writer retains its actual `id`, `task_type`, `role`, `surface_kind`, `goal`, `gates`, `owned_paths`,
-  input/output contracts, acceptance evidence and `verification_commands`. 在 `selected_standards` 列出当前任务采用的叶子。
-  路径字符串默认按该叶的 `rule_ids` 定向读取。需要关联章节时可传
-  `{"path":"…","mode":"targeted","reason":"…","sections_or_queries":["适用范围"]}`，保留全部已选规则 ID。
-  整份叶子构成任务依据时用 `{"path":"…","mode":"full","reason":"…"}` 写明原因。
-  已有项目规范索引仍整份核对，以发现其他适用叶子和例外。PM still provides dependencies, locks and other applicable
+  input/output contracts, acceptance evidence and `verification_commands`. List the leaves selected for the current task in `selected_standards`. A path string defaults to targeted reading by the leaf's `rule_ids`. To include related sections, use `{"path":"…","mode":"targeted","reason":"…","sections_or_queries":["applicable scope"]}` and retain every selected rule ID. When the whole leaf governs the task, explain why with `{"path":"…","mode":"full","reason":"…"}`. Check an existing project standards index in full to discover other applicable leaves and exceptions. PM still provides dependencies, locks and other applicable
   business fields; UI, protected-path exceptions and confirmations remain subject to the original validator.
 - Optional top-level `requirements_fingerprint`, `approved_gates`, `active_paths` and `active_semantic_locks`
   accept only PM-established facts. The last three default empty, without inferred approval. The tool
   mechanically adds current SHA, standards-access references, `standards-conformance`, `DECLARED`, request-level
-  QA and empty dependency/block/lock defaults. `controlled_document_access.adapter` 记录本次选定的实际适配器路径。
+  QA and empty dependency/block/lock defaults. `controlled_document_access.adapter` records the actual adapter path selected for this request.
   Completion states, execution identities and receipts are not accepted as a way to fabricate completed work.
 
 The tool first reuses original graph/standards/READY validation, then atomically publishes to the explicit
@@ -174,8 +151,8 @@ a task is READY, requirements approved, verification passed or QA PASS.
 if it is unknown, use `fingerprints` on just this graph file, not a whole-project scan.
 The patch supports:
 
-- PM 用独立的 `approve_solutions` 或 `revoke_solutions` 登记或撤回已核实的方案决定，适用的字段与来源见[方案交接](dispatch.md)。页面初次批准及真实原型返工后的重新绑定使用独立的 [`approve_visuals`](ui-design.md#登记具体页的视觉批准)。
-- 普通 Full 的 PM 在 QA 通过后使用单一任务操作 [`record_qa_projection`](closeout.md) 登记文档回写，保留原审查包与回执。
+- Use separate `approve_solutions` or `revoke_solutions` operations to record or revoke verified solution decisions. See the [solution handoff](dispatch.md) for fields and sources. Use a separate [`approve_visuals` operation](ui-design.md#record-visual-approval-for-concrete-pages) for initial page approval or rebinding after actual prototype rework.
+- After ordinary Full QA passes, use a single [`record_qa_projection` task operation](closeout.md) to register the document update, preserving the original review pack and receipt.
 
 - `tasks`: an object keyed by existing task ID. Each operation may contain `set`, `append`,
   `documents`, and `checkpoint`, or the exclusive result-task `settle` below. New-project Foundation
@@ -203,7 +180,7 @@ The patch supports:
 
 ### Full QA acceptance
 
-普通 Full 在 Writer 达到交接条件后，由 PM 依据每个仓库的实际提交、Writer 开工时的基线与交付差异确定本次范围。同一文件已有未提交改动时，要能区分哪些改动属于本次，并保留可回读的差异证据。归属不清时先找原 Writer 补证；给整个工作区或文件列表计算摘要无法补出归属。冻结实际仓库、base/head、差异字节 SHA-256 和完整的项目相对路径。Use `update --input GRAPH --expect-sha256 GRAPH_SHA --patch -`
+For ordinary Full, once Writers meet handoff conditions, the PM determines scope from each repository's actual commits, the Writer's starting baseline and the delivered diff. For a file with pre-existing uncommitted changes, distinguish this request's changes and retain readable diff evidence. Ask the original Writer for evidence first if ownership is unclear. Hashing the whole workspace or a file list cannot establish ownership. Freeze the actual repository, base/head, SHA-256 of the diff bytes and complete project-relative paths. Use `update --input GRAPH --expect-sha256 GRAPH_SHA --patch -`
 with only the `freeze_qa_scope` operation and reuse the returned graph SHA for subsequent writes:
 
 ```json
@@ -213,7 +190,7 @@ with only the `freeze_qa_scope` operation and reuse the returned graph SHA for s
 }]}}}}
 ```
 
-需在 QA 通过后回写 Full 主题时，先在原主题补齐非空的 `## 需求与验收`，保留本次已批准的原稿。单树的 PM 文档若未跟踪，或工作区原稿的字节与受审 Git 提交不同，导出 Reviewer 包前在同一个 `freeze_qa_scope` 对象内传入 `"scope_ref"` 与 `"projection_paths"`。前者使用上述范围对象，后者逐项填写本次回写的实际项目相对路径。QA 通过后，`record_qa_projection` 的 `reviewed` 引用该原稿及其 SHA-256。
+For a Full topic to be updated after QA, ensure the original has a substantive `## 需求与验收` and retain its approved original for this iteration. If the PM's single-tree document is untracked or its working-copy bytes differ from the reviewed Git commit, pass both `"scope_ref"` and `"projection_paths"` in the same `freeze_qa_scope` object before exporting the Reviewer pack. Use the scope object above for the former and the actual project-relative paths to update for the latter. After QA passes, `record_qa_projection` uses `reviewed` to reference that original and its SHA-256.
 
 Start or resume the original Reviewer and export its current task pack with
 `task --input GRAPH --task-id QA --output PACK --expect-sha256 missing`. Ordinary Full exports
@@ -241,6 +218,59 @@ reopen obsolete acceptance and preserve the original Reviewer identity and retir
 that Reviewer with a newly exported pack after the affected Writers are verified. A historical
 ordinary `QA_PASSED` without a receipt neither satisfies dependencies nor authorizes delivery.
 Light continues through its single-pack acceptance.
+
+### Recover a completed historical Codex FAIL
+
+When the original ordinary Full Reviewer is still recorded as active and the checkout has moved
+past its frozen scope, the registered Codex PM can use the existing `update --root PROJECT --input
+GRAPH --patch PATCH --expect-sha256 GRAPH_SHA` command. Review the current original graph and use
+its byte SHA. In the patch name only the original Reviewer and include the exact request and PM IDs.
+
+```json
+{"tasks":{"qa":{"recover_historical_fail":{
+  "pm_id":"codex:<native-pm-id>","request_id":"<registered-request-id>",
+  "task_pack":{"path":"/absolute/original-bound-pack.json","sha256":"<byte-sha256>"},
+  "handoff":{"path":"/absolute/original-fail.json","sha256":"<byte-sha256>"},
+  "completion":{"path":"/absolute/original-native-thread-response.json","sha256":"<byte-sha256>"},
+  "codex_agent_evidence":{"path":"/absolute/original-child-session-meta.json","sha256":"<byte-sha256>"},
+  "standards_sources":{
+    "platforms/shared/skills/xy-code-standards/references/rules.md":{
+      "path":"/absolute/preserved-old-engineering-rules.md","sha256":"<original-frozen-leaf-byte-sha256>"
+    }
+  }
+}}}}
+```
+
+Use the original read-only Codex `read_thread` first page or App Server `thread/read` result
+with turns. Verify native provenance, the original PM and Reviewer, and that the completed turn is
+the latest run for this reviewed pack. The tool checks that the thread is idle or unloaded and that
+the latest turn's final answer contains the complete structured handoff or the original `compose`
+decisions that reproduce that handoff with the old pack. For a native path such as `/root/reviewer`,
+include the original child `session_meta` to tie the PM parent, native path, and child thread ID
+together. For a directly bound thread ID, omit `codex_agent_evidence`. Retain the evidence in
+the request's approved evidence location. The references must identify separate original files.
+
+If a built-in standards leaf has changed, provide its preserved original Markdown bytes in
+`standards_sources`, keyed by its canonical source-pack path. The referenced byte SHA must match
+the corresponding leaf in the registered original graph. Recovery checks the original pack and
+the FAIL's rule IDs, severity and source fingerprints against those bytes. Omit `standards_sources`
+when the current built-in sources still match the original contract.
+
+If the original pack includes supplemental Writers, keep their registered originals, build receipts,
+command outputs and reviewed file bytes available. Recovery uses the verified historical rules for
+the exact supplemental originals named by that pack. It rechecks their project and PM registration,
+original byte SHA, Writer claim and revision, build evidence and file hashes.
+
+Recovery checks the PM's registered original, frozen scope, round, bound identity, complete pack
+contract, and historical FAIL again under the existing publication lock. It records `FAILED` and
+references to the original evidence. This resolves the graph's recorded execution occupancy.
+Current QA acceptance, rework and standards supplementation still require their own current
+evidence. Ordinary pool view, admission and archive still require a current catalog for registered
+graphs. A graph recovered with an older catalog can therefore still block admission or archive in
+that pool. Native capacity and closure use the existing host observation and closeout contracts.
+If the original package, final result, claim, scope, exact standards bytes, or independently
+attributable completion is missing, preserve the available history and leave the graph pending
+reconciliation.
 
 ### Foundation checkpoint acceptance
 
@@ -428,14 +458,8 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 `documented` means only documented capability, `source_observed` only that explicit source bytes were
 observed, and `runtime_unverified` that current-session behavior remains unverified. By default no host
 process starts; explicit `--probe-version` runs only that host's `--version`, without login, model invocation or
-`/skills`. AGY checks only the explicit project path `.agents/skills/grill-me/SKILL.md`.
-`customization_sources.grill_me.project_definition` discloses `status`, `sha256`, `declared_name`, etc.
-A matching name yields `same_name_risk: possible`; the actual source remains `actual_source.status: unknown`.
-File existence does not establish which Skill the current session loaded. Check actual provenance/applicable
-contracts for the historical AGY native `/grill-me` source observation versus this pack's current
-`xy-grill-me` user-invoked adapter and the on-demand `xy-grilling` primitive for material gaps in the classification inputs. Do not
-automatically substitute, rename aliases or omit this pack's Full requirement coverage, or scan personal
-Skill directories.
+`/skills`. Verify the physical source of the Skill used in the current session. A discovered file
+alone does not establish that the host loaded it.
 
 `continuous_intake` keeps separate `runtime_checks` for message delivery, native wait wakeup, original
 task continuity, same-ID followup and parent-final/cancellation lifecycle. Each stays `runtime_unverified`
@@ -447,7 +471,7 @@ the product. Use the current-host integration for official client controls, with
 After exporting native usage metadata for the authorized project, invoke its read-only adapter:
 
 ```bash
-cd "${project_root:?请设置实际业务项目根}"
+cd "${project_root:?set the actual project root}"
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/native_usage.py \
   --host codex --input "${native_usage_input:?set explicit exported JSON or JSONL}"
 ```
@@ -510,18 +534,9 @@ All identity, retirement, cancelled/unknown and active-task checks run before th
 
 <a id="reviewer-context-exhaustion"></a>
 
-两个入口均接受 `--observed-state context_exhausted`。仅当 PM 从当前绑定实例、本次原生调用的
-终止事件确认上下文耗尽时使用，查询会返回 `blocked`，即使已核实同 ID 续发能力也停止自动重放。
-面板显示 idle、耗时、用量、用户转述及日志中的报错文字均不足以确认终止原因。
-已确认的中断由 PM 在原任务保留证据定位，后续恢复须核对此记录；如果只有含糊的终止通知则用
-`unknown` 等待核实。普通运行或成功压缩沿用原有恢复路径。
+Both entries accept `--observed-state context_exhausted`. Use it only when the PM confirms context exhaustion from the termination event of the current native call on the bound instance. The query returns `blocked` and stops automatic replay even if same-ID continuation capability has been verified. An idle panel, elapsed time, usage figures, a user's account or error text in logs cannot establish the cause of termination. For a confirmed interruption, preserve an evidence location on the original task and check it on recovery. For an ambiguous termination notice use `unknown` pending verification. Normal operation and successful compaction follow the existing recovery path.
 
-Claude 的两个入口还可附 `--claude-event <单条原生事件.json>`，在传入的当前面板观察上判别
-已知的空摘要中断。PM 须核实原生通知与事件的来源、最新调用及身份；helper 只读给定事件，
-检查绑定 ID、事件标记及具体原因，既不扫描转录也不持久化。完整调用方式见
-[Claude 恢复说明](../../../../claude/references/pm-integration.md#background-execution-and-recovery)。
-原 Reviewer 缺少本轮已验证的最终回执时，保持 QA 待验，保留有效的构建、测试和已核查范围。
-中断不会自动发起替代审查或修改 QA 身份。PM 依现有请求恢复约定处理未覆盖项。
+Both Claude entries may also take `--claude-event <single-native-event.json>` to identify a known empty-summary interruption for the supplied current panel observation. The PM verifies provenance, latest call and identity for the native notice and event. The helper reads only the given event, checks the bound ID, event marker and specific cause, and neither scans transcripts nor persists data. For the complete invocation, resolve `platforms/claude/references/pm-integration.md` with the verified Claude plugin's `source_pack.py resource` and read its “Background execution and recovery” section. If the original Reviewer lacks a verified final receipt for this round, keep QA pending and preserve valid builds, tests and reviewed scope. Interruption does not automatically start a replacement review or change the QA identity. The PM handles uncovered items under the existing request recovery contract.
 
 Before append, apply WORKFLOW's `continuous-pm-intake` and the
 [current pack delivery](dispatch.md#deliver-current-task-pack). Complete any necessary approval and
@@ -543,17 +558,19 @@ retire only, without claiming destruction or capacity release. Protect temporary
 AGY kill; do not delete still-referenced evidence.
 
 For schema/extract of native structured QA output, see
-[`xy-qa-review` input contracts](../../xy-qa-review/references/inputs.md#原生结构化交接).
+[`xy-qa-review` input contracts](../../xy-qa-review/references/inputs.md#native-structured-handoff).
 Task Packs still export mechanically with `task` above. Do not add model calls to convert natural language into JSON.
 
 <a id="完整读取必需长文"></a>
 <a id="read-required-long-documents-completely"></a>
 
-## 按当前合同读取长文
+<a id="按当前合同读取长文"></a>
 
-压缩后先从现行任务包和交接取回所在阶段、已读版本、仍适用的决定及当前缺口。比如检查批准摘要只需 task-graph 的 “Concise user approval brief”；资源变化后的复核可从 verification-scope 的 “Handoff and valid evidence” 与对应交付类型开始。已知标题直接 `--section` 读取，检查依赖或例外。首次使用、来源换版、交接遗漏、上下文实质缺失或合同指定全文时，按实际所需范围恢复；显式全文不能用标题清单或摘要代替。
+## Read long documents under the current contract
 
-按问题定位长篇 Markdown 时，先用 `--outline` 看顶层标题，再重复 `--heading` 指定从父到子的标题路径。路径加 `--outline` 只列直接子标题。只给路径时返回该节直属正文及直接子标题；需要子节正文时才加 `--subtree`。已知标题路径即可直接读取，不同分支的同名子节用其父标题区分。在工作流源码根可以用架构模板试读：
+After compaction, recover the current stage, versions already read, still-valid decisions and current gaps from the current Task Pack and handoff. For example, checking an approval brief requires only “Concise user approval brief” in task-graph. For rechecking changed resources, start with “Handoff and valid evidence” and the applicable delivery type in verification-scope. Use `--section` for a known heading and check dependencies and exceptions. On first use, source revision, incomplete handoff, material context loss or a required full read, restore the scope actually required. A heading list or summary cannot stand in for a required full read.
+
+To locate material in long Markdown, first use `--outline` for top-level headings, then repeat `--heading` to specify a parent-to-child path. A path with `--outline` lists direct child headings only. A path alone returns the section's direct text and direct child headings. Add `--subtree` only when child text is needed. Read a known heading path directly. Use the parent to distinguish repeated headings on different branches. Try the architecture template at the workflow source root:
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 lib/documents/context_read.py templates/docs/ARCHITECTURE.md --outline
@@ -561,13 +578,13 @@ bash lib/python_runtime.sh -B -X utf8 lib/documents/context_read.py templates/do
 bash lib/python_runtime.sh -B -X utf8 lib/documents/context_read.py templates/docs/ARCHITECTURE.md --heading 项目架构 --heading 关键调用与数据流
 ```
 
-标题列表只用于选路。实际项目使用当前文件及标题，必要时沿相邻约束与原文链接补齐依据。标题或正文都受 `--limit` 约束，续页保留原模式、标题路径、上一回包的 `next_offset` 与首次 `sha256`，分别作为 `--offset` 和 `--expect-sha256`。选区的 `eof` 只表示该次所选范围结束。插件使用下文同一物理插件的 helper 执行。
+Use heading lists only for navigation. In the actual project, use current files and headings, following adjacent constraints and original links as needed. `--limit` applies to headings and body alike. For the next page, retain the mode and heading path and use the previous response's `next_offset` and first response's `sha256` as `--offset` and `--expect-sha256`. A selection's `eof` marks only its own end. In plugin mode, use the helper from the same physical package as shown below.
 
-已有字面查询 `--find`、整节 `--section`、行段 `--lines`、全文分页和任务包读取继续按各自合同使用。该工具按需读取单一文件。
+Use the existing contracts for literal `--find`, complete `--section`, line ranges with `--lines`, full-text paging and Task Pack reads. The tool reads a single file as needed.
 
-- 已知代码或日志的行号时，用 `--lines` 读取含首尾两行的原文，行号从 1 起算。长行按字符预算分页；续读保留同一行段、完整文件 SHA 和上一页给出的下一偏移。可参考 [QA 的源码取证示例](../../xy-qa-review/references/implementation-acceptance.md#按符号和行段核对源码)。
+- For known code or log lines, use `--lines` to read an inclusive range of original text, counting from 1. Long lines are paged by character budget. On continuation, retain the same line range, full-file SHA and next offset returned by the previous page. See [QA source evidence by symbol and line range](../../xy-qa-review/references/implementation-acceptance.md#inspect-source-by-symbol-and-line-range).
 
-- 每个实例独立读完当前完整任务包、已选 Skill 入口及明确要求全文的指令、规范或引用。受控资料遵循 `controlled_document_access`。对于 `full`，从开头连续读到 EOF；对于 `targeted`，读完选中条款或章节，并补齐适用范围、例外、上位规则和必要上下文；对于 `skip`，不打开正文。其他实例的摘要、字段声明或 SHA 不能替代当前实例所需的正文。
+- Each instance independently reads the complete current Task Pack, selected Skill entry and any instructions, standards or references explicitly required in full. Follow `controlled_document_access` for controlled materials. For `full`, read contiguously from start to EOF. For `targeted`, read the selected clauses or sections and include their scope, exceptions, governing rules and necessary context. For `skip`, do not open the body. Another instance's summary, a field declaration or a SHA cannot replace the text this instance needs.
 - Reuse only material read in this instance from the same physical source and unchanged version,
   whose required original text remains fully available. The complete pack in an authorized native
   Prompt counts as its body; a file reference alone does not. File-only delivery needs one complete
@@ -579,40 +596,32 @@ bash lib/python_runtime.sh -B -X utf8 lib/documents/context_read.py templates/do
   available. A previous read does not allow new rules to be skipped or require reloading the unchanged whole
   tree. Contract changes still require the latest complete self-contained task pack under the original
   lifecycle; deltas/summaries cannot replace it.
-- 先按固定路径、规则 ID 或标题定位。可选的 `--find` 按字面返回命中位置与有限片段，查找结果的 `eof` 仅表示搜索结束。用同一文件、同一 SHA 的正文分页展开所需范围，必要时从命中之前的条款标题读起。未命中时核对标题、相邻章节与引用；仍缺少必需依据就报告缺口。命中、片段和机器校验均不能证明已读完所需条款。
-- Markdown 采用井号标题（ATX）且标题唯一时，可用 `--section '当前进展与恢复入口'` 读取标题、正文和子节，止于下一个同级或上级标题之前。首次省略 `--offset`，后续保留同一标题，带上 `next_offset` 和同一 `--expect-sha256`。回包的 `section_start_offset`、`section_end_offset` 及分页位置均为全文件内的 Unicode 字符偏移。该模式的 `eof` 仅表示到达该节末尾。标题缺失、同名，或下划线标题、原始 HTML 等复杂结构使边界无法确定时，按上条用 `--find` 和周边正文核实位置。若所需条款还引用上位约束、例外或其他章节，继续按引用展开。
+- Locate material first by fixed path, rule ID or heading. Optional `--find` returns literal match positions with limited snippets. Its `eof` means only that the search ended. Expand the required body from the same file at the same SHA, starting at the preceding clause heading when necessary. If there is no match, check headings, adjacent sections and references. Report any required evidence still missing. A match, snippet or machine check cannot prove the required clauses were fully read.
+- For a unique ATX (hash-prefixed) Markdown heading, `--section '当前进展与恢复入口'` reads the heading, body and subsections up to the next heading of the same or higher level. Omit `--offset` initially, then keep the same heading and pass `next_offset` with the same `--expect-sha256`. Returned `section_start_offset`, `section_end_offset` and paging positions are Unicode-character offsets in the whole file. In this mode `eof` marks only the section end. When a heading is missing or duplicated, or Setext headings, raw HTML or other complex structure make boundaries unclear, use `--find` and surrounding text as above. Follow references to governing constraints, exceptions and other necessary sections.
 
-普通正文页返回实际物理 `path`、`text`、`sha256`、`offset`、`end_offset`、`next_offset`、`eof`、`total_chars` 和 `total_bytes`。
+An ordinary body page returns the actual physical `path`, `text`, `sha256`, `offset`, `end_offset`, `next_offset`, `eof`, `total_chars` and `total_bytes`.
 Positions count Unicode characters and represent half-open `[offset, end_offset)` ranges. Default `limit`
 is 6000 characters, maximum 24000. It bounds returned text, not an exact token cap or total serialized-JSON
 size; escaping, metadata and host tokenizers add overhead. Reserve enough output budget for the complete
 response, or lower `--limit`. Read long documents separately, one page per tool response.
 
-例如，核对规则可先用 `--find '规则 ID' --max-matches 3 --limit 240`，再取同版回包的
-`matches[].offset` 或已定位的条款起点，以 `--offset`、`--expect-sha256` 和适当的 `--limit` 展开原文。
-继续查其他命中时保留原查询与 SHA，使用搜索回包的 `next_offset`。
+For example, locate a rule with `--find '<rule ID>' --max-matches 3 --limit 240`. Take `matches[].offset` from the same-version response or use the known start of the clause, then expand the original text with `--offset`, `--expect-sha256` and an appropriate `--limit`. For additional matches, keep the same query and SHA and use the search response's `next_offset`.
 
 ```bash
-# 首页只传宿主已选中的一个物理入口。此例读取发行包中的 xy-workflow。
+# For the first page pass only the physical entry selected by the host. This reads the packaged xy-workflow entry.
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/documents/context_read.py \
   "<plugin-root>/skills/xy-workflow/SKILL.md" --limit 1000
-# 续页：填入上一完整回包的 next_offset 与首次页 sha256，不猜测位置。
+# Continue with next_offset from the last complete response and sha256 from the first page.
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/documents/context_read.py \
   "<plugin-root>/skills/xy-workflow/SKILL.md" --offset "${document_offset:?use previous next_offset}" \
   --limit 1000 --expect-sha256 "${document_sha:?use first page sha256}"
 ```
 
-全文读取时，按上一正文页的 `next_offset` 无间断续读，直至 `eof: true` 且 `next_offset: null`。空文件或恰好到达字符总数的偏移返回空 EOF 页。定向读取在所需正文及依赖完整时结束。
+For a full read, continue without gaps at each previous body page's `next_offset` until `eof: true` and `next_offset: null`. An empty file or an offset exactly at the total character count returns an empty EOF page. A targeted read ends once the required text and dependencies are complete.
 
-若一次任务选中四个入口，四份正文分别返回。收到完整回包且宿主未标记截断时，核对实际路径、
-SHA、起点和正文字符数与区间长度相符，再采纳该页的下一位置或 EOF。若第三份文件的某页
-缺失或截断，保留前两份的完整正文和第三份的已确认前缀，从该页起点用更小的预算重取。
-完整确认第三份之后再读第四份。文件版本变化时，重新核对该文件在新版本中的所需范围；用于全文读取的旧页不能与新页拼接。
+If four entries are selected, return their bodies separately. On a complete response with no host truncation, verify the physical path, SHA, starting offset and that the body character count equals the range length before accepting its next position or EOF. If a page of the third file is missing or truncated, retain the full text of the first two and the confirmed prefix of the third. Retrieve again from that page's starting offset with a smaller budget. Complete the third file before reading the fourth. If a file changes version, recheck the required scope in the new version. Never combine old and new pages for a full read.
 
-插件原样资源按来源清单读取；发行包发现入口使用已选安装根下
-`skills/<name>/SKILL.md` 的绝对路径，按发行载荷 SHA 核对实际生成的正文。
-项目适配器、业务文件和任务记录继续由项目读取器读取。包外的宿主 Skill 按各自资源机制
-读取实际入口，沿用同样的单页确认与恢复原则。
+Read unmodified plugin resources against the source manifest. For a release package's discovery entry, use the absolute `skills/<name>/SKILL.md` path under the selected installation root and verify the actual generated body against the release payload SHA. Continue to use project readers for project adapters, business files and task records. For host Skills outside the package, read the actual entry via its own resource mechanism and follow the same one-page confirmation and recovery rules.
 
 Each call computes SHA over complete original bytes, decodes strict UTF-8 without CRLF normalization and
 allows very long single lines across character pages. Concatenating decoded `text` pages in order restores
@@ -691,7 +700,7 @@ publication while determining references and applying the reviewed deletion.
 ```bash
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py cleanup-scratch \
   --root "${project_root:?set actual project root}" --request-id "${request_id:?set request id}" --pm-id "${pm_id:?set actual PM identity}" --dry-run
-# 核对归属、使用和引用后，将预览返回的 snapshot_sha256 设为 scratch_snapshot_sha256。
+# After checking ownership, use and references, assign the preview's snapshot_sha256 to scratch_snapshot_sha256.
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py cleanup-scratch \
   --root "${project_root:?set actual project root}" --request-id "${request_id:?set request id}" --pm-id "${pm_id:?set actual PM identity}" \
   --expect-sha256 "${scratch_snapshot_sha256:?use the reviewed preview snapshot SHA}"

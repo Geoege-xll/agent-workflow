@@ -28,7 +28,7 @@ from lib.documents.markdown_headings import (
     without_fenced_code,
 )
 from lib.documents.markdown_links import line_links, prose_lines
-from lib.safe_text import open_file, read_file
+from lib.runtime.safe_text import open_file, read_file
 
 
 SECTIONS = (

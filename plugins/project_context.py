@@ -11,13 +11,14 @@ from pathlib import Path
 import tempfile
 import os
 
-from lib.safe_text import read_file
-from lib import plugin_resources, task_graph_cli, task_graph_records as records
-from lib.platform_fs import publish_exclusive
+from lib.runtime.safe_text import read_file
+from lib.runtime import plugin_resources
+from lib.harness.task_graph import cli as task_graph_cli, records
+from lib.runtime.platform_fs import publish_exclusive
 from lib.project.ensure_project_id import derive_project_id
 from lib.project.project_discovery import ProjectProfile
 from lib.project.validate_project_config import validate_with_profile
-from lib.task_graph_init import initialize
+from lib.harness.task_graph.initialize import initialize
 
 
 ROOT = Path(__file__).resolve().parents[1]

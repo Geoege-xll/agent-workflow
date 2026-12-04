@@ -21,6 +21,7 @@ if sys.version_info < (3, 11):
 # 入口仅信任自身物理位置。宿主传入的环境变量不能把本次调用重定向到另一个
 # 插件缓存；在 helper 子上下文中重新设置它，供共用精确内置资源读取器使用。
 ROOT = Path(__file__).resolve().parents[1]
+PLAYWRIGHT_COMMAND = "xy-playwright"
 CENTRAL_ENV = (
     "AGENT_WORKFLOW_RUNTIME_BINDING", "AGENT_WORKFLOW_PROJECT_ROOT",
     "AGENT_WORKFLOW_CONFIG_PATH", "AGENT_WORKFLOW_CORE_ROOT",
@@ -151,6 +152,9 @@ def verify() -> dict:
     sys.path.insert(0, str(ROOT))
     from lib.hosts.factory import packaged_host
     from lib.skills.selected_skills import snapshot
+    from product.command_identity import load_identity
+    if metadata.get("plugin_name") != load_identity(ROOT)["plugin_name"]:
+        raise ValueError("unsupported plugin package identity")
     packaged_host(ROOT, provenance=metadata)
     snapshot(ROOT)
     return metadata
@@ -188,6 +192,8 @@ def _dispatch_preferences(args) -> int:
         verify()
         entry = _file("plugins/dispatch_preferences.py")
     else:
+        from product.command_identity import load_identity
+        load_identity(ROOT)
         entry = _file("native_config/preference_contract.py")
     project = _execution_context(args.project)
     arguments = ["--host", args.host, "--agent", args.agent]
@@ -307,10 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             verify_source = _selected_read_verifier(*extra_sources)
             from lib.skills.selected_skills import main as selected_main
             return selected_main(argv[1:], root=ROOT, verify_source=verify_source)
-        from product.command_identity import load_identity
-        identity = load_identity(ROOT)
-        playwright_command = next(name for name, original in identity["skill_aliases"].items() if original == "playwright-cli")
-    except (ValueError, OSError, KeyError, StopIteration) as exc:
+    except (ValueError, OSError, KeyError) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(description=__doc__)
@@ -321,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("document-resources", help="locate or provision verified Markdown templates or standards")
     selected = commands.add_parser("selected-skills", help="check, diagnose, read or query the bundled selected resources")
     selected.add_argument("arguments", nargs=argparse.REMAINDER)
-    playwright = commands.add_parser(playwright_command, help="run the fixed bundled Playwright CLI; doctor reports readiness")
+    playwright = commands.add_parser(PLAYWRIGHT_COMMAND, help="run the fixed bundled Playwright CLI; doctor reports readiness")
     playwright.add_argument("arguments", nargs=argparse.REMAINDER)
     web = commands.add_parser("xy-web-guidance", help="query the fixed official local modern Web package")
     web.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -351,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "apple-skills":
             from lib.skills.apple_guidance import main as apple_main
             return apple_main(args.arguments)
-        if args.command == playwright_command:
+        if args.command == PLAYWRIGHT_COMMAND:
             from lib.skills.playwright_runtime import run as playwright_run
             return playwright_run(args.arguments, root=ROOT)
         if args.command == "resource":

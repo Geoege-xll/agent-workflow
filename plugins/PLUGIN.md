@@ -1,6 +1,6 @@
-# xy-workflow 3.1.5
+# xy-workflow 3.1.6
 
-本包为 `xy-workflow 3.1.5`，配套 Native Agent Config `0.1.9`。版本来自 `product/PLUGIN_VERSION` 和 `native_config/VERSION`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 3.1.6`。配套 Native Agent Config 的版本和发行状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
@@ -8,22 +8,16 @@
 
 载荷保留 `product/`、`roles/`、`platforms/shared/skills/` 权威及必要 helper 的白名单依赖。内置核心 Skill 保留共用前置元数据、完整正文和原字节 references。每个入口使用相对链接定位同一物理插件包的宿主资源说明。当前实例可复用同一来源、同一版本的完整说明；独立启动或说明缺失时补读，来源或版本变化时重新读取。原生角色提示词保持完整角色正文。`sources.json` 记录来源、投影、包摘要与业务确认/执行合同检查结果；摘要证明内容一致性，不能证明宿主已经派发。
 
-计划交付只维护 Markdown，已退役生成器及专用 renderer 不入包；两档交付按实际委托确认目标、实质方案及适用原型，相关设计或实施依赖先确定的行为；原型 HTML、静态验收、依赖指纹和视觉确认继续有效。完整工作流规则由产品、角色、共用 Skill 维护。
+交付分 Small、Light 和 Full。Small 根据用户明确的委托开工并交付，涉及受管派发时沿用 Light 单任务包。按实际委托和适用条件确认目标、实质方案及原型，Full 实施交付由独立 QA 验收。计划交付使用 Markdown，原型 HTML、静态验收、依赖指纹和视觉确认继续有效。完整工作流规则由产品、角色和共用 Skill 维护。
 
-精选第三方 Skill 包括 Matt Pocock 的 `grill-me` 与 `grilling`、Paul Bakaus 的 Impeccable、官方 Playwright
-CLI/Skill，以及官方 `agent-desktop`。前四个发现入口为无 hooks 薄适配 `xy-grill-me`、`xy-grilling`、
-`xy-impeccable`、`xy-playwright`。Impeccable 的正式分发 Markdown、LICENSE 与 NOTICE 随包保存在
+精选第三方 Skill 包括 Impeccable、官方 Playwright CLI/Skill 和官方 agent-desktop。设计和浏览器入口通过 `xy-impeccable`、`xy-playwright` 发现。Impeccable 的正式分发 Markdown、LICENSE 与 NOTICE 随包保存在
 非发现目录，供设计角色按需离线读取。`agent-desktop` 按上游名称与原文直接发现，首版随包提供 macOS `arm64` 和 `x86_64`
 的 v1.3.1 原版 CLI 及同目录 helper。
 
 锁 `third_party/selected-skills.lock.json` 记录 `third_party/selected-skills/` 原版资源的固定来源、提交或
 发行版本、逐文件大小与摘要，随包保留许可证、引用、脚本、资产及署名元数据。
 
-构建器把锁定的 `grilling` 和 `grill-me` 原文从同一批校验过的字节投影到各自的原生 Skill，
-并在 `sources.json` 记录原文依赖。两个小入口随宿主调用直接交付全文，源码只维护 vendor 中的一份原版。
-PM 只在仍有影响判级依据的实质缺口时通过 `xy-grilling` 完整加载原版。`xy-grill-me` 只接受当前用户显式调用，原版转调解析为同包
-qualified `xy-grilling` 或读取同包 canonical，不能误调未知全局同名技能。`grill_result` 属于
-xy-workflow 的 PM 适配。`xy-uiux` 固定绑定 `xy-ui-design`。交付具体 HTML 原型时必须加载并执行
+主会话通过项目自有的 `xy-task-assessment` 核对交付边界和待决定的问题。`xy-uiux` 固定绑定 `xy-ui-design`。交付具体 HTML 原型时必须加载并执行
 `xy-prototype-verify`，仅维护设计规范时按文档验收。`xy-impeccable` 由当前设计需求决定是否选用。
 Claude 子代理的 skills 声明仅描述其预载配置。
 
@@ -68,7 +62,7 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 
 唯一纯标准库只读合同 `native_config/preference_contract.py` 逐字节投影为插件的 `plugins/dispatch_preferences.py`，记录来源及投影摘要。PM 在派发前通过 `source_pack.py dispatch-preferences` 读取用户／项目偏好，无偏好时沿宿主默认；有偏好时只映射实际原生工具支持的字段，异常不静默回退。它不启动或准备组件、HTTP/MCP，不写设置，不改变业务确认、角色权限或当前主会话模型；维护 Skill 分支不进入该业务步骤。
 
-当前公开命名由 `product/command_identity.json` 唯一维护；远程分发与组件可用性以真实 Release 资产和
+工作流的核心 Skill 和精选入口由 `lib/skills/role_skills.py` 管理。跨产品安装身份由 `product/command_identity.json` 约束。远程分发与组件可用性以真实 Release 资产和
 `plugins/maintenance/component.json` 为准，本机是否已切换以客户端列表和实际安装回执为准；先完成当前活动任务。
 
 ## 正式来源与历史 alpha

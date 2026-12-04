@@ -15,12 +15,8 @@ from lib.documents.safe_documents import snapshot as snapshot_navigation, digest
 import argparse
 import hashlib
 import json
-if __package__:
-    from lib.platform_fs import os
-    from lib.documents.prototype_navigation import RequirementNavigation
-else:
-    from lib.platform_fs import os
-    from lib.documents.prototype_navigation import RequirementNavigation
+from lib.documents.prototype_navigation import RequirementNavigation
+import os
 import re
 import stat
 import sys

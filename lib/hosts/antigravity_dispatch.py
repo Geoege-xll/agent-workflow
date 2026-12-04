@@ -1,5 +1,6 @@
 """从 AGY 主会话的本机原生记录核对本次领取对应的创建回执。"""
 
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -8,14 +9,15 @@ from pathlib import Path
 import re
 import secrets
 
-from lib import plugin_resources
+from lib.runtime import plugin_resources
 from lib.hosts.dispatch_contract import (
-    AGY_CONVERSATION_UUID, AGY_PARENT_ERROR, AGY_RELEASE_ERROR, AGY_TASK_PACK_PROMPT, DispatchPolicy,
+    AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR, AGY_RELEASE_ERROR, AGY_TASK_PACK_PROMPT,
+    AGY_TASK_PACK_REFERENCE, DispatchPolicy, validate_claim,
     reject_unexpected_marker,
     validate_child_id,
 )
-from lib.safe_text import open_file, read_file
-from lib.task_graph import TaskGraphError
+from lib.runtime.safe_text import open_file, read_file
+from lib.harness.task_graph.model import TaskGraphError
 
 
 # AGY 回执没有可跨并行工具定位的 call ID。CLI 核对单一调用；App 也接受已核实的界面状态更新与创建顺序。
@@ -23,10 +25,22 @@ from lib.task_graph import TaskGraphError
 _MARKER = "XY-WORKFLOW-CLAIM "
 _PACK_MARKER = "XY-WORKFLOW-TASK-PACK-V1"
 _PACK_INSTRUCTION = "Use this complete current Task Pack as your assignment. Limit writes to its owned_paths."
+_REFERENCE_MARKER = "XY-WORKFLOW-TASK-PACK-REF-V2"
+_REFERENCE_INSTRUCTION = ("Verify the file's SHA-256, then read the entire Task Pack as your assignment. "
+                          "Limit writes to its owned_paths. If verification fails, report it before starting.")
+_BOUND_START = "XY-WORKFLOW-BOUND-START"
+_BOUND_INSTRUCTION = "Wait for binding. Then verify the SHA-256, read the full pack and follow owned_paths."
 _RECEIPT_HEADER = re.compile(r"(?:(?:Created|Completed) At: [0-9T:+.Z-]+\n)*Created the following subagent:\n")
-_UPDATE_ACK = re.compile(r"(?:Created At: [0-9T:+.Z-]+\nCompleted At: [0-9T:+.Z-]+\n){2}OK")
+_TIMESTAMPS = r"Created At: [0-9T:+.Z-]+\nCompleted At: [0-9T:+.Z-]+\n"
+_UPDATE_ACK = re.compile(r"(?:" + _TIMESTAMPS + r"){2}OK")
+_OVERWRITE_NOTICE = re.compile(_TIMESTAMPS +
+                               r"A pre-tool hook changed the arguments of this tool call before it ran\. Changed: Prompt\.\n\n")
 _RECEIPT_FOOTER = ("\nThe subagent will send you a message when it has completed its task or requires guidance. "
                    "There is no need to poll for its response.")
+_NATIVE_MESSAGE_HEADER = ("The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                          "It is provided by the system as important information to pay attention to.\n\n"
+                          "<SYSTEM_MESSAGE>\n[Message] timestamp=")
+_FIRST_MESSAGE = re.compile(re.escape(_NATIVE_MESSAGE_HEADER) + r"[0-9T:+.Z-]+ sender=")
 _LOG = Path(".system_generated/logs/transcript.jsonl")
 _FULL_LOG = _LOG.with_name("transcript_full.jsonl")
 
@@ -38,11 +52,6 @@ def parent_id(pm_id: str) -> str:
     return parent
 
 
-def new_claim(pm_id: str) -> dict:
-    # 即使同一份输入被恢复，同一任务在确认未创建后重新领取也必须获得新的派发标记。
-    return {"parent": parent_id(pm_id), "nonce": secrets.token_hex(32), "prompt_format": AGY_TASK_PACK_PROMPT}
-
-
 def dispatch_marker(root: Path, target: dict, basis: str, claim: dict) -> str:
     # 原件路径独立参与指纹，防止复制已领取的图后用另一路径借用同一个创建事件。
     body = json.dumps([str(root), target, basis, claim], ensure_ascii=False, sort_keys=True,
@@ -50,23 +59,135 @@ def dispatch_marker(root: Path, target: dict, basis: str, claim: dict) -> str:
     return _MARKER + hashlib.sha256(body).hexdigest()
 
 
-def initial_prompt(root: Path, target: dict, marker: str) -> str:
-    from lib.task_graph_cli import export_current_task_pack
-    from lib.task_graph_records import decode, read_record
-    from lib.shared_solution_records import filter_ready
+def _selected_task(payload: dict, target: dict) -> dict:
+    rows = [payload["task"]] if "task" in payload else payload["tasks"]
+    for task in rows:
+        if (task["id"], task["request_id"]) == (target["task_id"], target["request_id"]):
+            return task
+    raise TaskGraphError("AGY prompt must identify the current task in the original")
+
+
+def _canonical_pack(pack: dict) -> bytes:
+    return json.dumps(pack, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
+
+
+def _task_pack(root: Path, target: dict, payload: dict) -> dict:
+    from lib.harness.task_graph.cli import export_current_task_pack
+    from lib.harness.task_graph.shared_solution_records import filter_ready
 
     original = Path(target["record"])
-    payload = decode(read_record(original))
-    rows = [payload["task"]] if "task" in payload else payload["tasks"]
-    task = next((row for row in rows if row["id"] == target["task_id"]
-                 and row["request_id"] == target["request_id"]), None)
-    if task is None:
-        raise TaskGraphError("AGY prompt must identify the current task in the original")
+    task = _selected_task(payload, target)
     pack = export_current_task_pack(payload, task["id"], root=root, record_path=original)
     if task.get("solution_decisions") and not filter_ready(original, [task], [task["id"]]):
         raise TaskGraphError("AGY prompt requires current shared solution approvals")
+    return pack
+
+
+def initial_prompt(root: Path, target: dict, marker: str) -> str:
+    """Reconstruct the inline prompt for existing v1 claims."""
+    from lib.harness.task_graph.records import decode, read_record
+
+    payload = decode(read_record(Path(target["record"]), root=root))
+    # 保留原 V1 的序列化参数，以便核对已交付给旧宿主的精确字节。
     return (f"{marker}\n{_PACK_MARKER}\n{_PACK_INSTRUCTION}\n"
-            + json.dumps(pack, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+            + json.dumps(_task_pack(root, target, payload), ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+
+
+def _reference_path(workspace: Path, target: dict, claim: dict) -> Path:
+    from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
+    from lib.hosts.handoff import validated_scratch_slot
+
+    # 不从原生日志或调用者输入取得路径。独立 worktree 使用它自己可见的 AGY 槽。
+    if str(workspace) != claim["pack_workspace"]:
+        raise TaskGraphError("AGY task pack workspace changed since the original claim")
+    return (ANTIGRAVITY_HANDOFF.current_base(workspace) / validated_scratch_slot(target["request_id"])
+            / f"agy-task-pack-{claim['nonce']}.json")
+
+
+def _reference_prompt(marker: str, path: Path, sha: str, *, project: Path | None = None) -> str:
+    header = f"{marker}\n{_REFERENCE_MARKER}\nPath: {path}\nSHA-256: {sha}\n"
+    if project is None:
+        return header + _REFERENCE_INSTRUCTION
+    return header + f"{_BOUND_START} {json.dumps(str(project), ensure_ascii=False)}. {_BOUND_INSTRUCTION}"
+
+
+def bound_start_project(prompt: str) -> str | None:
+    line = prompt.split("\n", 5)[4:5]
+    prefix = _BOUND_START + " "
+    if not line or not line[0].startswith(prefix):
+        return None
+    project, end = json.JSONDecoder().raw_decode(line[0], len(prefix))
+    if not isinstance(project, str) or line[0][end:] != ". " + _BOUND_INSTRUCTION:
+        raise TaskGraphError("invalid AGY bound-start project")
+    return project
+
+
+def _live_pack_bytes(root: Path, target: dict, payload: dict, sha: str) -> bytes:
+    body = _canonical_pack(_task_pack(root, target, payload))
+    if hashlib.sha256(body).hexdigest() != sha:
+        raise TaskGraphError("AGY current task pack changed since the original claim; retain the claim")
+    return body
+
+
+def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
+    from lib.harness.task_graph.cli import pack_snapshot
+    from lib.harness.task_graph.records import decode
+
+    try:
+        body = read_file(path)
+        if body is None:
+            return None
+        if hashlib.sha256(body).hexdigest() != task["antigravity_claim"]["pack_sha256"]:
+            raise TaskGraphError("AGY referenced task pack SHA-256 differs from the original claim; retain the claim")
+        pack = decode(body)
+        if not isinstance(pack, dict):
+            raise TaskGraphError("AGY reference requires a schema 2 task pack")
+        pack_snapshot(pack)
+        selected = pack["task"]
+        if (body != _canonical_pack(pack) or selected.get("state") not in ("RUNNING", "QA")
+                or (selected.get("id"), selected.get("request_id"), selected.get("role"))
+                != (target["task_id"], target["request_id"], task["role"])):
+            raise TaskGraphError("AGY referenced task pack differs from the original task or role; retain the claim")
+    except TaskGraphError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
+        raise TaskGraphError("cannot safely read the AGY referenced task pack; retain the claim") from exc
+    return body
+
+
+def publish_reference(root: Path, workspace: Path, target: dict, payload: dict, task: dict, marker: str) -> str:
+    """Publish or reuse the exact immutable file for the registered, unbound claim."""
+    from lib.harness.task_graph import records
+    from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
+
+    claim = task["antigravity_claim"]
+    sha = claim["pack_sha256"]
+    path = _reference_path(workspace, target, claim)
+    body = _live_pack_bytes(root, target, payload, sha)
+    if _read_reference(path, target, task) is None:
+        records.scratch_workspace(workspace, target["request_id"], handoff=ANTIGRAVITY_HANDOFF)
+        try:
+            records.write_scratch_receipt(workspace, target["request_id"], str(path), body, handoff=ANTIGRAVITY_HANDOFF)
+        except FileExistsError:
+            pass  # 另一轮相同发布可先完成，但只能复用已经核对过的原字节。
+        if _read_reference(path, target, task) is None:
+            raise TaskGraphError("AGY referenced task pack was not published; retain the claim")
+    return _reference_prompt(marker, path, sha, project=Path(".") if root == workspace else root)
+
+
+def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, marker: str) -> tuple[str, str]:
+    from lib.harness.task_graph.records import decode, read_record
+
+    claim = task["antigravity_claim"]
+    path = _reference_path(workspace, target, claim)
+    if _read_reference(path, target, task) is None:
+        raise TaskGraphError("AGY referenced task pack is missing; retain the claim")
+    if task["state"] != "STOP_REQUESTED":
+        payload = decode(read_record(Path(target["record"]), root=root))
+        _live_pack_bytes(root, target, payload, claim["pack_sha256"])
+    sha = claim["pack_sha256"]
+    project = Path(".") if root == workspace else root
+    return (_reference_prompt(marker, path, sha, project=project), _reference_prompt(marker, path, sha))
 
 
 def _brain_roots() -> tuple[Path, Path]:
@@ -77,36 +198,6 @@ def _brain_roots() -> tuple[Path, Path]:
     import pwd
     gemini = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".gemini"
     return gemini / "antigravity/brain", gemini / "antigravity-cli/brain"
-
-
-def session_origin(event):
-    """身份只读宿主指定会话的首条原生事件，首条工具输出或普通聊天均不能充当派发。"""
-    current = event["conversationId"]
-    parent_id("antigravity:" + current)
-    path = Path(event["transcriptPath"])
-    for brain in _brain_roots():
-        if path in (brain / current / _FULL_LOG, brain / current / _LOG):
-            break
-    else:
-        raise ValueError("缺少当前 AGY 会话来源")
-    with open_file(path) as stream:
-        if stream is None:
-            raise ValueError("宿主尚未写入会话来源")
-        first = json.loads(stream.readline(8 * 1024 * 1024))
-    if first.get("step_index") != 0 or first.get("status") != "DONE":
-        raise ValueError("缺少原生首条消息")
-    if (first.get("type"), first.get("source")) == ("USER_INPUT", "USER_EXPLICIT"):
-        return current, None, None, brain
-    if (first.get("type"), first.get("source")) != ("SYSTEM_MESSAGE", "SYSTEM"):
-        raise ValueError("无法识别原生派发身份")
-    header = re.search(r"\n<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=", first["content"])
-    if not header:
-        raise ValueError("缺少原生派发来源")
-    parent = parent_id("antigravity:" + header[1])
-    validate_child_id(parent, current)
-    lines = first["content"][header.end():].splitlines()
-    markers = [line for line in lines if line.startswith(_MARKER)]
-    return current, parent, markers[0] if len(markers) == 1 else None, brain
 
 
 def _role_text(role: str) -> tuple[str, str]:
@@ -129,10 +220,12 @@ def _matches_prompt(selector: str, role: str, prompt: str, marker: str, expected
         return False
     if expected_prompt is not None:
         expected = expected_prompt()
+        options = (expected,) if isinstance(expected, str) else expected
         if selector == role:
-            return prompt == expected
+            return prompt in options
         text, body = _role_text(role)
-        return bool(body) and prompt.removesuffix("\n") in {expected + "\n\n" + text, expected + "\n\n" + body}
+        return bool(body) and any(prompt.removesuffix("\n") in {option + "\n\n" + text, option + "\n\n" + body}
+                                  for option in options)
     # 历史领取只包含独立 marker。保留已发出的原生创建回执及已绑定实例的
     # 续用，通用入口依然必须携带当前包的完整角色正文。
     if selector == role:
@@ -184,8 +277,8 @@ def _focus_update(call, *, full: bool) -> bool:
 def _historical_focus_prompt(prompt: str, header: str, role: str, expected_task: dict | None) -> str | None:
     if expected_task is None:
         return None
-    from lib.task_graph_cli import pack_snapshot
-    from lib.task_graph_records import decode
+    from lib.harness.task_graph.cli import pack_snapshot
+    from lib.harness.task_graph.records import decode
 
     body = prompt[len(header):].partition("\n")[0]
     try:
@@ -203,8 +296,9 @@ def _historical_focus_prompt(prompt: str, header: str, role: str, expected_task:
     return header + body
 
 
-def _dispatch_step(event: dict, marker: str, role: str, *, full: bool, app: bool,
-                   expected_prompt, expected_task: dict | None) -> tuple[int, int] | None:
+def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, app: bool,
+                   expected_prompt, expected_task: dict | None,
+                   verify_overwrite: bool) -> tuple[int, int, str | None] | None:
     calls = event.get("tool_calls")
     if (event.get("type") != "PLANNER_RESPONSE" or not isinstance(calls, list) or not 1 <= len(calls) <= 3
             or not _field_complete(event, "tool_calls")):
@@ -239,20 +333,24 @@ def _dispatch_step(event: dict, marker: str, role: str, *, full: bool, app: bool
     # 完整日志的参数是直接字符串。两个来源各按自己的格式读，禁止混用或猜测解码。
     if not isinstance(prompt, str) or not isinstance(selector, str):
         return None
-    if focus_only:
+    if (verify_overwrite and prompt == AGY_NATIVE_HANDOFF_PROMPT
+            and (role is None or selector in {role, "research"})):
+        return event["step_index"] + 1, updates, selector
+    if role is None:
+        return None
+    if expected_prompt is None and (focus_only or expected_task is not None):
         header = f"{marker}\n{_PACK_MARKER}\n{_PACK_INSTRUCTION}\n"
         if not prompt.startswith(header):
             return None
-        if expected_prompt is None:
-            # 已绑定或撤回后原包可能已修订。只使用原生提示中的规范化任务包及原领取的
-            # 稳定身份核对旧回执，不以当前任务目标或范围倒推历史派发内容。
-            original = _historical_focus_prompt(prompt, header, role, expected_task)
-            if original is None:
-                return None
-            expected_prompt = lambda: original
+        # V1 撤回后原包可能已修订。用原生提示中的规范化任务包与稳定任务身份
+        # 核对历史回执，不以当前任务目标或范围倒推历史派发内容。
+        original = _historical_focus_prompt(prompt, header, role, expected_task)
+        if original is None:
+            return None
+        expected_prompt = lambda: original
     if not _matches_prompt(selector, role, prompt, marker, expected_prompt):
         return None
-    return event["step_index"] + 1, updates
+    return event["step_index"] + 1, updates, None
 
 
 def _matches_receipt(content: str, agent_id: str, log: Path, workspace: Path) -> bool:
@@ -282,8 +380,103 @@ def _parent_transcript(directory: Path):
         yield stream, False
 
 
+def first_native_message(child: Path) -> tuple[str, str] | None:
+    # 宿主会在父日志保留原始工具参数；真正已送达的替换文本在子会话首条系统消息中。
+    # 只读第 0 步，不能把后续 send_message、子会话回报或截断前缀当成初始化。
+    with _parent_transcript(child) as (stream, _):
+        if stream is None:
+            return None
+        limit = 4 * 1024 * 1024
+        line = stream.readline(limit + 1)
+        if len(line) > limit or not line.endswith(b"\n"):
+            return None
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if (not isinstance(event, dict) or type(event.get("step_index")) is not int or event["step_index"] != 0
+                or event.get("type") != "SYSTEM_MESSAGE" or event.get("source") != "SYSTEM"
+                or event.get("status") != "DONE" or not _field_complete(event, "content")):
+            return None
+        content = event.get("content")
+        if not isinstance(content, str):
+            return None
+        header = _FIRST_MESSAGE.match(content)
+        suffix = "\n</SYSTEM_MESSAGE>"
+        if not header or not content.endswith(suffix):
+            return None
+        sender, separator, prompt = content[header.end():-len(suffix)].partition(
+            " priority=MESSAGE_PRIORITY_HIGH content=")
+        if not separator or not AGY_CONVERSATION_UUID.fullmatch(sender):
+            return None
+        return sender, prompt
+
+
+def _matches_first_message(child: Path, parent: str, selector: str, role: str, marker: str, expected_prompt) -> bool:
+    message = first_native_message(child)
+    return bool(message and message[0] == parent and
+                _matches_prompt(selector, role, message[1], marker, expected_prompt))
+
+
+def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: Path, workspace: Path, *,
+                       marker: str = "", role: str | None = None, expected_prompt=None,
+                       expected_task: dict | None = None, verify_overwrite: bool = False) -> Iterator[str | None]:
+    # 在打开时固定可读尾部，拒绝无法解析的残行。调用、确认与创建结果必须是相邻的已完成原生步骤。
+    size = os.fstat(stream.fileno()).st_size
+    start = max(0, size - 32 * 1024 * 1024)
+    stream.seek(start)
+    if start:
+        stream.readline(size - start)
+    pending = None
+    while stream.tell() < size:
+        line = stream.readline(size - stream.tell())
+        if not line:
+            break
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            pending = None
+            continue
+        if (not isinstance(event, dict) or event.get("source") != "MODEL"
+                or event.get("status") != "DONE" or type(event.get("step_index")) is not int):
+            pending = None
+            continue
+        if (pending is not None and event["step_index"] == pending[0] and event.get("type") == "GENERIC"
+                and isinstance(event.get("content"), str) and _field_complete(event, "content")):
+            next_step, remaining_updates, selector = pending
+            content = event["content"]
+            if remaining_updates and _UPDATE_ACK.fullmatch(content):
+                pending = next_step + 1, remaining_updates - 1, selector
+                continue
+            if not remaining_updates:
+                overwrite = _OVERWRITE_NOTICE.match(content) if selector is not None else None
+                if overwrite:
+                    content = content[overwrite.end():]
+                if (selector is None or overwrite) and _matches_receipt(content, agent_id, child_log, workspace):
+                    yield selector
+        pending = _dispatch_step(event, marker, role, full=full, app=app, expected_prompt=expected_prompt,
+                                 expected_task=expected_task, verify_overwrite=verify_overwrite)
+
+
+def overwritten_creation_selectors(directory: Path, agent_id: str, workspace: Path) -> set[str]:
+    """Read a parent's matching creation receipts for the guard only, before the child's log arrives."""
+    app, cli = _brain_roots()
+    if directory.parent not in (app, cli):
+        raise TaskGraphError("AGY transcript root is unverified; retain the claim")
+    validate_child_id(directory.name, agent_id)
+    child_log = directory.parent / agent_id / _LOG
+    with _parent_transcript(directory) as (stream, full):
+        if stream is None:
+            return set()
+        # 此处只取得父回执提供的阻断证据。不能用未核对子启动消息的选择器去绑定或放行。
+        return {selector for selector in _creation_receipts(stream, full, directory.parent == app, agent_id,
+                                                              child_log, workspace, verify_overwrite=True)
+                if selector is not None}
+
+
 def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, role: str, *,
-                    brain: Path | None = None, expected_prompt=None, expected_task: dict | None = None) -> None:
+                    brain: Path | None = None, expected_prompt=None, expected_task: dict | None = None,
+                    verify_overwrite: bool = False) -> None:
     from lib.skills.role_skills import ROLE_SKILLS
     if role not in ROLE_SKILLS:
         raise TaskGraphError("AGY dispatch requires a role defined by the current workflow package")
@@ -310,37 +503,12 @@ def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, ro
             stream, full, root = selected
             # 即使父会话证据来自完整日志，宿主回执内的子会话 URI 仍指向短日志。
             child_log = root / agent_id / _LOG
-            # 读取打开瞬间的有界尾部快照，避开持续追加和巨大历史。截断处不是完整事件；
-            # 只在相邻的已完成、同源事件上配对，解析异常或未知格式绝不能沿用前一步。
-            size = os.fstat(stream.fileno()).st_size
-            start = max(0, size - 32 * 1024 * 1024)
-            stream.seek(start)
-            if start:
-                stream.readline(size - start)
-            pending = None
-            while stream.tell() < size:
-                line = stream.readline(size - stream.tell())
-                if not line:
-                    break
-                try:
-                    event = json.loads(line)
-                except (ValueError, RecursionError):
-                    pending = None
-                    continue
-                if (not isinstance(event, dict) or event.get("source") != "MODEL"
-                        or event.get("status") != "DONE" or type(event.get("step_index")) is not int):
-                    pending = None
-                    continue
-                if (pending is not None and event["step_index"] == pending[0] and event.get("type") == "GENERIC"
-                        and isinstance(event.get("content"), str) and _field_complete(event, "content")):
-                    next_step, remaining_updates = pending
-                    if remaining_updates and _UPDATE_ACK.fullmatch(event["content"]):
-                        pending = next_step + 1, remaining_updates - 1
-                        continue
-                    if not remaining_updates and _matches_receipt(event["content"], agent_id, child_log, workspace):
-                        return
-                pending = _dispatch_step(event, marker, role, full=full, app=root == app_root,
-                                         expected_prompt=expected_prompt, expected_task=expected_task)
+            for selector in _creation_receipts(stream, full, root == app_root, agent_id, child_log, workspace,
+                                               marker=marker, role=role, expected_prompt=expected_prompt,
+                                               expected_task=expected_task, verify_overwrite=verify_overwrite):
+                if selector is None or (expected_prompt is not None and _matches_first_message(
+                        root / agent_id, parent, selector, role, marker, expected_prompt)):
+                    return
     except TaskGraphError:
         raise
     except (OSError, ValueError) as exc:
@@ -352,8 +520,8 @@ def delivery_input(project: Path, config: Path, path: Path, pm_id: str, expected
     """Hook 和实际合并入口消费相同字节；执行阶段重新核对原件，再把真实业务判定交给交付 helper。"""
     from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
     from lib.hosts.handoff import validated_scratch_slot
-    from lib.task_graph_records import decode, digest, read_record
-    from lib.task_pool import registered_delivery
+    from lib.harness.task_graph.records import decode, digest, read_record
+    from lib.harness.dispatch.task_pool import registered_delivery
 
     parent = parent_id(pm_id or "")
     if path is None or config is None or not re.fullmatch("[a-f0-9]{64}", expected or ""):
@@ -423,8 +591,8 @@ class AntigravityDispatch(DispatchPolicy):
 
     def check_claim_target(self, root: Path, payload: dict, task: dict, *,
                            record_path: Path | None = None) -> None:
-        from lib.foundation_qa import is_ordinary_reviewer
-        from lib.task_graph_cli import export_task_pack
+        from lib.harness.qa.foundation import is_ordinary_reviewer
+        from lib.harness.task_graph.cli import export_task_pack
 
         # 普通 Full 必须先冻结实际 Writer 差异。分阶段和隔离任务仍由原检查点及
         # 集成合同决定，不让 AGY 把接纳时才发现的问题留到子会话运行后。
@@ -432,8 +600,24 @@ class AntigravityDispatch(DispatchPolicy):
             export_task_pack(payload, task["id"], root=root, require_current_qa=True, record_path=record_path)
 
     def claim_fields(self, root: Path, target: dict, basis: str) -> tuple[dict, dict]:
+        from lib.harness.dispatch.admission_cli import execution_root
+        from lib.harness.task_graph.records import decode, digest, read_record
+        from lib.harness.task_graph.task_intent import apply_control
+
         self.check_pool_claim()
-        claim = new_claim(self.pm_id)
+        source = read_record(Path(target["record"]), root=root)
+        if digest(source) != basis:
+            raise TaskGraphError("AGY original changed before pinning the task pack")
+        payload = decode(source)
+        task = _selected_task(payload, target)
+        workspace = execution_root(payload, task, root)
+        # 复用原 claim 状态迁移生成当前导出。包导出省略领取字段，故本次摘要
+        # 可在原件 CAS 之前计算并同领取提交，无需事后二次改写原件或信任 scratch 元数据。
+        apply_control(task, "claim", {"previous_sha256": basis}, record_sha=basis)
+        pack_sha = digest(_canonical_pack(_task_pack(root, target, payload)))
+        claim = {"parent": parent_id(self.pm_id), "nonce": secrets.token_hex(32),
+                 "prompt_format": AGY_TASK_PACK_REFERENCE, "pack_sha256": pack_sha, "pack_workspace": str(workspace)}
+        validate_claim(claim)
         return {"antigravity_claim": claim}, {"dispatch_marker": dispatch_marker(root, target, basis, claim)}
 
     def check_release(self, root: Path, target: dict, task: dict, receipt: dict) -> bool:
@@ -459,10 +643,14 @@ class AntigravityDispatch(DispatchPolicy):
             # 首次绑定才读创建日志；同一轮已绑定 ID 的重试仍核对 PM、原件和标记，
             # 日志归档后也能幂等返回。最终原件 CAS 仍由外层任务池执行。
             expected_prompt = None
-            # A withdrawal may follow an unbound revision. Bind the proven original
-            # child so the PM can stop it, without reauthorizing implementation.
-            modern_claim = claim.get("prompt_format") == AGY_TASK_PACK_PROMPT
-            if task["state"] != "STOP_REQUESTED" and modern_claim:
+            workspace = execution_root()
+            prompt_format = claim.get("prompt_format")
+            if prompt_format == AGY_TASK_PACK_REFERENCE:
+                expected = _expected_reference(root, workspace, target, task, marker)
+                expected_prompt = lambda: expected
+            elif prompt_format == AGY_TASK_PACK_PROMPT and task["state"] != "STOP_REQUESTED":
                 expected_prompt = lambda: initial_prompt(root, target, marker)
-            verify_creation(parent, reference["agent_id"], execution_root(), marker, task["role"],
-                            expected_prompt=expected_prompt, expected_task=target if modern_claim else None)
+            verify_creation(parent, reference["agent_id"], workspace, marker, task["role"],
+                            expected_prompt=expected_prompt,
+                            expected_task=target if prompt_format == AGY_TASK_PACK_PROMPT else None,
+                            verify_overwrite=prompt_format == AGY_TASK_PACK_REFERENCE)
