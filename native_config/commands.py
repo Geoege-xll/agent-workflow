@@ -182,7 +182,8 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
             # status/doctor 仍纯读取；来源坏包不能因“服务已启动”被报告成可准备。
             # 保持既有原生编辑入口可用，同时用固定诊断诚实披露准备能力不可用。
             from .preparation import capture, unavailable_diagnostic
-            supported = host == "codex" and capture(service.preparation_source) is not None
+            prepared = capture(service.preparation_source) if host == "codex" else None
+            supported = prepared is not None
             result["native_preparation"] = {"supported": supported}
             if host == "codex" and not supported:
                 diagnostic = unavailable_diagnostic(service.preparation_source)
@@ -224,6 +225,12 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 preference_issue = preferences.diagnostic(preferences.source_path(root), unreadable=True)
             if preference_issue is not None:
                 result["diagnostics"].append(preference_issue)
+            if host == "codex" and preparation_source is not None and supported:
+                try:
+                    result["native_role_upgrade"] = service.inspect_builtin_rebind(prepared, project)
+                except (OSError, ValueError):
+                    result["diagnostics"].append(_diagnostic("native_role_inventory_unavailable",
+                        "无法安全核对所选范围的完整原生角色清单。", "warning"))
     except (OSError, ValueError, TypeError):
         result.update(state="error", code="invalid_arguments")
         result["diagnostics"].append(_diagnostic("invalid_arguments", "宿主或配置范围参数无效；项目须为绝对路径。"))

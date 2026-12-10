@@ -1,0 +1,453 @@
+"""Authenticate native Review completion and apply the original QA publication contract."""
+
+import copy
+import json
+from pathlib import Path
+import subprocess
+
+from lib.delivery import qa_native_receipts as native
+from lib.delivery.native_handoff import decode_handoff_json
+from lib.delivery.qa_handoff_cli import validate_qa_handoff
+from lib.delivery.writer_native_receipts import NativeResultPending
+from lib.harness.dispatch import admission_cli as dispatch, task_pool
+from lib.harness.dispatch.continuation import active
+from lib.harness.qa import foundation
+from lib.harness.settlement.closeout import closeout_host, evidence_path
+from lib.harness.task_graph import cli, records, task_intent
+from lib.harness.task_graph.fields import is_within
+from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.safe_text import read_file
+
+
+FULL_FAIL_FIELD = "native_qa_failure_receipts"
+FULL_FAIL_FIELDS = {"identity", "proof", "native", "scope_fingerprint", "previous_sha256", "review_revision_after"}
+FAIL_PACK_FINGERPRINT = "failed_pack_fingerprint"
+SETTLEMENT_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def _read(root, entries, target):
+    path = task_pool._required_name(entries, target["record"])
+    if path != target["record"]:
+        raise TaskGraphError("QA settlement requires the exact registered original record locator")
+    task_pool._verify_persisted_entry(root, path, entries[path], validate_ready=False)
+    snap = task_pool._snapshot(root, path, validate_ready=False)
+    task_pool._check_binding(entries[path], snap)
+    return snap, task_pool._selected_task(snap, target)
+
+
+def _identity(root, pm_id, target, task, stage):
+    return {"schema_version": 1, "project": str(root), "pm_id": pm_id, **target, "stage": stage,
+            "agent_ref": task["agent_ref"], "claim_sha256": task["claim_basis_sha256"],
+            "task_revision": task.get("task_revision"), "qa_review_revision": task.get("qa_review_revision")}
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _seal_path(index, identity):
+    return index.with_name(f"qa-result-{_key(identity)}.json")
+
+
+def _key(identity):
+    return records.digest(_json(identity).encode("utf-8"))
+
+
+def _failure_receipts(source):
+    receipts = source.get(FULL_FAIL_FIELD, {})
+    if not isinstance(receipts, dict):
+        raise TaskGraphError("Full native QA FAIL receipts on the original are invalid")
+    for key, entry in receipts.items():
+        if (not isinstance(entry, dict) or set(entry) != FULL_FAIL_FIELDS
+                or not isinstance(entry["identity"], dict) or key != _key(entry["identity"])
+                or not isinstance(entry["proof"], dict) or set(entry["proof"]) != foundation.SHA_FIELDS
+                or not isinstance(entry["native"], dict)):
+            raise TaskGraphError("Full native QA FAIL receipt does not match its original identity and evidence")
+        dispatch._sha(entry["scope_fingerprint"])
+        dispatch._sha(entry["previous_sha256"])
+        if FAIL_PACK_FINGERPRINT in entry["identity"]:
+            dispatch._sha(entry["identity"][FAIL_PACK_FINGERPRINT])
+        for reference in entry["proof"].values():
+            evidence_path(reference)
+    return receipts
+
+
+def _artifact(reference, root, label):
+    path = evidence_path(reference)
+    body = read_file(records.record_path(path, root=root))
+    if body is None:
+        raise NativeResultPending(f"await the original {label} bytes")
+    if records.digest(body) != reference["sha256"]:
+        raise TaskGraphError(f"{label} fingerprint changed")
+    return path, body
+
+
+def _evidence(proof, root, original):
+    pack_path, pack_bytes = _artifact(proof["task_pack"], root, "QA task pack")
+    handoff_path, handoff_bytes = _artifact(proof["handoff"], root, "formal QA handoff")
+    if (records.same_record(pack_path, handoff_path)
+            or any(records.same_record(path, original) for path in (pack_path, handoff_path))):
+        raise TaskGraphError("QA settlement requires independent original record, task pack and handoff bytes")
+    handoff = decode_handoff_json(handoff_bytes)
+    if not isinstance(handoff, dict):
+        raise TaskGraphError("QA settlement requires the formal structured handoff")
+    validate_qa_handoff(handoff, pack_bytes)
+    return records.decode(pack_bytes), handoff
+
+
+def _payload(source):
+    return cli.pack_snapshot(source) if "task" in source else source
+
+
+def _current_pack(root, original, source, task):
+    if foundation.is_light_reviewer(task):
+        pack = cli.export_current_task_pack(source, task["id"], root=root, record_path=original)
+        return pack, task.get("qa_scope_fingerprint")
+    return cli.task_pack_with_review_scope(source, task["id"], root=root, record_path=original, require_current_qa=True)
+
+
+def _check_delivery(root, original, source, task, pack, handoff, proof):
+    current, scope = _current_pack(root, original, source, task)
+    if current != pack:
+        raise TaskGraphError("QA task pack differs from the current bound Reviewer, review revision, approvals or scope")
+    if task.get("task_revision") is not None and task.get("revision_ack", {}).get("delivery_source") != proof["task_pack"]["path"]:
+        raise TaskGraphError("current QA revision requires acknowledgment of the exact delivered task pack")
+    payload = _payload(source)
+    task_intent.check_delivery(payload, task)
+    if not set(task["gates"]) <= set(pack["approved_gates"]):
+        raise TaskGraphError("QA settlement requires current applicable approvals")
+    if foundation.is_full_reviewer(task):
+        candidate = {**source, "request_id": task["request_id"]}
+        if not cli._execute("qa-ready", candidate, root=root)["qa_ready"]:
+            raise TaskGraphError("current QA checkpoint requires its applicable approvals and Writer verification")
+        if task["request_id"] in source.get("worktree_integrations", {}) and pack["qa_checkpoint"]["kind"] == "request":
+            foundation._validate_integration(source, task, handoff, root=root)
+    return scope
+
+
+def _read_native(root, pm_id, index, data, target, snap, task, host, handoff, proof, codex_rollout, agy_inbox):
+    expected = {"verdict": handoff["audit_result"], "sha256": proof["handoff"]["sha256"]}
+    if host == "codex":
+        workspace = Path(snap.descriptor["execution_roots"][task["id"]])
+        return native.codex_result(codex_rollout, pm_id.partition(":")[2], task["agent_ref"]["agent_id"], workspace, expected)
+    if host == "claude":
+        return task_pool.claude_qa_completion(root, pm_id, index, data, target, task, expected)
+    from lib.hosts.antigravity_pool import qa_completion
+
+    return qa_completion(root, Path(target["record"]), pm_id, task, agy_inbox, expected)
+
+
+def _review_stage(task):
+    if task["state"] == "DECLARED" and task.get("foundation_receipt"):
+        return "foundation"
+    return "foundation" if task.get("foundation_task_id") and not task.get("foundation_receipt") else "request"
+
+
+def _operation(task, stage, verdict, proof):
+    if verdict == "PASS":
+        operation = {"accept_foundation" if stage == "foundation" else "accept_request": proof}
+    elif foundation.is_light_reviewer(task):
+        operation = {"record_qa_fail": proof}
+    else:
+        operation = {"set": {"state": "FAILED"}}
+    if task.get("task_revision") is not None:
+        operation["revision_result"] = {"revision": task["task_revision"], "agent_ref": task["agent_ref"],
+                                        "source": f"{proof['handoff']['path']}@{proof['handoff']['sha256']}"}
+    return operation
+
+
+def _current_receipt(root, original, source, task, seal, pack):
+    proof, stage, verdict = seal["proof"], seal["identity"]["stage"], seal["verdict"]
+    if verdict == "PASS":
+        if stage == "foundation":
+            receipt = task.get("foundation_receipt")
+            valid = task["state"] == "DECLARED" and foundation.valid_receipt(source, task, root=root)
+        else:
+            receipt = task.get("request_receipt")
+            valid = task["state"] == "QA_PASSED" and foundation.current_request_receipt(source, task, root=root, record_path=original)
+        return valid and all(receipt.get(key) == ref for key, ref in proof.items())
+    if task["state"] != "FAILED" or task.get("qa_result_scope") != seal["scope_fingerprint"]:
+        return False
+    if foundation.is_light_reviewer(task):
+        _, scope = foundation.light_review_evidence(_payload(source), task, proof, root=root,
+                                                   record_path=original, verdict="FAIL", replay=True)
+        return scope == seal["scope_fingerprint"] and task.get("qa_failure_receipt") == proof
+    if (task.get("qa_failed_pack_fingerprint") != foundation._json_digest(pack)
+            or source.get(FULL_FAIL_FIELD, {}).get(_key(seal["identity"])) != seal["full_fail_receipt"]
+            or seal["full_fail_receipt"]["review_revision_after"] != task.get("qa_review_revision")):
+        return False
+    _, scope = _current_pack(root, original, source, task)
+    return scope == seal["scope_fingerprint"]
+
+
+def _failure_deliveries(source, identity, scope):
+    delivery_fields = {"qa_review_revision", FAIL_PACK_FINGERPRINT}
+    stable = {key: value for key, value in identity.items() if key not in delivery_fields}
+    for receipt in _failure_receipts(source).values():
+        prior = {key: value for key, value in receipt["identity"].items() if key not in delivery_fields}
+        if prior == stable and receipt["scope_fingerprint"] == scope:
+            yield receipt
+
+
+def _failure_pack_fingerprint(root, receipt):
+    if FAIL_PACK_FINGERPRINT in receipt["identity"]:
+        return receipt["identity"][FAIL_PACK_FINGERPRINT]
+    # 旧版提交只记录原始包字节引用；从保全原件复算同一规范摘要，不改写旧图或旧封存。
+    _, body = _artifact(receipt["proof"]["task_pack"], root, "previous Full QA task pack")
+    return foundation._json_digest(records.decode(body))
+
+
+def _failed_identity(root, source, identity, task):
+    # Foundation 的返工可能改变实际检查点而不递增 Reviewer 轮次。先用已发布的范围
+    # 和失败包摘要定位本轮，再取当时的领取身份及结算后的轮次，不猜测递增规则。
+    matches = [receipt["identity"] for receipt in _failure_deliveries(source, identity, task.get("qa_result_scope"))
+               if receipt["review_revision_after"] == task.get("qa_review_revision")
+               and _failure_pack_fingerprint(root, receipt) == task.get("qa_failed_pack_fingerprint")]
+    if len(matches) != 1:
+        raise TaskGraphError("current Full FAIL has no unique native receipt on the original")
+    return matches[0]
+
+
+def _replay(root, original, snap, task, index, identity, expected, supplied):
+    if task["state"] == "FAILED" and foundation.is_full_reviewer(task):
+        identity = _failed_identity(root, snap.source, identity, task)
+    body = task_pool._private_body(_seal_path(index, identity))
+    if body is None:
+        raise TaskGraphError("current QA state has no shared settlement for this native Review delivery")
+    seal = records.decode(body)
+    if seal.get("identity") != identity:
+        raise TaskGraphError("QA settlement differs from the current bound checkpoint or review revision")
+    if expected not in {snap.descriptor["sha256"], seal["previous_sha256"], seal["published_sha256"]}:
+        raise TaskGraphError("record fingerprint changed; inspect the registered original before retrying QA settlement")
+    if any(ref is not None and ref != seal["proof"][key] for key, ref in supplied.items()):
+        raise TaskGraphError("a different QA pack or handoff was already published for this Review delivery")
+    pack, handoff = _evidence(seal["proof"], root, original)
+    if not _current_receipt(root, original, snap.source, task, seal, pack):
+        raise TaskGraphError("published QA receipt is no longer valid for the current scope, approvals or Reviewer")
+    return seal, pack, handoff
+
+
+def _persist_result(root, original, snap, task, index, identity, proof, pack, handoff, scope, native_proof):
+    expected = snap.descriptor["sha256"]
+    verdict, stage = handoff["audit_result"], identity["stage"]
+    full_failure = None
+    if verdict == "FAIL" and foundation.is_full_reviewer(task):
+        # 用原图失败状态采用的规范包摘要标识实际交付。不同的 Foundation 检查点可以
+        # 使用同一 Reviewer 轮次，改写 JSON 空白也不能将已结算的包变成新的审查。
+        failed_pack = foundation._json_digest(pack)
+        if any(_failure_pack_fingerprint(root, receipt) == failed_pack
+               for receipt in _failure_deliveries(snap.source, identity, scope)):
+            raise TaskGraphError("Full QA FAIL already published for this task pack; recheck the current review scope")
+        identity = {**identity, FAIL_PACK_FINGERPRINT: failed_pack}
+        full_failure = {"identity": identity, "proof": proof, "native": native_proof,
+                        "scope_fingerprint": scope, "previous_sha256": expected}
+    operation = _operation(task, stage, verdict, proof)
+    seal = {"identity": identity, "proof": proof, "native": native_proof, "verdict": verdict,
+            "scope_fingerprint": scope, "previous_sha256": expected, "full_fail_receipt": full_failure}
+
+    def prepare(new_sha):
+        # 封存先于原图 CAS。仅有准备回执不能证明结算，丢失响应后须匹配原图当前收据；
+        # 同包已发布的 Full FAIL 在此之前拒绝，后续检查点亦不会覆盖它的私有封存。
+        seal["published_sha256"] = new_sha
+        for ref in (native_proof.get("launch"), native_proof.get("completion"), native_proof.get("notification")):
+            if ref is not None and task_pool._temporary_original(root, evidence_path(ref)):
+                task_pool.preserve_original(root, evidence_path(ref), ref["sha256"])
+        task_pool._save(_seal_path(index, identity), seal)
+
+    body = records.read_record(original, root=root)
+    if records.digest(body) != expected:
+        raise TaskGraphError("record fingerprint changed before QA publication; recheck the registered original")
+    patch = {"tasks": {task["id"]: operation}}
+    if full_failure is None:
+        result = cli.publish_task_update(original, root, snap.source, body, expected, patch,
+                                         pool_operation=True, prepare=prepare)
+    else:
+        # 沿用 Full 失败操作生成返工所需的范围和包摘要。原生收据在图根随失败状态
+        # 一次替换，避开 Reviewer 受审输入；写入失败保留原图和已发布的历史收据。
+        newer = records.update(snap.source, patch, root, lambda command, graph: cli._execute(
+            command, graph, root=root, record_path=original), record_sha=expected, original_path=original)
+        settled = next(row for row in newer["tasks"] if row["id"] == task["id"])
+        full_failure["review_revision_after"] = settled.get("qa_review_revision")
+        newer[FULL_FAIL_FIELD] = {**_failure_receipts(snap.source), _key(identity): full_failure}
+        new_body = _graph_bytes(newer)
+        new_sha = records.digest(new_body)
+        prepare(new_sha)
+        changed = records.publish(original, new_body, expected, root=root, task_update=patch)
+        result = {"updated": changed, "sha256": new_sha}
+    return result, seal
+
+
+def _graph_bytes(graph):
+    return (json.dumps(graph, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def preserve_full_failures(root, original, before, after):
+    """Validate a new Full native FAIL receipt under the existing original publication lock."""
+    previous = _failure_receipts(before) if before is not None else {}
+    current = _failure_receipts(after)
+    if previous == current:
+        return
+    if before is None:
+        # Fresh registrations only preserve the graph that was actually published; they confer no native result.
+        return
+    if (not previous.keys() <= current.keys() or any(current[key] != value for key, value in previous.items())
+            or len(current.keys() - previous.keys()) != 1):
+        raise TaskGraphError("published Full native QA FAIL receipts are append-only")
+    key, = current.keys() - previous.keys()
+    entry = current[key]
+    identity = entry["identity"]
+    pm_id = identity.get("pm_id")
+    if not isinstance(pm_id, str):
+        raise TaskGraphError("Full native QA FAIL receipt has an invalid original Review identity")
+    pm_key = records.digest(pm_id.encode("utf-8"))
+    index = task_pool._project_pool(root) / pm_key / "index.json"
+    raw = task_pool._private_body(_seal_path(index, identity))
+    seal = records.decode(raw) if raw is not None else None
+    if (not isinstance(seal, dict) or seal.get("full_fail_receipt") != entry
+            or seal.get("published_sha256") != records.digest(_graph_bytes(after))):
+        raise TaskGraphError("Full native QA FAIL receipt requires this registered PM's verified publication")
+    old = next((task for task in before["tasks"] if task["id"] == identity["task_id"]), None)
+    new = next((task for task in after["tasks"] if task["id"] == identity["task_id"]), None)
+    if old is None or new is None or records.digest(records.read_record(original, root=root)) != entry["previous_sha256"]:
+        raise TaskGraphError("Full native QA FAIL no longer matches its pre-publication original")
+    proof = entry["proof"]
+    pack, handoff = _evidence(proof, root, original)
+    scope = _check_delivery(root, original, before, old, pack, handoff, proof)
+    pack_fingerprint = foundation._json_digest(pack)
+    if (handoff["audit_result"] != "FAIL" or new["state"] != "FAILED" or new.get("qa_result_scope") != scope
+            or new.get("qa_review_revision") != entry["review_revision_after"]
+            or scope != entry["scope_fingerprint"] or new.get("qa_failed_pack_fingerprint") != pack_fingerprint
+            or identity.get(FAIL_PACK_FINGERPRINT, pack_fingerprint) != pack_fingerprint):
+        raise TaskGraphError("Full native QA FAIL must publish the exact original pack, scope and failed Reviewer")
+    for ref in proof.values():
+        path = evidence_path(ref)
+        if task_pool._temporary_original(root, path):
+            task_pool.preserve_original(root, path, ref["sha256"])
+
+
+def _writer_rework(root, original, source, qa, proof, pack, handoff):
+    if "qa_checkpoint" not in pack:
+        return []
+    paths = foundation._frozen_scope_paths(handoff["review_method"]["scope_ref"])
+    findings = handoff.get("review_details", {}).get("findings", [])
+    checks = handoff["standards_policy_coverage"]["rule_checks"]
+    failures = {path: [check["rule_id"] for check in checks if check["severity"] == "hard"
+                      and check["disposition"] == "fail" and path in check["affected_paths"]] for path in paths}
+    for writer in source["tasks"]:
+        if writer["id"] not in pack["qa_checkpoint"]["writer_ids"]:
+            continue
+        for path in paths:
+            if not any(is_within(path, owned) for owned in writer["owned_paths"]):
+                continue
+            issues = [{"finding_index": index} for index, finding in enumerate(findings)
+                      if foundation._finding_matches_writer(source, pack, finding, writer, path, paths)]
+            issues.extend({"rule_id": rule} for rule in failures[path])
+            for issue in issues:
+                operation = {**proof, "reviewer_id": qa["id"], "affected_path": path, **issue}
+                try:
+                    foundation.return_writer_for_rework(source, copy.deepcopy(writer), operation, root=root, record_path=original)
+                except SETTLEMENT_ERRORS:
+                    continue
+                return [{"task_id": writer["id"], "rework_from_qa": operation}]
+    return []
+
+
+def _omitted_rules(pack, handoff):
+    selected = {rule for leaf in pack["standards_contract"]["leaves"] for rule in leaf["rule_ids"]}
+    return sorted({check["rule_id"] for check in handoff["standards_policy_coverage"]["rule_checks"]
+                   if check["rule_id"] not in selected and check["disposition"] != "not_applicable"})
+
+
+def _reports(root, pm_id, target, result, installed):
+    member = target["record"], target["task_id"]
+    try:
+        report = task_pool.batch_reports(root, pm_id, target["request_id"], installed=installed, current_member=member)
+    except SETTLEMENT_ERRORS as exc:
+        report = {"current_reports": [], "candidates": [], "errors": [{"error": str(exc)}]}
+    if result["verdict"] == "PASS":
+        candidates = [row for row in report["candidates"] if row["kind"] == "accepted"]
+        if report["errors"] or not any((row["record"], row["task_id"]) == member for row in candidates):
+            result["next_action"] = "recheck_batch_candidates"
+        else:
+            result["next_action"] = "recover_batch_report" if report["current_reports"] else "prepare_batch_report"
+    else:
+        candidates = [row for row in report["candidates"]
+                      if (row["record"], row["task_id"]) == member and row["kind"] == "failed"]
+    return {**result, "batch_candidates": candidates, "batch_reports": report["current_reports"],
+            "batch_errors": report["errors"]}
+
+
+def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex_rollout=None, agy_inbox=None,
+           installed=None, observe_host_event=False):
+    """Read or publish through the original PM slot, releasing its lock before report discovery."""
+    root = dispatch._project_directory(str(root))
+    host, owner = closeout_host(pm_id, installed)
+    expected = dispatch._sha(expected)
+    if codex_rollout is not None and host != "codex" or agy_inbox is not None and host != "antigravity":
+        raise TaskGraphError("native evidence option does not match the current PM host")
+    supplied = {"task_pack": task_pack, "handoff": handoff}
+    with task_pool._index(root, pm_id, create=False) as (index, data):
+        entries = data["records"]
+        snap, task = _read(root, entries, target)
+        original = Path(target["record"])
+        result = {"target": target, "record_sha256": snap.descriptor["sha256"], "state": task["state"],
+                  "active": active(task), "agent_ref": task.get("agent_ref")}
+        if observe_host_event:
+            result["run"] = task_pool.host_event_basis(snap, task)
+        try:
+            claim = task_pool._original_claim(entries, target, None, action="QA settlement")
+            if (not (foundation.is_light_reviewer(task) or foundation.is_full_reviewer(task)) or task.get("withdrawal")
+                    or task.get("agent_ref", {}).get("host") != host or task["agent_ref"]["agent_id"] == owner
+                    or claim["previous_sha256"] != task.get("claim_basis_sha256")
+                    or claim["prior_state"] != task.get("claim_prior_state")):
+                raise TaskGraphError("QA settlement requires this PM's original claim and distinctly bound Reviewer")
+            stage = _review_stage(task)
+            identity = _identity(root, pm_id, target, task, stage)
+            replay = task["state"] not in {"QA", "RUNNING"}
+            if replay:
+                seal, pack, receipt = _replay(root, original, snap, task, index, identity, expected, supplied)
+                if host == "claude":
+                    marker = {"verdict": seal["verdict"], "sha256": seal["proof"]["handoff"]["sha256"]}
+                    task_pool.check_claude_delivery_replay(root, pm_id, index, data, target, task, "qa", marker)
+                elif observe_host_event and (codex_rollout is not None or agy_inbox is not None):
+                    _read_native(root, pm_id, index, data, target, snap, task, host, receipt, seal["proof"], codex_rollout, agy_inbox)
+            else:
+                if expected != snap.descriptor["sha256"]:
+                    raise TaskGraphError("record fingerprint changed; inspect the registered original before settling QA")
+                if task.get("agent_retired"):
+                    raise TaskGraphError("QA settlement requires its original active Reviewer")
+                if any(reference is None for reference in supplied.values()):
+                    raise NativeResultPending("await the current QA task pack and formal handoff byte references")
+                pack, receipt = _evidence(supplied, root, original)
+                scope = _check_delivery(root, original, snap.source, task, pack, receipt, supplied)
+                if pack.get("qa_checkpoint", {}).get("kind", "request") != stage:
+                    raise TaskGraphError("the current QA checkpoint changed; recheck the bound Reviewer task pack")
+                native_proof = _read_native(root, pm_id, index, data, target, snap, task, host, receipt, supplied,
+                                           codex_rollout, agy_inbox)
+                updated, seal = _persist_result(root, original, snap, task, index, identity, supplied, pack, receipt,
+                                                scope, native_proof)
+                snap, task = _read(root, entries, target)
+                if (not updated["updated"] or snap.descriptor["sha256"] != seal["published_sha256"]
+                        or not _current_receipt(root, original, snap.source, task, seal, pack)):
+                    raise TaskGraphError("QA publication requires readback of the exact original receipt")
+            if observe_host_event:
+                result["run"] = task_pool.host_event_basis(snap, task)
+            result.update(status="replayed" if replay else "settled", record_sha256=snap.descriptor["sha256"],
+                          state=task["state"], active=active(task), stage=stage, verdict=seal["verdict"],
+                          scope_fingerprint=seal["scope_fingerprint"], evidence={**seal["proof"], "native": seal["native"]})
+            if seal["verdict"] == "FAIL":
+                rework = _writer_rework(root, original, snap.source, task, seal["proof"], pack, receipt)
+                omitted = _omitted_rules(pack, receipt)
+                if rework:
+                    result.update(next_action="review_writer_rework", rework=rework)
+                elif omitted:
+                    result.update(next_action="review_qa_standards_supplement", omitted_rule_ids=omitted)
+                else:
+                    result["next_action"] = "review_qa_failure"
+            elif stage == "foundation":
+                return {**result, "next_action": "continue_foundation"}
+        except NativeResultPending as exc:
+            return {**result, "status": "waiting", "reason": str(exc), "next_action": "await_current_qa_evidence"}
+        except SETTLEMENT_ERRORS as exc:
+            return {**result, "status": "blocked", "reason": str(exc), "next_action": "recheck_registered_qa"}
+    return _reports(root, pm_id, target, result, installed)

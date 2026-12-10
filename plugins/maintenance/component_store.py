@@ -48,6 +48,7 @@ RELEASE_PAYLOAD = frozenset({
     "native_config/candidates/maintenance.py",
     "native_config/candidates/sources.py",
     "native_config/cli.py",
+    "native_config/claude_forms.py",
     "native_config/codecs.py",
     "native_config/commands.py",
     "native_config/console/__init__.py",
@@ -56,11 +57,13 @@ RELEASE_PAYLOAD = frozenset({
     "native_config/contracts.py",
     "native_config/inventory.py",
     "native_config/mcp.py",
+    "native_config/mcp_view.py",
     "native_config/models/__init__.py",
     "native_config/models/antigravity.py",
     "native_config/models/catalog.py",
     "native_config/models/claude.py",
     "native_config/models/codex.py",
+    "native_config/plugin_ui.py",
     "native_config/preference_contract.py",
     "native_config/preferences.py",
     "native_config/preparation.py",
@@ -73,6 +76,7 @@ RELEASE_PAYLOAD = frozenset({
     "native_config/web/console.css",
     "native_config/web/console.js",
     "native_config/web/index.html",
+    "native_config/web/mcp-connection.js",
     "native_config/web/native-definitions.js",
     "product/__init__.py",
     "product/command_identity.json",
@@ -166,7 +170,7 @@ def payload_name(name):
     return (name in {"BUILD.json", "README.md", "product/command_identity.json", "product/command_identity.py", "product/release_channels.py", "product/__init__.py", "native_config/VERSION", "scripts/agent_config.sh", "scripts/agent_config.py", "scripts/python_runtime.sh"}
             or name in {"templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt"}
             or name in {"native_config/web/index.html", "native_config/web/console.js", "native_config/web/console.css",
-                        "native_config/web/connection.js", "native_config/web/native-definitions.js"}
+                        "native_config/web/connection.js", "native_config/web/native-definitions.js", "native_config/web/mcp-connection.js"}
             or len(parts) >= 2 and parts[0] == "native_config" and name.endswith(".py"))
 
 

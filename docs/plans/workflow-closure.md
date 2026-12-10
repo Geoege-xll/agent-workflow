@@ -48,6 +48,44 @@
 
 并发领取和修订检验参考 Open VibeCoding 的实际用例。该工作流使用宿主返回的原生执行证据核实停止。操作示例见[PM 持续接单与调度](../usage.md#pm-持续接单与调度)。[上游并发用例](https://github.com/mileson/open-vibecoding/blob/0468ec937386e0fdccb093c8a81bf50f63fb4a57/test/open-vibecoding-task-runtime-concurrency.test.js)
 
+### 正式结算后的批次汇报与恢复
+
+当前 R7 的正式结算已经返回可汇报候选。用户在当前原 Codex PM 会话明确同意继续优化，批准范围为 REQ-031 至 REQ-036 及 BR-01 至 BR-09。 [已确认的共享契约与验收用例](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/正式结算到用户批次汇报-三端共享契约-待确认.md)
+
+本轮按 Full 管理。原 PM 在成员选择已明确时，通过一次共享入口核对当前原件、冻结或恢复同版报告。成员含糊时返回需要决定的差异。原 PM 撰写和发送，只有与当前原件身份和报告版本匹配的可信宿主观察才能确认送达。送达未明时保留待证，已获准的独立任务继续按现有准入处理。
+
+一名 Writer 在现有任务池、批次模型和三宿主 PM 调用说明中交付共享入口。验证先覆盖现有测试入口，再以 Codex 和 Claude Code 隔离原生会话分别检查正常准备、中断恢复与分段用量。其后由一名独立 Reviewer 验收。Antigravity 原生实测及统一安装按现有安排暂缓。
+
+2026-12-07，`316-batch-report-harness` R2 独立 QA 通过并正式结算。共享 `batch-report` 入口一次核对和冻结明确成员，恢复使用同一报告版本。R1 独立 QA 发现重复发送尝试与旧未发送观察的竞态。R2 以持久尝试标记作废旧观察，并复验旧入口、原件字节、继续领取及有效送达证明的边界。 [正式结算](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/正式结算到用户批次汇报-实施验收/candidate-r2/正式PASS结算.json) · [独立 QA](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/正式结算到用户批次汇报-实施验收/candidate-r2/independent-qa-br-final.json)
+
+两端正常准备的单样本对照均由两次工具调用减至一次，模型请求由三次减至两次。R2 原生重开测试均恢复同版 `attempted` 报告并继续等待可见送达证明。目前这两端的候选未接入可用于生产确认的可信宿主观察，Antigravity 原生实测暂缓。 [分段用量](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/正式结算到用户批次汇报-实施验收/candidate-r1/native/两端原生准备与恢复对照.json) · [R2 原生恢复](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/正式结算到用户批次汇报-实施验收/candidate-r2/native/两端R2尝试与恢复.json)
+
+### 长会话统一恢复视图
+
+2026-12-07，用户确认开始优化长会话恢复。按 Full 交付，同一 Writer 维护任务池只读投影、CLI、共享及三宿主调用说明和定向用例，独立 Reviewer 验收。采用当前物理项目和原 PM 槽，可选当前请求。用一个只读入口合并在途、已验收、待汇报和未解除阻断，返回简短状态、现有下一动作与证据引用。审批、原生派发、正式结算、报告冻结及确认送达沿现有入口执行。
+
+| 编号 | 验收 |
+| --- | --- |
+| SR-01 | 一次查询当前 PM 槽，按需要限定请求，直接定位四类事实。已验收复用现行正式证据，缺证的状态标签保留其真实阶段。 |
+| SR-02 | 同版待发送或已尝试报告保留原身份和待证动作，已确认的同版结果可回读且不重复进入待汇报。识别尚未冻结的可汇报结果和新结算版本。 |
+| SR-03 | 复用同一项目、PM 和请求下的观察指纹。事实未变时仅返回短确认，受影响原件、报告或阻断变化后返回最新事实。跨 PM、请求及未知、历史来源沿正式读回边界处理，不暴露完整日志。 |
+| SR-04 | 首次、重复或错误查询均不写入任务、报告、QA 回执、批准及资源占用。缺证或用量边界可定位，读取不中断其他现有流程。 |
+| SR-05 | Codex 和 Claude Code 用等效任务做旧、新原生对照，覆盖会话重开和重复查看，记录工具调用、模型请求、未缓存输入和输出及缓存读取。以现有测试入口复核，再交独立 QA。Antigravity 保留共享调用入口，原生实测暂缓。 |
+
+2026-12-07，`316-long-session-resume` R3 独立 QA 通过并正式结算。原单回读确认 Writer 为 `BUILD_VERIFIED`，独立 Reviewer 为 `QA_PASSED`。全部归档后仍可从默认视图恢复原待证报告。损坏或深嵌套的报告与单份原件会被隔离，正常任务继续显示。整个索引不可读时返回可定位阻断。 [正式结算](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/长会话统一恢复视图-实施验收/candidate-r3/正式PASS结算.json) · [独立 QA](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/长会话统一恢复视图-实施验收/candidate-r3/independent-qa-sr-final.json)
+
+最终 R3 在 Codex 和 Claude Code 的重开与重复查看均由两次工具调用减至一次，模型请求由三次减至两次。66 项任务池与批次回归和 10 项正式结算兼容测试通过。Python 3.11 和 3.14 已分别复现并通过四类坏数据用例。用量记录来自每端一个原生夹具，按恢复阶段计量。Antigravity 原生实测暂缓。 [双端原生对照](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/长会话统一恢复视图-实施验收/candidate-r3/native/两端长会话恢复原生对照.json) · [Writer 正式测试](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/长会话统一恢复视图-实施验收/candidate-r3/verification-run-bc088cbabfbe4638acd1ed56f9c1fb9f.log) · [结算兼容回归](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/长会话统一恢复视图-实施验收/candidate-r3/PM-正式结算兼容回归.log)
+
+### 宿主事件去重和阻断恢复
+
+2026-12-07，用户确认按 REQ-037 至 REQ-042 及 HE-01 至 HE-10 实施。按 Full 管理，由同一 Writer 负责共享宿主事件和恢复入口及直接调用方。原领取、正式绑定、Writer 验证、独立 QA、结算和关闭继续使用各自的权威记录。匹配回执按原有效结果重放，阻断仅在相关依据改变时重核。 [已确认的共享契约与验收用例](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-三端共享契约-待确认.md)
+
+Codex 和 Claude Code 先做原生对照，分别保留正常推进、同条件重放和依据变化后的恢复证据。独立 Reviewer 核对共享行为、写入边界及实际双端证据，PM 完成正式结算后汇报。Antigravity 保留共享契约，原生验证暂缓。
+
+2026-12-07，`316-host-event-recovery` 的 R3 通过独立复审并正式结算为 `QA_PASSED`。当前 Codex 和 Claude 领取按原生父会话、原领取和实际调用核对首次绑定及确认释放。未知结果继续占用，历史回执按原 PM 留存的原件恢复。Claude 的新旧正式入口均会阻断同批次矛盾终态。正式结算等条件重放返回 `unchanged`，六项任务均已解除占用。 [正式结算](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-实施验收/candidate-r3/正式PASS结算.json) · [独立 QA](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-实施验收/candidate-r3/independent-qa-he-final.json)
+
+最终源码复核覆盖 20 个交付路径。51 项主回归、25 项打包策略检查、5 项定向集成和 6 项独立回归通过。既有 GENERAL 夹具的缺失来源错误在冻结 R2 基线上同样复现。两端隔离样本中的同条件复查由两次工具调用、三次模型请求缩短至一次工具调用、两次模型请求。R3 通过最终隔离候选复核原生写入保护和短读，Antigravity 原生验证暂缓。 [最终候选原生证据](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-实施验收/candidate-r3/native/原生保护与回放.json) · [两端用量对照](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-实施验收/candidate-r2/native/两端原生事件与恢复对照.json) · [基线夹具日志](/Users/liqunmacmini/.codex/visualizations/2026/12/02/01a235d0-549a-7153-8668-2f5241db78df/宿主事件去重和阻断恢复-实施验收/candidate-r3/基线GENERAL夹具复现.log)
+
 ## 方案与原型关联
 
 用户以「直接增加一倍 20」批准默认并发上限 20。配置变更使用已有 `max_concurrent_subagents` 入口。当前请求只调整总并发值。已配置的项目按自己的适配器执行，任务池登记容量、现有审批与独立 QA 按原有规则执行。

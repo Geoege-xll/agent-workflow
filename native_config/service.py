@@ -347,8 +347,8 @@ class ModelService:
             state = self._capture("codex", "project" if project is not None else "global", project)
             host_root = self.host_roots["codex"]
             registered_local = preparation.registered_local_rebind(state.preparation, state.activation, host_root)
-            writes, registered_local_used = preparation.rebind_plan(
-                state.preparation, state, host_root, registered_local=registered_local)
+            writes, registered_local_used, roles = preparation.rebind_plan(
+                state.preparation, state.inventory, host_root, registered_local=registered_local)
             # 摘要同时绑定物理来源、明确项目、完整清单及新前后像。两个命令
             # 各自读取当前状态，不能拿另一次预览的确认去应用新出现的候选。
             changes = [(item.role, item.before.revision(), hashlib.sha256(item.after).hexdigest()) for item in writes]
@@ -357,7 +357,8 @@ class ModelService:
                 # 跨市场角色还依赖登记侧物理修订，同字节替换也须重新确认。
                 confirmation.append(registered_local_used.revision)
             revision = hashlib.sha256(json_bytes(confirmation)).hexdigest()
-            summary = {"status": "preview", "roles": [item.role for item in writes], "revision": revision}
+            summary = {"status": "preview", "roles": [item.role for item in writes], "revision": revision,
+                       "inspection": self._rebind_inspection(state.preparation, roles)}
             if confirm is None:
                 return summary
             if confirm != revision:
@@ -365,16 +366,38 @@ class ModelService:
             if writes:
                 result = self._apply_plan(_Plan(state, writes, time.monotonic(), "native_preparation",
                                                 registered_local=registered_local_used))
+                if result.get("error_type") in {"ConflictError", "BlockingIOError", "FileExistsError"}:
+                    raise ConflictError("受管原生定义的重绑前像已变化，请重新预览")
                 if not result["saved"]:
                     raise ConfigError("受管原生定义重绑未完整保存，请核对实际文件")
                 if any(storage.read(item.path).body != item.after for item in writes):
                     raise ConflictError("受管原生定义保存后回读不一致")
             return {**summary, "status": "applied" if writes else "unchanged"}
 
+    @staticmethod
+    def _rebind_inspection(source, roles):
+        return {"package_version": source.version, "package_sha256": source.provenance_sha256,
+                "definitions": roles, "runtime_verified": False}
+
+    def inspect_builtin_rebind(self, source, project=None):
+        """只读角色和登记来源，避免取服务上下文或无关的调用偏好快照。"""
+        path = absolute_path(project) if project is not None else None
+        if path is not None:
+            storage.project_identity(path)
+        host_root = self.host_roots["codex"]
+        found = inventory.discover("codex", self.home, path, host_roots=self.host_roots)
+        active = activation.capture("codex", "project" if path is not None else "global", path, host_root,
+                                    data_dir=self.data_dir, home=self.home if self._explicit_home else None,
+                                    environment=self.environment, preparation_source=self.preparation_source)
+        registration = preparation.registered_local_rebind(source, active, host_root)
+        _, _, roles = preparation.rebind_plan(source, found, host_root, registered_local=registration)
+        return self._rebind_inspection(source, roles)
+
     def _apply_plan(self, plan):
         """唯一事务通路；调用方持有服务锁，外部进程仍由原有完整 guard/CAS 防护。"""
         before = plan.before
         creating = any(item.before.body is None for item in plan.writes)
+        track_created_directories = plan.kind in {"native_preparation", "dispatch_preferences"}
         created_directories = {}
         def guard(*, initial=False):
             # 每轮只刷新一次完整权威上下文，来源 CAS 与目录/文件 CAS 必须
@@ -403,7 +426,7 @@ class ModelService:
             if creating and not initial:
                 # 只放行 storage 以排他 rename 创建、且 inode 与空目录都已
                 # 核实的自身目录变化；并发加入的文件/来源仍改变完整清单摘要。
-                if plan.kind == "native_preparation":
+                if track_created_directories:
                     # 用户级首次 mkdir 也会改变项目快照中的用户继承目录链。
                     # 仅凭 storage 的自有 inode 证据还原 missing 边界，完整项目
                     # 目录、启停内容、偏好与同名清单仍参加同一轮 CAS。
@@ -435,7 +458,7 @@ class ModelService:
                     codecs.parse(before.host, item.after)
         guard(initial=True)
         result = (storage.write_batch(plan.writes, guard, created_directories=created_directories)
-                  if plan.kind == "native_preparation" else storage.write_batch(plan.writes, guard))
+                  if track_created_directories else storage.write_batch(plan.writes, guard))
         effect_factory = preferences.effect if plan.kind == "dispatch_preferences" else adapters.effect
         response = {**result, "effect": effect_factory(saved=result["saved"],
                     published=result["published"] or result.get("namespace_touched", False))}

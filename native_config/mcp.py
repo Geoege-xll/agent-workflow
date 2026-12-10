@@ -1,4 +1,4 @@
-"""标准输入输出 MCP；只提供模型偏好查询、派发参数解析及控制台入口。
+"""标准输入输出 MCP，区分手动查询入口与官方插件模型设置入口。
 
 协议依据 MCP 2025-11-25 的 lifecycle/transports/tools：每行一个 UTF-8
 JSON-RPC 消息，stdout 绝不混入诊断；关闭 stdin 即结束当前宿主子进程。
@@ -6,9 +6,14 @@ JSON-RPC 消息，stdout 绝不混入诊断；关闭 stdin 即结束当前宿主
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
+import secrets
+import select
 import sys
+import time
+from typing import Generator
 
 from .contracts import HOSTS
 from .transport import parse_json, service_error, service_version, validate_location
@@ -16,11 +21,19 @@ from .transport import parse_json, service_error, service_version, validate_loca
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 131072
 MAX_OUTPUT = 1048576
+MAX_PENDING = 8
 
 
 class RpcError(Exception):
     def __init__(self, code, message):
         self.code, self.message = code, message
+
+
+@dataclass
+class _Pending:
+    origin: int | str
+    flow: Generator
+    deadline: float
 
 
 def tool_definitions():
@@ -47,7 +60,7 @@ def tool_definitions():
 
 class McpSession:
     def __init__(self, service, *, data_dir: Path, host="codex", project=None,
-                 home=None, version=None, console_opener=None):
+                 home=None, version=None, console_opener=None, plugin_ui=False):
         self.service = service
         self.data_dir = Path(data_dir)
         self.host, self.project = validate_location(host, project)
@@ -55,10 +68,63 @@ class McpSession:
         self.version = version or service_version()
         self.initialized = False
         self.ready = False
-        if console_opener is None:
+        self.plugin_ui = None
+        self.pending = {}
+        if plugin_ui:
+            from .plugin_ui import PluginUi
+            self.plugin_ui = PluginUi(service, self.host, self.project)
+        elif console_opener is None:
             from .console.lifecycle import open_console
             console_opener = open_console
         self.console_opener = console_opener
+
+    @staticmethod
+    def _end_exchange(request_id):
+        return {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": request_id}}
+
+    def _advance(self, request_id, flow, reply):
+        try:
+            method, parameters, duration = flow.send(reply)
+        except StopIteration as done:
+            return {"jsonrpc": "2.0", "id": request_id, "result": done.value}
+        exchange_id = "native-config:" + secrets.token_urlsafe(18)
+        self.pending[exchange_id] = _Pending(request_id, flow, time.monotonic() + duration)
+        return {"jsonrpc": "2.0", "id": exchange_id, "method": method, "params": parameters}
+
+    def wait_timeout(self):
+        if self.pending:
+            return max(0, min(pending.deadline for pending in self.pending.values()) - time.monotonic())
+        return None
+
+    def expire(self):
+        now = time.monotonic()
+        for exchange_id, pending in tuple(self.pending.items()):
+            if pending.deadline <= now:
+                del self.pending[exchange_id]
+                yield self._end_exchange(exchange_id)
+                yield self._advance(pending.origin, pending.flow, None)
+
+    def _receive_reply(self, message, request_id):
+        pending = self.pending.pop(request_id, None)
+        if pending is None:
+            return None
+        reply = message.get("result") if "error" not in message and pending.deadline > time.monotonic() else None
+        if not isinstance(reply, dict):
+            reply = None
+        return self._advance(pending.origin, pending.flow, reply)
+
+    def _cancel(self, message):
+        params = message.get("params")
+        origin = params.get("requestId") if isinstance(params, dict) else None
+        if type(origin) not in {int, str}:
+            return None
+        for exchange_id, pending in self.pending.items():
+            if pending.origin == origin:
+                del self.pending[exchange_id]
+                pending.flow.close()
+                return self._end_exchange(exchange_id)
+        return None
 
     def handle(self, message):
         """通知无响应；协议错误与工具执行错误分层，避免异常破坏后续会话。"""
@@ -71,17 +137,22 @@ class McpSession:
                                     or (isinstance(request_id, str) and len(request_id) > 200)):
                 request_id = None
                 raise RpcError(-32600, "Invalid Request")
+            if self.plugin_ui is not None and "method" not in message and "id" in message:
+                return self._receive_reply(message, request_id)
             method = message.get("method")
             if not isinstance(method, str) or len(method) > 200:
                 raise RpcError(-32600, "Invalid Request")
             if "id" not in message:
                 if method == "notifications/initialized" and self.initialized:
                     self.ready = True
-                # 未实现的通知（包括取消/进度）不产生回应；当前工具同步且无后台任务。
+                elif method == "notifications/cancelled" and self.pending:
+                    return self._cancel(message)
                 return None
             params = message.get("params", {})
             if not isinstance(params, dict):
                 raise RpcError(-32602, "Invalid params")
+            if any(pending.origin == request_id for pending in self.pending.values()):
+                raise RpcError(-32600, "Request already pending")
             if method == "ping":
                 result = {}
             elif method == "initialize":
@@ -103,6 +174,12 @@ class McpSession:
                                            "Use opaque IDs returned by get_model_preferences. This optional MCP does not "
                                            "run Agents or enforce a workflow. Saved native files do not prove that the "
                                            "current official-host session has loaded or executed them.")}
+                if self.plugin_ui is not None:
+                    self.plugin_ui.negotiate(params["capabilities"], result["protocolVersion"])
+                    result["instructions"] = ("Open the host model settings using open_model_settings. "
+                                              "Settings apply only after user confirmation in the host UI.")
+                    if self.plugin_ui.app:
+                        result["capabilities"]["resources"] = {"listChanged": False}
             elif method in {"tools/list", "tools/call"}:
                 if not self.ready:
                     raise RpcError(-32002, "Server not initialized")
@@ -110,9 +187,16 @@ class McpSession:
                     if (set(params) - {"cursor", "_meta"} or params.get("cursor") is not None
                             or ("_meta" in params and not isinstance(params["_meta"], dict))):
                         raise RpcError(-32602, "Invalid cursor")
-                    result = {"tools": tool_definitions()}
+                    result = {"tools": self._tools()}
+                elif self.plugin_ui is not None:
+                    name, arguments = self._tool_arguments(params)
+                    if len(self.pending) >= MAX_PENDING:
+                        raise RpcError(-32000, "Too many pending settings requests")
+                    return self._advance(request_id, self.plugin_ui.call(name, arguments), None)
                 else:
                     result = self._call(params)
+            elif method in {"resources/list", "resources/templates/list", "resources/read"}:
+                result = self._resource(method, params)
             else:
                 raise RpcError(-32601, "Method not found")
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -123,11 +207,36 @@ class McpSession:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32603, "message": "Internal error"}}
 
-    def _call(self, params):
+    def _tools(self):
+        return tool_definitions() if self.plugin_ui is None else self.plugin_ui.tools()
+
+    def _resource(self, method, params):
+        if self.plugin_ui is None or not self.plugin_ui.app:
+            raise RpcError(-32601, "Method not found")
+        if not self.ready:
+            raise RpcError(-32002, "Server not initialized")
+        resource = self.plugin_ui.resource()
+        if method == "resources/read":
+            if (set(params) - {"uri", "_meta"} or params.get("uri") != resource["uri"]
+                    or ("_meta" in params and not isinstance(params["_meta"], dict))):
+                raise RpcError(-32602, "Unknown settings resource")
+            from .plugin_ui import PluginUiError
+            try:
+                return self.plugin_ui.read_resource()
+            except PluginUiError as exc:
+                raise RpcError(-32000, exc.message) from None
+        if (set(params) - {"cursor", "_meta"} or params.get("cursor") is not None
+                or ("_meta" in params and not isinstance(params["_meta"], dict))):
+            raise RpcError(-32602, "Invalid cursor")
+        return {"resources": [resource]} if method == "resources/list" else {"resourceTemplates": []}
+
+    def _tool_arguments(self, params):
         if set(params) - {"name", "arguments", "_meta"}:
             raise RpcError(-32602, "Invalid tool call")
+        if self.plugin_ui is not None and "_meta" in params and not isinstance(params["_meta"], dict):
+            raise RpcError(-32602, "Invalid tool call metadata")
         name = params.get("name")
-        definitions = {tool["name"]: tool for tool in tool_definitions()}
+        definitions = {tool["name"]: tool for tool in self._tools()}
         if not isinstance(name, str) or name not in definitions:
             raise RpcError(-32602, "Unknown tool")
         arguments = params.get("arguments", {})
@@ -135,6 +244,10 @@ class McpSession:
         if (not isinstance(arguments, dict) or set(arguments) - set(schema["properties"])
                 or any(key not in arguments for key in schema["required"])):
             raise RpcError(-32602, "Invalid tool arguments")
+        return name, arguments
+
+    def _call(self, params):
+        name, arguments = self._tool_arguments(params)
         try:
             host, project = validate_location(arguments.get("host", self.host),
                                               arguments.get("project", self.project))
@@ -181,23 +294,62 @@ class McpSession:
                 "structuredContent": result, "isError": True}
 
 
+def _frames(source, session):
+    """Bound raw lines and wake on outstanding host requests without blocking other MCP calls."""
+    try:
+        descriptor = source.fileno()
+    except (AttributeError, OSError):
+        descriptor = None
+    read = getattr(source, "read1", source.read)
+    line = bytearray()
+    oversized = False
+    while True:
+        timeout = session.wait_timeout()
+        if descriptor is not None and timeout is not None and not select.select([descriptor], [], [], timeout)[0]:
+            yield None
+            continue
+        chunk = read(MAX_LINE + 1)
+        if not chunk:
+            if line or oversized:
+                yield b"" if oversized else bytes(line)
+            return
+        parts = chunk.split(b"\n")
+        for index, part in enumerate(parts):
+            complete = index < len(parts) - 1
+            if not oversized and len(line) + len(part) + complete > MAX_LINE:
+                line.clear()
+                oversized = True
+            if not oversized:
+                line.extend(part)
+            if complete:
+                yield b"" if oversized else bytes(line) + b"\n"
+                line.clear()
+                oversized = False
+
+
 def run_stdio(service, *, data_dir, host="codex", project=None, input_stream=None,
-              output_stream=None, home=None, version=None, console_opener=None):
+              output_stream=None, home=None, version=None, console_opener=None, plugin_ui=False):
     """逐条有界读取；超长行排空后报告错误，后续完整消息仍可继续处理。"""
     source = input_stream if input_stream is not None else sys.stdin.buffer
     destination = output_stream if output_stream is not None else sys.stdout.buffer
     session = McpSession(service, data_dir=data_dir, host=host, project=project,
-                         home=home, version=version, console_opener=console_opener)
+                         home=home, version=version, console_opener=console_opener, plugin_ui=plugin_ui)
+
+    def send(response):
+        encoded = json.dumps(response, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_OUTPUT:
+            encoded = json.dumps({"jsonrpc": "2.0", "id": response.get("id"),
+                                  "error": {"code": -32603, "message": "Response exceeds size limit"}}).encode("utf-8")
+        destination.write(encoded + b"\n")
+        destination.flush()
+
     try:
-        while True:
-            raw = source.readline(MAX_LINE + 1)
+        for raw in _frames(source, session):
+            for expired in session.expire():
+                send(expired)
+            if raw is None:
+                continue
             if not raw:
-                return 0
-            if len(raw) > MAX_LINE:
-                while not raw.endswith(b"\n"):
-                    raw = source.readline(MAX_LINE + 1)
-                    if not raw:
-                        break
                 response = {"jsonrpc": "2.0", "id": None,
                             "error": {"code": -32600, "message": "Message exceeds size limit"}}
             else:
@@ -209,11 +361,7 @@ def run_stdio(service, *, data_dir, host="codex", project=None, input_stream=Non
                 else:
                     response = session.handle(message)
             if response is not None:
-                encoded = json.dumps(response, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-                if len(encoded) > MAX_OUTPUT:
-                    encoded = json.dumps({"jsonrpc": "2.0", "id": response.get("id"),
-                                          "error": {"code": -32603, "message": "Response exceeds size limit"}}).encode("utf-8")
-                destination.write(encoded + b"\n")
-                destination.flush()
+                send(response)
     except (BrokenPipeError, ConnectionResetError):
-        return 0
+        pass
+    return 0

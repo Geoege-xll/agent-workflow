@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -135,10 +136,10 @@ def _selected_read_verifier(*extra_sources: str) -> Callable[[str, str], None]:
     return verify_digest
 
 
-def verify() -> dict:
+def verify(*, anchored_metadata: dict | None = None) -> dict:
     """每次独立调用核对原样来源和装配结果；摘要只证明字节，不授予业务权限。"""
     source = _json("workflow-sources.json")
-    metadata = _json("sources.json")
+    metadata = _json("sources.json") if anchored_metadata is None else anchored_metadata
     payload = metadata.get("payload_sha256")
     if not isinstance(payload, dict):
         raise ValueError("unsupported package payload provenance")
@@ -149,7 +150,8 @@ def verify() -> dict:
         if hashlib.sha256(_file(relative).read_bytes()).hexdigest() != expected:
             raise ValueError("package payload digest mismatch: " + relative)
     # 发行摘要不能代替外部依赖闭包：额外文件、链接与错误声明同样拒绝。
-    sys.path.insert(0, str(ROOT))
+    if anchored_metadata is None:
+        sys.path.insert(0, str(ROOT))
     from lib.hosts.factory import packaged_host
     from lib.skills.selected_skills import snapshot
     from product.command_identity import load_identity
@@ -158,6 +160,82 @@ def verify() -> dict:
     packaged_host(ROOT, provenance=metadata)
     snapshot(ROOT)
     return metadata
+
+
+def codex_worker_source() -> dict | None:
+    """Freeze the exact verified physical source, independently of the public version label."""
+    manifest = _package_bootstrap_bytes("sources.json")
+    metadata = json.loads(manifest)
+    if metadata.get("host") != "codex":
+        return None
+    helper = "plugins/source_pack.py"
+    runtime = "lib/python_runtime.sh"
+    checks = {relative: hashlib.sha256(_package_bootstrap_bytes(relative)).hexdigest()
+              for relative in ("workflow-sources.json", helper, runtime)}
+    if any(metadata.get("payload_sha256", {}).get(relative) != expected for relative, expected in checks.items()):
+        raise ValueError("Codex worker source does not match the package manifest")
+    return {"root": str(ROOT), "version": metadata["plugin_version"],
+            "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "resources": checks}
+
+
+class _AnchoredWorkerImports:
+    """Load package modules from verified source bytes, without Python cache or path fallback."""
+
+    namespaces = frozenset({"lib", "plugins", "product"})
+
+    def __init__(self, metadata):
+        manifest = _package_bootstrap_bytes("workflow-sources.json")
+        payload = metadata["payload_sha256"]
+        if hashlib.sha256(manifest).hexdigest() != payload.get("workflow-sources.json"):
+            raise ValueError("Codex worker source manifest digest mismatch")
+        canonical = _canonical_manifest_files(json.loads(manifest))
+        self.digests = {relative: digest for relative, digest in canonical.items()
+                        if metadata["source_files"].get(relative) == payload.get(relative) == digest}
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".", 1)[0] not in self.namespaces:
+            return None
+        base = fullname.replace(".", "/")
+        for relative, is_package in ((base + "/__init__.py", True), (base + ".py", False)):
+            if relative in self.digests:
+                return importlib.util.spec_from_file_location(fullname, ROOT / relative, loader=self,
+                    submodule_search_locations=[] if is_package else None)
+        raise ImportError("Codex worker attempted an unverified package import: " + fullname)
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        relative = Path(module.__file__).relative_to(ROOT).as_posix()
+        body = _package_bootstrap_bytes(relative)
+        if hashlib.sha256(body).hexdigest() != self.digests[relative]:
+            raise ImportError("Codex worker package import digest mismatch: " + relative)
+        exec(compile(body, module.__file__, "exec", dont_inherit=True), module.__dict__)
+
+
+def _codex_worker(args) -> int:
+    if not sys.flags.isolated or _AnchoredWorkerImports.namespaces.intersection(sys.modules):
+        raise ValueError("Codex managed worker requires a fresh isolated Python interpreter")
+    manifest = _package_bootstrap_bytes("sources.json")
+    if hashlib.sha256(manifest).hexdigest() != args.sources_sha256:
+        raise ValueError("Codex worker package differs from the original claim source")
+    metadata = json.loads(manifest)
+    if metadata.get("host") != "codex":
+        raise ValueError("Codex managed worker requires a verified Codex source")
+    sys.meta_path.insert(0, _AnchoredWorkerImports(metadata))
+    verify(anchored_metadata=metadata)
+    project = _execution_context(args.project)
+    os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
+    sys.dont_write_bytecode = True
+    os.chdir(project)
+    from lib.harness.dispatch.task_pool import check_codex_worker_handoff
+
+    target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
+    result = check_codex_worker_handoff(project, args.pm_id, target, args.claim_sha256, args.role,
+                                        {"host": "codex", "agent_id": args.agent_id}, args.pack,
+                                        args.pack_sha256, codex_worker_source(), args.writer_record)
+    print(json.dumps(result))
+    return 0
 
 
 def _execution_context(project: Path | None) -> Path | None:
@@ -291,8 +369,9 @@ def _shared_resources(command: str, *, provision: bool, group: str | None = None
 
 
 def main(argv: list[str] | None = None) -> int:
-    sys.path.insert(0, str(ROOT))
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] != ["codex-worker"]:
+        sys.path.insert(0, str(ROOT))
     try:
         if argv and argv[0] in ("prototype-templates", "document-resources"):
             command, *arguments = argv
@@ -339,6 +418,13 @@ def main(argv: list[str] | None = None) -> int:
     preferences.add_argument("--agent", required=True)
     preferences.add_argument("--project", type=Path)
     preferences.add_argument("--home", type=Path)
+    worker = commands.add_parser("codex-worker", help="verify the live Codex role claim and its bound task pack")
+    worker.add_argument("--project", required=True, type=Path)
+    for flag in ("pm-id", "record", "request-id", "task-id", "claim-sha256", "role", "agent-id", "pack-sha256",
+                 "sources-sha256"):
+        worker.add_argument("--" + flag, required=True)
+    worker.add_argument("--pack", required=True, type=Path)
+    worker.add_argument("--writer-record", type=Path, help="registered Light Writer original used by task --source")
     args = parser.parse_args(argv)
     try:
         if args.command == "dispatch-preferences":
@@ -347,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
             verify()
             from lib.skills.selected_skills import main as selected_main
             return selected_main(args.arguments, root=ROOT)
+        if args.command == "codex-worker":
+            return _codex_worker(args)
         metadata = verify()
         if args.command == "xy-web-guidance":
             from lib.skills.modern_web_runtime import run as web_run
@@ -382,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         # 加入脚本目录，容易误入旧平铺import分支；模块入口保持原有包语义。
         runpy.run_module(args.path[:-3].replace("/", "."), run_name="__main__", alter_sys=True)
         return 0
-    except (ValueError, OSError, KeyError) as exc:
+    except (ValueError, OSError, KeyError, ImportError) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2
 

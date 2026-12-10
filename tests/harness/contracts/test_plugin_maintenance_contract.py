@@ -92,10 +92,12 @@ class PluginMaintenanceContractTest(unittest.TestCase):
                 self.assertIn(b"--host " + host.encode(), body)
                 self.assertEqual(builder.render_maintenance_skill(original, host), loaded)
                 # 从实际发现正文与主会话路由分别核对同一显式调用；测试期望独立于构建替换函数。
-                actions = "open|status|doctor|rebind" if host == "codex" else "open|status|doctor"
+                actions = "open|browser|status|doctor|rebind" if host == "codex" else "open|browser|status|doctor"
                 syntax = f"{builder.MAINTENANCE_INVOCATIONS[host]} [{actions}]".encode()
                 self.assertIn(syntax, body)
                 self.assertIn(syntax, (root / "main-session-context.md").read_bytes())
+                self.assertIn(b"`open_model_settings` tool with an empty object", body)
+                self.assertIn(b"shell action `open` only for the explicit `browser` invocation", body)
                 adapter = "plugins/antigravity/plugin-context.md" if host == "antigravity" else "plugins/plugin-context.md"
                 self.assertNotIn((root / adapter).read_bytes(), body)
                 policy = root / "skills/xy-config/agents/openai.yaml"
@@ -156,8 +158,10 @@ class PluginMaintenanceContractTest(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(content).hexdigest(), metadata["source_files"][relative])
                 self.assertFalse((root / "native_config").exists())
                 self.assertEqual([], list(root.rglob("*.zip")))
-                self.assertFalse(any(path.name in {"mcp.json", ".mcp.json", "mcp_config.json"}
-                                     for path in root.rglob("*")))
+                settings = "mcp_config.json" if host == "antigravity" else ".mcp.json"
+                registrations = {path.relative_to(root).as_posix() for path in root.rglob("*")
+                                 if path.name in {"mcp.json", ".mcp.json", "mcp_config.json"}}
+                self.assertEqual({settings}, registrations)
 
     def test_detached_packaged_readonly_commands_use_the_real_parser_without_writes_or_start(self):
         # 显式 API 注入只用于短命测试根；生产 Skill 不传这些隔离路径。真实打包

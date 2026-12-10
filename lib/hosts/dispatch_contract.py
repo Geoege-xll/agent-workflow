@@ -17,6 +17,7 @@ AGY_RELEASE_ERROR = "AGY release requires the current PM task pool and original 
 AGY_TASK_PACK_PROMPT = "task-pack-v1"
 AGY_TASK_PACK_REFERENCE = "task-pack-ref-v2"
 AGY_NATIVE_HANDOFF_PROMPT = "XY-WORKFLOW-NATIVE-HANDOFF"
+NATIVE_CREATION_HOSTS = ("codex", "claude")
 
 
 def agy_handoff_placeholder(event: object) -> bool:
@@ -78,6 +79,7 @@ class DispatchPolicy:
     """共享准入的默认策略。各宿主只提供证据，原件更新及占用由任务池负责。"""
 
     native_required = False
+    native_creation_host = None
 
     def delivery_input(self, project: Path, config: Path, path: Path | None, expected: str | None):
         """取得本次交付对象及其最终发布边界；默认宿主沿用文件或标准输入。"""
@@ -86,7 +88,7 @@ class DispatchPolicy:
         return json.loads(path.read_text() if path else sys.stdin.read()), nullcontext
 
     def guard_public_update(self, task: dict, operation: dict) -> None:
-        """任务池独占 AGY 首绑；已有历史可读，同值写回沿用原更新协议。"""
+        """任务池独占原生领取、首绑和释放；已有身份仍可用原更新协议。"""
         fields = operation.get("set")
         fields = fields if isinstance(fields, dict) else {}
         new_ref = fields.get("agent_ref")
@@ -100,6 +102,20 @@ class DispatchPolicy:
             raise TaskGraphError("AGY claim requires the current PM task pool")
         if isinstance(new_ref, dict) and "agent_ref" not in task and (agy_task or new_ref.get("host") == "antigravity"):
             raise TaskGraphError("AGY first binding requires the current PM task pool and native receipt")
+        protected = bool(self.native_creation_host or task.get("native_creation_host"))
+        if protected or isinstance(claim, dict) and "native_creation_host" in claim:
+            from lib.harness.task_graph.task_intent import PENDING
+
+            # 旧图可能已手工写入 RUNNING，但来源不能因此变成一次已核验的原生派发。
+            state = fields.get("state")
+            unbound = "agent_ref" not in task
+            if "claim" in operation or (unbound and task.get("state") in PENDING and state == "RUNNING"):
+                raise TaskGraphError("native creation claim requires the current PM task pool")
+            if unbound and isinstance(new_ref, dict):
+                raise TaskGraphError("native creation first binding requires the current PM task pool and native receipt")
+            if ({"release_claim", "confirm_uncreated"} & operation.keys()
+                    or (unbound and task.get("state") == "RUNNING" and isinstance(state, str) and state in PENDING)):
+                raise TaskGraphError("confirmed native release requires the current PM task pool")
         # 独立 QA 是 Reviewer 的交付；即使 Light 允许用户点名 PM 实施，
         # 未绑定的 Reviewer 或升级前人工登记的别名都不能据此新签发 QA 通过。
         accepting = (fields.get("state") == "QA_PASSED" and task.get("state") != "QA_PASSED"
@@ -135,3 +151,13 @@ class DispatchPolicy:
 
 
 DEFAULT_DISPATCH = DispatchPolicy()
+
+
+class ManagedCreationDispatch(DispatchPolicy):
+    """由实体 Codex 或 Claude 包启用；领取回执继续使用原有 v1 格式。"""
+
+    def __init__(self, host: str):
+        self.native_creation_host = host
+
+    def claim_fields(self, root: Path, target: dict, basis: str) -> tuple[dict, dict]:
+        return {"native_creation_host": self.native_creation_host}, {}

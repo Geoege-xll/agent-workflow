@@ -22,6 +22,11 @@ Implementation roles retain this entry point for Light and Full delivery. Select
 
 Choose where to retain original output before execution. Use project-supported log artifacts or capture all stdout/stderr at the current evidence path for that check. Preserve the original command's exit code even when using `tail` or `tee`. On success, give the current session and next role the verified assertion, exit code and readable original location. On failure, also identify the failure location and necessary context and retain the complete original for independent QA. When a referenceable native record already contains all output, cite it directly.
 
+For a check selected from the current registered, native-bound task, use the
+[verification runner](../xy-workflow/references/runtime-records.md#verification-runner) to capture
+the command, actual exit and complete output. Keep its returned check and original evidence
+reference together in the Writer verification. Interpret the expected diagnostic against the
+original output and report timeout, interruption or missing evidence to the PM.
 
 ```text
 ## Build-verify

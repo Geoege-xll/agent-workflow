@@ -6,14 +6,14 @@ import copy
 import re
 
 from lib.harness.dispatch.continuation import active, validate_reference
-from lib.hosts.dispatch_contract import validate_claim, validate_child_id
+from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS, validate_claim, validate_child_id
 from lib.harness.task_graph.model import TaskGraphError, WITHDRAWAL_STATES, delivery_complete
 from lib.harness.qa.verification_inputs import validate_command
 
 PENDING = {"DECLARED", "READY", "BLOCKED"}
 CONTROL_OPS = {"claim", "release_claim", "withdraw", "confirm_stop", "confirm_uncreated", "revise", "ack_revision"}
 REVISION_FIELDS = {"goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
-CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim"}
+CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host"}
 RECORD_FIELDS = CLAIM_FIELDS | {"withdrawal", "task_revision", "revision_source", "revision_ack", "revision_result",
                                 "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
 
@@ -62,6 +62,11 @@ def _confirmed_uncreated(task, value):
         raise TaskGraphError("uncreated confirmation must match the original unbound claim")
 
 
+def _validate_creation_host(host):
+    if host not in NATIVE_CREATION_HOSTS:
+        raise TaskGraphError("native_creation_host requires codex or claude")
+
+
 def validate_intent(task):
     """读取旧记录时不补写字段。出现新状态时，同时校验产生它的原始依据。"""
     if CLAIM_FIELDS.intersection(task):
@@ -78,6 +83,13 @@ def validate_intent(task):
                 if ref["host"] != "antigravity":
                     raise TaskGraphError("AGY claim requires an AGY agent_ref")
                 validate_child_id(task["antigravity_claim"]["parent"], ref["agent_id"])
+        if "native_creation_host" in task:
+            host = task["native_creation_host"]
+            _validate_creation_host(host)
+            if "antigravity_claim" in task:
+                raise TaskGraphError("a claim can have only one native creation host")
+            if "agent_ref" in task and validate_reference(task["agent_ref"])["host"] != host:
+                raise TaskGraphError("agent_ref requires the original native creation host")
     if "withdrawal" in task or task["state"] in WITHDRAWAL_STATES:
         withdrawal = task.get("withdrawal")
         if not isinstance(withdrawal, dict) or task["state"] not in WITHDRAWAL_STATES:
@@ -181,19 +193,26 @@ def apply_control(task, name, value, *, record_sha):
     """仅返回原任务的增量事实，不发送宿主消息，不触碰代码和现有构建产物。"""
     state = task["state"]
     if name == "claim":
-        agy = isinstance(value, dict) and "antigravity_claim" in value
-        _fields(value, {"previous_sha256", "antigravity_claim"} if agy else {"previous_sha256"}, "claim")
+        authority = ({"antigravity_claim", "native_creation_host"} & value.keys()
+                     if isinstance(value, dict) else set())
+        _fields(value, {"previous_sha256", *authority}, "claim")
+        if len(authority) > 1:
+            raise TaskGraphError("a claim can have only one native creation host")
         if (state not in PENDING or "agent_ref" in task or task.get("agent_retired")
                 or not record_sha or value["previous_sha256"] != record_sha):
             raise TaskGraphError("claim requires the current pending task and original record CAS")
         # 回执上的 previous_sha256 属于这次领取。即使同图 B 有新进展仍能核对 A；
         # 释放后保留基线，使重新领取的原件不同，过期 release 不能核销新领取。
         task.update(state="RUNNING", claim_basis_sha256=record_sha, claim_prior_state=state)
-        # 旧轮的标记与原领取一起失效。新准入若切到其它宿主，也不能误用前轮的 AGY 身份。
+        # 旧轮标记与原领取一起失效。新准入只记录本轮的宿主依据。
         task.pop("antigravity_claim", None)
-        if agy:
+        task.pop("native_creation_host", None)
+        if "antigravity_claim" in authority:
             validate_claim(value["antigravity_claim"])
             task["antigravity_claim"] = value["antigravity_claim"].copy()
+        if "native_creation_host" in authority:
+            _validate_creation_host(value["native_creation_host"])
+            task["native_creation_host"] = value["native_creation_host"]
         return
     if name == "release_claim":
         _fields(value, {"previous_sha256", "outcome", "prior_state"}, "release_claim")

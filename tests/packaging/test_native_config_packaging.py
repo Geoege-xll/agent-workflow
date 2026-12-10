@@ -382,6 +382,8 @@ class StandalonePackageTest(unittest.TestCase):
         # 让拒绝来自布局校验。无需启动或修改任何用户组件。
         rejected = self.base / "incomplete.zip"
         missing = ("native_config/web/connection.js", "native_config/web/native-definitions.js",
+                   "native_config/web/mcp-connection.js", "native_config/mcp_view.py",
+                   "native_config/plugin_ui.py", "native_config/claude_forms.py",
                    "native_config/console/browser_sessions.py", "native_config/console/lifecycle.py",
                    "native_config/candidates/__init__.py", "native_config/candidates/maintenance.py",
                    "native_config/models/__init__.py", "native_config/models/catalog.py",
@@ -403,6 +405,88 @@ class StandalonePackageTest(unittest.TestCase):
                 digest = hashlib.sha256(rejected.read_bytes()).hexdigest()
                 with self.assertRaisesRegex(store["ComponentError"], "invalid_build_manifest"):
                     store["archive_payload"](rejected, version, digest)
+
+    def test_official_stdio_launch_uses_only_the_checked_component(self):
+        from tests.packaging.test_plugin_delivery import builder
+
+        def snapshot():
+            return {path: (path.stat().st_mode, path.read_bytes() if path.is_file() else None)
+                    for root in (self.home, self.project) for path in root.rglob("*")}
+
+        version = (ROOT / "native_config/VERSION").read_text().strip()
+        resource = "ui://native-agent-config/model-settings-v1.html"
+        mime = "text/html;profile=mcp-app"
+        commands = {}
+        descriptors = []
+        for host in ("codex", "claude", "antigravity"):
+            archive = builder.build(ROOT, self.base / "plugin-archives", host)
+            plugin = self.base / (host + " plugin with spaces")
+            builder.unpack_archive(archive, plugin)
+            target = "mcp_config.json" if host == "antigravity" else ".mcp.json"
+            server, = json.loads((plugin / target).read_bytes())["mcpServers"].values()
+            options = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin)).replace("${PLUGIN_ROOT}", str(plugin))
+                       for arg in server["args"]]
+            command = [server["command"], *options, "--home", str(self.home), "--project", str(self.project)]
+            cwd = plugin / server["cwd"] if "cwd" in server else self.base
+            commands[host] = (command, cwd)
+            descriptors.append((plugin / "plugins/maintenance/component.json").read_bytes())
+
+        before = snapshot()
+        for host, (command, cwd) in commands.items():
+            with self.subTest(host=host, state="missing"):
+                result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=8)
+                self.assertEqual((2, ""), (result.returncode, result.stdout), result.stderr)
+                self.assertIn("preparation_required", result.stderr)
+        command, cwd = commands["codex"]
+        unexpected = subprocess.run([*command, "--prepare"], cwd=cwd,
+                                    capture_output=True, text=True, timeout=8)
+        self.assertEqual((1, ""), (unexpected.returncode, unexpected.stdout))
+        self.assertIn("invalid_arguments", unexpected.stderr)
+        self.assertEqual(before, snapshot())
+
+        # 仅测试显式准备一次正确的独立 ZIP。之后每个清单都必须从同一私有库存
+        # 找到组合候选的确切字节，且打开协议不能启动浏览器或创建数据目录。
+        standalone = self.build(self.base / "standalone")
+        data = json.loads(descriptors[0])
+        self.assertTrue(all(body == descriptors[0] for body in descriptors))
+        self.assertEqual((version, hashlib.sha256(standalone.read_bytes()).hexdigest()),
+                         (data["version"], data["artifact"]["sha256"]))
+        store = runpy.run_path(str(ROOT / "plugins/maintenance/component_store.py"))
+        component = store["prepare"](self.home / ".xy-workflow/components/native-agent-config", data, standalone)
+        before = snapshot()
+        for host, (command, cwd) in commands.items():
+            with self.subTest(host=host, state="ready"):
+                capabilities = ({"elicitation": {"form": {}}} if host == "claude" else
+                                {"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [mime]}}})
+                child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.children.append(child)
+                self.send(child, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-11-25", "capabilities": capabilities,
+                    "clientInfo": {"name": "isolated-packaging", "version": "1"}}})
+                self.assertEqual({"name": "native-agent-config", "version": version},
+                                 self.read_line(child)["result"]["serverInfo"])
+                self.send(child, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+                self.send(child, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                tools = {tool["name"]: tool for tool in self.read_line(child)["result"]["tools"]}
+                self.assertIn("open_model_settings", tools)
+                self.assertNotIn("open_console", tools)
+                if host != "claude":
+                    self.assertEqual(resource, tools["open_model_settings"]["_meta"]["ui"]["resourceUri"])
+                    self.send(child, {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": resource}})
+                    content, = self.read_line(child)["result"]["contents"]
+                    self.assertEqual((resource, mime), (content["uri"], content["mimeType"]))
+                    self.assertIn("<html", content["text"])
+                self.assertEqual((b"", b""), child.communicate(timeout=8))
+                self.assertEqual(0, child.returncode)
+        self.assertEqual(before, snapshot())
+
+        script = component / "scripts/agent_config.py"
+        script.write_bytes(script.read_bytes() + b"\n# changed after verification\n")
+        command, cwd = commands["codex"]
+        tampered = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=8)
+        self.assertEqual((1, ""), (tampered.returncode, tampered.stdout))
+        self.assertIn("digest_mismatch", tampered.stderr)
 
     def test_detached_package_consumes_session_and_exact_static_resource_closure(self):
         """包外真实 HTTP 消费派生会话、页面脚本及共享主题与完整许可闭包。"""

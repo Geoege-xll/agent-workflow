@@ -65,6 +65,62 @@ class NativePreferencesTest(unittest.TestCase):
         self.assertEqual(contract.resolve_preferences("codex", "*", home=self.home)["preferences"], resolved["preferences"])
         self.assertEqual(list(self.project.iterdir()), [])
 
+    def claude_project_preview(self, values):
+        context = self.service.context("claude", "project", self.project)
+        return self.service.preview({"host": "claude", "scope": "project", "project": context["project"],
+                                     "revision": context["revision"], "dispatch_preferences": {"edits": {"*": values}}})
+
+    def test_claude_project_first_save_creates_missing_host_root(self):
+        host_root = self.home / ".claude"
+        path = host_root / "native-agent-config" / "dispatch-preferences.json"
+        values = {"model": "sonnet", "effort": "high"}
+        preview = self.claude_project_preview(values)
+        self.assertFalse(host_root.exists())
+
+        saved = self.service.apply(preview["preview_id"])
+
+        self.assertTrue(saved["saved"], saved)
+        self.assertEqual(json.loads(path.read_bytes()), {
+            "schema_version": 1, "host": "claude", "defaults": {}, "agents": {},
+            "projects": {str(self.project): {"defaults": values, "agents": {}}},
+        })
+        readback = saved["context"]
+        self.assertEqual((readback["scope"], readback["project"]), ("project", str(self.project)))
+        self.assertEqual(readback["dispatch_preferences"]["targets"][0]["overrides"], values)
+        self.assertEqual(contract.resolve_preferences("claude", "*", self.project, self.home)["preferences"], values)
+        self.assertEqual(list(self.project.iterdir()), [])
+
+    def test_claude_project_first_save_rejects_externally_created_host_root(self):
+        host_root = self.home / ".claude"
+        preview = self.claude_project_preview({"model": "sonnet"})
+        host_root.mkdir(mode=0o700)
+        original = host_root.stat()
+
+        with self.assertRaises(ConflictError):
+            self.service.apply(preview["preview_id"])
+
+        current = host_root.stat()
+        self.assertEqual((current.st_dev, current.st_ino), (original.st_dev, original.st_ino))
+        self.assertEqual(list(host_root.iterdir()), [])
+
+    def test_claude_project_first_save_rejects_inventory_added_after_own_mkdir(self):
+        host_root = self.home / ".claude"
+        preview = self.claude_project_preview({"model": "sonnet"})
+        real_rename = storage._rename_directory_exclusive
+
+        def add_agent_after_host_root_creation(parent, source, destination):
+            real_rename(parent, source, destination)
+            if destination == host_root.name:
+                write_agent(host_root / "agents", "claude", "external")
+
+        with patch.object(storage, "_rename_directory_exclusive", side_effect=add_agent_after_host_root_creation):
+            saved = self.service.apply(preview["preview_id"])
+
+        self.assertFalse(saved["saved"], saved)
+        self.assertFalse(saved["published"])
+        self.assertFalse(contract.preference_path("claude", self.home).exists())
+        self.assertEqual([row["invoke_name"] for row in saved["context"]["roles"]], ["external"])
+
     def test_inheritance_plugin_identity_project_clear_and_history(self):
         _, plugin_path = claude_plugin(self.home)
         plugin_before = plugin_path.read_bytes()

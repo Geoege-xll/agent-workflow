@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy
+from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, NATIVE_CREATION_HOSTS, DispatchPolicy, ManagedCreationDispatch
 from lib.hosts.handoff import HandoffPolicy, SYSTEM_HANDOFF
 from lib.runtime.safe_text import read_file
 from lib.harness.task_graph.model import TaskGraphError
@@ -81,6 +81,8 @@ def dispatch_policy(pm_id: str | None = None, *, reference_host: str | None = No
     if host == "antigravity" or source_agy:
         from lib.hosts.antigravity_dispatch import AntigravityDispatch
         return AntigravityDispatch(pm_id)
+    if host in NATIVE_CREATION_HOSTS:
+        return ManagedCreationDispatch(host)
     return DEFAULT_DISPATCH
 
 

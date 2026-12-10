@@ -8,5 +8,9 @@ for AGENT_CONFIG_CANDIDATE in python3 python3.14 python3.13 python3.12 python3.1
     exec "${AGENT_CONFIG_PYTHON}" -I -B -X utf8 "${AGENT_CONFIG_LAUNCHER_DIR}/launcher.py" "$@"
   fi
 done
+if [[ "${1:-}" == mcp ]]; then
+  printf '%s\n' 'Native model settings: python_required. Python 3.11 or later is required.' >&2
+  exit 1
+fi
 printf '%s\n' '{"schema_version":1,"state":"unavailable","code":"python_required","diagnostics":["需要本机已有 Python 3.11+；启动器不会安装解释器。"]}'
 exit 1

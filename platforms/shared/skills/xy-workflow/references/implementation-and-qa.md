@@ -12,7 +12,7 @@ stop after delivering conclusions, without creating implementers, BUILD_VERIFIED
 
 If a Writer finds that another target can deliver independently through its existing build command, a planned prerequisite has no consumer, or a prerequisite input really is missing, identify the producer, consumer and runnable verification entry in the existing handoff to the PM. The PM updates affected tasks against the approved deliverables. If scope, a material solution or a page changes, handle the affected confirmation first.
 
-- **Correct an omitted split or incorrect order in Full.** Submit `replan` as a separate `--patch` with the existing `task_graph_cli.py update`, using the original record's `--expect-sha256`. Supply `request_id` and a resolvable `source`. In `change_writers`, name an existing pending, unbound Writer ID to replace its `depends_on`, or narrow its `owned_paths` and synchronize `controlled_document_access` and the delivery contracts. In `add_writers`, supply the complete Full Writer task for each omitted deliverable, with a distinct ID, responsibility alias, `DECLARED`, `depends_on` and empty `blocks`. The same update to the original graph generates reverse edges. For example, if current source proves both targets have their own build entry points, remove the incorrect dependency:
+- **Correct an omitted split or incorrect order in Full.** Save an exclusive `replan` operation as a JSON file and run the [read-only preflight](runtime-records.md#preflight-a-replan-patch) against the current original. Supply `request_id` and a resolvable `source`. In `change_writers`, name an existing pending, unbound Writer ID to replace its `depends_on`, or narrow its `owned_paths` and synchronize the standards access and delivery contracts. For each member of `add_writers`, supply the distinct ID and role, responsibility alias, deliverable, actual scope, dependencies and other business fields. You can supply `controlled_document_access` or use `selected_standards` to reference applicable leaves already frozen in the graph. Preflight fills omitted fields only where existing rules determine them. Review its diagnostics and normalized patch before submitting through the original `update` command. The update to the original graph generates reverse edges. For example, if both targets have their own build entry points, remove the incorrect dependency:
 
   ```json
   {"replan":{"request_id":"api-switch","source":"package.json#scripts.build:staff → scripts/staff.cjs","change_writers":{"staff":{"depends_on":[]}}}}
@@ -112,12 +112,16 @@ instance identity, context and closure boundaries, without a separate pool.
    every implementer to whole-repository tests. Return to PM early without progress; original self-repair
    limits do not reset or stack. Reuse configuration, environments, data and caches, and govern ownership/
    closeout of actual new resources under that policy and built-in `eng-common-030`, without new resource rules here.
-4. Run `task_graph_cli.py qa-ready` for the request. Only `task_type: writer` tasks participate in
-   this barrier; `evidence`, `read_only`, and `qa` tasks do not create a circular wait. When it
-   returns true, dispatch exactly one integrated read-only `xy-qa` reviewer for this request.
+4. For a registered implementation Writer, use [the shared Writer-to-QA handoff](runtime-records.md#writer-to-qa-readiness)
+   when the current native result and verification evidence arrive. It records the build through the
+   original update and checks the applicable QA checkpoint. `qa-ready` remains the existing Full
+   Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
+   and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
+   single integrated read-only `xy-qa` Reviewer under the existing rules.
    New-project Foundation requests first export the graph-derived Foundation-closure checkpoint on this
-   same node. After validated PASS and observed native completion, PM uses exclusive `accept_foundation`
-   to preserve the Reviewer identity and return the node to `DECLARED`, releasing only feature eligibility.
+   same node. On managed native completion use [shared QA result settlement](runtime-records.md#qa-result-settlement)
+   with the current formal receipt. Its `accept_foundation` operation preserves the Reviewer identity
+   and returns the node to `DECLARED`, releasing feature eligibility.
    QA start/FAIL/ordinary set never substitutes for this protected receipt. After all request writers
    complete, resume this same native Reviewer for the complete `request` checkpoint; exclusive
    `accept_request` records final `QA_PASSED` for every Full request. A Foundation stage PASS
@@ -127,6 +131,9 @@ instance identity, context and closure boundaries, without a separate pool.
    Superpowers option is only its installed `requesting-code-review/code-reviewer.md` prompt.
    Findings or `FAIL` never switch review method or reviewer.
    The PM and the same Reviewer use the shared scope and diagnostics for [checking the native review target](../../xy-qa-review/references/inputs.md#verify-the-native-review-target). On receiving a native result matching that scope, the Reviewer verifies findings and completes project acceptance. The PM checks its receipt. Do not dispatch another general code review or wait for unrelated project work.
+   Before reserving a new Reviewer slot, [check known applicable standards](runtime-records.md#qa-standards-preflight)
+   in the prospective pack. Use the actual reviewed surface and project index, including applicable Web clauses
+   for reviewed Web behavior. Reviewers still independently identify applicable rules and report omissions.
    QA receives the approved contract, applicable concrete page links/fingerprints, diff, current self-contained
    schema 2 QA pack and necessary approval/standards authority, without full sibling tasks or conversations.
    The same project/request may declare only one QA task, including failed, passed and retired history;
@@ -150,6 +157,8 @@ instance identity, context and closure boundaries, without a separate pool.
    full file and return its audit result and original location. Use the command's exit status and
    summary for the PM handoff; open the actual findings, paths, rules and evidence needed to
    substantiate the decision. Exit 0 means valid format and binding, including valid FAIL.
+   For managed settlement, use the prescribed verdict and byte-SHA lines in the same Reviewer's
+   actual native final response and keep its exact formal handoff available to the PM.
    In the existing handoff, the PM retains the Reviewer's [verified evidence and open items for each batch](../../xy-qa-review/references/inputs.md#gather-evidence-in-batches). Where the same authorized invocation supports structured results, use [native extraction](../../xy-qa-review/references/inputs.md#native-structured-handoff). If an ordinary background Reviewer can hand off only by message, verify the original instance and final verdict, then [construct the fixed receipt](../../xy-qa-review/references/inputs.md#fixed-receipt-construction) to produce a candidate file. The PM can accept PASS only after verifying actual execution, evidence and the final verdict.
    Isolated work also requires the pinned integration verification described in
    [worktree delivery](worktree-delivery.md); QA reviews the composed result, not separate branch PASSes.

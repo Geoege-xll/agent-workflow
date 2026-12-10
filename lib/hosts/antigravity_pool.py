@@ -54,22 +54,9 @@ def handoff(root: Path, pm_id: str, receipt: dict) -> dict:
 
 
 def _verified_writer_receipt(root: Path, original: Path, parent: str, task: dict, source: str, evidence: str) -> str:
-    agent = task["agent_ref"]["agent_id"]
-    directories = [brain for brain in native._brain_roots()
-                   if (message := native.first_native_message(brain / agent)) and message[0] == parent
-                   and native.bound_start_project(message[1]) in (".", str(root))]
-    if not directories and not evidence.startswith("@"):
+    if _native_writer_result(root, original, parent, task, source, legacy=not evidence.startswith("@")) is None:
         # Preserve the attestation contract for Writers started by an older candidate.
         return evidence
-    if len(directories) != 1:
-        raise TaskGraphError("Writer completion requires its unique bound-start native transcript")
-    inbox = re.fullmatch(rf"native-inbox:{agent}/(0|[1-9][0-9]{{0,9}})", source)
-    trace = progress._full_trace(directories[0] / parent / native._FULL_LOG)
-    result = next((progress._worker_message(step) for step in trace
-                   if inbox and step["step_index"] == int(inbox[1])), None)
-    if (not result or result[0] != agent or result[1].partition("\n")[0].rstrip() != "## Build-verify"
-            or not progress._matches_result_scope(result[1], task)):
-        raise TaskGraphError("Writer completion requires the current native result from this bound child")
     path = Path(evidence[1:]) if evidence.startswith("@") else Path()
     slot = ANTIGRAVITY_HANDOFF.current_base(root) / validated_scratch_slot(task["request_id"])
     if not path.is_relative_to(slot) or ".." in path.parts:
@@ -101,6 +88,83 @@ def _verified_writer_receipt(root: Path, original: Path, parent: str, task: dict
             raise TaskGraphError("Writer verification requires an independent log in its request scratch")
         verify_evidence(observed["evidence"])
     return f"{summary} | Verification: {path} SHA-256 {records.digest(body)}"
+
+
+def _native_inbox_result(root, original, parent, task, source, *, legacy=False, current_review=False):
+    from lib.delivery.writer_native_receipts import NativeResultPending
+
+    agent = task["agent_ref"]["agent_id"]
+    starts = [(brain, message[1]) for brain in native._brain_roots()
+              if (message := native.first_native_message(brain / agent)) and message[0] == parent
+              and native.bound_start_project(message[1]) in (".", str(root))]
+    if not starts and legacy:
+        return None
+    if not starts:
+        raise NativeResultPending("await the bound child's native startup transcript")
+    if len(starts) != 1:
+        raise TaskGraphError("completion requires its unique bound-start native transcript")
+    inbox = re.fullmatch(rf"native-inbox:{agent}/(0|[1-9][0-9]{{0,9}})", source)
+    if inbox is None:
+        raise TaskGraphError("completion requires the current native result from this bound child")
+    brain, startup = starts[0]
+    trace, step_index = brain / parent / native._FULL_LOG, int(inbox[1])
+    result = progress.writer_result(
+        trace, step_index,
+        lambda stream, size: native.writer_creation_anchor(stream, size, root, original, brain, parent, task, startup),
+    )
+    if result is None:
+        raise NativeResultPending("AGY native receipt is unverified: require its unique native creation and a complete "
+                                  "creation-to-result interval for this claim; retain the current task until evidence changes")
+    if result[0] != agent or not progress._matches_result_scope(result[1], task):
+        raise TaskGraphError("completion requires the current native result from this bound child")
+    if current_review:
+        steps = progress._full_trace(trace)
+        if not steps or not any(step["step_index"] == step_index and progress._worker_message(step) == result for step in steps):
+            raise NativeResultPending("await a current native Inbox snapshot containing the Review result")
+        for step in steps:
+            if step["step_index"] <= step_index:
+                continue
+            newer = progress._worker_message(step)
+            if progress._user_input(step) or newer and newer[0] == agent and newer != result:
+                raise TaskGraphError("the AGY Review Inbox result has been superseded; recheck current native evidence")
+    return result[1]
+
+
+def _native_writer_result(root, original, parent, task, source, *, legacy=False):
+    result = _native_inbox_result(root, original, parent, task, source, legacy=legacy)
+    if result is not None and result.partition("\n")[0].rstrip() != "## Build-verify":
+        raise TaskGraphError("Writer completion requires the current native result from this bound child")
+    return result
+
+
+def qa_completion(root, original, pm_id, task, source, expected):
+    from lib.delivery.qa_native_receipts import handoff_marker, require_marker
+    from lib.delivery.writer_native_receipts import NativeResultPending
+
+    parent = parent_id(pm_id)
+    validate_child_id(parent, task["agent_ref"]["agent_id"])
+    if task.get("antigravity_claim", {}).get("parent") != parent:
+        raise TaskGraphError("QA completion requires this AGY PM's original bound child")
+    if not source:
+        raise NativeResultPending("await this AGY Reviewer's exact native Inbox result")
+    result = _native_inbox_result(root, original, parent, task, source, current_review=True)
+    require_marker(handoff_marker(result), expected)
+    return {"source": source, "event_sha256": records.digest(result.encode("utf-8"))}
+
+
+def writer_completion(root, original, pm_id, task, source, verification_sha):
+    """The shared path always requires current native Inbox and verification bytes."""
+    from lib.delivery.writer_native_receipts import verification_marker
+
+    parent = parent_id(pm_id)
+    child = task["agent_ref"]["agent_id"]
+    validate_child_id(parent, child)
+    if task.get("antigravity_claim", {}).get("parent") != parent or not source:
+        raise TaskGraphError("await this AGY Writer's exact native Inbox result")
+    result = _native_writer_result(root, original, parent, task, source)
+    if verification_marker(result) != verification_sha:
+        raise TaskGraphError("AGY Inbox result does not identify this Writer verification receipt")
+    return {"source": source, "event_sha256": records.digest(result.encode("utf-8"))}
 
 
 def complete_writer(root: Path, pm_id: str, target: dict, expected: str, agent_id: str, *,

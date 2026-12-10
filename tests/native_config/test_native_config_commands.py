@@ -489,6 +489,11 @@ class SafeCommandTest(unittest.TestCase):
             result, code = self.assert_read_only(action, "configuration_conflict", preparation_source=source)
             self.assertEqual(code, 1)
             self.assertTrue(result["native_preparation"]["supported"])
+            if action == "doctor":
+                report = result["native_role_upgrade"]
+                self.assertFalse(report["runtime_verified"])
+                self.assertEqual(report["package_version"], "3.0.4")
+                self.assertEqual({row["reason"] for row in report["definitions"]}, {"missing_definition"})
             self.assertEqual(json.loads(target.read_text()), record)
         target.unlink()
         missing = self.root / "missing-plugin"

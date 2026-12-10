@@ -7,6 +7,43 @@ pack without creating a Full graph or second ledger. Accept only schema_version:
 
 Use the verified plugin root and the actual project for each [helper invocation](dispatch.md#workflow-helper-execution). Keep the selected adapter and task identity unchanged across calls.
 
+## Resume the current PM session
+
+After a pause, compaction or reopen, start with one `resume-view` using the actual physical project
+and original native PM identity. It reads that PM's registered scope and finds saved reports still
+awaiting delivery evidence after the last original was archived. Add `--request-id` for an exact
+request, including its confirmed report history after archive.
+
+```text
+bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py resume-view --root "<project-root>" --pm-id "<host:native-pm-id>"
+```
+
+On `status: observed`, use `in_flight` for the recorded work and binding status, `accepted` for
+currently validated outcomes, `pending_reporting` for existing reports awaiting delivery proof
+and unfrozen outcomes, and `blockers` for diagnostics and unresolved work. `confirmed_reports`
+locates the exact saved delivery evidence, including historical versions. Task rows locate the
+logical original by `record`, `request_id`, `task_id` and its observed `sha256`. Follow each
+row's `next_action` through the existing owner. In particular:
+
+- Recheck live host state and actual capacity with the existing native and admission entries
+  before making a dispatch, continuation or release decision. Use `claim-receipt` to recover an
+  unbound durable claim, and use the original record for applicable approvals or settlement.
+- For a pending or attempted report use `batch-report --report-id` with the saved ID, then the
+  owning host's trusted visibility check. For `state: unfrozen` use the existing explicit batch
+  selection only when the intended membership is known.
+- For a blocker use its locator and read the relevant original or focused diagnostic through the
+  existing pool or report entry. Verified historical tasks retain their observed status and
+  occupancy under the existing historical rules. An unreadable report preserves independently
+  verified task facts. If a report's request identity cannot be verified after archive, use the
+  returned `report_record` locator.
+
+For a repeat with the same project, PM and requested scope, pass the previous
+`observation_sha256` as `--known-fingerprint` while its complete observation is available.
+`status: unchanged` returns only the schema, request selector, status and fingerprint. After
+context loss, omit the fingerprint to obtain the complete current projection. The command
+performs only reads and returns locators with short diagnostics. Existing authorized operations
+own approvals, native actions, settlement, report preparation and delivery confirmation.
+
 <a id="task-pool-observation"></a>
 
 ## Observe the task pool and retain receipts
@@ -23,13 +60,56 @@ Omit `--known-fingerprint` on the first observation or when the previous complet
 
 For an unregistered request, uncertain ownership or no dedicated evidence location for this request, use the default full `view` to narrow the scope and locate the original. The default query writes no receipt. Observe again in response to an actual wait or new input. Retain real evidence from other commands under the [tool receipt rules](#tool-output-handoff).
 
+## Recover a native host event
+
+Use `pool host-event creation|writer|qa` for one exact `--root`, `--pm-id`, `--record`,
+`--request-id` and `--task-id`. `resume-view` provides the current task locator and the relevant
+`host_event` while it is in flight. Follow the actual native tool and current permissions for
+creation, stop, continuation and delivery.
+
+- **Creation.** Pass `--claim-sha256` from the original claim receipt's `previous_sha256`.
+  On Codex or Claude, use the returned `dispatch_marker` in the original native creation call as
+  specified by the host adapter. Then supply both `--native-parent-log` and `--native-call-id`
+  for that exact call. The helper derives the child ID and verifies the current claim, role and
+  native parent. Verify the resulting `bound` target and `agent_ref` before delivering the bound
+  pack. An optional `--agent-id` checks the returned ID. Keep the claim when the outcome is
+  unknown. A verified pre-launch refusal supports `--definitely-not-created` with all the existing
+  limits and current host capacity flags. Other errors leave the claim in place. New packaged
+  Codex and Claude claims record the required native host on the original at admission. The
+  verified route owns their first binding and release. On Antigravity, follow its existing native
+  dispatch entry. `claim-receipt` recovers a still-unbound current claim.
+- **Writer.** Use the [Writer handoff arguments](#writer-to-qa-readiness), including the exact
+  `--expect-sha256` and current references. Before the terminal arrives, keep the actual bound
+  instance. A verified failing check returns its original evidence and the PM's next action.
+  Reopen on the current original to recover the recorded failure and its evidence.
+  Progress through the existing Writer and QA readiness checks when verification succeeds.
+- **QA.** Use the [formal settlement arguments](#qa-result-settlement). The original bound
+  Reviewer's current formal PASS or FAIL determines the existing settlement and batch decision.
+  An already published result can be recovered from the same settlement using the original
+  or current SHA. Supply new native evidence when a genuine conflict needs to be checked.
+
+Use `--known-fingerprint` only when this PM still has the complete response for the same
+decision. The helper verifies current facts and can return a short `unchanged` response.
+Run without the fingerprint after context loss. Record SHA values remain required by the
+underlying transitions. Keep the original receipt and evidence references when blocked or
+waiting. Follow `next_action` for the affected decision and reassess independent admission
+using its own current conditions. A conflicting ID, old claim, incompatible terminal or
+unreadable proof leaves the original available for explicit review. Native closure, resource
+cleanup and proof of user-facing report delivery retain their dedicated entries.
+
 <a id="任务池中的修改撤回和停止"></a>
 
 ## Recover PM batch reports
 
-Use the existing pool helper under the current native PM identity. After compaction, reopening or planned archive, run `pool batch-reports --request-id "$request_id"` to read saved report snapshots, current reportable tasks and original read errors for this request. Each snapshot contains the report and its original locators. The `candidates` array carries the original locator, task ID, current byte SHA and outcome kind. For an explicit batch, save those candidates' `record`, `task_id` and `sha256` fields as a JSON array in the current request scratch and pass it to `pool prepare-batch-report --request-id "$request_id" --members "$members"`. Keep the returned `report_id` for the same batch version. Repeating preparation of the same verified outcomes returns the existing report and delivery state.
+Use `pool batch-report --request-id "$request_id"` with the same physical project and native PM identity as settlement. When the members are clear, prepare in that call using one of the following:
 
-Publish a normal user-facing summary in the owning host. After an actual publication attempt call `pool record-batch-attempt --request-id "$request_id" --report-id "$report_id"` if visible delivery remains unresolved. A recovered pending or attempted report may have been interrupted during publication. Check real native message evidence before deciding whether to send again. Only the owning host's trusted verifier can confirm visible delivery for the exact PM, request, batch and report version. Unknown delivery stays unresolved and independent eligible work continues. Saved reports remain available after request scratch cleanup and after the original is removed from active registration.
+- `--select settled --settlement "$settlement"` uses the candidate list from the existing request-level `settle-qa-result` response. Use it only when that list is the intended membership.
+- `--select all-current` uses all currently reportable outcomes when that selection policy is authorized for this batch.
+- `--members "$members"` uses an explicit JSON array of `record`, `task_id` and current original `sha256` values.
+
+The pool verifies the registered originals and current QA conditions during preparation. Keep the returned `report.report_id` for this exact version. `ready` with `compose_user_report` provides the selected facts for the original PM to compose and send. If the scope needs a decision, call with no selector to read choices without freezing. Use `--report-id "$report_id"` for read-only recovery after interruption, compaction, reopening or archive. For an unchanged same-scope repeat, pass the previous `observation_sha256` as `--known-fingerprint` only while the complete observation is available. Use `batch-reports` to retrieve complete saved records, candidate SHA values and diagnostics when needed.
+
+After an actual publication attempt, call `pool record-batch-attempt --request-id "$request_id" --report-id "$report_id"` if visibility remains unresolved. A recovered pending or attempted version can have an interrupted publication. On `verify_native_delivery`, use the owning host's trusted observation of the exact visible message for this PM, request, batch and report version. The CLI exposes the pending reason when it lacks this verifier. A trusted observation that establishes no publication allows the current version to continue while that observation remains current. A later recorded attempt invalidates it even when the report was already `attempted`. A superseded or historical version remains readable and may be reconciled against existing visible delivery. Prepare new results only from current members. Independent eligible work continues under its own admission rules.
 
 ## Modify, withdraw or stop a task
 
@@ -67,7 +147,7 @@ After initial or revised delivery by a Full Writer bound to a native instance, i
 
 Once the original Writer returns to `DECLARED`, the PM resumes it on the original instance according to existing dependencies and resource reservations. The original instance receives and acknowledges the new `task_revision` and submits the repair. For ordinary Full re-review, freeze the actually changed scope again under the original procedure. For Foundation checkpoints and integration worktrees, resume at the corresponding existing stage entry. A revised Reviewer continues on the original instance and acknowledges the new revision before returning results.
 
-If no instance is bound and the host definitely confirms creation failed, run `pool release --receipt "$claim_receipt" --outcome definitely_not_created "${capacity[@]}"` with the original claim receipt and newly observed capacity. If creation is uncertain, use `--outcome unknown` and retain the receipt and reservation until verified, then bind or release. If an older claim receipt cannot be reliably matched to the original, retain the reservation and check actual host creation. Once every task in the original is terminal, reservations have cleared and evidence has been handed off, the PM may remove the index entry with `pool archive --record "$record" --expect-sha256 "$record_sha"`. Keep the original for handoff and audit.
+For a current packaged Codex or Claude claim, recover uncertain creation through [`host-event creation`](#recover-a-native-host-event). Retain the reservation until the original native call can be verified. If its verified result establishes pre-launch refusal, use that same event entry with `--definitely-not-created` and the current capacity flags. Antigravity uses its existing native release entry. For a historical unmarked claim, use the legacy pool release only after matching the original PM's stored receipt to the same published claim and verifying that the host created no child. In packaged Codex and Claude, `recover --receipt` can compare the receipt with the exact receipt already retained in that PM pool. A missing retained receipt leaves the reservation unresolved. Once every task in the original is terminal, reservations have cleared and evidence has been handed off, the PM may remove the index entry with `pool archive --record "$record" --expect-sha256 "$record_sha"`. Keep the original for handoff and audit.
 
 ## Prefer the existing tool
 
@@ -147,7 +227,11 @@ a task is READY, requirements approved, verification passed or QA PASS.
 ## Update the current snapshot
 
 `update` requires an existing `--input`, an explicit old `--expect-sha256`, and a patch from
-`--patch <file>` or `--patch -` (stdin). Reuse the digest returned by the previous successful update;
+`--patch <file>` or `--patch -` (stdin). For structured patches, write the JSON to a file in the current
+request scratch using a JSON serializer or an editor. Keep that file available to review and pass its
+quoted path as `--patch "$patch_file"`. The helper parses the bytes as JSON. Keep the contents out of
+shell interpolation, command substitution and `eval`. Use a variable such as `patch_file` for a path,
+since `path` in zsh is tied to `PATH`. Reuse the digest returned by the previous successful update;
 if it is unknown, use `fingerprints` on just this graph file, not a whole-project scan.
 The patch supports:
 
@@ -178,6 +262,110 @@ The patch supports:
   not adopt new standards/visual authority, change rule IDs, grant approval or invalidate unrelated
   build evidence. A standards change still follows the ordinary adoption and affected-evidence rules.
 
+### Preflight a replan patch
+
+Use the current package's `lib/task_graph_cli.py` helper for the physical project. Preflight applies to
+a patch whose sole operation is `replan`.
+
+```bash
+bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
+  helper --project "$project_root" lib/task_graph_cli.py update --root "$project_root" \
+  --input "$record" --expect-sha256 "$record_sha" --patch "$patch_file" --dry-run
+```
+
+The preflight reads the original and reports grouped `diagnostics`. A validated response includes the
+original `sha256` and a normalized `patch`. A blocked diagnostic response exits 2 and is written to
+stderr. Ordinary argument and stale SHA errors retain the existing error form. Fix problems in the
+same patch file. To submit a validated proposal, save the normalized `patch` object as JSON, then
+run the same `update` without `--dry-run` using that patch file and the current original SHA. The
+actual update still uses the original compare-and-swap and current authorization and graph checks.
+
+### QA result settlement
+
+For the registered, native-bound Reviewer, use `task_pool_cli.py settle-qa-result` from the current
+package with the physical `--root`, original `--pm-id`, `--record`, `--request-id`, `--task-id`,
+and the observed `--expect-sha256`. Supply the current delivered Review pack as
+`--task-pack PATH --task-pack-sha256 SHA` and the formal schema 2 receipt as
+`--handoff PATH --handoff-sha256 SHA`. These are separate original files. When preparing the
+handoff, ask the bound Reviewer to begin the actual native final response with these two lines:
+
+```text
+[Audit result] PASS
+QA handoff SHA-256: <original formal handoff byte SHA-256>
+```
+
+Use `FAIL` in the first line for a failing receipt. The host supplies its current completion
+evidence. For Codex add `--codex-rollout PATH`. Claude uses its current armed native observation
+batch. For Antigravity add `--agy-inbox native-inbox:<bound-child>/<parent-step-index>`.
+
+`waiting` preserves the current original and its occupancy until evidence arrives. `blocked`
+identifies the authority, scope, approval, or original SHA to recheck. `settled` and `replayed`
+return the matched state, stage, evidence references, and a next action. Retry the same original
+and compared SHA after a lost response. A published result can be read back using the same
+comparison SHA or the current original SHA, without supplying the evidence again. Completion
+alone leaves the task unchanged until the original QA operation accepts the exact receipt.
+
+The entry reuses final `accept_request`, intermediate `accept_foundation`, Light `record_qa_fail`,
+and the Full failed-review scope and rework contract. Full records retain the exact native FAIL
+receipt alongside the task graph. A Foundation PASS restores feature eligibility and does not
+appear as a final accepted batch candidate. A final PASS discovers current accepted candidates
+through `batch-reports`. Use the separate reporting, rework, dispatch and native closeout operations
+for any subsequent activity. A reported Writer rework operation uses the original reviewed Writer
+and affected path. The PM checks current authorization before proceeding.
+
+### Writer to QA readiness
+
+For a native-bound implementation Writer on a registered Full graph or Light single pack, run the
+current package's `task_pool_cli.py writer-to-qa` with the physical `--root`, original `--pm-id`,
+`--record`, `--request-id`, `--task-id`, and observed `--expect-sha256`. The command records successful
+Writer verification using the original CAS, then reports the current checkpoint, evidence and next
+action. It does not start a Reviewer or accept a QA result. For a prototype or read-only result use
+its existing handoff. Light uses the original handoff assessment and, when QA is required, its
+same-request registered independent Reviewer single pack.
+
+Supply `--verification PATH --verification-sha256 SHA` for the exact JSON bytes. The receipt contains
+`schema_version: 1`, `project`, `pm_id`, `record`, `request_id`, `task_id`, `agent_ref`,
+`claim_basis_sha256`, `task_revision` (`null` initially), the complete accepted `task_pack` reference,
+`files`, and `checks`. Every `{ "path": "…", "sha256": "…" }` reference points to the original file in
+the request scratch. Use the complete current bound pack. For a revised task the original Writer's
+`revision_ack.delivery_source` is the physical accepted pack path. `files` maps exact delivered paths
+to `[byte_sha256, execute_bits]` or `null` for a removed file. The ordered `checks` contain every
+declared command, the actual `exit_code`, and the complete `output` log reference. A structured
+command includes its exact `expected`, and a declared file-input check includes `inputs` with the
+observed path-to-SHA mapping. The expected exit is zero unless the frozen command explicitly names
+a numeric exit such as `exit 3`, which requires that exact result.
+The PM checks actual logs, including applicable build, run and any expected diagnostic outcome.
+Checks captured by the [verification runner](#verification-runner) can include its
+`run_evidence` reference alongside the exact returned `check` fields. Publication rechecks the
+execution target, declared inputs and delivered files against that capture.
+
+The bound Writer's delivered native response starts with `## Build-verify` and a second line
+`Writer verification SHA-256: <receipt SHA>`. Use the current host's authorized native observation.
+The marker relates the artifact to a native response after the host adapter verifies the original
+child and delivery. A copied result, human-readable success line, launch acknowledgment or stopped
+signal alone cannot satisfy this observation.
+
+Supply `--scope PATH --scope-sha256 SHA` with the existing `freeze_qa_scope` operand when a new exact
+diff is required. The helper compares the Git target when it represents the exact requested changes.
+For a scoped patch from a dirty worktree with a pinned Git baseline, supply `{ "scope_ref": {…},
+"diffs": { "<repository path>": { "path": "…", "sha256": "…" } } }` with the original patch bytes
+and the same scope, including `projection_paths` when required. The helper checks the patch against
+the pinned Git before-image and the current worktree after-image. If the approved before-image
+cannot be reproduced from Git, retain the build result and use the original review-scope evidence
+method for that baseline. Foundation and isolated integration supply their own scope. The helper
+uses the current Writer and Reviewer mappings for [standards preflight](#qa-standards-preflight).
+Supply `--standards PATH --standards-sha256 SHA` for an explicit selection when the approved
+scope leaves an applicability question. The PM can repeat the command using the current original SHA and omit
+the already registered verification on recovery. Preserve an already committed result if a scope or
+standards input is missing. If Reviewer standards are updated for the same diff, supply that exact
+scope again against the current original SHA. Material changes to the diff, approvals or Writer
+evidence follow the original confirmation or refresh procedure before resuming.
+
+`qa.status: ready` references a prospective pack. `next_action` distinguishes claiming with fresh
+capacity, awaiting capacity or resources, and binding or continuing the original Reviewer. Supply
+all three normal capacity flags together only with current host availability. During actual review,
+continue with the established claim, native creation, durable binding and current full pack export.
+
 ### Full QA acceptance
 
 For ordinary Full, once Writers meet handoff conditions, the PM determines scope from each repository's actual commits, the Writer's starting baseline and the delivered diff. For a file with pre-existing uncommitted changes, distinguish this request's changes and retain readable diff evidence. Ask the original Writer for evidence first if ownership is unclear. Hashing the whole workspace or a file list cannot establish ownership. Freeze the actual repository, base/head, SHA-256 of the diff bytes and complete project-relative paths. Use `update --input GRAPH --expect-sha256 GRAPH_SHA --patch -`
@@ -200,6 +388,75 @@ and `qa_checkpoint_fingerprint`. The Reviewer returns the complete frozen scope 
 changed-file contents and applicable authority. Changes to these inputs require a fresh freeze.
 For isolation, actual Git integration scope supplies this binding directly. Foundation keeps its
 checkpoint contract.
+
+<a id="qa-standards-preflight"></a>
+
+Before claiming for a new Reviewer, use the prospective `task` export for the frozen request. Run
+the packaged helper `lib/delivery/qa_handoff_cli.py preflight-standards --task-pack <prospective-pack>
+--record <original> --pm-id <original-native-pm>` at the physical project root. It matches actual
+reviewed files with the current controlled-document mappings and frozen required rules. Each candidate
+identifies its rule, source anchor, digest, affected paths and reason for selection. A suffix or index
+listing alone gives a location to inspect. Exit 1 reports an unresolved scope, source, mapping or
+approval. Resolve it and repeat against the current original. Exit 2 indicates untrustworthy input.
+
+For independently identified applicable sources, supply `--input <applicable-leaves.json>` using
+the existing `path`, `content_fingerprint` and `rule_ids` fields. Known omissions and changed
+bytes still block dispatch. When providing the selection manually, check the actual Web, design,
+engineering and project authorities before claiming. Send the complete current bound pack after
+native creation and durable binding.
+
+### Verification runner
+
+From the physical project root, use the existing packaged `lib/delivery/qa_handoff_cli.py` helper
+with the bound Writer or Reviewer. Supply the exact original delivered pack and select one current
+verification command explicitly:
+
+```text
+run-verification --record ORIGINAL --pm-id HOST:PM --agent-id NATIVE_ID
+  --task-pack PACK --task-pack-sha256 SHA --check-command 'EXACT FROZEN COMMAND' [--timeout SECONDS]
+```
+
+The helper verifies the original claim, binding, approval and current command before starting the
+process at its registered execution workspace. It stores combined stdout/stderr and the observation
+as separate original files in request scratch. The response provides the actual exit and evidence
+references even for a collected failure, timeout or interruption. A timeout or interruption has
+no successful exit result. The wrapper exits zero for a collected result and reports an invalid
+authority or failed capture separately. Keep both original files reachable for review and replay.
+
+Freeze critical verification commands as individual checks. The runner starts non-interactive Bash
+with `pipefail`. In a check that has ordered prerequisites, use `&&` or explicit error handling so
+a later successful command cannot hide an earlier failure. Send the command as one quoted
+`--check-command` argument and read the result's `status`, `exit_code`, and original output. For an
+optional lookup, handle only the tool's documented no-match exit explicitly and record the outcome.
+For example, `rg` exit 1 means no match while exit 2 is an error. If the match is required, preserve
+the nonzero exit. Use the check's own output for failure diagnosis and the runner's original combined
+log for review.
+
+For a service smoke check, record the launched process and its resolved executable or command,
+then match the actual listener process, address and port to that candidate before sending requests.
+If the intended port is owned by an earlier instance, record the mismatch and use an isolated port
+or the existing authorized lifecycle procedure. Check health and the expected anonymous and authorized
+outcomes only after the identity matches. Use the project's existing smoke entry as the frozen check
+and keep credentials out of the command, evidence and output.
+
+Use `check-verification` with the same identity and current pack flags, and `--input RUN_JSON
+--evidence-sha256 RUN_SHA` in place of `--check-command`. Reuse checks the command, target, relevant
+file bytes, declared inputs, standards and execution environment. A matching declaration covers
+only the named inputs. When inputs are incomplete, the Reviewer checks remaining dependencies and
+actual diagnostics before citing the output. A Reviewer can reuse a Writer run in the current
+checkpoint after the same log was accepted in that Writer's native verified delivery.
+
+For `compose`, provide the bound Reviewer flags and include the accepted `verification_runs`
+references as a top-level array in the existing decisions. Still supply the explicit applicability,
+review method, skill evidence, findings and verdict. The helper adds the original execution evidence
+to the schema 2 receipt and validates it. The PM handles the separate native result and CAS
+settlement.
+
+For required Light review, run checks with the complete bound QA export from
+`task --source <registered-writer-original>`. For formal composition and settlement, use the
+bound QA original's standalone `task` export with its own byte SHA. The receipt references the
+unchanged run captured with the complete export. Both exports must identify the same assigned
+Reviewer and scope, and the complete export must carry the current registered Writer approvals.
 
 After validating the handoff and observing actual native completion, record PASS with the existing
 `update` command and one exclusive operation:
@@ -302,12 +559,12 @@ The existing three-round recovery limit is shared; no additional business gate i
 
 For example, after the PM has established a task's actual ready/dispatch decision:
 
+Save `{"tasks":{"api":{"set":{"state":"RUNNING"}}}}` in the request scratch patch file.
+
 ```bash
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py update \
   --input "${workflow_graph:?set actual graph path}" \
-  --expect-sha256 "${workflow_graph_sha:?reuse observed graph digest}" --patch - <<'JSON'
-{"tasks":{"api":{"set":{"state":"RUNNING"}}}}
-JSON
+  --expect-sha256 "${workflow_graph_sha:?reuse observed graph digest}" --patch "$patch_file"
 ```
 
 Replace the example ID with the existing task ID; do not infer one from its business label.
@@ -353,9 +610,9 @@ required. Source example below uses absolute task-owned files. Plugin execution 
 current source-pack entry for this same logical helper. 3.0 rejects every old runtime_binding in either
 record or accepted pack and never enters an older bridge/content store.
 
-```bash
-bash lib/python_runtime.sh -B -X utf8 lib/task_graph_cli.py update \
-  --input '<absolute-original-record>' --expect-sha256 '<current-original-record-sha>' --patch - <<'JSON'
+Save this shape as the request scratch patch file.
+
+```json
 {"tasks":{"existing-task-id":{"settle":{
   "schema_version":1,
   "agent_ref":{"host":"codex","agent_id":"actual-original-native-id"},
@@ -369,7 +626,12 @@ bash lib/python_runtime.sh -B -X utf8 lib/task_graph_cli.py update \
     "evidence":{"path":"/absolute/existing-verification.log","sha256":"<log-byte-sha>"}}],
   "retire":true
 }}}}
-JSON
+```
+
+```bash
+bash lib/python_runtime.sh -B -X utf8 lib/task_graph_cli.py update \
+  --input '<absolute-original-record>' --expect-sha256 '<current-original-record-sha>' \
+  --patch "$patch_file"
 ```
 
 Replace all placeholders with actual current identities, accepted pack and evidence; `completion` is PM's

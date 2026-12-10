@@ -3,7 +3,7 @@
 v1 输入：schema_version=1、project_root、records、capacity。records 每项严格包含
 path、sha256、execution_roots（精确 task-id→实际绝对执行根）。Full 必须提供权威图，
 Light 提供原单包。view 零写；claim/release 仅在项目 scratch 的短协作锁内读写原记录。
-RUNNING 表示已领取；PM 随后在锁外调用原生宿主并通过原 update 绑定 agent_ref。
+RUNNING 表示已领取；受管宿主通过原 PM 任务池校验创建证据并绑定 agent_ref。
 没有原生幂等键时本入口不承诺 exactly-once。未知结果必须核实，不能自动重试或释放。
 单一 PM 必须显式提供完整活动记录并刷新原生容量；共用互斥锁不能发现另一个 PM
 省略的记录，不能据此宣称跨 PM/跨会话全局调度。Git common-dir 只作锁域身份，
@@ -498,12 +498,15 @@ def claim_target(receipt: dict) -> dict:
 def admission(command: str, manifest: dict, target: dict | None = None,
               receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
               prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH,
-              historical_records: frozenset[tuple[str, str]] = frozenset()) -> dict:
+              historical_records: frozenset[tuple[str, str]] = frozenset(),
+              pool_operation: bool = False, check_observation=None) -> dict:
     """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
 
     claim 成功返回的 receipt 只关联原字节和原任务，不是宿主启动凭据。release 要求
     PM 明确确认 definitely_not_created；unknown 原样保留。释放后重复事件因原 SHA
     或 RUNNING 前提不符而拒绝。非协作手工编辑应暂停；原 CAS 不承诺跨文件事务。
+    pool_operation 仅由持有池锁且已验证原回执的调用方传入；check_observation
+    在准入锁内用同一快照复核本轮新原生创建结果。
     """
     _object(manifest, {"schema_version", "project_root", "records", "capacity"}, "admission manifest")
     if command not in {"view", "claim", "release", "bind-solutions"}:
@@ -544,6 +547,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
+            if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:
+                raise TaskGraphError("native creation claim requires the current PM task pool")
             if prototype_claim and freeze_prototype is None:
                 raise TaskGraphError("standalone prototype claim requires the registered PM task pool")
             if target not in projection["candidates"]:
@@ -571,6 +576,14 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                 _recheck(views)
                 return {"schema_version": 1, "status": "retained", "target": target,
                         "sha256": view.sha256, "reason": "native_creation_unknown; verify before further action"}
+            if policy.native_creation_host or task.get("native_creation_host"):
+                if not pool_operation:
+                    raise TaskGraphError("confirmed native release requires the current PM task pool")
+                if task.get("native_creation_host") and check_observation is None:
+                    raise TaskGraphError("current managed claim requires verified native noncreation via host-event creation")
+                verified_pool_release = True
+            if check_observation is not None:
+                check_observation(task)
             state = "WITHDRAWN" if stopping else receipt["prior_state"]
         _recheck(views)
         if command == "claim":
@@ -587,13 +600,13 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         patch = {"tasks": {task["id"]: operation}}
         # 宿主只决定是否已为本次操作提供池内证据，核心仍持有准入锁、
         # 原件 CAS 和发布路径。旧记录无此证据时继续使用公开 helper。
-        pool_operation = bool(claim_fields) if command == "claim" else verified_pool_release
+        publish_in_pool = bool(claim_fields) if command == "claim" else verified_pool_release
         def claim_receipt(claimed_sha):
             return {"schema_version": 1, "status": "claimed", "target": target,
                     "prior_state": task["state"], "previous_sha256": view.sha256,
                     "claimed_sha256": claimed_sha, **receipt_fields}
 
-        if prototype_claim or pool_operation or command == "claim" and prepare_claim is not None:
+        if prototype_claim or publish_in_pool or command == "claim" and prepare_claim is not None:
             if prototype_claim:
                 freeze_prototype(view.path, view.sha256)
             source = Path(view.path)
@@ -601,7 +614,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             prepare = ((lambda sha: prepare_claim(claim_receipt(sha)))
                        if command == "claim" and prepare_claim is not None else None)
             updated = publish_task_update(source, root, sources[view.path], body, view.sha256, patch,
-                                          pool_operation=prototype_claim or pool_operation, prepare=prepare)
+                                          pool_operation=prototype_claim or publish_in_pool, prepare=prepare)
         else:
             updated = _helper(sources[view.path], root,
                               ["update", "--input", view.path, "--root", str(root), "--patch", "-",

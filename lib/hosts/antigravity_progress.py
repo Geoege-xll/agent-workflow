@@ -97,6 +97,34 @@ def _full_trace(path: Path) -> list[dict]:
     return steps
 
 
+def writer_result(path: Path, result_step: int, creation_anchor) -> tuple[str, str] | None:
+    """Read the exact Writer result through a contiguous section of the same native snapshot."""
+    with open_file(path) as stream:
+        if stream is None:
+            return None
+        size = os.fstat(stream.fileno()).st_size
+        anchor = creation_anchor(stream, size)
+        if anchor is None or anchor[0] >= result_step:
+            return None
+        created, offset = anchor
+        stream.seek(offset)
+        end = min(size, offset + _TRACE_BYTES)
+        # 创建前的旧断档不属于本轮；创建后到指定收件步骤之间，每条都必须有序、完整。
+        for index in range(created + 1, result_step + 1):
+            if stream.tell() >= end:
+                return None
+            line = stream.readline(end - stream.tell())
+            if not line.endswith(b"\n"):
+                return None
+            try:
+                step = json.loads(line)
+            except (ValueError, RecursionError):
+                return None
+            if not isinstance(step, dict) or type(step.get("step_index")) is not int or step["step_index"] != index:
+                return None
+        return _worker_message(step)
+
+
 def _system_body(step: dict, source: str) -> str:
     content = step.get("content")
     if (step.get("source") != source or step.get("type") != "SYSTEM_MESSAGE" or step.get("status") != "DONE"

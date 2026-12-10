@@ -1,0 +1,659 @@
+"""Advance a registered Writer's verified delivery to the existing QA boundary."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+from lib.delivery import writer_native_receipts as native
+from lib.delivery.review_target import compare_target
+from lib.delivery.worktree_cli import common_dir, git, head, local_objects_only, object_id, repository
+from lib.delivery.worktree_cli import scope as integration_scope
+from lib.harness.dispatch import admission_cli as dispatch, task_pool
+from lib.harness.dispatch.continuation import active
+from lib.harness.qa import applicable_standards, foundation
+from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
+from lib.harness.settlement.result import _evidence, _implementation_contract, _object
+from lib.harness.task_graph import cli, records, shared_solution_records as solutions, task_intent
+from lib.harness.task_graph.fields import safe_relative_path
+from lib.harness.task_graph.model import TaskGraphError
+from lib.hosts.factory import handoff_policy
+from lib.hosts.handoff import validated_scratch_slot
+from lib.runtime.platform_fs import directory_lock
+
+
+BUILD_PREFIX = task_pool.BUILD_VERIFICATION_PREFIX
+STAGE_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+EXPECTED_EXIT = re.compile(r"(?:exit(?: code)?|退出(?:码)?)\s*[:=]?\s*([0-9]+)\Z", re.IGNORECASE)
+
+
+def _encoded(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _reference(path, body):
+    return {"path": str(path), "sha256": records.digest(body)}
+
+
+def _read(root, entries, target):
+    key = task_pool._required_name(entries, target["record"])
+    if key != target["record"]:
+        raise TaskGraphError("use the exact registered original record locator")
+    snap = task_pool._snapshot(root, key, validate_ready=False)
+    task_pool._check_binding(entries[key], snap)
+    return snap, task_pool._selected_task(snap, target)
+
+
+def _delivery_identity(root, pm_id, target, task):
+    return {"schema_version": 1, "project": str(root), "pm_id": pm_id, **target,
+            "agent_ref": task["agent_ref"], "claim_basis_sha256": task["claim_basis_sha256"],
+            "task_revision": task.get("task_revision")}
+
+
+def _accepted_pack(root, original, snap, task, accepted, *, replay):
+    cli._execute("validate", accepted, root=root)
+    current = cli.export_current_task_pack(snap.source, task["id"], root=root, record_path=original)
+    sent = accepted["task"]
+    if (sent["state"] != "RUNNING" or sent.get("agent_ref") != task["agent_ref"]
+            or _implementation_contract(sent) != _implementation_contract(current["task"])
+            or {key: value for key, value in accepted.items() if key != "task"}
+            != {key: value for key, value in current.items() if key != "task"}):
+        raise TaskGraphError("accepted Writer pack differs from the current approvals, task scope or bound identity")
+    if not replay and sent["acceptance_evidence"] != current["task"]["acceptance_evidence"]:
+        raise TaskGraphError("accepted Writer pack differs from the current verification contract")
+
+
+def _file_fingerprints(files, execution, owners):
+    if not isinstance(files, dict):
+        raise TaskGraphError("Writer verification files must map exact project paths to their fingerprint and mode")
+    for name, expected in files.items():
+        if (safe_relative_path(name, "Writer verification file") != name
+                or not any(Path(name).is_relative_to(owner) for owner in owners)):
+            raise TaskGraphError(f"Writer verification file is outside its ownership: {name}")
+        if expected != foundation._scoped_content(execution, name):
+            raise TaskGraphError(f"Writer verification file changed: {name}")
+
+
+def _failed_run(root, authority, pack_ref, check, files):
+    from lib.harness.qa import verification_evidence
+
+    _, identity, _, _, _ = authority
+    ref = check["run_evidence"]
+    data = verification_evidence._read_run(root, identity["pm_id"], identity["request_id"], ref)
+    if (data["snapshot"]["identity"] != identity or data["task_pack"] != pack_ref
+            or data["result"]["status"] != "failed"
+            or data["result"]["check"] != {key: value for key, value in check.items() if key != "run_evidence"}):
+        raise TaskGraphError("failed Writer check does not match the original verification run")
+    current = verification_evidence._compare_snapshot(root, authority, data,
+                                                        data["snapshot"]["environment"]["environment_sha256"])
+    if any(current["scope"]["files"].get(name) != content for name, content in files.items()):
+        raise TaskGraphError("failed Writer verification run does not cover the delivered bytes")
+
+
+def _verification(root, original, snap, task, identity, reference, handoff, *, replay, allow_failure=False):
+    workspace = Path(snap.descriptor["execution_roots"][task["id"]])
+    slot = handoff.current_base(root) / validated_scratch_slot(task["request_id"])
+    visited = [original]
+
+    def independent_path(ref, label):
+        path = evidence_path(ref)
+        if relative_under(path, slot) is None or any(records.same_record(path, other) for other in visited):
+            raise TaskGraphError(f"{label} requires independent original bytes in the request scratch")
+        visited.append(path)
+        return path
+
+    def read(ref, label):
+        independent_path(ref, label)
+        return _evidence(ref, records.read_record, label)
+
+    data = _object(records.decode(read(reference, "Writer verification")),
+                   identity.keys() | {"task_pack", "files", "checks"}, "Writer verification")
+    if (any(data[key] != value for key, value in identity.items()) or type(data["schema_version"]) is not int
+            or type(data["task_revision"]) is not type(task.get("task_revision"))):
+        raise TaskGraphError("Writer verification differs from the original PM, project, claim or revision")
+    pack_path = evidence_path(data["task_pack"])
+    if task.get("task_revision") is not None and (
+            task.get("revision_ack", {}).get("delivery_source") != str(pack_path)):
+        raise TaskGraphError("current revision requires the bound Writer's acknowledgment of this exact delivered pack")
+    pack = records.decode(read(data["task_pack"], "accepted Writer task pack"))
+    _accepted_pack(root, original, snap, task, pack, replay=replay)
+    _file_fingerprints(data["files"], workspace, task["owned_paths"])
+    checks, commands = data["checks"], task["verification_commands"]
+    if not isinstance(checks, list) or not checks or len(checks) != len(commands):
+        raise TaskGraphError("Writer verification must cover each current command exactly once")
+    failures = []
+    for plan, observed in zip(commands, checks):
+        structured = isinstance(plan, dict)
+        fields = {"command", "exit_code", "output"}
+        if structured:
+            fields.add("expected")
+            if plan.get("inputs"):
+                fields.add("inputs")
+        if isinstance(observed, dict) and "run_evidence" in observed:
+            fields.add("run_evidence")
+        _object(observed, fields, "Writer verification check")
+        explicit = EXPECTED_EXIT.fullmatch(plan["expected"].strip()) if structured else None
+        expected_exit = int(explicit[1]) if explicit else 0
+        if (observed["command"] != (plan["run"] if structured else plan) or type(observed["exit_code"]) is not int
+                or (structured and observed["expected"] != plan["expected"])):
+            raise TaskGraphError("Writer verification command or exit outcome differs from the current plan")
+        failed = observed["exit_code"] != expected_exit
+        if failed:
+            if not allow_failure:
+                raise TaskGraphError("Writer verification command or exit outcome differs from the current plan")
+            failures.append({"command": observed["command"], "exit_code": observed["exit_code"],
+                             "expected_exit_code": expected_exit, "output": observed["output"]})
+        if "inputs" in observed and (not isinstance(observed["inputs"], dict)
+                or set(observed["inputs"]) != set(plan["inputs"])
+                or not records.fingerprints(workspace, observed["inputs"], [])["matched"]):
+            raise TaskGraphError("Writer verification command inputs changed")
+        output = independent_path(observed["output"], "Writer verification output")
+        verify_evidence(observed["output"])
+        if "run_evidence" in observed:
+            from lib.harness.qa import verification_evidence
+
+            independent_path(observed["run_evidence"], "Writer verification run")
+            authority = pack, identity, workspace, snap, task
+            if failed:
+                _failed_run(root, authority, data["task_pack"], observed, data["files"])
+            else:
+                verification_evidence.writer_check(root, observed["run_evidence"], authority,
+                                                   data["task_pack"], observed, data["files"])
+        elif records.record_path(output).stat().st_size == 0:
+            raise TaskGraphError("Writer verification output must contain the original non-empty log")
+    return {"verification": reference, "task_pack": data["task_pack"], "files": data["files"], "checks": checks,
+            **({"failures": failures} if failures else {})}
+
+
+def _native(root, pm_id, index, data, target, task, workspace, host, verification, codex_rollout, agy_inbox):
+    if host == "codex":
+        return native.codex_result(codex_rollout, pm_id.partition(":")[2], task["agent_ref"]["agent_id"],
+                                   workspace, verification["sha256"])
+    if host == "claude":
+        return task_pool.claude_writer_completion(root, pm_id, index, data, target, task, verification["sha256"])
+    from lib.hosts.antigravity_pool import writer_completion
+
+    return writer_completion(root, Path(target["record"]), pm_id, task, agy_inbox, verification["sha256"])
+
+
+def _seal_path(index, identity):
+    return index.with_name(f"writer-delivery-{records.digest(_encoded(identity))}.json")
+
+
+def _read_seal(index, identity):
+    content = task_pool._private_body(_seal_path(index, identity))
+    if content is None:
+        raise TaskGraphError("current BUILD_VERIFIED lacks this registered Writer completion receipt")
+    seal = _object(records.decode(content), {"identity", "entry", "verification", "previous_sha256", "writer_sha256"},
+                   "registered Writer completion")
+    if seal["identity"] != identity:
+        raise TaskGraphError("registered Writer completion differs from the current bound delivery")
+    return seal
+
+
+def _failure_path(index, identity):
+    return index.with_name(f"writer-failure-{records.digest(_encoded(identity))}.json")
+
+
+def _read_failure(index, identity):
+    raw = task_pool._private_body(_failure_path(index, identity))
+    if raw is None:
+        return None
+    receipt = _object(records.decode(raw), {"identity", "verification", "native"}, "native Writer failure")
+    if receipt["identity"] != identity:
+        raise TaskGraphError("Writer failure receipt differs from the current revision or binding")
+    evidence_path(receipt["verification"])
+    return receipt
+
+
+def _record_failure(root, original, snap, index, identity, verification, native_result):
+    with solutions._locked_directories(task_pool._record_directories(root, (original,))):
+        if records.digest(records.read_record(original, root=root)) != snap.descriptor["sha256"]:
+            raise TaskGraphError("original changed before Writer failure could be recorded")
+        task_pool._save(_failure_path(index, identity), {"identity": identity, "verification": verification,
+                                                       "native": native_result})
+
+
+def supplemental_evidence(root, snap, task, files, entry, pm_key):
+    """Use shared Writer completion in existing supplemented Full QA review."""
+    verification = entry["verification"]
+    original = Path(snap.descriptor["path"])
+    data = records.decode(_evidence(verification, records.read_record, "supplemental Writer verification"))
+    pm_id = data.get("pm_id") if isinstance(data, dict) else None
+    if not isinstance(pm_id, str) or records.digest(pm_id.encode("utf-8")) != pm_key:
+        raise TaskGraphError("supplemental Writer verification belongs to another PM")
+    target = {"record": str(original), "request_id": task["request_id"], "task_id": task["id"]}
+    identity = _delivery_identity(root, pm_id, target, task)
+    seal = _read_seal(task_pool._project_pool(root) / pm_key / "index.json", identity)
+    recorded = BUILD_PREFIX + _encoded(entry).decode("utf-8").rstrip("\n")
+    if seal["entry"] != recorded:
+        raise TaskGraphError("supplemental Writer verification lacks its original registered completion")
+    host, _ = closeout_host(pm_id)
+    proof = _verification(root, original, snap, task, identity, verification, handoff_policy(host), replay=True)
+    if any(not proof["files"].get(name) or proof["files"][name][0] != sha for name, sha in files.items()):
+        raise TaskGraphError("supplemental Writer verification differs from the reviewed file bytes")
+    return [verification, proof["task_pack"], *(row["output"] for row in proof["checks"])]
+
+
+def _update(root, snap, task, operation, *, prepare=None):
+    original = Path(snap.descriptor["path"])
+    body = records.read_record(original, root=root)
+    return cli.publish_task_update(original, root, snap.source, body, snap.descriptor["sha256"],
+                                   {"tasks": {task["id"]: operation}}, pool_operation=True, prepare=prepare)
+
+
+def _qa_task(root, entries, writer_snap, writer):
+    request = writer["request_id"]
+    light = writer["workflow_level"] == "Light"
+    candidates = [(name, task_id) for name, entry in entries.items() for task_id, member in entry["members"].items()
+                  if member["request"] == request and member["type"] == "qa"]
+    if light:
+        assessment = writer.get("handoff_assessment", {}).get("independent_qa")
+        if assessment is None:
+            return None, None, "light_assessment_required"
+        if assessment == "not_required":
+            outcome = "light_assessment_conflicts_with_registered_reviewer" if candidates else "light_qa_not_required"
+            return None, None, outcome
+    if len(candidates) != 1:
+        return None, None, "unique_registered_reviewer_required"
+    name, task_id = candidates[0]
+    target = {"record": name, "task_id": task_id, "request_id": request}
+    snap, qa = _read(root, entries, target)
+    if qa["role"] != "xy-qa" or qa["workflow_level"] != writer["workflow_level"] or qa.get("agent_ref") == writer["agent_ref"]:
+        raise TaskGraphError("QA requires the original independent Reviewer at the current workflow level")
+    if not light and name != writer_snap.descriptor["path"] and not qa.get("agent_ref"):
+        return None, None, "supplemental_writer_requires_bound_original_reviewer"
+    return snap, qa, None
+
+
+def _verify_scope_files(scope, writer, files):
+    paths = foundation._frozen_scope_paths(scope)
+    affected = {name for name in paths if any(Path(name).is_relative_to(owner) for owner in writer["owned_paths"])}
+    if affected != set(files):
+        raise TaskGraphError("exact QA scope differs from the affected paths in this Writer's verified delivery")
+
+
+def _verify_patch_baseline(location, repo, body, scratch):
+    try:
+        base = object_id(location, repo["base_revision"])
+        object_id(location, repo["head_revision"])
+        with records._scratch_directory(scratch) as folder:
+            task_pool._private(folder)
+        # 临时索引只读取原仓库对象，将已批准的基线装入私有请求目录。实际工作区、
+        # 原索引和对象库不会被修改，项目写入 hook 也无需为临时索引执行。
+        with TemporaryDirectory(prefix="qa-baseline-", dir=scratch) as raw:
+            admin = Path(raw)
+            (admin / "commondir").write_text(str(common_dir(location)) + "\n", encoding="utf-8")
+            (admin / "HEAD").write_text(base + "\n", encoding="utf-8")
+            isolated = (f"--git-dir={admin}", f"--work-tree={location}", "-c", f"core.hooksPath={os.devnull}")
+            git(location, *isolated, "read-tree", base)
+            git(location, *isolated, "apply", "--cached", "--check", "-", stdin=body)
+    except STAGE_ERRORS as exc:
+        raise TaskGraphError(f"QA diff before-image cannot be verified from the pinned Git baseline: {repo['path']}") from exc
+
+
+@local_objects_only()
+def _scope_operation(root, desired, planned, scratch):
+    """Verify each proposed patch before passing the original freeze its unchanged operand."""
+    diffs = planned.get("diffs", {})
+    if (not isinstance(diffs, dict) or set(diffs) - {repo["path"] for repo in desired["repositories"]}
+            or "scope_ref" in planned and set(planned) - {"scope_ref", "diffs", "projection_paths"}):
+        raise TaskGraphError("QA scope diff evidence must identify its exact repository")
+    for repo in desired["repositories"]:
+        name = repo["path"]
+        if name in diffs:
+            body = _evidence(diffs[name], records.read_record, "exact QA diff")
+            location = root / name
+            if (records.digest(body) != repo["diff_fingerprint"] or location.resolve(strict=True) != location
+                    or repository(location) != location):
+                raise TaskGraphError(f"QA diff bytes or repository differ from the proposed scope: {name}")
+            rows = git(location, "apply", "--numstat", "-z", "-", stdin=body).split(b"\0")
+            paths = [(Path(name) / row.split(b"\t", 2)[-1].decode("utf-8")).as_posix() for row in rows if row]
+            if sorted(paths) != sorted(repo["changed_paths"]):
+                raise TaskGraphError(f"QA diff paths differ from the proposed scope: {name}")
+            try:
+                git(location, "apply", "--reverse", "--check", "-", stdin=body)
+            except ValueError as exc:
+                raise TaskGraphError(f"QA diff after-image differs from the current repository: {name}") from exc
+            _verify_patch_baseline(location, repo, body, scratch)
+        else:
+            target = {"repository": name, "kind": "uncommitted"}
+            if repo["base_revision"] != repo["head_revision"]:
+                target.update(kind="commit-range", base_revision=repo["base_revision"], head_revision=repo["head_revision"])
+            candidate = {"qa_scope_ref": {"repositories": [repo]}, "qa_scope_fingerprint": repo["diff_fingerprint"]}
+            compared = compare_target(candidate, {}, target, root)
+            if compared["status"] != "match":
+                raise TaskGraphError(f"exact QA diff evidence is required for {name}: {compared['reason']}")
+    return {"scope_ref": desired, "projection_paths": planned["projection_paths"]} if "projection_paths" in planned else desired
+
+
+def _freeze_scope(root, entries, snap, qa, target, desired, planned, ceiling, handoff):
+    if not ceiling:
+        raise TaskGraphError("record fingerprint changed; recheck before freezing the current QA scope")
+    scratch = handoff.current_base(root) / validated_scratch_slot(target["request_id"])
+    update = _scope_operation(root, desired, planned, scratch)
+    before = _update(root, snap, qa, {"freeze_qa_scope": update})
+    snap, qa = _read(root, entries, target)
+    if snap.descriptor["sha256"] != before["sha256"]:
+        raise TaskGraphError("QA original changed after freeze; inspect the current original")
+    return snap, qa
+
+
+def _qa_pack(root, snap, qa, writer_snap):
+    original = Path(snap.descriptor["path"])
+    if qa["workflow_level"] == "Light":
+        args = cli._parser().parse_args(["task", "--root", str(root), "--input", str(original),
+                                        "--source", writer_snap.descriptor["path"]])
+        return cli._record_command(args)
+    return cli.export_task_pack(snap.source, qa["id"], root=root, record_path=original, require_current_qa=True)
+
+
+def _light_writer_targets(entries, qa):
+    return [{"record": name, "request_id": qa["request_id"], "task_id": task_id}
+            for name, entry in entries.items() for task_id, member in entry["members"].items()
+            if member["request"] == qa["request_id"] and member["type"] == "writer" and member["level"] == "Light"]
+
+
+def _light_writer(root, entries, qa):
+    candidates = _light_writer_targets(entries, qa)
+    if len(candidates) != 1:
+        raise TaskGraphError("requires the one registered same-request Light Writer original")
+    return _read(root, entries, candidates[0])
+
+
+def _standards_writers(root, entries, snap, pack, checkpoint, additional=()):
+    writers = [item for item in snap.source.get("tasks", []) if item["id"] in checkpoint["writer_ids"]]
+    writers.extend(item for item in additional if item["id"] not in {writer["id"] for writer in writers})
+    for item in pack.get("qa_supplemental_writers", []):
+        target = {"record": item["record"]["path"], "request_id": pack["task"]["request_id"],
+                  "task_id": item["task_id"]}
+        _, supplement = _read(root, entries, target)
+        writers.append(supplement)
+    return writers
+
+
+def _standards_paths(snap, pack, checkpoint, files=None):
+    qa = pack["task"]
+    if qa.get("qa_scope_ref"):
+        return None
+    if checkpoint["kind"] == "foundation":
+        return files if len(checkpoint["writer_ids"]) == 1 else None
+    integration = snap.source.get("worktree_integrations", {}).get(qa["request_id"])
+    if integration and integration["head_revision"]:
+        repo = Path(integration["root"])
+        if head(repo) != integration["head_revision"]:
+            raise TaskGraphError("current integration HEAD differs from the approved verification target")
+        return integration_scope(repo, integration["target_base"], integration["head_revision"])["changed_paths"]
+    return None
+
+
+def preflight_standards(root, pm_id, original, pack, explicit):
+    """Read registered mappings without claiming a prospective Reviewer."""
+    task = pack["task"]
+    target = {"record": str(original), "request_id": task["request_id"], "task_id": task["id"]}
+    with task_pool._index(root, pm_id, create=False) as (_, data):
+        entries = data["records"]
+        snap, qa = _read(root, entries, target)
+        additional = []
+        writer_snap = snap
+        if qa["workflow_level"] == "Light":
+            writer_snap, writer = _light_writer(root, entries, qa)
+            additional.append(writer)
+            checkpoint = {"kind": "light", "writer_ids": [writer["id"]]}
+        else:
+            checkpoint = foundation.checkpoint(snap.source, qa, root=root)
+        if _qa_pack(root, snap, qa, writer_snap) != pack:
+            raise TaskGraphError("prospective QA pack differs from its current registered scope or approvals")
+        writers = _standards_writers(root, entries, snap, pack, checkpoint, additional)
+        return applicable_standards.prepare(root, pack, writers=writers,
+                                            changed_paths=_standards_paths(snap, pack, checkpoint), explicit=explicit)
+
+
+def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, handoff, ceiling, files,
+              observe_host_event=False):
+    snap, qa, wait = _qa_task(root, entries["records"], writer_snap, writer)
+    if wait:
+        if wait == "light_qa_not_required":
+            return {"status": "not_required", "next_action": "continue_light_delivery",
+                    "assessment": writer["handoff_assessment"]}
+        return {"status": "waiting", "reason": wait, "next_action": "resolve_current_qa_input"}
+
+    def observed(result):
+        if observe_host_event:
+            result["run"] = task_pool.host_event_basis(snap, qa)
+        return result
+
+    original = Path(snap.descriptor["path"])
+    target = {"record": str(original), "task_id": qa["id"], "request_id": qa["request_id"]}
+    light = qa["workflow_level"] == "Light"
+    if qa.get("agent_retired") or qa.get("withdrawal"):
+        return observed({"status": "waiting", "reason": "reviewer_unavailable", "next_action": "inspect_original_reviewer"})
+    if qa["state"] == "QA_PASSED" and foundation.current_request_receipt(snap.source, qa, root=root, record_path=original):
+        return observed({"status": "accepted", "target": target, "next_action": "continue_existing_closeout"})
+    if not light:
+        if not cli._execute("qa-ready", {**snap.source, "request_id": qa["request_id"]}, root=root,
+                            record_path=original)["qa_ready"]:
+            return observed({"status": "waiting", "reason": "writer_or_integration_barrier", "next_action": "await_current_checkpoint"})
+        checkpoint = foundation.checkpoint(snap.source, qa, root=root)
+    else:
+        checkpoint = {"kind": "light", "writer_ids": [writer["id"]]}
+    needs_scope = light or (foundation.is_ordinary_reviewer(qa)
+                            and qa["request_id"] not in snap.source.get("worktree_integrations", {}))
+    planned, desired = None, None
+    if scope is not None:
+        planned = records.decode(_evidence(scope, records.read_record, "exact QA scope"))
+        desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
+        if checkpoint["kind"] == "foundation" or qa["request_id"] in snap.source.get("worktree_integrations", {}):
+            raise TaskGraphError("current Foundation or isolated checkpoint supplies its own QA scope")
+        _verify_scope_files(desired, writer, files)
+        if not qa.get("qa_scope_ref"):
+            snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
+        if qa.get("qa_scope_ref") != desired:
+            raise TaskGraphError("supplied QA scope differs from the existing freeze; verify the changed scope first")
+    if needs_scope and not qa.get("qa_scope_ref"):
+        return observed({"status": "waiting", "reason": "qa_scope_required", "next_action": "provide_exact_review_scope"})
+    if needs_scope:
+        _verify_scope_files(qa["qa_scope_ref"], writer, files)
+    try:
+        pack = _qa_pack(root, snap, qa, writer_snap)
+    except TaskGraphError as exc:
+        if planned is None or str(exc) != "PM-frozen QA scope is stale; freeze the current Writer scope before review":
+            raise
+        # 规范补派可改变审查指纹而不改变已验证文件。只有显式提供同一准确差异及当前
+        # CAS 时才复用原冻结操作，Light FAIL 或不同范围仍由既有复审入口处理。
+        snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
+        pack = _qa_pack(root, snap, qa, writer_snap)
+    if not set(qa["gates"]) <= set(pack["approved_gates"]):
+        raise TaskGraphError("current Reviewer approvals are required")
+    explicit = records.decode(_evidence(wanted, records.read_record, "applicable QA standards")) if wanted else None
+    writers = _standards_writers(root, entries["records"], snap, pack, checkpoint, [writer])
+    paths = _standards_paths(snap, pack, checkpoint, files)
+    standards = applicable_standards.prepare(root, pack, writers=writers, changed_paths=paths,
+                                             explicit=explicit)
+    if standards["status"] != "matched":
+        return observed({"status": "waiting", "reason": "qa_standards_input_required",
+                         "next_action": standards["next_action"], "standards": standards})
+    if snap.descriptor["path"] == writer_snap.descriptor["path"]:
+        writer_snap = snap
+    result = _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint, capacity, handoff)
+    if wanted is None:
+        result["standards"] = standards
+    return observed(result)
+
+
+def _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint, capacity, handoff):
+    body = _encoded(pack)
+    key = records.digest(_encoded(target))
+    folder = handoff.current_base(root) / validated_scratch_slot(qa["request_id"])
+    path = folder / f"prospective-qa-{key}-{records.digest(body)}.json"
+    for current in (writer_snap, snap):
+        original = Path(current.descriptor["path"])
+        if records.digest(records.read_record(original, root=root)) != current.descriptor["sha256"]:
+            raise TaskGraphError("original changed before prospective QA export")
+    with directory_lock(root, "project-task-pool-inventory"):
+        task_pool._registered_inventory(root, exclusive_request=(qa["request_id"], entries["pm"]))
+        try:
+            records.write_scratch_receipt(root, qa["request_id"], str(path), body, handoff=handoff)
+        except FileExistsError:
+            if records.read_record(path) != body:
+                raise TaskGraphError("prospective QA pack bytes changed") from None
+        for current in (writer_snap, snap):
+            original = Path(current.descriptor["path"])
+            if records.digest(records.read_record(original, root=root)) != current.descriptor["sha256"]:
+                raise TaskGraphError("original changed during prospective QA export")
+    reasons = []
+    if qa.get("agent_ref"):
+        action = "continue_original_reviewer"
+    elif active(qa):
+        action = "bind_original_reviewer_claim"
+    elif capacity is None:
+        action, reasons = "await_claim_conditions", ["host_capacity_unknown"]
+    else:
+        snapshots, errors = task_pool._read_pool(root, entries["records"], registered_history=True)
+        if errors:
+            action, reasons = "await_claim_conditions", ["registered_occupancy_unresolved"]
+        else:
+            try:
+                result = dispatch.admission("view", task_pool._manifest(root, snapshots, capacity),
+                                            historical_records=task_pool._historical_records(snapshots))
+            except STAGE_ERRORS as exc:
+                action, reasons = "await_claim_conditions", [f"admission: {exc}"]
+            else:
+                action = "claim_reviewer" if target in result["candidates"] else "await_claim_conditions"
+                reasons = next((row["reasons"] for row in result["waiting"]
+                                if all(row[k] == v for k, v in target.items())), [])
+    return {"status": "ready", "target": target, "checkpoint": checkpoint, "next_action": action,
+            "claim_blockers": reasons, "record_sha256": snap.descriptor["sha256"], "pack": _reference(path, body)}
+
+
+def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=None, agy_inbox=None,
+            scope=None, standards=None, capacity=None, installed=None, observe_host_event=False):
+    """Resume at the last committed boundary; never claim, bind or accept a Reviewer."""
+    host, _ = closeout_host(pm_id, installed)
+    expected = dispatch._sha(expected)
+    if codex_rollout is not None and host != "codex" or agy_inbox is not None and host != "antigravity":
+        raise TaskGraphError("native result argument does not match the current host")
+    target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+    original = Path(target["record"])
+    handoff = handoff_policy(host)
+    with task_pool._index(root, pm_id, create=False, recover=not observe_host_event) as (index, data):
+        entries = data["records"]
+        snap, task = _read(root, entries, target)
+        response = {"target": target, "writer": {"state": task["state"], "active": active(task), "sha256": snap.descriptor["sha256"]}}
+        if observe_host_event:
+            response["run"] = task_pool.host_event_basis(snap, task)
+        phase = "writer"
+        try:
+            if (task["task_type"] != "writer" or task["workflow_level"] not in {"Light", "Full"}
+                    or cli.is_standalone_prototype(snap.source) or task.get("surface_kind") == "design_ui"
+                    or task.get("withdrawal") or task["state"] not in {"RUNNING", "BUILD_VERIFIED"}
+                    or task.get("agent_ref", {}).get("host") != host):
+                raise TaskGraphError("requires the current original native-bound implementation Writer")
+            claim = task_pool._original_claim(entries, target, None, action="Writer completion")
+            if claim["previous_sha256"] != task.get("claim_basis_sha256") or claim["prior_state"] != task.get("claim_prior_state"):
+                raise TaskGraphError("Writer completion requires the original claim and current bound identity")
+            payload = cli.pack_snapshot(snap.source) if "task" in snap.source else snap.source
+            task_intent.check_delivery(payload, task)
+            if (not set(task["gates"]) <= snap.approved_gates or task.get("solution_decisions")
+                    and not solutions.filter_ready(original, [task], [task["id"]])):
+                raise TaskGraphError("Writer completion requires current applicable approvals")
+            identity = _delivery_identity(root, pm_id, target, task)
+            replay = task["state"] == "BUILD_VERIFIED"
+            failure = _read_failure(index, identity) if observe_host_event and not replay else None
+            ceiling = expected == snap.descriptor["sha256"]
+            if replay:
+                # 正式原件已回写且含同一条证据，才允许使用先前核验的宿主结果恢复。
+                # 旧 SHA 只能重放本次已提交结果，不能覆盖后来的原件或授权。
+                sealed = _read_seal(index, identity)
+                if sealed["entry"] not in task["acceptance_evidence"]:
+                    raise TaskGraphError("current BUILD_VERIFIED lacks this registered Writer completion receipt")
+                if verification is not None and verification != sealed["verification"]:
+                    raise TaskGraphError("different verification was already accepted for this Writer delivery")
+                if not ceiling and expected != sealed["previous_sha256"] and expected != sealed["writer_sha256"]:
+                    raise TaskGraphError("record fingerprint changed; inspect the registered original")
+                ceiling |= snap.descriptor["sha256"] == sealed["writer_sha256"]
+                verification = sealed["verification"]
+                if host == "claude":
+                    task_pool.check_claude_delivery_replay(root, pm_id, index, data, target, task, "writer", verification["sha256"])
+                elif observe_host_event and (codex_rollout is not None or agy_inbox is not None):
+                    execution = Path(snap.descriptor["execution_roots"][task["id"]])
+                    _native(root, pm_id, index, data, target, task, execution, host, verification, codex_rollout, agy_inbox)
+                response["writer"].update(evidence=verification, registered=True)
+                phase = "qa"
+            else:
+                if not ceiling:
+                    raise TaskGraphError("record fingerprint changed; inspect the registered original")
+                if task.get("agent_retired"):
+                    raise TaskGraphError("await this active Writer's original verification receipt")
+                if verification is None:
+                    if failure is None:
+                        raise native.NativeResultPending("await this active Writer's original verification receipt")
+                    verification = failure["verification"]
+            evidence = _verification(root, original, snap, task, identity, verification, handoff, replay=replay,
+                                     allow_failure=observe_host_event and not replay)
+            if not replay:
+                execution = Path(snap.descriptor["execution_roots"][task["id"]])
+                same_failure = failure is not None and failure["verification"] == verification
+                if same_failure and codex_rollout is None and agy_inbox is None:
+                    if host == "claude":
+                        task_pool.check_claude_delivery_replay(root, pm_id, index, data, target, task, "writer",
+                                                               verification["sha256"])
+                    native_result = failure["native"]
+                else:
+                    native_result = _native(root, pm_id, index, data, target, task, execution, host, verification,
+                                            codex_rollout, agy_inbox)
+                if failure is not None and not same_failure:
+                    run_field = {"codex": "turn_id", "claude": "batch_id", "antigravity": "source"}[host]
+                    if failure["native"].get(run_field) == native_result.get(run_field):
+                        raise TaskGraphError("current native Writer run conflicts with its recorded verification failure")
+                if failures := evidence.get("failures"):
+                    if not same_failure:
+                        _record_failure(root, original, snap, index, identity, verification, native_result)
+                    else:
+                        native_result = failure["native"]
+                    response["writer"].update(status="failed", reason="writer_verification_failed", failures=failures,
+                                              evidence=verification, native=native_result, next_action="review_writer_failure")
+                    return {**response, "record_sha256": snap.descriptor["sha256"]}
+                entry = BUILD_PREFIX + _encoded({**evidence, "native_result": native_result}).decode("utf-8").rstrip("\n")
+                operation = {"set": {"state": "BUILD_VERIFIED"}, "append": {"acceptance_evidence": [entry]}}
+                if task.get("task_revision") is not None:
+                    operation["revision_result"] = {"revision": task["task_revision"], "agent_ref": task["agent_ref"],
+                                                    "source": verification["path"]}
+
+                def prepare(new_sha):
+                    # 私有准备回执先于原件 CAS。原件若未更新，此准备不构成结算。
+                    task_pool._save(_seal_path(index, identity), {"identity": identity, "entry": entry,
+                        "verification": verification, "previous_sha256": expected, "writer_sha256": new_sha})
+
+                updated = _update(root, snap, task, operation, prepare=prepare)
+                snap, task = _read(root, entries, target)
+                if (not updated["updated"] or snap.descriptor["sha256"] != updated["sha256"]
+                        or task["state"] != "BUILD_VERIFIED" or entry not in task["acceptance_evidence"]):
+                    raise TaskGraphError("Writer completion requires readback of the committed original")
+                response["writer"].update(registered=True, state=task["state"], active=active(task),
+                                          sha256=snap.descriptor["sha256"], evidence=verification)
+                phase = "qa"
+            response["qa"] = _qa_phase(root, data, snap, task, scope=scope, wanted=standards,
+                                       capacity=capacity, handoff=handoff, ceiling=ceiling, files=evidence["files"],
+                                       observe_host_event=observe_host_event)
+        except STAGE_ERRORS as exc:
+            waiting = not observe_host_event or isinstance(exc, native.NativeResultPending)
+            response.setdefault(phase, {}).update(status="waiting" if waiting else "blocked", reason=str(exc),
+                                                  next_action="recheck_current_" + phase + "_evidence")
+        current_sha = records.digest(records.read_record(original, root=root))
+        if current_sha != response["writer"]["sha256"]:
+            current, observed = _read(root, entries, target)
+            current_sha = current.descriptor["sha256"]
+            response["writer"].update(state=observed["state"], active=active(observed), sha256=current_sha)
+            if observed["state"] != "BUILD_VERIFIED":
+                response["writer"].pop("registered", None)
+                response["writer"].pop("evidence", None)
+        qa = response.get("qa", {})
+        if (qa.get("status") == "ready" and qa["target"]["record"] == target["record"]
+                and qa["record_sha256"] != current_sha):
+            response["qa"] = {"status": "waiting", "reason": "original_changed_after_qa_export",
+                              "next_action": "recheck_current_qa_evidence"}
+        response["record_sha256"] = current_sha
+        return response
