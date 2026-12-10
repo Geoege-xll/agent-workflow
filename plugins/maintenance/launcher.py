@@ -19,6 +19,8 @@ from component_store import (ComponentError, PRODUCT, descriptor, installed, ins
                              physical, prepare, private_directory, storage_parent)
 from lib.runtime.platform_fs import user_storage_root
 
+BUILTIN_ROLE_NAME = re.compile(r"xy-[a-z][a-z0-9-]{0,63}")
+
 
 class InputError(Exception):
     pass
@@ -115,9 +117,30 @@ def receipt(args, data, code, state="unavailable"):
             "diagnostics": [code]}
 
 
-def role_upgrade_inspection(value):
+def project_definition_paths(value, project):
+    """只投影明确项目或其祖先下的原生角色路径。"""
+    if project is None or not isinstance(value, list) or not 1 <= len(value) <= 512:
+        raise ValueError
+    for entry in value:
+        if (not isinstance(entry, str) or not 1 <= len(entry) <= 4096
+                or any(ord(char) < 32 or ord(char) == 127 for char in entry)):
+            raise ValueError
+        path = Path(entry)
+        if (not path.is_absolute() or str(path) != entry or ".." in path.parts
+                or path.parent.parts[-2:] != (".codex", "agents") or not path.name.endswith(".toml")
+                or not project.is_relative_to(path.parents[2])):
+            raise ValueError
+    return value
+
+
+def project_definition_omission(value, project):
+    if project is None or type(value) is not int or not 1 <= value <= 512:
+        raise ValueError
+    return value
+
+
+def role_upgrade_inspection(value, project):
     version = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?"
-    role = r"xy-[a-z][a-z0-9-]{0,63}"
     reasons = {"missing_definition", "ambiguous_definition", "project_definition", "unmanaged_definition",
                "read_only_definition", "current_definition", "untrusted_origin", "unknown_managed_template",
                "definition_format_unsupported", "rebind_available"}
@@ -128,12 +151,18 @@ def role_upgrade_inspection(value):
         raise ValueError
     definitions = []
     for row in value["definitions"]:
-        if (not isinstance(row, dict) or not re.fullmatch(role, row.get("role", ""))
+        if (not isinstance(row, dict) or not BUILTIN_ROLE_NAME.fullmatch(row.get("role", ""))
                 or row.get("reason") not in reasons or ("previous_version" in row
                 and not re.fullmatch(version, row["previous_version"])) or ("previous_source" in row
                 and row["previous_source"] not in {"same_path", "present", "missing", "unreadable"})):
             raise ValueError
-        definitions.append({key: row[key] for key in ("role", "reason", "previous_version", "previous_source") if key in row})
+        definition = {key: row[key] for key in ("role", "reason", "previous_version", "previous_source") if key in row}
+        if "project_definitions" in row:
+            definition["project_definitions"] = project_definition_paths(row["project_definitions"], project)
+        if "project_definitions_omitted" in row:
+            definition["project_definitions_omitted"] = project_definition_omission(
+                row["project_definitions_omitted"], project)
+        definitions.append(definition)
     return {"package_version": value["package_version"], "package_sha256": value["package_sha256"],
             "definitions": definitions, "runtime_verified": False}
 
@@ -165,8 +194,7 @@ def safe_response(raw, args, data):
             raise ValueError
         response = {key: value.get(key) for key in expected}
         if "native_preparation" in value:
-            # 计数来自独立组件；只带出已知字段，严格拒绝布尔冒充整数、
-            # 负数、正文及来源路径，未来新增私有字段也不会被整个字典透传。
+            # 只投影已知计数及当前项目的同名角色诊断。
             preparation = value["native_preparation"]
             if not isinstance(preparation, dict) or type(preparation.get("supported")) is not bool:
                 raise ValueError
@@ -184,6 +212,15 @@ def safe_response(raw, args, data):
                     if type(preparation[key]) is not int or preparation[key] < 0:
                         raise ValueError
                     safe[key] = preparation[key]
+            for key, validate in (("project_role_conflicts", project_definition_paths),
+                                  ("project_role_conflicts_omitted", project_definition_omission)):
+                if key not in preparation:
+                    continue
+                conflicts = preparation[key]
+                if (args.host != "codex" or not isinstance(conflicts, dict) or len(conflicts) > 64
+                        or any(not BUILTIN_ROLE_NAME.fullmatch(role) for role in conflicts)):
+                    raise ValueError
+                safe[key] = {role: validate(item, args.project) for role, item in conflicts.items()}
             response["native_preparation"] = safe
         if "native_rebind" in value:
             summary = value["native_rebind"]
@@ -191,16 +228,16 @@ def safe_response(raw, args, data):
                     or summary.get("status") not in ({"preview"} if args.confirm is None else {"applied", "unchanged"})
                     or not isinstance(summary.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", summary["revision"])
                     or not isinstance(summary.get("roles"), list) or len(summary["roles"]) > 64
-                    or any(not isinstance(role, str) or not re.fullmatch(r"xy-[a-z][a-z0-9-]{0,63}", role)
+                    or any(not isinstance(role, str) or not BUILTIN_ROLE_NAME.fullmatch(role)
                            for role in summary["roles"])):
                 raise ValueError
             response["native_rebind"] = {key: summary[key] for key in ("status", "revision", "roles")}
             if "inspection" in summary:
-                response["native_rebind"]["inspection"] = role_upgrade_inspection(summary["inspection"])
+                response["native_rebind"]["inspection"] = role_upgrade_inspection(summary["inspection"], args.project)
         if "native_role_upgrade" in value:
             if args.action != "doctor" or args.host != "codex":
                 raise ValueError
-            response["native_role_upgrade"] = role_upgrade_inspection(value["native_role_upgrade"])
+            response["native_role_upgrade"] = role_upgrade_inspection(value["native_role_upgrade"], args.project)
         return response
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ComponentError("invalid_component_response") from None

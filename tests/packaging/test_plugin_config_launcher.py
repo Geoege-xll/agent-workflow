@@ -301,12 +301,25 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_public_receipt_only_projects_documented_preparation_fields(self):
-        args = launcher.arguments(["open", "--host", "codex"])
+        args = launcher.arguments(["open", "--host", "codex", "--project", str(self.project)])
         response = launcher.receipt(args, self.data, "ready", "ready")
+        conflict = str(self.project / ".codex/agents/legacy-web.toml")
         safe = {"supported": True, "status": "created", "created": 5, "preserved": 0,
-                "project_provided": 2, "runtime_verified": False}
+                "project_provided": 0, "runtime_verified": False, "project_role_conflicts": {"xy-web": [conflict]},
+                "project_role_conflicts_omitted": {"xy-web": 12}}
         response["native_preparation"] = {**safe, "body": "private instructions"}
         self.assertEqual(launcher.safe_response(json.dumps(response), args, self.data)["native_preparation"], safe)
+        for outside in (str(self.home / ".codex/agents/legacy-web.toml"),
+                        str(self.project / ".codex/config.toml"), conflict + "\nprivate"):
+            with self.subTest(outside=outside), self.assertRaises(launcher.ComponentError):
+                response["native_preparation"]["project_role_conflicts"] = {"xy-web": [outside]}
+                launcher.safe_response(json.dumps(response), args, self.data)
+        response["native_preparation"]["project_role_conflicts"] = safe["project_role_conflicts"]
+        for invalid in (0, True, 513):
+            with self.subTest(omitted=invalid), self.assertRaises(launcher.ComponentError):
+                response["native_preparation"]["project_role_conflicts_omitted"] = {"xy-web": invalid}
+                launcher.safe_response(json.dumps(response), args, self.data)
+        response["native_preparation"]["project_role_conflicts_omitted"] = safe["project_role_conflicts_omitted"]
         for invalid in (-1, True, 2.0, "1", None):
             with self.subTest(invalid=invalid), self.assertRaises(launcher.ComponentError):
                 response["native_preparation"]["created"] = invalid
@@ -322,22 +335,27 @@ class PluginConfigLauncherTest(unittest.TestCase):
             receipt["native_rebind"] = {"status": "applied", "revision": revision, "roles": ["xy-backend"],
                 "inspection": {"package_version": "3.1.6", "package_sha256": "a" * 64, "runtime_verified": False,
                     "definitions": [{"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4",
+                                     "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")],
+                                     "project_definitions_omitted": 12,
                                      "previous_source": "missing", "source_path": "private source"}]}}
             return SimpleNamespace(stdout=json.dumps(receipt), stderr="", returncode=0)
         result, code = self.run_launcher("rebind", "--confirm", revision, invoke=confirmed)
         self.assertEqual((code, result["native_rebind"]["roles"]), (0, ["xy-backend"]))
         self.assertEqual(result["native_rebind"]["inspection"]["definitions"], [
-            {"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4", "previous_source": "missing"}])
+            {"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4", "previous_source": "missing",
+             "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")],
+             "project_definitions_omitted": 12}])
         for args in (["rebind", "--confirm", "YES", "--host", "codex"],
                      ["open", "--confirm", revision, "--host", "codex"], ["rebind", "--host", "claude"]):
             with self.subTest(args=args), self.assertRaises(launcher.InputError):
                 launcher.arguments(args)
 
     def test_doctor_preserves_unsupported_definition_reason(self):
-        args = launcher.arguments(["doctor", "--host", "codex"])
+        args = launcher.arguments(["doctor", "--host", "codex", "--project", str(self.project)])
         response = launcher.receipt(args, self.data, "stopped", "stopped")
         row = {"role": "xy-backend", "reason": "definition_format_unsupported",
-               "previous_version": "3.1.4", "previous_source": "missing"}
+               "previous_version": "3.1.4", "previous_source": "missing",
+               "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")]}
         response["native_role_upgrade"] = {"package_version": "3.1.6", "package_sha256": "a" * 64,
                                            "runtime_verified": False, "definitions": [row]}
         inspected = launcher.safe_response(json.dumps(response), args, self.data)

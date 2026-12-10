@@ -307,9 +307,8 @@ class ModelService:
     def prepare_missing_builtins(self, project=None):
         """维护入口 open 专用补缺；普通 context、预览与服务构造绝不触发创建。
 
-        原生模板只落到用户级目录。本次明确项目已提供的同名定义也视为
-        已存在，避免新增用户副本使原单一定义变成优先级未知的重复来源。
-        缺失判定与 guard 共用包含该项目的完整快照，不扫描其他业务项目。
+        补缺以用户级定义为准，项目同名定义单独报告。缺失判定与 guard
+        共用包含该项目的完整快照，不扫描其他业务项目。
         复用现有事务与来源 CAS，不存公开 preview_id，也不修改模型、推理、
         调用偏好、启停或信任设置。
         """
@@ -318,15 +317,19 @@ class ModelService:
             if state.preparation is None:
                 raise ConfigError("显式 Codex 插件来源无法安全验证")
             writes = preparation.missing_plan(state.preparation, state, self.host_roots["codex"])
-            # 回执区分当前明确项目已提供与其他保留项；两者都不修改。计数以
-            # 模板名为单位，完整项目清单同样进入下面唯一计划的 CAS。
-            project_names = {agent.document.name for agent in state.inventory.agents if agent.origin == "project"}
-            project_provided = sum(item.name in project_names for item in state.preparation.candidates)
-            preserved = len(state.preparation.candidates) - len(writes) - project_provided
+            project_conflicts, omitted = preparation.project_role_conflicts(state.preparation, state.inventory)
+            summary = {
+                "created": len(writes),
+                "preserved": len(state.preparation.candidates) - len(writes),
+                "project_provided": 0,  # 兼容现有客户端的计数结构。
+                "project_role_conflicts": project_conflicts,
+                "runtime_verified": False,
+            }
+            if omitted:
+                summary["project_role_conflicts_omitted"] = omitted
             if not writes:
                 # 幂等快路径连 storage 都不调用，避免已存在定义的 mtime 或目录受影响。
-                return {"status": "unchanged", "created": 0, "preserved": preserved,
-                        "project_provided": project_provided, "runtime_verified": False}
+                return {"status": "unchanged", **summary}
             result = self._apply_plan(_Plan(state, writes, time.monotonic(), "native_preparation"))
             if result.get("error_type") == "PermissionError":
                 raise PermissionError("原生定义补齐因目录权限不足被拒绝")
@@ -338,8 +341,7 @@ class ModelService:
             found = {row["source_path"] for row in result["context"]["roles"]}
             if any(str(item.path) not in found or storage.read(item.path).body != item.after for item in writes):
                 raise ConflictError("原生定义补齐后回读不一致")
-            return {"status": "created", "created": len(writes),
-                    "preserved": preserved, "project_provided": project_provided, "runtime_verified": False}
+            return {"status": "created", **summary}
 
     def rebind_builtins(self, project=None, confirm=None):
         """独立命令间使用内容绑定的预览摘要，预览无需服务、状态文件或写权限。"""

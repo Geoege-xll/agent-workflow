@@ -37,7 +37,7 @@ Query using the actual invocation identity. If a generic fresh entry has no nati
 
 Map preferences according to the actual semantics of the current schema. Do not guess fields or assume a matching field name can be passed directly. With `model: inherit`, follow the host and send no model override. Send no effort when it is unconfigured. If the tool cannot express a configured model or effort, identify the field and capability limit and block this dispatch. Do not silently drop a preference or claim it was adopted. Even if the tool accepts the arguments, retain the actual precedence of the complete native definition and the unverified runtime status. Static parsing, directory discovery or an argument receipt cannot establish which model ran.
 
-- **Codex.** For generic spawn, query only `*`. Pass parameters such as `model` or `reasoning_effort` only when the actual tool exposes them and their meaning has been observed. Do not invent missing parameters. Model or effort in a complete native Agent definition may outrank call arguments. Do not promise an override. For a verified named Agent, use its actual native selector and invocation identity, never a task name.
+- **Codex.** Use the verified user-level selector for a named internal role. For a general non-UI `read_only` or `evidence` task whose original explicitly sets `role: default`, query preferences for `--agent default` and pass the native `agent_type: "default"` with the regular pool claim and creation proof. Pass `model` or `reasoning_effort` when the actual tool exposes them. A complete native Agent definition may take precedence over call arguments.
 - **Claude.** Query the actual Agent with the plugin-qualified `subagent_type` discovered by the host. Use only official model aliases at invocation. Editing a full model ID in a native definition follows its existing path. Map effort only when the observed client is >= 2.1.292 and the current Agent schema exposes that capability. Otherwise a configured effort blocks dispatch.
 - **Antigravity.** The full session slugs in `agy models` are not subagent model parameters. The currently verified custom subagent tiers are `inherit/flash/pro`, without independent effort. If the actual `invoke_subagent` argument schema is unverified, generate no override parameters. A configured non-inherit model that cannot be mapped blocks this dispatch.
 
@@ -139,8 +139,8 @@ host tool, its access and schema, and the effective role selector in this sessio
 recorded with the corresponding value. The host decides actual tool permission and attests which
 native role and settings ran.
 
-In Codex, use the observed canonical selector with `--role-definition <absolute-effective-toml>`,
-or use `--selector default` after verifying the [generic route](../../../../codex/references/pm-integration.md#role-selection-before-native-creation).
+In Codex, use the observed canonical selector with `--role-definition <absolute-user-toml>`.
+See the [user-level role preflight](../../../../codex/references/pm-integration.md#role-selection-before-native-creation) for project role conflicts.
 In Claude Code, use the observed plugin-qualified `--selector xy-workflow:<role>`. Pass
 `--native-field model` and the host's `--native-field reasoning_effort` (Codex) or
 `--native-field effort` (Claude) only for fields exposed by the current tool. For configured Claude

@@ -164,7 +164,7 @@ def _initialize_index(root: Path, file: Path, pools: int, data: dict) -> bool:
 
 
 def legacy_index(root: Path, key: str) -> Path:
-    return project_scratch_base(root) / "task-pools" / key / "index.json"
+    return project_scratch_base(root, allow_missing_temp=True) / "task-pools" / key / "index.json"
 
 
 def _required_index(file: Path, scope: dict, *, legacy: bool = False) -> dict:
@@ -428,9 +428,11 @@ def inventories(root: Path, *, issues: list | None = None, pm_key: str | None = 
     """读取原子索引清单；持久槽覆盖旧槽，其他 PM 的旧登记继续受保护。"""
     durable = {}
     project = project_pool(root)
+    scratch = project_scratch_base(root, allow_missing_temp=True)
+    legacy = scratch / "task-pools"
     for directory, open_directory in (
         (project, lambda: state_directory(project, create=False)),
-        (project_scratch_base(root) / "task-pools", lambda: legacy_pools_directory(project_scratch_base(root))),
+        (legacy, lambda: legacy_pools_directory(scratch)),
     ):
         with ExitStack() as stack:
             try:
@@ -463,7 +465,7 @@ def inventories(root: Path, *, issues: list | None = None, pm_key: str | None = 
                         require_private_directory(slot)
                         data = _required_index(file, index_scope(root, key), legacy=directory != project)
                         if directory == project:
-                            _verify_legacy_index(legacy_index(root, key), data)
+                            _verify_legacy_index(legacy / key / "index.json", data)
                             durable[key] = data
                 except (ValueError, OSError, RecursionError) as exc:
                     if issues is None:

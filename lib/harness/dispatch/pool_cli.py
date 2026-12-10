@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "codex-role-preflight":
             from lib.harness.dispatch.host_events import codex_role_preflight
 
-            result = codex_role_preflight(args.pm_id, args.role, args.definition)
+            result = codex_role_preflight(root, args.pm_id, args.role, args.definition)
             if result["status"] == "blocked":
                 print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=sys.stderr)
                 return 2

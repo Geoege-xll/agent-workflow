@@ -24,7 +24,7 @@ from uuid import uuid4
 from lib.runtime.platform_fs import directory_lock
 from lib.harness.task_graph.records import record_path
 from tests.harness.integration.test_conversation_scope import project_files
-from tests.harness.dispatch.test_dispatch_admission import plugin_helper
+from tests.harness.dispatch.test_dispatch_admission import codex_user_role_fixture, plugin_helper
 from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.harness.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
@@ -82,9 +82,11 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
         self.agy_pm = "antigravity:" + str(uuid4())
         self.pm_ids = {"antigravity": self.agy_pm, "codex": "codex:main-session", "claude": "claude:main-session"}
+        self.codex_roles = codex_user_role_fixture(self.plugins["codex"], self.workspace / ".codex/agents")
 
     def invoke(self, host, helper, *args, value=None, code=0):
-        command = plugin_helper(self.plugins[host], self.project, helper)
+        command = plugin_helper(self.plugins[host], self.project, helper,
+                                codex_roles=self.codex_roles if host == "codex" and helper == POOL else None)
         result = subprocess.run(
             [*command, *map(str, args)], cwd=self.workspace, env=self.env,
             input=json.dumps(value, ensure_ascii=False) if value is not None else None,
@@ -107,9 +109,10 @@ class PackagedTaskPoolTest(unittest.TestCase):
         script = """
 import sys
 from pathlib import Path
-plugin, mode, native_root, *args = sys.argv[1:]
+plugin, mode, native_root, codex_roles, *args = sys.argv[1:]
 sys.path.insert(0, plugin)
-from lib.harness.dispatch import pool_cli
+from lib.harness.dispatch import host_events, pool_cli
+host_events._codex_user_role_directory = lambda: Path(codex_roles)
 if mode == "legacy-claim":
     from lib.hosts.dispatch_contract import DEFAULT_DISPATCH
     pool_cli.dispatch_policy = lambda pm_id: DEFAULT_DISPATCH
@@ -124,7 +127,6 @@ elif mode in {"fixture-preferences", "fixture-interrupted-preparation"}:
             raise OSError("fixture interrupted authoritative publication")
         records.publish = interrupt_publish
 else:
-    from lib.harness.dispatch import host_events
     host_events.native._codex_sessions = lambda: Path(native_root)
     host_events._claude_projects = lambda: Path(native_root)
 raise SystemExit(pool_cli.main(args))
@@ -135,7 +137,8 @@ raise SystemExit(pool_cli.main(args))
             mode = "fixture-interrupted-preparation" if interrupt_publication else "fixture-preferences"
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", script, str(plugin), mode,
-             str(native_root or ""), *map(str, args)], cwd=self.project, capture_output=True, text=True, timeout=45,
+             str(native_root or ""), str(self.codex_roles), *map(str, args)],
+            cwd=self.project, capture_output=True, text=True, timeout=45,
             env={**self.env, "AGENT_WORKFLOW_PLUGIN_ROOT": str(plugin)},
         )
         self.assertEqual(code, result.returncode, result.stdout + result.stderr)
@@ -178,7 +181,7 @@ raise SystemExit(pool_cli.main(args))
         return self.pool(host, "claim", *target, code=code)
 
     def creation(self, host, claim, role, *, refusal=False, code=0, native_options=None, marker=None,
-                 startup_acknowledgment=None):
+                 startup_acknowledgment=None, startup_role=None):
         pm = self.pm_ids[host]
         fields = ("--root", self.project, "--pm-id", pm, "--claim-sha256", claim["previous_sha256"],
                   *(item for key, value in claim["target"].items() for item in ("--" + key.replace("_", "-"), value)))
@@ -193,7 +196,8 @@ raise SystemExit(pool_cli.main(args))
 
             name = json.loads(rows[1]["payload"]["arguments"])["task_name"]
             _, activity = codex_startup_fixture(log.parent, owner=pm.split(":", 1)[1], workspace=self.project,
-                                                agent="/root/" + name, acknowledgment=startup_acknowledgment, role=role)
+                                                agent="/root/" + name, acknowledgment=startup_acknowledgment,
+                                                role=startup_role or role)
             rows.insert(2, activity)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -247,11 +251,7 @@ raise SystemExit(pool_cli.main(args))
                  "--selector", selector, "--sources-sha256", source_sha or digest(package / "sources.json"),
                  "--native-access", access, *capacity)
         if host == "codex" and selector != "default":
-            definition = self.workspace / "xy-backend.toml"
-            if not definition.exists():
-                template = package / "native-agent-templates/codex/xy-backend.toml"
-                definition.write_bytes(template.read_bytes())
-            flags += ("--role-definition", definition)
+            flags += ("--role-definition", self.codex_roles / f"{task['role']}.toml")
         return flags
 
     def prepare_writer(self, host, flags, *options, code=0):
@@ -453,6 +453,11 @@ raise SystemExit(pool_cli.main(args))
         stale = self.prepare_writer(host, flags, "--register", code=2)
         self.assertEqual("codex_role_definition_mismatch", stale["reason"])
         self.assertFalse(self.pool(host, "view")["registered_records"])
+        definition.write_bytes((self.plugins[host] / "native-agent-templates/codex/xy-backend.toml").read_bytes())
+        generic = self.prepare_writer_flags(host, record, selector="default")
+        rejected = self.prepare_writer(host, generic, "--register", code=2)
+        self.assertIn("named definition from the user role directory", rejected["reason"])
+        self.assertFalse(self.pool(host, "view")["registered_records"])
 
         decision = {"id": "refund", "content": "Refund the original payment method."}
         value = json.loads(before)
@@ -461,8 +466,8 @@ raise SystemExit(pool_cli.main(args))
         task["gates"].extend(decision_gates(task).values())
         record.write_text(json.dumps(value), encoding="utf-8")
         pending = record.read_bytes()
-        generic = self.prepare_writer_flags(host, record, selector="default")
-        unapproved = self.prepare_writer(host, generic, "--register", code=2)
+        named = self.prepare_writer_flags(host, record)
+        unapproved = self.prepare_writer(host, named, "--register", code=2)
         self.assertIn("current approvals before registration", unapproved["reason"])
         self.assertFalse(self.pool(host, "view")["registered_records"])
         self.assertEqual(pending, record.read_bytes())
@@ -472,16 +477,228 @@ raise SystemExit(pool_cli.main(args))
         approved = record.read_bytes()
 
         capacity = (*CAPACITY[:-1], "0")
-        generic = self.prepare_writer_flags(host, record, selector="default", capacity=capacity)
-        parked = self.prepare_writer(host, generic, "--register", code=2)
+        named = self.prepare_writer_flags(host, record, capacity=capacity)
+        parked = self.prepare_writer(host, named, "--register", code=2)
         self.assertIn("thread_capacity", parked["admission_reasons"])
         self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
         self.assertEqual(approved, record.read_bytes())
-        generic = self.prepare_writer_flags(host, record, selector="default")
-        prepared = self.prepare_writer(host, generic)
-        self.assertEqual("default", prepared["native_arguments"]["agent_type"])
+        named = self.prepare_writer_flags(host, record)
+        prepared = self.prepare_writer(host, named)
+        self.assertEqual("xy-backend", prepared["native_arguments"]["agent_type"])
         self.assertTrue(any(gate.startswith("solution_approved:refund@")
                             for gate in json.loads(Path(prepared["task_pack"]["path"]).read_bytes())["approved_gates"]))
+
+    def test_codex_project_definition_cannot_claim_or_replace_a_user_role(self):
+        host = "codex"
+        original = self.register(host, "role-scope", "User-level role", pending_registration=True)
+        initial = original.read_bytes()
+        flags = self.prepare_writer_flags(host, original)
+        shadow = self.project / ".codex/agents/old-filename.toml"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_bytes((self.codex_roles / "xy-backend.toml").read_bytes())
+        outside = self.prepare_writer(host, (*flags[:-1], shadow), "--register", code=2)
+        self.assertEqual(("preflight", "codex_role_requires_user_definition"),
+                         (outside["phase"], outside["reason"]))
+        for action in ("prepare", "claim"):
+            if action == "prepare":
+                result = self.prepare_writer(host, flags, "--register", code=2)
+                issue = result["reason"]
+            else:
+                task = task_in(original)
+                result = self.pool(host, "claim", "--register", "--record", original,
+                                   "--expect-sha256", digest(original), "--task-id", task["id"],
+                                   "--request-id", task["request_id"], *CAPACITY, code=2)
+                issue = result["error"]
+            self.assertIn(str(shadow), issue)
+            self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+            self.assertEqual(initial, original.read_bytes())
+
+        retained = self.project / ".codex/retained-project-role.toml"
+        shadow.rename(retained)
+        config = self.project / ".codex/config.toml"
+        config.write_text('[agents.xy-backend]\nconfig_file = "retained.toml"\n', encoding="utf-8")
+        self.assertIn(str(config), self.prepare_writer(host, flags, code=2)["reason"])
+        config.write_text('[agents.old_backend]\nconfig_file = "retained-project-role.toml"\n', encoding="utf-8")
+        issue = self.prepare_writer(host, flags, code=2)["reason"]
+        self.assertIn(str(config), issue)
+        self.assertIn(str(retained), issue)
+        retained.write_bytes(retained.read_bytes().replace(b'name = "xy-backend"', b'name = "custom-backend"'))
+
+        user = self.codex_roles / "xy-backend.toml"
+        user.rename(self.workspace / "retained-user-role.toml")
+        self.assertEqual("codex_role_definition_mismatch", self.prepare_writer(host, flags, code=2)["reason"])
+        (self.workspace / "retained-user-role.toml").rename(user)
+        duplicate = self.codex_roles / "superseded-user-role.toml"
+        duplicate.write_bytes(user.read_bytes())
+        self.assertIn(str(duplicate), self.prepare_writer(host, flags, code=2)["reason"])
+        duplicate.write_bytes(user.read_bytes().replace(b'name = "xy-backend"', b'name = " xy-backend "'))
+        self.assertIn(str(duplicate), self.prepare_writer(host, flags, code=2)["reason"])
+        user_config = self.codex_roles.parent / "config.toml"
+        duplicate.rename(user_config.parent / "retained-duplicate-user-role.toml")
+        user_config.write_text('[agents.xy-backend]\nconfig_file = "retained-duplicate-user-role.toml"\n',
+                               encoding="utf-8")
+        self.assertIn(str(user_config), self.prepare_writer(host, flags, code=2)["reason"])
+        user_config.write_text('[agents.old_backend]\nconfig_file = "retained-duplicate-user-role.toml"\n',
+                               encoding="utf-8")
+        issue = self.prepare_writer(host, flags, code=2)["reason"]
+        self.assertIn(str(user_config), issue)
+        self.assertIn("retained-duplicate-user-role.toml", issue)
+        user_config.rename(self.workspace / "retained-user-config.toml")
+        prepared = self.prepare_writer(host, flags)
+        self.assertEqual("xy-backend", prepared["native_arguments"]["agent_type"])
+        self.assertEqual(1, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+
+    def test_codex_binding_rechecks_a_role_added_to_the_claimed_worktree(self):
+        from lib.delivery.worktree_cli import git, head
+
+        host = "codex"
+        self.pm_ids[host] = host + ":" + str(uuid4())
+        git(self.project, "init", "-q", "-b", "main")
+        git(self.project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-qm", "role scope fixture")
+        base = head(self.project)
+        worktree = self.workspace / "writer-worktree"
+        git(self.project, "worktree", "add", "--detach", "-q", str(worktree), base)
+        integration = self.workspace / "integration-worktree"
+        git(self.project, "worktree", "add", "--detach", "-q", str(integration), base)
+        original = self.register(host, "worktree-role", "Worktree role", pending_registration=True)
+        graph_value = json.loads(original.read_bytes())
+        graph_value["tasks"][0]["execution_workspace"] = {
+            "root": str(worktree), "base_revision": base, "head_revision": None,
+        }
+        graph_value["worktree_integrations"] = {"worktree-role": {
+            "root": str(integration), "target_branch": "main", "target_base": base,
+            "head_revision": None, "verification": [],
+        }}
+        original.write_text(json.dumps(graph_value))
+        self.pool(host, "register", "--record", original, "--expect-sha256", digest(original))
+        claim = self.claim(host, self.locate(host, "Worktree role"))
+        original_sha = digest(original)
+        shadow = worktree / ".codex/agents/xy-backend.toml"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_bytes((self.codex_roles / "xy-backend.toml").read_bytes())
+        blocked = self.creation(host, claim, "xy-backend")
+        self.assertEqual("blocked", blocked["status"])
+        self.assertIn(str(shadow), blocked["reason"])
+        self.assertEqual(original_sha, digest(original))
+        retained = worktree / ".codex/retained-worktree-role.toml"
+        shadow.rename(retained)
+        config = retained.parent / "config.toml"
+        config.write_text('[agents.old_backend]\nconfig_file = "retained-worktree-role.toml"\n', encoding="utf-8")
+        blocked = self.creation(host, claim, "xy-backend")
+        self.assertEqual("blocked", blocked["status"])
+        self.assertIn(str(config), blocked["reason"])
+        self.assertEqual(original_sha, digest(original))
+        config.rename(self.workspace / "retained-worktree-config.toml")
+        self.assertEqual("bound", self.creation(host, claim, "xy-backend")["status"])
+
+    def test_codex_default_binds_only_an_explicit_general_task_and_native_selector(self):
+        host = "codex"
+        for task_type, light in (("read_only", True), ("evidence", False)):
+            with self.subTest(task_type=task_type, light=light):
+                self.pm_ids[host] = host + ":" + str(uuid4())
+                request = f"default-{task_type}"
+                original = self.register(host, request, request, light=light, pending_registration=True)
+                graph_value = json.loads(original.read_bytes())
+                task = graph_value["task"] if light else graph_value["tasks"][0]
+                task.update(role="default", task_type=task_type, verification_commands=[])
+                original.write_text(json.dumps(graph_value), encoding="utf-8")
+                self.pool(host, "register", "--record", original, "--expect-sha256", digest(original))
+                row = self.locate(host, request)
+
+                shadow = self.project / ".codex/agents/old-default.toml"
+                shadow.parent.mkdir(parents=True, exist_ok=True)
+                shadow.write_text('name = " default "\n', encoding="utf-8")
+                self.assertIn(str(shadow), self.claim(host, row, code=2)["error"])
+                self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+                self.assertEqual(row["sha256"], digest(original))
+                shadow.rename(self.workspace / f"retained-{request}.toml")
+
+                claim = self.claim(host, row)
+                initial = digest(original)
+                waiting = self.invoke(host, POOL, "host-event", "creation", "--root", self.project,
+                                      "--pm-id", self.pm_ids[host], "--record", original,
+                                      "--request-id", request, "--task-id", row["task_id"],
+                                      "--claim-sha256", claim["previous_sha256"])
+                self.assertEqual({"agent_type": "default", "fork_turns": "none", "task_name": "fixture_api"},
+                                 waiting["native_arguments"])
+                implicit = self.creation(host, claim, "default", native_options={"agent_type": None})
+                self.assertEqual("blocked", implicit["status"])
+                self.assertIn("explicit", implicit["reason"])
+                wrong = self.creation(host, claim, "xy-backend")
+                self.assertEqual("blocked", wrong["status"])
+                self.assertIn("different role", wrong["reason"])
+                wrong_refusal = self.creation(host, claim, "xy-backend", refusal=True)
+                self.assertEqual("blocked", wrong_refusal["status"])
+                self.assertIn("different role", wrong_refusal["reason"])
+                wrong_child = self.creation(host, claim, "default", native_options={"task_name": "fixture_api"},
+                                            startup_acknowledgment=waiting["startup_acknowledgment"], startup_role="xy-backend")
+                self.assertEqual("blocked", wrong_child["status"])
+                self.assertIn("startup child used a different native role", wrong_child["reason"])
+                self.assertEqual(initial, digest(original))
+
+                user_config = self.codex_roles.parent / "config.toml"
+                user_config.write_text('[agents.default]\ndescription = "Old override"\n', encoding="utf-8")
+                blocked = self.creation(host, claim, "default")
+                self.assertEqual("blocked", blocked["status"])
+                self.assertIn(f"codex_user_role_conflict: {user_config}", blocked["reason"])
+                self.assertNotIn("agent_ref", task_in(original))
+                self.assertEqual(1, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+                user_config.rename(self.workspace / f"retained-{request}-config.toml")
+                bound = self.creation(host, claim, "default")
+                self.assertEqual("bound", bound["status"])
+                reference = bound["agent_ref"]
+                self.assertEqual(reference, task_in(original)["agent_ref"])
+
+                accepted = self.workspace / f"accepted-{request}.json"
+                selector = () if light else ("--task-id", row["task_id"])
+                self.invoke(host, GRAPH, "task", "--input", original, *selector, "--output", accepted,
+                            "--expect-sha256", "missing")
+                exported = task_in(accepted)
+                self.assertEqual(("default", reference), (exported["role"], exported["agent_ref"]))
+                self.assertNotIn("native_creation_host", exported)
+                pack_sha = digest(accepted)
+                result = self.workspace / f"result-{request}.log"
+                result.write_text("Synthetic completion fixture for the bound default task\n", encoding="utf-8")
+                evidence = {"path": str(result), "sha256": digest(result)}
+                settlement = {"schema_version": 1, "agent_ref": reference, "verification": [],
+                              "task_pack": {"path": str(accepted), "sha256": pack_sha},
+                              "completion": {"state": "completed", "agent_ref": reference,
+                                             "task_pack_sha256": pack_sha, "evidence": evidence},
+                              "result": {"task_pack_sha256": pack_sha, "evidence": [evidence]}}
+                outcome = self.update(host, row, {"settle": settlement}, expected=bound["sha256"])
+                self.assertTrue(outcome["updated"])
+                self.assertEqual("RESULT_VERIFIED", task_in(original)["state"])
+                self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["active_subagents"])
+
+    def test_default_cannot_replace_a_specialty_or_use_another_host(self):
+        cases = (("codex", "writer", None), ("codex", "qa", None),
+                 ("codex", "read_only", ["ui", "accessibility"]), ("claude", "evidence", None))
+        for host, task_type, surfaces in cases:
+            with self.subTest(host=host, task_type=task_type, surfaces=surfaces):
+                request = f"invalid-default-{task_type}"
+                original = self.register(host, request, request, pending_registration=True)
+                graph_value = json.loads(original.read_bytes())
+                task = graph_value["tasks"][0]
+                task.update(role="default", task_type=task_type)
+                if surfaces is not None:
+                    task["audit_surfaces"] = surfaces
+                original.write_text(json.dumps(graph_value), encoding="utf-8")
+                arguments = ("--record", original, "--expect-sha256", digest(original))
+                if host == "codex":
+                    rejected = self.pool(host, "register", *arguments, code=2)
+                    self.assertIn("Codex default requires", rejected["error"])
+                else:
+                    self.pool(host, "register", *arguments)
+                    self.assertIn("verified Codex package", self.claim(host, self.locate(host, request), code=2)["error"])
+                    self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+
+        original = self.register("codex", "legacy-default", "Legacy default", pending_registration=True)
+        graph_value = json.loads(original.read_bytes())
+        graph_value["tasks"][0].update(role="default", task_type="evidence", state="RUNNING", owned_paths=[])
+        original.write_text(json.dumps(graph_value), encoding="utf-8")
+        rejected = self.pool("codex", "register", "--record", original, "--expect-sha256", digest(original), code=2)
+        self.assertIn("requires its verified Codex claim", rejected["error"])
 
     def test_current_codex_and_claude_creations_require_original_pool_and_native_proof(self):
         for host in ("codex", "claude"):

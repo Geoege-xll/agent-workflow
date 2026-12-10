@@ -303,7 +303,8 @@ class HostEventsTest(unittest.TestCase):
                   "sources_sha256": source["manifest_sha256"], "role_definition_sha256": digests[template],
                   "native_arguments": {"agent_type": "xy-backend", "fork_turns": "none"}}
         task_pool.register(fixture.root, fixture.pm, str(fixture.original), fixture.sha, None)
-        with patch.object(task_pool, "_codex_worker_source", return_value=source):
+        with (patch.object(task_pool, "_codex_worker_source", return_value=source),
+              patch.object(host_events, "require_codex_user_role", return_value={"definition_sha256": digests[template]})):
             claim = task_pool.operate(fixture.root, fixture.pm, "claim", CAPACITY, target=fixture.target,
                                       expected=fixture.sha, policy=ManagedCreationDispatch("codex"), writer_launch=launch)
         flags = self.creation_flags(claim)
@@ -458,13 +459,14 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual(original_parent, parent.read_bytes())
         # 新领取使用新的 CAS 基线，旧 proof、源封印与终态可继续审计而不会核销新领取。
         archive.write_bytes(b"{}")
-        with self.assertRaises(ValueError):
+        with patch.object(host_events, "require_codex_user_role"), self.assertRaises(ValueError):
             task_pool.operate(fixture.root, fixture.pm, "claim", CAPACITY, target=fixture.target,
                               expected=fixture.sha, policy=ManagedCreationDispatch("codex"))
         archive.write_bytes(archive_bytes)
         new_source = {"root": str(fixture.root.parent / "new-candidate"), "manifest_sha256": "2" * 64}
-        with patch.object(pool_cli, "dispatch_policy", return_value=ManagedCreationDispatch("codex")), \
-                patch.object(task_pool, "_codex_worker_source", return_value=new_source):
+        with (patch.object(pool_cli, "dispatch_policy", return_value=ManagedCreationDispatch("codex")),
+              patch.object(task_pool, "_codex_worker_source", return_value=new_source),
+              patch.object(host_events, "require_codex_user_role")):
             next_claim = self.claim(fixture)
         self.assertNotEqual(claim["previous_sha256"], next_claim["previous_sha256"])
         self.assertNotEqual(old_seal, seal.read_bytes())
@@ -827,8 +829,9 @@ class HostEventsTest(unittest.TestCase):
         fixture = self.unbound()
 
         task_pool.register(fixture.root, fixture.pm, str(fixture.original), fixture.sha, None)
-        claim = task_pool.operate(fixture.root, fixture.pm, "claim", CAPACITY, target=fixture.target,
-                                  expected=fixture.sha, policy=ManagedCreationDispatch("codex"))
+        with patch.object(host_events, "require_codex_user_role"):
+            claim = task_pool.operate(fixture.root, fixture.pm, "claim", CAPACITY, target=fixture.target,
+                                      expected=fixture.sha, policy=ManagedCreationDispatch("codex"))
         self.assertEqual("codex", fixture.writer()["native_creation_host"])
         self.assertEqual({"schema_version", "status", "target", "prior_state", "previous_sha256", "claimed_sha256"},
                          set(claim))
@@ -892,36 +895,19 @@ class HostEventsTest(unittest.TestCase):
                     bound = invoke(legacy, "bind", "--receipt", saved["path"], "--host", host, "--agent-id", legacy.agent)
                 self.assertEqual("bound", bound["status"])
 
-    def test_codex_default_creation_needs_the_original_canonical_worker_source(self):
-        missing = self.unbound()
-        claim = self.creation_flags(self.claim(missing, register=True))
-        marker = self.call(missing, ["host-event", "creation"], *claim)["dispatch_marker"]
-        start = missing.sha
-        wrong_named = self.codex_creation(missing, marker, role="xy-web")
-        mismatch = self.call(missing, ["host-event", "creation"], *claim, *wrong_named)
-        self.assertIn("different role", mismatch["reason"])
-        generic = self.codex_creation(missing, marker, role=None)
-        blocked = self.call(missing, ["host-event", "creation"], *claim, *generic)
-        self.assertIn("original verified Codex role source", blocked["reason"])
-        self.assertEqual(start, missing.sha)
-
-        for selector in ("default", None):
-            with self.subTest(selector=selector):
-                fixture = self.unbound()
-                source = {"root": str(fixture.root.parent), "version": "fixture", "manifest_sha256": "1" * 64}
-                with patch.object(task_pool, "_codex_worker_source", return_value=source):
-                    flags = self.creation_flags(self.claim(fixture, register=True))
-                    marker = self.call(fixture, ["host-event", "creation"], *flags)["dispatch_marker"]
-                    generic = self.codex_creation(fixture, marker, role=selector)
-                    different = {**source, "manifest_sha256": "2" * 64}
-                    before = fixture.sha
-                    with patch.object(task_pool, "_codex_worker_source", return_value=different):
-                        corrupted = self.call(fixture, ["host-event", "creation"], *flags, *generic)
-                    self.assertIn("original verified Codex role source", corrupted["reason"])
-                    self.assertEqual(before, fixture.sha)
-                    bound = self.call(fixture, ["host-event", "creation"], *flags, *generic)
-                self.assertEqual(("bound", "default", "xy-backend"),
-                                 (bound["status"], bound["native_creation_evidence"]["selector"], fixture.writer()["role"]))
+    def test_codex_creation_only_accepts_the_original_named_role(self):
+        fixture = self.unbound()
+        claim = self.creation_flags(self.claim(fixture, register=True))
+        marker = self.call(fixture, ["host-event", "creation"], *claim)["dispatch_marker"]
+        start = fixture.sha
+        for role in ("xy-web", "default", None):
+            with self.subTest(role=role):
+                event = self.codex_creation(fixture, marker, role=role)
+                blocked = self.call(fixture, ["host-event", "creation"], *claim, *event)
+                self.assertIn("different role", blocked["reason"])
+                self.assertEqual(start, fixture.sha)
+        event = self.codex_creation(fixture, marker)
+        self.assertEqual("bound", self.call(fixture, ["host-event", "creation"], *claim, *event)["status"])
 
     def test_claude_native_parent_and_role_gate_binding_and_verified_refusal(self):
         fixture = self.unbound()

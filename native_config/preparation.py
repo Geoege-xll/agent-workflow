@@ -26,6 +26,7 @@ _MANAGED_PROJECTION = "codex-managed-role-bootstrap-v1"
 _MANAGED_HEADER = "Codex managed role bootstrap v1: "
 _MANAGED_ROLE_PLACEHOLDER = "__XY_WORKFLOW_CODEX_ROLE__"
 _VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
+_PROJECT_ROLE_PATH_BUDGET = 8 * 1024
 # 已发行 Codex 包 native-agent-templates/codex/index.json 中的原始模板 SHA。
 # 旧缓存已回收时仍能独立认证原生文件中的完整三个受管字段；不能使用文件
 # 自述的“准备时规范来源摘要”代替这张由新组件发行物固定的表。
@@ -331,27 +332,62 @@ def registered_local_rebind(source: Source | None, activation: Activation,
     return RegisteredLocalRebind(cache / markets["stable"] / name, registered.revision)
 
 
+def project_role_conflicts(source, found):
+    """按固定回执预算列出同名项目路径及每个角色省略的条数。"""
+    builtins = {item.name for item in source.candidates}
+    conflicts = {}
+    for agent in found.agents:
+        if agent.origin == "project" and agent.document.name in builtins:
+            conflicts.setdefault(agent.document.name, []).append(str(agent.path))
+    paths_by_role, omitted_by_role = {}, {}
+    remaining = _PROJECT_ROLE_PATH_BUDGET
+    for name, paths in sorted(conflicts.items()):
+        for path in sorted(paths):
+            # 按转义后的字符数计费，给公开回执中的其他结构和诊断留空间。
+            cost = len(json.dumps(path)) + 2
+            if cost > remaining:
+                omitted_by_role[name] = omitted_by_role.get(name, 0) + 1
+                continue
+            paths_by_role.setdefault(name, []).append(path)
+            remaining -= cost
+    return paths_by_role, omitted_by_role
+
+
+def _shared_user_role_directory(found):
+    # Codex 清单先记录用户 agents 目录，再按顺序记录当前项目的各级 agents 目录。
+    user, *projects = found.directories
+    return any(user[0] == project[0] or (len(user) == len(project) == 4 and user[1:3] == project[1:3])
+               for project in projects)
+
+
 def rebind_plan(source, found, host_root, *, registered_local: RegisteredLocalRebind | None = None):
     """挑选唯一用户定义并给出逐角色诊断；旧路径只作为数据。"""
     _require_inventory(source, found)
     local_root = host_root / "plugins/cache" / IDENTITY["marketplaces"]["local"] / IDENTITY["plugin_name"]
+    project_conflicts, omitted = project_role_conflicts(source, found)
+    shared_directory = _shared_user_role_directory(found)
     by_name = {}
     for agent in found.agents:
-        by_name.setdefault(agent.document.name, []).append(agent)
+        if agent.origin == "user":
+            by_name.setdefault(agent.document.name, []).append(agent)
     writes, roles, registered_local_used = [], [], None
     for item in source.candidates:
         agents = by_name.get(item.name, [])
         row = {"role": item.name, "reason": "missing_definition"}
+        if item.name in project_conflicts:
+            row["project_definitions"] = project_conflicts[item.name]
+        if item.name in omitted:
+            row["project_definitions_omitted"] = omitted[item.name]
         roles.append(row)
+        if shared_directory and agents:
+            row["reason"] = "project_definition"
+            continue
         if len(agents) != 1:
             if agents:
                 row["reason"] = "ambiguous_definition"
             continue
         agent = agents[0]
-        if agent.origin == "project":
-            row["reason"] = "project_definition"
-            continue
-        if (agent.origin != "user" or agent.path != host_root / "agents" / (item.name + ".toml")
+        if (agent.path != host_root / "agents" / (item.name + ".toml")
                 or not agent.document.text.startswith(_CREATED_HEADER)):
             row["reason"] = "unmanaged_definition"
             continue
@@ -409,7 +445,7 @@ def rebind_plan(source, found, host_root, *, registered_local: RegisteredLocalRe
 
 
 def missing_plan(source, state, host_root):
-    """仅供维护 open 内部使用：固定用户级写入目标，保留当前范围全部同名定义。
+    """维护 open 只补齐缺失的用户级内置角色。
 
     名称与正文以显式已验证的规范投影索引为准，不另维护第二份角色名表。
     计划仍使用 storage.Write 与后续服务 guard，不提供客户端候选选择、目标路径
@@ -418,15 +454,16 @@ def missing_plan(source, state, host_root):
     _require_complete(source, state)
     parent = host_root / "agents"
     parent_stamp = storage.directory_stamp(parent)
-    existing_names = {agent.document.name for agent in state.inventory.agents}
+    existing_names = {agent.document.name for agent in state.inventory.agents if agent.origin == "user"}
     writes = []
     for item in source.candidates:
         path = parent / (item.name + ".toml")
-        # 已占用用户路径与本次完整清单里的同名定义均受保护，包括明确项目
-        # 已提供的定义；不因模型/正文不同新增重复用户定义，也不更改项目文件。
+        # 已占用的用户路径及同名用户定义都受保护。
         if storage.read(path).body is not None or item.name in existing_names:
             continue
         writes.append(storage.Write(item.id, path, storage.Snapshot(), item.body, parent_stamp))
+    if writes and _shared_user_role_directory(state.inventory):
+        raise ConfigError("用户与项目共用原生角色目录，请从用户范围补齐")
     return tuple(writes)
 
 

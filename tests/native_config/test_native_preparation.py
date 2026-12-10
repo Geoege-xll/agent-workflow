@@ -130,25 +130,63 @@ class NativePreparationTest(unittest.TestCase):
                                   for path in before})
         self.assertEqual(tomllib.loads(Path(agent["source_path"]).read_text())["model"], "gpt-test")
 
-    def test_project_same_name_definition_is_preserved_without_project_write(self):
+    def test_project_same_name_definition_does_not_replace_managed_user_definition(self):
         project_agent = self.project / ".codex/agents/xy-web.toml"
         project_agent.parent.mkdir(parents=True)
         project_agent.write_text('name="xy-web"\ndescription="project"\ndeveloper_instructions="project body"\nmodel="project-model"\n')
         before = project_agent.read_bytes(), project_agent.stat().st_mtime_ns
         receipt = self.service.prepare_missing_builtins(project=self.project)
-        self.assertEqual((receipt["created"], receipt["project_provided"], receipt["preserved"]), (6, 1, 0))
+        self.assertEqual((receipt["created"], receipt["project_provided"], receipt["preserved"]), (7, 0, 0))
+        self.assertEqual(receipt["project_role_conflicts"], {"xy-web": [str(project_agent)]})
         context = self.context(project=True)
-        same = [row for row in context["roles"] if row["name"] == "xy-web"]
-        self.assertEqual(len(same), 1)
-        # 本次打开不新增重复用户定义，已有唯一项目定义保持原发现状态。
-        self.assertEqual(same[0]["definition_status"], "effective_in_discovered_sources")
-        self.assertEqual(same[0]["overrides"]["model"], "project-model")
-        self.assertFalse((self.home / ".codex/agents/xy-web.toml").exists())
-        with mock.patch.object(storage, "write_batch", side_effect=AssertionError("项目已提供定义不应重复写入")):
+        same = {row["origin"]: row for row in context["roles"] if row["name"] == "xy-web"}
+        self.assertEqual(set(same), {"user", "project"})
+        self.assertEqual({role["definition_status"] for role in same.values()}, {"ambiguous"})
+        self.assertEqual(same["project"]["overrides"]["model"], "project-model")
+        self.assertTrue((self.home / ".codex/agents/xy-web.toml").is_file())
+        with mock.patch.object(storage, "write_batch", side_effect=AssertionError("已有用户级定义不应重复写入")):
             second = self.service.prepare_missing_builtins(project=self.project)
-        self.assertEqual((second["created"], second["project_provided"], second["preserved"]), (0, 1, 6))
+        self.assertEqual((second["created"], second["project_provided"], second["preserved"]), (0, 0, 7))
+        self.assertEqual(second["project_role_conflicts"], receipt["project_role_conflicts"])
         self.assertEqual(before, (project_agent.read_bytes(), project_agent.stat().st_mtime_ns))
         self.assertEqual(len(list(project_agent.parent.glob("*.toml"))), 1)
+
+    def test_project_scope_never_writes_a_shared_user_role_directory(self):
+        self.home.mkdir()
+        with self.assertRaisesRegex(ValueError, "用户与项目共用原生角色目录"):
+            self.service.prepare_missing_builtins(project=self.home)
+        self.assertFalse((self.home / ".codex/agents").exists())
+
+        old = make_source(self.root / "3.0.6", version="3.0.6")
+        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
+        user_role = self.home / ".codex/agents/xy-web.toml"
+        before = user_role.read_bytes()
+        self.assertIn("xy-web", self.service.rebind_builtins()["roles"])
+        preview = self.service.rebind_builtins(self.home)
+        self.assertEqual(preview["roles"], [])
+        row = next(row for row in preview["inspection"]["definitions"] if row["role"] == "xy-web")
+        self.assertEqual((row["reason"], row["project_definitions"]), ("project_definition", [str(user_role)]))
+        self.assertEqual(self.service.rebind_builtins(self.home, confirm=preview["revision"])["status"], "unchanged")
+        self.assertEqual(user_role.read_bytes(), before)
+
+    def test_many_project_conflicts_fit_public_receipts_and_report_omissions(self):
+        agents = self.project / ".codex/agents"
+        agents.mkdir(parents=True)
+        for index in range(300):
+            filename = f"{index:03d}-" + "long-path-" * 22 + ".toml"
+            (agents / filename).write_text('name="xy-web"\ndescription="legacy"\ndeveloper_instructions="legacy"\n')
+
+        opening = self.service.prepare_missing_builtins(project=self.project)
+        rebind = self.service.rebind_builtins(self.project)
+        row = next(row for row in rebind["inspection"]["definitions"] if row["role"] == "xy-web")
+        self.assertEqual(row["reason"], "current_definition")
+        listed = opening["project_role_conflicts"]["xy-web"]
+        self.assertEqual(row["project_definitions"], listed)
+        omitted = opening["project_role_conflicts_omitted"]["xy-web"]
+        self.assertEqual(row["project_definitions_omitted"], omitted)
+        self.assertEqual(len(listed) + omitted, 300)
+        self.assertLess(len(json.dumps(opening)), 64 * 1024)
+        self.assertLess(len(json.dumps(rebind)), 64 * 1024)
 
     def test_project_name_addition_or_removal_invalidates_same_plan(self):
         project_agent = self.project / ".codex/agents/xy-web.toml"
@@ -219,7 +257,7 @@ class NativePreparationTest(unittest.TestCase):
         project_agent = self.project / ".codex/agents/xy-web.toml"
         project_agent.parent.mkdir(parents=True)
         project_agent.write_bytes((parent / "xy-web.toml").read_bytes())
-        protected = {path: path.read_bytes() for path in (custom, project_agent, parent / "xy-web.toml")}
+        protected = {path: path.read_bytes() for path in (custom, project_agent)}
         before = {path: path.read_bytes() for path in parent.glob("*.toml")}
         script = Path(__file__).resolve().parents[2] / "scripts/agent_config.sh"
         command = ["bash", str(script), "rebind", "--host", "codex", "--home", str(self.home),
@@ -232,7 +270,9 @@ class NativePreparationTest(unittest.TestCase):
             return json.loads(result.stdout)
 
         preview = run()["native_rebind"]
-        self.assertEqual(set(preview["roles"]), set(TEST_NAMES) - {"xy-qa", "xy-web"})
+        self.assertEqual(set(preview["roles"]), set(TEST_NAMES) - {"xy-qa"})
+        evidence = {role["role"]: role for role in preview["inspection"]["definitions"]}
+        self.assertEqual(evidence["xy-web"]["project_definitions"], [str(project_agent)])
         self.assertEqual(before, {path: path.read_bytes() for path in before})
         self.assertFalse((self.root / "data").exists())
         own.write_bytes(own.read_bytes() + b"# concurrent\n")
@@ -242,6 +282,7 @@ class NativePreparationTest(unittest.TestCase):
         fresh = run()["native_rebind"]
         self.assertEqual(run("--confirm", fresh["revision"])["native_rebind"]["status"], "applied")
         self.assertIn(str(self.source), tomllib.loads(own.read_text())["developer_instructions"])
+        self.assertIn(str(self.source), tomllib.loads((parent / "xy-web.toml").read_text())["developer_instructions"])
         self.assertTrue(own.read_bytes().endswith(extras + b"# concurrent\n"))
         self.assertEqual(protected, {path: path.read_bytes() for path in protected})
         self.assertEqual(run()["native_rebind"]["roles"], [])
@@ -258,9 +299,12 @@ class NativePreparationTest(unittest.TestCase):
                                                     if item.name == "xy-desktop"))
         (agents / "xy-uiux.toml").unlink()
         (agents / "xy-web.toml").unlink()
+        for name in ("first-uiux", "second-uiux"):
+            (agents / f"{name}.toml").write_text(
+                'name="xy-uiux"\ndescription="user role"\ndeveloper_instructions="user body"\n')
         project_agents = self.project / ".codex/agents"
         project_agents.mkdir(parents=True)
-        for name in ("xy-web", "xy-apple"):
+        for name in ("xy-web", "xy-apple", "xy-desktop"):
             (project_agents / f"{name}.toml").write_text(
                 f'name="{name}"\ndescription="项目角色"\ndeveloper_instructions="保留项目角色"\n')
         # 独立组件的外部显式来源只作静态数据，旧路径或自报摘要不授予执行候选代码的权力。
@@ -284,16 +328,19 @@ class NativePreparationTest(unittest.TestCase):
         self.assertFalse(inspection["runtime_verified"])
         rows = {row["role"]: row for row in inspection["definitions"]}
         self.assertEqual({
-            "xy-web": "project_definition", "xy-desktop": "current_definition",
-            "xy-backend": "rebind_available", "xy-apple": "ambiguous_definition",
-            "xy-android": "read_only_definition", "xy-uiux": "missing_definition",
+            "xy-web": "missing_definition", "xy-desktop": "current_definition",
+            "xy-backend": "rebind_available", "xy-apple": "rebind_available",
+            "xy-android": "read_only_definition", "xy-uiux": "ambiguous_definition",
             "xy-qa": "unknown_managed_template",
         }, {role: row["reason"] for role, row in rows.items()})
+        self.assertEqual(rows["xy-web"]["project_definitions"], [str(project_agents / "xy-web.toml")])
+        self.assertEqual(rows["xy-apple"]["project_definitions"], [str(project_agents / "xy-apple.toml")])
+        self.assertEqual(rows["xy-desktop"]["project_definitions"], [str(project_agents / "xy-desktop.toml")])
         self.assertEqual(("3.0.6", "missing"), (rows["xy-backend"]["previous_version"],
                                               rows["xy-backend"]["previous_source"]))
         preview, code = execute("rebind", self.root / "data", "codex", str(self.project), **options)
         self.assertEqual(0, code, preview)
-        self.assertEqual(["xy-backend"], preview["native_rebind"]["roles"])
+        self.assertEqual({"xy-backend", "xy-apple"}, set(preview["native_rebind"]["roles"]))
         self.assertEqual(inspection, preview["native_rebind"]["inspection"])
         self.assertEqual(before, files())
         self.assertFalse(marker.exists())
@@ -431,14 +478,15 @@ class NativePreparationTest(unittest.TestCase):
 
         with mock.patch.dict(preparation._RELEASE_TEMPLATES, {"3.1.5": historical}):
             preview = service.rebind_builtins(self.project)
-            selected = set(TEST_NAMES) - {"xy-android", "xy-qa", "xy-web"}
+            selected = set(TEST_NAMES) - {"xy-android", "xy-qa"}
             self.assertEqual(set(preview["roles"]), selected)
             facts = {row["role"]: row for row in preview["inspection"]["definitions"]}
             self.assertEqual(facts["xy-backend"], {"role": "xy-backend", "reason": "rebind_available",
                                                "previous_source": "missing", "previous_version": "3.1.4"})
             self.assertEqual(facts["xy-qa"]["reason"], "unknown_managed_template")
             self.assertEqual(facts["xy-android"]["reason"], "read_only_definition")
-            self.assertEqual(facts["xy-web"]["reason"], "ambiguous_definition")
+            self.assertEqual(facts["xy-web"]["reason"], "rebind_available")
+            self.assertEqual(facts["xy-web"]["project_definitions"], [str(project_agent)])
             self.assertEqual(before, {path: path.read_bytes() for path in before})
             registered_manifest.write_bytes(registered_manifest.read_bytes() + b"\n")
             with self.assertRaises(ConflictError):
@@ -453,7 +501,7 @@ class NativePreparationTest(unittest.TestCase):
         for name in selected:
             body = tomllib.loads((agents / f"{name}.toml").read_text())
             self.assertEqual(body["developer_instructions"], f"资源绝对根是：{next_source}\n角色正文")
-        for path in (custom, protected, unrelated, project_agent, agents / "xy-web.toml"):
+        for path in (custom, protected, unrelated, project_agent):
             self.assertEqual(path.read_bytes(), before[path])
         self.assertFalse(old.exists())
 

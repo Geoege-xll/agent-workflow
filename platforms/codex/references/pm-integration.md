@@ -1,6 +1,6 @@
 ## Codex-only integration
 
-Business dispatch first follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For a generic fresh tool with no native role selector, use `--agent '*'`. Do not look up preferences by `task_name` or role label. Map model and reasoning_effort only when the actual current schema exposes those fields and according to their semantics. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence, and runtime application of the projected parameters remains unverified. This step neither starts a separate service nor prepares a component, and the explicit maintenance branch skips it.
+Business dispatch follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For an internal role, use its verified native selector to resolve preferences. Map model and reasoning_effort only when the actual schema exposes those fields. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence. The explicit maintenance branch skips business preference lookup.
 
 - Light and Full implementation activate `$xy-workflow:xy-workflow`; Light does not require Full planning or a DAG.
   Light requires minimum sufficient verification and assesses independent QA, documentation, and memory at handoff; Full retains planning and independent QA. For request scope, material solutions before dependent design or implementation, and concrete page decisions, use `product/WORKFLOW.md#business-confirmation-policy` and the shared PM confirmation reference.
@@ -40,9 +40,11 @@ A read-only audit keeps business files read-only. Normal managed intake writes a
 
 ## Role selection before native creation
 
-Inspect the selector exposed by the current native tool and the source the host would actually load for that name. A supported current-session role source or equivalent current evidence must identify the physical definition and account for effective user, trusted project and other native overrides. The static load order observed in [Codex's role loader](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/agent-roles/src/loader.rs) can help interpret scoped evidence. A TOML filename, a path in an older thread, a plugin cache search or loading the same label elsewhere is insufficient. Compare the three managed TOML fields against the exact template with the current verified package's preparation contract. Preserve extra native model, reasoning and permission settings and observe their effective values through the actual host. Discovering a name in a tool description proves the selector exists, while its source still needs verification.
+For a named `xy-*` role, use its native selector and matching user configuration file at `$CODEX_HOME/agents/<role>.toml` (default `~/.codex/agents/<role>.toml`). Verify the physical definition and current host selector before creating the worker or reviewer. The Codex pool checks for same-name definitions in the project's native agent files and role configuration. A conflict reports its path and keeps the task pending until it has been cleared. The verified package checks the three managed TOML fields and preserves extra native settings. Actual host settings are observed separately. [Codex custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents)
 
-Before claiming for an observed named definition, run `lib/task_pool_cli.py codex-role-preflight --root <project> --pm-id codex:<session> --role <canonical-role> --definition <effective-absolute-toml>` through the current verified package. It compares the three managed fields with the exact package projection and verifies its role, worker constraints, native context and role catalog bytes. This catches stale prepared instructions even when the cache directory and version are identical. `matched` describes the comparison, so retain the current host observation of discovery and settings separately. For `blocked`, retain the definition and template digests with the scoped reason. Recheck after an observed change to the effective definition, current package or available generic route. Use the existing explicit `xy-config rebind` preview and confirmation only if maintenance is authorized.
+Before claiming a named role, run `lib/task_pool_cli.py codex-role-preflight --root <project> --pm-id codex:<session> --role <canonical-role> --definition <observed-user-toml>` through the current verified package. The helper checks the definition against the managed user-level template and checks for competing roles in agent files and `config.toml` references. For a missing or stale user definition, prepare or rebind it through authorized `xy-config` maintenance. The task pool checks the same role before claim and binding.
+
+For general non-UI `read_only` and `evidence` work, explicitly set `role: default` on the authorized original before claiming. Use `pool claim` and `pool host-event creation`. Pass `agent_type: "default"` and `fork_turns: "none"` as returned by the creation helper. The pool checks the on-disk user, project and worktree role definitions at claim and first binding. When a live session has seen role configuration edits or a selected Codex profile, check the effective role configuration in that session before spawning. Bind using the observed call and result, deliver the current task pack, and settle through the existing result entry. Writers, UI and accessibility audits, and independent QA use their named roles.
 
 The generated `Codex managed role bootstrap v1` definition binds a role name to the original
 claim's verified source. After the current package's pool claim, give the worker the physical
@@ -62,8 +64,6 @@ the host's update/removal. Treat `codex_source_retention.status=blocked` as a bl
 those sources. Unknown legacy or unreadable originals require investigation or settlement first.
 The host owns cache lifecycle and can remove a resource independently of this check.
 
-If this check establishes that the effective prepared definition points to a stale package, skip creation with that named selector. A generic fresh route is available only when it is actually supported and the canonical role under `roles/` and `platforms/codex/WORKER_CONSTRAINTS.md` can be delivered from the current verified package, the independent native context and bind-before-work handoff can be honored, and existing host control and preference semantics can be preserved. Use the host's verified generic/default behavior and the shared `--agent '*'` entry to resolve generic preferences. Use exact, authorized current evidence to account for any qualified role-specific preferences and native definition overrides. A generic preference result alone cannot prove the absence of qualified overrides. If the generic entry cannot honor a relevant override, or its authority, settings or role source cannot be established, keep a verifiable dispatch blocker. Never reconfigure or trust a replacement role as part of intake. If the configured generic route supports the proven effective settings without altering authority, pass only the model and effort fields actually supported. Record the generic native identity separately from the canonical workflow role in its task pack.
-
 ## Handoff after a native approval
 
 Apply the shared [plan lifecycle](../../shared/skills/xy-workflow/references/plan-lifecycle.md). At intake, require a user decision that matches the pending request, the planning session and the SHA-256 of the exact approved Markdown bytes. Keep the original decision reference, the plan digest and the verified association to the current execution session or its authorized successor.
@@ -74,7 +74,7 @@ For first managed intake, initialize the current original with the approved Mark
 
 ## Candidate role verification
 
-For an isolated candidate acceptance project, use the existing `native_config.preparation.load` static verifier on the explicitly trusted physical candidate root. Verify the packaged role and canonical source fingerprints, then put the resulting same-name TOML only in the isolated project's `.codex/agents/` directory. Record separately the byte proof, actual host role discovery and dispatch, and the original terminal event for the exact native child. [Codex project-scoped agents](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents)
+For an isolated candidate acceptance project, verify the packaged role and source fingerprints. Check the actual user-level role against the candidate with `codex-role-preflight`. Use an isolated project with an empty project role directory for the positive case. For the negative case, verify that a project definition with the same role name is rejected before claim. Record actual native dispatch and terminal evidence separately when the host supports them.
 
 ## Native review method
 
@@ -156,11 +156,10 @@ parent call, started activity and result, then checks the associated child's ori
 turn for the expected acknowledgment. The fallback uses its full native name as claim proof and the
 usual startup-only handoff.
 
-Pass `fork_turns: "none"` and the verified role and options. A prepared Writer supplies these in
-`native_arguments`. For a verified generic launch, use the host's default selector and deliver the
-canonical role and fixed Worker bootstrap. The helper verifies the default instance's actual returned
-identity and original Codex source seal before binding. The Worker verifies the original handoff and
-complete bound pack before accessing business files, running business commands or testing.
+Pass `fork_turns: "none"` and the verified selector and options. A prepared Writer supplies these
+in `native_arguments`. A `role: default` original supplies the explicit selector through `host-event creation`.
+The Worker verifies the original handoff and complete bound pack before
+accessing business files, running business commands or testing.
 
 After the creation response, use `host-event creation` with the same claim SHA, `--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and `--native-call-id` for that exact creation. Require `status=bound` and match the target and returned `agent_ref` to the native result. Use the returned record SHA to verify the updated original and deliver the bound pack to that native ID. Have the Worker verify its SHA and acknowledge the current revision through the existing receipt path. If creation or binding is unconfirmed, keep the claim and verify the same invocation. The stepwise legacy binding entry applies when the original PM can verify the exact stored claim receipt for an unmarked historical claim.
 

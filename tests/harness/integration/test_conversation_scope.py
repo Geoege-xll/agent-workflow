@@ -16,7 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from lib.delivery.worktree_cli import git, head
-from tests.harness.dispatch.test_dispatch_admission import plugin_helper
+from tests.harness.dispatch.test_dispatch_admission import codex_user_role_fixture, plugin_helper
 from tests.harness.qa.test_qa_handoff import qa_task_pack
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -71,6 +71,7 @@ class ConversationScopeTest(unittest.TestCase):
         self.workspace = Path(temporary.name)
         self.project = self.workspace / "settings"
         self.neighbor = self.workspace / "neighbor"
+        self.codex_roles = codex_user_role_fixture(self.packages["codex"], self.workspace / "user-agents")
         for project in (self.project, self.neighbor):
             project.mkdir()
             (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
@@ -79,7 +80,8 @@ class ConversationScopeTest(unittest.TestCase):
         self.addCleanup(lambda: self.assertEqual(baseline, project_files(self.neighbor)))
 
     def invoke(self, host, *args, value=None, code=0, helper="lib/task_graph_cli.py", entry_root=None):
-        command = plugin_helper(self.packages[host], entry_root or self.project, helper)
+        command = plugin_helper(self.packages[host], entry_root or self.project, helper,
+                                codex_roles=self.codex_roles if host == "codex" and helper == "lib/task_pool_cli.py" else None)
         result = subprocess.run(
             [*command, *map(str, args)], cwd=self.neighbor, env=isolated_environment(self.workspace),
             input=json.dumps(value, ensure_ascii=False) if value is not None else None,
@@ -96,7 +98,7 @@ class ConversationScopeTest(unittest.TestCase):
         package = self.packages["codex"]
         template = package / "native-agent-templates/codex/xy-backend.toml"
         current = template.read_text(encoding="utf-8")
-        definition = self.workspace / "effective-role.toml"
+        definition = self.codex_roles / "xy-backend.toml"
         definition.write_text(current + 'model = "local-preference"\n', encoding="utf-8")
         args = ("codex-role-preflight", "--root", self.project, "--pm-id", "codex:fixture-pm", "--role", "xy-backend",
                 "--definition", definition)
@@ -182,7 +184,7 @@ class ConversationScopeTest(unittest.TestCase):
         package = self.packages["codex"]
         template = package / "native-agent-templates/codex/xy-backend.toml"
         current = template.read_text(encoding="utf-8")
-        definition = self.workspace / "effective-role.toml"
+        definition = self.codex_roles / "xy-backend.toml"
         definition.write_text(current + 'model = "local-preference"\n', encoding="utf-8")
         args = ("codex-role-preflight", "--root", self.project, "--pm-id", "codex:fixture-pm", "--role", "xy-backend",
                 "--definition", definition)
@@ -686,18 +688,10 @@ class ConversationScopeTest(unittest.TestCase):
                      "output": json.dumps({"task_name": child})},
                 ):
                     stream.write(json.dumps({"type": "response_item", "payload": row}) + "\n")
-            launcher = (
-                "import pwd, runpy, sys\n"
-                "from types import SimpleNamespace\n"
-                "home = sys.argv.pop(1)\n"
-                "pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=home)\n"
-                "sys.argv = sys.argv[1:]\n"
-                "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-            )
-            command = plugin_helper(package, self.project, "lib/task_pool_cli.py")
+            command = plugin_helper(package, self.project, "lib/task_pool_cli.py",
+                                    codex_roles=self.codex_roles, native_home=fixture_home)
             observed = subprocess.run(
-                [*command[:4], "-I", "-c", launcher, str(fixture_home),
-                 *command[4:], "host-event", "creation", "--root", str(self.project), "--pm-id", f"codex:{owner}",
+                [*command, "host-event", "creation", "--root", str(self.project), "--pm-id", f"codex:{owner}",
                  *map(str, creation), "--native-parent-log", str(parent_log), "--native-call-id", call_id],
                 cwd=self.neighbor, env=isolated_environment(self.workspace),
                 capture_output=True, text=True, timeout=30,

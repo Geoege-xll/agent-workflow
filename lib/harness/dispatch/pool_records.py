@@ -17,7 +17,7 @@ from lib.harness.task_graph import records
 from lib.harness.dispatch.pool_storage import (
     node_identity, read_private_bytes, save_json, state_directory, state_home, store_bytes, sync_directory,
 )
-from lib.hosts.handoff import SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base
+from lib.hosts.handoff import SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base, project_scratch_name
 from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import open_file
 from lib.harness.task_graph.model import TaskGraphError
@@ -32,7 +32,7 @@ def _managed_locator(root: Path, path: Path, *, ancestor: bool = False) -> bool:
     if path.is_relative_to(agy):
         rest = path.relative_to(agy).parts
         return ancestor or len(rest) >= 2 and SCRATCH_SLOT_RE.fullmatch(rest[0]) is not None
-    project_slot = project_scratch_base(root).name
+    project_slot = project_scratch_name(root)
     parts = path.parts
     for offset in range(1, len(parts) - 1):
         if parts[offset:offset + 2] == (SCRATCH_ROOT_NAME, project_slot):
@@ -134,13 +134,14 @@ def _original_groups(path: Path, *, owner: Path | None = None) -> tuple[_Origina
     # 发布只选择保全项目自己的管理目录。无项目参数的历史读取由登记元数据
     # 核实归属，可能使用内层子项目桶，也可能使用父项目的外层桶。
     parts = tuple(part.casefold() for part in path.parts)
+    owner_slot = project_scratch_name(owner).casefold() if owner is not None else None
     groups = []
     for position, part in enumerate(parts[:-2]):
         following = parts[position + 2]
         request = following if SCRATCH_SLOT_RE.fullmatch(following) else "shared"
         if part == SCRATCH_ROOT_NAME:
             match = re.search(r"-([0-9a-f]{12})\Z", parts[position + 1])
-            if match is not None and (owner is None or parts[position + 1] == project_scratch_base(owner).name.casefold()):
+            if match is not None and (owner_slot is None or parts[position + 1] == owner_slot):
                 groups.append(_OriginalGroup(match[1], request))
         elif part == ".awf" and parts[position + 1] == "agy-requests":
             project = Path(*path.parts[:position])
@@ -473,6 +474,9 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
         dispatch._query(payload, root, "validate")
     members, roots = {}, {}
     for task in tasks:
+        if (task["role"] == "default" and task.get("native_creation_host") != "codex"
+                and (task["state"] in ("RUNNING", "STOP_REQUESTED") or "agent_ref" in task)):
+            raise TaskGraphError("active or bound Codex default requires its verified Codex claim")
         execution = dispatch.execution_root(payload, task, root)
         roots[task["id"]] = str(execution)
         members[task["id"]] = {

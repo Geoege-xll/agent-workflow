@@ -102,7 +102,7 @@ class DispatchPolicy:
             raise TaskGraphError("AGY claim requires the current PM task pool")
         if isinstance(new_ref, dict) and "agent_ref" not in task and (agy_task or new_ref.get("host") == "antigravity"):
             raise TaskGraphError("AGY first binding requires the current PM task pool and native receipt")
-        protected = bool(self.native_creation_host or task.get("native_creation_host"))
+        protected = bool(self.native_creation_host or task.get("native_creation_host") or task.get("role") == "default")
         if protected or isinstance(claim, dict) and "native_creation_host" in claim:
             from lib.harness.task_graph.task_intent import PENDING
 

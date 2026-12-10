@@ -1372,6 +1372,69 @@ class TaskPoolTest(unittest.TestCase):
         self.assertFalse(original.exists())
         self.assertEqual("claimed", self.claim(next_record)["status"])
 
+    def test_cached_temporary_root_disappears_but_same_pm_keeps_durable_occupancy(self):
+        session_temp = self.work / "session-temp"
+        session_temp.mkdir()
+        self.env["TMPDIR"] = str(session_temp)
+        request = "resumed-original"
+        scratch = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = self.record(request, path="src/held").rename(scratch / (request + ".json"))
+        registered = self.reg(original)
+        claim = self.claim(original)
+        shutil.rmtree(session_temp)
+
+        occupied = self.record("occupied", path="src/held/child")
+        independent = self.record("independent", path="src/independent")
+        other_pm = "codex:conversation-B"
+        capacity = {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}
+        with mock.patch.object(tempfile, "tempdir", str(session_temp)):
+            visible = task_pool.view(self.root, self.pm, path=None, query=None, capacity=capacity)
+            self.assertEqual([], visible["errors"])
+            self.assertEqual(1, visible["admission"]["active_writers"])
+            self.assertEqual(claim, task_pool.claim_receipt(self.root, self.pm, claim["target"]))
+            for candidate in (occupied, independent):
+                task_pool.register(self.root, other_pm, str(candidate), self.sha(candidate), None)
+            with self.assertRaisesRegex(ValueError, "cross-PM task occupancy conflict"):
+                task_pool.operate(
+                    self.root, other_pm, "claim", capacity, expected=self.sha(occupied),
+                    target={"record": str(occupied), "request_id": occupied.stem, "task_id": occupied.stem},
+                )
+            admitted = task_pool.operate(
+                self.root, other_pm, "claim", capacity, expected=self.sha(independent),
+                target={"record": str(independent), "request_id": independent.stem, "task_id": independent.stem},
+            )
+            self.assertEqual("claimed", admitted["status"])
+        self.assertEqual(claim["claimed_sha256"], self.sha(Path(registered["storage_path"])))
+        self.assertFalse(session_temp.exists())
+
+    def test_registration_rechecks_record_at_new_durable_publication_location(self):
+        request = "registration-race"
+        scratch = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
+        original = self.record(request).rename(scratch / (request + ".json"))
+        expected = self.sha(original)
+        preserve = task_pool.preserve_original
+
+        def preserve_and_publish(root, path, fingerprint):
+            preserve(root, path, fingerprint)
+            self.graph_call(
+                "update", "--input", str(path), "--patch", "-", "--expect-sha256", fingerprint,
+                patch={"tasks": {request: {"append": {"acceptance_evidence": ["Concurrent saved revision"]}}}},
+            )
+
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with mock.patch.object(task_pool, "preserve_original", side_effect=preserve_and_publish):
+                with self.assertRaisesRegex(ValueError, "record fingerprint changed during registration"):
+                    task_pool.register(self.root, self.pm, str(original), expected, None)
+            visible = task_pool.view(self.root, self.pm, path=None, query=None, capacity=None)
+            self.assertEqual(0, visible["registered_records"])
+            revised = task_graph_records.digest(task_graph_records.read_record(original))
+            self.assertNotEqual(expected, revised)
+            task_pool.register(self.root, self.pm, str(original), revised, None)
+            with pool_index.locked_index(self.root, self.pm, create=False) as (_, index):
+                footprint = index["records"][str(original)]["footprint"]
+                self.assertEqual(revised, footprint["sha256"])
+                self.assertEqual(["src/one"], footprint["members"][request]["paths"])
+
     def legacy_empty_slot(self, pm="codex:previous", *, old=True):
         scratch = self.graph_call("scratch", "--request-id", "legacy-operations")
         slot = Path(scratch["project_scratch_root"]) / "task-pools" / digest(pm.encode())

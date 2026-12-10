@@ -119,10 +119,9 @@ def _codex_event(root, owner, marker, call_id, primary, fallback, number, row):
                 raise TaskGraphError("Codex creation call does not match this claim marker and fresh role")
             if name not in (marker, primary, fallback):
                 raise TaskGraphError("Codex creation call used a task name outside the original claim's dispatch name")
-            # Codex 的默认 selector 也可由宿主省略。它只说明原生实例类型，业务角色
-            # 另由原领取冻结的源包和绑定后完整任务包校验。
+            selector = args.get("agent_type")
             return {"kind": "call", "task_name": name,
-                    "role": "default" if args.get("agent_type") is None else args["agent_type"],
+                    "role": "default" if selector is None else selector, "explicit_role": selector is not None,
                     "options": {name: args[name] for name in ("model", "reasoning_effort") if args.get(name) is not None}}
     if item.get("type") == "function_call_output" and item.get("call_id") == call_id:
         return {"kind": "result", "output": item.get("output")}
@@ -170,7 +169,7 @@ def _codex_startup_event(root, owner, role, path, thread, expected, number, row)
         if not native._codex_child_metadata(row, thread, owner, path, root):
             raise TaskGraphError("Codex startup rollout does not match the original parent, direct child and project")
         spawn = row["payload"]["source"]["subagent"]["thread_spawn"]
-        if role != "default" and spawn.get("agent_role") != role:
+        if spawn.get("agent_role") != role:
             raise TaskGraphError("Codex startup child used a different native role")
     item = row.get("payload")
     if not isinstance(item, dict):
@@ -620,6 +619,9 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, pr
     actual_role, output = call["role"], result["output"]
     if not isinstance(actual_role, str) or not NATIVE_ROLE.fullmatch(actual_role):
         raise TaskGraphError("native creation evidence lacks the actual requested role")
+    codex_default = host == "codex" and role == "default"
+    if codex_default and not call["explicit_role"]:
+        raise TaskGraphError("Codex default requires an explicit native agent_type")
     if prepared_arguments is not None:
         selector, effort = (("agent_type", "reasoning_effort") if host == "codex"
                             else ("subagent_type", "effort"))
@@ -658,8 +660,7 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, pr
     # 可能发生在创建之后，保留领取。成功则必须核对实际角色与原任务角色一致。
     if not refused and agent is None:
         raise native.NativeResultPending("native creation outcome is unavailable or unsupported")
-    generic = host == "codex" and actual_role == "default" and not refused
-    if not refused and not generic and actual_role != role:
+    if actual_role != role and (codex_default or not refused):
         raise TaskGraphError("native creation used a different role from the original claim")
     if agent is not None:
         validate_reference({"host": host, "agent_id": agent})
@@ -675,7 +676,6 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, pr
                                  parent=path, call_id=call_id, call_sha=call_sha)
         startup["activity_sha256"] = activity_sha
     return agent, refused, {"path": str(path), "call_id": call_id, "call_sha256": call_sha, "result_sha256": result_sha,
-                            **({"selector": "default"} if generic else {}),
                             **({"startup": startup} if startup is not None else {})}
 
 
@@ -827,7 +827,8 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         original_state = _creation_state(root, pm_id, receipt, snap, task, None, False, index)
         marker = _dispatch_marker(root, pm_id, receipt, task)
         role = task["role"]
-        codex_fields = _codex_launch_fields(task["agent_alias"], marker) if host == "codex" else {}
+        default_arguments = {"agent_type": "default", "fork_turns": "none"} if role == "default" else None
+        codex_fields = _codex_launch_fields(task["agent_alias"], marker, default_arguments) if host == "codex" else {}
         preparation = task_pool.read_writer_preparation(index, receipt)
     if host == "antigravity":
         if native_parent_log is not None:
@@ -871,8 +872,12 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
             raise TaskGraphError("task revision changed after native creation was observed")
         if host == "codex" and current["agent_alias"] != task["agent_alias"]:
             raise TaskGraphError("task alias changed after native creation was observed")
-        if evidence is not None and evidence.get("selector") == "default" and current.get("agent_ref") is None:
-            task_pool.check_generic_codex_creation_source(index, pm_id, receipt, current["role"])
+        if policy.native_creation_host == "codex" and reference is not None and current.get("agent_ref") is None:
+            execution = dispatch.execution_root(snap.source, current, root)
+            current_role = require_codex_dispatch_role(root, pm_id, current["role"], execution=execution)
+            if preparation is not None and current_role["definition_sha256"] != preparation["launch"].get(
+                    "role_definition_sha256"):
+                raise TaskGraphError("Codex user role changed after Writer preparation")
 
     def readback():
         with task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
@@ -914,9 +919,74 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     return observed
 
 
-def codex_role_preflight(pm_id: str, role: str, definition: Path) -> dict:
-    """Compare a host-observed definition with the active package before claiming."""
-    root = Path(__file__).resolve().parents[3]
+def _codex_user_role_directory() -> Path:
+    from plugins.dispatch_preferences import host_root
+
+    return host_root("codex") / "agents"
+
+
+def _codex_role_file_name(path: Path, *, required: bool = False) -> str | None:
+    try:
+        body = read_file(path)
+        name = tomllib.loads(body.decode("utf-8")).get("name") if body is not None else None
+    except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+        if required:
+            raise TaskGraphError(f"cannot inspect Codex role definition: {path}") from exc
+        return None
+    except (ValueError, OSError) as exc:
+        raise TaskGraphError(f"cannot inspect Codex role definition: {path}") from exc
+    return name.strip() if isinstance(name, str) else None
+
+
+def _check_codex_role_scope(agents: Path, role: str, *, kind: str, user_definition: Path | None = None) -> None:
+    reason = f"codex_{kind}_role_conflict"
+    config = agents.parent / "config.toml"
+    try:
+        body = read_file(config)
+        settings = tomllib.loads(body.decode("utf-8")).get("agents", {}) if body is not None else {}
+    except (ValueError, OSError) as exc:
+        raise TaskGraphError(f"cannot inspect Codex role configuration: {config}") from exc
+    if isinstance(settings, dict):
+        if role in settings:
+            raise TaskGraphError(f"{reason}: {config} ({role})")
+        # Native Codex resolves relative config_file paths here and uses the file's name when present.
+        for declared, entry in settings.items():
+            location = entry.get("config_file") if isinstance(entry, dict) else None
+            if isinstance(location, str) and location:
+                path = config.parent / location
+                if _codex_role_file_name(path) == role:
+                    raise TaskGraphError(f"{reason}: {config} ({declared} -> {path})")
+
+    if agents.is_symlink():
+        raise TaskGraphError(f"cannot inspect Codex role directory: {agents}")
+    if not agents.exists():
+        return
+    files = (path for path in agents.iterdir() if path.suffix == ".toml" and path != user_definition
+             and (path.is_symlink() or not path.is_dir()))
+    for index, path in enumerate(files):
+        if index >= 512:
+            raise TaskGraphError(f"Codex role inventory exceeds 512 files: {agents}")
+        if _codex_role_file_name(path, required=path.name == f"{role}.toml") == role:
+            raise TaskGraphError(f"{reason}: {path}")
+
+
+def check_codex_project_role(project: Path, role: str) -> None:
+    """Keep the native selector clear of project-scoped definitions of this role."""
+    scopes = (project, *project.parents)
+    for index, root in enumerate(scopes):
+        marker = root / ".git"
+        if not marker.is_symlink() and (marker.is_dir() or marker.is_file()):
+            scopes = scopes[:index + 1]
+            break
+    else:
+        scopes = (project,)
+    for scope in scopes:
+        _check_codex_role_scope(scope / ".codex/agents", role, kind="project")
+
+
+def codex_role_preflight(project: Path, pm_id: str, role: str, definition: Path) -> dict:
+    """Validate the observed user role before reserving or starting a Codex agent."""
+    root = PACKAGE
     manifest_body = read_file(root / "sources.json")
     manifest = records.decode(manifest_body) if manifest_body is not None else None
     if not isinstance(manifest, dict) or manifest.get("plugin_name") != "xy-workflow":
@@ -931,6 +1001,13 @@ def codex_role_preflight(pm_id: str, role: str, definition: Path) -> dict:
     if host != "codex" or not definition.is_absolute() or ".." in definition.parts:
         raise TaskGraphError("role preflight requires a Codex PM and its observed absolute definition path")
     validate_reference({"host": host, "agent_id": native_pm}, "role preflight PM identity")
+    user_directory = _codex_user_role_directory()
+    user_definition = user_directory / f"{role}.toml"
+    if definition != user_definition:
+        return {"status": "blocked", "role": role, "definition": str(definition),
+                "reason": "codex_role_requires_user_definition", "user_definition": str(user_definition)}
+    check_codex_project_role(project, role)
+    _check_codex_role_scope(user_directory, role, kind="user", user_definition=user_definition)
 
     # 当前包摘要与实际读到的模板、约束和角色必须一致；同一路径及版本可对应不同字节。
     bodies = {name: read_file(root / name) for name in resources}
@@ -942,7 +1019,7 @@ def codex_role_preflight(pm_id: str, role: str, definition: Path) -> dict:
     projection = projections.get(template) if isinstance(projections, dict) else None
     if (not isinstance(projection, dict) or not isinstance(source_files, dict)
             or projection.get("source") != role_source or projection.get("adapter") != adapter
-            or projection.get("transform") not in {"codex-native-template-v1", "codex-managed-role-bootstrap-v1"}
+            or projection.get("transform") != "codex-managed-role-bootstrap-v1"
             or projection.get("source_sha256") != digests[role_source]
             or projection.get("projection_sha256") != digests[template]
             or projection.get("dependencies") != {name: digests[name] for name in dependencies}
@@ -952,8 +1029,6 @@ def codex_role_preflight(pm_id: str, role: str, definition: Path) -> dict:
     fields = {"name", "description", "developer_instructions"}
     if set(expected) != fields or expected["name"] != role or not all(isinstance(v, str) for v in expected.values()):
         raise TaskGraphError("Codex packaged role template has invalid managed fields")
-    expected["developer_instructions"] = expected["developer_instructions"].replace(
-        "__XY_WORKFLOW_PLUGIN_ROOT__", str(root))
     body = read_file(definition)
     selected = tomllib.loads(body.decode("utf-8")) if body is not None else {}
     current = all(selected.get(field) == expected[field] for field in fields)
@@ -962,7 +1037,27 @@ def codex_role_preflight(pm_id: str, role: str, definition: Path) -> dict:
             "template_sha256": digests[template], "plugin_version": manifest["plugin_version"],
             "sources_sha256": records.digest(manifest_body),
             **({} if current else {"reason": "codex_role_definition_mismatch",
-                                   "recovery": "Observe a changed effective definition from the current package or verify the generic fresh route."})}
+                                   "recovery": "Observe the matching user-level definition from the current package."})}
+
+
+def require_codex_user_role(project, pm_id, role, definition=None, *, execution=None):
+    observed = definition if definition is not None else _codex_user_role_directory() / f"{role}.toml"
+    result = codex_role_preflight(project, pm_id, role, observed)
+    if result["status"] != "matched":
+        raise TaskGraphError(result["reason"])
+    if execution is not None and execution != project:
+        check_codex_project_role(execution, role)
+    return result
+
+
+def require_codex_dispatch_role(project, pm_id, role, *, execution=None):
+    if role != "default":
+        return require_codex_user_role(project, pm_id, role, execution=execution)
+    check_codex_project_role(project, role)
+    _check_codex_role_scope(_codex_user_role_directory(), role, kind="user")
+    if execution is not None and execution != project:
+        check_codex_project_role(execution, role)
+    return {"definition_sha256": None}
 
 
 def _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields, claude_version):
@@ -992,18 +1087,11 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
         effort_field = "effort"
         arguments = {"subagent_type": selector}
     else:
-        if selector == role and definition is not None:
-            role_check = codex_role_preflight(pm_id, role, definition)
-            if role_check["status"] != "matched":
-                raise TaskGraphError(role_check["reason"])
-            if role_check["sources_sha256"] != source_sha:
-                raise TaskGraphError("Codex loaded source changed during role preflight")
-        elif selector == "default" and definition is None:
-            if task_pool._codex_worker_source(pm_id) is None:
-                raise TaskGraphError("generic Codex route requires a verified managed role bootstrap source")
-            role_check = {}
-        else:
-            raise TaskGraphError("Codex preparation requires the observed named definition or verified default selector")
+        if selector != role or definition is None:
+            raise TaskGraphError("Codex preparation requires the observed named definition from the user role directory")
+        role_check = require_codex_user_role(root, pm_id, role, definition)
+        if role_check["sources_sha256"] != source_sha:
+            raise TaskGraphError("Codex loaded source changed during role preflight")
         if claude_version is not None:
             raise TaskGraphError("Claude client version only applies to Claude")
         effort_field = "reasoning_effort"
@@ -1015,17 +1103,7 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
     from plugins.dispatch_preferences import resolve_preferences
 
     try:
-        preferences = resolve_preferences(host, "*" if selector == "default" else selector, root)["preferences"]
-        if selector == "default":
-            # 默认 selector 只采用通用层。这里检查退回默认入口是否会丢弃具名角色的偏好，
-            # 从不会把具名偏好套到默认宿主实例上。
-            base = {key: value for key, value in preferences.items() if (key, value) != ("model", "inherit")}
-            for name in (role, f"{metadata['plugin_name']}:{role}"):
-                named = resolve_preferences(host, name, root)["preferences"]
-                if named.get("model") == "inherit":
-                    named = {key: value for key, value in named.items() if key != "model"}
-                if named != base:
-                    raise TaskGraphError("generic Codex route would change configured Writer role preferences")
+        preferences = resolve_preferences(host, selector, root)["preferences"]
     except (ValueError, OSError) as exc:
         if isinstance(exc, TaskGraphError):
             raise

@@ -463,25 +463,32 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
         elif len(entries) >= MAX_RECORDS:
             raise TaskGraphError("task pool reached its record limit; archive terminal records first")
         entry = {**(previous or {}), **snap.binding, "title": title if title is not None else (previous or {}).get("title")}
-        entry["footprint"] = occupancy_footprint(snap, settled=_settled_snapshot(root, pm_id, snap))
         # 登记 CAS 与原件发布共用其父目录锁；旧观察在拿锁之前失效时，不发布登记。
-        with solutions._locked_directories(_record_directories(root, (Path(path),))):
-            if records.digest(records.read_record(Path(path))) != expected:
+        original = Path(path)
+        locked_directories = _record_directories(root, (original,))
+        with solutions._locked_directories(locked_directories):
+            if records.digest(records.read_record(original, root=root)) != expected:
                 raise TaskGraphError("record fingerprint changed during registration")
             if previous is None or previous["members"].keys() != snap.binding["members"].keys():
-                require_registration_source(root, Path(path))
-            if _temporary_original(root, Path(path)):
-                solutions.preserve_memberships(root, Path(path), snap.tasks)
-                preserve_receipts(root, Path(path), snap.source)
-                preserve_original(root, Path(path), expected)
+                require_registration_source(root, original)
+            durable_directories = set()
+            if _temporary_original(root, original):
+                solutions.preserve_memberships(root, original, snap.tasks)
+                preserve_receipts(root, original, snap.source)
+                preserve_original(root, original, expected)
                 entry["durable"] = True
-            if entries.get(path) != entry or intake is not None:
-                entries[path] = entry
-                # 同一次 index CAS 发布原件登记与消息处置。中断最多留下已经
-                # 保全的原字节；重放仍核对原 SHA 并补齐同一处置，不会再造任务。
-                if intake is not None:
-                    _append_intake(data, intake_key, intake)
-                _save(file, data)
+                durable_directories = _record_directories(root, (original,)) - locked_directories
+            # 保全以后协作写者会锁定新的权威目录。锁住它再核对字节，登记和占用
+            # 边界才会引用同一份快照；中断或并发更新都不会提交陈旧边界。
+            with solutions._locked_directories(durable_directories):
+                if durable_directories and records.digest(records.read_record(original, root=root)) != expected:
+                    raise TaskGraphError("record fingerprint changed during registration")
+                entry["footprint"] = occupancy_footprint(snap, settled=_settled_snapshot(root, pm_id, snap))
+                if entries.get(path) != entry or intake is not None:
+                    entries[path] = entry
+                    if intake is not None:
+                        _append_intake(data, intake_key, intake)
+                    _save(file, data)
         result = {"status": "registered", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
         if intake is not None:
             result["disposition"] = intake
@@ -2805,16 +2812,6 @@ def read_writer_preparation(index, claim):
     return proof
 
 
-def check_generic_codex_creation_source(index, pm_id, claim, role):
-    # 默认宿主实例没有命名角色可供核对。PM 锁内复用原领取冻结的实体包和规范角色，
-    # 仅授权为这个原领取补记已证实的默认实例。业务开工仍由实例校验完整绑定包。
-    source = _codex_worker_source(pm_id)
-    raw = _private_body(_codex_worker_receipt(index, claim["target"]))
-    if (source is None or raw is None
-            or records.decode(raw) != {"schema_version": 1, "claim": claim, "role": role, "source": source}):
-        raise TaskGraphError("generic Codex creation requires this claim's original verified Codex role source")
-
-
 def _codex_retained_sources(index, entries, snapshots):
     retained = []
     for snap in snapshots:
@@ -2989,6 +2986,14 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
                 raise TaskGraphError("target fingerprint changed; review the new record before another claim")
             if command == "claim":
                 task = _selected_task(selected_snapshot, target)
+                if policy.native_creation_host == "codex":
+                    from lib.harness.dispatch.host_events import require_codex_dispatch_role
+
+                    execution = Path(selected_snapshot.descriptor["execution_roots"][task["id"]])
+                    role_source = require_codex_dispatch_role(root, pm_id, task["role"], execution=execution)
+                    if writer_launch is not None and role_source["definition_sha256"] != writer_launch.get(
+                            "role_definition_sha256"):
+                        raise TaskGraphError("Codex user role changed after Writer preparation")
                 # 新领取可能覆盖当前目标的原 source seal 和 claim；必须先证实旧终态已
                 # 连同原回执持久保留。不存在该历史的普通领取仍沿用原准入路径。
                 if any(item["claim_sha256"] == task.get("claim_basis_sha256")

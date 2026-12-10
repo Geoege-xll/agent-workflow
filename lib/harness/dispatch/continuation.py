@@ -24,7 +24,7 @@ IDENTITY_FIELDS = frozenset({"workflow_level", "module", "role", "agent_alias", 
 ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
 ALIAS_WORDS_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MODULE_ALIAS_DIGEST_LENGTHS = (12, 16, 24, 32, 64)
-ROLE_RE = re.compile(r"xy-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+ROLE_RE = re.compile(r"(?:default|xy-[a-z0-9]+(?:-[a-z0-9]+)*)\Z")
 CLAUDE_EMPTY_SUMMARY = "Prompt is too long · automatic compaction failed: summarization produced empty response"
 
 
@@ -70,6 +70,17 @@ def validate_identity(task: dict[str, Any]) -> None:
     for field, pattern in (("agent_alias", ALIAS_RE), ("role", ROLE_RE)):
         if not isinstance(task[field], str) or not pattern.fullmatch(task[field]):
             raise TaskGraphError(f"task {field} must be a bounded canonical identifier")
+    if task["role"] == "default":
+        surfaces = task.get("audit_surfaces")
+        ui_audit = isinstance(surfaces, list) and any(surface in surfaces for surface in ("ui", "accessibility"))
+        if (task.get("task_type") not in ("read_only", "evidence") or task.get("surface_kind") != "non_ui"
+                or ui_audit):
+            raise TaskGraphError("Codex default requires a non_ui read_only or evidence task")
+        host = task.get("native_creation_host")
+        reference = task.get("agent_ref")
+        if (host not in (None, "codex")
+                or isinstance(reference, dict) and reference.get("host") != "codex"):
+            raise TaskGraphError("Codex default requires a Codex binding")
     module = task["module"]
     if (not isinstance(module, str) or not module.strip() or "\\" in module
             or PurePosixPath(module).is_absolute() or ".." in module.split("/")

@@ -14,21 +14,32 @@ SCRATCH_ROOT_NAME = "agent-workflow-request-scratch"
 SCRATCH_SLOT_RE = re.compile(r"request-[0-9a-f]{64}\Z")
 
 
-def project_scratch_base(root: Path) -> Path:
-    """按真实项目根路径派生唯一确定性的临时根目录，避免每个任务自造 /tmp 目录。"""
+def project_scratch_name(root: Path) -> str:
+    """根据项目本身确定目录名，不依赖宿主当前的临时目录。"""
     if root.is_symlink():
         raise TaskGraphError(f"scratch project root must not be a symlink: {root}")
     resolved = root.resolve(strict=True)
     if not resolved.is_dir():
         raise TaskGraphError(f"scratch project root must be an existing directory: {root}")
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-._") or "project"
-    slug = slug[:48]
     project_hash = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
-    temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    return f"{slug[:48]}-{project_hash}"
+
+
+def project_scratch_base(root: Path, *, allow_missing_temp: bool = False) -> Path:
+    """分配使用现有临时根；旧索引查询也可定位已经消失的临时根。"""
+    name = project_scratch_name(root)
+    configured_temp = Path(tempfile.gettempdir())
+    try:
+        temp_root = configured_temp.resolve(strict=True)
+    except FileNotFoundError:
+        if not allow_missing_temp:
+            raise
+        temp_root = configured_temp.resolve(strict=False)
     container = temp_root / SCRATCH_ROOT_NAME
     if container.is_symlink():
         raise TaskGraphError(f"scratch container must not be a symlink: {container}")
-    base = container / f"{slug}-{project_hash}"
+    base = container / name
     if base.is_symlink():
         raise TaskGraphError(f"project scratch root must not be a symlink: {base}")
     return base

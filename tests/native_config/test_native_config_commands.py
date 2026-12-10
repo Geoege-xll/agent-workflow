@@ -516,15 +516,17 @@ class SafeCommandTest(unittest.TestCase):
         def inspect_open(*args, **kwargs):
             # 不模拟文件创建或 storage：控制台启动替身只验证真实创建已在调用前完成。
             parent = self.home / ".codex/agents"
-            self.assertEqual({path.stem for path in parent.glob("*.toml")}, set(TEST_NAMES) - {"xy-web"})
+            self.assertEqual({path.stem for path in parent.glob("*.toml")}, set(TEST_NAMES))
             self.assertEqual(project_before, (project_agent.read_bytes(), project_agent.stat().st_mtime_ns))
             return opened
 
         with mock.patch("native_config.commands.open_console", side_effect=inspect_open), \
              mock.patch("native_config.commands._private_launch_file", return_value="private-launch"):
             result, code = self.execute("open", preparation_source=source, project=str(self.project), no_browser=True)
-            self.assertEqual((code, result["native_preparation"]["created"]), (0, 6), result)
-            self.assertEqual(result["native_preparation"]["project_provided"], 1)
+            self.assertEqual((code, result["native_preparation"]["created"]), (0, 7), result)
+            self.assertEqual(result["native_preparation"]["project_provided"], 0)
+            self.assertEqual(result["native_preparation"]["project_role_conflicts"],
+                             {"xy-web": [str(project_agent)]})
             self.assertTrue(result["service"]["reused"])
             before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
                       for path in (self.home / ".codex/agents").glob("*.toml")}

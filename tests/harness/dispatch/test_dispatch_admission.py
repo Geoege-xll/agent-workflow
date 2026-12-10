@@ -37,8 +37,40 @@ def plugin_fixture(root: Path) -> Path:
     return installed
 
 
-def plugin_helper(installed: Path, project: Path, helper: str) -> list[str]:
+def codex_user_role_fixture(installed: Path, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    for template in (installed / "native-agent-templates/codex").glob("*.toml"):
+        destination = directory / template.name
+        if not destination.exists():
+            destination.write_bytes(template.read_bytes())
+    return directory
+
+
+def plugin_helper(installed: Path, project: Path, helper: str, *, codex_roles: Path | None = None,
+                  native_home: Path | None = None) -> list[str]:
     """只执行真实包内白名单入口，不依赖源码cwd或旧中央桥。"""
+    if (codex_roles is None and helper == "lib/task_pool_cli.py"
+            and (installed / "native-agent-templates/codex").is_dir()):
+        codex_roles = codex_user_role_fixture(installed, installed.parent / (installed.name + "-user-agents"))
+    if codex_roles is not None or native_home is not None:
+        script = """
+import sys
+from pathlib import Path
+package, user_roles, native_home, *args = sys.argv[1:]
+if native_home:
+    import pwd
+    from types import SimpleNamespace
+    pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=native_home)
+sys.path.insert(0, package)
+from lib.harness.dispatch import host_events
+from plugins import source_pack
+if user_roles:
+    host_events._codex_user_role_directory = lambda: Path(user_roles)
+raise SystemExit(source_pack.main(args))
+"""
+        return [sys.executable, "-I", "-B", "-X", "utf8", "-c", script, str(installed),
+                str(codex_roles or ""), str(native_home or ""),
+                "helper", "--project", str(project), helper]
     return [sys.executable, "-B", "-X", "utf8", str(installed / "plugins/source_pack.py"),
             "helper", "--project", str(project), helper]
 
@@ -633,6 +665,35 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(2, failed.returncode)
         self.assertIn("error", json.loads(failed.stderr))
 
+    def test_source_commands_cannot_claim_start_or_bind_a_codex_default_task(self):
+        path = self.add_record("default-probe", task_type="evidence")
+        self.modify(path, lambda payload: payload["tasks"][0].update(role="default"))
+        before = path.read_bytes()
+        manifest = self.workspace / "manifest.json"
+        manifest.write_text(json.dumps(self.manifest))
+        pool_state = self.workspace / "pool-state"
+        pool_state.mkdir(mode=0o700)
+        environment = {**self.environment, "AWF_TASK_POOL_STATE_HOME": str(pool_state)}
+
+        rejected = subprocess.run([*PYTHON, str(PACK / "lib/dispatch_admission_cli.py"), "claim", "--input", str(manifest),
+                                   "--record", str(path), "--request-id", "default-probe", "--task-id", "api"],
+                                  cwd=self.project, env=environment, capture_output=True, text=True, timeout=30)
+        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("verified Codex package", json.loads(rejected.stderr)["error"])
+
+        for fields, issue in (({"state": "RUNNING"}, "native creation claim"),
+                              ({"agent_ref": {"host": "codex", "agent_id": "fixture"}}, "native creation first binding")):
+            with self.subTest(fields=fields):
+                patch = {"tasks": {"api": {"set": fields}}}
+                rejected = subprocess.run(
+                    [*PYTHON, str(PACK / "lib/task_graph_cli.py"), "update", "--input", str(path),
+                     "--expect-sha256", records.digest(before), "--patch", "-"],
+                    cwd=self.project, env=environment, input=json.dumps(patch), capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+                self.assertIn(issue, json.loads(rejected.stderr)["error"])
+                self.assertEqual(before, path.read_bytes())
+
     def test_actual_worktree_roots_separate_paths_but_share_semantic_locks(self):
         def git(*args):
             subprocess.run(["git", "-C", str(self.project), *args], check=True, capture_output=True)
@@ -772,6 +833,9 @@ class AdmissionTest(unittest.TestCase):
         manifest = self.workspace / "plugin-manifest.json"
         manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
         command = plugin_helper(installed, self.project, "lib/dispatch_admission_cli.py")
+        pool_state = self.workspace / "pool-state"
+        pool_state.mkdir(mode=0o700)
+        self.environment["AWF_TASK_POOL_STATE_HOME"] = str(pool_state)
         def invoke(*arguments, environment=None):
             return subprocess.run([*command, *arguments, "--input", str(manifest)], cwd=self.project,
                                   env=self.environment if environment is None else environment,
@@ -811,15 +875,13 @@ class AdmissionTest(unittest.TestCase):
         self.assertIn("PM task pool", rejected.stderr)
         self.assertEqual(before, path.read_bytes())
 
-        pool_state = self.workspace / "pool-state"
-        pool_state.mkdir(mode=0o700)
         pool = plugin_helper(installed, self.project, "lib/task_pool_cli.py")
         # 用同一个原件和包走登记池，证明独立入口的拒绝不影响合法领取。
         claimed = subprocess.run(
             [*pool, "claim", "--root", str(self.project), "--pm-id", "codex:admission-fixture", *target,
              "--register", "--expect-sha256", records.digest(before), "--configured-subagents", "4",
              "--configured-writers", "3", "--host-available-subagents", "4"],
-            cwd=self.project, env={**self.environment, "AWF_TASK_POOL_STATE_HOME": str(pool_state)},
+            cwd=self.project, env=self.environment,
             text=True, capture_output=True, timeout=60,
         )
         self.assertEqual(0, claimed.returncode, claimed.stdout + claimed.stderr)

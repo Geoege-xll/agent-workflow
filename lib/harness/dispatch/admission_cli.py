@@ -551,6 +551,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
+            if task.get("role") == "default" and policy.native_creation_host != "codex":
+                raise TaskGraphError("default dispatch requires the verified Codex package")
             if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:
                 raise TaskGraphError("native creation claim requires the current PM task pool")
             if prototype_claim and freeze_prototype is None:
