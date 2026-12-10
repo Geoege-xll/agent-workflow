@@ -186,12 +186,21 @@ def new_report(scope: ReportScope, members: Iterable[BatchMember], outcomes: Ite
     for outcome in outcomes:
         if not isinstance(outcome, BatchOutcome) or outcome.member in recorded:
             raise TaskGraphError("report requires one verified outcome per frozen member")
-        # 只保留验收材料和已绑定实例的身份摘要。原件更新、退休及其正文不参与标识。
-        outcome_sha256 = _fingerprint("pm-batch-outcome", asdict(outcome))
-        recorded[outcome.member] = RecordedOutcome(outcome.member, outcome.revision, outcome.kind, outcome_sha256)
+        recorded[outcome.member] = recorded_outcome(outcome)
     if recorded.keys() != set(members):
         raise TaskGraphError("report outcomes do not match the frozen batch members")
     return BatchReport(scope, tuple(recorded[member] for member in sorted(members)))
+
+
+def recorded_outcome(outcome: BatchOutcome) -> RecordedOutcome:
+    # 只保留验收材料和已绑定实例的身份摘要。原件更新、退休及其正文不参与标识。
+    return RecordedOutcome(outcome.member, outcome.revision, outcome.kind,
+                           _fingerprint("pm-batch-outcome", asdict(outcome)))
+
+
+def observation_fingerprint(scope: ReportScope, result: dict) -> str:
+    """Bind a minimized observation to the owning project, PM and request."""
+    return _fingerprint("pm-batch-observation", [asdict(scope), result])
 
 
 def mark_attempted(report: BatchReport) -> BatchReport:
@@ -209,20 +218,50 @@ class VerifiedDelivery:
     message_id: str
 
 
-def reconcile_delivery(report: BatchReport, evidence: object, *,
-                       verify: Callable[[BatchReport, object], VerifiedDelivery | None] | None = None) -> BatchReport:
-    """Use the owning adapter's native verifier; missing or mismatched proof leaves state unchanged.
+@dataclass(frozen=True)
+class VerifiedNotSent:
+    """A host observation that publication for the exact version did not occur."""
 
-    The verifier must establish that the message is visibly delivered and bound to this PM,
-    request and exact batch version. The pool must obtain it from trusted host code, never
-    from the CLI, task result or message text. Verifier errors propagate without changing state.
-    """
+    scope: ReportScope
+    batch_id: str
+    report_id: str
+
+
+DeliveryVerifier = Callable[[BatchReport, object], VerifiedDelivery | VerifiedNotSent | None]
+
+
+def _matching_observation(report: BatchReport, observed: object) -> bool:
+    return (isinstance(observed, (VerifiedDelivery, VerifiedNotSent))
+            and observed.scope == report.scope and observed.batch_id == report.batch_id
+            and observed.report_id == report.report_id
+            and (isinstance(observed, VerifiedNotSent)
+                 or isinstance(observed.message_id, str) and bool(observed.message_id.strip())))
+
+
+def observe_delivery(report: BatchReport, evidence: object, *,
+                     verify: DeliveryVerifier) -> tuple[VerifiedDelivery | VerifiedNotSent | None, str | None]:
+    """Only trusted host code can attest visibility or positively verify no publication."""
+    observed = verify(report, evidence)
+    if observed is None:
+        return None, "native_delivery_unverified"
+    if not _matching_observation(report, observed):
+        return None, "native_delivery_evidence_mismatch"
+    return observed, None
+
+
+def reconcile_delivery(report: BatchReport, evidence: object, *, verify: DeliveryVerifier | None = None) -> BatchReport:
+    """Confirm visible delivery through the host verifier, leaving unknown or unsent reports intact."""
     if report.state == CONFIRMED or verify is None:
         return report
-    observed = verify(report, evidence)
-    if (not isinstance(observed, VerifiedDelivery) or observed.scope != report.scope
-            or observed.batch_id != report.batch_id or observed.report_id != report.report_id
-            or not isinstance(observed.message_id, str) or not observed.message_id.strip()):
+    observed, _ = observe_delivery(report, evidence, verify=verify)
+    if not isinstance(observed, VerifiedDelivery):
+        return report
+    return confirmed_delivery(report, observed)
+
+
+def confirmed_delivery(report: BatchReport, observed: VerifiedDelivery) -> BatchReport:
+    """Apply a matching visible observation already verified by the owning host."""
+    if report.state == CONFIRMED or not isinstance(observed, VerifiedDelivery) or not _matching_observation(report, observed):
         return report
     return replace(report, state=CONFIRMED,
                    delivery_sha256=_fingerprint("pm-batch-visible-delivery", [report.report_id, observed.message_id]))

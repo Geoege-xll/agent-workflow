@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import time
 import unicodedata
 
 from lib.harness.dispatch import admission_cli as dispatch
 from lib.harness.task_graph import shared_solution_records as solutions
-from lib.harness.task_graph import records
+from lib.harness.task_graph import records, task_intent
 from lib.harness.dispatch.continuation import active, check_binding as _check_agent_binding, validate_reference
 from lib.harness.dispatch.admission import select_candidates
 from lib.harness.dispatch.pool_index import (
@@ -27,21 +29,32 @@ from lib.harness.dispatch.pool_index import (
 )
 from lib.harness.dispatch.pool_records import (
     BUILD_VERIFICATION_PREFIX, Snapshot, check_binding as _check_binding, is_temporary_original as _temporary_original,
-    preserve_original, preserve_receipts, read_snapshots as _read_pool,
+    preserve_original, preserve_receipts as _preserve_record_receipts, read_snapshots as _read_pool,
     record_directories as _record_directories, record_storage, require_registration_source, snapshot as _snapshot,
     verify_persisted_entry as _verify_persisted_entry,
+    occupancy_footprint, occupancy_rows,
 )
 from lib.harness.dispatch.pool_storage import (
     STATE_HOME_ENV, admission_lock, is_storage_path, legacy_pools_directory as _legacy_pools,
     node_identity as _node, pm_pool_lock as _pm_pool_lock, project_pool as _project_pool,
     read_private_bytes as _private_body, require_private_directory as _private, save_json as _save,
     state_directory as _state_directory, state_home, sync_directory as _sync_directory,
+    store_bytes as _store_bytes,
 )
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy, reject_unexpected_marker
 from lib.hosts.handoff import HandoffPolicy, SYSTEM_HANDOFF
 from lib.runtime.platform_fs import directory_lock
+from lib.runtime.safe_text import read_file
 from lib.harness.task_graph.fields import paths_overlap
 from lib.harness.task_graph.model import TaskGraphError, delivery_complete
+
+
+def preserve_receipts(root: Path, original: Path, after: dict, before: dict | None = None) -> None:
+    from lib.harness.dispatch.qa_settlement import FULL_FAIL_FIELD, preserve_full_failures
+
+    if FULL_FAIL_FIELD in after or before is not None and FULL_FAIL_FIELD in before:
+        preserve_full_failures(root, original, before, after)
+    _preserve_record_receipts(root, original, after, before)
 
 
 def published_record_path(path: Path, *, root: Path | None) -> Path:
@@ -125,14 +138,291 @@ class RegisteredTask:
     task: dict
 
 
+def _footprint_bound(root, entry):
+    if not entry.get("footprint", {}).get("bounded"):
+        return False
+    try:
+        for member in entry["members"].values():
+            execution = dispatch.physical_name(Path(member["root"]), directory=True)
+            if _node(execution) != member["node"]:
+                return False
+        # 执行根换节点、资源路径出现链接时不能再根据历史文字推断真实冲突边界。
+        for task_id, member in entry["members"].items():
+            for owned in entry["footprint"]["members"][task_id]["paths"]:
+                dispatch._resource_identity(Path(member["root"]) / owned, {})
+        for owned in entry["footprint"]["external_paths"]:
+            dispatch._resource_identity(root / owned, {})
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def _pool_recovery_rows(root, data, *, loaded=None):
+    snapshots, errors = _resume_originals(root, data["records"]) if loaded is None else loaded
+    by_path = {snap.descriptor["path"]: snap for snap in snapshots}
+    by_error = {row["record"]: row["error"] for row in errors}
+    for path, entry in sorted(data["records"].items()):
+        row = {"pm": data["pm"], "record": path}
+        snap = by_path.get(path)
+        footprint = entry.get("footprint")
+        row["tasks"] = occupancy_rows(path, entry, snap)
+        if snap is not None:
+            known_paths = {p for task in snap.tasks if active(task) for p in task.get("owned_paths", [])}
+            known_locks = {p for task in snap.tasks if active(task) for p in task.get("semantic_locks", [])}
+            row.update(status="historical" if snap.historical else "readable", sha256=snap.descriptor["sha256"],
+                       occupancy_scope="bounded",
+                       external_paths=sorted(set(snap.source.get("active_paths", ())) - known_paths),
+                       external_locks=sorted(set(snap.source.get("active_semantic_locks", ())) - known_locks))
+            row["standards"] = {"status": "historical_verified" if snap.historical else "verified",
+                                "leaves": [{"path": leaf["path"], "sha256": leaf["content_fingerprint"]}
+                                           for leaf in (snap.source.get("standards_contract") or {}).get("leaves", [])]}
+            index_file = _project_pool(root) / data["pm"] / "index.json"
+            retained = {item["target"]["task_id"]: item for item in
+                        _codex_retained_sources(index_file, data["records"], [snap])}
+            for task, item in zip(snap.tasks, row["tasks"], strict=True):
+                if not active(task):
+                    continue
+                claim = entry.get("claims", {}).get(task["id"])
+                item["claim_status"] = (
+                    "verified" if claim is not None and claim["previous_sha256"] == task.get("claim_basis_sha256")
+                    else "missing" if claim is None else "mismatch")
+                if claim is not None:
+                    item["claim_sha256"] = claim["previous_sha256"]
+                source = retained.get(task["id"], {}).get("source")
+                item["source_status"] = "unknown"
+                if source is not None:
+                    item["source"] = source
+                    try:
+                        manifest = Path(source["root"]) / "sources.json"
+                        body = read_file(manifest)
+                        item["source_status"] = ("manifest_verified" if body is not None and
+                                                 records.digest(body) == source["manifest_sha256"] else "unavailable")
+                    except (ValueError, OSError, KeyError, TypeError):
+                        item["source_status"] = "unavailable"
+        else:
+            row["diagnostic"] = by_error[path]
+            row["next_action"] = "inspect_original"
+            row["standards"] = {"status": "unreadable"}
+            if footprint is not None:
+                row["sha256"] = footprint["sha256"]
+            if footprint is not None and footprint["settled"]:
+                row.update(status="settled_unreadable", occupancy_scope="none")
+            else:
+                bounded = _footprint_bound(root, entry)
+                row.update(status="occupancy_unknown", occupancy_scope="bounded" if bounded else "unbounded")
+                if bounded:
+                    row.update(external_paths=footprint["external_paths"], external_locks=footprint["external_locks"])
+        yield row
+
+
+def recovery_diagnostics(root: Path, pm_id: str | None = None) -> dict:
+    """只读核对权威登记，不创建、迁移或更新任何 PM 槽。
+
+    坏槽具名保留阻断，同时继续展示其他可读 PM。返回 PM 字段为槽摘要，
+    不返回原生会话正文。
+    """
+    root = dispatch._project_directory(str(root))
+    key = None if pm_id is None else records.digest(checked_text(pm_id, "pm-id", 256).encode("utf-8"))
+    blockers, historical_errors, rows, intake = [], [], [], []
+    for data in _inventories(root, issues=blockers, pm_key=key):
+        intake.extend({"pm": data["pm"], **row} for row in data.get("intake", {}).values())
+        for row in _pool_recovery_rows(root, data):
+            rows.append(row)
+            status = row["status"]
+            if status in {"occupancy_unknown", "settled_unreadable"}:
+                diagnostic = {field: row[field] for field in
+                              ("pm", "record", "diagnostic", "next_action", "occupancy_scope")}
+                diagnostic["reason"] = status
+                (historical_errors if status == "settled_unreadable" else blockers).append(diagnostic)
+    return {"schema_version": 1, "records": rows, "blockers": blockers, "historical_errors": historical_errors,
+            "intake": intake}
+
+
+def _intake_identity(pm_id, message):
+    from lib.harness.settlement.closeout import closeout_host
+
+    host, _ = closeout_host(pm_id)
+    checked_text(message, "native message reference", 512)
+    return host, records.digest(json.dumps([host, message], ensure_ascii=False).encode("utf-8"))
+
+
+def _existing_intake(root, key, target, disposition):
+    """同项目的新旧 PM 共享消息身份；同一消息不得关联另一处置。"""
+    matches = [other["intake"][key] for other in _inventories(root) if key in other.get("intake", {})]
+    if len(matches) > 1:
+        raise TaskGraphError("native message has multiple registered dispositions; inspect original PM pools")
+    if not matches:
+        return None
+    previous = matches[0]
+    if previous["target"] != target or previous["disposition"] != disposition:
+        raise TaskGraphError("native message already has a different recorded disposition")
+    return previous
+
+
+def _intake_row(host, message, disposition, target, expected, revision):
+    return {"host": host, "message": message, "disposition": disposition, "target": target,
+            "record_sha256": expected, "revision": revision}
+
+
+def _append_intake(data, key, row):
+    from lib.harness.dispatch.pool_index import _validate_intake
+
+    _validate_intake(key, row)
+    intake = data.setdefault("intake", {})
+    if len(intake) >= 4096:
+        raise TaskGraphError("native-message disposition inventory reached its safe limit")
+    intake[key] = row
+
+
+def record_intake(root, pm_id, target, expected, *, message, disposition):
+    """将 PM 已明确处置的原生消息追加关联至现有原件。
+
+    不根据消息正文推导授权，不领取名额、不修订合同。若原件已发布但处置
+    回执中断，可从同一登记/修订恢复；已登记消息重复消费不会回滚任务。
+    """
+    host, key = _intake_identity(pm_id, message)
+    if disposition not in {"register", "revise", "status"}:
+        raise TaskGraphError("native-message disposition must identify existing registration, revision or status")
+    expected = dispatch._sha(expected)
+    with _index(root, pm_id, create=False) as (file, data), admission_lock(root):
+        previous = _existing_intake(root, key, target, disposition)
+        if previous is not None:
+            return {"status": "replayed", "disposition": previous}
+        entry = _require_entry(data["records"], target["record"])
+        _verify_persisted_entry(root, target["record"], entry, registered_history=True)
+        snap = _snapshot(root, target["record"], expected, registered_history=True)
+        _check_binding(entry, snap)
+        task = _selected_task(snap, target)
+        revision = task.get("task_revision")
+        if disposition == "revise":
+            history = [item for item in task.get("revision_history", []) if item["source"] == message]
+            explicit = [item["revision"] for item in history if item.get("change_sha256")]
+            if task.get("revision_source") == message and task.get("revision_change_sha256"):
+                explicit.append(revision)
+            matches = explicit or (([revision] if task.get("revision_source") == message else []) +
+                                   [item["revision"] for item in history])
+            if len(matches) != 1 or matches[0] is None:
+                raise TaskGraphError("revision disposition requires the same original message source in the task")
+            revision = matches[0]
+        if snap.historical and disposition != "status":
+            raise TaskGraphError("historical original only supports read-only status disposition")
+        row = _intake_row(host, message, disposition, target, expected, revision)
+        # 在原件的发布锁内冻结本次观察的精确版本。
+        with records._publication_lock(record_storage(Path(target["record"]), root=root)):
+            if records.digest(records.read_record(Path(target["record"]), root=root)) != expected:
+                raise TaskGraphError("intake original changed; review the current task disposition")
+            _append_intake(data, key, row)
+            _save(file, data)
+        return {"status": "recorded", "disposition": row}
+
+
+def _foreign_conflicts(root, pm_key, task, execution, *, record):
+    """新原件领取前重新核对同项目各 PM 的登记和实际冲突。"""
+    issues, foreign = [], []
+    for data in _inventories(root, issues=issues):
+        if data["pm"] != pm_key:
+            foreign.extend(_pool_recovery_rows(root, data))
+    issues.extend(row for row in foreign if row["status"] == "occupancy_unknown")
+    for issue in issues:
+        if issue.get("pm") != pm_key and issue.get("occupancy_scope") != "bounded":
+            raise TaskGraphError(f"cross-PM occupancy scope unresolved: {issue['record']}: {issue['diagnostic']}")
+    modes = {}
+    wanted = [dispatch._resource_identity(execution / path, modes) for path in task.get("owned_paths", [])]
+    locks = set(task.get("semantic_locks", []))
+    for row in foreign:
+        if any(item["request_id"] == task["request_id"] for item in row["tasks"]):
+            raise TaskGraphError(f"request ownership overlaps another PM pool: {row['record']}")
+        if row["status"] == "settled_unreadable":
+            continue
+        resources = [dispatch._resource_identity(root / path, modes) for path in row.get("external_paths", ())]
+        held_locks = set(row.get("external_locks", ()))
+        for item in row["tasks"]:
+            if row["status"] == "occupancy_unknown" or item.get("active"):
+                resources.extend(dispatch._resource_identity(Path(item["execution_root"]) / path, modes)
+                                 for path in item.get("owned_paths", ()))
+                held_locks.update(item.get("semantic_locks", ()))
+        if locks & held_locks or any(a.overlaps(b) for a in wanted for b in resources):
+            raise TaskGraphError(f"cross-PM task occupancy conflict: {row['record']}")
+
+
+def _bounded_projection(root, data, snapshots, errors, capacity):
+    """在已验证快照之外，只为坏原件增加保守占用，不产生新候选。"""
+    from lib.harness.dispatch.admission import RecordView
+
+    if not errors:
+        return (dispatch.admission("view", _manifest(root, snapshots, capacity),
+                                   historical_records=_historical_records(snapshots))
+                if snapshots else select_candidates((), capacity))
+    if snapshots:
+        _, checked, _ = dispatch._load(_manifest(root, snapshots, capacity),
+                                      historical_records=_historical_records(snapshots))
+    else:
+        checked = ()
+    scope, reserves, modes = dispatch._git_identity(root, required=False), [], {}
+    for row in _pool_recovery_rows(root, data, loaded=(snapshots, errors)):
+        if row["status"] != "occupancy_unknown":
+            continue
+        if row["occupancy_scope"] != "bounded":
+            return None
+        tasks, roots, resources = [], {}, {}
+        for item in row["tasks"]:
+            identifier = item["task_id"]
+            # 未知不证明原任务已运行；保守预留可能占用的资源与容量，
+            # 投影条目自身绝不获得候选资格。
+            tasks.append({"id": identifier, "request_id": item["request_id"], "task_type": item["task_type"],
+                          "state": "RUNNING", "owned_paths": item["owned_paths"],
+                          "semantic_locks": item["semantic_locks"]})
+            roots[identifier] = item["execution_root"]
+            resources[identifier] = tuple(dispatch._resource_identity(Path(item["execution_root"]) / path, modes)
+                                          for path in item["owned_paths"])
+        reserves.append(RecordView(path=row["record"], sha256=row["sha256"], project_root=str(root),
+                                   tasks=tuple(tasks), execution_roots=roots, eligible=frozenset(),
+                                   semantic_scope=scope, resource_paths=resources,
+                                   external_resources=tuple(dispatch._resource_identity(root / path, modes)
+                                                            for path in row["external_paths"]),
+                                   external_paths=tuple(row["external_paths"]),
+                                   external_semantic_locks=tuple(row["external_locks"])))
+    try:
+        result = select_candidates((*checked, *reserves), capacity)
+    except TaskGraphError:
+        return None
+    unknown_records = {item.path for item in reserves}
+    # UNKNOWN 只进入容量/锁上界计算，不把虚拟 RUNNING 投影冒充原任务事实。
+    result["waiting"] = [row for row in result["waiting"] if row["record"] not in unknown_records]
+    if unknown_records:
+        result["unknown_reserved_records"] = sorted(unknown_records)
+        result["limitations"] += " Unknown originals reserve conservative capacity and resources; they have no inferred task state."
+    dispatch._recheck(checked)
+    return result
+
+
 def register(root: Path, pm_id: str, path: str, expected: str, title: str | None, *,
-             dispatch_target: dict | None = None, policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
+             dispatch_target: dict | None = None, policy: DispatchPolicy = DEFAULT_DISPATCH,
+             message: str | None = None, intake_target: dict | None = None) -> dict:
     if dispatch_target:
         policy.check_pool_claim()
     if title is not None:
         checked_text(title, "title", 120)
+    if (message is None) != (intake_target is None):
+        raise TaskGraphError("register intake requires an explicit native message and original task target")
+    if message is not None:
+        dispatch._sha(expected)
+        if not isinstance(path, str) or not Path(path).is_absolute() or str(Path(path)) != path or ".." in Path(path).parts:
+            raise TaskGraphError("record must have a canonical absolute path")
+        intake_target = {**intake_target, "record": path}
+        host, intake_key = _intake_identity(pm_id, message)
+        previous_intake = _existing_intake(root, intake_key, intake_target, "register")
+        if previous_intake is not None:
+            return {"status": "replayed", "record": path, "sha256": previous_intake["record_sha256"],
+                    "disposition": previous_intake}
     path = str(dispatch.record_locator(path, root=root))
     snap = _snapshot(root, path, expected)
+    if intake_target is not None:
+        intake_task = _selected_task(snap, intake_target)
+        # 消息与新任务关联前先核对已登记的跨 PM 归属。登记只恢复委托，
+        # 不把该消息当作领取授权或自动提升门禁。
+        _foreign_conflicts(root, records.digest(pm_id.encode("utf-8")), intake_task,
+                           Path(snap.descriptor["execution_roots"][intake_task["id"]]), record=path)
     if dispatch_target is not None:
         # 快捷派发只为已取得所需批准的实际目标登记。登记已有记录以供恢复的
         # 入口仍允许待决状态；此处只验证任务归属及本记录批准，准入归完整池负责。
@@ -145,15 +435,35 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
         required = set(task.get("gates", [])) | set(solutions.decision_keys(task).values())
         if required - snap.approved_gates:
             raise TaskGraphError("dispatch target requires current approvals before registration")
-    with _index(root, pm_id, create=True) as (file, data), directory_lock(root, "project-task-pool-inventory"):
+        # 已可发现的跨 PM 冲突，在分配当前槽或保全 scratch 原件之前即拒绝。
+        _foreign_conflicts(root, records.digest(pm_id.encode("utf-8")), task,
+                           Path(snap.descriptor["execution_roots"][task["id"]]), record=path)
+    with (_index(root, pm_id, create=True) as (file, data),
+          (admission_lock(root) if message is not None else nullcontext()),
+          directory_lock(root, "project-task-pool-inventory")):
+        if dispatch_target is not None:
+            _foreign_conflicts(root, data["pm"], task,
+                               Path(snap.descriptor["execution_roots"][task["id"]]), record=path)
         entries = data["records"]
         path = _registered_name(entries, path) or path
+        intake = None
+        if message is not None:
+            intake_target = {**intake_target, "record": path}
+            previous_intake = _existing_intake(root, intake_key, intake_target, "register")
+            if previous_intake is not None:
+                return {"status": "replayed", "record": path, "sha256": previous_intake["record_sha256"],
+                        "disposition": previous_intake}
+            _foreign_conflicts(root, data["pm"], intake_task,
+                               Path(snap.descriptor["execution_roots"][intake_task["id"]]), record=path)
+            intake = _intake_row(host, message, "register", intake_target, expected,
+                                 intake_task.get("task_revision"))
         previous = entries.get(path)
         if previous is not None:
             _check_binding(previous, snap, extend=True)
         elif len(entries) >= MAX_RECORDS:
             raise TaskGraphError("task pool reached its record limit; archive terminal records first")
         entry = {**(previous or {}), **snap.binding, "title": title if title is not None else (previous or {}).get("title")}
+        entry["footprint"] = occupancy_footprint(snap, settled=_settled_snapshot(root, pm_id, snap))
         # 登记 CAS 与原件发布共用其父目录锁；旧观察在拿锁之前失效时，不发布登记。
         with solutions._locked_directories(_record_directories(root, (Path(path),))):
             if records.digest(records.read_record(Path(path))) != expected:
@@ -165,10 +475,16 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
                 preserve_receipts(root, Path(path), snap.source)
                 preserve_original(root, Path(path), expected)
                 entry["durable"] = True
-            if entries.get(path) != entry:
+            if entries.get(path) != entry or intake is not None:
                 entries[path] = entry
+                # 同一次 index CAS 发布原件登记与消息处置。中断最多留下已经
+                # 保全的原字节；重放仍核对原 SHA 并补齐同一处置，不会再造任务。
+                if intake is not None:
+                    _append_intake(data, intake_key, intake)
                 _save(file, data)
         result = {"status": "registered", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
+        if intake is not None:
+            result["disposition"] = intake
         if entry.get("durable"):
             result["storage_path"] = str(record_storage(Path(path), root=root))
         return result
@@ -180,6 +496,22 @@ def _terminal(task: dict) -> bool:
     return (not active(task) and (task["state"] in {"FAILED", "WITHDRAWN"}
             or delivery_complete(task["task_type"], task["state"])
             or task["task_type"] == "writer" and task["state"] == "QA"))
+
+
+def _settled_snapshot(root, pm_id, snap):
+    """仅在现有验收及原生终态证据核验通过后保存结算事实。"""
+    from lib.harness.settlement.closeout import cleanup_blocker, request_tasks
+
+    if snap.historical or snap.external_occupancy or not all(_terminal(task) for task in snap.tasks):
+        return False
+    identity = tuple(pm_id.split(":", 1))
+    if len(identity) != 2:
+        return False
+    try:
+        return all(cleanup_blocker(root, request_tasks([snap], request), identity, automatic=True) is None
+                   for request in {task["request_id"] for task in snap.tasks})
+    except (ValueError, OSError, KeyError, TypeError):
+        return False
 
 
 def _archive_peers(root: Path, entries: dict, target: Snapshot) -> list[Snapshot]:
@@ -257,11 +589,15 @@ def registered_tasks(root: Path, pm_id: str, *, historical_observation: bool = F
         )
 
 
-def _supplement_build_evidence(root, snap, task, files):
+def _supplement_build_evidence(root, snap, task, files, pm_key):
     from lib.harness.settlement.closeout import evidence_path, relative_under, verify_evidence
 
     references = [records.decode(item[len(BUILD_VERIFICATION_PREFIX):])
                   for item in task["acceptance_evidence"] if item.startswith(BUILD_VERIFICATION_PREFIX)]
+    if references and isinstance(references[-1], dict) and "verification" in references[-1]:
+        from lib.harness.dispatch.writer_to_qa import supplemental_evidence
+
+        return supplemental_evidence(root, snap, task, files, references[-1], pm_key)
     if len(references) != 1:
         raise TaskGraphError("supplemental Writer requires one accepted build verification receipt")
     receipt, = references
@@ -432,7 +768,7 @@ def registered_qa_supplements(root, qa, changed_paths, *, record_path=None, revi
                 raise TaskGraphError("supplemental Writer must be independently completed in this project with exact paths")
             _supplement_standards(snap.source, task, owned, reviewed_standards)
             files = {name: records.file_digest(root, name) for name in sorted(owned)}
-            proof = _supplement_build_evidence(root, snap, task, files)
+            proof = _supplement_build_evidence(root, snap, task, files, pm_key)
             path = snap.descriptor["path"]
             sha = snap.descriptor["sha256"]
             if records.digest(records.read_record(Path(path))) != sha:
@@ -453,16 +789,16 @@ def _closeout_snapshots(root, data):
     return snapshots
 
 
-def _batch_candidates(root, entries, request_id):
+def _request_entries(entries, request_id):
+    return {name: entry for name, entry in entries.items()
+            if any(member["request"] == request_id for member in entry["members"].values())}
+
+
+def _batch_outcomes(root, rows, request_id):
     from lib.harness.qa.foundation import current_request_receipt
     from lib.harness.settlement.batch_reporting import BatchMember, outcome_from_task
-    from lib.harness.settlement.closeout import request_tasks
     from lib.harness.task_graph.request_scope import request_scopes
 
-    selected = {name: entry for name, entry in entries.items()
-                if any(member["request"] == request_id for member in entry["members"].values())}
-    snapshots, errors = _read_pool(root, selected, registered_history=True)
-    rows = request_tasks(snapshots, request_id)
     full = any(task["workflow_level"] == "Full" and task["task_type"] == "writer"
                and request_scopes(snap.source).get(request_id) != "prototype_only" for snap, task in rows)
     qa_required = full or any(task.get("handoff_assessment", {}).get("independent_qa") == "required"
@@ -486,58 +822,127 @@ def _batch_candidates(root, entries, request_id):
         outcome = outcome_from_task(member, task, qa_required=needs_qa, qa_acceptance=qa_acceptance if needs_qa else None)
         if outcome is not None:
             candidates[path, task["id"]] = (snap.descriptor["sha256"], outcome)
-    return candidates, errors, snapshots
+    return candidates
 
 
-def batch_reports(root: Path, pm_id: str, request_id: str, *, installed=None) -> dict:
+def _batch_candidates(root, entries, request_id):
+    from lib.harness.settlement.closeout import request_tasks
+
+    snapshots, errors = _read_pool(root, _request_entries(entries, request_id), registered_history=True)
+    return _batch_outcomes(root, request_tasks(snapshots, request_id), request_id), errors, snapshots
+
+
+def batch_reports(root: Path, pm_id: str, request_id: str, *, installed=None, current_member=None) -> dict:
     """Recover frozen reports and read current candidates for this PM and request."""
     from lib.harness.settlement.closeout import closeout_host
 
     closeout_host(pm_id, installed)
-    with batch_report_storage(root, pm_id, request_id) as (_, entries, _, reports):
+    with batch_report_storage(root, pm_id, request_id) as (_, entries, scope, reports):
         candidates, errors, _ = _batch_candidates(root, entries, request_id)
-        return {"request_id": request_id, "reports": list(reports.values()), "errors": errors,
-                "candidates": [{"record": path, "task_id": task, "sha256": sha, "kind": outcome.kind}
-                               for (path, task), (sha, outcome) in candidates.items()]}
+        result = {"request_id": request_id, "reports": list(reports.values()), "errors": errors,
+                  "candidates": [{"record": path, "task_id": task, "sha256": sha, "kind": outcome.kind}
+                                 for (path, task), (sha, outcome) in candidates.items()]}
+        if current_member is not None:
+            result["current_reports"] = _current_member_reports(scope, reports, candidates, current_member)
+        return result
+
+
+def _current_member_reports(scope, reports, candidates, current_member):
+    from lib.harness.settlement.batch_reporting import BatchReport, new_report
+
+    if current_member not in candidates or not reports:
+        return []
+    member = candidates[current_member][1].member
+    observed = {outcome.member: outcome for _, outcome in candidates.values()}
+    matches = []
+    for item in reports.values():
+        report = BatchReport.from_dict(item["report"], scope=scope)
+        members = {row.member for row in report.outcomes}
+        if member in members and members <= observed.keys():
+            current = new_report(scope, members, (observed[entry] for entry in members))
+            if current.report_id == report.report_id:
+                matches.append({"report_id": report.report_id, "batch_id": report.batch_id, "state": report.state})
+    return matches
+
+
+def _batch_targets(targets, *, legacy_root=None):
+    if not isinstance(targets, list) or not targets or len(targets) > MAX_RECORDS:
+        raise TaskGraphError(f"batch report requires 1..{MAX_RECORDS} exact task targets")
+    result = {}
+    for target in targets:
+        dispatch._object(target, {"record", "task_id", "sha256"}, "batch report target")
+        path = target["record"]
+        if legacy_root is not None:
+            path = str(dispatch.record_locator(path, root=legacy_root))
+        elif (not isinstance(path, str) or not Path(path).is_absolute() or str(Path(path)) != path
+                or ".." in Path(path).parts or "\x00" in path):
+            raise TaskGraphError("batch report requires the original canonical absolute record path")
+        checked_text(target["task_id"], "task-id", 256)
+        key = path, target["task_id"]
+        if key in result:
+            raise TaskGraphError("report requires distinct frozen batch members")
+        result[key] = dispatch._sha(target["sha256"])
+    return result
+
+
+def _batch_conflicts(targets, candidates):
+    return [{"record": path, "task_id": task, "expected_sha256": sha,
+             "current_sha256": candidates[path, task][0] if (path, task) in candidates else None}
+            for (path, task), sha in targets.items()
+            if (path, task) not in candidates or candidates[path, task][0] != sha]
+
+
+@contextmanager
+def _batch_originals(root, snapshots):
+    # 池锁固定登记成员，项目根及原件发布锁共同防止协作 CAS 换版，含直接位于根的原件。
+    originals = [Path(snap.descriptor["path"]) for snap in snapshots]
+    with directory_lock(root, "project-task-pool-inventory"), solutions._locked_directories(
+            _record_directories(root, originals)):
+        conflicts = []
+        for path, snap in zip(originals, snapshots, strict=True):
+            current = records.digest(records.read_record(path, root=root))
+            if current != snap.descriptor["sha256"]:
+                conflicts.append({"record": str(path), "expected_sha256": snap.descriptor["sha256"],
+                                  "current_sha256": current})
+        yield conflicts
+
+
+def _freeze_batch_report(root, file, scope, reports, selected, snapshots):
+    from lib.harness.settlement.batch_reporting import new_report
+
+    if file is None:
+        raise TaskGraphError("batch report requires a durable PM pool")
+    outcomes = [outcome for _, outcome in selected.values()]
+    sources = {outcome.member.record_sha256: path for (path, _), (_, outcome) in selected.items()}
+    report = new_report(scope, (outcome.member for outcome in outcomes), outcomes)
+    # 回执可能刚丢失，也可能遇到原件换版。命中已冻结报告时仍核对本次原件。
+    with _batch_originals(root, snapshots) as conflicts:
+        if conflicts:
+            return None, False, conflicts
+        if report.report_id in reports:
+            return reports[report.report_id], False, []
+        prepared = {"report": report.to_dict(), "sources": sources}
+        reports[report.report_id] = prepared
+        _save(file, reports)
+        return prepared, True, []
 
 
 def prepare_batch_report(root: Path, pm_id: str, request_id: str, targets: list[dict], *, installed=None) -> dict:
     """Freeze an explicitly selected batch from current registered outcomes, without sending it."""
-    from lib.harness.settlement.batch_reporting import new_report
     from lib.harness.settlement.closeout import closeout_host
 
     closeout_host(pm_id, installed)
-    if not isinstance(targets, list) or not targets or len(targets) > MAX_RECORDS:
-        raise TaskGraphError(f"batch report requires 1..{MAX_RECORDS} exact task targets")
+    targets = _batch_targets(targets, legacy_root=root)
     with batch_report_storage(root, pm_id, request_id, prepare=True) as (file, entries, scope, reports):
         candidates, errors, snapshots = _batch_candidates(root, entries, request_id)
         if errors:
             raise TaskGraphError(f"batch report requires readable request originals: {errors}")
-        outcomes, sources = [], {}
-        for target in targets:
-            dispatch._object(target, {"record", "task_id", "sha256"}, "batch report target")
-            path = str(dispatch.record_locator(target["record"], root=root))
-            checked_text(target["task_id"], "task-id", 256)
-            selected = candidates.get((path, target["task_id"]))
-            if selected is None or selected[0] != dispatch._sha(target["sha256"]):
-                raise TaskGraphError("batch report requires the current registered outcome and original SHA")
-            outcome = selected[1]
-            outcomes.append(outcome)
-            sources[outcome.member.record_sha256] = path
-        report = new_report(scope, (outcome.member for outcome in outcomes), outcomes)
-        if report.report_id in reports:
-            return reports[report.report_id]
-        if file is None:
-            raise TaskGraphError("batch report requires a durable PM pool")
-        # 在原件发布锁内再次核对整个相关请求，防止冻结已被新修订替换的结果。
-        originals = [Path(snap.descriptor["path"]) for snap in snapshots]
-        with solutions._locked_directories(_record_directories(root, originals)):
-            for path, snap in zip(originals, snapshots, strict=True):
-                if records.digest(records.read_record(path, root=root)) != snap.descriptor["sha256"]:
-                    raise TaskGraphError("original changed while preparing the batch report")
-            prepared = {"report": report.to_dict(), "sources": sources}
-            reports[report.report_id] = prepared
-            _save(file, reports)
+        if _batch_conflicts(targets, candidates):
+            raise TaskGraphError("batch report requires the current registered outcome and original SHA")
+        prepared, _, conflicts = _freeze_batch_report(
+            root, file, scope, reports, {key: candidates[key] for key in targets}, snapshots)
+        if conflicts:
+            raise TaskGraphError("original changed while preparing the batch report")
         return prepared
 
 
@@ -550,14 +955,496 @@ def _batch_report(reports, identifier, scope):
     return value, BatchReport.from_dict(value["report"], scope=scope)
 
 
+def _settlement_batch_targets(settlement, request_id):
+    """A settlement response supplies the intended member locators for explicit selection."""
+    if (not isinstance(settlement, dict) or settlement.get("status") not in ("settled", "replayed")
+            or settlement.get("stage") != "request" or settlement.get("verdict") not in ("PASS", "FAIL")
+            or settlement.get("batch_errors") != [] or not isinstance(settlement.get("batch_candidates"), list)):
+        raise TaskGraphError("batch selection requires a request settlement with eligible candidates")
+    anchor = dispatch._object(settlement.get("target"), {"record", "request_id", "task_id"}, "settlement target")
+    expected = dispatch._sha(settlement.get("record_sha256"))
+    targets = []
+    for row in settlement["batch_candidates"]:
+        row = dispatch._object(row, {"record", "task_id", "sha256", "kind"}, "settlement batch candidate")
+        targets.append({key: row[key] for key in ("record", "task_id", "sha256")})
+    selected = _batch_targets(targets)
+    anchor_key = anchor["record"], anchor["task_id"]
+    if (anchor["request_id"] != request_id or not all(isinstance(key, str) for key in anchor_key)
+            or selected.get(anchor_key) != expected):
+        raise TaskGraphError("settlement selection must include its current target in the same request")
+    # 结算响应仅定位候选。池在冻结前重读原件并重新核对实际结论和 QA 依据。
+    return selected
+
+
+def _batch_report_reference(report, sources, entries, available, historical, errors):
+    members = [(sources[row.member.record_sha256], row.member.task_id) for row in report.outcomes]
+    if any(path in historical or entries.get(path, {}).get("members", {}).get(task, {}).get("request") !=
+           report.scope.request_id for path, task in members):
+        currentness = "historical"
+    elif errors:
+        currentness = "unverified"
+    elif any(available.get(row.member) != row for row in report.outcomes):
+        currentness = "superseded"
+    else:
+        currentness = "current"
+    return {"report_id": report.report_id, "batch_id": report.batch_id, "state": report.state,
+            "currentness": currentness, "delivery_sha256": report.delivery_sha256}
+
+
+def _batch_member_facts(report, sources, task_facts):
+    result = []
+    for row in report.outcomes:
+        path = sources[row.member.record_sha256]
+        task_id = row.member.task_id
+        member = {"record": path, "task_id": task_id, "kind": row.kind, "revision": row.revision,
+                  "outcome_sha256": row.outcome_sha256}
+        task = task_facts.get((path, task_id))
+        if task is not None:
+            receipt = task.get("request_receipt") if row.kind == "accepted" else task.get("qa_failure_receipt")
+            if receipt and "handoff" in receipt:
+                member["handoff"] = receipt["handoff"]
+            reason = task.get("withdrawal", {}).get("reason")
+            if row.kind == "withdrawn" and isinstance(reason, str):
+                member["reason"] = reason[:240]
+            member.update(state=task["state"], goal=task["goal"][:240])
+        result.append(member)
+    return result
+
+
+def _batch_report_progress(report, reference, sources, task_facts, *, created=False, not_sent=False,
+                           observation_reason=None):
+    from lib.harness.settlement.batch_reporting import CONFIRMED
+
+    current = reference["currentness"] == "current"
+    if report.state == CONFIRMED:
+        status, reason, action = "confirmed", None, "report_complete"
+    elif current and (created or not_sent):
+        status, reason, action = "ready", None, "compose_user_report"
+    else:
+        status, action = "awaiting_delivery", "verify_native_delivery"
+        reason = observation_reason or "native_visible_delivery_verifier_unavailable"
+        if not current:
+            reason = "report_" + reference["currentness"]
+    return {"status": status, "reason": reason, "next_action": action, "report": reference,
+            "members": _batch_member_facts(report, sources, task_facts if current else {})}
+
+
+def _concise_batch_observation(scope, result, known_fingerprint):
+    from lib.harness.settlement.batch_reporting import observation_fingerprint
+
+    result = {"request_id": scope.request_id, **result}
+    fingerprint = observation_fingerprint(scope, result)
+    if known_fingerprint == fingerprint:
+        result = {key: result[key] for key in ("request_id", "status", "reason", "next_action", "report") if key in result}
+        result["unchanged"] = True
+    return {**result, "observation_sha256": fingerprint}
+
+
+def _resume_tasks(result, request_id, entries, snapshots, rows, candidates):
+    from lib.harness.settlement.batch_reporting import recorded_outcome
+
+    for snap in snapshots:
+        if snap.external_occupancy:
+            result["blockers"].append({"request_id": request_id, "record": snap.descriptor["path"],
+                                       "sha256": snap.descriptor["sha256"], "reason": "record_occupancy_unresolved",
+                                       "next_action": "verify_native_occupancy"})
+
+    for snap, task in rows:
+        path, task_id, state = snap.descriptor["path"], task["id"], task["state"]
+        row = {"request_id": request_id, "record": path, "task_id": task_id, "sha256": snap.descriptor["sha256"],
+               "state": state}
+        row.update({key: task[key] for key in ("agent_ref", "task_revision") if key in task})
+        candidate = candidates.get((path, task_id))
+        running = active(task)
+        if snap.historical:
+            if running or not _terminal(task):
+                row.update(reason="registered_history", active=running, next_action="inspect_registered_history")
+                result["in_flight" if running else "blockers"].append(row)
+        elif candidate is not None and candidate[1].kind == "accepted":
+            row["outcome_sha256"] = recorded_outcome(candidate[1]).outcome_sha256
+            if "request_receipt" in task:
+                row["evidence"] = task["request_receipt"]["handoff"]
+            result["accepted"].append({**row, "next_action": "inspect_acceptance"})
+        elif state in {"BLOCKED", "FAILED", "QA_PASSED", "RESULT_VERIFIED"}:
+            if state in {"QA_PASSED", "RESULT_VERIFIED"}:
+                row.update(reason="settlement_evidence_required", next_action="verify_settlement")
+            else:
+                row.update(reason=state.lower(), next_action="inspect_original")
+            result["blockers"].append(row)
+        elif state != "WITHDRAWN":
+            if state == "STOP_REQUESTED":
+                action = "verify_native_stop"
+            elif running:
+                if "agent_ref" in task:
+                    action = "inspect_bound_agent"
+                    if task["task_type"] in {"writer", "qa"} and task.get("claim_basis_sha256"):
+                        row["host_event"] = task["task_type"]
+                elif task_id in entries[path].get("claims", {}):
+                    action = "read_claim_receipt"
+                    row["host_event"] = "creation"
+                else:
+                    action = "verify_native_binding"
+            elif state in {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA"}:
+                action = "verify_request_qa"
+            else:
+                action = "check_admission" if state == "READY" else "inspect_prerequisites"
+            result["in_flight"].append({**row, "active": running, "next_action": action})
+
+
+def _resume_reports(result, request_id, entries, scope, reports, file, candidates, snapshots, errors, *,
+                    include_confirmed):
+    from lib.harness.settlement.batch_reporting import CONFIRMED, recorded_outcome
+
+    versions = {key: recorded_outcome(outcome) for key, (_, outcome) in candidates.items()}
+    available = {version.member: version for version in versions.values()}
+    historical = {snap.descriptor["path"] for snap in snapshots if snap.historical}
+    covered = set()
+    for identifier in sorted(reports):
+        saved, report = _batch_report(reports, identifier, scope)
+        reference = _batch_report_reference(report, saved["sources"], entries, available, historical, errors)
+        row = {"request_id": request_id, **reference}
+        if report.state == CONFIRMED:
+            if include_confirmed:
+                result["confirmed_reports"].append({**row, "next_action": "report_complete"})
+        else:
+            _, attempt = _batch_publication_version(file, report)
+            if attempt is not None:
+                row["attempt_sha256"] = attempt
+            result["pending_reporting"].append({**row, "next_action": "verify_native_delivery"})
+        # 原汇报冻结的是每个成员的结果版本。另一成员后来变化，不会令同一已汇报
+        # 或仍待确认的结果重新进入待冻结列表；新版本则有自己不同的结果摘要。
+        covered.update(report.outcomes)
+    if not errors:
+        for (path, task_id), version in versions.items():
+            if version not in covered:
+                result["pending_reporting"].append({
+                    "request_id": request_id, "record": path, "task_id": task_id,
+                    "sha256": candidates[path, task_id][0], "state": "unfrozen", "kind": version.kind,
+                    "outcome_sha256": version.outcome_sha256, "next_action": "select_batch",
+                })
+
+
+def _resume_report_blocker(blockers, locator, diagnostic):
+    blockers.append({**locator, "reason": "unreadable_batch_report", "next_action": "read_batch_choices",
+                     "diagnostic": str(diagnostic).split("\n", 1)[0][:240]})
+
+
+def _resume_index_blocker(blockers, locator, diagnostic):
+    blockers.append({**locator, "reason": "unreadable_pool_index", "next_action": "verify_registered_scope",
+                     "diagnostic": str(diagnostic).split("\n", 1)[0][:240]})
+
+
+def _resume_originals(root, entries):
+    try:
+        return _read_pool(root, entries, registered_history=True)
+    except RecursionError:
+        # 普通批量读取会由解释器在 JSON 嵌套过深时中止。仅在这种情况下逐条定位，
+        # 最后仍让同一个批量读取器应用原有累计字节上限和历史来源验证。
+        readable, too_deep = {}, []
+        for path, entry in entries.items():
+            try:
+                _read_pool(root, entries, selected=path, registered_history=True)
+            except RecursionError as exc:
+                too_deep.append({"record": path, "error": str(exc)})
+            else:
+                readable[path] = entry
+        snapshots, errors = _read_pool(root, readable, registered_history=True)
+        return snapshots, [*errors, *too_deep]
+
+
+def _orphan_report_hints(root, index_file, registered_requests, blockers):
+    """Look up candidate report scopes within the already locked durable PM slot."""
+    if not index_file.is_relative_to(_project_pool(root)):
+        return {}
+    registered_keys = {records.digest(name.encode("utf-8")) for name in registered_requests}
+    hints = {}
+    with _state_directory(index_file.parent, create=False) as slot:
+        for filename in sorted(os.listdir(slot)):
+            match = re.fullmatch(r"batch-reports-([0-9a-f]{64})\.json", filename)
+            if match is None or match[1] in registered_keys:
+                continue
+            path = index_file.with_name(filename)
+            try:
+                body = _private_body(path)
+                saved = records.decode(body) if body is not None else None
+                # 文件名只证明请求 ID 与摘要可对应。条目归属与每个汇报版本由正式读取器复核。
+                for value in saved.values() if isinstance(saved, dict) else ():
+                    try:
+                        name = checked_text(value["report"]["scope"]["request_id"], "request-id", 256)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if records.digest(name.encode("utf-8")) == match[1]:
+                        hints[name] = path
+                        break
+                else:
+                    raise TaskGraphError("no request ID matches the private batch report locator")
+            except (ValueError, OSError, RecursionError) as exc:
+                _resume_report_blocker(blockers, {"request_id": None, "report_record": str(path)}, exc)
+    return hints
+
+
+@contextmanager
+def _resume_report_snapshot(root, pm_id, request_id):
+    with ExitStack() as stack:
+        try:
+            file, entries, scope, reports = stack.enter_context(batch_report_storage(root, pm_id, request_id))
+        except BlockingIOError:
+            raise
+        except (ValueError, OSError, RecursionError) as exc:
+            # 正式汇报读取失败后它已释放槽锁。单独读取现行登记并持原锁校验任务原件，
+            # 让读得出的任务可见，同时保留汇报的实际阻断。
+            _, index = stack.enter_context(_index(root, pm_id, create=False))
+            yield index["records"], None, exc
+        else:
+            yield entries, (file, scope, reports), None
+
+
+def _resume_request(result, root, pm_id, request_id, entries, snapshots, errors, *, orphan=None):
+    from lib.harness.settlement.closeout import request_tasks
+
+    blockers = result["blockers"]
+    for error in errors:
+        blockers.append({"request_id": request_id, "record": error["record"],
+                         "reason": "unreadable_original", "next_action": "inspect_original",
+                         "diagnostic": error["error"].split("\n", 1)[0][:240]})
+    locator = {"request_id": request_id} if orphan is None else {"request_id": None, "report_record": str(orphan)}
+    reason = "unreadable_pool_index"
+    try:
+        # 汇报读取沿用所属 PM 锁。原件能经单独的更新入口换版，即使登记身份未变，
+        # 也要在发布锁下复核摘要后再投影任务与汇报；一处换版不影响其他请求。
+        with _resume_report_snapshot(root, pm_id, request_id) as (current, report_snapshot, report_error):
+            if _request_entries(current, request_id) != entries:
+                blockers.append({**locator, "reason": "registration_changed", "next_action": "retry_resume_view"})
+                return
+            if not entries and report_snapshot is not None and not report_snapshot[2]:
+                if orphan is not None:
+                    _resume_report_blocker(blockers, locator, "private batch report changed during observation")
+                else:
+                    blockers.append({**locator, "reason": "request_not_registered",
+                                     "next_action": "verify_registered_scope"})
+                return
+            reason = "originals_changed"
+            with _batch_originals(root, snapshots) as conflicts:
+                if conflicts:
+                    blockers.extend({**locator, **conflict, "reason": reason,
+                                     "next_action": "retry_resume_view"} for conflict in conflicts)
+                    return
+                rows = request_tasks(snapshots, request_id)
+                candidates = _batch_outcomes(root, rows, request_id) if not errors else {}
+                _resume_tasks(result, request_id, entries, snapshots, rows, candidates)
+                reason = "unreadable_batch_report"
+                if report_error is not None:
+                    _resume_report_blocker(blockers, locator, report_error)
+                else:
+                    file, scope, reports = report_snapshot
+                    locator = {**locator, "request_id": request_id}
+                    _resume_reports(result, request_id, entries, scope, reports, file, candidates, snapshots, errors,
+                                    include_confirmed=orphan is None)
+    except BlockingIOError:
+        blockers.append({**locator, "reason": "pool_scope_busy", "next_action": "retry_resume_view"})
+    except (ValueError, OSError, RecursionError) as exc:
+        if reason == "unreadable_batch_report":
+            _resume_report_blocker(blockers, locator, exc)
+        elif reason == "unreadable_pool_index":
+            _resume_index_blocker(blockers, locator, exc)
+        else:
+            blockers.append({**locator, "reason": reason, "diagnostic": str(exc).split("\n", 1)[0][:240],
+                             "next_action": "retry_resume_view"})
+
+
+def resume_view(root: Path, pm_id: str, *, request_id: str | None = None,
+                known_fingerprint: str | None = None, installed=None) -> dict:
+    """Read recovery facts for the owning PM without publishing a receipt or changing the pool."""
+    from lib.harness.settlement.closeout import closeout_host
+
+    closeout_host(pm_id, installed)
+    if request_id is not None:
+        checked_text(request_id, "request-id", 256)
+    if known_fingerprint is not None:
+        dispatch._sha(known_fingerprint)
+
+    header = {"schema_version": 1, "request_id": request_id}
+    result = {"in_flight": [], "accepted": [], "pending_reporting": [], "confirmed_reports": [], "blockers": [],
+              "intake": []}
+    pm_key = records.digest(pm_id.encode("utf-8"))
+    scope = _index_scope(root, pm_key)
+    originals = {}
+    try:
+        with _index(root, pm_id, create=False) as (index_file, index):
+            entries = index["records"]
+            result["intake"] = [row for row in index.get("intake", {}).values()
+                                if request_id is None or row["target"]["request_id"] == request_id]
+            selected = entries if request_id is None else _request_entries(entries, request_id)
+            snapshots, errors = _resume_originals(root, selected)
+            requests = {request_id: selected} if request_id is not None else {}
+            orphans = {}
+            if request_id is None:
+                for path, entry in selected.items():
+                    for name in {member["request"] for member in entry["members"].values()}:
+                        requests.setdefault(name, {})[path] = entry
+                orphans = _orphan_report_hints(root, index_file, requests, result["blockers"])
+                requests.update({name: {} for name in orphans})
+    except BlockingIOError:
+        result["blockers"].append({"request_id": request_id, "reason": "pool_scope_busy",
+                                   "next_action": "retry_resume_view"})
+    except (ValueError, OSError, RecursionError) as exc:
+        _resume_index_blocker(result["blockers"], {"request_id": request_id}, exc)
+    else:
+        by_record = {snap.descriptor["path"]: snap for snap in snapshots}
+        originals = {path: snap.descriptor["sha256"] for path, snap in by_record.items()}
+        unreadable = {error["record"]: error for error in errors}
+        for name, entries in sorted(requests.items()):
+            _resume_request(result, root, pm_id, name, entries,
+                            [by_record[path] for path in entries if path in by_record],
+                            [unreadable[path] for path in entries if path in unreadable],
+                            orphan=orphans.get(name))
+
+    fingerprint = records.digest(json.dumps(["task-pool-resume-view", scope, header, originals, result],
+                                            sort_keys=True, separators=(",", ":")).encode("ascii"))
+    if known_fingerprint == fingerprint:
+        return {**header, "status": "unchanged", "observation_sha256": fingerprint}
+    return {**header, "status": "observed", "observation_sha256": fingerprint, **result}
+
+
+def advance_batch_report(root: Path, pm_id: str, request_id: str, *, report_id: str | None = None,
+                         targets: list[dict] | None = None, selection: str | None = None, settlement: dict | None = None,
+                         known_fingerprint: str | None = None, evidence: object = None, verify=None, installed=None) -> dict:
+    """Read or prepare one report. Recovery may use a native verifier supplied by host code."""
+    from lib.harness.settlement.batch_reporting import VerifiedNotSent
+    from lib.harness.settlement.closeout import closeout_host
+
+    closeout_host(pm_id, installed)
+    if (sum(value is not None for value in (report_id, targets, selection)) > 1
+            or selection not in (None, "all-current", "settled")
+            or (settlement is not None) != (selection == "settled")):
+        raise TaskGraphError("choose one batch report ID, explicit member list, or member selection policy")
+    if known_fingerprint is not None:
+        dispatch._sha(known_fingerprint)
+    if report_id is not None:
+        dispatch._sha(report_id)
+    if verify is not None and report_id is None:
+        raise TaskGraphError("native delivery verification requires an exact saved report ID")
+    if not callable(verify) and (verify is not None or evidence is not None):
+        raise TaskGraphError("native delivery evidence requires the owning host verifier")
+
+    selected = (_settlement_batch_targets(settlement, request_id) if selection == "settled"
+                else _batch_targets(targets) if targets is not None else None)
+    observed = prior_publication = observation_reason = None
+    if verify is not None:
+        _, observed, prior_publication, observation_reason = _observe_batch_delivery(
+            root, pm_id, request_id, report_id, evidence, verify=verify)
+
+    preparing = selected is not None or selection == "all-current"
+    with batch_report_storage(root, pm_id, request_id, prepare=preparing) as (file, entries, scope, reports):
+        if report_id is not None and report_id not in reports:
+            result = {"status": "blocked", "reason": "unknown_report", "next_action": "read_batch_choices",
+                      "report_id": report_id}
+        else:
+            candidates, errors, snapshots = _batch_candidates(root, entries, request_id)
+            result = _advance_batch_snapshot(root, file, entries, scope, reports, candidates, errors, snapshots,
+                                             report_id=report_id, selected=selected, preparing=preparing,
+                                             not_sent_version=prior_publication if isinstance(observed, VerifiedNotSent) else None,
+                                             observation_reason=observation_reason)
+        return _concise_batch_observation(scope, result, known_fingerprint)
+
+
+def _advance_batch_snapshot(root, file, entries, scope, reports, candidates, errors, snapshots, *,
+                            report_id, selected, preparing, not_sent_version, observation_reason):
+    from lib.harness.settlement.batch_reporting import CONFIRMED, recorded_outcome
+
+    created = False
+    if preparing:
+        if errors:
+            return {"status": "blocked", "reason": "unreadable_originals", "next_action": "recheck_batch_members",
+                    "errors": errors}
+        if selected is not None:
+            conflicts = _batch_conflicts(selected, candidates)
+            if conflicts:
+                return {"status": "blocked", "reason": "members_changed", "next_action": "recheck_batch_members",
+                        "members": conflicts}
+            chosen = {key: candidates[key] for key in selected}
+        else:
+            chosen = candidates
+        if chosen:
+            saved, created, conflicts = _freeze_batch_report(root, file, scope, reports, chosen, snapshots)
+            if conflicts:
+                return {"status": "blocked", "reason": "originals_changed", "next_action": "recheck_batch_members",
+                        "originals": conflicts}
+            report_id = saved["report"]["report_id"]
+        else:
+            return {"status": "no_candidates", "reason": "await_reportable_results",
+                    "next_action": "continue_eligible_work"}
+
+    task_facts = {(snap.descriptor["path"], task["id"]): task
+                  for snap in snapshots for task in snap.tasks if task["request_id"] == scope.request_id}
+    historical = {snap.descriptor["path"] for snap in snapshots if snap.historical}
+    available = {outcome.member: recorded_outcome(outcome) for _, outcome in candidates.values()}
+    if report_id is not None:
+        saved, report = _batch_report(reports, report_id, scope)
+        reference = _batch_report_reference(report, saved["sources"], entries, available, historical, errors)
+        unsent_current = not_sent_version is not None and not_sent_version == _batch_publication_version(file, report)
+        if not_sent_version is not None and not unsent_current:
+            observation_reason = "report_changed_during_native_observation"
+        if unsent_current and reference["currentness"] == "current":
+            with _batch_originals(root, snapshots) as conflicts:
+                if conflicts:
+                    return {"status": "blocked", "reason": "originals_changed", "next_action": "recheck_batch_members",
+                            "report": reference, "originals": conflicts}
+                return _batch_report_progress(report, reference, saved["sources"], task_facts, not_sent=True)
+        result = _batch_report_progress(report, reference, saved["sources"], task_facts, created=created,
+                                        observation_reason=observation_reason)
+        if reference["currentness"] == "unverified":
+            result["errors"] = errors
+        return result
+
+    if errors:
+        return {"status": "blocked", "reason": "unreadable_originals", "next_action": "recheck_batch_members",
+                "errors": errors}
+    choices, complete = [], []
+    for identifier in sorted(reports):
+        saved, report = _batch_report(reports, identifier, scope)
+        reference = _batch_report_reference(report, saved["sources"], entries, available, historical, errors)
+        facts = _batch_member_facts(report, saved["sources"], {})
+        choices.append({**reference, "members": facts})
+        if reference["currentness"] == "current" and {row.member for row in report.outcomes} == available.keys():
+            complete.append((report, reference, saved["sources"]))
+    pending = [choice for choice in choices if choice["state"] != CONFIRMED]
+    if len(complete) == 1 and len(pending) <= 1 and (not pending or pending[0]["report_id"] == complete[0][0].report_id):
+        return _batch_report_progress(*complete[0], task_facts)
+    if not candidates and len(choices) == 1:
+        saved, report = _batch_report(reports, choices[0]["report_id"], scope)
+        reference = {key: value for key, value in choices[0].items() if key != "members"}
+        return _batch_report_progress(report, reference, saved["sources"], task_facts)
+    if not candidates and not choices:
+        return {"status": "no_candidates", "reason": "await_reportable_results",
+                "next_action": "continue_eligible_work"}
+    return {"status": "selection_required", "reason": "choose_report_or_members", "next_action": "select_batch",
+            "reports": choices, "candidates": [{"record": path, "task_id": task, "sha256": sha, "kind": outcome.kind}
+                                               for (path, task), (sha, outcome) in candidates.items()]}
+
+
+def _batch_attempt_file(file: Path, report_id: str) -> Path:
+    return file.with_name(f"batch-report-attempt-{report_id}.json")
+
+
+def _batch_publication_version(file, report):
+    body = _private_body(_batch_attempt_file(file, report.report_id))
+    return report.state, records.digest(body) if body is not None else None
+
+
 def record_batch_attempt(root: Path, pm_id: str, request_id: str, report_id: str, *, installed=None) -> dict:
     """Record an actual attempted publication, retaining unknown delivery."""
-    from lib.harness.settlement.batch_reporting import mark_attempted
+    from lib.harness.settlement.batch_reporting import CONFIRMED, mark_attempted
     from lib.harness.settlement.closeout import closeout_host
 
     closeout_host(pm_id, installed)
     with batch_report_storage(root, pm_id, request_id) as (file, _, scope, reports):
         value, report = _batch_report(reports, report_id, scope)
+        if report.state == CONFIRMED:
+            return value
+        # 每次真实尝试都使之前的未发送观察过期，包括 attempted 到 attempted。
+        # 先持久更新独立标记。若随后状态发布失败，仍须重新核对，旧版报告格式也保持可读。
+        _save(_batch_attempt_file(file, report.report_id), {"generation": os.urandom(32).hex()})
         updated = mark_attempted(report)
         if updated != report:
             value["report"] = updated.to_dict()
@@ -568,22 +1455,31 @@ def record_batch_attempt(root: Path, pm_id: str, request_id: str, report_id: str
 def reconcile_batch_delivery(root: Path, pm_id: str, request_id: str, report_id: str, evidence: object, *,
                              verify, installed=None) -> dict:
     """Confirm a frozen report only through the owning host's native visible-message verifier."""
-    from lib.harness.settlement.batch_reporting import CONFIRMED, reconcile_delivery
     from lib.harness.settlement.closeout import closeout_host
 
     closeout_host(pm_id, installed)
-    with batch_report_storage(root, pm_id, request_id) as (_, _, scope, reports):
+    value, _, _, _ = _observe_batch_delivery(root, pm_id, request_id, report_id, evidence, verify=verify)
+    return value
+
+
+def _observe_batch_delivery(root, pm_id, request_id, report_id, evidence, *, verify):
+    from lib.harness.settlement.batch_reporting import CONFIRMED, VerifiedDelivery, confirmed_delivery, observe_delivery
+
+    with batch_report_storage(root, pm_id, request_id) as (file, _, scope, reports):
         value, report = _batch_report(reports, report_id, scope)
+        if report.state == CONFIRMED or verify is None:
+            return value, None, None, None
+        prior_publication = _batch_publication_version(file, report)
     # 宿主验证可能读取外部凭据。释放池锁后核对，再在锁内写回且保留更早的正式确认。
-    observed = reconcile_delivery(report, evidence, verify=verify)
-    if observed == report:
-        return value
+    observed, reason = observe_delivery(report, evidence, verify=verify)
+    if not isinstance(observed, VerifiedDelivery):
+        return value, observed, prior_publication, reason
     with batch_report_storage(root, pm_id, request_id) as (file, _, scope, reports):
         value, current = _batch_report(reports, report_id, scope)
         if current.state != CONFIRMED:
-            value["report"] = observed.to_dict()
+            value["report"] = confirmed_delivery(current, observed).to_dict()
             _save(file, reports)
-        return value
+        return value, observed, prior_publication, reason
 
 
 CLAUDE_OBSERVER_FILE = "claude-closeout-observation.json"
@@ -624,7 +1520,13 @@ def _claude_observation_task(root, data, target, expected=None, *, allow_retired
 
 
 def _claude_run(task):
-    return [task.get("task_revision"), task.get("claim_basis_sha256")]
+    run = [task.get("task_revision"), task.get("claim_basis_sha256")]
+    if task["task_type"] == "qa":
+        if "foundation_receipt" in task:
+            run.append(task["foundation_receipt"]["handoff"]["sha256"])
+        if "qa_review_revision" in task:
+            run.append(task["qa_review_revision"])
+    return run
 
 
 def arm_claude_observation(root, pm_id, target, expected):
@@ -783,6 +1685,10 @@ def _claude_completion_agent(event):
     return event["tool_response"]["agentId"]
 
 
+def _claude_result_markers(event):
+    return {key: event[key] for key in ("writer_verification_sha256", "qa_handoff") if key in event}
+
+
 def _claude_accepts_background_observation(snapshot, task):
     from lib.harness.settlement.closeout import FIELD, can_confirm, observations
 
@@ -797,6 +1703,13 @@ def observe_claude(event, *, project_dir=None):
     projection = claude_hook_projection(event)
     if projection is None:
         return
+    from lib.delivery.qa_native_receipts import handoff_marker
+    from lib.delivery.writer_native_receipts import claude_marker
+
+    for key, parser in (("writer_verification_sha256", claude_marker),
+                        ("qa_handoff", lambda body: claude_marker(body, handoff_marker))):
+        if (marker := parser(event)) is not None:
+            projection[key] = marker
     cwd = dispatch.physical_name(Path(event["cwd"]), directory=True)
     root = dispatch._project_directory(project_dir if project_dir is not None else str(cwd))
     pm_id = "claude:" + projection["session_id"]
@@ -818,7 +1731,7 @@ def _claude_pending_background_results(root, pm_id, index, data, stop, deadline)
     pending = []
     for state in observer["batches"].values():
         launch, completion, inventory = (state.get(field) for field in ("launch", "completion", "inventory"))
-        if (state["conflict"] or state.get("recovery_offered") or not all((launch, completion, inventory))
+        if (state["conflict"] or state.get("delivery_conflict") or state.get("recovery_offered") or not all((launch, completion, inventory))
                 or inventory.get("stop_ticket") != stop["stop_ticket"]):
             continue
         target = state["facts"]["target"]
@@ -888,7 +1801,7 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
             return
     candidates = []
     for state in batches.values():
-        if state["conflict"] or state["facts"].get("after_ingress", 0) >= number:
+        if state["conflict"] or state.get("delivery_conflict") or state["facts"].get("after_ingress", 0) >= number:
             continue
         target = state["facts"]["target"]
         try:
@@ -918,7 +1831,15 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
             state["completion"] = state["launch"] = None
             if not state["conflict"]:
                 field = "launch" if result["status"] == "async_launched" else "completion"
-                state[field] = _claude_projected_event(state, projection)
+                event = projection
+                stop = state.pop("writer_stop", None)
+                if field == "completion" and stop and stop["agent_id"] == result["agentId"]:
+                    markers = _claude_result_markers(stop)
+                    if any(key in event and event[key] != value for key, value in markers.items()):
+                        state["delivery_conflict"] = [stop, _claude_projected_event(state, event)]
+                        continue
+                    event = {**event, **markers}
+                state[field] = _claude_projected_event(state, event)
     elif name == "SubagentStop":
         agent = projection["agent_id"]
         # 极短的子任务可先停止，发布凭据时仍强制核对原件实际绑定的同一 ID。
@@ -927,11 +1848,35 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
         if len(matched) == 1:
             state = matched[0]
             previous = state["completion"]
+            markers = _claude_result_markers(projection)
+            if previous is not None:
+                previous_markers = _claude_result_markers(previous)
+                if any(key in previous_markers and previous_markers[key] != value for key, value in markers.items()):
+                    # 同一已关联批次的两条终态均保留。后到的回执不能覆盖先前的已核实标志，
+                    # Writer、QA 与关闭均读取同一冲突事实，待原 PM 通过实际的新批次核对。
+                    state["delivery_conflict"] = [previous, _claude_projected_event(state, projection)]
+                    return
+                if previous_markers and (not markers or markers == previous_markers):
+                    if not markers:
+                        state["inventory"] = None
+                    return
             if previous is None or previous.get("hook_event_name") == "SubagentStop":
                 # 没有原生事件编号，同一子实例的另一次真实 Stop 仍要更晚的父清单。
                 # 持久入口的同一条目由游标去重，避免处理中断时重复登记。
                 state["completion"] = _claude_projected_event(state, projection)
                 state["inventory"] = None
+        elif not matched and (markers := _claude_result_markers(projection)):
+            foreground = [state for state, bound in candidates if bound in (None, agent) and state["launch"] is None
+                          and (state["completion"] is None or _claude_completion_agent(state["completion"]) == agent)]
+            if len(foreground) == 1:
+                state = foreground[0]
+                previous = state["completion"] or state.get("writer_stop")
+                if previous and previous.get("agent_id", agent) == agent and any(
+                        key in previous and previous[key] != value for key, value in markers.items()):
+                    state["delivery_conflict"] = [previous, _claude_projected_event(state, projection)]
+                    return
+                if state["completion"] is None:
+                    state["writer_stop"] = {"agent_id": agent, **markers}
     else:
         for state, agent in candidates:
             previous = state["completion"]
@@ -992,7 +1937,8 @@ def record_claude_notification(root, pm_id, target, reference):
                                                 deadline=time.monotonic() + CLAUDE_OBSERVER_LOCK_SECONDS))
         state["completion"] = _claude_projected_event(state, {"native_ref": reference,
             "after_ingress": _claude_inbox(index.parent)["last"], "tool_use_id": use,
-            "tool_response": {"agentId": agent, "status": "completed"}})
+            "tool_response": {"agentId": agent, "status": "completed"},
+            **_claude_result_markers(previous or {})})
         _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
         return {"status": "recorded", "batch_id": facts["batch_id"]}
 
@@ -1001,16 +1947,104 @@ def _claude_projected_event_bytes(event):
     return (json.dumps(event, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _write_claude_evidence(root, target, folder, batch, kind, name, event):
+    path = folder / f"claude-{kind}-{batch}-{event['sequence']}-{name}.json"
+    body = _claude_projected_event_bytes(event)
+    try:
+        records.write_scratch_receipt(root, target["request_id"], str(path), body, handoff=SYSTEM_HANDOFF)
+    except FileExistsError:
+        if records.read_record(path) != body:
+            raise TaskGraphError("Claude observation original bytes changed") from None
+    return {"path": str(path), "sha256": records.digest(body)}
+
+
 def _claude_terminal_state(index, target):
     """查凭据与最终结算都只采用已按因果顺序应用的最新证据。"""
     observer = _claude_observer_state(index)
     state = observer["batches"].get(_claude_batch_key(target))
-    if (state is None or state["conflict"] or state["completion"] is None or state["inventory"] is None):
+    if (state is None or state["conflict"] or state.get("delivery_conflict")
+            or state["completion"] is None or state["inventory"] is None):
         return None
     inbox = _claude_inbox(index.parent)
     if inbox["last"] > observer.get("inbox_cursor", 0) or not _current_claude_stop(index, state["inventory"], inbox=inbox):
         return None
     return state
+
+
+def claude_writer_completion(root, pm_id, index, data, target, task, verification_sha):
+    """Read the current armed Writer delivery without consuming native closeout."""
+    return _claude_delivery_completion(root, pm_id, index, data, target, task, "writer", verification_sha)
+
+
+def claude_qa_completion(root, pm_id, index, data, target, task, expected):
+    """Read the current armed Review delivery without consuming native closeout."""
+    return _claude_delivery_completion(root, pm_id, index, data, target, task, "qa", expected)
+
+
+def _claude_delivery_event(root, pm_id, index, data, target, task):
+    from lib.delivery.writer_native_receipts import NativeResultPending
+    from lib.harness.settlement.closeout import _claude_event, claude_notification_matches
+
+    _drain_claude_inbox(root, pm_id, index, data)
+    observer = _claude_observer_state(index)
+    state = observer["batches"].get(_claude_batch_key(target))
+    current = state is not None and state["facts"]["run"] == _claude_run(task)
+    if current and (state["conflict"] or state.get("delivery_conflict")):
+        raise TaskGraphError("conflicting native completion observations in the current Claude batch")
+    completion = state["completion"] if current else None
+    if (completion is None
+            or _claude_completion_agent(completion) != task["agent_ref"]["agent_id"]
+            or _claude_inbox(index.parent)["last"] > observer.get("inbox_cursor", 0)):
+        raise NativeResultPending("await the current armed Claude foreground result or linked background completion")
+    facts, folder = _claude_active_facts(root, pm_id, state, target)
+    if "native_ref" in completion:
+        if not claude_notification_matches(_claude_event(completion["native_ref"]), state["launch"],
+                                           pm_id.partition(":")[2], task["agent_ref"]["agent_id"]):
+            raise TaskGraphError("Claude notification no longer matches its native launch")
+    return state, completion, facts, folder
+
+
+def _check_claude_delivery_marker(completion, kind, expected):
+    from lib.delivery.qa_native_receipts import require_marker
+    from lib.delivery.writer_native_receipts import NativeResultPending
+
+    if kind == "qa":
+        require_marker(completion.get("qa_handoff"), expected)
+    else:
+        marker = completion.get("writer_verification_sha256")
+        if marker is None:
+            raise NativeResultPending("await this Writer verification in the armed Claude completion")
+        if marker != expected:
+            raise TaskGraphError("native Claude completion identifies a different Writer verification")
+
+
+def check_claude_delivery_replay(root, pm_id, index, data, target, task, kind, expected):
+    """Detect a contradictory current native fact without republishing observed evidence."""
+    from lib.delivery.writer_native_receipts import NativeResultPending
+
+    try:
+        _, completion, _, _ = _claude_delivery_event(root, pm_id, index, data, target, task)
+        _check_claude_delivery_marker(completion, kind, expected)
+    except NativeResultPending:
+        # 已消费的旧批次或尚未完成的新观察不撤销原件上已发布的结果；只有当前批次的
+        # 明确冲突继续阻断。这样会话重开可读回回执，同时不会用不完整消息覆盖终态。
+        return
+
+
+def _claude_delivery_completion(root, pm_id, index, data, target, task, kind, expected):
+    state, completion, facts, folder = _claude_delivery_event(root, pm_id, index, data, target, task)
+    _check_claude_delivery_marker(completion, kind, expected)
+    # 复用观察回执的物理目录和字节合同，只留本轮窄投影，后续 Stop 或重新 arming
+    # 不需要复读原始对话，也不影响这次 Writer 结果证据的回读。
+    references = {}
+    with directory_lock(root, "project-task-pool-inventory"):
+        _registered_inventory(root, exclusive_request=(target["request_id"], data["pm"]))
+        for field in ("launch", "completion"):
+            if (event := state.get(field)) is not None:
+                references[field] = _write_claude_evidence(root, target, folder, facts["batch_id"], kind, field, event)
+    return {"batch_id": facts["batch_id"], "sequence": completion["sequence"],
+            **references,
+            **({"notification": completion["native_ref"]} if "native_ref" in completion else {})}
 
 
 def claude_observation(root, pm_id, target):
@@ -1043,14 +2077,7 @@ def claude_observation(root, pm_id, target):
             if state["launch"] is not None:
                 projected.append(("launch", state["launch"]))
             for name, event in projected:
-                path = folder / f"claude-closeout-{facts['batch_id']}-{event['sequence']}-{name}.json"
-                body = _claude_projected_event_bytes(event)
-                try:
-                    records.write_scratch_receipt(root, target["request_id"], str(path), body, handoff=SYSTEM_HANDOFF)
-                except FileExistsError:
-                    if records.read_record(path) != body:
-                        raise TaskGraphError("Claude observation original bytes changed") from None
-                references[name] = {"path": str(path), "sha256": records.digest(body)}
+                references[name] = _write_claude_evidence(root, target, folder, facts["batch_id"], "closeout", name, event)
         details = {"pm_id": pm_id, "batch_id": facts["batch_id"],
                    "completion_observed_ns": completion["observed_ns"],
                    "inventory_observed_ns": inventory["observed_ns"], "inventory_evidence": references["inventory"]}
@@ -1166,6 +2193,12 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
                     raise TaskGraphError("closeout requires the current native host for this exact instance")
                 if receipt in history:
                     # 响应丢失后的同一观察不再写原件。清理仍从当前登记和验收重新核对。
+                    if _settled_snapshot(root, pm_id, snap):
+                        entry = data["records"][str(path)]
+                        footprint = occupancy_footprint(snap, settled=True)
+                        if entry.get("footprint") != footprint:
+                            entry["footprint"] = footprint
+                            _save(index, data)
                     return {"updated": False, "sha256": snap.descriptor["sha256"],
                             "status": receipt["outcome"], "agent_ref": task["agent_ref"], "agent_retired": True}
                 if not task_closeout.can_confirm(history[-1], receipt):
@@ -1203,6 +2236,11 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
         patch = {"tasks": {target["task_id"]: {"set": {"agent_retired": True}}}}
         updated = publish_task_update(path, root, records.decode(body), body, expected, patch,
                                       pool_operation=True, native_closeout=(target["task_id"], receipt))
+        current = _snapshot(root, str(path), updated["sha256"])
+        _check_binding(data["records"][str(path)], current)
+        if _settled_snapshot(root, pm_id, current):
+            data["records"][str(path)]["footprint"] = occupancy_footprint(current, settled=True)
+            _save(index, data)
         return {**updated, "status": receipt["outcome"], "agent_ref": matching[0]["agent_ref"],
                 "agent_retired": True}
 
@@ -1361,13 +2399,15 @@ def check_handoff(root: Path, pm_id: str, original: Path, expected: str) -> None
 
 
 def bind(root: Path, pm_id: str, receipt: dict, reference: dict, *,
-         policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
+         policy: DispatchPolicy = DEFAULT_DISPATCH, lock_deadline: float | None = None,
+         check_observation=None) -> dict:
     """拿到真实宿主回执后把 ID 写回原件，允许同图无关更新及在途撤回。
 
     池锁串行化同一 PM 的两个绑定，先检索已登记原件中的历史身份，再走原 update
     的 CAS 和首次绑定校验。丢失回包时重试同一绑定保持幂等，不触发宿主创建。
     """
-    _, result = _bind_claim(root, pm_id, dispatch.claim_target(receipt), reference, policy, receipt)
+    _, result = _bind_claim(root, pm_id, dispatch.claim_target(receipt), reference, policy, receipt,
+                            lock_deadline=lock_deadline, check_observation=check_observation)
     return result
 
 
@@ -1389,7 +2429,7 @@ def _original_claim(entries, target, supplied, *, action):
     return original
 
 
-def _bind_claim(root, pm_id, target, reference, policy, receipt):
+def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadline=None, check_observation=None):
     from lib.harness.settlement.closeout import closeout_host
 
     validate_reference(reference)
@@ -1397,14 +2437,15 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt):
     if reference["host"] != host or reference["agent_id"] == native_pm:
         raise TaskGraphError("binding requires a distinct native child of the current PM host")
     path = str(dispatch.record_locator(target["record"], root=root))
-    with _index(root, pm_id, create=False, recover=True) as (_, data):
+    with _index(root, pm_id, create=False, recover=True, lock_deadline=lock_deadline) as (index, data):
         if receipt is None:
             # 查池可使用同一物理原件的别名，原领取和宿主标记始终使用登记时的拼写。
             path = _required_name(data["records"], path)
             target = {**target, "record": path}
         receipt = _original_claim(data["records"], target, receipt, action="binding")
         snapshots, errors = _read_pool(root, data["records"], registered_history=True)
-        if errors:
+        if errors and any(row["status"] == "occupancy_unknown" and row["occupancy_scope"] == "unbounded"
+                          for row in _pool_recovery_rows(root, data, loaded=(snapshots, errors))):
             raise TaskGraphError(f"binding requires every registered original: {errors}")
         selected = None
         for snap in snapshots:
@@ -1420,10 +2461,21 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt):
             raise TaskGraphError("claim target does not identify a registered task")
         task, sha = selected
         before = sha
-        reject_unexpected_marker(task, receipt)
+        native_receipt = _host_claim_receipt(task, receipt)
+        reject_unexpected_marker(task, native_receipt)
         if (task.get("claim_basis_sha256") != receipt["previous_sha256"]
                 or task.get("claim_prior_state") != receipt["prior_state"]):
             raise TaskGraphError("binding requires the current task's original claim receipt")
+        # 领取原件中的宿主字段由实体包在准入 CAS 写入。仅持有读取到的当前回执或
+        # 提供一个可用的子 ID 不构成首次绑定证明；历史同一领取和已提交绑定仍可回读。
+        if creation_host := task.get("native_creation_host"):
+            if creation_host != host:
+                raise TaskGraphError("current managed claim requires its original native host")
+            if task.get("agent_ref") is None and check_observation is None:
+                raise TaskGraphError("current managed claim requires verified native creation via host-event creation")
+        if check_observation is not None:
+            check_observation(task)
+        read_writer_preparation(index, receipt)
         _check_agent_binding(task, reference)
         body = records.read_record(Path(path))
         if records.digest(body) != sha:
@@ -1434,7 +2486,7 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt):
         # 返回一条成功绑定的假回执。查询池时仍可如实看到外来原件已有的状态。
         if is_standalone_prototype(payload) and data["records"][path].get("prototype_claim") != receipt["previous_sha256"]:
             raise TaskGraphError("binding requires the prototype claim recorded by this PM pool")
-        policy.check_binding(root, target, task, receipt, reference,
+        policy.check_binding(root, target, task, native_receipt, reference,
                              lambda: dispatch.execution_root(payload, task, root))
         if task.get("agent_ref") != reference:
             patch = {"tasks": {task["id"]: {"set": {"agent_ref": reference}}}}
@@ -1509,7 +2561,7 @@ def _selected_task(snapshot: Snapshot, target: dict) -> dict:
 
 
 def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacity: dict | None) -> dict:
-    with _index(root, pm_id, create=False) as (_, data):
+    with _index(root, pm_id, create=False) as (index, data):
         entries = data["records"]
         if path:
             path = _required_name(entries, path)
@@ -1541,14 +2593,17 @@ def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacit
                     row["revision_result_recorded"] = "revision_result" in task
                 rows.append(row)
         result = {"schema_version": 1, "tasks": rows, "errors": errors, "registered_records": len(entries)}
+        if pm_id.startswith("codex:") and path is None and query is None:
+            retained = _codex_retained_sources(index, entries, snapshots)
+            result["codex_source_retention"] = {"status": "blocked" if errors or retained else "clear",
+                                               "active_claims": retained}
         if capacity is not None:
-            if errors:
-                result["admission"] = None
-            elif snapshots:
-                result["admission"] = dispatch.admission("view", _manifest(root, snapshots, capacity),
-                                                         historical_records=_historical_records(snapshots))
-            else:
-                result["admission"] = select_candidates((), capacity)
+            projection = _bounded_projection(root, data, snapshots, errors, capacity)
+            # 无法证明任何独立候选时保持原有阻断输出，诊断仍逐一列出坏原件。
+            result["admission"] = (None if errors and projection is not None and not projection["candidates"]
+                                   and any(row["status"] == "occupancy_unknown" for row in
+                                           _pool_recovery_rows(root, data, loaded=(snapshots, errors)))
+                                   else projection)
         return result
 
 
@@ -1557,7 +2612,7 @@ def _matches_claim(root: Path, pm_id: str, task: dict, receipt: dict) -> bool:
             or task.get("claim_basis_sha256") != receipt["previous_sha256"]
             or task.get("claim_prior_state") != receipt["prior_state"]):
         return False
-    reject_unexpected_marker(task, receipt)
+    reject_unexpected_marker(task, _host_claim_receipt(task, receipt))
     claim = task.get("antigravity_claim")
     if claim is not None:
         from lib.hosts.antigravity_dispatch import dispatch_marker
@@ -1568,28 +2623,112 @@ def _matches_claim(root: Path, pm_id: str, task: dict, receipt: dict) -> bool:
     return True
 
 
-def recover(root: Path, pm_id: str, receipt: dict | None = None) -> dict:
+def recover(root: Path, pm_id: str, receipt: dict | None = None, *, installed=None) -> dict:
     """显式迁移已有登记，返回现有查询的完整诊断，不会领取或启动宿主任务。"""
     with _index(root, pm_id, create=False, recover=True) as (file, data):
         snapshots, errors = _read_pool(root, data["records"], registered_history=True)
-        if receipt is not None and not errors:
+        if receipt is not None:
             target = dispatch.claim_target(receipt)
             entry = _require_entry(data["records"], target["record"])
-            snap = next(snap for snap in snapshots if snap.descriptor["path"] == target["record"])
+            snap = next((snap for snap in snapshots if snap.descriptor["path"] == target["record"]), None)
+            if snap is None:
+                raise TaskGraphError("legacy receipt requires its readable original")
             if snap.historical:
                 raise TaskGraphError("registered historical standards only support original readback and occupancy")
             task = _selected_task(snap, target)
             if not _matches_claim(root, pm_id, task, receipt):
                 raise TaskGraphError("legacy receipt does not match the current unbound claim")
-            claims = entry.setdefault("claims", {})
-            previous = claims.get(task["id"])
+            previous = entry.get("claims", {}).get(task["id"])
             if previous is not None and previous != receipt:
                 raise TaskGraphError("legacy receipt conflicts with the preserved original claim")
+            if _writer_preparation_sha(receipt) is not None:
+                if previous is None:
+                    raise TaskGraphError("Writer preparation recovery requires its retained original claim")
+                read_writer_preparation(file, receipt)
             if previous is None:
-                claims[task["id"]] = receipt
+                # 单凭原件与外部回执的相同字段，不能证明该 PM 当初领取了这项任务。实体包
+                # 只读回此槽中已留存的完整回执，否则恢复会替历史首绑或释放凭空补写授权。
+                if installed in {"codex", "claude"}:
+                    raise TaskGraphError("legacy claim recovery requires the exact receipt already retained in the original PM pool")
+                entry.setdefault("claims", {})[task["id"]] = receipt
                 _save(file, data)
+        # 仅原 PM 显式恢复时更新已核验原件的观察。查询历史绝不写入，
+        # 未知条目维持原登记边界。
+        changed = False
+        for snap in snapshots:
+            entry = data["records"][snap.descriptor["path"]]
+            if snap.historical and "footprint" in entry:
+                continue
+            footprint = occupancy_footprint(snap, settled=_settled_snapshot(root, pm_id, snap))
+            if entry.get("footprint") != footprint:
+                entry["footprint"] = footprint
+                changed = True
+        if changed:
+            _save(file, data)
         status = "blocked" if errors else "recovered" if file.is_file() else "absent"
         return {"status": status, "registered_records": len(data["records"]), "errors": errors}
+
+
+def _host_release_path(index, target):
+    key = records.digest(json.dumps(target, sort_keys=True).encode("ascii"))
+    return index.with_name(f"host-creation-release-{key}.json")
+
+
+def host_event_basis(snap, task):
+    gates = set(task["gates"]) | set(solutions.decision_keys(task).values())
+    fields = ("agent_ref", "claim_basis_sha256", "task_revision", "qa_review_revision", "qa_scope_fingerprint",
+              "agent_retired")
+    return {"required_gates": sorted(gates), "approved_gates": sorted(gates & snap.approved_gates),
+            **{key: task[key] for key in fields if key in task}}
+
+
+def _host_release(index, receipt):
+    raw = _private_body(_host_release_path(index, receipt["target"]))
+    if raw is None:
+        return None
+    state = records.decode(raw)
+    dispatch._object(state, {"claim", "release"}, "native creation release")
+    if state["claim"] != receipt:
+        return None
+    result = dispatch._object(state["release"], {"schema_version", "status", "target", "state", "sha256"},
+                              "native creation release result")
+    dispatch._sha(result["sha256"])
+    if (result["schema_version"] != 1 or result["status"] != "released" or result["target"] != receipt["target"]
+            or result["state"] not in {receipt["prior_state"], "WITHDRAWN"}):
+        raise TaskGraphError("native creation release receipt differs from the original claim")
+    return result
+
+
+def _startup_recovery_path(index, receipt, evidence_sha):
+    # 一个领取也可能在准备后、CAS 前失去原版本。每个实际证据版本独立保留；
+    # 只有原件历史中的证据 SHA 指向已发布终态，未发布的旧准备不会阻断随后新 CAS。
+    key = records.digest(json.dumps([receipt["target"], receipt["previous_sha256"], dispatch._sha(evidence_sha)],
+                                    sort_keys=True).encode("ascii"))
+    return index.with_name(f"codex-startup-recovery-{key}.json")
+
+
+def startup_recovery_readback(index, receipt, task):
+    history = next((item for item in task_intent.startup_recovery_history(task)
+                    if item["claim_sha256"] == receipt["previous_sha256"]), None)
+    if history is None:
+        return None
+    raw = _private_body(_startup_recovery_path(index, receipt, history["evidence_sha256"]))
+    if raw is None:
+        raise TaskGraphError("published startup recovery is missing its original immutable evidence")
+    result = dispatch._object(records.decode(raw), {"schema_version", "claim", "before_sha256", "evidence", "release"},
+                              "Codex startup recovery")
+    encoded = json.dumps(result["evidence"], sort_keys=True, ensure_ascii=False).encode("utf-8")
+    release = dispatch._object(result["release"], {"schema_version", "status", "target", "sha256", "state"},
+                               "Codex startup recovery release")
+    dispatch._sha(result["before_sha256"])
+    dispatch._sha(release["sha256"])
+    if (result["schema_version"] != 1 or result["claim"] != receipt or not isinstance(result["evidence"], dict)
+            or records.digest(encoded) != history["evidence_sha256"]
+            or result["evidence"].get("original_record_sha256") != result["before_sha256"]
+            or release["schema_version"] != 1 or release["status"] != "released"
+            or release["target"] != receipt["target"] or release["state"] != receipt["prior_state"]):
+        raise TaskGraphError("published startup recovery differs from the original attempt")
+    return result
 
 
 def claim_receipt(root: Path, pm_id: str, target: dict) -> dict:
@@ -1610,12 +2749,176 @@ def claim_receipt(root: Path, pm_id: str, target: dict) -> dict:
         return receipt
 
 
+def _codex_worker_source(pm_id):
+    # 仅正式同源 helper 的 Codex 领取生成引导依据。源码调用和旧宿主不补写历史声明。
+    package = Path(__file__).resolve().parents[3]
+    if not pm_id.startswith("codex:") or os.environ.get("AGENT_WORKFLOW_PLUGIN_ROOT") != str(package):
+        return None
+    from plugins.source_pack import codex_worker_source
+
+    return codex_worker_source()
+
+
+def _codex_worker_receipt(index, target):
+    identity = [target[key] for key in ("record", "request_id", "task_id")]
+    key = records.digest(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode())
+    return index.with_name("codex-worker-" + key + ".json")
+
+
+WRITER_PREPARATION_MARKER = "writer-preparation-v1:"
+
+
+def _writer_preparation_sha(claim):
+    marker = claim.get("dispatch_marker")
+    if isinstance(marker, str) and marker.startswith(WRITER_PREPARATION_MARKER):
+        return dispatch._sha(marker[len(WRITER_PREPARATION_MARKER):])
+    return None
+
+
+def _host_claim_receipt(task, claim):
+    if _writer_preparation_sha(claim) is None:
+        return claim
+    if (task["task_type"] != "writer" or task.get("native_creation_host") not in {"codex", "claude"}
+            or "antigravity_claim" in task):
+        raise TaskGraphError("Writer preparation marker requires its managed native Writer claim")
+    # 旧宿主校验器将可选标记解释为 AGY 标记。原领取及证明核对仍采用完整的 v1 回执。
+    return {name: value for name, value in claim.items() if name != "dispatch_marker"}
+
+
+def _writer_preparation_path(index, sha):
+    return index.with_name(f"writer-preparation-{sha}.json")
+
+
+def read_writer_preparation(index, claim):
+    sha = _writer_preparation_sha(claim)
+    if sha is None:
+        return None
+    body = _private_body(_writer_preparation_path(index, sha))
+    if body is None or records.digest(body) != sha:
+        raise TaskGraphError("original Writer preparation proof is missing or its pinned SHA-256 changed")
+    proof = records.decode(body)
+    unstamped = {name: value for name, value in claim.items() if name != "dispatch_marker"}
+    if (not isinstance(proof, dict) or type(proof.get("schema_version")) is not int
+            or proof["schema_version"] != 1 or proof.get("claim") != unstamped
+            or not isinstance(proof.get("launch"), dict)):
+        raise TaskGraphError("invalid private Writer preparation for the original claim")
+    return proof
+
+
+def check_generic_codex_creation_source(index, pm_id, claim, role):
+    # 默认宿主实例没有命名角色可供核对。PM 锁内复用原领取冻结的实体包和规范角色，
+    # 仅授权为这个原领取补记已证实的默认实例。业务开工仍由实例校验完整绑定包。
+    source = _codex_worker_source(pm_id)
+    raw = _private_body(_codex_worker_receipt(index, claim["target"]))
+    if (source is None or raw is None
+            or records.decode(raw) != {"schema_version": 1, "claim": claim, "role": role, "source": source}):
+        raise TaskGraphError("generic Codex creation requires this claim's original verified Codex role source")
+
+
+def _codex_retained_sources(index, entries, snapshots):
+    retained = []
+    for snap in snapshots:
+        path = snap.descriptor["path"]
+        for task in snap.tasks:
+            if not active(task) or task.get("agent_retired"):
+                continue
+            target = {"record": path, "request_id": task["request_id"], "task_id": task["id"]}
+            row = {"target": target, "agent_ref": task.get("agent_ref"), "reason": "original_source_unknown"}
+            claim = entries[path].get("claims", {}).get(task["id"])
+            try:
+                data = _private_body(_codex_worker_receipt(index, target)) if claim is not None else None
+                seal = records.decode(data) if data is not None else None
+                if (isinstance(seal, dict) and seal.get("schema_version") == 1 and seal.get("claim") == claim
+                        and seal.get("role") == task["role"] and task.get("claim_basis_sha256") == claim["previous_sha256"]):
+                    source = seal["source"]
+                    row.update(reason="retain_original_source",
+                               source={key: source[key] for key in ("root", "version", "manifest_sha256")})
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # Unknown or unreadable proof still blocks the cleanup preflight.
+            retained.append(row)
+    return retained
+
+
+def check_codex_worker_handoff(root, pm_id, target, claim_sha, role, reference, pack_path, pack_sha, source,
+                               writer_record=None, *, original_source=None):
+    """只读核验当前绑定；显式双锚仅为仍保留原来源的具名 Codex Writer 使用。"""
+    from lib.harness.task_graph.cli import _execute, _parser, _record_command, export_current_task_pack
+
+    validate_reference(reference)
+    dispatch._sha(claim_sha)
+    dispatch._sha(pack_sha)
+    if not pm_id.startswith("codex:") or reference["host"] != "codex":
+        raise TaskGraphError("managed role handoff requires a Codex PM and native child")
+    if original_source is not None:
+        original_root, original_sha = original_source
+        dispatch._sha(original_sha)
+        if (not isinstance(original_root, str) or not original_root or writer_record is not None
+                or original_root == source["root"] or original_sha == source["manifest_sha256"]):
+            raise TaskGraphError("retained Writer verification requires separate original and current reader anchors")
+    with _index(root, pm_id, create=False) as (index, data):
+        claim = _original_claim(data["records"], target, None, action="managed role handoff")
+        body = _private_body(_codex_worker_receipt(index, target))
+        if body is None or claim["previous_sha256"] != claim_sha:
+            raise TaskGraphError("managed role source does not match the original claim")
+        if original_source is None and records.decode(body) != {
+                "schema_version": 1, "claim": claim, "role": role, "source": source}:
+            raise TaskGraphError("managed role source does not match the original claim")
+        path = target["record"]
+        snap = _snapshot(root, path)
+        _check_binding(data["records"][path], snap)
+        task = _selected_task(snap, target)
+        if (task.get("role") != role or task.get("state") not in {"RUNNING", "QA"} or task.get("agent_retired")
+                or task.get("agent_ref") != reference or task.get("claim_basis_sha256") != claim_sha
+                or task.get("claim_prior_state") != claim["prior_state"]):
+            raise TaskGraphError("managed role work requires the current original and bound native child")
+        retained_source = None
+        if original_source is not None:
+            if (task.get("task_type") != "writer" or task.get("native_creation_host") != "codex"
+                    or task["state"] != "RUNNING" or task.get("withdrawal")):
+                raise TaskGraphError("retained source requires a current active originally bound Codex Writer")
+            # 原 source seal 和 Writer preparation 均必须属于同一原领取；仅在真实原绑定
+            # 完成后检查旧根与摘要，不用现读器重封印，也不改写私有池或当前原件。
+            from lib.harness.dispatch.host_events import verify_retained_codex_writer_source
+            retained_source = verify_retained_codex_writer_source(index, claim, role, original_source)
+
+        body = records.read_record(pack_path)
+        if records.digest(body) != pack_sha:
+            raise TaskGraphError("managed role pack digest mismatch")
+        delivered = records.decode(body)
+        _execute("validate", delivered, root=root)
+        if writer_record is not None:
+            # Light QA can inherit the original Writer's current approvals in the existing --source export.
+            writer_path = str(writer_record)
+            writer_entry = _require_entry(data["records"], writer_path)
+            _check_binding(writer_entry, _snapshot(root, writer_path))
+            arguments = _parser().parse_args(["task", "--root", str(root), "--input", path,
+                                               "--source", writer_path])
+            expected = _record_command(arguments)
+        else:
+            expected = export_current_task_pack(snap.source, task["id"], root=root, record_path=Path(path))
+        if delivered != expected:
+            raise TaskGraphError("managed role pack does not match the current authoritative task")
+        if records.digest(records.read_record(Path(path), root=root)) != snap.descriptor["sha256"]:
+            raise TaskGraphError("original task changed during managed role handoff verification")
+    original = retained_source if retained_source is not None else source
+    result = {"status": "verified", "target": target, "agent_ref": reference,
+            "record_sha256": snap.descriptor["sha256"], "pack_sha256": pack_sha,
+            "source_sha256": original["manifest_sha256"], "plugin_version": original["version"]}
+    if retained_source is not None:
+        result.update(source_root=retained_source["root"], reader_source_root=source["root"],
+                      reader_source_sha256=source["manifest_sha256"], reader_plugin_version=source["version"])
+    return result
+
+
 def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dict | None = None,
             expected: str | None = None, receipt: dict | None = None, outcome: str | None = None,
-            policy: DispatchPolicy = DEFAULT_DISPATCH) -> dict:
+            policy: DispatchPolicy = DEFAULT_DISPATCH, retain_host_release: bool = False,
+            lock_deadline: float | None = None, check_observation=None,
+            writer_launch: dict | None = None, startup_recovery: dict | None = None) -> dict:
     if command == "claim":
         policy.check_pool_claim()
-    with _index(root, pm_id, create=False, recover=True) as (file, data):
+    codex_source = _codex_worker_source(pm_id) if command == "claim" else None
+    with _index(root, pm_id, create=False, recover=True, lock_deadline=lock_deadline) as (file, data):
         entries = data["records"]
         if not entries:
             raise TaskGraphError("no registered records in this project and PM pool")
@@ -1626,11 +2929,75 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             target = {**target, "record": _required_name(entries, target["record"])}
         snapshots, errors = _read_pool(root, entries, registered_history=True)
         if errors:
-            raise TaskGraphError(f"pool admission requires every registered original: {errors}")
+            projection = _bounded_projection(root, data, snapshots, errors, capacity)
+            if command != "claim" or projection is None or target not in projection["candidates"]:
+                raise TaskGraphError(f"pool admission requires every registered original or a verified independent scope: {errors}")
+        native_receipt = receipt
+        startup = command == "release" and outcome == "created_unbound_terminal"
+        startup_sha = None
+        prepare_release = None
+        if command == "release" and (outcome in {"definitely_not_created", "created_unbound_terminal"}
+                                     or _writer_preparation_sha(receipt) is not None):
+            selected = receipt["target"]
+            snap = next((snap for snap in snapshots if snap.descriptor["path"] == selected["record"]), None)
+            if snap is None or snap.historical:
+                raise TaskGraphError("native release requires the current original claim")
+            task = _selected_task(snap, selected)
+            native_receipt = _host_claim_receipt(task, receipt)
+            if startup:
+                if (not pm_id.startswith("codex:") or check_observation is None or startup_recovery is None
+                        or _writer_preparation_sha(receipt) is None
+                        or dispatch._sha(expected) != snap.descriptor["sha256"]):
+                    raise TaskGraphError("startup recovery requires the exact current original CAS and verified native evidence")
+                if startup_recovery_readback(file, receipt, task) is not None:
+                    raise TaskGraphError("startup recovery has already been published")
+                # 原证据先于原件 CAS 持久保留，只有原件中的历史确认发布；中断后可安全
+                # 回读同一证据，绝不能把仅写入的准备项解释为释放或覆写旧尝试。
+                startup_sha = records.digest(json.dumps(startup_recovery, sort_keys=True,
+                                                        ensure_ascii=False).encode("utf-8"))
+
+                def prepare_release(result):
+                    archive = {"schema_version": 1, "claim": receipt, "before_sha256": expected,
+                               "evidence": startup_recovery, "release": result}
+                    path = _startup_recovery_path(file, receipt, startup_sha)
+                    body = json.dumps(archive, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                    existing = _private_body(path)
+                    if existing is None:
+                        _store_bytes(path, body)
+                    elif existing != body:
+                        raise TaskGraphError("startup recovery conflicts with retained original attempt evidence")
+
+            if creation_host := task.get("native_creation_host"):
+                if creation_host != pm_id.partition(":")[0]:
+                    raise TaskGraphError("current managed claim requires its original native host")
+                if outcome == "definitely_not_created" and check_observation is None:
+                    raise TaskGraphError("current managed claim requires verified native noncreation via host-event creation")
+            if outcome in {"definitely_not_created", "created_unbound_terminal"} and _writer_preparation_sha(receipt) is not None:
+                observe_release = check_observation
+
+                def check_prepared_release(current):
+                    observe_release(current)
+                    read_writer_preparation(file, receipt)
+
+                check_observation = check_prepared_release
         if target:
-            actual = next(snap.descriptor["sha256"] for snap in snapshots if snap.descriptor["path"] == target["record"])
+            selected_snapshot = next((snap for snap in snapshots if snap.descriptor["path"] == target["record"]), None)
+            if selected_snapshot is None:
+                raise TaskGraphError("target original is unreadable")
+            actual = selected_snapshot.descriptor["sha256"]
             if dispatch._sha(expected) != actual:
                 raise TaskGraphError("target fingerprint changed; review the new record before another claim")
+            if command == "claim":
+                task = _selected_task(selected_snapshot, target)
+                # 新领取可能覆盖当前目标的原 source seal 和 claim；必须先证实旧终态已
+                # 连同原回执持久保留。不存在该历史的普通领取仍沿用原准入路径。
+                if any(item["claim_sha256"] == task.get("claim_basis_sha256")
+                       for item in task_intent.startup_recovery_history(task)):
+                    old = _original_claim(entries, target, None, action="reclaim recovered startup")
+                    if startup_recovery_readback(file, old, task) is None:
+                        raise TaskGraphError("new claim requires the preserved original startup recovery")
+                _foreign_conflicts(root, data["pm"], task,
+                                   Path(selected_snapshot.descriptor["execution_roots"][task["id"]]), record=target["record"])
         # 池锁阻止并发登记/归档改变清单，准入锁内再次加载每项刚读到的 SHA，
         # 并用原 update CAS 发布唯一目标。未知或冲突不自动刷新用户指令后重试。
         def freeze_prototype(path, previous_sha):
@@ -1642,9 +3009,43 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
 
         def prepare_claim(prepared):
             selected = prepared["target"]
+            # 此刻准入已持 Git/项目共享领取锁。在发布原件领取 CAS 前最后复核
+            # 其他 PM 的占用，避免并行领取使用旧观察。
+            snap = next(snap for snap in snapshots if snap.descriptor["path"] == selected["record"])
+            task = _selected_task(snap, selected)
+            _foreign_conflicts(root, data["pm"], task,
+                               Path(snap.descriptor["execution_roots"][task["id"]]), record=selected["record"])
+            if writer_launch is not None:
+                if (task["task_type"] != "writer" or task["role"] != writer_launch["role"]
+                        or policy.native_creation_host != writer_launch["host"]):
+                    raise TaskGraphError("Writer preparation does not match the admitted original role")
+                # 先发布确切证明，再把其摘要写入同一个原领取回执。若丢失单独证明，
+                # 已发布的原领取仍能区分准备入口，不能退回旧分步规则。CAS 前中断也未授权创建。
+                proof = {"schema_version": 1, "claim": prepared, "task_revision": task.get("task_revision"),
+                         "launch": writer_launch}
+                body = json.dumps(proof, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                proof_sha = records.digest(body)
+                _store_bytes(_writer_preparation_path(file, proof_sha), body)
+                prepared = {**prepared, "dispatch_marker": WRITER_PREPARATION_MARKER + proof_sha}
+            if codex_source is not None:
+                # 先持久化来源，再写入原领取并发布原件。单有准备写入不授予启动；
+                # 一旦失败，校验仍要求当前索引、原件和真实绑定同时相符。
+                _save(_codex_worker_receipt(file, selected), {"schema_version": 1, "claim": prepared,
+                                                               "role": task["role"], "source": codex_source})
             entries[selected["record"]].setdefault("claims", {})[selected["task_id"]] = prepared
+            # 本轮领取前的原合同已在全池准入核对，先冻结这次边界。以后只有
+            # 相同所有权的 revise 或显式重新领取可以继续使用该实例。
+            entries[selected["record"]]["footprint"] = occupancy_footprint(snap)
             _save(file, data)
 
-        return dispatch.admission(command, _manifest(root, snapshots, capacity), target, receipt, outcome,
-                                  freeze_prototype=freeze_prototype, prepare_claim=prepare_claim, policy=policy,
-                                  historical_records=_historical_records(snapshots))
+        result = dispatch.admission(command, _manifest(root, snapshots, capacity), target, native_receipt, outcome,
+                                    freeze_prototype=freeze_prototype, prepare_claim=prepare_claim, policy=policy,
+                                    historical_records=_historical_records(snapshots), pool_operation=True,
+                                    check_observation=check_observation, startup_recovery_sha=startup_sha,
+                                    prepare_release=prepare_release)
+        if retain_host_release and result.get("status") == "released":
+            _save(_host_release_path(file, receipt["target"]), {"claim": receipt, "release": result})
+        if writer_launch is not None and result.get("status") == "claimed":
+            selected = result["target"]
+            return entries[selected["record"]]["claims"][selected["task_id"]]
+        return result

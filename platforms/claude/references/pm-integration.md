@@ -36,6 +36,8 @@ acceptance, and commands.
 
 Confirm the source, version and physical plugin root from the qualified Skill or Agent loaded by Claude. Reuse verified identity within the same session. Read static text delivered by the host directly. Invoke a needed packaged helper from that same physical root under the host sandbox, approvals and existing permission decisions.
 
+Before a claim, resolve the selected qualified Agent to this same package and check the projected `agents/<role>.md` and canonical `roles/<role>.md` through that verified package. If current host evidence shows a different source or leaves the effective selector or preferences ambiguous, retain one diagnostic for that role and source and resume after the host exposes the current qualified definition and settings. A host-approved explicit generic route still uses the shared identity and preference checks.
+
 For the current `xy-workflow:pm` main session, [SessionStart](https://code.claude.com/docs/en/hooks#sessionstart-input)
 supplies `claude:<session_id>`, the physical project directory and the package loaded from
 `${CLAUDE_PLUGIN_ROOT}`. Use those exact values for this request, including after a host-supported
@@ -175,11 +177,19 @@ Superpowers fallback is its installed `requesting-code-review/code-reviewer.md` 
 
 ### Background execution and recovery
 
-For a current claim, arm its existing observation and export the full current Task Pack.
-Invoke the qualified Agent with the exact pack path and digest. The child's first instruction
-waits for the original PM's binding before opening the pack, investigating or editing. Use the
-actual `agentId` returned by the native Agent tool to `pool bind --receipt <original-claim-receipt>
---host claude --agent-id <actual-id>` with the current project's PM pool. After the bind succeeds,
+For a first Writer, use
+[`pool prepare-writer`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-the-first-codex-or-claude-writer)
+with the observed plugin-qualified role. It claims, exports the full current Task Pack, arms the
+same-run observation and returns the Agent arguments. Use those arguments and add a startup-only
+prompt with the exact pack path and digest. For other tasks or the stepwise entry, arm the claim's
+existing observation, export the full pack, and obtain its `dispatch_marker` from
+[`pool host-event creation`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
+with the original claim SHA. Invoke the qualified Agent with the marker as its exact `description`
+and with the exact pack path and digest. The child's first instruction waits for the original PM's
+binding before opening the pack, investigating or editing. Repeat `host-event creation` with the
+same claim SHA, `--native-parent-log` pointing to the original PM's transcript under `.claude/projects`,
+and the exact Agent `--native-call-id`. Match the bound child to the actual returned `agentId`.
+After the bind succeeds,
 use the available native `SendMessage` to that exact ID to release the pack for work. If the child
 already paused, the same-ID resume is the supported continuation. An initial waiting response is
 only a startup acknowledgment. If a foreground result exposes the ID only at its first return,
@@ -194,7 +204,7 @@ Claude's ordinary permission decision. Verify the child accepted the exact pack 
 substantive work after binding before treating any result as business evidence. Keep launch
 observations and startup acknowledgments as lifecycle evidence only.
 
-After restart use the same physical project and original Claude PM session identity. Query current durable tasks under [task pool observation and receipts](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation). When continuing from 3.1.3, run `pool recover` while the original handoff remains readable. Recover an unbound claim receipt with `pool claim-receipt` using `record`, request ID and task ID. Then use the actual Task response from this invocation to verify identity or confirm occupancy. Continue to update using the original receipt's `record`.
+After restart or compaction, start with the shared [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session) in the same physical project and original Claude PM session. When continuing from 3.1.3, run `pool recover` while the original handoff remains readable. Read the retained unbound claim with `pool claim-receipt` using `record`, request ID and task ID. If the original PM pool has no retained receipt, keep the reservation and report the missing claim evidence. Verify identity against the actual native Agent response for that invocation and continue to update using the retained receipt's `record`.
 
 For an actually completed `read_only`/`evidence` result, verify its latest scope and revision receipt,
 then use the shared `runtime-records.md#result-task-settlement` exclusive `update`/`settle` operation.
@@ -220,21 +230,24 @@ an Agent ID or an empty active panel is not completion evidence. Avoid busy poll
 sleep loops. Use native background waiting/monitoring only when available, without creating another
 supervisor Agent. Never alter fork/background settings merely to obtain foreground waiting.
 
-For a registered background run, [arm its native observation](#claude-正常完成凭据) after claiming
-it and before invoking Agent. On actual result delivery, verify the bound run and settle or advance
-its handoff using the current task pack. Recheck readiness and known native availability before
+For a registered run, reuse the observation [armed before native invocation](#claude-正常完成凭据).
+Settle actual foreground or background result delivery under the bound task type's current evidence
+rules as soon as those rules are met. For a matching quiet follow-up or when recording native closeout,
+read `claude-observation` once for the exact run and retain its narrow evidence references. If that
+batch is deferred, wait for a matching completion, binding, revision or inventory change before
+reading it again. Recheck readiness and known native availability before
 claiming independent work. The settled task's workflow occupancy and Claude's available native
 slots use separate observations. Keep ordinary result intake and verification internal. Interrupt
 the user during work only for a real blocker or a finding that needs immediate intervention.
 
 Use [the shared batch report recovery](../../shared/skills/xy-workflow/references/runtime-records.md#recover-pm-batch-reports)
-in the same physical project and Claude PM slot. Read `batch-reports --request-id <request>` for
-settled candidates and existing report IDs, including after resume or compaction. Freeze the
-selected current `record`, `task_id` and `sha256` inputs with `prepare-batch-report` and use its
-report ID for this user summary. After an actual send attempt, use `record-batch-attempt` if
-visible delivery remains unknown. A parent `Stop`, assistant text in a Hook, and a completed
-child provide lifecycle evidence only. Recover an unresolved report against native evidence for
-the exact visible delivery before deciding to resend. Continue independently eligible work.
+in the same physical project and Claude PM slot. Use `batch-report` with the intended selection
+after settlement. On resume or compaction, recover the exact saved `report_id` before considering
+another send. The original PM writes the visible user summary. Record an actual attempt with
+`record-batch-attempt` if visibility remains unknown. A parent `Stop`, assistant text in a Hook
+and a completed child provide lifecycle evidence only. Follow `verify_native_delivery` for the
+exact report, preserving the unresolved state when the current host lacks trusted visibility.
+Continue independently eligible work.
 
 On a background termination notification, first verify this invocation and the bound `agent_ref`. If the host event for the same ID explicitly reports full context and an empty summary from autocompaction, query either continuation entry with `--observed-state context_exhausted`. If a single native JSON event is available, you may attach `--claude-event <event.json>`. Even if the panel displays idle, the helper identifies the interruption using the same `agentId`, subagent API error flag, synthetic model and exact error message. The PM locates the event from the actual termination notification. The helper neither collects sessions nor proves the input file's provenance. User accounts, ordinary messages, tool logs and successful `compact_boundary` events cannot establish exhaustion. After confirming interruption, stop automatic `SendMessage` replay and follow the [shared recovery contract](../../shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) to preserve outstanding checks, native identity and existing evidence.
 
@@ -298,7 +311,11 @@ For accepted instances follow [shared closeout](../../shared/skills/xy-workflow/
 
 ### Claude normal completion evidence
 
-At the physical project root of the same registered request, the current Claude PM selects the exact original record and child task. Once request scratch exists and the child is bound or awaiting initial binding for this claim, invoke `arm-claude-observation --root <project> --pm-id claude:<session> --request-id <request> --record <record> --task-id <task> --expect-sha256 <record-SHA>`. Each arming covers one request, child task revision and original claim. When a foreground Agent ID becomes known only on return, first bind the actual host-returned ID to the original task and then read this observation batch.
+At the physical project root of the same registered request, the current Claude PM selects the exact original record and child task. Once request scratch exists and the child is bound or awaiting initial binding for this claim, invoke `arm-claude-observation --root <project> --pm-id claude:<session> --request-id <request> --record <record> --task-id <task> --expect-sha256 <record-SHA>`. Each arming covers one request, child task revision and original claim. When a foreground Agent ID becomes known only on return, first use `pool host-event creation` with the verified original native call to bind that ID, then read this observation batch.
+
+For an implementation Writer, arm before the native Agent call and use [`host-event writer`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event) after binding. The current batch can identify the verification SHA from the foreground Agent return or linked background `SubagentStop` result. An SDK completion notification may preserve the linked result from that batch. Writer verification can advance before a parent `Stop`. Native closeout continues to require the relevant later inventory. Retain missing or conflicting observations and wait for actual evidence from the current bound run.
+
+For an implementation Reviewer, arm for the current review and call [`host-event qa`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event) after binding. Arm again before a later Review revision or Foundation checkpoint on the same child. The authorized observation stores the verdict and handoff SHA from the actual foreground return or its associated `SubagentStop`, or the `SubagentStop` linked to this batch's background launch. A successful notification can carry the already observed marker from that launch. QA settlement and parent-inventory closeout have separate evidence requirements.
 
 Claude natively triggers this candidate's `PostToolUse`, `SubagentStop` and `Stop`. Observation stores only required identity, operation outcome and a three-state background inventory summary (confirmed empty, occupied, unknown). Never persist prompts, replies, commands, tool-result bodies or transcripts. A foreground Agent's successful `PostToolUse.Agent` followed by `Stop` from the same PM forms a usable batch. For a background Agent preserve this batch's `async_launched`. The PM that actually received the SDK notification places the single original `task_notification` in the current request slot. For the same project, PM, request, record and task, invoke `record-claude-notification --evidence <absolute-original-notification-path> --evidence-sha256 <original-SHA>`. The notification must identify the same parent session and `tool_use_id` and a successful result. The background task ID may differ from the Agent ID. An interactive host may continue this batch's `async_launched` with native `SubagentStop`. Before publishing evidence verify that the record actually binds the same ID. A subsequent `Stop` from the same PM must confirm empty background task and timer inventories, and the project task result must be accepted. Defer on panel or queue text, `/exit` or model paraphrase alone. Also defer if registry fields are missing, tasks remain in flight, timers exist, the record changes or native information conflicts. [Native Agent result](https://code.claude.com/docs/en/hooks#agent) · [SubagentStop input](https://code.claude.com/docs/en/hooks#subagentstop-input) · [Stop input](https://code.claude.com/docs/en/hooks#stop-input) · [SDK completion notification](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage)
 

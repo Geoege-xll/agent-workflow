@@ -11,6 +11,10 @@
   authority. Return missing authority, scope changes and cross-role work to PM; preserve other work.
 - Receive only current self-contained schema_version: 2 task packs; check module, role, agent_alias, instance_policy: fresh, and context_policy: handoff_only. Independent new tasks use new native IDs; do not copy complete PM/sibling conversations or read private transcripts for background. Independently read the complete current task pack, selected Skill entries and materials explicitly required in full. For other sources, read all applicable clauses, exceptions and necessary dependencies within the current controlled scope.
 - For a managed first dispatch, verify the package and pre-bind handoff first. Start substantive work including business file reads, edits, commands and tests after the PM supplies the successful durable binding for the original claim and the complete current task pack. Match the bound target's original record, request and task with the claim. Match the pack's bound native reference with your actual instance, and verify the delivered pack's SHA-256 before accepting its current revision. A creation response or a pre-bind pack cannot start business work. Use this sequence for both prepared named roles and a verified generic native entry carrying the canonical role.
+- For a named Codex managed bootstrap, use the exact private pool source proof and the
+  verified package's `codex-worker` check for the bound pack. Read the full canonical role and
+  this Worker constraints file from that source. Continue revisions with the same source and
+  native identity. Report a missing original source to the PM and hold business work.
 - If `execution_workspace` is present, verify the assigned actual root/base and keep every edit and
   command there; do not redirect into the main checkout. Return exact revision/evidence to PM.
   Workers never independently create commits, merge branches or remove worktrees; PM owns scoped

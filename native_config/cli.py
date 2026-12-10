@@ -13,11 +13,15 @@ from .console.lifecycle import open_console, public_console_result, run_console
 from .transport import service_version, validate_location
 
 
-def default_data_dir():
+def default_data_dir(home=None):
     """状态及恢复文件独立保存；不创建工作流安装、绑定或官方宿主配置。"""
+    base = Path.home() if home is None else home
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "NativeAgentConfig"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "native-agent-config"
+        return base / "Library" / "Application Support" / "NativeAgentConfig"
+    data_home = base / ".local" / "share"
+    if home is None:
+        data_home = Path(os.environ.get("XDG_DATA_HOME", data_home))
+    return data_home / "native-agent-config"
 
 
 def serve(data_dir, host="codex", project=None, *, home=None, preparation_source=None, port=0, idle_timeout=1800):
@@ -73,6 +77,8 @@ def parser():
             sub.add_argument("--scope", choices=("global", "project"), default=None)
         elif command == "resolve":
             sub.add_argument("--role", required=True, help="list 返回的 opaque Agent ID")
+        elif command == "mcp":
+            sub.add_argument("--plugin-ui", action="store_true", help="使用官方插件模型设置界面")
     return result
 
 
@@ -95,9 +101,10 @@ def main(argv=None):
     try:
         validate_location(args.host, args.project)
         service_version()
-        data_dir = (args.data_dir or default_data_dir()).expanduser().resolve()
         # 不改环境变量；显式 home 仅作为当前业务实例参数，由子进程固定参数传递。
         home = args.home.expanduser().absolute() if args.home is not None else None
+        private_home = home if args.command == "mcp" and args.plugin_ui else None
+        data_dir = (args.data_dir or default_data_dir(private_home)).expanduser().resolve()
         if args.command == "console":
             print(json.dumps(open_console(data_dir, args.host, args.project,
                                           home=home, preparation_source=args.preparation_source, open_browser=not args.no_browser), ensure_ascii=False), flush=True)
@@ -116,7 +123,8 @@ def main(argv=None):
             print(json.dumps(service.resolve_subagent(args.host, args.role, project=args.project), ensure_ascii=False), flush=True)
             return 0
         from .mcp import run_stdio
-        return run_stdio(service, data_dir=data_dir, host=args.host, project=args.project, home=home)
+        return run_stdio(service, data_dir=data_dir, host=args.host, project=args.project, home=home,
+                         plugin_ui=args.plugin_ui)
     except (ValueError, OSError):
         # 不把异常中的项目路径、令牌、原配置或堆栈写到宿主诊断日志。
         print("原生配置服务请求失败：请检查完整配置服务包、参数、权限及现有服务版本；版本文件不可缺失。", file=sys.stderr)

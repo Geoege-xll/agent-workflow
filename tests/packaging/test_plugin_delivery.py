@@ -251,7 +251,7 @@ class PluginDeliveryTest(unittest.TestCase):
 
     def test_native_manifest_shapes_use_only_documented_fields(self):
         allowed = {
-            "codex": {"name", "version", "description", "author", "skills", "hooks"},
+            "codex": {"name", "version", "description", "author", "skills", "hooks", "mcpServers"},
             "claude": {"name", "version", "description", "author"},
             "antigravity": {"$schema", "name", "displayName", "version", "description", "author"},
         }
@@ -300,6 +300,7 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertFalse((root / "plugin.json").exists())
                     self.assertEqual("./skills/", manifest["skills"])
                     self.assertEqual("./hooks/hooks.json", manifest["hooks"])
+                    self.assertEqual("./.mcp.json", manifest["mcpServers"])
                 if host == "antigravity":
                     self.assertIn("skills/xy-workflow/SKILL.md", (root / "rules/AGENTS.md").read_text())
                 if host == "claude":
@@ -313,7 +314,18 @@ class PluginDeliveryTest(unittest.TestCase):
     def test_packaged_first_party_instructions_use_english(self):
         # 验证模型实际读取的正文。引文、固定标记、旧链接和用户侧文档有自己的语言约定。
         literal = re.compile(r'<a id="[^"]+"></a>|\]\([^)]+\)|`[^`]+`|“[^”]+”')
+        # 仅冻结的两份历史规范保留旧语言原字节；必须先证明路径、原文与包内摘要
+        # 一致，不能按 history 目录或文件名格式跳过活动指令的英文校验。
+        historical = {
+            f"skills/{skill}/references/history/{sha}.md": sha
+            for skill, sha in (
+                ("xy-code-standards", "c1f00aa29c8395a376463e7c1ca940b70b7d511b663103d05201557404909e25"),
+                ("xy-ui-design", "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"),
+            )
+        }
         for host, root in self.installed.items():
+            metadata = json.loads((root / "sources.json").read_bytes())
+            originals = json.loads((root / "workflow-sources.json").read_bytes())["files"]
             paths = {
                 *root.glob("skills/xy-*/**/*.md"), *root.glob("roles/*.md"),
                 *root.glob("agents/*.md"), *root.glob("rules/*.md"),
@@ -323,8 +335,21 @@ class PluginDeliveryTest(unittest.TestCase):
                 root / "product/AGENT_SCHEMA.md", root / "product/GLOBAL_CONSTRAINTS.md",
             }
             paths.update(root.glob("native-agent-templates/codex/*.toml"))
+            paths.update(root / relative for relative in historical)
             for path in sorted(paths):
                 with self.subTest(host=host, path=path.relative_to(root)):
+                    relative = path.relative_to(root).as_posix()
+                    if relative in historical:
+                        expected = historical[relative]
+                        source = f"platforms/shared/{relative}"
+                        archived = path.read_bytes()
+                        self.assertEqual(expected, hashlib.sha256(archived).hexdigest())
+                        self.assertEqual((PACK / source).read_bytes(), archived)
+                        self.assertEqual({"source": source, "transform": "identity"}, metadata["projections"][relative])
+                        self.assertEqual(expected, metadata["source_files"][source])
+                        self.assertEqual(expected, metadata["payload_sha256"][relative])
+                        self.assertEqual(expected, originals[source])
+                        continue
                     body = path.read_text(encoding="utf-8")
                     if path.suffix == ".toml":
                         body = tomllib.loads(body)["developer_instructions"]
@@ -338,8 +363,7 @@ class PluginDeliveryTest(unittest.TestCase):
                             self.assertNotRegex(literal.sub("", line), r"[\u3400-\u9fff]", f"{path.name}:{number}")
 
     def test_codex_preparation_templates_are_complete_non_discovered_and_digest_bound(self):
-        # 检查真实 ZIP 解包产物：生成资源不能冒充宿主发现条目，每份 TOML
-        # 必须完整保留规范正文，并由索引、投影及外层 payload 三重摘要关联。
+        # 检查真实 ZIP 解包产物：TOML 保留稳定引导，规范正文由当前领取来源供给。
         for host, root in self.installed.items():
             with self.subTest(host=host):
                 candidate_root = root / "native-agent-templates/codex"
@@ -365,15 +389,18 @@ class PluginDeliveryTest(unittest.TestCase):
                                      (definition["name"], definition["description"]))
                     self.assertEqual(item["sha256"], hashlib.sha256(body).hexdigest())
                     instructions = definition["developer_instructions"]
-                    self.assertEqual(1, instructions.count(builder.CODEX_PLUGIN_ROOT_PLACEHOLDER))
+                    self.assertTrue(instructions.startswith("Codex managed role bootstrap v1: " + item["name"] + "\n"))
+                    self.assertNotIn("__XY_WORKFLOW_PLUGIN_ROOT__", instructions)
+                    self.assertNotIn("__XY_WORKFLOW_CODEX_ROLE__", instructions)
                     for canonical in ("roles/" + item["name"] + ".md",
                                       "platforms/codex/WORKER_CONSTRAINTS.md", builder.CODEX_NATIVE_CONTEXT):
-                        self.assertIn((root / canonical).read_text(), instructions)
                         expected = hashlib.sha256((root / canonical).read_bytes()).hexdigest()
-                        self.assertIn(expected, instructions)
                         self.assertEqual(expected, metadata["source_files"][canonical])
                         self.assertEqual(expected, originals[canonical])
                     projection = metadata["projections"][item["path"]]
+                    self.assertEqual("codex-managed-role-bootstrap-v1", projection["transform"])
+                    self.assertEqual((root / builder.CODEX_NATIVE_CONTEXT).read_text().replace(
+                        builder.CODEX_NATIVE_ROLE_PLACEHOLDER, item["name"]), instructions)
                     self.assertEqual("roles/" + item["name"] + ".md", projection["source"])
                     self.assertEqual(item["sha256"], projection["projection_sha256"])
                     self.assertEqual(item["sha256"], metadata["payload_sha256"][item["path"]])
@@ -385,15 +412,15 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertFalse((root / "native_config").exists())
 
     def test_codex_template_encoding_preserves_literal_instruction_data(self):
-        # 角色正文的引号、反斜杠和多行文本必须完整往返；没有模型、推理或
-        # 权限字段可被正文意外逃逸生成，准备组件随后再对路径安全序列化。
+        # 启动正文的引号、反斜杠和多行文本完整往返，不从角色源码扩展 TOML 权限字段。
         body = b'---\nname: xy-backend\ndescription: literal "quoted" role\n---\n\nvalue = "x"\\path\nsecond line\n'
-        description, encoded = builder.render_codex_native_template(
-            "xy-backend", body, b"constraints\n", (PACK / "platforms/codex/native-agent-context.md").read_bytes(), b"roles\n")
+        context = b'__XY_WORKFLOW_CODEX_ROLE__\nvalue = "x"\\path\nsecond line\n'
+        description, encoded = builder.render_codex_native_template("xy-backend", body, context)
         definition = tomllib.loads(encoded.decode("utf-8"))
         self.assertEqual('literal "quoted" role', description)
         self.assertEqual({"name", "description", "developer_instructions"}, set(definition))
-        self.assertTrue(definition["developer_instructions"].endswith(body.decode()))
+        self.assertEqual(context.decode().replace(builder.CODEX_NATIVE_ROLE_PLACEHOLDER, "xy-backend"),
+                         definition["developer_instructions"])
 
     def test_packaged_tool_permissions_belong_to_each_native_host(self):
         # Inspect the host-discovered files in the unpacked distributables. An additional
@@ -500,7 +527,12 @@ class PluginDeliveryTest(unittest.TestCase):
         self.assertIn("platforms/codex/references/pm-integration.md", output["additionalContext"])
         self.assertIn("private workflow storage", output["additionalContext"])
         self.assertIn("normal Codex sandboxing and approval", output["additionalContext"])
-        self.assertIn("only for a material gap in the deliverable, scope, impact or acceptance", output["additionalContext"])
+        self.assertIn("Use the original, current user approval for intake.", output["additionalContext"])
+        self.assertIn("A native plan handoff prompt alone does not establish approval.", output["additionalContext"])
+        self.assertIn("Classify clear work directly and ask only about an unresolved material user choice.",
+                      output["additionalContext"])
+        self.assertIn("For Small, start from the precise authorized instruction and deliver the result.",
+                      output["additionalContext"])
         self.assertNotIn("requirements_approved", output["additionalContext"])
         self.assertLessEqual(len(output["additionalContext"].encode("utf-8")), run_start["additionalContextLimit"] * 4)
         self.assertFalse((self.root / "hook-home").exists())
@@ -693,7 +725,12 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertIn(b"Permission is hereby granted", files.read("templates/prototype/solid-glass-LICENSE.txt"))
                 for script in ("scripts/plugin_service.py", "scripts/agent_config.py", "scripts/agent_config.sh"):
                     self.assertNotIn(script, files.namelist())
-                self.assertTrue({"mcp.json", ".mcp.json", "mcp_config.json"}.isdisjoint(files.namelist()))
+                target = "mcp_config.json" if host == "antigravity" else ".mcp.json"
+                relative = f"platforms/{host}/model-settings.mcp.json"
+                self.assertEqual({target}, {"mcp.json", ".mcp.json", "mcp_config.json"}.intersection(files.namelist()))
+                self.assertEqual((PACK / relative).read_bytes(), files.read(target))
+                self.assertEqual({"source": relative, "transform": "identity"},
+                                 json.loads(files.read("sources.json"))["projections"][target])
 
     def repository_source(self, relative, metadata):
         # 宿主旧包键只用于安装后读取原文。核对仓库字节或重建夹具时，沿原样投影回到物理源码。
@@ -1886,7 +1923,7 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
         self.assertIn("xy-config", result.stdout)
         self.assertIn("Agents (8)", result.stdout)
         self.assertIn("pm", result.stdout)
-        self.assertIn("MCP servers (0)", result.stdout)
+        self.assertRegex(result.stdout, r"MCP servers \(1\)[^\n]*model-settings")
 
     def test_codex_native_local_marketplace_requires_supported_isolation(self):
         # 当前CLI没有--plugin-dir式临时加载入口；不能为测试覆盖宿主根变量，

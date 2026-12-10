@@ -152,10 +152,23 @@
     return value;
   }
 
-  function preferenceEmptyState(context, loading) {
+  function mcpContextContract(value, location) {
+    contextContract(value);
+    const expectedHost = ["codex", "antigravity"].includes(value.host);
+    const expectedProject = value.scope === "project" ? globalThis.ConsoleConnection.validProject(value.project) : value.project === null;
+    const sameLocation = !location || (value.host === location.host && value.scope === location.scope &&
+      (value.scope === "global" || value.project === location.project));
+    if (!expectedHost || !expectedProject || !sameLocation) {
+      throw new ApiError("invalid_response", "宿主返回的配置范围不一致，草稿已保留。");
+    }
+    return value;
+  }
+
+  function preferenceEmptyState(context, loading, embedded = false) {
     if (loading) return "正在读取当前平台的 Agent…";
-    if (!context) return "配置尚未载入。请在诊断中重新读取，或检查项目路径。";
-    if (!context.dispatch_preferences) return "当前无法编辑调用偏好。请在「诊断与帮助」查看原因，或转到「原生定义」查看。";
+    if (!context) return embedded ? "配置尚未载入。请重新读取。" : "配置尚未载入。请在诊断中重新读取，或检查项目路径。";
+    if (!context.dispatch_preferences) return embedded ? "当前无法编辑调用偏好。可转到「原生定义」查看。" :
+      "当前无法编辑调用偏好。请在「诊断与帮助」查看原因，或转到「原生定义」查看。";
     return "未发现独立调用身份。仍可在上方编辑通用默认。";
   }
 
@@ -226,6 +239,28 @@
     constructor(token, fetcher = globalThis.fetch.bind(globalThis), timeout = 45000) {
       this.token = token; this.fetcher = fetcher; this.timeout = timeout; this.connection = null; this.onInvalidConnection = null;
     }
+    async callMcp(name, args, signal) {
+      let result;
+      try { result = await this.mcp.call(name, args, signal); }
+      catch (error) { throw new ApiError(error.code, error.message); }
+      const value = result?.structuredContent;
+      if (result?.isError === true) {
+        const code = typeof value?.error?.code === "string" ? value.error.code : "request_failed";
+        const failure = new ApiError(code, typeof value?.error?.message === "string" ? value.error.message : "宿主配置请求未完成。");
+        if (name === "model_settings_apply" && ["partial_failure", "save_failed"].includes(code)) {
+          // 文件发布前也可能已移动原件并留下恢复资料，须保留非部分发布的失败收据。
+          if (value.saved !== false || value.partial_failure !== (code === "partial_failure")) {
+            throw new ApiError("invalid_response", "保存结果与宿主状态不一致，草稿已保留；请重新读取配置。");
+          }
+          failure.receipt = applyReceiptContract(value);
+        }
+        throw failure;
+      }
+      if (!object(value) || (own(result, "isError") && result.isError !== false)) {
+        throw new ApiError("invalid_response", "宿主返回配置数据格式无效。草稿已保留。");
+      }
+      return value;
+    }
     async request(path, body, signal, errorReceipt) {
       // 会话交换与首次健康校验由连接模块启动；其余请求均在唯一请求边界核验绝对期限。
       if (this.connection && !["/api/session", "/api/health"].includes(path)) {
@@ -274,24 +309,38 @@
       }
     }
     async context(location, signal) {
+      if (this.mcp) {
+        return mcpContextContract(await this.callMcp("model_settings_context", location ? {scope:location.scope} : {}, signal), location);
+      }
       const query = new URLSearchParams({ host: location.host, scope: location.scope });
       if (location.scope === "project") query.set("project", location.project);
       return contextContract(await this.request("/api/context?" + query, undefined, signal));
     }
     async catalog(location, signal) {
-      const query = new URLSearchParams({ host: location.host });
-      if (location.scope === "project") query.set("project", location.project);
-      const value = await this.request("/api/catalog?" + query, undefined, signal);
+      let value;
+      if (this.mcp) value = await this.callMcp("model_settings_catalog", {scope:location.scope}, signal);
+      else {
+        const query = new URLSearchParams({ host: location.host });
+        if (location.scope === "project") query.set("project", location.project);
+        value = await this.request("/api/catalog?" + query, undefined, signal);
+      }
       if (!Array.isArray(value.models) || value.models.some(row => !object(row) || typeof row.id !== "string")) {
         throw new ApiError("invalid_response", "模型目录格式无效，已保留已有候选与选择。");
       }
       return value;
     }
+    previewRequest(body, signal) {
+      if (!this.mcp) return this.request("/api/preview", body, signal);
+      const {scope, revision, edits, dispatch_preferences:preferences} = body;
+      if (body.reset || preferences?.reset) throw new ApiError("invalid_input", "此设置页不支持清除整个范围。");
+      const changes = preferences ? {dispatch_preferences:{edits:preferences.edits}} : {edits};
+      return this.callMcp("model_settings_preview", {scope, revision, ...changes}, signal);
+    }
     async preview(location, revision, edits, reset, signal) {
       const body = { host: location.host, scope: location.scope, revision, edits };
       if (location.scope === "project") body.project = location.project;
       if (reset) body.reset = true;
-      const value = await this.request("/api/preview", body, signal);
+      const value = await this.previewRequest(body, signal);
       if (typeof value.preview_id !== "string" || !Array.isArray(value.changes) ||
           value.changes.some(row => !object(row) || typeof row.role !== "string" || !FIELDS.includes(row.field)) ||
           !Array.isArray(value.warnings) || !object(value.effect)) {
@@ -303,7 +352,7 @@
       // 三种事务互斥：本入口不携带外层 edits/reset 或 workflow_activation，连空值也不发送。
       const body = {host:location.host, scope:location.scope, revision, dispatch_preferences:{edits, reset}};
       if (location.scope === "project") body.project = location.project;
-      const value = await this.request("/api/preview", body, signal);
+      const value = await this.previewRequest(body, signal);
       if (typeof value.preview_id !== "string" || !Array.isArray(value.changes) ||
           value.changes.some(row => !object(row) || typeof row.target !== "string" || !FIELDS.includes(row.field)) ||
           !Array.isArray(value.warnings) || value.effect?.kind !== "dispatch_preferences" || value.effect.runtime_verified !== false) {
@@ -312,6 +361,7 @@
       return value;
     }
     async previewActivation(location, revision, state, signal) {
+      if (this.mcp) throw new ApiError("invalid_input", "此设置页不支持工作流启停。");
       if (!ACTIVATION_STATES.includes(state)) throw new ApiError("invalid_input", "请选择继承、启用或停用。");
       // 服务端拒绝混合 edits/reset，包括空对象和 false；专用入口从构造时保证请求互斥。
       const body = { host: location.host, scope: location.scope, revision, workflow_activation: { state } };
@@ -327,7 +377,17 @@
       }
       return value;
     }
-    async apply(previewId) {
+    async apply(previewId, location) {
+      if (this.mcp) {
+        try {
+          const receipt = applyReceiptContract(await this.callMcp("model_settings_apply", {preview_id:previewId}));
+          if (receipt.context) mcpContextContract(receipt.context, location);
+          return receipt;
+        } catch (error) {
+          if (error.receipt?.context) mcpContextContract(error.receipt.context, location);
+          throw error;
+        }
+      }
       const value = await this.request("/api/apply", { preview_id: previewId }, undefined, (body, status, code) => {
         if (status !== 409 || code !== "partial_failure") return undefined;
         const receipt = applyReceiptContract(body, status);
@@ -539,14 +599,15 @@
   if (typeof document === "undefined") return;
 
   const $ = id => document.getElementById(id);
-  const fragment = new URLSearchParams(window.location.hash.slice(1));
-  const api = new ModelApi("");
-  const connection = new globalThis.ConsoleConnection.Connection(api, {
+  const embedded = document.body.dataset.transport === "mcp";
+  const api = new ModelApi("", embedded ? null : undefined);
+  const connection = embedded ? new globalThis.ConsoleMcpConnection.McpConnection(window) : new globalThis.ConsoleConnection.Connection(api, {
     origin:window.location.origin, cleanUrl:window.location.pathname + window.location.search,
     history:window.history, storage:() => window.sessionStorage
   });
   const validProject = globalThis.ConsoleConnection.validProject;
-  api.connection = connection;
+  if (embedded) api.mcp = connection;
+  else api.connection = connection;
   const nativeDefinitions = new globalThis.ConsoleNativeDefinitions.NativeDefinitions();
   const drafts = new Map();
   const loadOwner = new RequestOwner();
@@ -888,6 +949,7 @@
     $("activation-state").disabled = !available || active.activation.saved?.writable !== true;
     $("role-list").setAttribute("aria-busy", String(loading));
     for (const control of document.querySelectorAll("[data-host], [data-section], input[name=scope], #open-native, #back-preferences")) control.disabled = mutation;
+    if (embedded) document.querySelector("input[name=scope][value=project]").disabled = mutation || !connection.knownProject;
     $("load-project").disabled = mutation;
     $("reload-context").disabled = mutation || loading;
     $("refresh-catalog").disabled = !available || refreshing;
@@ -912,7 +974,7 @@
     $("draft-status").textContent = current.dirty ? (activation ? "1 项未保存更改" : editorDraft().count + " 项未保存更改") : "无未保存更改";
     if (!activation && invalid) $("draft-status").textContent += " · 有身份已消失或变为只读，请先放弃草稿";
     if (active.conflicted) $("draft-status").textContent += " · 需重新读取";
-    $("recovery-context").hidden = !active.conflicted;
+    $("recovery-context").hidden = !active.conflicted && !(embedded && connection.ready && !active.context && !loading);
     $("recovery-context").disabled = mutation || loading;
     $("view-receipt").hidden = !active.receipt;
     $("view-receipt").disabled = mutation;
@@ -1028,7 +1090,7 @@
     $("batch-toggle").hidden = !rows.some(writable);
     if (!rows.some(writable)) { $("batch-panel").hidden = true; $("batch-toggle").setAttribute("aria-expanded", "false"); }
     $("empty-state").hidden = rows.length > 0;
-    $("empty-state").textContent = preferenceEmptyState(active.context, loading);
+    $("empty-state").textContent = preferenceEmptyState(active.context, loading, embedded);
     rows.forEach((row, index) => {
       const tr = node("tr"); tr.dataset.row = row.role;
       const identity = node("th"); identity.scope = "row";
@@ -1106,12 +1168,14 @@
     $("current-scope").textContent = location.scope === "global" ? "用户级" : "项目 · " + location.project.split("/").filter(Boolean).pop();
     $("project-location-label").textContent = location.scope === "project" ? "项目位置 · " + location.project.split("/").filter(Boolean).pop() : "项目位置";
     for (const tab of document.querySelectorAll("[data-host]")) { const selected = tab.dataset.host === location.host; tab.setAttribute("aria-selected", String(selected)); tab.tabIndex = selected ? 0 : -1; }
-    $("config-panel").setAttribute("aria-labelledby", "tab-" + location.host);
+    if (embedded) $("embedded-host").textContent = HOST_LABELS[location.host];
+    else $("config-panel").setAttribute("aria-labelledby", "tab-" + location.host);
     for (const radio of document.querySelectorAll("input[name=scope]")) radio.checked = radio.value === location.scope;
     for (const nav of document.querySelectorAll("[data-section]")) { if (nav.dataset.section === section && (!nav.dataset.mode || nav.dataset.mode === editorMode)) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current"); }
     for (const name of ["models","activation","diagnostics"]) $("section-" + name).hidden = section !== name;
     $("scope-location").textContent = describeLocation(location);
-    $("scope-subtitle").textContent = location.scope === "global" ? "此平台的所有项目默认使用" : "仅此项目覆盖 · 其他项目继承用户级";
+    $("scope-subtitle").textContent = embedded && !connection.knownProject ? "宿主未提供已验证的当前项目，本次仅可编辑用户级。" :
+      location.scope === "global" ? "此平台的所有项目默认使用" : "仅此项目覆盖 · 其他项目继承用户级";
     $("editor-title").textContent = preferenceMode() ? "调用偏好" : "原生定义";
     document.title = (section === "models" ? $("editor-title").textContent : section === "activation" ? "工作流启停" : "诊断与帮助") + " · Agent 配置工作台";
     $("context-summary").textContent = loading ? "正在读取配置…" : preferenceMode() ? "为后续派发设置模型与推理偏好。" : "直接编辑可写的宿主定义文件。";
@@ -1127,7 +1191,7 @@
     $("list-title").firstChild.textContent = preferenceMode() ? "逐 Agent 覆盖 " : "原生定义 ";
     $("native-readonly-summary").hidden = true;
     renderModels(); renderCapabilities(); renderDiagnostics(); renderActivation(); renderRows(); updateBatchEfforts(); setControls();
-    connection.remember(location, section === "models" ? preferenceMode() ? "preferences" : "native" : section);
+    connection.remember?.(location, section === "models" ? preferenceMode() ? "preferences" : "native" : section);
   }
   async function loadContext(announce = false) {
     const draft = active; const ticket = loadOwner.begin(); loading = true; render();
@@ -1135,7 +1199,8 @@
       // 失效后仍允许检查/切换目标，但任何导航都必须保留可执行的重开说明，
       // 不能清掉错误后呈现一个仿佛可以重新读取或保存的空编辑面。
       loading = false; render();
-      message("连接未建立或已失效；当前平台与项目目标已保留，禁止保存。" + globalThis.ConsoleConnection.REOPEN, "error");
+      message("连接未建立或已失效；当前平台与项目目标已保留，禁止保存。" +
+        (embedded ? globalThis.ConsoleMcpConnection.REOPEN : globalThis.ConsoleConnection.REOPEN), "error");
       return;
     }
     try {
@@ -1151,14 +1216,17 @@
       message(error.message + (draft.context ? " 当前显示的是上次读取的配置。" : ""), "error");
     } finally { if (loadOwner.current(ticket) && active === draft) { loading = false; render(); } }
   }
-  function switchTo(location) {
+  function switchTo(location, initialContext) {
     choices.close(false); closeContextMenus();
     catalogLoader.cancel(); previewOwner.cancel(); refreshing = false;
     const key = locationKey(location);
     if (!drafts.has(key)) drafts.set(key, new Draft(location));
     active = drafts.get(key);
     if (location.scope === "project") $("project-path").value = location.project;
-    message(""); loadContext(); announceSwitch();
+    message("");
+    if (initialContext) { active.accept(initialContext); render(); }
+    else loadContext();
+    announceSwitch();
   }
   function askDecision(action) {
     decision = action; decisionTrigger = document.activeElement;
@@ -1180,6 +1248,8 @@
   }
   function requestSwitch(location) {
     if (mutation || locationKey(location) === locationKey(active.location)) { render(); return; }
+    if (embedded && (location.host !== active.location.host ||
+        (location.scope === "project" && (!connection.knownProject || connection.knownProject !== location.project)))) { render(); return; }
     if (location.scope === "project" && !validProject(location.project)) {
       render(); message("请填写不含 .. 的项目绝对路径，再点击“载入项目”。", "error"); $("project-menu").open = true; $("project-path").focus(); return;
     }
@@ -1281,6 +1351,8 @@
   }
   function showPreviewDialog() {
     $("preview-dialog").showModal();
+    // Sandboxed frames can block declarative autofocus; focus the title only when opening the dialog.
+    $("preview-title").focus();
     $("preview-body").scrollTop = 0;
   }
   function setPreviewResultMode(title) {
@@ -1337,6 +1409,7 @@
       if (control && !control.disabled && control.getClientRects().length) { control.focus(); return; }
     }
     if (active.conflicted && !$("recovery-context").hidden) { $("recovery-context").focus(); return; }
+    if (embedded) { $("scope-switch").focus(); return; }
     section = "diagnostics"; render(); $("reload-context").focus();
   }
   function renderSaveDetails(result, draft) {
@@ -1410,7 +1483,8 @@
     const summary = mixed ? "服务报告文件已保存，同时返回错误或清理事项。请检查逐项结果与保留资料，关闭结果后重新读取。" : failed ?
       (result.finalization_failed === true && result.published === true ? "新内容已发生发布，但完整请求的最终收尾未获确认。" : "配置未完整保存。") +
       "请检查逐项结果与保留资料；当前编辑已保留，关闭结果后重新读取。" : "配置已保存。" + (cleanup ? "另有暂存文件待清理。" : "") + "服务保留的原文件对象与前像资料如下。";
-    message((error ? "HTTP " + error.status + "：" + error.message + " " : "") + summary + " " + applyReloadState(result) + "。实际运行未验证。", mixed || (!failed && cleanup) ? "warning" : failed ? "error" : "success", $("apply-feedback"));
+    const errorText = error ? (error.status ? "HTTP " + error.status + "：" : "") + error.message + " " : "";
+    message(errorText + summary + " " + applyReloadState(result) + "。实际运行未验证。", mixed || (!failed && cleanup) ? "warning" : failed ? "error" : "success", $("apply-feedback"));
     render();
   }
   async function applyPreview() {
@@ -1422,7 +1496,7 @@
     $("preview-body").scrollTop = 0;
     $("preview-body").focus();
     try {
-      const result = await api.apply(plan.value.preview_id);
+      const result = await api.apply(plan.value.preview_id, plan.draft.location);
       const reload = applyReloadState(result);
       const readback = savedReadbackNotice(result);
       if (readback) {
@@ -1475,8 +1549,9 @@
   }
   for (const radio of document.querySelectorAll("input[name=scope]")) radio.addEventListener("change", () => {
     closeContextMenus();
-    if (radio.value === "project" && !validProject($("project-path").value.trim())) { requestSwitch({host:active.location.host, scope:"project", project:$("project-path").value.trim()}); return; }
-    requestSwitch({host:active.location.host, scope:radio.value, ...(radio.value === "project" ? {project:$("project-path").value.trim()} : {})});
+    const project = embedded ? connection.knownProject : $("project-path").value.trim();
+    if (!embedded && radio.value === "project" && !validProject(project)) { requestSwitch({host:active.location.host, scope:"project", project}); return; }
+    requestSwitch({host:active.location.host, scope:radio.value, ...(radio.value === "project" ? {project} : {})});
     $("scope-switch").focus();
   });
   $("project-form").addEventListener("submit", event => {
@@ -1487,6 +1562,7 @@
     if (validProject(project)) $("project-toggle").focus();
   });
   for (const nav of document.querySelectorAll("[data-section]")) nav.addEventListener("click", () => {
+    if (embedded && nav.dataset.section !== "models") return;
     choices.close(false); section = nav.dataset.section;
     if (nav.dataset.mode) editorMode = nav.dataset.mode;
     render(); announceSwitch();
@@ -1522,6 +1598,7 @@
   $("activation-state").addEventListener("change", () => { active.activation.set($("activation-state").value); renderActivation(); setControls(); });
   $("preview-changes").addEventListener("click", () => openPreview(false, section === "activation" ? "workflow_activation" : editorMode));
   $("reset-platform").addEventListener("click", () => {
+    if (embedded) return;
     for (const row of editorRows().filter(writable)) for (const field of FIELDS) editorDraft().set(row.role, field, null);
     render(); message("本范围字段已在草稿中清除；预览保存后才记录，其他事务保留。");
   });
@@ -1568,9 +1645,55 @@
     loadOwner.cancel(); catalogLoader.cancel(); previewOwner.cancel(); loading = false; refreshing = false;
     if (active) { active.conflicted = true; choices.close(false); setControls(); }
     $("confirm-apply").disabled = true;
-    message("连接已失效，禁止保存；当前平台与项目目标和未提交草稿已保留。请回到宿主主会话，显式运行 xy-workflow:xy-config Skill 重新打开配置页。", "error");
+    message("连接已失效，禁止保存；当前平台与项目目标和未提交草稿已保留。" +
+      (embedded ? globalThis.ConsoleMcpConnection.REOPEN : globalThis.ConsoleConnection.REOPEN), "error");
   };
+  if (embedded) {
+    const retry = $("embedded-retry");
+    const status = $("embedded-status");
+    const page = document.querySelector("main");
+    let previousHeight = 0;
+    let resizeFrame = 0;
+    const syncHeight = () => {
+      if (!connection.ready || resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        const height = Math.ceil(page.getBoundingClientRect().height);
+        if (height > 0 && height !== previousHeight) { previousHeight = height; connection.resize(height); }
+      });
+    };
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(page);
+    connection.onDisconnect = api.onInvalidConnection;
+    window.addEventListener("pagehide", () => { observer.disconnect(); cancelAnimationFrame(resizeFrame); connection.close(); });
+    async function startEmbedded() {
+      retry.disabled = true;
+      message("正在读取宿主配置…", "info", status);
+      try {
+        await connection.start();
+        syncHeight();
+        const context = await api.context();
+        const {host, scope, project} = context;
+        connection.knownProject = scope === "project" ? project : null;
+        $("embedded-startup").hidden = true;
+        $("embedded-host").hidden = false;
+        $("config-panel").setAttribute("role", "region");
+        $("config-panel").setAttribute("aria-labelledby", "editor-title");
+        document.body.dataset.connected = "true";
+        switchTo({host, scope, ...(project ? {project} : {})}, context);
+      } catch (error) {
+        message(error.message + (error.code === "timeout" ? " 请稍后重试或在宿主中重新打开模型设置。" : ""), "error", status);
+        retry.hidden = false;
+        retry.disabled = false;
+      }
+    }
+    retry.addEventListener("click", startEmbedded);
+    $("embedded-startup").hidden = false;
+    startEmbedded();
+    return;
+  }
   (async () => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
     let failure = null;
     try { await connection.start(fragment); } catch (error) { failure = error; }
     if (connection.ready) {

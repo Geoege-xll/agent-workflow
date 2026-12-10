@@ -9,12 +9,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from lib.delivery.worktree_cli import git, head
 from tests.harness.dispatch.test_dispatch_admission import plugin_helper
+from tests.harness.qa.test_qa_handoff import qa_task_pack
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.harness.integration.test_plugin_workflow_contract import visual_request
 from tests.harness.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
@@ -25,6 +28,25 @@ def project_files(root: Path) -> dict:
     """包含目录和隐藏文件，确保提前创建空图、适配器目录或覆盖旧文件都能观察到。"""
     return {path.relative_to(root): path.read_bytes() if path.is_file() else None
             for path in root.rglob("*")}
+
+
+def lifecycle_original(request, owned_path):
+    """脱敏连续追加场景：只构造当前正式合同；接单/领取/绑定由调用方实际执行。"""
+    source = production_graph()
+    source.update(request_id=request, request_scope={request: "implementation"},
+                  active_paths=[], active_semantic_locks=[])
+    contract = source["standards_contract"]
+    contract.update(index_fingerprint=None, required_engineering_rule_ids=["eng-common-005"],
+                    leaves=[leaf for leaf in contract["leaves"] if leaf["path"] == BUILTIN_ENGINEERING])
+    task = source["tasks"][0]
+    task.update(id=request, agent_alias=f"root-backend-{request}", request_id=request, owned_paths=[owned_path],
+                semantic_locks=[request], state="DECLARED")
+    documents = task["controlled_document_access"]["documents"]
+    task["controlled_document_access"]["documents"] = [
+        {**document, "applies_to": [owned_path]} for document in documents
+        if document["path"] == BUILTIN_ENGINEERING
+    ]
+    return source
 
 
 class ConversationScopeTest(unittest.TestCase):
@@ -64,7 +86,93 @@ class ConversationScopeTest(unittest.TestCase):
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(code, result.returncode, result.stdout + result.stderr)
-        return json.loads(result.stdout if code == 0 else result.stderr)
+        return json.loads(result.stdout if code in (0, 1) else result.stderr)
+
+    def codex_pool(self, command, *args, code=0):
+        return self.invoke("codex", command, "--root", self.project, "--pm-id", "codex:scope-fixture",
+                           *args, code=code, helper="lib/task_pool_cli.py")
+
+    def test_codex_role_preflight_detects_same_version_definition_drift(self):
+        package = self.packages["codex"]
+        template = package / "native-agent-templates/codex/xy-backend.toml"
+        current = template.read_text(encoding="utf-8")
+        definition = self.workspace / "effective-role.toml"
+        definition.write_text(current + 'model = "local-preference"\n', encoding="utf-8")
+        args = ("codex-role-preflight", "--root", self.project, "--pm-id", "codex:fixture-pm", "--role", "xy-backend",
+                "--definition", definition)
+        helper = "lib/task_pool_cli.py"
+        before = project_files(self.project)
+        matched = self.invoke("codex", *args, helper=helper)
+        self.assertEqual("matched", matched["status"])
+        self.assertNotIn("local-preference", str(matched))
+
+        old_instructions = current.replace("Codex managed role bootstrap v1:", "Older same-version instructions:", 1)
+        definition.write_text(old_instructions, encoding="utf-8")
+        blocked = self.invoke("codex", *args, helper=helper, code=2)
+        self.assertEqual("codex_role_definition_mismatch", blocked["reason"])
+        self.assertEqual(matched["plugin_version"], blocked["plugin_version"])
+        self.assertEqual(matched["template_sha256"], blocked["template_sha256"])
+        self.assertNotEqual(matched["definition_sha256"], blocked["definition_sha256"])
+        self.assertEqual(blocked, self.invoke("codex", *args, helper=helper, code=2))
+        self.assertEqual(before, project_files(self.project))
+
+    def test_prospective_qa_checks_known_web_sources_and_clauses_before_dispatch(self):
+        pack = qa_task_pack()
+        pack["task"].pop("agent_ref")
+        pack["task"]["state"] = "DECLARED"
+        contract = pack["standards_contract"]
+        index = self.project / contract["index_path"]
+        web = self.project / contract["root"] / "WEB.md"
+        web.parent.mkdir(parents=True)
+        index.write_bytes(b"# Standards\n")
+        contract["index_fingerprint"] = hashlib.sha256(index.read_bytes()).hexdigest()
+        # 正例的冻结规则必须来自当时真实可读的规范。旧夹具的全 f SHA 与文件
+        # 无关，严格预检理应拒绝；下方独立保留旧摘要反例，不放宽产品校验。
+        general = self.project / contract["leaves"][0]["path"]
+        general.write_bytes(b"# General standards\n- Domain: engineering\n\n"
+                            b"- [eng-source-boundary] [hard] Preserve source boundaries.\n")
+        stale_fingerprint = contract["leaves"][0]["content_fingerprint"]
+        self.assertEqual("f" * 64, stale_fingerprint)
+        contract["leaves"][0]["content_fingerprint"] = hashlib.sha256(general.read_bytes()).hexdigest()
+        web.write_bytes(b"# Web\n- Domain: engineering\n\n- [eng-web-keyboard] [hard] Verify keyboard focus.\n"
+                        b"- [eng-web-motion] [advisory] Provide reduced motion when applicable.\n")
+        choice = {"path": "docs/standards/WEB.md", "content_fingerprint": hashlib.sha256(web.read_bytes()).hexdigest(),
+                  "rule_ids": ["eng-web-keyboard"]}
+        current = self.workspace / "prospective-qa.json"
+        args = ("preflight-standards", "--task-pack", current)
+        helper = "lib/delivery/qa_handoff_cli.py"
+
+        def check(host, code, expected):
+            result = self.invoke(host, *args, helper=helper, value=[choice], code=code)
+            if code == 2:
+                self.assertIn(expected, result["error"])
+            else:
+                self.assertEqual(hashlib.sha256(current.read_bytes()).hexdigest(), result["task_pack_sha256"])
+                if code == 1:
+                    self.assertEqual("needs_review", result["status"])
+                    self.assertTrue(any(expected in issue.get("detail", "") for issue in result["issues"]), result)
+                else:
+                    self.assertEqual(expected, result["status"])
+
+        for host in self.packages:
+            with self.subTest(host=host):
+                fixture = copy.deepcopy(pack)
+                current.write_text(json.dumps(fixture), encoding="utf-8")
+                check(host, 2, "omits applicable standards source")
+                leaf = {**choice, "domain": "engineering", "rule_ids": ["eng-web-motion"]}
+                fixture["standards_contract"]["leaves"].append(leaf)
+                current.write_text(json.dumps(fixture), encoding="utf-8")
+                check(host, 2, "omits applicable standards rules")
+                leaf["rule_ids"] = choice["rule_ids"]
+                current.write_text(json.dumps(fixture), encoding="utf-8")
+                check(host, 0, "matched")
+                fixture["standards_contract"]["leaves"][0]["content_fingerprint"] = stale_fingerprint
+                current.write_text(json.dumps(fixture), encoding="utf-8")
+                check(host, 1, "prospective QA standards source is stale: docs/standards/GENERAL.md")
+                fixture["standards_contract"]["leaves"][0]["content_fingerprint"] = contract["leaves"][0]["content_fingerprint"]
+                current.write_text(json.dumps(fixture), encoding="utf-8")
+        web.write_bytes(web.read_bytes() + b"\nRevised.")
+        check("codex", 2, "standards source is stale")
 
     def native_pm_entry(self, host, package):
         if host == "codex":
@@ -338,13 +446,14 @@ class ConversationScopeTest(unittest.TestCase):
         graph.update(tasks=[prototype], request_scope={request: "prototype_only"}, worktree_integrations={
             request: {"root": str(integration), "target_branch": "main", "target_base": base,
                       "head_revision": None, "verification": []}})
-        record = self.workspace / "prototype.json"
+        record = self.project / "prototype.json"
         record.write_text(json.dumps(graph), encoding="utf-8")
         original = record.read_bytes()
+        original_sha = hashlib.sha256(original).hexdigest()
         manifest = self.workspace / "admission.json"
         descriptors = {
             "schema_version": 1, "project_root": str(self.project),
-            "records": [{"path": str(record), "sha256": hashlib.sha256(original).hexdigest(),
+            "records": [{"path": str(record), "sha256": original_sha,
                          "execution_roots": {prototype["id"]: str(worker)}}],
             "capacity": {"configured_subagents": 1, "configured_writers": 1, "host_available_subagents": 1},
         }
@@ -354,12 +463,14 @@ class ConversationScopeTest(unittest.TestCase):
         admission = "lib/dispatch_admission_cli.py"
         target = {"record": str(record), "request_id": request, "task_id": prototype["id"]}
         selection = ("--record", record, "--request-id", request, "--task-id", prototype["id"])
-        claim = ("claim", "--input", manifest, *selection)
+        claim = ("claim", *selection, "--expect-sha256", original_sha, "--configured-subagents", "1",
+                 "--configured-writers", "1", "--host-available-subagents", "1")
         view = self.invoke("codex", "view", "--input", manifest, helper=admission)
         self.assertEqual([target], view["candidates"])
         worker_entry = {"entry_root": worker, "helper": admission}
         worker_view = self.invoke("codex", "view", "--input", worker_manifest, **worker_entry)
         self.assertEqual([target], worker_view["candidates"])
+        self.codex_pool("register", "--record", record, "--expect-sha256", original_sha)
 
         for tree in (self.project, worker):
             with self.subTest(tree=tree.name):
@@ -367,22 +478,20 @@ class ConversationScopeTest(unittest.TestCase):
                 # 包括路径本身没有软链接、实际页面却与业务文件共享 inode 的情况。
                 adapter = tree / "project.yaml"
                 adapter.write_text(ADAPTER.replace("docs/standards/", "docs/other/"), encoding="utf-8")
-                rejected = self.invoke("codex", *claim, helper=admission, code=2)
+                rejected = self.codex_pool(*claim, code=2)
                 self.assertIn("standards root", rejected["error"])
                 if tree == self.project:
                     # 反过来从合法执行树发起调度，此时只有原主树漂移。每个入口都
                     # 必须定位同一个 Git 主树；将命令的项目参数改成 worker 不能越过校验。
                     rejected = self.invoke("codex", "ready", "--input", record, entry_root=worker, code=2)
                     self.assertIn("standards root", rejected["error"])
-                    for command in (("view",), ("claim", *selection)):
-                        rejected = self.invoke("codex", *command, "--input", worker_manifest,
-                                               **worker_entry, code=2)
-                        self.assertIn("standards root", rejected["error"])
+                    rejected = self.invoke("codex", "view", "--input", worker_manifest, **worker_entry, code=2)
+                    self.assertIn("standards root", rejected["error"])
                 adapter.write_text(ADAPTER, encoding="utf-8")
                 page = tree / prototype["owned_paths"][0]
                 page.parent.mkdir(parents=True)
                 page.hardlink_to(tree / "settings.txt")
-                rejected = self.invoke("codex", *claim, helper=admission, code=2)
+                rejected = self.codex_pool(*claim, code=2)
                 self.assertIn("links", rejected["error"])
                 page.unlink()
                 page.symlink_to(tree / "settings.txt")
@@ -391,14 +500,14 @@ class ConversationScopeTest(unittest.TestCase):
                 page.unlink()
                 self.assertEqual(original, record.read_bytes())
         # 两棵树恢复后，原 SHA 仍可正常领取，证明负控没有损坏状态或永久封禁原型。
-        receipt = self.invoke("codex", *claim, helper=admission)
+        receipt = self.codex_pool(*claim)
         self.assertEqual("claimed", receipt["status"])
         self.assertEqual(target, receipt["target"])
         self.assertEqual("RUNNING", json.loads(record.read_bytes())["tasks"][0]["state"])
 
     def test_admission_keeps_legacy_authority_with_its_own_request(self):
         # 同一项目可以同时接待已实施的旧请求与新原型请求。旧记录缺范围本身允许；
-        # 把它改挂到受限的新请求之后，原调度入口必须在领取前发现两份授权冲突。
+        # 把它改挂到受限的新请求之后，准入预览必须在领取前发现两份授权冲突。
         prototype_graph, _ = visual_request("UI-Page")
         prototype = prototype_graph["tasks"][0]
         prototype["blocks"] = []
@@ -424,8 +533,7 @@ class ConversationScopeTest(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             before = project_files(self.project)
             if request == prototype["request_id"]:
-                rejected = self.invoke("codex", "claim", "--input", manifest_path, "--record", record_path,
-                                       "--request-id", request, "--task-id", task["id"], code=2,
+                rejected = self.invoke("codex", "view", "--input", manifest_path, code=2,
                                        helper="lib/dispatch_admission_cli.py")
                 self.assertIn("request_scope", rejected["error"])
             else:
@@ -441,22 +549,13 @@ class ConversationScopeTest(unittest.TestCase):
         source = self.project / "src"
         source.mkdir()
         (source / "fixture.txt").write_text("公开夹具", encoding="utf-8")
-        admission = "lib/dispatch_admission_cli.py"
-        manifest = self.workspace / "admission.json"
-        paths = {name: self.workspace / f"{name}.json" for name in ("a", "b", "c")}
-        capacity = {"configured_subagents": 3, "configured_writers": 3, "host_available_subagents": 3}
+        paths = {name: self.project / f"{name}.json" for name in ("a", "b", "c")}
+        capacity = ("--configured-subagents", "3", "--configured-writers", "3", "--host-available-subagents", "3")
 
-        def save_manifest():
-            # 每次重新读取原记录字节，避免把旧投影的比较交换失败误解为路径或门禁拦截。
-            manifest.write_text(json.dumps({
-                "schema_version": 1, "project_root": str(self.project), "capacity": capacity,
-                "records": [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                             "execution_roots": {"api": str(self.project)}} for path in paths.values()],
-            }), encoding="utf-8")
-
-        def claim(name, code=0):
-            return self.invoke("codex", "claim", "--input", manifest, "--record", paths[name],
-                               "--request-id", name, "--task-id", "api", code=code, helper=admission)
+        def claim(name, expected=None, *, code=0):
+            version = expected if expected is not None else hashlib.sha256(paths[name].read_bytes()).hexdigest()
+            return self.codex_pool("claim", "--record", paths[name], "--request-id", name, "--task-id", "api",
+                                   "--expect-sha256", version, *capacity, code=code)
 
         for name, owned, lock in (("a", "src/settings", "settings"), ("b", "src/report", "report"),
                                   ("c", "src/settings", "settings")):
@@ -471,13 +570,15 @@ class ConversationScopeTest(unittest.TestCase):
             if name == "b":
                 record["approved_gates"] = []
             paths[name].write_text(json.dumps(record), encoding="utf-8")
+            self.codex_pool("register", "--record", paths[name], "--expect-sha256",
+                            hashlib.sha256(paths[name].read_bytes()).hexdigest())
 
         before = project_files(self.project)
-        save_manifest()
         self.assertEqual("claimed", claim("a")["status"])
         active_a = paths["a"].read_bytes()
-        save_manifest()
-        view = self.invoke("codex", "view", "--input", manifest, helper=admission)
+        pool_view = self.codex_pool("view", *capacity)
+        self.assertEqual([], pool_view["errors"])
+        view = pool_view["admission"]
         self.assertEqual([], view["candidates"])
         waiting = {row["request_id"]: row["reasons"] for row in view["waiting"]}
         self.assertIn("record_gates_dependencies_locks_or_qa", waiting["b"])
@@ -489,17 +590,17 @@ class ConversationScopeTest(unittest.TestCase):
         authorized_b = json.loads(paths["b"].read_bytes())
         authorized_b["approved_gates"] = ["requirements_approved"]
         paths["b"].write_text(json.dumps(authorized_b), encoding="utf-8")
-        save_manifest()
-        receipt = claim("b")
+        approved_sha = hashlib.sha256(paths["b"].read_bytes()).hexdigest()
+        receipt = claim("b", approved_sha)
         self.assertEqual({"record": str(paths["b"]), "request_id": "b", "task_id": "api"}, receipt["target"])
         claimed_b = paths["b"].read_bytes()
         self.assertEqual("RUNNING", json.loads(claimed_b)["tasks"][0]["state"])
-        self.assertIn("fingerprint changed", claim("b", code=2)["error"])
-        save_manifest()
+        self.assertIn("fingerprint changed", claim("b", approved_sha, code=2)["error"])
         self.assertIn("not an admitted spawn candidate", claim("b", code=2)["error"])
         self.assertEqual(active_a, paths["a"].read_bytes())
         self.assertEqual(claimed_b, paths["b"].read_bytes())
         self.assertEqual("DECLARED", json.loads(paths["c"].read_bytes())["tasks"][0]["state"])
+        before.update({Path("a.json"): active_a, Path("b.json"): claimed_b})
         self.assertEqual(before, project_files(self.project))
 
     def test_packaged_pool_parallel_or_resumed_standalone_audit_admission(self):
@@ -519,6 +620,9 @@ class ConversationScopeTest(unittest.TestCase):
         example = reference.split("#### Standalone read-only audit original", 1)[1]
         sample = example.split("```json\n", 1)[1].split("```", 1)[0]
         audit_pack = json.loads(sample.replace("<rules-sha256>", evidence(package / BUILTIN_ENGINEERING)["sha256"]))
+        fixture_home = self.workspace / "native-fixture"
+        session_dir = fixture_home / ".codex/sessions/2026/12/05"
+        session_dir.mkdir(parents=True)
 
         def register(request, title, observed_scope):
             # 直接通过打包指引的示例创建原件，避免把只有文字描述或 Writer 字段的
@@ -540,6 +644,42 @@ class ConversationScopeTest(unittest.TestCase):
             task, = view["tasks"]
             return task
 
+        def observe_native_call(creation, role, marker):
+            # 在隔离子进程仅替换系统账户目录，保持原包入口、调用匹配与绑定校验。
+            # 夹具从不读写当前用户的真实 Codex rollout。
+            call_id = f"call_{marker}"
+            child = f"/root/{marker}"
+            with parent_log.open("a", encoding="utf-8") as stream:
+                arguments = {"task_name": marker, "fork_turns": "none", "agent_type": role}
+                for row in (
+                    {"type": "function_call", "namespace": "collaboration", "name": "spawn_agent",
+                     "call_id": call_id, "arguments": json.dumps(arguments)},
+                    {"type": "function_call_output", "call_id": call_id,
+                     "output": json.dumps({"task_name": child})},
+                ):
+                    stream.write(json.dumps({"type": "response_item", "payload": row}) + "\n")
+            launcher = (
+                "import pwd, runpy, sys\n"
+                "from types import SimpleNamespace\n"
+                "home = sys.argv.pop(1)\n"
+                "pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=home)\n"
+                "sys.argv = sys.argv[1:]\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+            )
+            command = plugin_helper(package, self.project, "lib/task_pool_cli.py")
+            observed = subprocess.run(
+                [*command[:4], "-I", "-c", launcher, str(fixture_home),
+                 *command[4:], "host-event", "creation", "--root", str(self.project), "--pm-id", f"codex:{owner}",
+                 *map(str, creation), "--native-parent-log", str(parent_log), "--native-call-id", call_id],
+                cwd=self.neighbor, env=isolated_environment(self.workspace),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, observed.returncode, observed.stdout + observed.stderr)
+            binding = json.loads(observed.stdout)
+            agent = {"host": "codex", "agent_id": child}
+            self.assertEqual(("bound", agent), (binding["status"], binding["agent_ref"]))
+            return agent
+
         def dispatch(record, available):
             request = record.stem
             receipt = pool("claim", "--record", record, "--request-id", request, "--task-id", request,
@@ -552,17 +692,25 @@ class ConversationScopeTest(unittest.TestCase):
             packed = json.loads(accepted.read_bytes())["task"]
             self.assertEqual(("read_only", "RUNNING", []), (packed["task_type"], packed["state"], packed["owned_paths"]))
             self.assertNotIn("agent_ref", packed)
-            receipt_path = record.parent / f"{request}-claim.json"
-            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
-            agent = {"host": "codex", "agent_id": f"fixture-native-{request}"}
-            pool("bind", "--receipt", receipt_path, "--host", agent["host"], "--agent-id", agent["agent_id"])
+            creation = ("--record", record, "--request-id", request, "--task-id", request,
+                        "--claim-sha256", receipt["previous_sha256"])
+            waiting = pool(("host-event", "creation"), *creation)
+            self.assertEqual("waiting", waiting["status"])
+            agent = observe_native_call(creation, packed["role"], waiting["dispatch_marker"])
             self.assertEqual(agent, current_task(record)["agent_ref"])
             return accepted, agent
 
         for slots in (1, 2):
             with self.subTest(slots=slots):
+                owner = str(uuid4())
+                parent_log = session_dir / f"rollout-2026-12-05T13-00-00-{owner}.jsonl"
+                parent_log.write_text(json.dumps({"type": "session_meta", "payload": {
+                    "id": owner, "cwd": str(self.project)}}) + "\n", encoding="utf-8")
+
                 def pool(command, *args):
-                    return self.invoke("codex", command, "--root", self.project, "--pm-id", f"codex:audit-{slots}",
+                    # host-event 的身份选项由 creation 子命令接收。
+                    entry = (command,) if isinstance(command, str) else command
+                    return self.invoke("codex", *entry, "--root", self.project, "--pm-id", f"codex:{owner}",
                                        *args, helper="lib/task_pool_cli.py")
 
                 def capacity(available):
@@ -605,3 +753,187 @@ class ConversationScopeTest(unittest.TestCase):
                 self.assertEqual("RESULT_VERIFIED" if slots == 1 else "RUNNING", service_task["state"])
                 self.assertEqual(0, pool("view", *capacity(0))["admission"]["active_writers"])
         self.assertEqual(before, project_files(self.project))
+
+
+    def test_continuous_intake_reopens_originals_from_same_source_candidates(self):
+        from native_config import preparation
+        from native_config.commands import execute
+        from native_config.service import ModelService
+        from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
+
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                project = self.workspace / f"{host}-fixture"
+                project.mkdir()
+                (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
+                (project / "src").mkdir()
+                state = self.workspace / f"{host}-pool"
+                state.mkdir(mode=0o700)
+                environment = isolated_environment(self.workspace)
+                environment.update(AWF_TASK_POOL_STATE_HOME=str(state), TMPDIR=str(self.workspace))
+                pm = f"{host}:offline-lifecycle-fixture"
+                capacity = ("--configured-subagents", "4", "--configured-writers", "2",
+                            "--host-available-subagents", "4")
+                spare_capacity = ("--configured-subagents", "5", "--configured-writers", "4",
+                                  "--host-available-subagents", "5")
+
+                def run(args, *, value=None, code=0):
+                    result = subprocess.run(list(map(str, args)), cwd=project, env=environment,
+                                            input=json.dumps(value) if value is not None else None,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+                    return json.loads(result.stdout if code == 0 else result.stderr)
+
+                def pool(command, *args, package=host, identity=pm, code=0, legacy=False):
+                    helper = "lib/task_pool_cli.py"
+                    entry = ([sys.executable, "-B", "-X", "utf8", PACK / helper] if legacy else
+                             plugin_helper(self.packages[package], project, helper))
+                    return run([*entry, command, "--root", project, "--pm-id", identity, *args], code=code)
+
+                def graph(command, record, patch, *, code=0):
+                    entry = plugin_helper(self.packages[host], project, "lib/task_graph_cli.py")
+                    return run([*entry, command, "--root", project, "--input", record,
+                                "--expect-sha256", sha(record), "--patch", "-"], value=patch, code=code)
+
+                def sha(record):
+                    return hashlib.sha256(record.read_bytes()).hexdigest()
+
+                def target(record):
+                    return ("--record", record, "--request-id", record.stem, "--task-id", record.stem)
+
+                def create(name, owned_path, message=None, *, light=False):
+                    record = project / f"{name}.json"
+                    payload = lifecycle_original(name, owned_path)
+                    if light:
+                        # 未派发就撤回的 Light 旧单没有 Full QA 或原生终态待结算。
+                        from lib.harness.task_graph.cli import export_task_pack
+                        payload = export_task_pack(payload, name)
+                        payload["task"]["workflow_level"] = "Light"
+                        payload.pop("qa_checkpoint", None)
+                        payload.pop("qa_checkpoint_fingerprint", None)
+                    record.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                    flags = (*target(record), "--message", message) if message else ("--record", record)
+                    self.assertEqual("registered", pool("register", *flags, "--expect-sha256", sha(record))["status"])
+                    return record
+
+                def historical_bind(record, slots):
+                    # 使用源码旧合同创建隔离前像。新装配包的正式在途领取必须通过
+                    # host-event/native receipt，不在此测试擅造宿主事件来绕过该门禁。
+                    claim = pool("claim", *target(record), "--expect-sha256", sha(record), *slots, legacy=True)
+                    self.assertEqual("claimed", claim["status"])
+                    receipt = self.workspace / f"{host}-{record.stem}-legacy-claim.json"
+                    receipt.write_text(json.dumps(claim))
+                    child = {"host": host, "agent_id": f"fixture-legacy-{record.stem}"}
+                    bound = pool("bind", "--receipt", receipt, "--host", host,
+                                 "--agent-id", child["agent_id"], legacy=True)
+                    self.assertEqual(child, bound["agent_ref"])
+                    return child, claim
+
+                release = create("release", "src/release", "fixture-user:initial")
+                release_agent, original_claim = historical_bind(release, capacity)
+                initial_record = release.read_bytes()
+
+                account = create("external-account", "src/account", "fixture-user:add-account")
+                account_agent, _ = historical_bind(account, capacity)
+                feedback = create("feedback-station", "src/feedback", "fixture-user:add-feedback")
+                self.assertEqual(initial_record, release.read_bytes())
+
+                source = "fixture-user:four-client-release"
+                amend = {"tasks": {release.stem: {"revise": {"source": source, "message": source,
+                         "set": {"goal": "扩围现有发布到四客户端"}}}}}
+                first = graph("update", release, amend)
+                recorded = pool("record-intake", *target(release), "--expect-sha256", first["sha256"],
+                                "--message", source, "--disposition", "revise")
+                self.assertEqual(1, recorded["disposition"]["revision"])
+                ack = {"revision": 1, "agent_ref": release_agent,
+                       "delivery_source": "fixture-delivery:revision-1", "ack_source": "fixture-ack:revision-1"}
+                graph("update", release, {"tasks": {release.stem: {"ack_revision": ack}}})
+                after = release.read_bytes()
+                self.assertFalse(graph("update", release, amend)["updated"])
+                self.assertEqual(after, release.read_bytes())
+                self.assertIn("current task revision", graph("update", release, {"tasks": {release.stem: {
+                    "set": {"state": "BUILD_VERIFIED"}, "revision_result": {
+                        "revision": 0, "agent_ref": release_agent, "source": "fixture-old-result"}}}}, code=2)["error"])
+                status = pool("record-intake", *target(release), "--expect-sha256", sha(release),
+                              "--message", "fixture-user:progress", "--disposition", "status")
+                self.assertEqual("status", status["disposition"]["disposition"])
+                replay = pool("record-intake", *target(feedback), "--expect-sha256", sha(feedback),
+                              "--message", "fixture-user:add-feedback", "--disposition", "register")
+                self.assertEqual("replayed", replay["status"])
+
+                # 每条命令均为新独立进程，恢复不依赖当前进程曾见过消息或对象。
+                current = pool("view", *capacity)
+                self.assertEqual(3, current["registered_records"])
+                self.assertEqual(2, current["admission"]["active_writers"])
+                self.assertEqual(["writer_capacity"], next(row["reasons"] for row in current["admission"]["waiting"]
+                                                          if row["task_id"] == feedback.stem))
+                active = {row["task_id"]: row for row in current["tasks"]}
+                self.assertEqual(release_agent, active[release.stem]["agent_ref"])
+                self.assertEqual(account_agent, active[account.stem]["agent_ref"])
+                self.assertTrue(active[release.stem]["revision_acknowledged"])
+                self.assertEqual(1, active[release.stem]["task_revision"])
+                release_task = json.loads(release.read_bytes())["tasks"][0]
+                self.assertEqual(original_claim["previous_sha256"], release_task["claim_basis_sha256"])
+                resume = pool("resume-view")
+                self.assertEqual(5, len(resume["intake"]))
+                flights = {row["task_id"]: row for row in resume["in_flight"]}
+                self.assertEqual("inspect_bound_agent", flights[release.stem]["next_action"])
+                self.assertEqual(release_agent, flights[release.stem]["agent_ref"])
+                self.assertFalse(flights[feedback.stem]["active"])
+
+                # 使用同一个已登记池的前像建两个定位异常和一个可核旧标准。
+                # 只有占用未确认项需保留冲突；结算过的旧不可读项单列历史错误。
+                settled = create("old-settled", "src/settled", light=True)
+                graph("update", settled, {"tasks": {settled.stem: {"withdraw": {"reason": "fixture-withdrawn"}}}})
+                missing = create("old-occupied", "src/occupied")
+                historical_bind(missing, spare_capacity)
+                historical = create("old-standards", "src/old")
+                payload = json.loads(historical.read_bytes())
+                freeze_engineering_source(payload, HISTORICAL_ENGINEERING_SHA)
+                historical.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                self.assertEqual("recovered", pool("recover")["status"])
+                settled.unlink()
+                missing.unlink()
+                project_before = project_files(project)
+                pool_before = project_files(state)
+                report = pool("recovery-diagnostics", "--all-pms")
+                self.assertEqual(6, len(report["records"]))
+                records = {Path(row["record"]).stem: row for row in report["records"]}
+                self.assertEqual(("historical", "historical_verified"),
+                                 (records[historical.stem]["status"], records[historical.stem]["standards"]["status"]))
+                self.assertIn(HISTORICAL_ENGINEERING_SHA,
+                              [leaf["sha256"] for leaf in records[historical.stem]["standards"]["leaves"]])
+                self.assertEqual("verified", records[release.stem]["tasks"][0]["claim_status"])
+                self.assertEqual(original_claim["previous_sha256"], records[release.stem]["tasks"][0]["claim_sha256"])
+                self.assertEqual("bounded", records[missing.stem]["occupancy_scope"])
+                self.assertEqual([str(missing)], [row["record"] for row in report["blockers"]])
+                self.assertEqual([str(settled)], [row["record"] for row in report["historical_errors"]])
+                self.assertEqual(5, len(report["intake"]))
+                # 切到同源码另一宿主候选时，只用共享全项目诊断，不冒充旧宿主的 PM。
+                other = "claude" if host == "codex" else "codex"
+                switched = pool("recovery-diagnostics", "--all-pms", package=other,
+                                identity=f"{other}:offline-reopened-fixture")
+                self.assertEqual(report, switched)
+                self.assertEqual(project_before, project_files(project))
+                self.assertEqual(pool_before, project_files(state))
+
+                # 同一场景的角色候选静态漂移预检：只有 Codex 有受管原生角色准备。
+                if host == "codex":
+                    home = self.workspace / "role-home"
+                    data = self.workspace / "role-data"
+                    candidate = self.packages[host]
+                    ModelService(data, home=home, preparation_source=candidate).prepare_missing_builtins()
+                    role_file = home / ".codex/agents/xy-backend.toml"
+                    import tomllib
+                    body = tomllib.loads(role_file.read_text())
+                    role_file.write_bytes(preparation._CREATED_HEADER.encode() + preparation._template_bytes({
+                        **body, "developer_instructions": body["developer_instructions"] + "\nfixture-drift"}))
+                    file_before = project_files(home)
+                    report, code = execute("doctor", data, host, str(project), home=home, preparation_source=candidate)
+                    self.assertEqual(0, code, report)
+                    roles = {row["role"]: row["reason"] for row in report["native_role_upgrade"]["definitions"]}
+                    self.assertEqual("unknown_managed_template", roles["xy-backend"])
+                    self.assertTrue(all(reason == "current_definition" for role, reason in roles.items()
+                                        if role != "xy-backend"))
+                    self.assertEqual(file_before, project_files(home))
+                    self.assertFalse(data.exists())

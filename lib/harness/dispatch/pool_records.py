@@ -21,6 +21,7 @@ from lib.hosts.handoff import SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratc
 from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import open_file
 from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.dispatch.continuation import active
 
 
 BUILD_VERIFICATION_PREFIX = "Build verification receipt: "
@@ -497,6 +498,46 @@ def check_binding(entry: dict, snap: Snapshot, *, extend: bool = False) -> None:
         raise TaskGraphError("registered task identity or execution root changed; restore the original binding")
     if not extend and old.keys() != current.keys():
         raise TaskGraphError("new task members require explicit register with the reviewed record SHA")
+
+
+def occupancy_footprint(snap: Snapshot, *, settled: bool = False) -> dict:
+    """只保存已核实登记的冲突边界，不复制或推测当前状态。
+
+    新成员必须显式登记，池领取时再次冻结当前合同。旧版存在未经过正式领取
+    的活动任务时不能证明占用上界，坏原件只保留阻断而不授予候选资格。
+    """
+    return {
+        "sha256": snap.descriptor["sha256"],
+        "members": {task["id"]: {"paths": task.get("owned_paths", []), "locks": task.get("semantic_locks", [])}
+                    for task in snap.tasks},
+        "external_paths": sorted(set(snap.source.get("active_paths", ())) -
+                                 {path for task in snap.tasks if active(task) for path in task.get("owned_paths", [])}),
+        "external_locks": sorted(set(snap.source.get("active_semantic_locks", ())) -
+                                 {lock for task in snap.tasks if active(task) for lock in task.get("semantic_locks", [])}),
+        "settled": settled,
+        "bounded": all(not active(task) or "claim_basis_sha256" in task for task in snap.tasks),
+    }
+
+
+def occupancy_rows(path, entry, snap=None):
+    """只从已校验原件投影状态、实例身份；坏原件仅可展示原有登记边界。"""
+    footprint = entry.get("footprint")
+    if snap is None:
+        return [
+            {"request_id": member["request"], "task_id": identifier, "role": member["role"],
+             "task_type": member["type"], "execution_root": member["root"],
+             **({"owned_paths": footprint["members"][identifier]["paths"],
+                 "semantic_locks": footprint["members"][identifier]["locks"]} if footprint else {})}
+            for identifier, member in sorted(entry["members"].items())
+        ]
+    return [
+        {"request_id": task["request_id"], "task_id": task["id"], "role": task["role"],
+         "task_type": task["task_type"], "state": task["state"], "active": active(task),
+         "owned_paths": task.get("owned_paths", []), "semantic_locks": task.get("semantic_locks", []),
+         "execution_root": snap.descriptor["execution_roots"][task["id"]],
+         **{key: task[key] for key in ("agent_ref", "task_revision", "agent_retired") if key in task}}
+        for task in snap.tasks
+    ]
 
 
 def verify_persisted_entry(root: Path, path: str, entry: dict, *, validate_ready=True,

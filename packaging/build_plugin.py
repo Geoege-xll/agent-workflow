@@ -95,7 +95,7 @@ CLAUDE_PM_ORIGINAL = "plugins/claude/pm.md"
 # 同时在 projections 指明实际仓库来源，让原生准备组件和已发布的资源查询可继续使用。
 PACKAGED_HOST_ORIGINALS = {CODEX_NATIVE_CONTEXT, CLAUDE_PM_ORIGINAL, ANTIGRAVITY_CONTEXT_TARGET}
 CODEX_NATIVE_INDEX = "native-agent-templates/codex/index.json"
-CODEX_PLUGIN_ROOT_PLACEHOLDER = "__XY_WORKFLOW_PLUGIN_ROOT__"
+CODEX_NATIVE_ROLE_PLACEHOLDER = "__XY_WORKFLOW_CODEX_ROLE__"
 # 官方 CLI 1.5.5 的真实严格校验确认：技能正文最多加载 24,000 个 UTF-8
 # 字节。构建阶段按同一正文边界拒绝超限，避免分发后才发现末尾流程被截断。
 ANTIGRAVITY_SKILL_BODY_LIMIT = 24_000
@@ -103,7 +103,7 @@ ANTIGRAVITY_SKILL_BODY_LIMIT = 24_000
 # portable 根清单和兼容清单也会丢失 Hook。使用官方仍支持的单一兼容入口，
 # 不同时写 root plugin.json，确保安装后的 review/trust 能列出当前定义。
 # 原有 helper 的源包依赖显式列出。不给插件夹入中央管理器、TUI、旧安装器、
-# Windows 启动器、原生配置业务本体或任何模型服务/MCP装配入口。
+# Windows 启动器或原生配置业务本体；宿主 MCP 注册只调用经校验的独立组件。
 # 产品合同只发布当前工作流和身份解析需要的文件。旧 checkout 即使遗留独立的
 # product/VERSION，或向 product/ 放入其他未登记文件，也不能污染插件的版本权威。
 PRODUCT_FILES = (
@@ -119,7 +119,9 @@ LIB_FILES = (
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
     "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/continuation_cli.py",
-    "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py",
+    "harness/dispatch/host_events.py",
+    "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
+    "harness/dispatch/qa_settlement.py", "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
@@ -131,7 +133,8 @@ LIB_FILES = (
     "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/closeout.py",
     "harness/settlement/batch_reporting.py",
     "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
-    "harness/qa/verification_inputs.py",
+    "harness/qa/verification_inputs.py", "harness/qa/applicable_standards.py",
+    "harness/qa/verification_evidence.py",
     "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
     "prototype/visual_authority.py",
 )
@@ -180,10 +183,13 @@ HOST_FIXED_RESOURCE_SOURCES = {
     "hooks/native_progress.py": "platforms/antigravity/hooks/native_progress.py",
 }
 MANIFEST_FIELDS = {
-    "codex": {"name", "version", "description", "author", "skills", "hooks"},
+    "codex": {"name", "version", "description", "author", "skills", "hooks", "mcpServers"},
     "claude": {"name", "version", "description", "author"},
     "antigravity": {"$schema", "name", "displayName", "version", "description", "author"},
 }
+MODEL_SETTINGS_TARGETS = {"codex": ".mcp.json", "claude": ".mcp.json", "antigravity": "mcp_config.json"}
+# Codex 兼容加载器以物理插件根解析相对 cwd，但不展开 stdio argv 中的插件变量。
+MODEL_SETTINGS_ROOTS = {"codex": ".", "claude": "${CLAUDE_PLUGIN_ROOT}", "antigravity": "${PLUGIN_ROOT}"}
 
 
 def json_bytes(value: object) -> bytes:
@@ -235,11 +241,23 @@ def validate_manifest(host: str, manifest: dict, version: str) -> None:
     if host == "codex":
         if manifest["skills"] != "./skills/" or manifest["hooks"] != "./hooks/hooks.json":
             raise ValueError("Codex compatibility manifest must declare the packaged skills and hooks")
+        if manifest["mcpServers"] != "./" + MODEL_SETTINGS_TARGETS[host]:
+            raise ValueError("Codex compatibility manifest must declare the packaged model settings server")
     if host == "antigravity":
         if manifest["$schema"] != "https://antigravity.google/schemas/v1/plugin.json":
             raise ValueError("Antigravity manifest must declare its official schema")
         if manifest["displayName"] != "XY Workflow":
             raise ValueError("Antigravity display name must match the product")
+
+
+def validate_model_settings(host: str, body: bytes) -> None:
+    """固定入口和 argv 不允许安装、外部服务地址或任意参数进入自动启动。"""
+    server = {"command": "bash", "args": [MODEL_SETTINGS_ROOTS[host] + "/plugins/maintenance/launcher.sh",
+                                          "mcp", "--host", host]}
+    if host == "codex":
+        server["cwd"] = "."
+    if json.loads(body) != {"mcpServers": {"model-settings": server}}:
+        raise ValueError("model settings server must use the fixed local stdio launcher: " + host)
 
 
 def read_source(source: Path, relative: str) -> bytes:
@@ -379,7 +397,7 @@ def render_skill(body: bytes, adapter_source: str, *, conversation_entry: bool =
 
 def render_maintenance_route(body: bytes, host: str) -> bytes:
     """主会话和维护 Skill 使用同一宿主调用名及允许动作；重绑仅在 Codex 入口可选。"""
-    actions = b"open|status|doctor|rebind" if host == "codex" else b"open|status|doctor"
+    actions = b"open|browser|status|doctor|rebind" if host == "codex" else b"open|browser|status|doctor"
     return (body.replace(b"@HOST@", host.encode("ascii"))
             .replace(b"@INVOCATION@", MAINTENANCE_INVOCATIONS[host].encode("ascii"))
             .replace(b"@MAINTENANCE_ACTIONS@", actions))
@@ -466,28 +484,14 @@ def render_agent(role: str, body: bytes, envelope: bytes, host: str) -> bytes:
     return ("\n".join(lines) + "\n---\n\n").encode("utf-8") + envelope + b"\n" + original_body
 
 
-def render_codex_native_template(role: str, body: bytes, constraints: bytes,
-                                 context: bytes, metadata: bytes) -> tuple[str, bytes]:
-    """机械投影完整规范角色与 Codex 边界，不引入第二份流程或宿主设置。
-
-    原生定义离开插件目录后无法按自身父目录定位资源，因此正文只保留固定的
-    物理插件根占位符；准备组件解析 TOML 后替换该字符串并重新安全序列化。
-    JSON 字符串转义属于 TOML basic string 的兼容子集，正文中的引号、反斜杠、
-    换行均作为数据编码，绝不拼接可执行 shell 或用 eval 生成定义。
-    """
+def render_codex_native_template(role: str, body: bytes, context: bytes) -> tuple[str, bytes]:
+    """Project stable native identity and task-pool bootstrap instructions."""
     header, _ = split_frontmatter(body)
     match = re.search(rb"(?m)^description: (.+)$", header)
     if match is None:
         raise ValueError("role is missing canonical description: " + role)
     description = match.group(1).decode("utf-8").strip()
-    # 记录准备时的规范指纹，使原生定义后续发现源缺失或变化时明确失败；
-    # 当前缓存中的另一安装版本即使名称相同，也不能替代原始来源。
-    provenance = {"roles/" + role + ".md": digest(body),
-                  "platforms/codex/WORKER_CONSTRAINTS.md": digest(constraints),
-                  "product/ROLES.yaml": digest(metadata), CODEX_NATIVE_CONTEXT: digest(context)}
-    instructions = (context.decode("utf-8") + "\n\nSource digests captured at preparation\n"
-                    + json.dumps(provenance, ensure_ascii=False, sort_keys=True) + "\n\n"
-                    + constraints.decode("utf-8") + "\n\n" + body.decode("utf-8"))
+    instructions = context.decode("utf-8").replace(CODEX_NATIVE_ROLE_PLACEHOLDER, role)
     fields = {"name": role, "description": description, "developer_instructions": instructions}
     return description, ("\n".join(key + " = " + json.dumps(value, ensure_ascii=False)
                                    for key, value in fields.items()) + "\n").encode("utf-8")
@@ -701,6 +705,9 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
     for name in MAINTENANCE_FILES:
         copy("plugins/maintenance/" + name)
     validate_maintenance_descriptor(source)
+    settings_target = MODEL_SETTINGS_TARGETS[host]
+    copy(f"platforms/{host}/model-settings.mcp.json", settings_target)
+    validate_model_settings(host, result[settings_target])
     copy(MAINTENANCE_SKILL)
     target = "skills/" + CONFIG_SKILL + "/SKILL.md"
     result[target] = render_maintenance_skill(result[MAINTENANCE_SKILL], host)
@@ -739,11 +746,10 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             relative = "roles/" + role + ".md"
             target = "native-agent-templates/codex/" + role + ".toml"
             description, result[target] = render_codex_native_template(
-                role, result[relative], result["platforms/codex/WORKER_CONSTRAINTS.md"],
-                result[CODEX_NATIVE_CONTEXT], result["product/ROLES.yaml"])
+                role, result[relative], result[CODEX_NATIVE_CONTEXT])
             entries.append({"name": role, "description": description,
                             "path": target, "sha256": digest(result[target])})
-            projections[target] = {"source": relative, "transform": "codex-native-template-v1",
+            projections[target] = {"source": relative, "transform": "codex-managed-role-bootstrap-v1",
                                    "adapter": CODEX_NATIVE_CONTEXT, "dependencies": dependencies,
                                    "source_sha256": digest(result[relative]),
                                    "projection_sha256": digest(result[target])}

@@ -182,7 +182,8 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
             # status/doctor 仍纯读取；来源坏包不能因“服务已启动”被报告成可准备。
             # 保持既有原生编辑入口可用，同时用固定诊断诚实披露准备能力不可用。
             from .preparation import capture, unavailable_diagnostic
-            supported = host == "codex" and capture(service.preparation_source) is not None
+            prepared = capture(service.preparation_source) if host == "codex" else None
+            supported = prepared is not None
             result["native_preparation"] = {"supported": supported}
             if host == "codex" and not supported:
                 diagnostic = unavailable_diagnostic(service.preparation_source)
@@ -206,6 +207,19 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 result.update(state="error", code=code)
                 result["diagnostics"].append(_diagnostic(code, "重绑未完成，请核对实际定义并重新预览。"))
                 return result, 1
+            # 旧组件的内部检查使用完整消费闭包摘要绑定角色；对外预检统一
+            # 输出可与正式任务池 retained source 对照的精确 sources.json 摘要。
+            # 只有独立读取的来源闭包与实际角色观察一致时才能转换，不猜测来源。
+            inspection = summary.get("inspection")
+            if inspection is not None:
+                if inspection["package_sha256"] != prepared.provenance_sha256:
+                    prepared = capture(service.preparation_source)
+                if prepared is not None and inspection["package_sha256"] == prepared.provenance_sha256:
+                    inspection["package_sha256"] = prepared.package_sha256
+                else:
+                    summary.pop("inspection")
+                    result["diagnostics"].append(_diagnostic("native_role_inventory_unavailable",
+                        "候选来源在重绑观察期间变化；角色诊断不可用，请重新预览。", "warning"))
             result.update(state=summary["status"], code="native_rebind_" + summary["status"], native_rebind=summary)
             return result, 0
         preference_issue = None
@@ -224,6 +238,16 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 preference_issue = preferences.diagnostic(preferences.source_path(root), unreadable=True)
             if preference_issue is not None:
                 result["diagnostics"].append(preference_issue)
+            if host == "codex" and preparation_source is not None and supported:
+                try:
+                    inspection = service.inspect_builtin_rebind(prepared, project)
+                    if inspection["package_sha256"] != prepared.provenance_sha256:
+                        raise ValueError("当前角色来源和检查不一致")
+                    inspection["package_sha256"] = prepared.package_sha256
+                    result["native_role_upgrade"] = inspection
+                except (OSError, ValueError):
+                    result["diagnostics"].append(_diagnostic("native_role_inventory_unavailable",
+                        "无法安全核对所选范围的完整原生角色清单。", "warning"))
     except (OSError, ValueError, TypeError):
         result.update(state="error", code="invalid_arguments")
         result["diagnostics"].append(_diagnostic("invalid_arguments", "宿主或配置范围参数无效；项目须为绝对路径。"))

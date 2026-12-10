@@ -21,6 +21,11 @@ PLACEHOLDER = "__XY_WORKFLOW_PLUGIN_ROOT__"
 _CODEX_MANIFEST = Path(".codex-plugin/plugin.json")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _CREATED_HEADER = "# 由显式选择的 xy-workflow 插件候选创建；后续修改由用户维护。\n"
+_LEGACY_PROJECTION = "codex-native-template-v1"
+_MANAGED_PROJECTION = "codex-managed-role-bootstrap-v1"
+_MANAGED_HEADER = "Codex managed role bootstrap v1: "
+_MANAGED_ROLE_PLACEHOLDER = "__XY_WORKFLOW_CODEX_ROLE__"
+_VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\Z")
 # 已发行 Codex 包 native-agent-templates/codex/index.json 中的原始模板 SHA。
 # 旧缓存已回收时仍能独立认证原生文件中的完整三个受管字段；不能使用文件
 # 自述的“准备时规范来源摘要”代替这张由新组件发行物固定的表。
@@ -43,6 +48,24 @@ _RELEASE_TEMPLATES = {
         "xy-uiux": "8235cd486489b1dde4f1ebc5162d342a783802cb51a6e54dff11e23226bb38e0",
         "xy-web": "f80ca6afe08aca009ca2ac9214d6af8f9859708e4a291f1cac58225aadc88d27",
     },
+}
+_LOCAL_316_TEMPLATES = {
+    # Codex local-only R12 (81e0b1d, archive a012b741…) and dd58ab9 (archive 8cf71fce…).
+    # Verified against each retained candidate manifest, ZIP, template index and template bytes.
+    "xy-android": ("beb16860abccab1db992616af6eb5875ead9e6cf78f67775e5c289a0a4e61696",
+                   "c9d33f510f764aa242769b0cca06f4c1e170afdc4a23127d8a5cd367bdf3ab7c"),
+    "xy-apple": ("1bbc7cb83bf8c97bbdee3861f4c882bd7ac125bd076cfe069e1bb91cbea7ab0e",
+                 "7a8b76b49fafa746621a0c592962a69e38a0380c00f83eb0a26237760baf5205"),
+    "xy-backend": ("d817b5bf831d757fa8f26192ae610758ca0d3900d449e35e8544654330c8ab85",
+                   "31bb0dc7c16f17dc457d61196ebaff4006ed003121b29d83665001f84e74113d"),
+    "xy-desktop": ("7be5203021b00cefd7b90ab50417a901d91a6dc2c92d66adddfe8014d0cea143",
+                   "0722f0b7c91b76acc3a2618c0b38d74fd47e917de8858099329faa930971da30"),
+    "xy-qa": ("3c95328f1c430982d30457646af3f76fc22391fa6978298395abd186f055457e",
+              "044df7686c962c35c6b3f914da5491d953b28f7d2d651c8faebe29e1e71f4cf7"),
+    "xy-uiux": ("6e910050cd9cf7cf027fbdf1f0f190a9054ea9886a60a594617be2e91eacb3ca",
+                "4b4d85443871804365df54ff43f0907980792751a22fb52fe853fca18adba4b7"),
+    "xy-web": ("eaac0ed2d5872fe3b5733ec46ac8959bd975242b6013a73271ae2ef8b0b28119",
+               "8336f460ec101e7b45defa862ebd2a0893be5224958daeedc551b8aab29752db"),
 }
 
 
@@ -82,12 +105,22 @@ class Source:
     version: str
     manifest_sha256: str
     provenance_sha256: str
+    package_sha256: str
 
 
 @dataclass(frozen=True)
 class RegisteredLocalRebind:
-    origin: Path
+    stable_family: Path
     revision: str
+
+    def allows(self, old_root: Path) -> bool:
+        return old_root.parent == self.stable_family and old_root.name in {"3.1.4", "3.1.5"}
+
+
+def _released_template(version, role):
+    # Official Codex releases 5f84e6e6023248cff8e09835e50d890cffbf4792
+    # (3.1.4) and 64c9361 (3.1.5) carry identical native TOML template blobs.
+    return _RELEASE_TEMPLATES.get("3.1.5" if version == "3.1.4" else version, {}).get(role)
 
 
 def load(root: Path) -> Source:
@@ -118,7 +151,7 @@ def load(root: Path) -> Source:
     if (not isinstance(metadata, dict) or type(metadata.get("schema_version")) is not int or metadata.get("schema_version") != 1
             or metadata.get("plugin_name") != "xy-workflow" or metadata.get("product") != "workflow-core"
             or metadata.get("host") != "codex" or not isinstance(metadata.get("plugin_version"), str)
-            or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", metadata["plugin_version"])
+            or not _VERSION.fullmatch(metadata["plugin_version"])
             or not isinstance(canonical, dict) or set(canonical) != {"schema_version", "files"}
             or type(canonical["schema_version"]) is not int or canonical["schema_version"] != 1):
         raise ConfigError("准备来源身份无效")
@@ -168,7 +201,7 @@ def load(root: Path) -> Source:
         projection = projections.get(entry["path"])
         role_source = "roles/" + entry["name"] + ".md"
         if (not isinstance(projection, dict) or projection.get("source") != role_source
-                or projection.get("transform") != "codex-native-template-v1"
+                or projection.get("transform") not in (_LEGACY_PROJECTION, _MANAGED_PROJECTION)
                 or projection.get("adapter") != dependencies[2]
                 or projection.get("source_sha256") != sources.get(role_source)
                 or projection.get("projection_sha256") != entry["sha256"]
@@ -184,13 +217,18 @@ def load(root: Path) -> Source:
             raise ConfigError("准备候选 TOML 无效") from exc
         if (set(document) != {"name", "description", "developer_instructions"}
                 or document["name"] != entry["name"] or document["description"] != entry["description"]
-                or not isinstance(document["developer_instructions"], str)
-                or PLACEHOLDER not in document["developer_instructions"]
-                or not document["developer_instructions"].strip()):
+                or not isinstance(document["developer_instructions"], str)):
             raise ConfigError("准备模板只能声明原生身份与正文，不允许模型或权限默认")
-        # 先解析再序列化，物理插件根即使含引号/反斜杠也只能成为字符串正文，
-        # 不能通过原文替换注入 TOML 字段。仅此一个固定占位符具有替换语义。
-        document["developer_instructions"] = document["developer_instructions"].replace(PLACEHOLDER, str(root))
+        instructions = document["developer_instructions"]
+        if projection["transform"] == _LEGACY_PROJECTION and PLACEHOLDER in instructions:
+            # 旧投影先解析再替换路径，随后安全序列化。
+            document["developer_instructions"] = instructions.replace(PLACEHOLDER, str(root))
+        elif (projection["transform"] != _MANAGED_PROJECTION or PLACEHOLDER in instructions
+              or not instructions.startswith(_MANAGED_HEADER + entry["name"] + "\n")
+              # 无路径引导是同一规范正文的固定角色投影；不能仅凭同名首行
+              # 或自报摘要，就把另一段未授权正文当成正确的实际候选。
+              or instructions != read(dependencies[2]).decode("utf-8").replace(_MANAGED_ROLE_PLACEHOLDER, entry["name"])):
+            raise ConfigError("准备模板引导身份无效")
         rendered = _CREATED_HEADER.encode() + _template_bytes(document)
         codecs.parse("codex", rendered)
         names.add(entry["name"])
@@ -218,7 +256,8 @@ def load(root: Path) -> Source:
     # 物理修订用于 CAS。市场来源与缓存分别安装在不同目录，配对时使用
     # 不含路径前缀、inode 和时间戳的发行描述及已核验消费文件摘要。
     provenance = _hash(repr(closure).encode())
-    return Source(root, source_id, revision, tuple(candidates), index["version"], payload[manifest_path], provenance)
+    return Source(root, source_id, revision, tuple(candidates), index["version"], payload[manifest_path], provenance,
+                  _hash(nodes["sources.json"].body))
 
 
 def capture(root):
@@ -251,21 +290,28 @@ def unavailable_diagnostic(root):
 
 def _require_complete(source, state):
     """补缺与重绑共享同一清单完整性门槛，未知项目定义不能被当作空缺。"""
-    if (source is None or state.host != "codex" or state.scope not in {"global", "project"}
+    if (state.host != "codex" or state.scope not in {"global", "project"}
             or (state.scope == "project") != (state.project is not None)):
         raise ConfigError("当前来源不支持用户级原生定义维护")
-    if not state.inventory.complete or any(row.get("code") in {"invalid_agent", "unsupported_format", "agent_missing"}
-                                          for row in state.inventory.diagnostics):
+    _require_inventory(source, state.inventory)
+
+
+def _require_inventory(source, found):
+    if source is None:
+        raise ConfigError("当前来源不支持用户级原生定义维护")
+    if not found.complete or any(row.get("code") in {"invalid_agent", "unsupported_format", "agent_missing"}
+                                 for row in found.diagnostics):
         raise ConfigError("原生定义清单无法安全读取")
 
 
 def registered_local_rebind(source: Source | None, activation: Activation,
                             host_root: Path) -> RegisteredLocalRebind | None:
-    """核验 3.1.5 正式发行到 3.1.6 本地候选的授权及登记来源修订。"""
+    """核验可信正式旧版到已登记本地候选的授权和来源修订。"""
     name = IDENTITY["plugin_name"]
     markets = IDENTITY["marketplaces"]
     cache = host_root / "plugins/cache"
-    if source is None or source.version != "3.1.6" or source.root != cache / markets["local"] / name / source.version:
+    if (source is None or tuple(map(int, source.version.split("-", 1)[0].split("."))) < (3, 1, 6)
+            or source.root != cache / markets["local"] / name / source.version):
         return None
     if (activation.public["plugin_id"] != name + "@" + markets["local"]
             or activation.public["effective_state"] != "enabled"):
@@ -282,51 +328,84 @@ def registered_local_rebind(source: Source | None, activation: Activation,
     registered = capture(path.parent.parent)
     if registered is None or registered.provenance_sha256 != source.provenance_sha256:
         return None
-    return RegisteredLocalRebind(cache / markets["stable"] / name / "3.1.5", registered.revision)
+    return RegisteredLocalRebind(cache / markets["stable"] / name, registered.revision)
 
 
-def rebind_plan(source, state, host_root, *, registered_local: RegisteredLocalRebind | None = None):
-    """挑选唯一用户定义，回传实际用于授权的登记修订；旧路径只作为数据。"""
-    _require_complete(source, state)
-    registered_origin = registered_local.origin if registered_local is not None else None
+def rebind_plan(source, found, host_root, *, registered_local: RegisteredLocalRebind | None = None):
+    """挑选唯一用户定义并给出逐角色诊断；旧路径只作为数据。"""
+    _require_inventory(source, found)
+    local_root = host_root / "plugins/cache" / IDENTITY["marketplaces"]["local"] / IDENTITY["plugin_name"]
     by_name = {}
-    for agent in state.inventory.agents:
+    for agent in found.agents:
         by_name.setdefault(agent.document.name, []).append(agent)
-    writes, registered_local_used = [], None
+    writes, roles, registered_local_used = [], [], None
     for item in source.candidates:
         agents = by_name.get(item.name, [])
+        row = {"role": item.name, "reason": "missing_definition"}
+        roles.append(row)
         if len(agents) != 1:
+            if agents:
+                row["reason"] = "ambiguous_definition"
             continue
         agent = agents[0]
+        if agent.origin == "project":
+            row["reason"] = "project_definition"
+            continue
         if (agent.origin != "user" or agent.path != host_root / "agents" / (item.name + ".toml")
-                or not agent.snapshot.identity[2] & 0o200
                 or not agent.document.text.startswith(_CREATED_HEADER)):
+            row["reason"] = "unmanaged_definition"
+            continue
+        if not agent.snapshot.identity[2] & 0o200:
+            row["reason"] = "read_only_definition"
             continue
         old = tomllib.loads(agent.document.text)
+        target = tomllib.loads(item.body.decode())
+        if all(old[key] == value for key, value in target.items()):
+            row["reason"] = "current_definition"
+            continue
         instructions = old["developer_instructions"]
         match = re.search(r"(?m)^资源绝对根是：([^\r\n]+)$", instructions)
         if match is None:
+            row["reason"] = "unknown_managed_template"
             continue
         # 旧根必须是当前安装同族的版本目录或已核对迁移路径。仅还原模板约定的
         # 这一个位置，避免把用户加在正文里的同名路径一并替换后错误认证为原版。
         old_root = Path(match[1])
         same_family = old_root.parent == source.root.parent
-        if (str(old_root) != match[1] or (not same_family and old_root != registered_origin) or old_root == source.root
-                or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", old_root.name)):
+        if (not old_root.is_absolute() or ".." in old_root.parts or str(old_root) != match[1]
+                or not _VERSION.fullmatch(old_root.name)):
+            row["reason"] = "untrusted_origin"
             continue
+        row["previous_version"] = old_root.name
+        if not same_family and (registered_local is None or not registered_local.allows(old_root)):
+            row["reason"] = "untrusted_origin"
+            continue
+        if old_root == source.root:
+            row["previous_source"] = "same_path"
+        else:
+            try:
+                stamp = storage.directory_stamp(old_root)
+                row["previous_source"] = "missing" if stamp[-1][1] is None else "present"
+            except (OSError, ValueError):
+                row["previous_source"] = "unreadable"
         normalized = {**old, "developer_instructions": instructions[:match.start(1)] + PLACEHOLDER + instructions[match.end(1):]}
         digest = _hash(_template_bytes(normalized))
-        released_digest = _RELEASE_TEMPLATES.get(old_root.name, {}).get(item.name)
-        if digest != released_digest and not (same_family and digest == item.template_sha256):
+        released_digest = _released_template(old_root.name, item.name)
+        local_history = (same_family and old_root == local_root / "3.1.6"
+                         and digest in _LOCAL_316_TEMPLATES.get(item.name, ()))
+        if digest != released_digest and not local_history and not (same_family and digest == item.template_sha256):
+            row["reason"] = "unknown_managed_template"
             continue
-        target = tomllib.loads(item.body.decode())
         after = codecs.patch_prepared_fields(agent.document, old, target)
-        if after is not None:
-            writes.append(storage.Write(item.name, agent.path, agent.snapshot, after,
-                                        storage.directory_stamp(agent.path.parent)))
-            if not same_family:
-                registered_local_used = registered_local
-    return tuple(writes), registered_local_used
+        if after is None:
+            row["reason"] = "definition_format_unsupported"
+            continue
+        row["reason"] = "rebind_available"
+        writes.append(storage.Write(item.name, agent.path, agent.snapshot, after,
+                                    storage.directory_stamp(agent.path.parent)))
+        if not same_family:
+            registered_local_used = registered_local
+    return tuple(writes), registered_local_used, roles
 
 
 def missing_plan(source, state, host_root):

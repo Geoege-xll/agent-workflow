@@ -347,7 +347,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-command", help="仅 fingerprints 使用：核对当前单包中这条命令声明的文件输入")
     parser.add_argument("--request-id", help="request identifier for deterministic scratch workspace allocation/cleanup")
     parser.add_argument("--all", action="store_true", help="clean all managed scratch workspaces for the project root")
-    parser.add_argument("--dry-run", action="store_true", help="preview scratch cleanup without creating, changing or removing files")
+    parser.add_argument("--dry-run", action="store_true", help="preview an update replan or scratch cleanup without writes")
     parser.add_argument("--keep", action="append", default=[], help="retain an exact existing scratch-relative regular file; repeat as needed")
     return parser
 
@@ -680,8 +680,10 @@ def main() -> int:
             raise TaskGraphError("--check-command requires fingerprints and an exact nonempty command")
         if args.claude_event and (args.command != "continuation" or args.host != "claude"):
             raise TaskGraphError("--claude-event applies only to Claude continuation")
-        if args.command != "cleanup-scratch" and (args.dry_run or args.keep):
-            raise TaskGraphError("--dry-run and --keep apply only to cleanup-scratch")
+        if args.dry_run and args.command not in {"cleanup-scratch", "update"}:
+            raise TaskGraphError("--dry-run applies only to cleanup-scratch or an update replan")
+        if args.keep and args.command != "cleanup-scratch":
+            raise TaskGraphError("--keep applies only to cleanup-scratch")
         if args.command in {"verify-ui-scope", "verify-solution-scope"}:
             if (not args.input or not args.source or any((args.patch, args.expect_sha256,
                     args.task_id, args.host, args.observed_state, args.output, args.root,
@@ -721,6 +723,9 @@ def main() -> int:
         return 2
     if args.command == "cleanup-scratch" and result.get("status") == "failed":
         # 删除可能已部分发生；保留完整的实际成功计数，并让调用者收到非零退出码。
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=sys.stderr)
+        return 2
+    if args.command == "update" and args.dry_run and result["status"] == "blocked":
         print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
@@ -881,6 +886,15 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
             raise TaskGraphError("graph fingerprint differs from --expect-sha256")
         patch_body = sys.stdin.buffer.read() if args.patch == "-" else records.read_record(Path(args.patch))
         patch = records.decode(patch_body)
+        if args.dry_run:
+            _execute("validate", payload, root=args.root)
+            report = records.preview_replan(
+                payload, patch, root,
+                lambda command, graph: _execute(command, graph, root=root, record_path=args.input),
+                record_sha=args.expect_sha256, original_path=args.input)
+            if records.read_record(args.input, root=root) != body:
+                raise TaskGraphError("graph fingerprint changed during replan preflight")
+            return report
         # 仅独占历史恢复由记录写入层按已验证的旧规则核对原图及证据，其余更新仍用当前规则。
         if records.historical_fail_operation(patch) is None:
             _execute("validate", payload, root=args.root)

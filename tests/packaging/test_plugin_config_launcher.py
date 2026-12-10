@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -31,6 +32,7 @@ def load(name, path):
 launcher = load("plugin_config_launcher", ROOT / "plugins/maintenance/launcher.py")
 store = load("plugin_component_store_test", ROOT / "plugins/maintenance/component_store.py")
 builder = load("plugin_component_builder_test", ROOT / "packaging/build_agent_config.py")
+plugin_builder = load("plugin_launcher_package_builder_test", ROOT / "packaging/build_plugin.py")
 
 
 class PluginConfigLauncherTest(unittest.TestCase):
@@ -47,6 +49,9 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.artifact = self.write_package(self.bodies)
         self.write_descriptor(self.artifact)
         self.calls = []
+        # 组件局部夹具没有正式插件载荷；完整物理包的只读路径由下方实际 shell 用例覆盖。
+        self.recovery = {"schema_version": 1, "records": [], "blockers": [], "historical_errors": [], "intake": []}
+        self.read_recovery = self.enterContext(patch.object(launcher, "read_task_recovery", return_value=self.recovery))
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -94,14 +99,133 @@ class PluginConfigLauncherTest(unittest.TestCase):
 
     def test_unconfirmed_missing_component_and_readonly_actions_never_write_or_invoke(self):
         before = self.snapshot()
-        for action in ("open", "status", "doctor"):
+        for action in ("open", "status", "doctor", "rebind"):
             response, code = self.run_launcher(action)
             self.assertEqual((code, response["state"]), (2, "preparation_required"))
+            if action in ("doctor", "rebind"):
+                self.assertEqual(self.recovery, response["task_recovery"])
+            else:
+                self.assertNotIn("task_recovery", response)
+        self.assertEqual(2, self.read_recovery.call_count)
         self.assertFalse(self.calls)
         self.assertEqual(self.snapshot(), before)
         response, code = self.run_launcher("open", "--artifact", str(self.artifact))
         self.assertEqual((code, response["code"]), (2, "preparation_confirmation_required"))
         self.assertFalse(self.root.exists())
+
+    def test_task_recovery_preserves_component_inspections_and_reports_blockers(self):
+        self.prepare()
+        inspection = {"package_version": "3.1.6", "package_sha256": "a" * 64, "runtime_verified": False,
+                      "definitions": [{"role": "xy-backend", "reason": "current_definition"}]}
+        record = {"record": str(self.project / "original.json"), "status": "readable", "standards": {"status": "verified"},
+                  "tasks": [{"task_id": "work", "active": True, "source_status": "manifest_verified", "claim_status": "verified"}]}
+        historical = {"record": str(self.project / "old.json"), "reason": "settled_unreadable", "next_action": "inspect_original"}
+        blocked = {"record": str(self.project / "missing.json"), "reason": "occupancy_unknown", "next_action": "inspect_original",
+                   "occupancy_scope": "unbounded"}
+        recovery = {**self.recovery, "records": [record], "historical_errors": [historical]}
+
+        def component(command, **options):
+            original = self.fake_command(command, **options)
+            response = json.loads(original.stdout)
+            response["task_recovery"] = {"untrusted": "component is not the recovery authority"}
+            if command[2] == "doctor":
+                response["native_role_upgrade"] = inspection
+            elif command[2] == "rebind" and "--confirm" not in command:
+                response["native_rebind"] = {"status": "preview", "revision": "b" * 64, "roles": [], "inspection": inspection}
+            return SimpleNamespace(stdout=json.dumps(response), stderr="", returncode=0)
+
+        before = self.snapshot()
+        self.read_recovery.return_value = recovery
+        value, code = self.run_launcher("doctor", invoke=component)
+        self.assertEqual((0, recovery, inspection), (code, value["task_recovery"], value["native_role_upgrade"]))
+        self.assertIn("task_recovery_historical_errors", value["diagnostics"])
+        recovery = {**recovery, "blockers": [blocked]}
+        self.read_recovery.return_value = recovery
+        value, code = self.run_launcher("rebind", invoke=component)
+        self.assertEqual((1, recovery, inspection), (code, value["task_recovery"], value["native_rebind"]["inspection"]))
+        self.assertEqual("task_recovery_blocked", value["code"])
+        self.assertIn("task_recovery_blocked", value["diagnostics"])
+        for args in (("status",), ("rebind", "--confirm", "b" * 64)):
+            value, code = self.run_launcher(*args, invoke=component)
+            self.assertEqual(0, code, value)
+            self.assertNotIn("task_recovery", value)
+        value, code = launcher.run(["doctor", "--host", "codex", "--home", str(self.home)],
+                                   descriptor_path=self.descriptor, component_root=self.base / "missing component")
+        # 无项目时不要调用实际组件：直接使用独立空库存。
+        self.assertEqual((2, "preparation_required"), (code, value["state"]))
+        self.assertNotIn("task_recovery", value)
+        self.assertEqual(2, self.read_recovery.call_count)
+        self.assertEqual(before, self.snapshot())
+
+    def test_task_recovery_failure_is_redacted_and_blocks(self):
+        self.prepare()
+        before = self.snapshot()
+        for invalid in (None, {**self.recovery, "schema_version": 2},
+                        {**self.recovery, "records": ["invalid"]},
+                        {**self.recovery, "blockers": [{"diagnostic": "token=private-value"}]}):
+            self.read_recovery.return_value = invalid
+            value, code = self.run_launcher("doctor")
+            self.assertEqual((1, "task_recovery_blocked"), (code, value["code"]))
+            self.assertEqual("task_recovery_unavailable", value["task_recovery"]["blockers"][0]["reason"])
+            self.assertNotIn("private-value", json.dumps(value))
+        self.read_recovery.side_effect = ValueError("private-value")
+        value, code = self.run_launcher("doctor")
+        self.assertEqual((1, "task_recovery_blocked"), (code, value["code"]))
+        self.assertNotIn("private-value", json.dumps(value))
+        self.assertEqual(before, self.snapshot())
+
+    def test_physical_launcher_reads_project_inventory_without_component_or_writes(self):
+        # 正式入口与 helper 都从同一真正构建的候选读取，非伪造 PM 或 component 任意路径。
+        source = self.base / "physical-package"
+        # 本用例验证实体包的读路径；ZIP 压缩与解包由既有发行测试覆盖，无需重复压缩。
+        payload = plugin_builder.payload(ROOT, "codex")
+        modes = plugin_builder.archive_modes(payload)
+        for relative, body in payload.items():
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+            target.chmod(modes[relative] & 0o777)
+        state = self.base / "task-pools"
+        state.mkdir(mode=0o700)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
+        env.update(AWF_TASK_POOL_STATE_HOME=str(state), TMPDIR=str(self.base))
+
+        def protected_snapshot():
+            # shell 的解释器探测可能由 macOS 创建 xcrun_db 缓存。它不是任务池、用户配置
+            # 或项目输入；对实际受保护树使用内容摘要，避免失败时展开整个发行包正文。
+            roots = (self.project, self.home, state, source, self.base / "agent-workflow-request-scratch")
+            return {str(path.relative_to(self.base)): (path.stat().st_mode,
+                    hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+                    for root in roots if root.exists() for path in (root, *root.rglob("*"))}
+
+        def real(action, host="codex", **extra_env):
+            command = ["bash", str(source / "plugins/maintenance/launcher.sh"), action, "--host", host,
+                       "--project", str(self.project), "--home", str(self.home)]
+            raw = subprocess.run(command, env={**env, **extra_env}, cwd=self.base, capture_output=True, text=True,
+                                 timeout=60, check=False)
+            return json.loads(raw.stdout), raw.returncode
+
+        before = protected_snapshot()
+        value, code = real("doctor")
+        self.assertEqual((2, "preparation_required", self.recovery), (code, value["state"], value["task_recovery"]))
+        self.assertEqual(before, protected_snapshot())
+        slot = state / "projects" / hashlib.sha256(str(self.project).encode()).hexdigest() / ("a" * 64)
+        slot.mkdir(parents=True, mode=0o700)
+        slot.parent.chmod(0o700)
+        slot.parent.parent.chmod(0o700)
+        damaged = slot / "index.json"
+        damaged.write_text("invalid old inventory")
+        damaged.chmod(0o600)
+        before = protected_snapshot()
+        for action in ("doctor", "rebind"):
+            value, code = real(action)
+            self.assertEqual((2, "preparation_required"), (code, value["state"]))
+            self.assertEqual("unreadable_pool_index", value["task_recovery"]["blockers"][0]["reason"])
+            self.assertEqual(str(damaged), value["task_recovery"]["blockers"][0]["record"])
+            self.assertIn("task_recovery_blocked", value["diagnostics"])
+        for value, code in (real("doctor", host="claude"), real("doctor", AGENT_WORKFLOW_PLUGIN_ROOT=str(self.project))):
+            self.assertEqual((2, "task_recovery_unavailable"), (code, value["task_recovery"]["blockers"][0]["reason"]))
+        self.assertEqual(before, protected_snapshot())
 
     def run_at_isolated_home(self, *args, invoke=None):
         return launcher.run([*args, "--host", "codex", "--project", str(self.project), "--home", str(self.home)],

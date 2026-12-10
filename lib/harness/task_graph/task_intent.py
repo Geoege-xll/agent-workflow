@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 
 from lib.harness.dispatch.continuation import active, validate_reference
-from lib.hosts.dispatch_contract import validate_claim, validate_child_id
+from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS, validate_claim, validate_child_id
 from lib.harness.task_graph.model import TaskGraphError, WITHDRAWAL_STATES, delivery_complete
 from lib.harness.qa.verification_inputs import validate_command
 
 PENDING = {"DECLARED", "READY", "BLOCKED"}
 CONTROL_OPS = {"claim", "release_claim", "withdraw", "confirm_stop", "confirm_uncreated", "revise", "ack_revision"}
 REVISION_FIELDS = {"goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
-CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim"}
+CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host"}
 RECORD_FIELDS = CLAIM_FIELDS | {"withdrawal", "task_revision", "revision_source", "revision_ack", "revision_result",
+                                "revision_history", "revision_change_sha256",
                                 "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
+STARTUP_RECOVERY_PREFIX = "Codex startup recovery receipt: "
 
 
 def _fields(value, names, label):
@@ -62,6 +66,48 @@ def _confirmed_uncreated(task, value):
         raise TaskGraphError("uncreated confirmation must match the original unbound claim")
 
 
+def _validate_creation_host(host):
+    if host not in NATIVE_CREATION_HOSTS:
+        raise TaskGraphError("native_creation_host requires codex or claude")
+
+
+def _startup_markers(values):
+    if not isinstance(values, list):
+        return []
+    return [item for item in values if isinstance(item, str) and item.startswith(STARTUP_RECOVERY_PREFIX)]
+
+
+def startup_recovery_history(task):
+    """识别原件内可由既有 schema 2 包读取的正式恢复引用；不将普通验收文案当作证据。"""
+    history, seen = [], set()
+    for marker in _startup_markers(task.get("acceptance_evidence")):
+        try:
+            item = json.loads(marker[len(STARTUP_RECOVERY_PREFIX):])
+        except json.JSONDecodeError as exc:
+            raise TaskGraphError("invalid Codex startup recovery evidence") from exc
+        _fields(item, {"claim_sha256", "evidence_sha256"}, "startup recovery history entry")
+        if (any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in item.values())
+                or item["claim_sha256"] in seen or marker != _startup_marker(item)
+                or task.get("task_type") != "writer"):
+            raise TaskGraphError("invalid or duplicate Codex startup recovery evidence")
+        seen.add(item["claim_sha256"])
+        history.append(item)
+    return history
+
+
+def _startup_marker(item):
+    return STARTUP_RECOVERY_PREFIX + json.dumps(item, sort_keys=True, separators=(",", ":"))
+
+
+def _protect_startup_history(task, fields, additions=None):
+    # 兼容旧原包的既有文本数组不意味着业务 append/revise 可以签发或删除历史。
+    # 正式标记只由受持池 CAS 保护的 release_claim 写入，归档还须按其摘要独立验证。
+    current = _startup_markers(task.get("acceptance_evidence"))
+    if (("acceptance_evidence" in fields and _startup_markers(fields["acceptance_evidence"]) != current)
+            or isinstance(additions, dict) and _startup_markers(additions.get("acceptance_evidence"))):
+        raise TaskGraphError("startup recovery history may only be published by its registered native recovery CAS")
+
+
 def validate_intent(task):
     """读取旧记录时不补写字段。出现新状态时，同时校验产生它的原始依据。"""
     if CLAIM_FIELDS.intersection(task):
@@ -78,6 +124,17 @@ def validate_intent(task):
                 if ref["host"] != "antigravity":
                     raise TaskGraphError("AGY claim requires an AGY agent_ref")
                 validate_child_id(task["antigravity_claim"]["parent"], ref["agent_id"])
+        if "native_creation_host" in task:
+            host = task["native_creation_host"]
+            _validate_creation_host(host)
+            if "antigravity_claim" in task:
+                raise TaskGraphError("a claim can have only one native creation host")
+            if "agent_ref" in task and validate_reference(task["agent_ref"])["host"] != host:
+                raise TaskGraphError("agent_ref requires the original native creation host")
+    history = startup_recovery_history(task)
+    if any(item["claim_sha256"] == task.get("claim_basis_sha256") for item in history) and (
+            task["state"] not in PENDING | {"WITHDRAWN"} or task.get("agent_ref") or task.get("agent_retired")):
+        raise TaskGraphError("recovered Codex startup claim cannot become active or bound again")
     if "withdrawal" in task or task["state"] in WITHDRAWAL_STATES:
         withdrawal = task.get("withdrawal")
         if not isinstance(withdrawal, dict) or task["state"] not in WITHDRAWAL_STATES:
@@ -114,11 +171,37 @@ def validate_intent(task):
                 or (task.get("workflow_level") == "Full"
                     and not ({"revision_result", "qa_failed_pack_fingerprint"} & task.keys()))):
             raise TaskGraphError("qa_result_scope requires an evidence-bound QA result")
-    if not ({"task_revision", "revision_source", "revision_ack", "revision_result"} & task.keys()):
+    if not ({"task_revision", "revision_source", "revision_ack", "revision_result",
+             "revision_history", "revision_change_sha256"} & task.keys()):
         return
     if type(task.get("task_revision")) is not int or task["task_revision"] < 1:
         raise TaskGraphError("task_revision must be a positive integer")
     _source(task.get("revision_source"), "revision_source")
+    if "revision_change_sha256" in task and not (isinstance(task["revision_change_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", task["revision_change_sha256"])):
+        raise TaskGraphError("revision change must identify the original amendment")
+    if "revision_history" in task:
+        history = task["revision_history"]
+        if not isinstance(history, list) or not history:
+            raise TaskGraphError("revision history requires prior revisions")
+        previous = 0
+        for item in history:
+            if (not isinstance(item, dict) or set(item) - {"revision", "source", "change_sha256", "ack", "result"}
+                    or type(item.get("revision")) is not int
+                    or not previous < item["revision"] < task["task_revision"]):
+                raise TaskGraphError("invalid prior task revision history")
+            previous = item["revision"]
+            _source(item.get("source"), "prior revision source")
+            if "change_sha256" in item and not (isinstance(item["change_sha256"], str)
+                    and re.fullmatch(r"[0-9a-f]{64}", item["change_sha256"])):
+                raise TaskGraphError("invalid prior revision amendment fingerprint")
+            old = {**task, "task_revision": previous}
+            if "ack" in item:
+                _receipt(old, item["ack"], {"delivery_source", "ack_source"})
+            if "result" in item:
+                if "ack" not in item:
+                    raise TaskGraphError("prior revision result requires its original acknowledgment")
+                _receipt(old, item["result"], {"source"})
     # 当前任务声称交付时必有本轮结果和同实例确认。这样即使单独读取某个
     # 修订过的 Light 包，也不会把手填成功态解释成就绪依赖或可归档结果。
     if delivery_complete(task["task_type"], task["state"]) and "revision_result" not in task:
@@ -167,8 +250,16 @@ def validate_writer_handoff(task):
 
 def record_revision(task, source):
     """同任务修订替换本轮回执。调用方先保留需要追溯的原始交付依据。"""
+    if "task_revision" in task:
+        previous = {"revision": task["task_revision"], "source": task["revision_source"]}
+        for field, key in (("revision_ack", "ack"), ("revision_result", "result"),
+                           ("revision_change_sha256", "change_sha256")):
+            if field in task:
+                previous[key] = copy.deepcopy(task[field])
+        task.setdefault("revision_history", []).append(previous)
     task["task_revision"] = task.get("task_revision", 0) + 1
     task["revision_source"] = source
+    task.pop("revision_change_sha256", None)
     task.pop("revision_ack", None)
     task.pop("revision_result", None)
     task.pop("qa_result_scope", None)
@@ -181,26 +272,46 @@ def apply_control(task, name, value, *, record_sha):
     """仅返回原任务的增量事实，不发送宿主消息，不触碰代码和现有构建产物。"""
     state = task["state"]
     if name == "claim":
-        agy = isinstance(value, dict) and "antigravity_claim" in value
-        _fields(value, {"previous_sha256", "antigravity_claim"} if agy else {"previous_sha256"}, "claim")
+        authority = ({"antigravity_claim", "native_creation_host"} & value.keys()
+                     if isinstance(value, dict) else set())
+        _fields(value, {"previous_sha256", *authority}, "claim")
+        if len(authority) > 1:
+            raise TaskGraphError("a claim can have only one native creation host")
         if (state not in PENDING or "agent_ref" in task or task.get("agent_retired")
                 or not record_sha or value["previous_sha256"] != record_sha):
             raise TaskGraphError("claim requires the current pending task and original record CAS")
         # 回执上的 previous_sha256 属于这次领取。即使同图 B 有新进展仍能核对 A；
         # 释放后保留基线，使重新领取的原件不同，过期 release 不能核销新领取。
         task.update(state="RUNNING", claim_basis_sha256=record_sha, claim_prior_state=state)
-        # 旧轮的标记与原领取一起失效。新准入若切到其它宿主，也不能误用前轮的 AGY 身份。
+        # 旧轮标记与原领取一起失效。新准入只记录本轮的宿主依据。
         task.pop("antigravity_claim", None)
-        if agy:
+        task.pop("native_creation_host", None)
+        if "antigravity_claim" in authority:
             validate_claim(value["antigravity_claim"])
             task["antigravity_claim"] = value["antigravity_claim"].copy()
+        if "native_creation_host" in authority:
+            _validate_creation_host(value["native_creation_host"])
+            task["native_creation_host"] = value["native_creation_host"]
         return
     if name == "release_claim":
-        _fields(value, {"previous_sha256", "outcome", "prior_state"}, "release_claim")
+        startup = isinstance(value, dict) and value.get("outcome") == "created_unbound_terminal"
+        _fields(value, {"previous_sha256", "outcome", "prior_state"} | ({"evidence_sha256"} if startup else set()),
+                "release_claim")
         if (state != "RUNNING" or value["prior_state"] != task.get("claim_prior_state")
                 or task.get("agent_retired") or "claim_basis_sha256" not in task):
             raise TaskGraphError("release_claim requires the original unbound RUNNING claim")
-        _confirmed_uncreated(task, {key: value[key] for key in ("previous_sha256", "outcome")})
+        if startup:
+            # 使用既有受池保护的 release_claim 原子操作；仅这条路径保留真实已创建的历史，
+            # 绝不将它标记为 definitely_not_created 或授予旧实例业务绑定。
+            proof = value["evidence_sha256"]
+            if (task.get("native_creation_host") != "codex" or task.get("task_type") != "writer"
+                    or task.get("agent_ref") or value["previous_sha256"] != task["claim_basis_sha256"]
+                    or not isinstance(proof, str) or not re.fullmatch(r"[0-9a-f]{64}", proof)):
+                raise TaskGraphError("startup recovery requires the original unbound Codex Writer claim")
+            task.setdefault("acceptance_evidence", []).append(_startup_marker(
+                {"claim_sha256": value["previous_sha256"], "evidence_sha256": proof}))
+        else:
+            _confirmed_uncreated(task, {key: value[key] for key in ("previous_sha256", "outcome")})
         task["state"] = value["prior_state"]
         return
     if name in {"confirm_stop", "confirm_uncreated"}:
@@ -228,11 +339,30 @@ def apply_control(task, name, value, *, record_sha):
     if task.get("agent_retired") or state == "FAILED":
         raise TaskGraphError("revision requires a pending task or its active original agent")
     if name == "revise":
-        _fields(value, {"set", "source"}, "revise")
+        explicit_message = isinstance(value, dict) and "message" in value
+        _fields(value, {"set", "source", "message"} if explicit_message else {"set", "source"}, "revise")
         _source(value["source"], "revise.source")
+        if explicit_message and value["message"] != value["source"]:
+            raise TaskGraphError("revision native message must match the explicitly observed revision source")
         fields = value["set"]
-        if (not isinstance(fields, dict) or not fields or set(fields) - REVISION_FIELDS
-                or all(task.get(key) == entry for key, entry in fields.items())):
+        if not isinstance(fields, dict) or not fields or set(fields) - REVISION_FIELDS:
+            raise TaskGraphError("revise requires a changed implementation contract within the same ownership")
+        _protect_startup_history(task, fields)
+        change = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False,
+                                           separators=(",", ":")).encode("utf-8")).hexdigest()
+        # 已消费的消息重放不产生新修订，也不回滚新版。相同来源对应
+        # 不同合同补丁时明确拒绝，不将其冒充重复执行。
+        revisions = [{"source": task.get("revision_source"), "change_sha256": task.get("revision_change_sha256")},
+                     *task.get("revision_history", [])]
+        # 旧 source 只是业务批准或回执来源，可合法跨次复用。仅新协议显式
+        # 关联的原生消息绑定唯一修订；不能把普通自然语言或批准引用推断成消息 ID。
+        consumed = [revision for revision in revisions
+                    if revision["source"] == value["source"] and revision.get("change_sha256")]
+        if consumed:
+            if any(revision.get("change_sha256") == change for revision in consumed):
+                return
+            raise TaskGraphError("revision source was already consumed by a different amendment")
+        if all(task.get(key) == entry for key, entry in fields.items()):
             raise TaskGraphError("revise requires a changed implementation contract within the same ownership")
         for key, entry in fields.items():
             if key == "goal":
@@ -247,6 +377,8 @@ def apply_control(task, name, value, *, record_sha):
                         _source(item, key)
         task.update(copy.deepcopy(fields))
         record_revision(task, value["source"])
+        if explicit_message:
+            task["revision_change_sha256"] = change
         return
     _receipt(task, value, {"delivery_source", "ack_source"})
     if not active(task) or "revision_ack" in task:
@@ -265,13 +397,11 @@ def reopen_changed_review(task, previous, new_scope):
         return False
     # 新范围在现有 Writer barrier、受审文件与批准校验后才能成立。保留失败
     # 证据来源、同一实例和原批准；清掉旧轮回执，交付必须重新确认最新版。
-    prior = task.pop("revision_result")
+    prior = task["revision_result"]
     task.setdefault("acceptance_evidence", []).append(
         f"QA 第 {prior['revision']} 版返工前回报：{prior['source']}")
-    task.pop("qa_result_scope", None)
+    record_revision(task, task["revision_source"])
     task.pop("qa_failed_pack_fingerprint", None)
-    task.pop("revision_ack")
-    task["task_revision"] += 1
     task["state"] = "DECLARED"
     return True
 
@@ -281,6 +411,7 @@ def ordinary_operations(task, operations):
     fields = operations.get("set", {})
     if not isinstance(fields, dict):
         raise TaskGraphError("task.set must be an object")
+    _protect_startup_history(task, fields, operations.get("append"))
     state = fields.get("state")
     if "state" in fields and not isinstance(state, str):
         raise TaskGraphError("task state must be a string")
@@ -294,6 +425,16 @@ def ordinary_operations(task, operations):
         raise TaskGraphError("withdrawal blocks delivery and ordinary task updates")
     if "claim_basis_sha256" in task and "agent_ref" not in task and state is not None:
         raise TaskGraphError("unbound claimed task requires claim, release_claim or withdrawal")
+    if "claim_basis_sha256" in task and active(task):
+        add = operations.get("append", {})
+        # 已经过任务池实际准入的运行任务，后续修订只能保持原所有权。
+        # 不允许普通 update 暗中扩大或改换冲突边界，否则原件丢失后无法用
+        # 领取时持久化的锁范围安全隔离其他任务。
+        if any(key in fields and fields[key] != task.get(key) or isinstance(add, dict)
+               and key in add and (not isinstance(add[key], list)
+                                   or any(value not in task.get(key, []) for value in add[key]))
+               for key in ("owned_paths", "semantic_locks")):
+            raise TaskGraphError("active claimed task cannot change its registered ownership or semantic locks")
     if "task_revision" not in task:
         # 已确认发给实例的旧 3.x 合同，其后第一次行为修改也必须进入显式修订。
         # 追加实际验收证据保留原语义；同值更新不凭空制造一个新的修订号。
@@ -350,4 +491,8 @@ def handoff_task(task):
     omitted = CLAIM_FIELDS | {"qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
     if active(task) or task["state"] in PENDING:
         omitted = omitted | {"revision_ack", "revision_result"}
-    return {key: value for key, value in task.items() if key not in omitted}
+    result = {key: value for key, value in task.items() if key not in omitted}
+    if _startup_markers(task.get("acceptance_evidence")):
+        result["acceptance_evidence"] = [item for item in task["acceptance_evidence"]
+                                         if not isinstance(item, str) or not item.startswith(STARTUP_RECOVERY_PREFIX)]
+    return result

@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""确定性验证 QA handoff 的固定审计范围与统一规范覆盖证据。
-
-该工具只读取内部 JSON 并返回验证结果，不修改项目文件，也不向用户展示原始覆盖表。
-自然语言 QA 结论只有在这份内部证据通过校验后，才可以被 PM 接受为最终 PASS。
-"""
+"""Prepare QA standards, capture authorized verification and validate independent handoffs."""
 
 from __future__ import annotations
 
@@ -92,11 +88,18 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Validate fixed QA scope and standards-policy coverage JSON."
     )
-    parser.add_argument("command", choices=("validate", "schema", "extract", "compose", "compare-target"),
-                        help="compose 展开 Reviewer 判定；compare-target 只比对当前包与 Git 候选目标")
+    parser.add_argument("command", choices=("validate", "schema", "extract", "compose", "compare-target",
+                                            "preflight-standards", "run-verification", "check-verification"))
     parser.add_argument("--input", type=Path, help="JSON file; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--host", choices=HOSTS, help="Native terminal envelope host; extract only")
     parser.add_argument("--task-pack", type=Path, help="required current self-contained QA task pack; schema accepts none")
+    parser.add_argument("--task-pack-sha256", help="exact original-byte SHA-256 of the delivered bound pack")
+    parser.add_argument("--record", type=Path, help="original registered task record")
+    parser.add_argument("--pm-id", help="original native PM identity")
+    parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
+    parser.add_argument("--check-command", help="exact command selected from the current verification plan")
+    parser.add_argument("--evidence-sha256", help="exact byte SHA-256 of the original verification run")
+    parser.add_argument("--timeout", type=float, default=300, help="verification process deadline in seconds")
     parser.add_argument("--summary", action="store_true",
                         help="validate a saved handoff and return its outcome and file reference")
     return parser
@@ -254,9 +257,10 @@ def _details_record(value: Any, label: str, fields: set[str], *, optional: set[s
     return record
 
 
-def _validate_review_details(value: Any, audit_result: str) -> None:
+def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: dict[str, Any],
+                             expected: dict[str, Any]) -> None:
     """结构化失败须给出补救责任及可复核证据；文件和命令引用只记录，不执行。"""
-    details = _details_record(value, "review_details", REVIEW_DETAILS_FIELDS)
+    details = _details_record(receipt["review_details"], "review_details", REVIEW_DETAILS_FIELDS)
     has_blocker = False
     for index, raw_finding in enumerate(_array(details["findings"], "review_details.findings")):
         label = f"review_details.findings[{index}]"
@@ -282,7 +286,14 @@ def _validate_review_details(value: Any, audit_result: str) -> None:
         # Python 的 bool 是 int 子类；成功证据必须给出实际数值退出码，不能填 false。
         if type(verification["exit_code"]) is not int:
             raise QAHandoffError(f"{label}.exit_code must be an integer")
-        _nonempty_string(verification["log_ref"], f"{label}.log_ref")
+        reference = _nonempty_string(verification["log_ref"], f"{label}.log_ref")
+        if reference.startswith("verification-run:"):
+            from lib.harness.qa import verification_evidence
+
+            try:
+                verification_evidence.validate_log_reference(reference, verification, pack, expected, receipt)
+            except (OSError, TaskGraphError) as exc:
+                raise QAHandoffError(f"{label}.log_ref: {exc}") from exc
 
     if audit_result == "PASS" and has_blocker:
         raise QAHandoffError("PASS cannot contain blocking review_details findings")
@@ -785,7 +796,7 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
             if not set(contract[key]) <= set(coverage[key]):
                 raise QAHandoffError(f"PASS omits current task pack required {domain} rules")
     if "review_details" in payload:
-        _validate_review_details(payload["review_details"], audit_result)
+        _validate_review_details(payload, audit_result, pack, expected)
     elif audit_result == "FAIL":
         # 早期内部回执没有 review_details。已验证规则中的硬失败或实际漏派规则
         # 仍能定位返工证据；回执自行删去 task_pack_rule_ids 不能凭空构成一条发现。
@@ -907,9 +918,66 @@ def main() -> int:
     if args.task_pack is None:
         parser.error(f"{args.command} requires --task-pack")
     try:
+        task_pack_body = read_record(args.task_pack)
+        pack_sha = digest(task_pack_body)
+        if args.task_pack_sha256 is not None and args.task_pack_sha256 != pack_sha:
+            raise QAHandoffError("current task pack SHA-256 differs from the delivered original")
+        pack_ref = {"path": str(args.task_pack), "sha256": pack_sha}
+        if args.command in ("run-verification", "check-verification"):
+            from lib.harness.qa import verification_evidence
+
+            if not all((args.record, args.pm_id, args.agent_id, args.task_pack_sha256)):
+                raise QAHandoffError("verification requires --record, --pm-id, --agent-id and --task-pack-sha256")
+            authority = (Path.cwd(), args.pm_id, args.record, args.agent_id, pack_ref)
+            if args.command == "run-verification":
+                if not args.check_command or args.input is not None:
+                    raise QAHandoffError("run-verification requires the explicitly selected --check-command")
+                result = verification_evidence.run(*authority, args.check_command, args.timeout)
+            else:
+                if args.input is None or not args.evidence_sha256:
+                    raise QAHandoffError("check-verification requires --input and --evidence-sha256")
+                result = verification_evidence.check(*authority, {"path": str(args.input),
+                                                                  "sha256": args.evidence_sha256})
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
+        if args.command == "preflight-standards":
+            from lib.harness.qa import applicable_standards
+
+            pack = _object(decode_handoff_json(task_pack_body), "prospective QA task pack")
+            task = _object(pack.get("task"), "prospective QA task")
+            if (task.get("task_type") != "qa" or task.get("role") != "xy-qa" or task.get("agent_retired")
+                    or task.get("state") not in ("DECLARED", "BLOCKED", "READY", "RUNNING", "QA")):
+                raise QAHandoffError("preflight-standards requires a pending or active QA pack")
+            root = Path.cwd()
+            _execute("validate", pack, root=root)
+            explicit, supplied = None, True
+            if args.input == Path("-"):
+                explicit = read_handoff_json(None)
+            elif args.input is not None:
+                explicit = read_handoff_json(args.input)
+            elif args.record is None and not args.pm_id and not sys.stdin.isatty():
+                old_input = sys.stdin.buffer.read(MAX_HANDOFF_BYTES + 1)
+                if len(old_input) > MAX_HANDOFF_BYTES:
+                    raise QAHandoffError("QA standards input exceeds 4 MiB")
+                supplied = bool(old_input)
+                if old_input:
+                    explicit = decode_handoff_json(old_input)
+            else:
+                supplied = False
+            if supplied and explicit is None:
+                raise QAHandoffError("QA standards preflight requires a non-empty list of applicable leaves")
+            if args.record is not None or args.pm_id:
+                from lib.harness.dispatch.writer_to_qa import preflight_standards
+                if not args.record or not args.pm_id:
+                    raise QAHandoffError("registered standards preflight requires --record and --pm-id")
+                result = preflight_standards(root, args.pm_id, args.record, pack, explicit)
+            else:
+                result = applicable_standards.prepare(root, pack, explicit=explicit)
+            print(json.dumps({**result, "task_pack_sha256": pack_sha}, ensure_ascii=False, sort_keys=True))
+            return 0 if result["status"] == "matched" else 1
         payload = (extract_native_handoff(args.host, args.input) if args.command == "extract"
                    else _object(read_handoff_json(args.input), "QA handoff input"))
-        pack, reference = _current_qa_pack(read_record(args.task_pack))
+        pack, reference = _current_qa_pack(task_pack_body)
         if args.command == "compare-target":
             # 只读辅助命令沿用同一原包身份；直接返回机械诊断，避开回执生成及验收。
             from lib.delivery.review_target import compare_target
@@ -917,6 +985,13 @@ def main() -> int:
                              ensure_ascii=False, sort_keys=True))
             return 0
         if args.command == "compose":
+            if "verification_runs" in payload:
+                from lib.harness.qa import verification_evidence
+
+                if not all((args.record, args.pm_id, args.agent_id, args.task_pack_sha256)):
+                    raise QAHandoffError("verification run composition requires the bound Reviewer and original task pack")
+                payload = verification_evidence.compose(Path.cwd(), args.pm_id, args.record, args.agent_id,
+                                                        pack_ref, payload)
             payload = _compose_receipt(payload, pack, reference)
         _validate_receipt(payload, pack, reference)
         if args.command == "extract" and payload["handoff_ref"]["agent_ref"]["host"] != args.host:

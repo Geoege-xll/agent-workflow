@@ -1,0 +1,653 @@
+"""Run one approved check and retain its original evidence in the request scratch."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+import math
+import os
+from pathlib import Path
+import platform
+import signal
+import subprocess
+from threading import current_thread, main_thread
+from uuid import uuid4
+
+from lib.delivery.worktree_cli import git
+from lib.harness.dispatch import qa_settlement, task_pool, writer_to_qa
+from lib.harness.dispatch.continuation import active
+from lib.harness.qa import foundation
+from lib.harness.qa.verification_inputs import command_fingerprints
+from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
+from lib.harness.settlement.result import _evidence
+from lib.harness.task_graph import cli, records, task_intent
+from lib.harness.task_graph import shared_solution_records as solutions
+from lib.harness.task_graph.fields import is_within, safe_relative_path
+from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.standards import verify_known_qa_standards
+from lib.hosts.factory import handoff_policy, packaged_host
+from lib.hosts.handoff import validated_scratch_slot
+
+
+RUN_REFERENCE_PREFIX = "verification-run:"
+LIGHT_WRITER_APPROVAL_FIELDS = {"approved_gates", "solution_approval_sources", "reviewed_solution_decisions",
+                                "reviewed_business_confirmations"}
+
+
+def _command(task, selected):
+    matches = [item for item in task["verification_commands"]
+               if (item["run"] if isinstance(item, dict) else item) == selected]
+    if len(matches) != 1:
+        raise TaskGraphError("selected verification command must occur once in the current authorized task")
+    return matches[0]
+
+
+def _scratch(root, pm_id, request_id):
+    host, _ = closeout_host(pm_id, packaged_host())
+    handoff = handoff_policy(host)
+    return handoff, handoff.current_base(root) / validated_scratch_slot(request_id)
+
+
+def _artifact(ref, scratch, *, prefix=None):
+    path = evidence_path(ref)
+    relative = relative_under(path, scratch)
+    if relative is None or len(relative.parts) != 1 or (prefix and not path.name.startswith(prefix)):
+        raise TaskGraphError("verification evidence requires original files in the request scratch")
+    return path
+
+
+def _authority(root, pm_id, original, agent_id, pack_ref, *, replay_writer=False):
+    """Use the actual registered record, claim, active native binding and pack projection."""
+    host, _ = closeout_host(pm_id, packaged_host())
+    pack = records.decode(_evidence(pack_ref, records.read_record, "verification task pack"))
+    cli._execute("validate", pack, root=root)
+    if not isinstance(pack.get("task"), dict):
+        raise TaskGraphError("verification requires a current self-contained bound task pack")
+    task = pack["task"]
+    target = {"record": str(Path(original)), "request_id": task["request_id"], "task_id": task["id"]}
+    _, scratch = _scratch(root, pm_id, target["request_id"])
+    _artifact(pack_ref, scratch)
+    with task_pool._index(root, pm_id, create=False) as (_, index):
+        snap, current = writer_to_qa._read(root, index["records"], target)
+        claim = task_pool._original_claim(index["records"], target, None, action="verification evidence")
+        if (claim["previous_sha256"] != current.get("claim_basis_sha256")
+                or claim["prior_state"] != current.get("claim_prior_state")
+                or current.get("agent_ref") != {"host": host, "agent_id": agent_id}
+                or current.get("withdrawal")):
+            raise TaskGraphError("verification requires the original claim and current native binding")
+        if (current.get("agent_retired") or not active(current)) and not (
+                replay_writer and current["task_type"] == "writer" and current["state"] == "BUILD_VERIFIED"):
+            raise TaskGraphError("verification requires a current active bound Writer or Reviewer")
+        original = Path(snap.descriptor["path"])
+        task_intent.check_delivery(qa_settlement._payload(snap.source), current)
+        if (not set(current["gates"]) <= set(pack["approved_gates"])
+                or current.get("solution_decisions") and not solutions.filter_ready(original, [current], [current["id"]])):
+            raise TaskGraphError("verification requires current applicable approvals")
+        if (current.get("task_revision") is not None
+                and current.get("revision_ack", {}).get("delivery_source") != pack_ref["path"]):
+            raise TaskGraphError("verification requires acknowledgment of this exact delivered pack")
+        if current["task_type"] == "writer" and current["state"] in (
+                {"RUNNING", "BUILD_VERIFIED"} if replay_writer else {"RUNNING"}):
+            writer_to_qa._accepted_pack(root, original, snap, current, pack,
+                                       replay=current["state"] == "BUILD_VERIFIED")
+        elif current["task_type"] == "qa" and current["state"] in {"RUNNING", "QA"}:
+            actual, _ = qa_settlement._current_pack(root, original, snap.source, current)
+            if foundation.is_light_reviewer(current):
+                if actual == pack:
+                    _verified_light_writer(root, index["records"], current)
+                else:
+                    actual = _sourced_light_pack(root, index["records"], snap, current)
+            if actual != pack:
+                raise TaskGraphError("verification QA pack differs from the current bound review scope or approvals")
+            if foundation.is_full_reviewer(current) and not cli._execute(
+                    "qa-ready", {**snap.source, "request_id": current["request_id"]},
+                    root=root, record_path=original)["qa_ready"]:
+                raise TaskGraphError("verification QA requires the current approved Writer checkpoint")
+        else:
+            raise TaskGraphError("verification requires the current native Writer or independent Reviewer")
+    workspace = Path(snap.descriptor["execution_roots"][current["id"]])
+    return pack, writer_to_qa._delivery_identity(root, pm_id, target, current), workspace, snap, current
+
+
+def _verified_light_writer(root, entries, reviewer):
+    snap, writer = writer_to_qa._light_writer(root, entries, reviewer)
+    if (writer["state"] != "BUILD_VERIFIED" or writer.get("withdrawal")
+            or writer.get("handoff_assessment", {}).get("independent_qa") != "required"
+            or not writer.get("agent_ref") or writer["agent_ref"] == reviewer["agent_ref"]
+            or set(writer["gates"]) - snap.approved_gates
+            or writer.get("solution_decisions") and not solutions.filter_ready(
+                Path(snap.descriptor["path"]), [writer], [writer["id"]])):
+        raise TaskGraphError("Light Reviewer requires the current verified independent Writer and its approvals")
+    return snap, writer
+
+
+def _sourced_light_pack(root, entries, snap, reviewer):
+    writer_snap, _ = _verified_light_writer(root, entries, reviewer)
+    return writer_to_qa._qa_pack(root, snap, reviewer, writer_snap)
+
+
+def _native_writer_run(index, owner, writer, data):
+    completion = writer_to_qa._read_seal(index, owner)
+    if completion["entry"] not in writer["acceptance_evidence"]:
+        raise TaskGraphError("verification run requires the current native Writer completion")
+    delivery = records.decode(_evidence(completion["verification"], records.read_record, "Writer verification"))
+    if not any({key: value for key, value in check.items() if key != "run_evidence"} == data["result"]["check"]
+               for check in delivery["checks"]):
+        raise TaskGraphError("verification run was not part of the native Writer's verified delivery")
+
+
+def _owned_scope(workspace, owned):
+    directories = [name for name in owned if (workspace / name).is_dir()]
+    paths = set(owned) - set(directories)
+    if directories:
+        listing = git(workspace, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *directories)
+        paths.update(safe_relative_path(os.fsdecode(name), "verification scope") for name in listing.split(b"\0") if name)
+    return sorted(paths)
+
+
+def _scope(pack, workspace, snap, task):
+    if task["task_type"] == "writer":
+        paths = _owned_scope(workspace, task["owned_paths"])
+    elif pack["task"].get("qa_scope_ref"):
+        paths = foundation._frozen_scope_paths(pack["task"]["qa_scope_ref"])
+    elif pack.get("qa_checkpoint_fingerprint"):
+        writers = set(pack["qa_checkpoint"]["writer_ids"])
+        paths = _owned_scope(workspace, [path for row in snap.source["tasks"] if row["id"] in writers
+                                        for path in row["owned_paths"]])
+    else:
+        raise TaskGraphError("verification requires the current exact review scope")
+    info = workspace.stat()
+    return {"workspace": str(workspace), "workspace_node": [info.st_dev, info.st_ino],
+            "checkpoint": pack.get("qa_checkpoint_fingerprint"),
+            "review_scope": pack["task"].get("qa_scope_ref"),
+            "files": {path: foundation._scoped_content(workspace, path) for path in paths}}
+
+
+def _environment():
+    values = dict(os.environ)
+    for key in ("_", "PWD", "OLDPWD", "SHLVL"):
+        values.pop(key, None)
+    # Native calls refresh these transport values when a bound agent resumes.
+    # Exclude them from both the check subprocess and its environment fingerprint.
+    for key in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CODEX_TOOL_CALL_ID"):
+        values.pop(key, None)
+    # Bash startup scripts must not execute before the approved command.
+    values.pop("BASH_ENV", None)
+    values.pop("ENV", None)
+    values = {key: value for key, value in values.items() if not key.startswith("BASH_FUNC_")}
+    return values
+
+
+def _snapshot(root, authority, command, environment_sha256):
+    pack, identity, workspace, snap, task = authority
+    plan = _command(task, command)
+    contract = pack["standards_contract"]
+    leaves = [{key: leaf[key] for key in ("path", "content_fingerprint", "rule_ids")} for leaf in contract["leaves"]]
+    verify_known_qa_standards(pack, leaves, root)
+    runtime = {"os": platform.system(), "release": platform.release(), "machine": platform.machine(),
+               "shell_sha256": records.digest(Path("/bin/bash").read_bytes()),
+               "environment_sha256": environment_sha256}
+    return {"identity": identity, "scope": _scope(pack, workspace, snap, task),
+            "environment": runtime, "standards": foundation._json_digest(contract),
+            "approvals": {key: value for key, value in pack.items() if key in {
+                "approved_gates", "requirements_fingerprint", "solution_approval_sources", "reviewed_solution_decisions",
+                "reviewed_business_confirmations", "reviewed_ui_changes", "ui_contract"}},
+            "command_plan": plan,
+            "inputs": command_fingerprints(workspace, pack, command, None)["fingerprints"]
+            if isinstance(plan, dict) and plan.get("inputs") else None}
+
+
+@contextmanager
+def _log(handoff, root, request_id, name):
+    with (records._scratch_base_directory(handoff.current_base(root)) as parent,
+          records._scratch_directory(validated_scratch_slot(request_id), parent=parent) as slot):
+        info = os.fstat(slot)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise TaskGraphError("verification log requires the current private request scratch")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=slot), "wb") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def _execute(command, workspace, environment, timeout, stream):
+    try:
+        child = subprocess.Popen(["/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", command],
+                                 cwd=workspace, env=environment, stdin=subprocess.DEVNULL, stdout=stream,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return "launch_failed", None, str(exc)
+    def kill_group():
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    handler = signal.signal(signal.SIGTERM, interrupt) if current_thread() is main_thread() else None
+    try:
+        try:
+            exit_code = child.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            kill_group()
+            child.wait()
+            return ("timed_out" if isinstance(exc, subprocess.TimeoutExpired) else "interrupted"), None, None
+    finally:
+        if handler is not None:
+            signal.signal(signal.SIGTERM, handler)
+    if kill_group():
+        return "interrupted", None, "verification left background processes running"
+    if exit_code < 0:
+        return "interrupted", None, f"signal {-exit_code}"
+    return "completed", exit_code, None
+
+
+def _seal(root, pm_id, ref, *, prepare=False):
+    name = "verification-run-" + ref["sha256"] + ".json"
+    if not prepare:
+        path = task_pool._project_pool(root) / records.digest(pm_id.encode("utf-8")) / name
+        original = task_pool._private_body(path)
+        if original is None or records.decode(original) != ref:
+            raise TaskGraphError("verification run is missing its original capture receipt")
+        return
+    with task_pool._index(root, pm_id, create=False) as (index, current):
+        if not current["records"]:
+            raise TaskGraphError("verification run requires the registered PM pool")
+        task_pool._save(index.with_name(name), ref)
+
+
+def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
+    if not math.isfinite(timeout) or not 0 < timeout <= 3600:
+        raise TaskGraphError("verification timeout must be positive and at most 3600 seconds")
+    authority = _authority(root, pm_id, original, agent_id, pack_ref)
+    environment = _environment()
+    environment_sha256 = foundation._json_digest(environment)
+    before = _snapshot(root, authority, command, environment_sha256)
+    request = before["identity"]["request_id"]
+    handoff, scratch = _scratch(root, pm_id, request)
+    name = "verification-run-" + uuid4().hex
+    output_path = scratch / (name + ".log")
+    with _log(handoff, root, request, output_path.name) as stream:
+        status, exit_code, diagnostic = _execute(command, authority[2], environment, timeout, stream)
+    output = {"path": str(output_path), "sha256": records.file_digest(scratch, output_path.name)}
+    check = {"command": command, "exit_code": exit_code, "output": output}
+    plan = before["command_plan"]
+    expected = writer_to_qa.EXPECTED_EXIT.fullmatch(plan["expected"].strip()) if isinstance(plan, dict) else None
+    if isinstance(plan, dict):
+        check["expected"] = plan["expected"]
+    if before["inputs"] is not None:
+        check["inputs"] = before["inputs"]
+    review = None
+    try:
+        if _snapshot(root, _authority(root, pm_id, original, agent_id, pack_ref), command, environment_sha256) != before:
+            review = "execution scope, authority or verification inputs changed during run"
+    except (OSError, ValueError) as exc:
+        review = str(exc)
+    if status == "completed":
+        status = "passed" if exit_code == (int(expected[1]) if expected else 0) else "failed"
+    result = {"status": status, **check, "check": check}
+    receipt = {"schema_version": 1, "task_pack": pack_ref, "snapshot": before, "result": result,
+               "diagnostic": diagnostic, "review": review}
+    body = writer_to_qa._encoded(receipt)
+    destination = scratch / (name + ".json")
+    ref = writer_to_qa._reference(destination, body)
+    task_pool.write_observation_receipt(root, pm_id, request, str(destination), body, handoff=handoff)
+    task_pool.preserve_original(root, output_path, output["sha256"])
+    task_pool.preserve_original(root, destination, ref["sha256"])
+    _seal(root, pm_id, ref, prepare=True)
+    return {**result, "evidence": ref, "review": review, "diagnostic": diagnostic}
+
+
+def _read_run(root, pm_id, request, ref):
+    _, scratch = _scratch(root, pm_id, request)
+    path = _artifact(ref, scratch, prefix="verification-run-")
+    _seal(root, pm_id, ref)
+    data = records.decode(_evidence(ref, records.read_record, "original verification run"))
+    if data["schema_version"] != 1 or data["snapshot"]["identity"]["request_id"] != request:
+        raise TaskGraphError("verification run belongs to another request or schema")
+    output = data["result"]["output"]
+    if _artifact(output, scratch, prefix="verification-run-") != path.with_suffix(".log"):
+        raise TaskGraphError("verification run log differs from its original capture")
+    try:
+        verify_evidence(output)
+    except (OSError, TaskGraphError) as exc:
+        raise TaskGraphError(f"verification log fingerprint could not be rechecked: {exc}") from exc
+    if data["review"] is not None:
+        raise TaskGraphError("verification run requires fresh evidence: " + data["review"])
+    return data
+
+
+def _compare_snapshot(root, authority, data, environment_sha256):
+    current = _snapshot(root, authority, data["result"]["command"], environment_sha256)
+    changed = [key for key, value in data["snapshot"].items() if current[key] != value]
+    if changed:
+        raise TaskGraphError(f"verification run is stale: {', '.join(changed)} changed")
+    return current
+
+
+def _check_writer_review_scope(pack, workspace, snap, reviewer, writer, data):
+    reviewed = _scope(pack, workspace, snap, reviewer)
+    actual = data["snapshot"]["scope"]
+    owned = {path for path in reviewed["files"] if any(is_within(path, owner) for owner in writer["owned_paths"])}
+    if not owned or any(path not in actual["files"] or reviewed["files"][path] != actual["files"][path]
+                        for path in owned):
+        raise TaskGraphError("verification run Writer bytes differ from the current reviewed target")
+    if reviewed["workspace"] != actual["workspace"]:
+        raise TaskGraphError("verification run belongs to a different execution target")
+
+
+def _in_full_checkpoint(pack, owner, reviewer_record):
+    checkpoint = pack.get("qa_checkpoint")
+    return bool(checkpoint and (
+        owner["record"] == reviewer_record and owner["task_id"] in checkpoint["writer_ids"]
+        or any(row["task_id"] == owner["task_id"] and row["record"]["path"] == owner["record"]
+               for row in pack.get("qa_supplemental_writers", []))))
+
+
+def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False):
+    reviewer_pack, identity, reviewer_workspace, reviewer_snap, task = authority
+    data = _read_run(root, pm_id, identity["request_id"], ref)
+    source = data["snapshot"]["identity"]
+    original_authority = authority
+    if source != identity:
+        if not allow_writer or source["agent_ref"] == identity["agent_ref"]:
+            raise TaskGraphError("verification run differs from the current bound native task")
+        original_authority = _authority(root, pm_id, source["record"], source["agent_ref"]["agent_id"],
+                                        data["task_pack"], replay_writer=True)
+        _, _, _, _, writer = original_authority
+        if writer["task_type"] != "writer" or writer["state"] != "BUILD_VERIFIED":
+            raise TaskGraphError("Reviewer reuse requires the original Writer's verified delivery")
+        if (task["workflow_level"] != writer["workflow_level"] or foundation.is_full_reviewer(task)
+                and not _in_full_checkpoint(reviewer_pack, source, identity["record"])):
+            raise TaskGraphError("verification run Writer is outside the current review checkpoint")
+        with task_pool._index(root, pm_id, create=False) as (index, entries):
+            if foundation.is_light_reviewer(task):
+                light_snap, light_writer = _verified_light_writer(root, entries["records"], task)
+                if (light_snap.descriptor["path"], light_writer["id"]) != (source["record"], source["task_id"]):
+                    raise TaskGraphError("verification run Writer is outside the current Light review")
+            _native_writer_run(index, source, writer, data)
+        _check_writer_review_scope(reviewer_pack, reviewer_workspace, reviewer_snap, task, writer, data)
+    elif data["task_pack"]["sha256"] != pack_ref["sha256"]:
+        if not foundation.is_light_reviewer(task):
+            raise TaskGraphError("verification run differs from the current bound task pack")
+        pack, _, _, snap, _ = authority
+        standalone = cli.export_current_task_pack(snap.source, task["id"], root=root)
+        original_authority = _authority(root, pm_id, source["record"], source["agent_ref"]["agent_id"],
+                                        data["task_pack"])
+        if pack != standalone or original_authority[0] == standalone:
+            raise TaskGraphError("verification run requires the exact bound pack or its canonical Light receipt")
+    current = _compare_snapshot(root, original_authority, data, foundation._json_digest(_environment()))
+    result = data["result"]
+    return {**result, "evidence": ref, "reuse": "matched" if current["inputs"] is not None else "review_required"}
+
+
+def check(root, pm_id, original, agent_id, pack_ref, ref):
+    authority = _authority(root, pm_id, original, agent_id, pack_ref, replay_writer=True)
+    return _compare(root, pm_id, ref, authority, pack_ref, allow_writer=authority[4]["task_type"] == "qa")
+
+
+def writer_check(root, ref, authority, pack_ref, check, files):
+    _, identity, _, _, _ = authority
+    data = _read_run(root, identity["pm_id"], identity["request_id"], ref)
+    if data["snapshot"]["identity"] != identity or data["task_pack"] != pack_ref:
+        raise TaskGraphError("verification run differs from this Writer task pack or binding")
+    if data["result"]["check"] != {key: value for key, value in check.items() if key != "run_evidence"}:
+        raise TaskGraphError("Writer check differs from the original run")
+    if data["result"]["status"] != "passed":
+        raise TaskGraphError("Writer check did not reach its expected exit")
+    # Publication runs in the PM process. Recheck the current target and preserve
+    # the sealed environment digest of the actual bound Writer process.
+    current = _compare_snapshot(root, authority, data, data["snapshot"]["environment"]["environment_sha256"])
+    if any(current["scope"]["files"].get(name) != content for name, content in files.items()):
+        raise TaskGraphError("verification run scope does not cover the Writer's delivered bytes")
+
+
+def _receipt_inventory(root, owner):
+    pm_key = records.digest(owner["pm_id"].encode("utf-8"))
+    # The formal validator can run with the PM index locked. Atomically read the
+    # registered inventory as the existing supplemental Writer validation does.
+    entries = next((data["records"] for data in task_pool._inventories(root) if data["pm"] == pm_key), {})
+    return task_pool._project_pool(root) / pm_key / "index.json", entries
+
+
+def _reviewer_agrees(reviewer, pack, *, historical=False):
+    task = pack["task"]
+    fields = ("id", "request_id", "task_type", "workflow_level", "role", "agent_alias", "agent_ref")
+    if not historical:
+        fields += ("qa_scope_ref", "task_revision", "qa_review_revision")
+    return all(reviewer.get(key) == task.get(key) for key in fields)
+
+
+def _matches_saved_qa_receipt(source, reviewer, expected, receipt):
+    """Only an original, committed receipt can authorize historical lookups."""
+    proofs = [reviewer[key] for key in ("request_receipt", "foundation_receipt", "qa_failure_receipt")
+              if key in reviewer]
+    if receipt["audit_result"] == "FAIL" and foundation.is_full_reviewer(reviewer):
+        for item in qa_settlement._failure_receipts(source).values():
+            identity = item["identity"]
+            if all(identity[key] == reviewer[value] for key, value in (
+                    ("task_id", "id"), ("request_id", "request_id"), ("agent_ref", "agent_ref"))):
+                proofs.append(item["proof"])
+    for proof in proofs:
+        if proof["task_pack"]["sha256"] == expected["task_pack_sha256"]:
+            body = _evidence(proof["handoff"], records.read_record, "settled QA handoff")
+            if records.decode(body) == receipt:
+                return True
+    return False
+
+
+def _settled_light_original(root, original, pack, expected, receipt):
+    # Archive removes registration but retains the settled original and its exact proof.
+    reviewer = records.decode(records.read_record(original, root=root))["task"]
+    state = "QA_PASSED" if receipt["audit_result"] == "PASS" else "FAILED"
+    if (reviewer["state"] != state or not _reviewer_agrees(reviewer, pack, historical=True)
+            or not _matches_saved_qa_receipt(None, reviewer, expected, receipt)):
+        raise TaskGraphError("verification log requires the current registered Light Writer")
+
+
+def _validate_light_receipt_pack(root, owner, captured_ref, pack, expected, receipt):
+    """Keep the original Runner pack and the canonical settlement pack independently verifiable."""
+    captured = records.decode(_evidence(captured_ref, records.read_record, "captured Light Reviewer task pack"))
+    fields = captured.keys() | pack.keys()
+    if (captured == pack or not foundation.is_light_reviewer(pack["task"])
+            or any(captured.get(key) != pack.get(key) for key in fields - LIGHT_WRITER_APPROVAL_FIELDS)):
+        raise TaskGraphError("verification log differs from the current bound Reviewer pack")
+    _, entries = _receipt_inventory(root, owner)
+    original = Path(owner["record"])
+    target = {key: owner[key] for key in ("record", "request_id", "task_id")}
+    if owner["record"] in entries and writer_to_qa._light_writer_targets(entries, pack["task"]):
+        snap, reviewer = writer_to_qa._read(root, entries, target)
+        if (_reviewer_agrees(reviewer, pack, historical=True)
+                and _matches_saved_qa_receipt(snap.source, reviewer, expected, receipt)):
+            return
+        if (writer_to_qa._delivery_identity(root, owner["pm_id"], target, reviewer) != owner
+                or not _reviewer_agrees(reviewer, pack)):
+            raise TaskGraphError("verification log differs from the original registered Light Reviewer")
+        current = cli.export_current_task_pack(snap.source, reviewer["id"], root=root)
+        projected = _sourced_light_pack(root, entries, snap, reviewer)
+        # A settled original has terminal task metadata. The two saved packs
+        # already agree on the full delivered task; their approval projections
+        # must still agree with each respective current authority.
+        for observed, authoritative in ((pack, current), (captured, projected)):
+            if any(observed.get(key) != authoritative.get(key)
+                   for key in (observed.keys() | authoritative.keys()) - {"task"}):
+                raise TaskGraphError("verification log Light Reviewer approvals differ from the registered Writer")
+        return
+
+    _settled_light_original(root, original, pack, expected, receipt)
+
+
+def _validate_light_own_log(root, owner, pack, expected, receipt):
+    _, entries = _receipt_inventory(root, owner)
+    if owner["record"] not in entries or not writer_to_qa._light_writer_targets(entries, pack["task"]):
+        _settled_light_original(root, Path(owner["record"]), pack, expected, receipt)
+        return
+    target = {key: owner[key] for key in ("record", "request_id", "task_id")}
+    snap, reviewer = writer_to_qa._read(root, entries, target)
+    if (_reviewer_agrees(reviewer, pack, historical=True)
+            and _matches_saved_qa_receipt(snap.source, reviewer, expected, receipt)):
+        return
+    if (writer_to_qa._delivery_identity(root, owner["pm_id"], target, reviewer) != owner
+            or not _reviewer_agrees(reviewer, pack)):
+        raise TaskGraphError("verification log differs from the original registered Light Reviewer")
+    _verified_light_writer(root, entries, reviewer)
+
+
+def _validate_light_writer_log(root, owner, data, pack, expected, receipt, reviewer_record):
+    index, entries = _receipt_inventory(root, owner)
+    task = pack["task"]
+    reviewers = [name for name, entry in entries.items() if
+                 (member := entry["members"].get(task["id"])) is not None
+                 and (member["request"], member["type"], member["level"]) == (task["request_id"], "qa", "Light")]
+    if len(reviewers) > 1 or reviewers and reviewer_record not in (None, reviewers[0]):
+        raise TaskGraphError("verification log differs from the one registered Light Reviewer")
+    reviewer_record = reviewers[0] if reviewers else reviewer_record
+    if reviewer_record is None:
+        raise TaskGraphError("verification log requires its original Light Reviewer locator")
+    target = {key: owner[key] for key in ("record", "request_id", "task_id")}
+    current_pair = reviewers and writer_to_qa._light_writer_targets(entries, task)
+    historical = False
+    if current_pair:
+        reviewer_snap, reviewer = writer_to_qa._read(root, entries, {"record": reviewer_record,
+                                                         "request_id": task["request_id"], "task_id": task["id"]})
+        historical = (_reviewer_agrees(reviewer, pack, historical=True)
+                      and _matches_saved_qa_receipt(reviewer_snap.source, reviewer, expected, receipt))
+    if historical or not current_pair:
+        if not historical:
+            _settled_light_original(root, Path(reviewer_record), pack, expected, receipt)
+            historical = True
+        writer = records.decode(records.read_record(Path(owner["record"]), root=root))["task"]
+    else:
+        if not _reviewer_agrees(reviewer, pack):
+            raise TaskGraphError("verification log differs from the original registered Light Reviewer")
+        snap, writer = _verified_light_writer(root, entries, reviewer)
+        if snap.descriptor["path"] != owner["record"]:
+            raise TaskGraphError("verification log differs from the original registered Light Writer")
+        if reviewer["state"] in {"RUNNING", "QA"}:
+            writer_pack = records.decode(_evidence(data["task_pack"], records.read_record, "captured Writer pack"))
+            writer_to_qa._accepted_pack(root, Path(owner["record"]), snap, writer, writer_pack, replay=True)
+            execution = Path(snap.descriptor["execution_roots"][writer["id"]])
+            _compare_snapshot(root, (writer_pack, owner, execution, snap, writer), data,
+                              data["snapshot"]["environment"]["environment_sha256"])
+            reviewed_execution = Path(reviewer_snap.descriptor["execution_roots"][reviewer["id"]])
+            _check_writer_review_scope(pack, reviewed_execution, reviewer_snap, reviewer, writer, data)
+    if (writer["id"] != owner["task_id"] or writer["request_id"] != owner["request_id"] or writer["task_type"] != "writer"
+            or writer["workflow_level"] != "Light" or not historical and (
+                writer["state"] != "BUILD_VERIFIED"
+                or writer_to_qa._delivery_identity(root, owner["pm_id"], target, writer) != owner)):
+        raise TaskGraphError("verification log differs from the original completed Light Writer")
+    _native_writer_run(index, owner, writer, data)
+
+
+def _validate_full_writer_log(root, owner, data, pack, expected, receipt):
+    index, entries = _receipt_inventory(root, owner)
+    task = pack["task"]
+    reviewers = [name for name, entry in entries.items()
+                 if (member := entry["members"].get(task["id"])) is not None
+                 and (member["request"], member["type"], member["level"]) == (task["request_id"], "qa", "Full")]
+    if len(reviewers) > 1:
+        raise TaskGraphError("verification log requires the one registered Full Reviewer")
+    reviewer_record = reviewers[0] if reviewers else owner["record"]
+    if not _in_full_checkpoint(pack, owner, reviewer_record):
+        raise TaskGraphError("verification log comes from outside the current Writer checkpoint")
+    if reviewers:
+        snap, reviewer = writer_to_qa._read(root, entries, {"record": reviewer_record,
+                                            "request_id": task["request_id"], "task_id": task["id"]})
+        source = snap.source
+    else:
+        source = records.decode(records.read_record(Path(reviewer_record), root=root))
+        reviewer = next((item for item in source.get("tasks", []) if item["id"] == task["id"]), None)
+    if reviewer is None or not _reviewer_agrees(reviewer, pack, historical=True):
+        raise TaskGraphError("verification log differs from the original Full Reviewer")
+    historical = _matches_saved_qa_receipt(source, reviewer, expected, receipt)
+    target = {key: owner[key] for key in ("record", "request_id", "task_id")}
+    if historical:
+        if owner["record"] != reviewer_record:
+            source = records.decode(records.read_record(Path(owner["record"]), root=root))
+        writer = next((item for item in source.get("tasks", []) if item["id"] == owner["task_id"]), None)
+    else:
+        if (not reviewers or not _reviewer_agrees(reviewer, pack)
+                or reviewer["state"] not in {"RUNNING", "QA"} or reviewer.get("agent_retired")):
+            raise TaskGraphError("verification log requires an active or originally settled Full Reviewer")
+        snap, writer = writer_to_qa._read(root, entries, target)
+        if (writer["state"] != "BUILD_VERIFIED" or writer.get("withdrawal")
+                or set(writer["gates"]) - snap.approved_gates
+                or writer_to_qa._delivery_identity(root, owner["pm_id"], target, writer) != owner):
+            raise TaskGraphError("verification log requires the current verified Full Writer")
+    if (writer is None or writer["task_type"] != "writer" or writer["workflow_level"] != "Full"
+            or writer["request_id"] != owner["request_id"]):
+        raise TaskGraphError("verification log differs from the original completed Full Writer")
+    _native_writer_run(index, owner, writer, data)
+
+
+def validate_log_reference(reference, check, pack, expected, receipt):
+    """Validate composed original bytes during regular receipt validation and settlement."""
+    serialized = reference.removeprefix(RUN_REFERENCE_PREFIX)
+    reviewer_record = None
+    if serialized.startswith("{"):
+        fields = records.decode(serialized.encode("utf-8"))
+        if (not isinstance(fields, dict) or set(fields) != {"path", "sha256", "reviewer_record"}
+                or not foundation.is_light_reviewer(pack["task"])):
+            raise TaskGraphError("verification log has an invalid Light Reviewer reference")
+        reviewer_record = str(evidence_path({"path": fields["reviewer_record"], "sha256": fields["sha256"]}))
+        ref = {key: fields[key] for key in ("path", "sha256")}
+    else:
+        path, _, sha = serialized.rpartition("@")
+        ref = {"path": path, "sha256": sha}
+    original = records.decode(_evidence(ref, records.read_record, "original verification run"))
+    snapshot = original.get("snapshot") if isinstance(original, dict) else None
+    owner = snapshot.get("identity") if isinstance(snapshot, dict) else None
+    if (not isinstance(owner, dict) or owner.get("request_id") != pack["task"]["request_id"]
+            or not isinstance(owner.get("project"), str) or not isinstance(owner.get("pm_id"), str)):
+        raise TaskGraphError("verification log requires the current handoff request")
+    data = _read_run(Path(owner["project"]), owner["pm_id"], owner["request_id"], ref)
+    if owner["task_id"] == pack["task"]["id"]:
+        if (owner["agent_ref"] != pack["task"]["agent_ref"]
+                or reviewer_record not in (None, owner["record"])):
+            raise TaskGraphError("verification log differs from the current bound Reviewer pack")
+        if data["task_pack"]["sha256"] != expected["task_pack_sha256"]:
+            _validate_light_receipt_pack(Path(owner["project"]), owner, data["task_pack"], pack, expected, receipt)
+        elif foundation.is_light_reviewer(pack["task"]):
+            _validate_light_own_log(Path(owner["project"]), owner, pack, expected, receipt)
+    elif foundation.is_light_reviewer(pack["task"]):
+        _validate_light_writer_log(Path(owner["project"]), owner, data, pack, expected, receipt, reviewer_record)
+    else:
+        _validate_full_writer_log(Path(owner["project"]), owner, data, pack, expected, receipt)
+    if receipt["audit_result"] == "PASS" and data["result"]["status"] != "passed":
+        raise TaskGraphError("PASS requires the expected completed verification outcome")
+    if (data["result"]["command"] != check["command"] or data["result"]["exit_code"] != check["exit_code"]
+            or type(check["exit_code"]) is not int):
+        raise TaskGraphError("verification log does not match its original execution outcome")
+
+
+def compose(root, pm_id, original, agent_id, pack_ref, decisions):
+    """Resolve only the explicit run references added by the bound Reviewer."""
+    if "verification_runs" not in decisions:
+        return decisions
+    decisions = deepcopy(decisions)
+    refs = decisions.pop("verification_runs")
+    if not isinstance(refs, list) or not refs:
+        raise TaskGraphError("verification_runs requires explicit original run references")
+    authority = _authority(root, pm_id, original, agent_id, pack_ref)
+    if authority[4]["task_type"] != "qa":
+        raise TaskGraphError("verification run composition requires the current independent Reviewer")
+    details = decisions.get("review_details")
+    if not isinstance(details, dict) or not isinstance(details.get("verification"), list):
+        raise TaskGraphError("Reviewer decisions require a verification list")
+    seen = set()
+    for ref in refs:
+        path = evidence_path(ref)
+        if path in seen:
+            raise TaskGraphError("verification run references must be distinct")
+        seen.add(path)
+        result = _compare(root, pm_id, ref, authority, pack_ref, allow_writer=True)
+        if result["exit_code"] is None or (decisions.get("audit_result") == "PASS" and result["status"] != "passed"):
+            raise TaskGraphError("selected verification run does not provide the required completed outcome")
+        location = str(path) + "@" + ref["sha256"]
+        if foundation.is_light_reviewer(authority[4]):
+            location = writer_to_qa._encoded({**ref, "reviewer_record": str(original)}).decode("utf-8").strip()
+        details["verification"].append({"command": result["command"], "exit_code": result["exit_code"],
+                                        "log_ref": RUN_REFERENCE_PREFIX + location})
+    return decisions

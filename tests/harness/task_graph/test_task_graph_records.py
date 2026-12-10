@@ -76,6 +76,22 @@ class RecordUpdateTest(unittest.TestCase):
     def update(self, change, source=None, root=None):
         return records.update(source or self.original, change, root, lambda command, value: _execute(command, value, root=root))
 
+    def test_registered_components_history_uses_exact_original_git_bytes(self):
+        from lib.harness.task_graph.standards import registered_builtin_history
+
+        source = "platforms/shared/skills/xy-ui-design/references/components-rules.md"
+        sha = "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"
+        archive = PACK / source.rsplit("/", 1)[0] / "history" / (sha + ".md")
+        self.assertEqual(sha, records.digest(archive.read_bytes()))
+        original = {"standards_contract": {"leaves": [
+            {"path": source, "domain": "design", "content_fingerprint": sha}]}}
+        catalog = registered_builtin_history(original)
+        self.assertEqual(sha, catalog[source]["content_fingerprint"])
+        self.assertTrue(catalog[source]["rules"])
+        with patch("lib.harness.task_graph.standards.read_file", return_value=None):
+            with self.assertRaisesRegex(ValueError, "missing historical builtin standards source"):
+                registered_builtin_history(original)
+
     def test_approved_solution_and_previous_visual_gate_cannot_export_an_unfinished_prototype(self):
         from lib.harness.task_graph.cli import export_task_pack
         from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -1620,6 +1636,17 @@ class RecordCliTest(unittest.TestCase):
                 self.assertEqual(b"needed", evidence.read_bytes())
         for command in ("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "continuation"):
             for option in (("--dry-run",), ("--keep", "keep.log")):
+                if command == "update" and option == ("--dry-run",):
+                    # 当前 CLI 同时允许 update 的独占 replan 预览；普通更新仍不能
+                    # 借 dry-run 绕过 CAS 或进入写入。提供真实原件而不是空 stdin。
+                    body = self.source.read_bytes()
+                    result = self.invoke("update", "--input", self.source, "--root", self.root,
+                                         "--expect-sha256", records.digest(body), "--patch", "-", "--dry-run",
+                                         input=json.dumps({"tasks": {"api": {"append": {"acceptance_evidence": ["new"]}}}}))
+                    self.assertEqual(2, result.returncode)
+                    self.assertIn("exclusive replan", json.loads(result.stderr)["error"])
+                    self.assertEqual(body, self.source.read_bytes())
+                    continue
                 with self.subTest(command=command, option=option):
                     result = self.invoke(command, *option)
                     self.assertEqual(2, result.returncode)

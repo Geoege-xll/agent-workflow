@@ -27,6 +27,7 @@ from lib.harness.dispatch.pool_storage import (
 from lib.hosts.handoff import project_scratch_base
 from lib.runtime.platform_fs import directory_lock
 from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.fields import safe_relative_path
 from lib.runtime.task_sources import validate_task_source
 
 
@@ -59,6 +60,12 @@ def _read_index(file: Path, scope: dict) -> dict | None:
     if isinstance(data, dict) and "legacy_sha256" in data:
         fields.add("legacy_sha256")
         dispatch._sha(data["legacy_sha256"])
+    if isinstance(data, dict) and "intake" in data:
+        fields.add("intake")
+        if not isinstance(data["intake"], dict) or len(data["intake"]) > 4096:
+            raise TaskGraphError("invalid native-message disposition inventory")
+        for key, row in data["intake"].items():
+            _validate_intake(key, row)
     dispatch._object(data, fields, "task pool index")
     if (type(data["schema_version"]) is not int or any(data[k] != v for k, v in scope.items())
             or not isinstance(data["records"], dict) or len(data["records"]) > MAX_RECORDS):
@@ -81,6 +88,9 @@ def _read_index(file: Path, scope: dict) -> dict | None:
             for identifier, receipt in entry["claims"].items():
                 if identifier not in entry["members"] or dispatch.claim_target(receipt)["task_id"] != identifier:
                     raise TaskGraphError("invalid durable claim receipt target")
+        if isinstance(entry, dict) and "footprint" in entry:
+            fields.add("footprint")
+            validate_footprint(entry["footprint"], entry.get("members"))
         dispatch._object(entry, fields, "registered record")
         if not isinstance(entry["members"], dict) or not entry["members"]:
             raise TaskGraphError("invalid task pool member bindings")
@@ -92,6 +102,46 @@ def _read_index(file: Path, scope: dict) -> dict | None:
         if entry["title"] is not None:
             checked_text(entry["title"], "title", 120)
     return data
+
+
+def _validate_intake(key, row):
+    dispatch._sha(key)
+    dispatch._object(row, {"host", "message", "disposition", "target", "record_sha256", "revision"},
+                     "native-message disposition")
+    for field in ("host", "message"):
+        checked_text(row[field], field, 512)
+    if key != records.digest(json.dumps([row["host"], row["message"]],
+                                        ensure_ascii=False).encode("utf-8")):
+        raise TaskGraphError("native-message disposition identity changed")
+    dispatch._object(row["target"], {"record", "request_id", "task_id"}, "disposition target")
+    if any(not isinstance(value, str) or not value for value in row["target"].values()):
+        raise TaskGraphError("invalid disposition target")
+    dispatch._sha(row["record_sha256"])
+    if row["disposition"] not in {"register", "revise", "status"} or (
+            row["revision"] is not None and (type(row["revision"]) is not int or row["revision"] < 1)):
+        raise TaskGraphError("invalid native-message disposition or revision")
+
+
+def validate_footprint(value, members):
+    """登记派生的私有占用上界，不能代替原任务记录。"""
+    dispatch._object(value, {"sha256", "members", "external_paths", "external_locks", "settled", "bounded"},
+                     "registered occupancy footprint")
+    dispatch._sha(value["sha256"])
+    if (not isinstance(members, dict) or not isinstance(value["members"], dict)
+            or set(value["members"]) != set(members) or type(value["settled"]) is not bool
+            or type(value["bounded"]) is not bool):
+        raise TaskGraphError("invalid registered occupancy footprint membership")
+    for item in [value, *value["members"].values()]:
+        if item is not value:
+            dispatch._object(item, {"paths", "locks"}, "registered task footprint")
+        paths = item["external_paths" if item is value else "paths"]
+        locks = item["external_locks" if item is value else "locks"]
+        if not isinstance(paths, list) or not isinstance(locks, list):
+            raise TaskGraphError("invalid registered occupancy footprint lists")
+        for path in paths:
+            safe_relative_path(path, "registered occupancy path")
+        for lock in locks:
+            checked_text(lock, "registered semantic lock", 512)
 
 
 def _initialize_index(root: Path, file: Path, pools: int, data: dict) -> bool:
@@ -374,7 +424,7 @@ def batch_report_storage(root: Path, pm_id: str, request_id: str, *, prepare: bo
         yield file if durable else None, index["records"], scope, reports
 
 
-def inventories(root: Path):
+def inventories(root: Path, *, issues: list | None = None, pm_key: str | None = None):
     """读取原子索引清单；持久槽覆盖旧槽，其他 PM 的旧登记继续受保护。"""
     durable = {}
     project = project_pool(root)
@@ -387,22 +437,41 @@ def inventories(root: Path):
                 pools = stack.enter_context(open_directory())
             except FileNotFoundError:
                 continue
-            for key in os.listdir(pools):
+            except (ValueError, OSError) as exc:
+                if issues is None:
+                    raise
+                issues.append({"record": str(directory), "reason": "unreadable_pool_index",
+                               "diagnostic": str(exc), "next_action": "verify_registered_scope"})
+                continue
+            for key in sorted(os.listdir(pools)):
                 if key == ".admission" and directory == project:
                     continue
-                if not PM_SLOT_RE.fullmatch(key):
-                    raise TaskGraphError("invalid task pool slot")
-                file = directory / key / "index.json"
-                if directory != project and key in durable:
-                    _verify_legacy_index(file, durable[key])
+                if pm_key is not None and key != pm_key:
                     continue
-                with records._scratch_directory(key, parent=pools) as slot:
-                    require_private_directory(slot)
-                    data = _required_index(file, index_scope(root, key), legacy=directory != project)
-                    if directory == project:
-                        _verify_legacy_index(legacy_index(root, key), data)
-                        durable[key] = data
-                    yield data
+                file = directory / key / "index.json"
+                if not PM_SLOT_RE.fullmatch(key):
+                    if issues is None:
+                        raise TaskGraphError("invalid task pool slot")
+                    issues.append({"record": str(file), "reason": "unreadable_pool_index",
+                                   "diagnostic": "invalid task pool slot", "next_action": "verify_registered_scope"})
+                    continue
+                try:
+                    if directory != project and key in durable:
+                        _verify_legacy_index(file, durable[key])
+                        continue
+                    with records._scratch_directory(key, parent=pools) as slot:
+                        require_private_directory(slot)
+                        data = _required_index(file, index_scope(root, key), legacy=directory != project)
+                        if directory == project:
+                            _verify_legacy_index(legacy_index(root, key), data)
+                            durable[key] = data
+                except (ValueError, OSError, RecursionError) as exc:
+                    if issues is None:
+                        raise
+                    issues.append({"pm": key, "record": str(file), "reason": "unreadable_pool_index",
+                                   "diagnostic": str(exc), "next_action": "verify_registered_scope"})
+                    continue
+                yield data
 
 
 def registered_inventory(root: Path, *, exclusive_request: tuple[str, str] | None = None) -> dict[Path, set[str]]:

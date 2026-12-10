@@ -85,6 +85,14 @@ investigation are not code-review methods.
 
 Read the complete current Task Pack. Independently identify required rules and evidence from acceptance criteria, every pinned changed path, its affected callers and declared audit surfaces. Start with `rule_ids`, `sections_or_queries` and existing indexes, and check for applicable rules the pack omitted. Bind identity and authority using “Inputs” and “Current pack and scope” in the [input contract](references/inputs.md). Check pinned scope, verification and rules under “Scope, source and verification” and “Independent standards coverage” in [implementation acceptance](references/implementation-acceptance.md). Expand other sections when their conditions apply.
 
+Use [standards candidates](../xy-workflow/references/runtime-records.md#qa-standards-preflight)
+to locate rules in their current sources. Decide applicability from the actual reviewed files and
+required gates. Check any reused [verification run](../xy-workflow/references/runtime-records.md#verification-runner)
+against the current scope and environment. When inputs are only partially declared, independently
+verify remaining dependencies and diagnostics. After deciding findings and the result, provide
+accepted run references to `compose` with the explicit path and rule groups. The PM still settles
+the saved receipt with the same Reviewer's native completion.
+
 | Question under review | Evidence source |
 | --- | --- |
 | Behavior, error handling, build or regression | Actual diff, callers, original Writer commands and complete log references. Locate the original rules through the [engineering standards entry](../xy-code-standards/SKILL.md#read-only-review-and-evidence) |

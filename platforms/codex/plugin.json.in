@@ -4,5 +4,6 @@
   "description": "Repository-driven Light and Full workflows with native delegation and independent QA.",
   "author": {"name": "Agent Workflow"},
   "skills": "./skills/",
-  "hooks": "./hooks/hooks.json"
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json"
 }

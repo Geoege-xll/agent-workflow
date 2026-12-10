@@ -538,6 +538,25 @@ def _update_active_locks(payload: dict, result: dict) -> None:
         result[key] = sorted((set(payload.get(key, [])) - previous) | current)
 
 
+def preview_replan(payload, patch, root, validate, *, record_sha, original_path):
+    """预检通过才返回可提交补丁；复用 update 的整图校验，完全不进入发布路径。"""
+    if not isinstance(patch, dict) or set(patch) != {"replan"} or "task" in payload:
+        raise TaskGraphError("update --dry-run requires an exclusive replan on the authoritative Full graph")
+    from lib.harness.feedback.replan import prepare_preview
+
+    prepared, diagnostics = prepare_preview(payload, patch["replan"], root)
+    report = {"status": "blocked", "sha256": record_sha, "diagnostics": diagnostics}
+    if any(item["status"] == "error" for item in diagnostics):
+        return report
+    normalized = {"replan": prepared}
+    try:
+        update(payload, normalized, root, validate, record_sha=record_sha, original_path=original_path)
+    except TaskGraphError as exc:
+        diagnostics.append({"field": "replan", "status": "error", "message": str(exc)})
+        return report
+    return {**report, "status": "validated", "patch": normalized}
+
+
 def update(payload: dict[str, Any], patch: Any, root: Path | None,
            validate: Callable[[str, dict[str, Any]], dict[str, Any]], *,
            record_sha: str | None = None, original_path: Path | None = None) -> dict[str, Any]:

@@ -5,9 +5,12 @@ from __future__ import annotations
 import copy
 from pathlib import PurePosixPath
 
-from lib.harness.dispatch.continuation import validate_new_alias
+from lib.documents.standard_paths import builtin_source_path
+from lib.harness.dispatch.continuation import new_responsibility_alias, validate_new_alias
 from lib.hosts.dispatch_contract import AGY_TASK_PACK_PROMPT, AGY_TASK_PACK_REFERENCE
+from lib.harness.task_graph.fields import safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.standards import resolve_standards_contract, validate_standards_access
 from lib.harness.task_graph.task_intent import PENDING, REVISION_FIELDS, record_revision, validate_writer_handoff
 
 
@@ -18,10 +21,7 @@ def _ids(value, label):
     return value
 
 
-def correct_plan(graph, correction):
-    """只修改 update 私有副本。外层复用完整图、QA 范围失效处理及原记录 CAS。"""
-    from lib.harness.task_graph.initialize import TASK_FIELDS
-
+def _correction_inputs(graph, correction):
     if not isinstance(correction, dict) or set(correction) - {"request_id", "source", "add_writers", "change_writers"}:
         raise TaskGraphError("replan requires request_id, source and explicit Writer changes")
     request = correction.get("request_id")
@@ -35,6 +35,120 @@ def correct_plan(graph, correction):
     changes = correction.get("change_writers", {})
     if not isinstance(additions, list) or not isinstance(changes, dict) or not (additions or changes):
         raise TaskGraphError("replan requires add_writers or change_writers")
+    return request, source, original, additions, changes
+
+
+def _selected_access(task, selection, contract, root, adapters):
+    from lib.harness.task_graph.initialize import _selected_leaf_documents, adapter_docs
+    from lib.harness.task_graph.records import document_digest
+
+    if "controlled_document_access" in task:
+        raise TaskGraphError("use either selected_standards or controlled_document_access")
+    if len(adapters) != 1:
+        raise TaskGraphError("selected_standards requires an unambiguous adapter in the original request")
+    adapter, = adapters
+    docs, _ = adapter_docs(root, adapter)
+    if (docs["standards"] != contract["index_path"] or docs["standards_root"].rstrip("/") != contract["root"]):
+        raise TaskGraphError("project adapter does not match the frozen standards index and root")
+
+    leaves = {path: {**leaf, "rule_ids": list(leaf["rule_ids"])}
+              for path, leaf in contract["leaves"].items()}
+    documents = _selected_leaf_documents(selection, leaves, "selected_standards")
+    if contract["index_fingerprint"] is not None:
+        documents.insert(0, {"path": contract["index_path"], "mode": "full",
+                             "reason": "Check the project standards index for applicable leaves and exceptions.",
+                             "sections_or_queries": [], "rule_ids": [],
+                             "content_fingerprint": contract["index_fingerprint"]})
+    else:
+        index_path = root / contract["index_path"]
+        if index_path.exists() or index_path.is_symlink():
+            raise TaskGraphError("project standards index appeared after its absence was frozen")
+    paths = _ids(task.get("owned_paths"), "new Writer owned_paths")
+    for document in documents:
+        # 内置叶摘要已由 resolve_standards_contract 按当前包校验；项目叶在实际项目读回。
+        if (builtin_source_path(document["path"]) is None
+                and document_digest(root, document["path"]) != document["content_fingerprint"]):
+            raise TaskGraphError(f"frozen standards fingerprint is stale: {document['path']}")
+        # 适用范围来自此批补丁明确列出的所有权，不沿用兄弟 Writer 的覆盖，也不自动选叶。
+        document["applies_to"] = list(paths)
+    return {"adapter": adapter, "documents": documents}
+
+
+def prepare_preview(graph, correction, root):
+    """整理可确定字段，分别校验新增 Writer 的身份、请求级 QA 及显式规范选择。"""
+    prepared = copy.deepcopy(correction)
+    request, _, original, additions, _ = _correction_inputs(graph, prepared)
+    contract = resolve_standards_contract(graph)
+    adapters = {task["controlled_document_access"]["adapter"] for task in original.values()
+                if task["request_id"] == request and task["task_type"] == "writer"}
+    reserved = {task["agent_alias"] for task in original.values()} | {
+        item["agent_alias"] for item in additions
+        if isinstance(item, dict) and isinstance(item.get("agent_alias"), str)}
+    diagnostics = []
+
+    for offset, task in enumerate(additions):
+        index = len(original) + offset
+        label = f"add_writers[{offset}]"
+        if not isinstance(task, dict):
+            diagnostics.append({"task": label, "field": "writer", "status": "error", "message": "expected an object"})
+            continue
+        task_id = task.get("id")
+        if isinstance(task_id, str) and task_id.strip():
+            label = task_id
+
+        def report(field, status, message):
+            diagnostics.append({"task": label, "field": field, "status": status, "message": message})
+
+        # 显式身份和任何冲突都交回 PM；只在已有别名规则能给出未占用默认值时补缺。
+        if "agent_alias" not in task and all(isinstance(task.get(field), str) for field in ("module", "role")):
+            alias = new_responsibility_alias(task["module"], task["role"])
+            if alias not in reserved:
+                reserved.add(alias)
+                task["agent_alias"] = alias
+        try:
+            # 原身份校验会遍历 owned_paths，先按同一列表形状约束任意草稿输入。
+            _ids(task.get("owned_paths"), "new Writer owned_paths")
+            for path in task["owned_paths"]:
+                safe_relative_path(path, "new Writer owned_paths")
+            validate_new_alias(task)
+        except TaskGraphError as exc:
+            report("agent_alias" if "agent_alias" in str(exc) else "identity", "error", str(exc))
+        else:
+            if "agent_alias" not in correction["add_writers"][offset]:
+                report("agent_alias", "normalized", task["agent_alias"])
+
+        if "qa_scope" not in task:
+            task["qa_scope"] = "request"
+            report("qa_scope", "normalized", "request")
+        elif task["qa_scope"] != "request":
+            report("qa_scope", "error", "Full Writer qa_scope must be 'request'")
+
+        try:
+            audit = string_list(task.get("audit_surfaces", []), "audit_surfaces")
+        except TaskGraphError as exc:
+            report("audit_surfaces", "error", str(exc))
+            # 只在诊断副本提供固定验收面，避免其错误掩盖独立的规范缺项。
+            audit = []
+        else:
+            if "standards-conformance" not in audit:
+                report("audit_surfaces", "normalized", "added standards-conformance")
+        task["audit_surfaces"] = list(audit) if "standards-conformance" in audit else [*audit, "standards-conformance"]
+
+        try:
+            if "selected_standards" in task:
+                task["controlled_document_access"] = _selected_access(
+                    task, task.pop("selected_standards"), contract, root, adapters)
+            validate_standards_access(task, index, contract)
+        except (OSError, ValueError, TypeError) as exc:
+            report("controlled_document_access", "error", str(exc))
+    return prepared, diagnostics
+
+
+def correct_plan(graph, correction):
+    """只修改 update 私有副本。外层复用完整图、QA 范围失效处理及原记录 CAS。"""
+    from lib.harness.task_graph.initialize import TASK_FIELDS
+
+    request, source, original, additions, changes = _correction_inputs(graph, correction)
 
     indexed = original.copy()
     allowed = (TASK_FIELDS - {"selected_standards"}) | {

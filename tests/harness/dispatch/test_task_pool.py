@@ -113,6 +113,143 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(code, result.returncode, result.stderr or result.stdout)
         return json.loads(result.stdout if code == 0 else result.stderr)
 
+    def test_native_message_disposition_is_recoverable_without_replaying_work(self):
+        original = self.record("intake")
+        target = ["--record", str(original), "--request-id", original.stem, "--task-id", original.stem]
+
+        def intake(message, decision, sha=None, expect=0):
+            return self.call(["record-intake", *target, "--expect-sha256", sha or self.sha(original),
+                              "--message", message, "--disposition", decision], expect=expect)
+
+        first_sha = self.sha(original)
+        register = ["register", *target, "--expect-sha256", first_sha, "--message", "native:message-1"]
+        first = self.call(register)
+        self.assertEqual(("registered", "register"), (first["status"], first["disposition"]["disposition"]))
+        self.assertEqual("replayed", self.call(register)["status"])
+        self.assertEqual("replayed", intake("native:message-1", "register")["status"])
+        duplicate = self.record("duplicate", path="src/duplicate")
+        rejected = self.call(["register", "--record", str(duplicate), "--request-id", duplicate.stem,
+                              "--task-id", duplicate.stem, "--expect-sha256", self.sha(duplicate),
+                              "--message", "native:message-1"], pm="codex:new-pm", expect=2)
+        self.assertIn("different recorded disposition", rejected["error"])
+        claim = self.claim(original)
+        receipt = self.work / "intake-claim.json"
+        self.write(receipt, claim)
+        self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "native-intake-child"])
+        self.assertEqual("replayed", intake("native:message-1", "register", first_sha)["status"])
+        self.assertEqual("replayed", self.call(register)["status"])
+
+        def revise(message, goal):
+            return self.graph_call("update", "--input", str(original), "--expect-sha256", self.sha(original),
+                                   "--patch", "-", patch={"tasks": {original.stem: {"revise": {
+                                       "source": message, "message": message, "set": {"goal": goal}}}}})
+
+        amend = revise("native:message-2", "扩围既有实现")
+        self.assertEqual("recorded", intake("native:message-2", "revise", amend["sha256"])["status"])
+        child = {"host": "codex", "agent_id": "native-intake-child"}
+        acknowledgment = {"revision": 1, "agent_ref": child, "delivery_source": "native:delivery",
+                          "ack_source": "native:ack"}
+        self.graph_call("update", "--input", str(original), "--expect-sha256", self.sha(original), "--patch", "-",
+                        patch={"tasks": {original.stem: {"ack_revision": acknowledgment}}})
+        next_revision = revise("native:message-3", "进一步明确实现")
+        before = original.read_bytes()
+        self.assertFalse(revise("native:message-2", "扩围既有实现")["updated"])
+        self.assertEqual(before, original.read_bytes())
+        self.assertEqual(2, intake("native:message-3", "revise", next_revision["sha256"])["disposition"]["revision"])
+        self.assertEqual("recorded", intake("native:message-4", "status")["status"])
+        self.assertEqual("replayed", intake("native:message-4", "status")["status"])
+        self.assertIn("different recorded disposition", intake("native:message-4", "register", expect=2)["error"])
+        task = json.loads(original.read_bytes())["task"]
+        self.assertEqual((2, child), (task["task_revision"], task["agent_ref"]))
+        self.assertEqual(acknowledgment, task["revision_history"][0]["ack"])
+        rejected = self.graph_call("update", "--input", str(original), "--expect-sha256", self.sha(original),
+                                   "--patch", "-", code=2, patch={"tasks": {original.stem: {
+                                       "set": {"state": "BUILD_VERIFIED"},
+                                       "revision_result": {"revision": 1, "agent_ref": child, "source": "native:old"}}}})
+        self.assertIn("acknowledgment", rejected["error"])
+        diagnostic = self.call(["recovery-diagnostics"])
+        self.assertEqual(4, len(diagnostic["intake"]))
+        self.assertEqual(1, len(diagnostic["records"]))
+        self.assertEqual(before, original.read_bytes())
+
+    def test_recovery_diagnostics_retains_bounded_unknown_and_settled_history(self):
+        settled = self.record("settled")
+        self.reg(settled)
+        self.graph_call("update", "--input", str(settled), "--expect-sha256", self.sha(settled), "--patch", "-",
+                        patch={"tasks": {settled.stem: {"withdraw": {"reason": "explicitly withdrawn"}}}})
+        old = self.record("unknown", path="src/occupied")
+        self.reg(old)
+        self.assertEqual("claimed", self.claim(old)["status"])
+        conflict = self.record("conflict", path="src/occupied/child")
+        independent = self.record("independent", path="src/independent")
+        for path in (conflict, independent):
+            self.reg(path)
+        self.assertEqual("recovered", self.call(["recover"])["status"])
+        settled.unlink()
+        old.unlink()
+        index = next(self.state.glob("projects/*/*/index.json"))
+        retained = index.read_bytes()
+        diagnostics = self.call(["recovery-diagnostics", "--all-pms"])
+        self.assertEqual([(str(settled), "settled_unreadable")],
+                         [(row["record"], row["reason"]) for row in diagnostics["historical_errors"]])
+        self.assertEqual([(str(old), "bounded")],
+                         [(row["record"], row["occupancy_scope"]) for row in diagnostics["blockers"]])
+        self.assertEqual(retained, index.read_bytes())
+        self.capacity = ["--configured-subagents", "3", "--configured-writers", "2",
+                         "--host-available-subagents", "3"]
+        view = self.call(["view", *self.capacity])
+        self.assertEqual([str(independent)], [row["record"] for row in view["admission"]["candidates"]])
+        self.assertEqual("claimed", self.claim(independent)["status"])
+        self.assertIn("verified independent scope", self.claim(conflict, expect=2)["error"])
+        damaged = json.loads(index.read_bytes())
+        del damaged["records"][str(old)]["footprint"]  # Model a v1 pre-envelope registration.
+        self.write(index, damaged)
+        self.assertEqual("unbounded", self.call(["recovery-diagnostics"])["blockers"][0]["occupancy_scope"])
+        self.assertIsNone(self.call(["view", *self.capacity])["admission"])
+
+    def test_cross_pm_claim_register_rejects_conflict_before_original_preservation(self):
+        old = self.record("old", request="owned-request", path="src/old")
+        self.reg(old)
+        index = next(self.state.glob("projects/*/*/index.json"))
+        saved_index, saved_old = index.read_bytes(), old.read_bytes()
+        fresh = self.record("new", request="owned-request", path="src/new")
+        slot = Path(self.graph_call("scratch", "--request-id", "owned-request")["scratch_dir"])
+        dest = slot / fresh.name
+        fresh.rename(dest)
+        initial = dest.read_bytes()
+        denied = self.call(["claim", "--register", "--record", str(dest), "--request-id", "owned-request",
+                            "--task-id", "new", "--expect-sha256", self.sha(dest), *self.capacity],
+                           pm="codex:other", expect=2)
+        self.assertIn("request ownership overlaps another PM pool", denied["error"])
+        self.assertEqual(initial, dest.read_bytes())
+        self.assertEqual(saved_index, index.read_bytes())
+        self.assertEqual(saved_old, old.read_bytes())
+        self.assertEqual([index], list(self.state.glob("projects/*/*/index.json")))
+
+    def test_first_intake_recovers_after_atomic_registration_publication_interruption(self):
+        original = self.record("interrupted-intake")
+        slot = Path(self.graph_call("scratch", "--request-id", original.stem)["scratch_dir"])
+        dest = slot / original.name
+        original.rename(dest)
+        body = dest.read_bytes()
+        sha = self.sha(dest)
+        target = {"record": str(dest), "request_id": dest.stem, "task_id": dest.stem}
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with mock.patch.object(task_pool, "_save", side_effect=OSError("interrupted index publication")):
+                with self.assertRaisesRegex(OSError, "interrupted index publication"):
+                    task_pool.register(self.root, self.pm, str(dest), sha, None,
+                                       message="native:first-intake", intake_target=target)
+        missing = self.call(["recovery-diagnostics"])
+        self.assertEqual(([], []), (missing["records"], missing["intake"]))
+        command = ["register", "--record", str(dest), "--request-id", dest.stem,
+                   "--task-id", dest.stem, "--expect-sha256", sha, "--message", "native:first-intake"]
+        published = self.call(command)
+        self.assertEqual("registered", published["status"])
+        self.assertEqual(body, Path(published["storage_path"]).read_bytes())
+        self.assertEqual("replayed", self.call(command)["status"])
+        recovered = self.call(["recovery-diagnostics"])
+        self.assertEqual((1, 1), (len(recovered["records"]), len(recovered["intake"])))
+
     def test_registered_history_reserves_resources_and_allows_current_claim_and_bind(self):
         old = self.record("old-running", state="RUNNING", level="Full", path="src/occupied")
         historic = self.record("old-pending", level="Full", path="src/old-pending")

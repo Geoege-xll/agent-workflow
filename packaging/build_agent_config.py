@@ -87,8 +87,10 @@ bash <解压根>/scripts/agent_config.sh candidate trial-close --transaction <�
 刷新或服务变化后须用原独立命令重新打开，不自动保存未提交草稿。
 插件使用的 open/status/doctor 返回脱敏 JSON；status/doctor 不安装、不启动服务或浏览器。
 open 的浏览器失败会保留 ready 服务及权限为 0600 的私有 HTML 打开入口。
-serve 可前台运行并使用 --port 0 和 --idle-timeout 1800；mcp 是手动选择的 stdio 子命令，
-不注册到宿主、不作为网页或工作流运行前置。脚本查询与网页保存调用同一业务核心。
+serve 可前台运行并使用 --port 0 和 --idle-timeout 1800；手动 mcp 入口保留既有查询与
+控制台合同。宿主插件可以用其固定启动器打开经校验组件的 mcp --plugin-ui 模式，
+由宿主能力决定使用内嵌编辑器或原生表单。独立包不会自行注册宿主入口；网页及工作流
+可以独立运行。脚本查询、内嵌设置与网页保存调用同一业务核心。
 尚未提供跨进程 preview/apply 脚本；网页预览在服务端保留同一确认计划。
 
 测试或明确选择其他配置根时使用 --home <绝对目录> --data-dir <独立临时状态目录>；
@@ -223,7 +225,7 @@ def payload(source: Path):
         files[relative] = body
     # 网页的连接生命周期和原生定义视图已拆成独立脚本；精确列入发行闭包，
     # 避免源码服务正常、解压后的页面却因脚本缺失而无法恢复连接或编辑真实定义。
-    for name in ("index.html", "console.js", "console.css", "connection.js", "native-definitions.js"):
+    for name in ("index.html", "console.js", "console.css", "connection.js", "native-definitions.js", "mcp-connection.js"):
         relative = "native_config/web/" + name
         files[relative] = read_source(source, relative)
     # 两产品读取同一份物理主题；独立包只显式复制这两个静态文件，不能递归夹入

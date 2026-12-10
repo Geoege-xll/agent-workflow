@@ -8,10 +8,12 @@
 </head>
 <body class="sg-page sg-scope">
 <main class="page">
+  <div id="embedded-startup" hidden><p id="embedded-status" class="feedback" role="status" aria-atomic="true"></p><button id="embedded-retry" class="secondary" type="button" hidden>重新连接</button></div>
   <section class="workspace sg-panel" aria-label="Agent 配置工作台">
     <!-- 顶部上下文入口只负责选择平台、范围与已有项目；配置权限仍由真实接口判定。 -->
     <header class="chrome"><h1>Agent Workflow<span class="sr-only">配置工作台</span></h1>
       <div class="contexts">
+        <span id="embedded-host" hidden></span>
         <details id="platform-menu" class="context-dropdown"><summary id="platform-switch"><span id="current-platform">Codex</span><span class="context-chevron" aria-hidden="true"></span></summary>
           <div class="sg-popover context-menu"><p class="menu-caption">平台</p><div class="platform-tabs" role="tablist" aria-label="选择平台" aria-orientation="vertical">
             <button id="tab-codex" type="button" class="sg-quiet" role="tab" aria-selected="true" aria-controls="config-panel" tabindex="0" data-host="codex">Codex</button>
@@ -81,7 +83,7 @@
     <button id="choice-custom" class="choice-custom" type="button" hidden>使用自定义模型 ID</button><p id="choice-help" class="choice-help">↑ ↓ 选择 · Enter 确认 · Esc 取消</p>
   </div>
   <dialog id="preview-dialog" class="dialog preview-dialog sg-popover" aria-labelledby="preview-title" aria-describedby="preview-effect">
-    <header class="dialog-header"><h2 id="preview-title" tabindex="-1" autofocus>确认配置更改</h2><button id="close-preview" class="secondary" type="button">关闭</button></header>
+    <header class="dialog-header"><h2 id="preview-title" tabindex="-1">确认配置更改</h2><button id="close-preview" class="secondary" type="button">关闭</button></header>
     <section id="preview-body" class="preview-body" tabindex="0" aria-label="预览与保存明细">
       <p id="preview-location" class="help"></p>
       <p id="apply-feedback" role="status" aria-atomic="true" class="feedback" hidden></p>

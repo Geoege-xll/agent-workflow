@@ -14,7 +14,7 @@ from lib.documents.standard_paths import (
 from lib.documents.validate_project_docs import (
     STANDARD_RULE_RE, builtin_standard_rule_catalog, validate_rule_definitions,
 )
-from lib.runtime.plugin_resources import PLUGIN_ENV, read_source
+from lib.runtime.plugin_resources import PLUGIN_ENV, read_builtin_source, read_source
 from lib.runtime.safe_text import read_file
 
 from .fields import (
@@ -64,6 +64,9 @@ PACK_ROOT = Path(__file__).resolve().parents[3]
 _REGISTERED_BUILTIN_HISTORY = {
     ("platforms/shared/skills/xy-code-standards/references/rules.md",
      "c1f00aa29c8395a376463e7c1ca940b70b7d511b663103d05201557404909e25"),
+    # 3e9b41516603b0b3e066ad666199ab85b2aa9886 的原组件规范字节。
+    ("platforms/shared/skills/xy-ui-design/references/components-rules.md",
+     "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"),
 }
 
 
@@ -76,6 +79,49 @@ def _stable_id_list(value: Any, label: str) -> tuple[str, ...]:
     if len(set(values)) != len(values):
         raise TaskGraphError(f"{label} must not contain duplicates")
     return values
+
+
+def verify_known_qa_standards(pack: dict, applicable: Any, root: Path) -> None:
+    """Check explicitly applicable sources and rule IDs against the exact prospective QA pack."""
+    contract = pack["standards_contract"]
+    if not isinstance(applicable, list) or not applicable:
+        raise TaskGraphError("QA standards preflight requires a non-empty list of applicable leaves")
+    index = read_file(root / contract["index_path"])
+    if (hashlib.sha256(index).hexdigest() if index is not None else None) != contract["index_fingerprint"]:
+        raise TaskGraphError("prospective QA standards index is stale: " + contract["index_path"])
+    leaves = {builtin_source_path(leaf["path"]) or leaf["path"]: leaf for leaf in contract["leaves"]}
+    seen = set()
+    for entry in applicable:
+        if not isinstance(entry, dict) or set(entry) != STANDARD_LEAF_FIELDS - {"domain"}:
+            raise TaskGraphError("each applicable QA leaf requires path, content_fingerprint and rule_ids")
+        relative = safe_relative_path(entry["path"], "applicable QA standards source")
+        if not canonical_standard_source_path(relative, contract["root"]):
+            raise TaskGraphError(f"invalid applicable QA standards source: {relative}")
+        builtin = builtin_source_path(relative)
+        name = builtin or relative
+        if name in seen:
+            raise TaskGraphError(f"duplicate applicable QA standards source: {relative}")
+        seen.add(name)
+        rule_ids = _stable_id_list(entry["rule_ids"], f"applicable QA standards rules: {relative}")
+        if not rule_ids:
+            raise TaskGraphError(f"applicable QA standards source requires an explicit rule: {relative}")
+        frozen = leaves.get(name)
+        if frozen is None:
+            raise TaskGraphError(f"prospective QA pack omits applicable standards source: {relative}")
+        fingerprint = entry["content_fingerprint"]
+        body = (read_builtin_source(builtin) if builtin and PLUGIN_ENV in os.environ
+                else read_file(PACK_ROOT / builtin if builtin else root / relative))
+        if body is None or fingerprint != frozen["content_fingerprint"] or hashlib.sha256(body).hexdigest() != fingerprint:
+            raise TaskGraphError(f"prospective QA standards source is stale: {relative}")
+        source_errors: list[str] = []
+        text = body.decode("utf-8")
+        validate_rule_definitions(text, relative, source_errors)
+        if source_errors:
+            raise TaskGraphError(f"invalid applicable QA standards rules in {relative}: " + "; ".join(source_errors))
+        source_rules = {rule_id for rule_id, _ in STANDARD_RULE_RE.findall(text)}
+        missing = sorted(set(rule_ids) - (set(frozen["rule_ids"]) & source_rules))
+        if missing:
+            raise TaskGraphError(f"prospective QA pack omits applicable standards rules in {relative}: {', '.join(missing)}")
 
 
 def historical_builtin_catalog(payload: dict, sources: dict[str, bytes], *,
