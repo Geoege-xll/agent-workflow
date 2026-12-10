@@ -12,6 +12,7 @@ import threading
 import unittest
 
 from native_config.adapters import invocation
+from native_config.mcp_view import render_model_settings
 from native_config.server import ConsoleServer
 
 
@@ -31,6 +32,23 @@ class PageParser(HTMLParser):
 
 
 class ConsoleEntryTest(unittest.TestCase):
+    def test_mcp_resource_inlines_the_shared_production_editor(self):
+        document = render_model_settings()
+        embedded = PageParser()
+        embedded.feed(document)
+        browser = PageParser()
+        browser.feed((WEB / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual([item for item in embedded.elements if "id" in item[1]],
+                         [item for item in browser.elements if "id" in item[1]])
+        self.assertTrue(any(tag == "body" and attrs.get("data-transport") == "mcp"
+                            for tag, attrs in embedded.elements))
+        self.assertEqual(sum(tag == "style" for tag, _ in embedded.elements), 2)
+        self.assertEqual(sum(tag == "script" for tag, _ in embedded.elements), 4)
+        self.assertFalse(any(tag == "link" or "src" in attrs for tag, attrs in embedded.elements))
+        self.assertLess(document.index("</main>"), document.index("<script>"))
+        self.assertTrue(all((WEB / name).read_text(encoding="utf-8") in document for name in
+                            ("connection.js", "mcp-connection.js", "native-definitions.js", "console.js")))
+
     def test_self_hosted_entry_has_accessible_forms_and_real_static_routes(self):
         page = PageParser()
         page.feed((WEB / "index.html").read_text(encoding="utf-8"))
@@ -528,6 +546,87 @@ const published = await unavailable.apply('saved-without-context');
 assert.equal(published.saved,true);
 assert.equal(published.context_unavailable,true);
 assert.equal(published.results[0].status,'saved');
+""")
+
+    def test_mcp_bridge_bounds_origin_and_maps_existing_model_contracts(self):
+        self.run_javascript(r"""
+globalThis.ConsoleConnection = require('./native_config/web/connection.js');
+const {McpConnection} = require('./native_config/web/mcp-connection.js');
+const view = new EventTarget(), sent = [];
+const hostOrigin = 'https://native-settings.test';
+view.parent = {postMessage: (data, origin) => sent.push({data, origin})};
+const dispatch = (message, source = view.parent, origin = hostOrigin) => {
+  const event = new Event('message');
+  Object.assign(event, {source, origin, data:{jsonrpc:'2.0', ...message}});
+  view.dispatchEvent(event);
+};
+const reply = result => dispatch({id:sent.at(-1).data.id, result});
+const bridge = new McpConnection(view, 200);
+const started = bridge.start();
+assert.equal(sent[0].data.method, 'ui/initialize');
+assert.equal(sent[0].data.params.protocolVersion, '2026-01-26');
+assert.equal(sent[0].origin, '*');
+const initialized = {id:sent[0].data.id, result:{protocolVersion:'2026-01-26',hostCapabilities:{serverTools:{}},hostInfo:{name:'host',version:'1'}}};
+dispatch(initialized, {});
+assert.equal(bridge.ready, false);
+dispatch(initialized);
+await started;
+assert.equal(sent.at(-1).data.method, 'ui/notifications/initialized');
+assert.equal(sent.at(-1).origin, hostOrigin);
+
+const api = new ModelApi('', () => assert.fail('MCP Apps must never use browser HTTP'));
+api.mcp = bridge;
+const project = {...context(), scope:'project', project:'/bound/project'};
+const initial = api.context();
+assert.deepEqual(sent.at(-1).data.params, {name:'model_settings_context',arguments:{}});
+dispatch({id:sent.at(-1).data.id, result:{structuredContent:context()}}, view.parent, 'https://wrong.test');
+reply({structuredContent:project});
+assert.deepEqual(await initial, project);
+const invalid = api.context(project);
+assert.deepEqual(sent.at(-1).data.params.arguments, {scope:'project'});
+reply({structuredContent:{...project,project:'/another/project'}});
+await assert.rejects(invalid, error => error.code === 'invalid_response');
+const abort = new AbortController();
+const superseded = api.catalog(project, abort.signal);
+assert.deepEqual(sent.at(-1).data.params, {name:'model_settings_catalog',arguments:{scope:'project'}});
+const cancelledId = sent.at(-1).data.id;
+abort.abort();
+await assert.rejects(superseded, error => error.code === 'cancelled');
+
+const edits = {'opaque:a':{model:null, effort:'high'}};
+const preview = api.preview(project, 'rev-1', edits, false);
+assert.deepEqual(sent.at(-1).data.params, {name:'model_settings_preview',arguments:{scope:'project',revision:'rev-1',edits}});
+dispatch({id:cancelledId,result:{structuredContent:{models:[]}}});
+reply({structuredContent:{preview_id:'opaque-plan', changes:[], warnings:[], effect:{runtime_verified:false}}});
+assert.equal((await preview).preview_id, 'opaque-plan');
+const preferences = api.previewPreferences(project, 'rev-1', {'*':{model:'saved/new'}}, false);
+assert.deepEqual(sent.at(-1).data.params.arguments, {scope:'project',revision:'rev-1',dispatch_preferences:{edits:{'*':{model:'saved/new'}}}});
+reply({structuredContent:{preview_id:'preferences-plan',changes:[],warnings:[],effect:{kind:'dispatch_preferences',runtime_verified:false}}});
+assert.equal((await preferences).preview_id, 'preferences-plan');
+const count = sent.length;
+await assert.rejects(api.preview(project, 'rev-1', {}, true), error => error.code === 'invalid_input');
+await assert.rejects(api.previewActivation(project, 'rev-1', 'disabled'), error => error.code === 'invalid_input');
+assert.equal(sent.length, count, 'Preview, including cancel, cannot submit or call management tools');
+
+const successful = api.apply('opaque-plan', project);
+assert.deepEqual(sent.at(-1).data.params, {name:'model_settings_apply',arguments:{preview_id:'opaque-plan'}});
+reply({structuredContent:{saved:true,effect:{saved:true,runtime_verified:false},context:{...project,revision:'rev-2'}}});
+assert.equal((await successful).context.revision, 'rev-2');
+const partial = api.apply('opaque-partial-plan', project);
+reply({isError:true,structuredContent:{saved:false,partial_failure:true,effect:{saved:false,runtime_verified:false},
+  error:{code:'partial_failure',message:'保存不完整'},results:[{role:'opaque:a',status:'rollback_conflict'}]}});
+await assert.rejects(partial, error => error.code === 'partial_failure' && error.receipt.results[0].status === 'rollback_conflict');
+const saveFailed = api.apply('opaque-recovery-plan', project);
+reply({isError:true,structuredContent:{saved:false,partial_failure:false,published:false,namespace_touched:true,
+  effect:{saved:false,pending_reload:true,runtime_verified:false},error:{code:'save_failed',message:'保存未完成'},
+  recovery:[{role:'opaque:a',target:'/tmp/agent.toml',backup:'/tmp/recovery'}]}});
+await assert.rejects(saveFailed, error => error.code === 'save_failed' && error.receipt.recovery[0].backup === '/tmp/recovery');
+
+const pending = api.catalog(project);
+dispatch({method:'ui/resource-teardown',id:100});
+await assert.rejects(pending, error => error.code === 'host_unavailable');
+assert.deepEqual(sent.at(-1).data, {jsonrpc:'2.0',id:100,result:{}});
+assert.equal(bridge.ready, false);
 """)
 
     def test_activation_contract_independent_drafts_and_exclusive_preview(self):

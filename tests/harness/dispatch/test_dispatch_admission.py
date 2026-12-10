@@ -766,7 +766,7 @@ class AdmissionTest(unittest.TestCase):
 
 
 
-    def test_actual_plugin_helper_claims_current_record_and_rejects_all_legacy_contexts(self):
+    def test_actual_plugin_helper_views_current_record_and_claim_requires_the_pm_pool(self):
         installed = plugin_fixture(self.workspace)
         path = self.add_record("a")
         manifest = self.workspace / "plugin-manifest.json"
@@ -805,7 +805,23 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(before, path.read_bytes())
         marker.unlink()
         marker.parent.rmdir()
-        claimed = invoke("claim", "--record", str(path), "--request-id", "a", "--task-id", "api")
+        target = ("--record", str(path), "--request-id", "a", "--task-id", "api")
+        rejected = invoke("claim", *target)
+        self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("PM task pool", rejected.stderr)
+        self.assertEqual(before, path.read_bytes())
+
+        pool_state = self.workspace / "pool-state"
+        pool_state.mkdir(mode=0o700)
+        pool = plugin_helper(installed, self.project, "lib/task_pool_cli.py")
+        # 用同一个原件和包走登记池，证明独立入口的拒绝不影响合法领取。
+        claimed = subprocess.run(
+            [*pool, "claim", "--root", str(self.project), "--pm-id", "codex:admission-fixture", *target,
+             "--register", "--expect-sha256", records.digest(before), "--configured-subagents", "4",
+             "--configured-writers", "3", "--host-available-subagents", "4"],
+            cwd=self.project, env={**self.environment, "AWF_TASK_POOL_STATE_HOME": str(pool_state)},
+            text=True, capture_output=True, timeout=60,
+        )
         self.assertEqual(0, claimed.returncode, claimed.stdout + claimed.stderr)
         self.assertEqual("claimed", json.loads(claimed.stdout)["status"])
         self.assertNotIn("runtime_binding", json.loads(path.read_bytes()))
@@ -822,7 +838,8 @@ class AdmissionTest(unittest.TestCase):
         )
         self.assertEqual(2, direct.returncode, direct.stdout + direct.stderr)
         self.assertIn("SHA-256", direct.stderr)
-        print("PLUGIN_ADMISSION: actual packaged view/claim; old bindings rejected; native creation unverified", flush=True)
+        print("PLUGIN_ADMISSION: actual packaged view and pool claim; standalone claim and old bindings rejected; "
+              "native creation unverified", flush=True)
 
     def test_old_binding_never_calls_bridge_or_manager_even_without_plugin_environment(self):
         path = self.add_record("a")

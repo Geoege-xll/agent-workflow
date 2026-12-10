@@ -4,7 +4,7 @@ import unittest
 
 from lib.harness.settlement.batch_reporting import (
     ATTEMPTED, CONFIRMED, PENDING, BatchMember, BatchOutcome, BatchReport, ReportScope,
-    VerifiedDelivery, mark_attempted, new_report, reconcile_delivery,
+    VerifiedDelivery, VerifiedNotSent, mark_attempted, new_report, observe_delivery, reconcile_delivery,
 )
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.records import digest
@@ -116,6 +116,22 @@ class BatchReportingTests(unittest.TestCase):
         self.assertNotIn("native-worker-", body)
         self.assertNotIn("visible-message-id", body)
         self.assertNotIn(self.outcomes[0].evidence_sha256, body)
+
+    def test_host_observation_distinguishes_unsent_unknown_and_mismatched_delivery(self):
+        report = mark_attempted(new_report(self.scope, self.members, self.outcomes))
+        unsent = VerifiedNotSent(report.scope, report.batch_id, report.report_id)
+        self.assertEqual((unsent, None), observe_delivery(report, object(), verify=lambda *_: unsent))
+        self.assertIs(report, reconcile_delivery(report, object(), verify=lambda *_: unsent))
+        self.assertEqual((None, "native_delivery_unverified"), observe_delivery(report, None, verify=lambda *_: None))
+        actual = self.visible_message(report)
+        for wrong in ({"event": "Stop"}, {"event": "child-completed"}, "visible report text",
+                      replace(unsent, report_id=digest(b"old version")),
+                      replace(actual, scope=replace(self.scope, project_sha256=digest(b"wrong project"))),
+                      replace(actual, scope=replace(self.scope, request_id="wrong request")),
+                      replace(actual, report_id=digest(b"old version"))):
+            with self.subTest(proof=wrong):
+                self.assertEqual((None, "native_delivery_evidence_mismatch"),
+                                 observe_delivery(report, wrong, verify=lambda _, evidence: evidence))
 
     def test_resume_rejects_corrupt_identity_state_or_scope(self):
         report = new_report(self.scope, self.members, self.outcomes)

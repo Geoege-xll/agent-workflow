@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import http.client
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 from urllib.parse import urlsplit
@@ -31,6 +33,7 @@ from tests.harness.task_graph.test_task_graph_records import graph
 
 POOL = "lib/task_pool_cli.py"
 GRAPH = "lib/task_graph_cli.py"
+ADMISSION = "lib/dispatch_admission_cli.py"
 FEEDBACK = "lib/documents/prototype_feedback_cli.py"
 PROTOTYPE = "lib/documents/validate_prototype_workspace.py"
 WORKTREE = "lib/delivery/worktree_cli.py"
@@ -78,6 +81,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.env.update(TMPDIR=str(self.workspace), AWF_TASK_POOL_STATE_HOME=str(self.state))
         self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
         self.agy_pm = "antigravity:" + str(uuid4())
+        self.pm_ids = {"antigravity": self.agy_pm, "codex": "codex:main-session", "claude": "claude:main-session"}
 
     def invoke(self, host, helper, *args, value=None, code=0):
         command = plugin_helper(self.plugins[host], self.project, helper)
@@ -86,16 +90,58 @@ class PackagedTaskPoolTest(unittest.TestCase):
             input=json.dumps(value, ensure_ascii=False) if value is not None else None,
             capture_output=True, text=True, timeout=45,
         )
-        self.assertEqual(code, result.returncode, result.stdout + result.stderr)
-        return json.loads(result.stdout if code == 0 else result.stderr)
+        if code is None:
+            self.assertIn(result.returncode, (0, 2), result.stdout + result.stderr)
+        else:
+            self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+        return json.loads(result.stdout if result.returncode == 0 else result.stderr)
 
     def pool(self, host, command, *args, code=0):
         # 新进程只拿到宿主提供的同一 PM 标识，恢复查询不传上轮记录名或任务 ID。
-        pm = self.agy_pm if host == "antigravity" else host + ":main-session"
-        return self.invoke(host, POOL, command, "--root", self.project, "--pm-id", pm,
+        return self.invoke(host, POOL, command, "--root", self.project, "--pm-id", self.pm_ids[host],
                            *args, code=code)
 
-    def register(self, host, request, title, *, light=False, owned=None):
+    def pool_fixture(self, host, *args, native_root=None, code=0, interrupt_publication=False):
+        # 使用实际包的 CLI 及解析器。故意模拟旧领取策略或把原生日志根重定向到测试目录，
+        # 不改物理包和宿主账户，也不提供生产开关。
+        script = """
+import sys
+from pathlib import Path
+plugin, mode, native_root, *args = sys.argv[1:]
+sys.path.insert(0, plugin)
+from lib.harness.dispatch import pool_cli
+if mode == "legacy-claim":
+    from lib.hosts.dispatch_contract import DEFAULT_DISPATCH
+    pool_cli.dispatch_policy = lambda pm_id: DEFAULT_DISPATCH
+elif mode in {"fixture-preferences", "fixture-interrupted-preparation"}:
+    from plugins import dispatch_preferences
+    resolve = dispatch_preferences.resolve_preferences
+    dispatch_preferences.resolve_preferences = lambda host, agent, project: resolve(
+        host, agent, project, home=Path(native_root))
+    if mode == "fixture-interrupted-preparation":
+        from lib.harness.task_graph import records
+        def interrupt_publish(*args, **kwargs):
+            raise OSError("fixture interrupted authoritative publication")
+        records.publish = interrupt_publish
+else:
+    from lib.harness.dispatch import host_events
+    host_events.native._codex_sessions = lambda: Path(native_root)
+    host_events._claude_projects = lambda: Path(native_root)
+raise SystemExit(pool_cli.main(args))
+"""
+        plugin = self.plugins[host]
+        mode = "legacy-claim" if native_root is None else "fixture-native-store"
+        if args[0] == "prepare-writer":
+            mode = "fixture-interrupted-preparation" if interrupt_publication else "fixture-preferences"
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", script, str(plugin), mode,
+             str(native_root or ""), *map(str, args)], cwd=self.project, capture_output=True, text=True, timeout=45,
+            env={**self.env, "AGENT_WORKFLOW_PLUGIN_ROOT": str(plugin)},
+        )
+        self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+        return json.loads(result.stdout if code == 0 else result.stderr)
+
+    def register(self, host, request, title, *, light=False, owned=None, pending_registration=False):
         # 模拟现存未升级的普通 Full 图；Light 复用原任务导出入口生成旧单包形状。
         # 两种原件的 task ID 故意相同，只有标题、请求及实际文件能定位这一次操作。
         path = self.project / (request + ".json")
@@ -112,7 +158,8 @@ class PackagedTaskPoolTest(unittest.TestCase):
             pack["task"]["workflow_level"] = "Light"
             path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
         original = path.read_bytes()
-        self.pool(host, "register", "--record", path, "--expect-sha256", digest(path), "--title", title)
+        if not pending_registration:
+            self.pool(host, "register", "--record", path, "--expect-sha256", digest(path), "--title", title)
         self.assertEqual(original, path.read_bytes())
         return path
 
@@ -122,14 +169,391 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertEqual(1, len(view["tasks"]), view)
         return view["tasks"][0]
 
-    def claim(self, host, row, *, code=0):
-        return self.pool(host, "claim", "--record", row["record"], "--request-id", row["request_id"],
-                         "--task-id", row["task_id"], "--expect-sha256", row["sha256"], *CAPACITY, code=code)
+    def claim(self, host, row, *, code=0, legacy=False):
+        target = ("--record", row["record"], "--request-id", row["request_id"], "--task-id", row["task_id"],
+                  "--expect-sha256", row["sha256"], *CAPACITY)
+        if legacy:
+            return self.pool_fixture(host, "claim", "--root", self.project, "--pm-id", self.pm_ids[host],
+                                     *target, code=code)
+        return self.pool(host, "claim", *target, code=code)
+
+    def creation(self, host, claim, role, *, refusal=False, code=0, native_options=None, marker=None,
+                 startup_acknowledgment=None):
+        pm = self.pm_ids[host]
+        fields = ("--root", self.project, "--pm-id", pm, "--claim-sha256", claim["previous_sha256"],
+                  *(item for key, value in claim["target"].items() for item in ("--" + key.replace("_", "-"), value)))
+        if marker is None:
+            pending = self.invoke(host, POOL, "host-event", "creation", *fields)
+            self.assertEqual("waiting", pending["status"], pending)
+            marker = pending["dispatch_marker"]
+        account_store = self.workspace / (host + "-native")
+        log, rows = self.creation_log(host, account_store, pm.split(":", 1)[1], marker, role, refusal, native_options)
+        if startup_acknowledgment is not None:
+            from tests.harness.dispatch.test_host_events import codex_startup_fixture
+
+            name = json.loads(rows[1]["payload"]["arguments"])["task_name"]
+            _, activity = codex_startup_fixture(log.parent, owner=pm.split(":", 1)[1], workspace=self.project,
+                                                agent="/root/" + name, acknowledgment=startup_acknowledgment, role=role)
+            rows.insert(2, activity)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        evidence = ("--native-parent-log", log, "--native-call-id", "call_fixture")
+        return self.pool_fixture(host, "host-event", "creation", *fields, *evidence,
+                                 *(["--definitely-not-created", *CAPACITY] if refusal else []),
+                                 native_root=account_store, code=code)
+
+    def creation_log(self, host, account_store, owner, marker, role, refusal, native_options=None):
+        native_options = native_options or {}
+        if host == "codex":
+            log = account_store / "2026/12/05" / f"rollout-2026-12-05T13-00-00-{owner}.jsonl"
+            args = {"task_name": marker, "fork_turns": "none", "agent_type": role, "message": "opaque fixture",
+                    **native_options}
+            output = f"unknown agent_type '{role}'" if refusal else json.dumps(
+                {"task_name": "/root/" + args["task_name"]})
+            return log, [
+                {"type": "session_meta", "payload": {"id": owner, "cwd": str(self.project)}},
+                {"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                 "name": "spawn_agent", "call_id": "call_fixture", "arguments": json.dumps(args)}},
+                {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_fixture",
+                 "output": output}},
+            ]
+        log = account_store / "fixture-project" / (owner + ".jsonl")
+        role = "xy-workflow:" + role
+        common = {"sessionId": owner, "cwd": str(self.project), "isSidechain": False}
+        assistant = str(uuid4())
+        tool = {"type": "tool_use", "name": "Agent", "id": "call_fixture",
+                "input": {"description": marker, "subagent_type": role, "prompt": "opaque fixture",
+                          **native_options}}
+        output = (f"Error: Agent type '{role}' not found. Available agents: general-purpose" if refusal else
+                  {"status": "async_launched", "agentId": "agent-" + marker, "description": marker})
+        return log, [{**common, "type": "assistant", "uuid": assistant, "message": {"content": [tool]}},
+                     {**common, "type": "user", "parentUuid": assistant, "sourceToolAssistantUUID": assistant,
+                      "message": {"content": [{"type": "tool_result", "tool_use_id": "call_fixture", "is_error": refusal}]},
+                      "toolUseResult": output}]
 
     def update(self, host, row, operation, *, expected=None, code=0):
         return self.invoke(host, GRAPH, "update", "--input", row["record"], "--expect-sha256",
                            expected or row["sha256"], "--patch", "-", code=code,
                            value={"tasks": {row["task_id"]: operation}})
+
+    def prepare_writer_flags(self, host, record, *, selector=None, source_sha=None, access="available",
+                             expected=None, capacity=CAPACITY):
+        task = task_in(record)
+        selector = selector or ("xy-backend" if host == "codex" else "xy-workflow:xy-backend")
+        package = self.plugins[host]
+        flags = ("--root", self.project, "--pm-id", self.pm_ids[host], "--record", record,
+                 "--request-id", task["request_id"], "--task-id", task["id"],
+                 "--expect-sha256", expected or digest(record), "--role", task["role"],
+                 "--selector", selector, "--sources-sha256", source_sha or digest(package / "sources.json"),
+                 "--native-access", access, *capacity)
+        if host == "codex" and selector != "default":
+            definition = self.workspace / "xy-backend.toml"
+            if not definition.exists():
+                template = package / "native-agent-templates/codex/xy-backend.toml"
+                definition.write_bytes(template.read_bytes())
+            flags += ("--role-definition", definition)
+        return flags
+
+    def prepare_writer(self, host, flags, *options, code=0):
+        if host == "codex":
+            return self.pool_fixture(host, "prepare-writer", *flags, *options, code=code, native_root=self.workspace)
+        return self.invoke(host, POOL, "prepare-writer", *flags, *options, code=code)
+
+    def test_prepare_writer_projects_current_pack_recovers_and_binds_both_hosts(self):
+        from native_config.preference_contract import empty_document
+
+        for host, effort in (("codex", "reasoning_effort"), ("claude", "effort")):
+            with self.subTest(host=host):
+                self.pm_ids[host] = host + ":" + str(uuid4())
+                original = self.register(host, host + "-prepare", "Prepare " + host, light=host == "claude",
+                                         pending_registration=True)
+                sha_before = digest(original)
+                config = self.workspace / ".codex" if host == "codex" else Path(self.env["CLAUDE_CONFIG_DIR"])
+                preferences = config / "native-agent-config/dispatch-preferences.json"
+                preferences.parent.mkdir(parents=True, exist_ok=True)
+                model = "gpt-6-sol" if host == "codex" else "sonnet"
+                preference = empty_document(host)
+                preference["defaults"] = {"model": model, "effort": "high"}
+                preferences.write_text(json.dumps(preference), encoding="utf-8")
+                flags = self.prepare_writer_flags(host, original)
+                supported = ("--native-field", "model", "--native-field", effort)
+                if host == "claude":
+                    supported += ("--claude-version", "2.1.292")
+                before = self.prepare_writer(host, flags, "--register", code=2)
+                self.assertIn("lacks configured model support", before["reason"])
+                self.assertEqual(sha_before, digest(original))
+
+                if host == "claude":
+                    # 两个进程持相同初始 SHA。只有实得领取者可以发首次原生调用。
+                    with ThreadPoolExecutor(max_workers=2) as workers:
+                        results = [workers.submit(self.prepare_writer, host, flags, "--register", *supported, code=None)
+                                   for _ in range(2)]
+                        left, right = sorted((item.result() for item in results), key=lambda item: item["status"])
+                    self.assertEqual(("blocked", "prepared"), (left["status"], right["status"]))
+                    self.assertNotIn("native_arguments", left)
+                    prepared = right
+                else:
+                    prepared = self.prepare_writer(host, flags, "--register", *supported)
+                self.assertEqual(("prepared", sha_before, digest(original), "invoke_native_once"),
+                                 (prepared["status"], prepared["claim_sha256"], prepared["record_sha256"],
+                                  prepared["next_action"]))
+                pack = Path(prepared["task_pack"]["path"])
+                self.assertEqual(prepared["task_pack"]["sha256"], digest(pack))
+                target = prepared["target"]
+                target_flags = ("--record", original, "--request-id", target["request_id"],
+                                "--task-id", target["task_id"])
+                selector = ("--task-id", target["task_id"]) if host == "codex" else ()
+                exported = self.invoke(host, GRAPH, "task", "--input", original, *selector)
+                self.assertEqual(exported, json.loads(pack.read_bytes()))
+                self.assertNotIn("agent_ref", exported["task"])
+                native_arguments = {"model": model, effort: "high"}
+                marker = prepared["dispatch_marker"]
+                startup = {}
+                acknowledgment = None
+                if host == "codex":
+                    name = exported["task"]["agent_alias"].replace("-", "_")
+                    native_arguments.update(task_name=name, fork_turns="none", agent_type="xy-backend")
+                    acknowledgment = prepared["startup_acknowledgment"]
+                    self.assertEqual(f"## Native startup\nCodex startup claim: {marker}", acknowledgment)
+                    self.assertEqual(f"{name}_{marker}", prepared["fallback_task_name"])
+                    startup = {"task_name": name, "message": "gAAAAABFixtureCiphertext"}
+                else:
+                    native_arguments.update(description=marker, subagent_type="xy-workflow:xy-backend")
+                    armed = self.pool(host, "arm-claude-observation", *target_flags,
+                                      "--expect-sha256", prepared["record_sha256"])
+                self.assertEqual(native_arguments, prepared["native_arguments"])
+                original_claim = self.pool(host, "claim-receipt", *target_flags)
+                waiting = self.invoke(host, POOL, "host-event", "creation", "--root", self.project,
+                                      "--pm-id", self.pm_ids[host], *target_flags, "--claim-sha256", sha_before)
+                self.assertEqual(("waiting", marker), (waiting["status"], waiting["dispatch_marker"]))
+                if host == "codex":
+                    self.assertEqual({"task_name": name}, waiting["native_arguments"])
+                    for field in ("fallback_task_name", "startup_acknowledgment"):
+                        self.assertEqual(prepared[field], waiting[field])
+
+                unrelated_replay = self.prepare_writer(host, flags, *supported, code=2)
+                self.assertIn("fingerprint changed", unrelated_replay["reason"])
+                # 模拟领取后部分材料丢失。恢复旧领取只重建相同包，要求先查原生调用。
+                pack.unlink()
+                recovered = self.prepare_writer(host, flags, "--recover", *supported)
+                self.assertEqual({**prepared, "next_action": "verify_original_native_call"}, recovered)
+                self.assertEqual(prepared["task_pack"]["sha256"], digest(pack))
+                self.assertEqual(original_claim, self.pool(host, "claim-receipt", *target_flags))
+                if host == "claude":
+                    self.assertEqual(armed, self.pool(host, "arm-claude-observation", *target_flags,
+                                                     "--expect-sha256", prepared["record_sha256"]))
+                pack_body = pack.read_bytes()
+                pack.write_text("{}", encoding="utf-8")
+                tampered = self.prepare_writer(host, flags, "--recover", *supported, code=2)
+                self.assertIn("existing pre-bind pack differs", tampered["reason"])
+                self.assertEqual("{}", pack.read_text(encoding="utf-8"))
+                self.assertEqual(prepared["record_sha256"], digest(original))
+                pack.write_bytes(pack_body)
+
+                bad = self.creation(host, original_claim, "xy-backend", native_options={**startup, "model": model})
+                self.assertEqual("blocked", bad["status"])
+                self.assertIn("prepared Writer arguments", bad["reason"])
+                self.assertNotIn("agent_ref", task_in(original))
+
+                # 保留已发布原领取，模拟证明单独丢失及改坏。使用最初已获的标记观察同一原生调用。
+                proof_sha = original_claim["dispatch_marker"].removeprefix("writer-preparation-v1:")
+                proof, = self.state.rglob(f"writer-preparation-{proof_sha}.json")
+                proof_body = proof.read_bytes()
+                self.assertEqual(proof_sha, digest(proof))
+                proof.unlink()
+                expected_block = "original Writer preparation proof is missing or its pinned SHA-256 changed"
+                missing = self.creation(host, original_claim, "xy-backend", marker=marker,
+                                        native_options={"model": model})
+                self.assertEqual(("blocked", expected_block), (missing["status"], missing["reason"]))
+                release = self.creation(host, original_claim, "xy-backend", marker=marker, refusal=True,
+                                        native_options={"model": model, effort: "high"})
+                self.assertEqual(("blocked", expected_block), (release["status"], release["reason"]))
+                self.assertEqual(prepared["record_sha256"], digest(original))
+                self.assertEqual(original_claim, self.pool(host, "claim-receipt", *target_flags))
+                self.assertEqual(expected_block, self.prepare_writer(host, flags, "--recover", *supported, code=2)["reason"])
+
+                changed_proof = json.loads(proof_body)
+                del changed_proof["launch"]["native_arguments"][effort]
+                proof.write_text(json.dumps(changed_proof, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+                proof.chmod(0o600)
+                damaged = self.creation(host, original_claim, "xy-backend", marker=marker,
+                                        native_options={"model": model})
+                self.assertEqual(("blocked", expected_block), (damaged["status"], damaged["reason"]))
+                self.assertEqual(prepared["record_sha256"], digest(original))
+
+                proof.write_bytes(proof_body)
+                bound = self.creation(host, original_claim, "xy-backend",
+                                      native_options={**startup, "model": model, effort: "high"},
+                                      startup_acknowledgment=acknowledgment)
+                self.assertEqual("bound", bound["status"])
+                if host == "codex":
+                    self.assertEqual({"host": "codex", "agent_id": "/root/" + name}, bound["agent_ref"])
+                    self.assertIn("startup", bound["native_creation_evidence"])
+                already_bound = self.prepare_writer(host, flags, "--recover", *supported)
+                self.assertEqual(("bound", bound["agent_ref"], digest(original)),
+                                 (already_bound["status"], already_bound["agent_ref"], already_bound["record_sha256"]))
+                self.assertNotIn("native_arguments", already_bound)
+                preferences.unlink()
+
+    def test_interrupted_writer_preparation_requires_the_published_claim_and_leaves_stepwise_available(self):
+        host = "codex"
+        self.pm_ids[host] = "codex:" + str(uuid4())
+        original = self.register(host, "prepare-before-cas", "Interrupt Writer preparation")
+        row = self.locate(host, "Interrupt Writer preparation")
+        flags = self.prepare_writer_flags(host, original)
+        failed = self.pool_fixture(host, "prepare-writer", *flags, native_root=self.workspace,
+                                   interrupt_publication=True, code=2)
+        self.assertIn("fixture interrupted authoritative publication", failed["reason"])
+        self.assertNotIn("native_arguments", failed)
+        self.assertEqual(row["sha256"], digest(original))
+        index, = self.state.rglob("index.json")
+        retained = json.loads(index.read_bytes())["records"][str(original)]["claims"][row["task_id"]]
+        proof_sha = retained["dispatch_marker"].removeprefix("writer-preparation-v1:")
+        self.assertEqual(proof_sha, digest(index.with_name(f"writer-preparation-{proof_sha}.json")))
+
+        target_flags = ("--record", original, "--request-id", row["request_id"], "--task-id", row["task_id"])
+        blocked = self.invoke(host, POOL, "host-event", "creation", "--root", self.project,
+                              "--pm-id", self.pm_ids[host], *target_flags, "--claim-sha256", row["sha256"])
+        self.assertEqual("blocked", blocked["status"])
+        self.assertIn("published original claim", blocked["reason"])
+        self.assertNotIn("dispatch_marker", blocked)
+        self.assertEqual(row["sha256"], digest(original))
+
+        self.assertEqual("prepared", self.prepare_writer(host, flags)["status"])
+        prepared = self.pool(host, "claim-receipt", *target_flags)
+        self.assertEqual(retained, prepared)
+        self.assertEqual("released", self.creation(host, prepared, "xy-backend", refusal=True)["status"])
+
+        row = self.locate(host, "Interrupt Writer preparation")
+        stepwise = self.claim(host, row)
+        self.assertNotIn("dispatch_marker", stepwise)
+        self.assertEqual(stepwise, self.pool(host, "claim-receipt", *target_flags))
+        self.assertEqual("bound", self.creation(host, stepwise, "xy-backend")["status"])
+
+    def test_prepare_writer_checks_source_role_permissions_and_admission_before_claim(self):
+        from lib.harness.task_graph.solution_confirmation import decision_gates
+
+        host = "codex"
+        record = self.register(host, "prepare-guards", "Prepare guards", pending_registration=True)
+        before = record.read_bytes()
+        for flags, reason in (
+            (self.prepare_writer_flags(host, record, access="denied"), "creation access: denied"),
+            (self.prepare_writer_flags(host, record, source_sha="f" * 64), "package source SHA"),
+            (self.prepare_writer_flags(host, record, selector="xy-web"), "observed named definition"),
+        ):
+            rejected = self.prepare_writer(host, flags, "--register", code=2)
+            self.assertIn(reason, rejected["reason"])
+            self.assertEqual("preflight", rejected["phase"])
+            self.assertFalse(self.pool(host, "view")["registered_records"])
+            self.assertEqual(before, record.read_bytes())
+
+        flags = self.prepare_writer_flags(host, record)
+        definition = Path(flags[-1])
+        definition.write_text('name = "xy-backend"\n', encoding="utf-8")
+        stale = self.prepare_writer(host, flags, "--register", code=2)
+        self.assertEqual("codex_role_definition_mismatch", stale["reason"])
+        self.assertFalse(self.pool(host, "view")["registered_records"])
+
+        decision = {"id": "refund", "content": "Refund the original payment method."}
+        value = json.loads(before)
+        task = value["tasks"][0]
+        task["solution_decisions"] = [decision]
+        task["gates"].extend(decision_gates(task).values())
+        record.write_text(json.dumps(value), encoding="utf-8")
+        pending = record.read_bytes()
+        generic = self.prepare_writer_flags(host, record, selector="default")
+        unapproved = self.prepare_writer(host, generic, "--register", code=2)
+        self.assertIn("current approvals before registration", unapproved["reason"])
+        self.assertFalse(self.pool(host, "view")["registered_records"])
+        self.assertEqual(pending, record.read_bytes())
+        approval = {"request_id": task["request_id"], "task_id": task["id"], **decision}
+        self.invoke(host, GRAPH, "update", "--input", record, "--expect-sha256", digest(record),
+                    "--patch", "-", value={"approve_solutions": [approval]})
+        approved = record.read_bytes()
+
+        capacity = (*CAPACITY[:-1], "0")
+        generic = self.prepare_writer_flags(host, record, selector="default", capacity=capacity)
+        parked = self.prepare_writer(host, generic, "--register", code=2)
+        self.assertIn("thread_capacity", parked["admission_reasons"])
+        self.assertEqual(0, self.pool(host, "view", *CAPACITY)["admission"]["unbound_claims"])
+        self.assertEqual(approved, record.read_bytes())
+        generic = self.prepare_writer_flags(host, record, selector="default")
+        prepared = self.prepare_writer(host, generic)
+        self.assertEqual("default", prepared["native_arguments"]["agent_type"])
+        self.assertTrue(any(gate.startswith("solution_approved:refund@")
+                            for gate in json.loads(Path(prepared["task_pack"]["path"]).read_bytes())["approved_gates"]))
+
+    def test_current_codex_and_claude_creations_require_original_pool_and_native_proof(self):
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                self.pm_ids[host] = host + ":" + str(uuid4())
+                original = self.register(host, host + "-proof", "Current creation " + host, light=host == "claude")
+                row = self.locate(host, "Current creation " + host)
+                before = original.read_bytes()
+                pending = self.update(host, row, {"claim": {"previous_sha256": row["sha256"]}}, code=2)
+                self.assertIn("native creation claim requires", pending["error"])
+                self.assertIn("native creation claim requires", self.update(
+                    host, row, {"set": {"state": "RUNNING"}}, code=2)["error"])
+                manifest = self.workspace / (host + "-manifest.json")
+                value = {"schema_version": 1, "project_root": str(self.project), "records": [{"path": str(original),
+                         "sha256": digest(original), "execution_roots": {row["task_id"]: str(self.project)}}],
+                         "capacity": {"configured_writers": 2, "configured_subagents": 2, "host_available_subagents": 2}}
+                manifest.write_text(json.dumps(value), encoding="utf-8")
+                self.assertTrue(self.invoke(host, ADMISSION, "view", "--input", manifest)["candidates"])
+                rejected = self.invoke(host, ADMISSION, "claim", "--input", manifest, "--record", original,
+                                       "--request-id", row["request_id"], "--task-id", row["task_id"], code=2)
+                self.assertIn("native creation claim requires", rejected["error"])
+                self.assertEqual(before, original.read_bytes())
+
+                claim = self.claim(host, row)
+                self.assertEqual({"schema_version", "status", "target", "prior_state", "previous_sha256", "claimed_sha256"},
+                                 set(claim))
+                self.assertEqual(host, task_in(original)["native_creation_host"])
+                receipt = self.workspace / (host + "-claim.json")
+                receipt.write_text(json.dumps(claim), encoding="utf-8")
+                value["records"][0]["sha256"] = digest(original)
+                manifest.write_text(json.dumps(value), encoding="utf-8")
+                running = self.locate(host, row["goal"])
+                before = original.read_bytes()
+                reference = {"host": host, "agent_id": "unverified-child"}
+                self.assertIn("first binding requires", self.update(
+                    host, running, {"set": {"agent_ref": reference}}, code=2)["error"])
+                self.assertIn("verified native creation", self.pool(host, "bind", "--receipt", receipt,
+                              "--host", host, "--agent-id", "unverified-child", code=2)["error"])
+                release = {"previous_sha256": claim["previous_sha256"], "prior_state": claim["prior_state"],
+                           "outcome": "definitely_not_created"}
+                self.assertIn("confirmed native release", self.update(host, running, {"release_claim": release}, code=2)["error"])
+                self.assertIn("confirmed native release", self.invoke(host, ADMISSION, "release", "--input", manifest,
+                              "--receipt", receipt, "--outcome", "definitely_not_created", code=2)["error"])
+                self.assertIn("verified native noncreation", self.pool(host, "release", "--receipt", receipt,
+                              "--outcome", "definitely_not_created", *CAPACITY, code=2)["error"])
+                self.assertEqual("retained", self.pool(host, "release", "--receipt", receipt,
+                                 "--outcome", "unknown", *CAPACITY)["status"])
+                self.assertEqual(before, original.read_bytes())
+
+                released = self.creation(host, claim, "xy-backend", refusal=True)
+                available = self.locate(host, row["goal"])
+                self.assertEqual(("released", claim["prior_state"], False),
+                                 (released["status"], available["state"], available["active"]), released)
+                retry = self.claim(host, available)
+                self.assertNotEqual(claim["previous_sha256"], retry["previous_sha256"])
+                bound = self.creation(host, retry, "xy-backend")
+                selector = ("--task-id", row["task_id"]) if host == "codex" else ()
+                pack = self.invoke(host, GRAPH, "task", "--input", original, *selector)
+                self.assertEqual(("bound", bound["agent_ref"], digest(original)),
+                                 (bound["status"], pack["task"]["agent_ref"], bound["record_sha256"]))
+                self.assertNotIn("native_creation_host", pack["task"])
+
+    def test_writer_to_qa_is_available_from_each_physical_host_package(self):
+        for host in self.plugins:
+            with self.subTest(host=host):
+                path = self.register(host, "writer-ready-" + host, "Writer readiness package smoke")
+                result = self.pool(host, "writer-to-qa", "--record", path,
+                                   "--request-id", "writer-ready-" + host, "--task-id", "api",
+                                   "--expect-sha256", digest(path))
+                self.assertEqual(("DECLARED", "waiting"), (result["writer"]["state"], result["writer"]["status"]))
+                self.assertNotIn("qa", result)
+                self.assertEqual(digest(path), result["record_sha256"])
 
     def test_packaged_same_version_history_retains_failed_review_and_original_approval(self):
         from lib.harness.qa.foundation import _json_digest
@@ -182,7 +606,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
             row["sha256"] = self.update("codex", row, {"freeze_qa_scope": scope})["sha256"]
             self.pool("codex", "register", "--record", old, "--expect-sha256", row["sha256"])
             receipt = self.workspace / "legacy-claim.json"
-            receipt.write_text(json.dumps(self.claim("codex", row)), encoding="utf-8")
+            receipt.write_text(json.dumps(self.claim("codex", row, legacy=True)), encoding="utf-8")
             self.pool("codex", "bind", "--receipt", receipt, "--host", "codex", "--agent-id", "legacy-reviewer")
             pack = self.invoke("codex", GRAPH, "task", "--input", old, "--task-id", "qa")
             pack_body = json.dumps(pack, ensure_ascii=False).encode()
@@ -202,6 +626,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
 
         before = {path: path.read_bytes() for path in (old, receipt, pack_file, result_file)}
         failed = json.loads(before[old])
+        self.assertNotIn("native_creation_host", failed["tasks"][2])
         self.assertEqual({approval: "user:approved-historical-route"}, failed["solution_approval_sources"])
         self.assertEqual(_json_digest(pack), failed["tasks"][2]["qa_failed_pack_fingerprint"])
         self.assertEqual(hashlib.sha256(before[pack_file]).hexdigest(), fail["handoff_ref"]["task_pack_sha256"])
@@ -323,7 +748,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         original = self.register(host, request, request, light=True)
         row = self.locate(host, request)
         claim = self.workspace / "claim.json"
-        claim.write_text(json.dumps(self.claim(host, row)))
+        claim.write_text(json.dumps(self.claim(host, row, legacy=True)))
         self.pool(host, "bind", "--host", host, "--agent-id", agent, "--receipt", claim)
         self.update(host, self.locate(host, request), {"set": {"state": "BUILD_VERIFIED"}})
         self.invoke(host, GRAPH, "scratch", "--root", self.project, "--request-id", request)
@@ -496,8 +921,85 @@ class PackagedTaskPoolTest(unittest.TestCase):
         manifest = json.loads((plugin / "sources.json").read_bytes())
         self.assertEqual(manifest["payload_sha256"]["native-agent-templates/codex/xy-backend.toml"],
                          candidate.template_sha256)
-        self.assertIn(str(source.root).encode(), candidate.body)
+        self.assertNotIn(str(source.root).encode(), candidate.body)
+        self.assertIn(b"Codex managed role bootstrap v1: xy-backend", candidate.body)
         self.assertNotIn(b"__XY_WORKFLOW_PLUGIN_ROOT__", candidate.body)
+
+    def test_codex_managed_role_bootstraps_original_source_and_only_current_bound_pack(self):
+        installed = self.plugins["codex"]
+        role = "xy-backend"
+        template = installed / f"native-agent-templates/codex/{role}.toml"
+        instructions = tomllib.loads(template.read_text())["developer_instructions"]
+        script = instructions.split("```python\n", 1)[1].split("\n```", 1)[0]
+        record = self.register("codex", "managed-role", "managed role", light=True)
+        row = self.locate("codex", "managed role")
+        claim = self.claim("codex", row, legacy=True)
+        pm = "codex:main-session"
+        identifiers = tuple(map(str, (self.project, pm, record, row["request_id"], row["task_id"],
+                                     claim["previous_sha256"])))
+        manifest = installed / "sources.json"
+        manifest_body = manifest.read_bytes()
+        source_sha = hashlib.sha256(manifest_body).hexdigest()
+        pack_path = self.workspace / "current-pack.json"
+
+        def bootstrap(*parts):
+            return subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", "-", *(parts or identifiers)],
+                                  env=self.env, input=script, text=True, capture_output=True, timeout=10)
+
+        def check(agent="bound-child", name=role, pack_sha=None):
+            command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(installed / "plugins/source_pack.py"),
+                       "codex-worker", "--project", str(self.project), "--pm-id", pm, "--record", str(record),
+                       "--request-id", row["request_id"], "--task-id", row["task_id"], "--claim-sha256",
+                       claim["previous_sha256"], "--role", name, "--agent-id", agent, "--pack", str(pack_path),
+                       "--pack-sha256", pack_sha or digest(pack_path), "--sources-sha256", source_sha]
+            return subprocess.run(command, env=self.env, cwd=self.workspace, text=True, capture_output=True, timeout=45)
+
+        actual = bootstrap()
+        self.assertEqual(0, actual.returncode, actual.stderr)
+        source = json.loads(actual.stdout)
+        self.assertEqual((str(installed), source_sha), (source["root"], source["manifest_sha256"]))
+        self.assertNotEqual(0, bootstrap(*identifiers[:-1], "0" * 64).returncode)
+        self.assertIn("bound native child", check(pack_sha="0" * 64).stderr)
+        retention = self.pool("codex", "view")["codex_source_retention"]
+        self.assertEqual("blocked", retention["status"])
+        self.assertEqual(source_sha, retention["active_claims"][0]["source"]["manifest_sha256"])
+        receipt = self.workspace / "claim.json"
+        receipt.write_text(json.dumps(claim))
+        bound = self.pool("codex", "bind", "--receipt", receipt, "--host", "codex", "--agent-id", "bound-child")
+        pack = self.invoke("codex", GRAPH, "task", "--input", record)
+        pack_path.write_text(json.dumps(pack))
+        accepted = check()
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
+        self.assertEqual(bound["sha256"], json.loads(accepted.stdout)["record_sha256"])
+        native_handoff = bootstrap(*identifiers, "bound-child", str(pack_path), digest(pack_path))
+        self.assertEqual(0, native_handoff.returncode, native_handoff.stderr)
+        self.assertEqual(json.loads(accepted.stdout), json.loads(native_handoff.stdout))
+        self.assertNotEqual(0, check(agent="wrong-child").returncode)
+        self.assertNotEqual(0, check(name="xy-qa").returncode)
+        self.assertIn("pack digest", check(pack_sha="0" * 64).stderr)
+        pack["task"]["goal"] = "mutated after binding"
+        pack_path.write_text(json.dumps(pack))
+        self.assertIn("authoritative task", check().stderr)
+        pack["task"]["goal"] = row["goal"]
+        pack_path.write_text(json.dumps(pack))
+        imported = installed / "lib/harness/dispatch/task_pool.py"
+        original = imported.read_bytes()
+        try:
+            imported.write_bytes(original + b'\nraise RuntimeError("unverified import executed")\n')
+            self.assertEqual(0, bootstrap().returncode)  # The frozen entry anchors have been preserved.
+            failed = bootstrap(*identifiers, "bound-child", str(pack_path), digest(pack_path))
+            self.assertNotEqual(0, failed.returncode)
+            self.assertIn("digest mismatch", failed.stderr)
+            self.assertNotIn("unverified import executed", failed.stderr)
+        finally:
+            imported.write_bytes(original)
+        try:
+            manifest.write_bytes(manifest_body + b"\n")  # Valid metadata under the same physical path and version.
+            self.assertNotEqual(0, bootstrap().returncode)
+            self.assertIn("original claim source", check().stderr)
+        finally:
+            manifest.write_bytes(manifest_body)
+        self.assertEqual(0, check().returncode)
 
     def test_packaged_closeout_keeps_evidence_and_retries_same_request(self):
         for host in ("codex", "claude"):
@@ -511,7 +1013,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         report = self.pool(host, "closeout", "--request-id", request)
         self.assertEqual("request_contains_unaccepted_work", report["reason"])
         receipt_path = self.workspace / (host + "-claim.json")
-        receipt_path.write_text(json.dumps(self.claim(host, self.locate(host, request))))
+        receipt_path.write_text(json.dumps(self.claim(host, self.locate(host, request), legacy=True)))
         agent = {"host": host, "agent_id": "candidate-thread-id" if host == "codex" else "/root/closing"}
         self.pool(host, "bind", "--host", host, "--agent-id", agent["agent_id"], "--receipt", receipt_path)
         self.update(host, self.locate(host, request), {"set": {"state": "BUILD_VERIFIED"}})
@@ -735,10 +1237,13 @@ class PackagedTaskPoolTest(unittest.TestCase):
             pack.update(task=task, request_scope="prototype_only", approved_gates=[])
             path = self.project / (name + ".json")
             path.write_text(json.dumps(pack), encoding="utf-8")
-            def prepare(code=0):
-                return self.pool("codex", "claim", "--register", "--title", name, "--record", path,
-                                 "--task-id", name, "--request-id", task["request_id"], "--expect-sha256",
-                                 digest(path), *CAPACITY, code=code)
+            def prepare(code=0, *, legacy=False):
+                params = ("--register", "--title", name, "--record", path, "--task-id", name,
+                          "--request-id", task["request_id"], "--expect-sha256", digest(path), *CAPACITY)
+                if legacy:
+                    return self.pool_fixture("codex", "claim", "--root", self.project, "--pm-id",
+                                             self.pm_ids["codex"], *params, code=code)
+                return self.pool("codex", "claim", *params, code=code)
             before = project_files(self.workspace)
             self.assertIn("approvals", prepare(code=2)["error"])
             self.assertEqual(before, project_files(self.workspace))
@@ -766,7 +1271,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
             self.assertIn("claim", self.invoke("codex", GRAPH, "task", "--input", path, "--pm-id", pm, code=2)["error"])
             self.invoke("codex", GRAPH, "update", "--input", path, "--expect-sha256", digest(path),
                         "--patch", "-", value={"tasks": {name: {"set": {"state": "RUNNING"}}}}, code=2)
-            receipt = prepare()
+            receipt = prepare(legacy=True)
             receipt_file = self.workspace / (name + "-claim.json")
             receipt_file.write_text(json.dumps(receipt), encoding="utf-8")
             exported = self.invoke("codex", GRAPH, "task", "--input", path, "--pm-id", pm)
@@ -785,7 +1290,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 denied = self.invoke("codex", GRAPH, "update", "--input", rival, "--expect-sha256", expected,
                                      "--patch", "-", value={"tasks": {"rival": {"claim": {"previous_sha256": expected}}}},
                                      code=2)
-                self.assertIn("registered task pool", denied["error"])
+                self.assertIn("current PM task pool", denied["error"])
                 self.assertEqual(expected, digest(rival))
                 manifest = self.workspace / "incomplete.json"
                 manifest.write_text(json.dumps({"schema_version": 1, "project_root": str(self.project),
@@ -794,7 +1299,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 }), encoding="utf-8")
                 denied = self.invoke("codex", "lib/dispatch_admission_cli.py", "claim", "--input", manifest,
                                      "--record", rival, "--request-id", task["request_id"], "--task-id", "rival", code=2)
-                self.assertIn("registered PM task pool", denied["error"])
+                self.assertIn("current PM task pool", denied["error"])
                 # 拷贝真正已领取的字节再登记自己，依然缺少本路径的冻结领取依据。
                 rival.write_bytes(path.read_bytes())
                 # 单独的 PM 索引承载人为导入的活跃副本，正常项目池继续保留两个
@@ -807,7 +1312,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 denied = self.invoke("codex", GRAPH, "update", "--input", rival, "--expect-sha256", digest(rival),
                                      "--patch", "-", value={"tasks": {name: {"set": {"agent_ref": {
                                          "host": "codex", "agent_id": "unproven-id"}}}}}, code=2)
-                self.assertIn("registered task pool", denied["error"])
+                self.assertIn("current PM task pool", denied["error"])
             receipts.append(receipt_file)
             paths.append(path)
 
@@ -822,7 +1327,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                     "--record", paths[0], "--expect-sha256", digest(paths[0]))
         denied = self.invoke("codex", POOL, "bind", "--root", self.project, "--pm-id", other_pm,
                              "--receipt", receipts[0], "--host", "codex", "--agent-id", "native-one", code=2)
-        self.assertIn("claim recorded by this PM pool", denied["error"])
+        self.assertIn("original claim receipt stored for this target", denied["error"])
         self.assertIn("already bound", bind(1, "native-one", code=2)["error"])
         second = bind(1, "native-two")
         # 回查、修订和撤回仍落同一个原件；其它已领取的独立任务不被停止或重派。
@@ -853,9 +1358,14 @@ class PackagedTaskPoolTest(unittest.TestCase):
         host = "codex"
         a = self.register(host, "a", "导出报表")
         row = self.locate(host, "报表")
-        claim = self.claim(host, row)
+        claim = self.claim(host, row, legacy=True)
         ref = {"host": host, "agent_id": "fixture-export-worker"}
-        bound = self.update(host, row, {"set": {"agent_ref": ref}}, expected=claim["claimed_sha256"])
+        self.assertNotIn("native_creation_host", task_in(a))
+        managed = {**row, "sha256": claim["claimed_sha256"]}
+        self.assertIn("first binding requires", self.update(host, managed, {"set": {"agent_ref": ref}}, code=2)["error"])
+        receipt = self.workspace / "historical-claim.json"
+        receipt.write_text(json.dumps(claim), encoding="utf-8")
+        bound = self.pool(host, "bind", "--receipt", receipt, "--host", host, "--agent-id", ref["agent_id"])
 
         # 「先讨论通知功能」应保持 A 在跑。用原 init 的生产任务负控证明即使误走建图，
         # 只讨论范围仍拒绝发布；随后重新查询任务池和整个项目/scratch 的真实字节。
@@ -906,7 +1416,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
         host = "claude"
         a = self.register(host, "a", "导出报表")
         row = self.locate(host, "报表")
-        claim = self.claim(host, row)
+        claim = self.claim(host, row, legacy=True)
         receipt = self.workspace / "original-claim.json"
         receipt.write_text(json.dumps(claim), encoding="utf-8")
         b = self.register(host, "b", "修正通知文案", light=True)
@@ -919,6 +1429,10 @@ class PackagedTaskPoolTest(unittest.TestCase):
         self.assertEqual("retained", retained["status"])
         self.assertEqual("STOP_REQUESTED", task_in(a)["state"])
         before = a.read_bytes()
+        withdrawal = self.locate(host, "导出报表")
+        blocked = self.update(host, withdrawal, {"confirm_uncreated": {"previous_sha256": claim["previous_sha256"],
+                                                                        "outcome": "definitely_not_created"}}, code=2)
+        self.assertIn("confirmed native release", blocked["error"])
         admission = self.pool(host, "view", *CAPACITY)["admission"]
         self.assertEqual(1, admission["active_writers"])
         self.assertEqual(["b"], [item["request_id"] for item in admission["candidates"]])
@@ -953,7 +1467,7 @@ class PackagedTaskPoolTest(unittest.TestCase):
                 expected = digest(path)
                 denied = self.pool(host, "bind", "--host", other_host, "--agent-id", "xy-backend",
                                    "--receipt", file, code=2)
-                self.assertIn("AGY", denied["error"])
+                self.assertIn("AGY" if other_host == "antigravity" else "current PM host", denied["error"])
                 denied = self.update(host, row, {"set": {"agent_ref": {"host": other_host,
                                      "agent_id": "xy-backend"}}}, expected=expected, code=2)
                 self.assertIn("AGY", denied["error"])
@@ -1620,9 +2134,12 @@ class PackagedTaskPoolTest(unittest.TestCase):
         candidate.graph.update(active_paths=[], active_semantic_locks=[], capacity=2)
         graph_path = scratch / "graph.json"
         graph_path.write_text(json.dumps(candidate.graph), encoding="utf-8")
-        claim = self.pool(host, "claim", "--register", "--record", graph_path, "--request-id",
-                          candidate.graph["request_id"], "--task-id", "qa", "--expect-sha256",
-                          digest(graph_path), *CAPACITY)
+        options = ("--register", "--record", graph_path, "--request-id", candidate.graph["request_id"],
+                   "--task-id", "qa", "--expect-sha256", digest(graph_path), *CAPACITY)
+        if host == "antigravity":
+            claim = self.pool(host, "claim", *options)
+        else:
+            claim = self.pool_fixture(host, "claim", "--root", self.project, "--pm-id", self.pm_ids[host], *options)
         if host == "antigravity":
             reviewer = self.bind_agy(claim, "xy-qa", candidate.integration)
             reviewer_id = reviewer.parents[2].name

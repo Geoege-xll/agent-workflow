@@ -35,9 +35,17 @@ Light first assesses the current goal, risk, scope, and implementer, dispatching
 
 <a id="writer-completion"></a>
 
+After reopening or compacting the Antigravity parent session, start with the shared [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session) for the same physical project and original native PM identity. Follow its locators through the original Inbox, claim or batch report entry as applicable.
+
 When first continuing from 3.1.3, the actual parent session runs `pool recover` while the old handoff file is still available. After dedicated temporary file cleanup, the App or CLI can recover this invocation's unbound receipt through `pool claim-receipt` with `record`, request ID and task ID and continue the existing handoff. Keep the same project, parent session and original record locator. Still check the real App or CLI dispatch marker and creation receipt.
 
 ### Record Writer verification results
+
+For a current managed implementation Writer, use [the shared Writer-to-QA handoff](../../shared/skills/xy-workflow/references/runtime-records.md#writer-to-qa-readiness) with `--agy-inbox native-inbox:<child-uuid>/<parent-step-index>`. Preserve the literal verification marker in the actual Inbox delivery. The existing native creation-to-result interval supplies its proof. For a pre-existing Writer without the shared receipt or for an applicable prototype, follow the existing `complete-writer` handoff below.
+
+For an implementation Reviewer, use [shared QA result settlement](../../shared/skills/xy-workflow/references/runtime-records.md#qa-result-settlement) with the current bound Reviewer's actual Inbox delivery as `--agy-inbox native-inbox:<child-uuid>/<parent-step-index>`. The Inbox text carries the Review verdict and formal handoff SHA in its first two lines, plus the current revision when applicable. Wait for the native creation-to-result interval before accepting the receipt.
+
+After settlement use [the shared `batch-report` entry](../../shared/skills/xy-workflow/references/runtime-records.md#recover-pm-batch-reports) in the same Antigravity PM slot with the intended member selection. The parent PM composes and sends using the returned report facts. Recover the exact `report_id` after interruption or reopen. Inbox and child completion evidence support their own handoffs. When the host lacks a trusted observation of the exact visible parent message for this report version, preserve unresolved delivery and continue independently eligible work.
 
 When the App or CLI receives delivery from a registered `task_type: writer`, the PM that registered the original verifies the native result. Inspect the current task under [task pool observation and receipts](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation), querying with actual `--pm-id antigravity:<parent-uuid>` and request ID. Check task identity, SHA and binding from the complete current receipt or original. Confirm that the native Inbox message or result comes from that `agent_ref`. Verify actual commands, exit codes and complete logs for build, run or other applicable checks. Results must cover the record's current scope and version. A single-pack `prototype_only` `xy-uiux` is also a Writer. Verify successful static validation and page dependency fingerprints.
 
@@ -48,6 +56,8 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 ```
 
 For `task_revision`, also pass `--revision <current-number>`. The original must already contain the same instance's acknowledgment of the current revision. Only the PM passes exit code 0 after checking actual evidence. The command checks the registered record, task, native binding, revision, approvals and SHA. For bound-start Writers it also verifies the actual native result step, current command list and log digests before writing and rereading through the existing status update protocol. Inbox provenance, completion wording and status hints cannot replace PM evidence checks.
+
+Keep the exact received child and result step. Writer completion checks the original startup claim against its unique native creation and the ordered records through that result. Gaps before the proven creation can be ignored. An unproven creation, a gap inside the required interval or mismatched result leaves the task active. Record the one scoped blocker, then retry when the source supplies the required interval or the same native instance delivers verifiable current evidence.
 
 Verify `state: BUILD_VERIFIED` and `active: false` in the receipt before proceeding to existing independent QA or prototype-only delivery. For a prototype, deliver the concrete HTML and obtain and retain user confirmation of the current pages. If the SHA changes, reread the current record and recheck the result first. On missing evidence, failed verification or failed readback, retain the task and evidence and use the current original record as authority. Previously prepared update patches may still use the formal `task_graph_cli.py update` entry.
 
@@ -177,6 +187,12 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 The stepwise `pool bind --host antigravity --agent-id <conversationId> --receipt <original-claim-receipt>` uses the same binding checks. New claims record `prompt_format: task-pack-ref-v2` and pin the pack's byte digest and execution workspace when claiming. Repeating `pool handoff` for the same still-current claim returns the same reference and can recover an interrupted file publication. If the file differs, the task contract has changed, or the workspace is unavailable, retain the claim and inspect the original. First binding checks the exact effective Prompt, file digest, role, workspace and native creation receipt. The Hook route checks the host's adjacent overwrite notice and the original parent's complete startup message at step zero of that child's native transcript. If startup evidence is still being written, retry binding the same native ID. If a revised task was withdrawn before binding, the original verified reference can identify the child for stopping. Earlier `task-pack-v1` claims continue checking their inline pack. Older marker-only claims continue checking the original marker and native role. The Writer implements within the original record's `owned_paths`.
 
 Authorized historical registrations retain their recorded occupancy alongside usable current tasks. Dispatch and child tool access still require a current validated task and its own claim or binding. Native close uses the exact current task and child. If a linked checkout cannot be located by the bounded Git lookup, recheck the registered workspace and the original native creation before starting or retrying the child.
+
+The [shared host event contract](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
+uses the same original claim, binding and Writer/QA authorities. Continue to use the Antigravity
+creation and Inbox entries on this host. Preserve the current child and claim while the paired
+startup evidence is incomplete. The shared event replay cases remain eligible for the App and CLI
+when native validation runs on Antigravity.
 
 On POSIX, App and CLI native logs live respectively in `~/.gemini/antigravity/brain` and `~/.gemini/antigravity-cli/brain` under the system account directory. Initial binding requires the parent session log to appear in exactly one of them and checks the native creation receipt in the most recent 32 MiB of that session's log. If the log is unreadable, the receipt is missing or the tool format changes, retain occupancy and verify the creation result before continuing. Binding the same already-bound ID may be retried idempotently.
 

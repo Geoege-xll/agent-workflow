@@ -319,14 +319,29 @@ class PluginConfigLauncherTest(unittest.TestCase):
             self.assertEqual(command[-2:], ["--confirm", revision])
             raw = self.fake_command(command, **options)
             receipt = json.loads(raw.stdout)
-            receipt["native_rebind"] = {"status": "applied", "revision": revision, "roles": ["xy-backend"]}
+            receipt["native_rebind"] = {"status": "applied", "revision": revision, "roles": ["xy-backend"],
+                "inspection": {"package_version": "3.1.6", "package_sha256": "a" * 64, "runtime_verified": False,
+                    "definitions": [{"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4",
+                                     "previous_source": "missing", "source_path": "private source"}]}}
             return SimpleNamespace(stdout=json.dumps(receipt), stderr="", returncode=0)
         result, code = self.run_launcher("rebind", "--confirm", revision, invoke=confirmed)
         self.assertEqual((code, result["native_rebind"]["roles"]), (0, ["xy-backend"]))
+        self.assertEqual(result["native_rebind"]["inspection"]["definitions"], [
+            {"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4", "previous_source": "missing"}])
         for args in (["rebind", "--confirm", "YES", "--host", "codex"],
                      ["open", "--confirm", revision, "--host", "codex"], ["rebind", "--host", "claude"]):
             with self.subTest(args=args), self.assertRaises(launcher.InputError):
                 launcher.arguments(args)
+
+    def test_doctor_preserves_unsupported_definition_reason(self):
+        args = launcher.arguments(["doctor", "--host", "codex"])
+        response = launcher.receipt(args, self.data, "stopped", "stopped")
+        row = {"role": "xy-backend", "reason": "definition_format_unsupported",
+               "previous_version": "3.1.4", "previous_source": "missing"}
+        response["native_role_upgrade"] = {"package_version": "3.1.6", "package_sha256": "a" * 64,
+                                           "runtime_verified": False, "definitions": [row]}
+        inspected = launcher.safe_response(json.dumps(response), args, self.data)
+        self.assertEqual([row], inspected["native_role_upgrade"]["definitions"])
 
     def test_unpublished_empty_digest_cannot_download_even_after_confirmation(self):
         self.write_descriptor()

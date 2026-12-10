@@ -1,7 +1,7 @@
 # 本机模型目录与子代理调用偏好
 
 - 主题 ID：`native-model-preferences`
-- 阶段：`completed`
+- 阶段：`active`
 - 模块：`native_config`、插件偏好读取与配置工作台
 - 任务等级：`Full`
 - 已验收版本：`3.0.6`
@@ -19,6 +19,16 @@ Windows 继续暂停；不恢复中央运行时、TUI、旧管理器或 2.0 偏�
 上一轮用户要求先修复真实配置页的连接与布局问题，验收后再发布和升级本机。52869服务曾只读复现：有效入口可在项目／用户级往返，刷新后因仅内存认证丢失而在fetch前报“连接令牌缺失”，项目上下文也丢失。用户当时明确指定[中央原生定义原稿](https://github.com/Geoege-xll/agent-workflow/blob/d01095bd1ab0e6bf0b741775b796cf7ee3fba2ac/docs/standards/prototype/prototype-workspace.html#L238)；正式组件0.1.3已采用该页中央业务稿及同页调用偏好稿，替换原生产页不一致的呈现，原评审工具外壳不带入产品。第六版批准和3.0.2／0.1.2安装事实继续作为历史保留。
 
 ## 需求与验收
+
+### 官方插件界面内的模型与推理设置
+
+用户已选择沿用现有界面直接开发。Codex 桌面和 Antigravity App 使用官方 MCP Apps，复用现有模型和推理编辑区及保存预览。Claude Code 使用官方交互表单完成选范围、选目标、编辑和确认。三个入口复用同一配置核心及现有校验。独立控制台继续提供原有入口。
+
+- **NCUI-1 宿主入口。** 在当前宿主内打开设置，清楚显示用户级或已识别的当前项目。无可靠项目上下文时提供用户级。缺少宿主能力或组件时说明具体原因。
+- **NCUI-2 写入。** 在用户级或当前项目范围修改默认偏好或支持的角色字段。预览展示实际变更，经明确确认保存并回读。取消、过期、重复提交、并发冲突和不支持的宿主字段均按现有边界处理。只开放模型与推理操作。
+- **NCUI-3 验收。** 通过实际的插件入口在三端分别检查打开、预览、取消、确认、回读和键盘操作。有写入的用例使用隔离配置。配置文件保存、宿主加载与实际模型执行分别记录。
+
+一名 Writer 负责本机配置协议和 Claude Code 交互表单，一名 Writer 负责两个 MCP Apps 共用的编辑界面与打包资源，一名 Writer 负责官方清单与已验证组件的启动。待三部分消费同一接口且自测完成后，由一名独立 Reviewer 联合验收。宿主能力的依据见 [OpenAI MCP Apps](https://developers.openai.com/plugins/build/chatgpt-ui)、[Antigravity MCP Apps](https://antigravity.google/docs/mcp-apps/) 和 [Claude Code 交互表单](https://code.claude.com/docs/en/mcp#respond-to-mcp-elicitation-requests)。
 
 ### 本轮范围与原生准备
 

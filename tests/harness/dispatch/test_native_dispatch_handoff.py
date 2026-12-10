@@ -14,6 +14,7 @@ from uuid import uuid4
 from lib.harness.task_graph import records
 from lib.harness.dispatch import task_pool, pool_cli as task_pool_cli
 from lib.hosts import antigravity_dispatch, antigravity_pool
+from tests.harness.hosts.test_antigravity_progress import step, system
 from tests.harness.task_graph.test_task_graph_records import graph
 
 
@@ -127,6 +128,146 @@ class NativeDispatchHandoffTests(unittest.TestCase):
         self.assertEqual(stale["bound"], self.call(*bind)["bound"])
         next_result = self.call(*self.next_task("staff", stale["bound"]["sha256"], 1))
         self.assertEqual("staff", next_result["claim"]["target"]["task_id"])
+
+    def test_bound_writer_completion_uses_exact_native_interval_after_historical_gap(self):
+        first = self.first()
+        self.native_event(first, self.first_id)
+        bound = self.call("--bind-task-id", "api", "--agent-id", self.first_id)["bound"]
+        task = self.tasks()["api"]
+        prompt = first["handoff"]["prompt"]
+        slot = Path(prompt.splitlines()[2].removeprefix("Path: ")).parent
+        verification = slot / "current-verification.json"
+        result_step = 13
+        arguments = ("--task-id", "api", "--agent-id", self.first_id, "--expect-sha256", bound["sha256"],
+                     "--verification-exit-code", "0", "--source", f"native-inbox:{self.first_id}/{result_step}",
+                     "--evidence", "@" + str(verification))
+        child_log = self.app / self.first_id / antigravity_dispatch._FULL_LOG
+        child_log.parent.mkdir(parents=True)
+        startup = system(0, f"[Message] timestamp=2026-12-02T10:08:16+08:00 sender={self.parent} "
+                         f"priority=MESSAGE_PRIORITY_HIGH content={prompt}")
+        parent_log = self.app / self.parent / antigravity_dispatch._FULL_LOG
+        creation = [json.loads(line) for line in parent_log.read_bytes().splitlines()]
+        historical = [step(number, "MODEL", "GENERIC", "Earlier run") for number in (1, 5, 4)]
+        between = step(12, "MODEL", "GENERIC", "Intermediate current step")
+
+        def send(sender=self.first_id, scope="request_id: request-1\ntask_id: api"):
+            return system(result_step, f"[Message] timestamp=2026-12-02T10:08:17+08:00 sender={sender} "
+                          f"priority=MESSAGE_PRIORITY_HIGH content=## Build-verify\n{scope}")
+
+        def trace(*rows):
+            parent_log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+        def start(row):
+            child_log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        commands = task.get("verification_commands", [])
+        log = slot / "build.log"
+        log.write_text("build verified\n", encoding="utf-8")
+        result = {"schema_version": 1, "task_id": task["id"], "request_id": task["request_id"],
+                  "agent_ref": task["agent_ref"], "claim_basis_sha256": task["claim_basis_sha256"],
+                  "task_revision": None, "summary": "build verified", "verification": [
+                      {"command": cmd, "exit_code": 0, "evidence": {"path": str(log), "sha256": records.digest(log.read_bytes())}}
+                      for cmd in commands]}
+        verification.write_text(json.dumps(result), encoding="utf-8")
+        start(startup)
+        wrong_role = deepcopy(creation[0])
+        wrong_role["tool_calls"][0]["args"]["TypeName"] = "xy-qa"
+        for label, rows, error in (
+            ("gap inside", (*creation, send()), "creation-to-result interval"),
+            ("mismatched creation role", (wrong_role, creation[1], between, send()), "creation-to-result interval"),
+            ("spoofed child", (*creation, between, send(self.second_id)), "from this bound child"),
+            ("outdated revision", (*creation, between, send(scope="task_revision: 1")), "from this bound child"),
+            ("other scope", (*creation, between, send(scope="task_id: another")), "from this bound child"),
+        ):
+            with self.subTest(label=label):
+                trace(*historical, *rows)
+                self.assertIn(error, self.call(*arguments, command="complete-writer", code=2)["error"])
+                self.assertEqual("RUNNING", self.tasks()["api"]["state"])
+
+        trace(*historical, *creation, between, send(scope=f"request_id: {task['request_id']}\ntask_id: api"))
+        start({**startup, "content": startup["content"].replace(first["claim"]["dispatch_marker"], "other claim")})
+        self.assertIn("creation-to-result interval", self.call(*arguments, command="complete-writer", code=2)["error"])
+        start(startup)
+        bad = {**result, "claim_basis_sha256": "0" * 64}
+        verification.write_text(json.dumps(bad), encoding="utf-8")
+        self.assertIn("claim or revision", self.call(*arguments, command="complete-writer", code=2)["error"])
+        bad = deepcopy(result)
+        bad["verification"][0]["evidence"]["sha256"] = "0" * 64
+        verification.write_text(json.dumps(bad), encoding="utf-8")
+        self.assertIn("evidence fingerprint changed", self.call(*arguments, command="complete-writer", code=2)["error"])
+        verification.write_text(json.dumps(result), encoding="utf-8")
+        accepted = self.call(*arguments, command="complete-writer")
+        self.assertEqual(("BUILD_VERIFIED", False), (accepted["state"], accepted["active"]))
+
+    def test_shared_writer_handoff_uses_current_actual_inbox_fixture(self):
+        from lib.delivery.worktree_cli import git, head, scope
+        from lib.harness.task_graph.cli import export_current_task_pack
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+
+        source, _ = writer_graph(self.root)
+        self.record.write_text(json.dumps(source))
+        git(self.root, "init", "-b", "main")
+        git(self.root, "config", "user.name", "Fixture")
+        git(self.root, "config", "user.email", "fixture@example.invalid")
+        git(self.root, "commit", "--allow-empty", "-m", "baseline")
+        base = head(self.root)
+        changed = self.root / "src/one"
+        changed.write_text("fixture delivery\n")
+        git(self.root, "add", "--", "src/one")
+        git(self.root, "commit", "-m", "delivery")
+        launched = self.first()
+        self.native_event(launched, self.first_id)
+        bound = self.call("--bind-task-id", "api", "--agent-id", self.first_id)["bound"]
+        task = self.tasks()["api"]
+        prompt = launched["handoff"]["prompt"]
+        slot = Path(prompt.splitlines()[2].removeprefix("Path: ")).parent
+
+        def put(name, value):
+            path = slot / name
+            body = value if isinstance(value, bytes) else json.dumps(value).encode()
+            path.write_bytes(body)
+            return {"path": str(path), "sha256": records.digest(body)}
+
+        pack = export_current_task_pack(records.decode(records.read_record(self.record)), "api", root=self.root)
+        plans = task["verification_commands"]
+        receipt = {"schema_version": 1, "project": str(self.root), "pm_id": self.pm, **bound["target"],
+                   "agent_ref": task["agent_ref"], "claim_basis_sha256": task["claim_basis_sha256"],
+                   "task_revision": None, "task_pack": put("writer.json", pack),
+                   "files": {"src/one": [records.digest(changed.read_bytes()), 0]}, "checks": [
+                      {"command": plans[0], "exit_code": 0, "output": put("build.log", b"fixture build\n")},
+                      {"command": plans[1]["run"], "expected": plans[1]["expected"], "exit_code": 3,
+                       "inputs": {"src/one": records.digest(changed.read_bytes())},
+                       "output": put("negative.log", b"fixture expected exit 3\n")}]}
+        standards = [{k: v for k, v in leaf.items() if k != "domain"} for leaf in source["standards_contract"]["leaves"]]
+        refs = {"verification": put("verification.json", receipt), "standards": put("standards.json", standards),
+                "scope": put("scope.json", {"repositories": [scope(self.root, base, head(self.root))]})}
+        arguments = ["--task-id", "api", "--expect-sha256", bound["sha256"], "--agy-inbox",
+                     f"native-inbox:{self.first_id}/13"]
+        for field, reference in refs.items():
+            arguments.extend(("--" + field, reference["path"], "--" + field + "-sha256", reference["sha256"]))
+        child_log = self.app / self.first_id / antigravity_dispatch._FULL_LOG
+        child_log.parent.mkdir(parents=True)
+        start = system(0, f"[Message] timestamp=2026-12-02T10:08:16+08:00 sender={self.parent} "
+                          f"priority=MESSAGE_PRIORITY_HIGH content={prompt}")
+        child_log.write_text(json.dumps(start) + "\n")
+        parent_log = self.app / self.parent / antigravity_dispatch._FULL_LOG
+        creation = [json.loads(line) for line in parent_log.read_bytes().splitlines()]
+        old_gap = [step(number, "MODEL", "GENERIC", "old") for number in (1, 5, 4)]
+        bridge = step(12, "MODEL", "GENERIC", "current")
+
+        def delivered(sender):
+            return system(13, f"[Message] timestamp=2026-12-02T10:08:17+08:00 sender={sender} "
+                          "priority=MESSAGE_PRIORITY_HIGH content=## Build-verify\n"
+                          f"Writer verification SHA-256: {refs['verification']['sha256']}\n"
+                          "request_id: request-1\ntask_id: api")
+
+        for terminal in ((delivered(self.first_id),), (bridge, delivered(self.second_id))):
+            parent_log.write_text("".join(json.dumps(row) + "\n" for row in [*old_gap, *creation, *terminal]))
+            result = self.call(*arguments, command="writer-to-qa")
+            self.assertEqual(("RUNNING", True), (result["writer"]["state"], result["writer"]["active"]), result)
+        parent_log.write_text("".join(json.dumps(row) + "\n" for row in [*old_gap, *creation, bridge, delivered(self.first_id)]))
+        result = self.call(*arguments, command="writer-to-qa")
+        self.assertEqual(("BUILD_VERIFIED", "ready"), (result["writer"]["state"], result["qa"]["status"]), result)
 
     def test_interrupted_handoff_preserves_the_original_recoverable_claim(self):
         with patch.object(antigravity_pool, "handoff", side_effect=PermissionError("denied")):

@@ -46,7 +46,7 @@ GROUPS = {
     "plugin": modules(
         "claude_first_install", "claude_candidate_source", "plugin_delivery", "plugin_resources", "selected_skills", "plugin_workflow_contract",
         "plugin_maintenance_contract", "continuous_intake_capabilities", "conversation_scope", "task_assessment", "feedback_loop", "agent_continuation",
-        "dispatch_admission", "task_pool", "task_pool_compact_view", "task_intent", "plugin_task_pool",
+        "dispatch_admission", "task_pool", "task_pool_compact_view", "task_intent", "plugin_task_pool", "host_events",
         "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress", "claude_progress", "native_dispatch_handoff",
         "writer_qa_handoff", "qa_settlement", "task_settlement", "batch_reporting", "task_graph", "task_graph_init", "task_graph_records",
         "scheduler_boundaries", "workflow_closure", "foundation_qa", "qa_handoff", "qa_evidence_bundle",

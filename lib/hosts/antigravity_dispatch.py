@@ -298,7 +298,7 @@ def _historical_focus_prompt(prompt: str, header: str, role: str, expected_task:
 
 def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, app: bool,
                    expected_prompt, expected_task: dict | None,
-                   verify_overwrite: bool) -> tuple[int, int, str | None] | None:
+                   verify_overwrite: bool) -> tuple[int, int, str, bool] | None:
     calls = event.get("tool_calls")
     if (event.get("type") != "PLANNER_RESPONSE" or not isinstance(calls, list) or not 1 <= len(calls) <= 3
             or not _field_complete(event, "tool_calls")):
@@ -335,7 +335,7 @@ def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, ap
         return None
     if (verify_overwrite and prompt == AGY_NATIVE_HANDOFF_PROMPT
             and (role is None or selector in {role, "research"})):
-        return event["step_index"] + 1, updates, selector
+        return event["step_index"] + 1, updates, selector, True
     if role is None:
         return None
     if expected_prompt is None and (focus_only or expected_task is not None):
@@ -350,7 +350,7 @@ def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, ap
         expected_prompt = lambda: original
     if not _matches_prompt(selector, role, prompt, marker, expected_prompt):
         return None
-    return event["step_index"] + 1, updates, None
+    return event["step_index"] + 1, updates, selector, False
 
 
 def _matches_receipt(content: str, agent_id: str, log: Path, workspace: Path) -> bool:
@@ -420,9 +420,11 @@ def _matches_first_message(child: Path, parent: str, selector: str, role: str, m
 
 def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: Path, workspace: Path, *,
                        marker: str = "", role: str | None = None, expected_prompt=None,
-                       expected_task: dict | None = None, verify_overwrite: bool = False) -> Iterator[str | None]:
+                       expected_task: dict | None = None, verify_overwrite: bool = False,
+                       size: int | None = None) -> Iterator[tuple[str, bool, int, int]]:
     # 在打开时固定可读尾部，拒绝无法解析的残行。调用、确认与创建结果必须是相邻的已完成原生步骤。
-    size = os.fstat(stream.fileno()).st_size
+    if size is None:
+        size = os.fstat(stream.fileno()).st_size
     start = max(0, size - 32 * 1024 * 1024)
     stream.seek(start)
     if start:
@@ -430,7 +432,7 @@ def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: 
     pending = None
     while stream.tell() < size:
         line = stream.readline(size - stream.tell())
-        if not line:
+        if not line.endswith(b"\n"):
             break
         try:
             event = json.loads(line)
@@ -443,17 +445,17 @@ def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: 
             continue
         if (pending is not None and event["step_index"] == pending[0] and event.get("type") == "GENERIC"
                 and isinstance(event.get("content"), str) and _field_complete(event, "content")):
-            next_step, remaining_updates, selector = pending
+            next_step, remaining_updates, selector, overwritten = pending
             content = event["content"]
             if remaining_updates and _UPDATE_ACK.fullmatch(content):
-                pending = next_step + 1, remaining_updates - 1, selector
+                pending = next_step + 1, remaining_updates - 1, selector, overwritten
                 continue
             if not remaining_updates:
-                overwrite = _OVERWRITE_NOTICE.match(content) if selector is not None else None
+                overwrite = _OVERWRITE_NOTICE.match(content) if overwritten else None
                 if overwrite:
                     content = content[overwrite.end():]
-                if (selector is None or overwrite) and _matches_receipt(content, agent_id, child_log, workspace):
-                    yield selector
+                if (not overwritten or overwrite) and _matches_receipt(content, agent_id, child_log, workspace):
+                    yield selector, overwritten, event["step_index"], stream.tell()
         pending = _dispatch_step(event, marker, role, full=full, app=app, expected_prompt=expected_prompt,
                                  expected_task=expected_task, verify_overwrite=verify_overwrite)
 
@@ -469,9 +471,9 @@ def overwritten_creation_selectors(directory: Path, agent_id: str, workspace: Pa
         if stream is None:
             return set()
         # 此处只取得父回执提供的阻断证据。不能用未核对子启动消息的选择器去绑定或放行。
-        return {selector for selector in _creation_receipts(stream, full, directory.parent == app, agent_id,
-                                                              child_log, workspace, verify_overwrite=True)
-                if selector is not None}
+        return {selector for selector, overwritten, _, _ in _creation_receipts(
+            stream, full, directory.parent == app, agent_id, child_log, workspace, verify_overwrite=True,
+        ) if overwritten}
 
 
 def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, role: str, *,
@@ -503,10 +505,11 @@ def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, ro
             stream, full, root = selected
             # 即使父会话证据来自完整日志，宿主回执内的子会话 URI 仍指向短日志。
             child_log = root / agent_id / _LOG
-            for selector in _creation_receipts(stream, full, root == app_root, agent_id, child_log, workspace,
-                                               marker=marker, role=role, expected_prompt=expected_prompt,
-                                               expected_task=expected_task, verify_overwrite=verify_overwrite):
-                if selector is None or (expected_prompt is not None and _matches_first_message(
+            for selector, overwritten, _, _ in _creation_receipts(
+                stream, full, root == app_root, agent_id, child_log, workspace, marker=marker, role=role,
+                expected_prompt=expected_prompt, expected_task=expected_task, verify_overwrite=verify_overwrite,
+            ):
+                if not overwritten or (expected_prompt is not None and _matches_first_message(
                         root / agent_id, parent, selector, role, marker, expected_prompt)):
                     return
     except TaskGraphError:
@@ -514,6 +517,35 @@ def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, ro
     except (OSError, ValueError) as exc:
         raise TaskGraphError("cannot verify the current AGY parent transcript; retain the claim") from exc
     raise TaskGraphError("no matching native invoke_subagent receipt for this AGY parent, task, role and workspace; retain the claim")
+
+
+def writer_creation_anchor(stream, size: int, root: Path, original: Path, brain: Path, parent: str,
+                           task: dict, startup: str) -> tuple[int, int] | None:
+    """Find the unique creation position for this child's retained, pre-bind claim pack."""
+    claim = task["antigravity_claim"]
+    if claim.get("prompt_format") != AGY_TASK_PACK_REFERENCE:
+        return None
+    agent = task["agent_ref"]["agent_id"]
+    target = {"record": str(original), "request_id": task["request_id"], "task_id": task["id"]}
+    marker = dispatch_marker(root, target, task["claim_basis_sha256"], claim)
+    workspace = Path(claim["pack_workspace"])
+    pack = _reference_path(workspace, target, claim)
+    if _read_reference(pack, target, task) is None:
+        return None
+    # 核对原始启动包，不用返工后的任务内容倒推创建。当前 revision 另由结果和构建回执校验。
+    expected = (_reference_prompt(marker, pack, claim["pack_sha256"], project=Path(".") if root == workspace else root),
+                _reference_prompt(marker, pack, claim["pack_sha256"]))
+    role = task["role"]
+    selected = [selector for selector in (role, "research")
+                if _matches_prompt(selector, role, startup, marker, lambda: expected)]
+    if len(selected) != 1:
+        return None
+    selector = selected[0]
+    positions = [(step, offset) for observed, _, step, offset in _creation_receipts(
+        stream, True, brain == _brain_roots()[0], agent, brain / agent / _LOG, workspace, marker=marker,
+        role=role, expected_prompt=lambda: expected, verify_overwrite=True, size=size,
+    ) if observed == selector]
+    return positions[0] if len(positions) == 1 else None
 
 
 def delivery_input(project: Path, config: Path, path: Path, pm_id: str, expected: str):

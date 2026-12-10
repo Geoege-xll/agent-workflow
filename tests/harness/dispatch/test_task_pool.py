@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from time import monotonic
 import unittest
 from unittest import mock
@@ -26,6 +27,7 @@ from tests.harness.task_graph.test_task_graph_init import BUILTIN_ENGINEERING
 
 PACK = Path(__file__).resolve().parents[3]
 HISTORICAL_ENGINEERING_SHA = "c1f00aa29c8395a376463e7c1ca940b70b7d511b663103d05201557404909e25"
+DEEPLY_NESTED_JSON = b"[" * 1100 + b"0" + b"]" * 1100
 
 
 def freeze_engineering_source(payload, fingerprint):
@@ -249,6 +251,110 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("replayed", self.call(command)["status"])
         recovered = self.call(["recovery-diagnostics"])
         self.assertEqual((1, 1), (len(recovered["records"]), len(recovered["intake"])))
+
+    def _force_decoder_depth_error(self):
+        decode = task_graph_records.decode
+
+        def read(body):
+            if body == DEEPLY_NESTED_JSON:
+                raise RecursionError("JSON nesting exceeds the decoder limit")
+            return decode(body)
+
+        return mock.patch.object(task_graph_records, "decode", side_effect=read)
+
+    def test_resume_view_scopes_current_and_historical_originals_and_preserves_claims(self):
+        request = "resume-owner"
+        current = self.record("in-flight", request=request, path="src/current")
+        self.reg(current)
+        claim_path = self.work / "resume-claim.json"
+        self.write(claim_path, self.claim(current, request=request))
+        legacy = self.record("legacy", level="Full", state="RUNNING", path="src/retained")
+        legacy_terminal = self.record("legacy-terminal", level="Full", state="FAILED", path="src/terminal")
+        broken = self.record("broken", level="Full", path="src/broken")
+        unrelated = self.record("unrelated", path="src/unrelated")
+        originals = (current, legacy, legacy_terminal, broken, unrelated)
+        for path in (legacy, legacy_terminal, broken, unrelated):
+            self.reg(path)
+        known_broken_body = broken.read_bytes()
+        for path, fingerprint in ((legacy, HISTORICAL_ENGINEERING_SHA),
+                                  (legacy_terminal, HISTORICAL_ENGINEERING_SHA), (broken, "a" * 64)):
+            payload = json.loads(path.read_bytes())
+            freeze_engineering_source(payload, fingerprint)
+            self.write(path, payload)
+        self.assertIn("unrecognized historical", self.claim(unrelated, expect=2)["error"])
+
+        command = ["resume-view"]
+        scoped = [*command, "--request-id", request]
+        before = {p: p.read_bytes() for p in (*originals, *self.state.rglob("*.json"))}
+        observed = self.call(command)
+        rows = {row["task_id"]: row for row in observed["in_flight"]}
+        self.assertEqual(("RUNNING", "read_claim_receipt"), (rows[current.stem]["state"], rows[current.stem]["next_action"]))
+        self.assertEqual((True, "registered_history"), (rows[legacy.stem]["active"], rows[legacy.stem]["reason"]))
+        denied, = observed["blockers"]
+        self.assertEqual((str(broken), "unreadable_original"), (denied["record"], denied["reason"]))
+        self.assertIn("unrecognized historical builtin standards source", denied["diagnostic"])
+        initial = self.call(scoped)
+        self.assertEqual([rows[current.stem]], initial["in_flight"])
+        self.assertEqual([], initial["blockers"])
+        known = [*scoped, "--known-fingerprint", initial["observation_sha256"]]
+        self.assertEqual({"schema_version": 1, "status": "unchanged", "request_id": request,
+                          "observation_sha256": initial["observation_sha256"]}, self.call(known))
+        self.assertEqual("observed", self.call([*command, *known[len(scoped):]])["status"])
+        other_pm = "codex:other-owner"
+        missing = self.call(known, pm=other_pm)
+        self.assertEqual("request_not_registered", missing["blockers"][0]["reason"])
+        self.assertEqual([], missing["in_flight"])
+        self.assertFalse((self.state / "projects" / digest(str(self.root).encode()) /
+                          digest(other_pm.encode())).exists())
+        other_project = self.work / "other-project"
+        other_project.mkdir()
+        self.assertEqual("observed", self.call(known, project=other_project)["status"])
+        self.assertIn("SHA", self.call([*scoped, "--known-fingerprint", "invalid"], expect=2)["error"])
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertEqual({p for p in before if p.is_relative_to(self.state)}, set(self.state.rglob("*.json")))
+
+        broken.write_bytes(known_broken_body)
+        self.call(["bind", "--receipt", str(claim_path), "--host", "codex", "--agent-id", "original-child"])
+        changed = self.call(known)
+        child, = changed["in_flight"]
+        self.assertEqual(("observed", "inspect_bound_agent", "original-child"),
+                         (changed["status"], child["next_action"], child["agent_ref"]["agent_id"]))
+        outside = json.loads(unrelated.read_bytes())
+        outside["task"]["goal"] = "Unrelated current goal"
+        self.write(unrelated, outside)
+        self.assertEqual("unchanged", self.call([*scoped, "--known-fingerprint",
+                                                 changed["observation_sha256"]])["status"])
+
+    def test_resume_view_localizes_deep_original_and_refuses_an_unreadable_index(self):
+        live = self.record("healthy-original", path="src/healthy")
+        broken = self.record("deep-original", path="src/broken")
+        for path in (live, broken):
+            self.reg(path)
+        broken.write_bytes(DEEPLY_NESTED_JSON)
+        files = {path: path.read_bytes() for path in (live, broken, *self.state.rglob("*.json"))}
+
+        actual = self.call(["resume-view"])
+        with self._force_decoder_depth_error():
+            depth_error = task_pool.resume_view(self.root, self.pm)
+        for observed in (actual, depth_error):
+            healthy, = observed["in_flight"]
+            blocker, = observed["blockers"]
+            self.assertEqual((str(live), self.sha(live)), (healthy["record"], healthy["sha256"]))
+            self.assertEqual((str(broken), "unreadable_original"), (blocker["record"], blocker["reason"]))
+            self.assertEqual([], observed["pending_reporting"])
+        self.assertEqual(files, {path: path.read_bytes() for path in files})
+
+        index, = self.state.rglob("index.json")
+        index.write_bytes(DEEPLY_NESTED_JSON)
+        actual = self.call(["resume-view"])
+        with self._force_decoder_depth_error():
+            depth_error = task_pool.resume_view(self.root, self.pm, request_id=live.stem)
+        for observed in (actual, depth_error):
+            blocker, = observed["blockers"]
+            self.assertEqual("unreadable_pool_index", blocker["reason"])
+            self.assertTrue(all(observed[key] == [] for key in
+                                ("in_flight", "accepted", "pending_reporting", "confirmed_reports")))
+        self.assertEqual(DEEPLY_NESTED_JSON, index.read_bytes())
 
     def test_registered_history_reserves_resources_and_allows_current_claim_and_bind(self):
         old = self.record("old-running", state="RUNNING", level="Full", path="src/occupied")
@@ -894,7 +1000,7 @@ class TaskPoolTest(unittest.TestCase):
                       self.call([*bind, "codex", "--agent-id", "different-child"], expect=2)["error"])
 
     def test_batch_report_recovers_after_scratch_cleanup_and_archive(self):
-        from lib.harness.settlement.batch_reporting import VerifiedDelivery
+        from lib.harness.settlement.batch_reporting import VerifiedDelivery, VerifiedNotSent
 
         request = "report-round"
         scratch = self.graph_call("scratch", "--request-id", request)
@@ -911,25 +1017,105 @@ class TaskPoolTest(unittest.TestCase):
             "set": {"state": "BUILD_VERIFIED"}, "append": {"acceptance_evidence": ["Build and smoke passed"]}}}})
         self.withdraw(waiting, waiting.stem)
         query = ["batch-reports", "--request-id", request]
+        resume_view = ["resume-view", "--request-id", request]
         view = self.call(query)
         self.assertEqual([], view["reports"])
         self.assertEqual({"finished": "accepted", "withdrawn": "withdrawn"},
                          {row["task_id"]: row["kind"] for row in view["candidates"]})
+        unfrozen = self.call(resume_view)
+        self.assertEqual({"finished": "accepted", "withdrawn": "withdrawn"},
+                         {row["task_id"]: row["kind"] for row in unfrozen["pending_reporting"]
+                          if row["state"] == "unfrozen"})
+        self.assertEqual("finished", unfrozen["accepted"][0]["task_id"])
         members = [{key: row[key] for key in ("record", "task_id", "sha256")} for row in view["candidates"]]
         members_file = Path(scratch["scratch_dir"]) / "report-members.json"
         prepare = ["prepare-batch-report", "--request-id", request, "--members", str(members_file)]
+        advance = ["batch-report", "--request-id", request]
+        choice = self.call(advance)
+        self.assertEqual(("selection_required", "select_batch", []),
+                         (choice["status"], choice["next_action"], choice["reports"]))
+        self.assertEqual(view["candidates"], choice["candidates"])
+        self.assertEqual([], self.call(query)["reports"])
         self.write(members_file, [{**members[0], "sha256": "b" * 64}, members[1]])
         self.assertIn("current registered outcome", self.call(prepare, expect=2)["error"])
+        stale = self.call([*advance, "--members", str(members_file)])
+        self.assertEqual("members_changed", stale["reason"])
+        self.assertEqual([{"record": members[0]["record"], "task_id": members[0]["task_id"],
+                           "expected_sha256": "b" * 64, "current_sha256": members[0]["sha256"]}], stale["members"])
         self.write(members_file, members)
+        fresh = self.call([*advance, "--members", str(members_file)])
+        self.assertEqual(("ready", "compose_user_report", "current"),
+                         (fresh["status"], fresh["next_action"], fresh["report"]["currentness"]))
+        self.assertEqual({"finished": "accepted", "withdrawn": "withdrawn"},
+                         {row["task_id"]: row["kind"] for row in fresh["members"]})
         prepared = self.call(prepare)
         report_id = prepared["report"]["report_id"]
+        self.assertEqual(report_id, fresh["report"]["report_id"])
         self.assertEqual("pending", prepared["report"]["state"])
         self.assertEqual(prepared, self.call(prepare))
         self.assertEqual([], self.call(query, pm="codex:another-parent")["reports"])
+        resume = [*advance, "--report-id", report_id]
+        replay = self.call(resume)
+        self.assertEqual(("awaiting_delivery", "verify_native_delivery", "native_visible_delivery_verifier_unavailable"),
+                         (replay["status"], replay["next_action"], replay["reason"]))
+        self.assertEqual(replay, self.call(advance))
+        self.assertEqual(replay, self.call([*advance, "--select", "all-current"]))
+        self.assertEqual("unknown_report", self.call(resume, pm="codex:another-parent")["reason"])
+        self.assertEqual("unknown_report", self.call([*advance, "--report-id", "1" * 64])["reason"])
+        sidecar, = self.state.rglob("batch-reports-*.json")
+        prior_stat = sidecar.stat()
+        stable = {path: path.read_bytes() for path in self.state.rglob("*.json")}
+        opened = self.call(resume_view)
+        pending, = opened["pending_reporting"]
+        self.assertEqual((report_id, "pending", "current", "verify_native_delivery"),
+                         (pending["report_id"], pending["state"], pending["currentness"], pending["next_action"]))
+        self.assertEqual("unchanged", self.call([*resume_view, "--known-fingerprint",
+                                                opened["observation_sha256"]])["status"])
+        self.assertEqual(stable, {path: path.read_bytes() for path in self.state.rglob("*.json")})
+        narrow = self.call([*resume, "--known-fingerprint", replay["observation_sha256"]])
+        self.assertTrue(narrow["unchanged"])
+        self.assertNotIn("members", narrow)
+        self.assertEqual(prior_stat.st_mtime_ns, sidecar.stat().st_mtime_ns)
+        forged = self.call([*resume, "--evidence", str(members_file)], expect=None)
+        self.assertEqual(2, forged.returncode)
+        self.assertIn("unrecognized arguments", forged.stderr)
+
+        def not_sent(report, _):
+            return VerifiedNotSent(report.scope, report.batch_id, report.report_id)
+
+        verified = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id, verify=not_sent)
+        self.assertEqual(("ready", report_id), (verified["status"], verified["report"]["report_id"]))
+        self.assertEqual(prior_stat.st_mtime_ns, sidecar.stat().st_mtime_ns)
 
         attempt = ["record-batch-attempt", "--request-id", request, "--report-id", report_id]
+        def attempt_during_observation(report, evidence):
+            observed = not_sent(report, evidence)
+            self.call(attempt)
+            return observed
+
+        interrupted = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id,
+                                                     verify=attempt_during_observation)
+        self.assertEqual(("awaiting_delivery", "report_changed_during_native_observation"),
+                         (interrupted["status"], interrupted["reason"]))
         attempted = self.call(attempt)
         self.assertEqual("attempted", attempted["report"]["state"])
+        first_attempt = self.call(resume_view)
+        self.assertEqual((report_id, "attempted"), (first_attempt["pending_reporting"][0]["report_id"],
+                                                first_attempt["pending_reporting"][0]["state"]))
+        # 已尝试的同版报告公开状态和原存档字节都不变。后一次尝试仍须作废早先的未发观察。
+        old_report_bytes = sidecar.read_bytes()
+        repeated = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id,
+                                                  verify=attempt_during_observation)
+        self.assertEqual(("awaiting_delivery", "report_changed_during_native_observation", "attempted", report_id),
+                         (repeated["status"], repeated["reason"], repeated["report"]["state"],
+                          repeated["report"]["report_id"]))
+        self.assertEqual(old_report_bytes, sidecar.read_bytes())
+        repeated_attempt = self.call([*resume_view, "--known-fingerprint", first_attempt["observation_sha256"]])
+        self.assertEqual("observed", repeated_attempt["status"])
+        self.assertEqual(report_id, repeated_attempt["pending_reporting"][0]["report_id"])
+        current = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id, verify=not_sent)
+        self.assertEqual(("ready", "compose_user_report", report_id),
+                         (current["status"], current["next_action"], current["report"]["report_id"]))
         self.assertEqual(attempted, self.call(prepare))
         self.assertEqual(attempted, self.call(attempt))
         self.assertIn("unknown report", self.call(attempt, pm="codex:another-parent", expect=2)["error"])
@@ -938,6 +1124,31 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(attempted, unknown)
         next_request = self.record("next-reportable-work", path="src/one")
         self.reg(next_request)
+
+        # 同一报告包含两个结果。一个结果更新后保留原报告和未变成员的版本，只提示新版本。
+        storage = task_pool.batch_report_storage
+
+        def change_before_report_read(root, pm_id, request_id):
+            nonlocal done
+            if request_id == request:
+                done = self.graph_call(*update, done["sha256"], patch={"tasks": {"finished": {
+                    "append": {"acceptance_evidence": ["Revised verification"]}}}})
+            return storage(root, pm_id, request_id)
+
+        with mock.patch.object(task_pool, "batch_report_storage", side_effect=change_before_report_read):
+            raced = task_pool.resume_view(self.root, self.pm)
+        self.assertEqual([], raced["accepted"])
+        self.assertEqual([], raced["pending_reporting"])
+        self.assertEqual(next_request.stem, raced["in_flight"][0]["task_id"])
+        raced_blocker, = raced["blockers"]
+        self.assertEqual((str(complete), "originals_changed", done["sha256"]),
+                         (raced_blocker["record"], raced_blocker["reason"], raced_blocker["current_sha256"]))
+
+        changed = self.call(resume_view)
+        prior, revised = changed["pending_reporting"]
+        self.assertEqual((report_id, "superseded"), (prior["report_id"], prior["currentness"]))
+        self.assertEqual(("unfrozen", "finished", done["sha256"]),
+                         (revised["state"], revised["task_id"], revised["sha256"]))
         self.assertEqual("claimed", self.claim(next_request)["status"])
 
         for path, sha in ((complete, done["sha256"]), (waiting, self.sha(waiting))):
@@ -946,15 +1157,175 @@ class TaskPoolTest(unittest.TestCase):
         recovered = self.call(query)
         self.assertEqual([attempted], recovered["reports"])
         self.assertEqual([], recovered["candidates"])
+        historical = self.call(resume)
+        self.assertEqual(("historical", "report_historical", report_id),
+                         (historical["report"]["currentness"], historical["reason"], historical["report"]["report_id"]))
+        # PM 重开时可能只知道自己的原槽。最后一个任务归档后，仍须找回尚待证实送达的同版报告。
+        whole_pool = self.call(["resume-view"])
+        self.assertEqual(1, len(whole_pool["pending_reporting"]))
+        orphan, = whole_pool["pending_reporting"]
+        self.assertEqual((request, report_id, "attempted", "historical", "verify_native_delivery"),
+                         tuple(orphan[key] for key in ("request_id", "report_id", "state", "currentness", "next_action")))
+        self.assertEqual(orphan, self.call(resume_view)["pending_reporting"][0])
+        other_pm = self.call(["resume-view"], pm="codex:other-parent")
+        self.assertEqual([], other_pm["pending_reporting"])
+        self.assertEqual([], other_pm["blockers"])
+        self.assertEqual("unchanged", self.call(["resume-view", "--known-fingerprint",
+                                                whole_pool["observation_sha256"]])["status"])
+        corrupted = b"{ invalid orphan report sidecar"
+        same_bytes = sidecar.read_bytes()
+        sidecar.write_bytes(corrupted)
+        orphan_error, = self.call(["resume-view"])["blockers"]
+        self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
+                         (orphan_error["request_id"], orphan_error["report_record"], orphan_error["reason"]))
+        self.assertEqual(corrupted, sidecar.read_bytes())
+        sidecar.write_bytes(DEEPLY_NESTED_JSON)
+        actual = self.call(["resume-view"])
+        with self._force_decoder_depth_error():
+            depth_error = task_pool.resume_view(self.root, self.pm)
+        for observed in (actual, depth_error):
+            blocker, = observed["blockers"]
+            self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
+                             tuple(blocker[key] for key in ("request_id", "report_record", "reason")))
+            self.assertEqual(whole_pool["in_flight"], observed["in_flight"])
+            self.assertEqual([], observed["pending_reporting"])
+        self.assertEqual(DEEPLY_NESTED_JSON, sidecar.read_bytes())
+        # 文件名摘要只是候选入口，槽、请求和报告版本仍须由正式读回验证。
+        foreign = json.loads(same_bytes)
+        foreign[report_id]["report"]["scope"]["pm_sha256"] = "a" * 64
+        self.write(sidecar, foreign)
+        foreign_view = self.call(["resume-view"])
+        self.assertEqual([], foreign_view["pending_reporting"])
+        self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
+                         tuple(foreign_view["blockers"][0][key] for key in ("request_id", "report_record", "reason")))
+        sidecar.write_bytes(same_bytes)
+        unsent_history = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id, verify=not_sent)
+        self.assertEqual(historical, unsent_history)
 
         def visible(report, raw):
-            return VerifiedDelivery(report.scope, report.batch_id, report.report_id, raw)
+            observation = VerifiedDelivery(report.scope, report.batch_id, report.report_id, raw)
+            self.assertEqual(attempted, self.call(attempt))
+            return observation
 
         confirmed = task_pool.reconcile_batch_delivery(self.root, self.pm, request, report_id,
                                                         "verified-native-message", verify=visible)
         self.assertEqual("confirmed", confirmed["report"]["state"])
         self.assertEqual(confirmed, self.call(attempt))
         self.assertEqual([confirmed], self.call(query)["reports"])
+        historical_confirmed = self.call(resume)
+        self.assertEqual(("confirmed", "historical", confirmed["report"]["delivery_sha256"]),
+                         (historical_confirmed["status"], historical_confirmed["report"]["currentness"],
+                          historical_confirmed["report"]["delivery_sha256"]))
+        seen = self.call(resume_view)
+        self.assertEqual([], seen["pending_reporting"])
+        self.assertEqual((report_id, "confirmed", "historical"),
+                         tuple(seen["confirmed_reports"][0][key] for key in ("report_id", "state", "currentness")))
+        self.assertEqual([], self.call(["resume-view"])["pending_reporting"])
+
+    def test_resume_view_keeps_bound_and_accepted_tasks_when_their_report_sidecar_is_unreadable(self):
+        request = "resume-corrupt-report"
+        writer = self.record("accepted-writer", request=request, path="src/complete")
+        running = self.record("running-writer", request=request, path="src/running")
+        receipt = self.work / "claim.json"
+        for original in (writer, running):
+            self.reg(original)
+            self.write(receipt, self.claim(original, request=request))
+            self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", original.stem])
+            if original == writer:
+                self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
+        batch = self.call(["batch-report", "--request-id", request, "--select", "all-current"])
+        self.assertEqual("ready", batch["status"])
+        sidecar, = self.state.rglob("batch-reports-*.json")
+        before = self.call(["resume-view", "--request-id", request])
+        sidecar.write_bytes(b"{ invalid report sidecar")
+        originals = {path: path.read_bytes() for path in (writer, running, *self.state.rglob("*.json"))}
+        for flags in ([], ["--request-id", request, "--known-fingerprint", before["observation_sha256"]]):
+            with self.subTest(flags=flags):
+                observed = self.call(["resume-view", *flags])
+                self.assertEqual("observed", observed["status"])
+                self.assertEqual(before["in_flight"], observed["in_flight"])
+                self.assertEqual(before["accepted"], observed["accepted"])
+                self.assertEqual([], observed["pending_reporting"])
+                blocker, = observed["blockers"]
+                self.assertEqual((request, "unreadable_batch_report"),
+                                 (blocker["request_id"], blocker["reason"]))
+        self.assertEqual(originals, {path: path.read_bytes() for path in originals})
+        sidecar.write_bytes(DEEPLY_NESTED_JSON)
+        actual = self.call(["resume-view", "--request-id", request])
+        with self._force_decoder_depth_error():
+            depth_error = task_pool.resume_view(self.root, self.pm, request_id=request)
+        for observed in (actual, depth_error):
+            self.assertEqual(before["in_flight"], observed["in_flight"])
+            self.assertEqual(before["accepted"], observed["accepted"])
+            self.assertEqual([], observed["pending_reporting"])
+            blocker, = observed["blockers"]
+            self.assertEqual((request, "unreadable_batch_report"), (blocker["request_id"], blocker["reason"]))
+        self.assertEqual(DEEPLY_NESTED_JSON, sidecar.read_bytes())
+
+    def test_batch_report_rechecks_originals_on_freeze_and_replay(self):
+        request = "concurrent-report"
+        completed = self.record("reportable", request=request, state="BLOCKED")
+        extra = self.record("other-task", request=request, path="src/two")
+        self.reg(completed)
+        self.reg(extra)
+        self.assertEqual("no_candidates", self.call(["batch-report", "--request-id", "unknown"])["status"])
+        advance = ["batch-report", "--request-id", request]
+        prepare = [*advance, "--select", "all-current"]
+
+        # 第一份报告尚在真实池锁内写入时，另一进程只能安全冲突。重试应找回同一版。
+        saving, release = Event(), Event()
+        save = task_pool._save
+
+        def pause_first_write(path, value):
+            saving.set()
+            if not release.wait(10):
+                raise TimeoutError("test did not release the first batch preparation")
+            save(path, value)
+
+        with mock.patch.object(task_pool, "_save", side_effect=pause_first_write):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                first = executor.submit(task_pool.advance_batch_report, self.root, self.pm, request,
+                                        selection="all-current")
+                try:
+                    self.assertTrue(saving.wait(10))
+                    competing = self.call(prepare)
+                    self.assertEqual(("blocked", "batch_scope_busy", "retry_batch_observation"),
+                                     (competing["status"], competing["reason"], competing["next_action"]))
+                finally:
+                    release.set()
+                frozen = first.result(timeout=10)
+
+        self.assertEqual("ready", frozen["status"])
+        old = frozen["report"]
+        self.assertEqual(old, self.call(prepare)["report"])
+        self.assertEqual(1, len(self.call(["batch-reports", "--request-id", request])["reports"]))
+
+        # 在候选读回后但原件加锁前改写同一记录；即使命中已存 ID，也不能跳过 CAS。
+        collect = task_pool._batch_candidates
+
+        def changed_original(*args):
+            result = collect(*args)
+            current = json.loads(completed.read_bytes())
+            current["task"]["acceptance_evidence"].append("A revised blocking result")
+            self.write(completed, current)
+            return result
+
+        with mock.patch.object(task_pool, "_batch_candidates", side_effect=changed_original):
+            changed = task_pool.advance_batch_report(self.root, self.pm, request, selection="all-current")
+        self.assertEqual("originals_changed", changed["reason"])
+        self.assertEqual(str(completed), changed["originals"][0]["record"])
+        old_result = self.call([*advance, "--report-id", old["report_id"]])
+        self.assertEqual("superseded", old_result["report"]["currentness"])
+        replacement = self.call(prepare)
+        self.assertEqual(old["batch_id"], replacement["report"]["batch_id"])
+        self.assertNotEqual(old["report_id"], replacement["report"]["report_id"])
+        other = json.loads(extra.read_bytes())
+        other["task"]["goal"] += " unrelated note"
+        self.write(extra, other)
+        self.assertEqual(replacement["report"], self.call(prepare)["report"])
+        ambiguous = self.call(advance)
+        self.assertEqual("selection_required", ambiguous["status"])
+        self.assertEqual({"superseded", "current"}, {item["currentness"] for item in ambiguous["reports"]})
 
     def test_cleared_scratch_restores_pending_receipt_binding_current_cas_and_capacity(self):
         request = "durable-running"
@@ -1527,6 +1898,8 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("preservation_required", self.call(["closeout", "--request-id", request])["reason"])
 
     def test_light_qa_state_only_cannot_report_or_closeout_but_current_pass_can(self):
+        from lib.harness.settlement.batch_reporting import VerifiedDelivery
+
         request = "light-no-supplement"
         writer = self.record("same-request-writer", request=request, path="src/known")
         self.reg(writer)
@@ -1544,6 +1917,12 @@ class TaskPoolTest(unittest.TestCase):
         self.write(record, historical)
         historical_bytes = record.read_bytes()
         self.assertEqual([], self.call(["batch-reports", "--request-id", request])["candidates"])
+        resume = ["resume-view", "--request-id", request]
+        label_only = self.call(resume)
+        self.assertEqual([], label_only["accepted"])
+        self.assertEqual([], label_only["pending_reporting"])
+        blocker, = label_only["blockers"]
+        self.assertEqual(("QA_PASSED", "settlement_evidence_required"), (blocker["state"], blocker["reason"]))
         self.assertEqual("current_request_qa_receipt_required", self.call(["closeout", "--request-id", request])["reason"])
         self.assertEqual(historical_bytes, record.read_bytes())
         record.write_bytes(before)
@@ -1552,6 +1931,35 @@ class TaskPoolTest(unittest.TestCase):
         targets = self.call(["batch-reports", "--request-id", request])["candidates"]
         self.assertEqual({request: (settled["sha256"], "accepted"), writer.stem: (self.sha(writer), "accepted")},
                          {item["task_id"]: (item["sha256"], item["kind"]) for item in targets})
+        current = self.call([*resume, "--known-fingerprint", label_only["observation_sha256"]])
+        self.assertEqual("observed", current["status"])
+        self.assertEqual({request, writer.stem}, {row["task_id"] for row in current["accepted"]})
+        self.assertEqual(passed["handoff"], next(row["evidence"] for row in current["accepted"]
+                                                if row["task_id"] == request))
+        settlement = self.work / "settlement-response.json"
+        settled_view = {"target": {"record": str(record), "request_id": request, "task_id": request},
+                        "status": "replayed", "stage": "request", "verdict": "PASS",
+                        "record_sha256": settled["sha256"], "batch_candidates": targets, "batch_errors": []}
+        self.write(settlement, settled_view)
+        prepare = ["batch-report", "--request-id", request, "--select", "settled", "--settlement", str(settlement)]
+        result = self.call(prepare)
+        self.assertEqual(("ready", "compose_user_report"), (result["status"], result["next_action"]))
+        self.assertEqual({request, writer.stem}, {member["task_id"] for member in result["members"]})
+        qa_member = next(member for member in result["members"] if member["task_id"] == request)
+        self.assertEqual(passed["handoff"], qa_member["handoff"])
+        self.assertEqual(result["report"], self.call(prepare)["report"])
+        identifier = result["report"]["report_id"]
+        confirmed = task_pool.reconcile_batch_delivery(
+            self.root, self.pm, request, identifier, "native-delivery-test",
+            verify=lambda report, value: VerifiedDelivery(report.scope, report.batch_id, report.report_id, value))
+        readback = self.call(resume)
+        self.assertEqual([], readback["pending_reporting"])
+        self.assertEqual({request, writer.stem}, {row["task_id"] for row in readback["accepted"]})
+        delivered, = readback["confirmed_reports"]
+        self.assertEqual((identifier, "current", confirmed["report"]["delivery_sha256"]),
+                         (delivered["report_id"], delivered["currentness"], delivered["delivery_sha256"]))
+        self.write(settlement, {**settled_view, "stage": "foundation"})
+        self.assertIn("request settlement", self.call(prepare, expect=2)["error"])
         preserved = self.work / "closeout-preserve.json"
         self.write(preserved, list(passed.values()))
         closeout = self.call(["closeout", "--request-id", request, "--preservation", str(preserved)])

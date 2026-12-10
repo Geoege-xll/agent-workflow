@@ -174,6 +174,34 @@ class ConversationScopeTest(unittest.TestCase):
         web.write_bytes(web.read_bytes() + b"\nRevised.")
         check("codex", 2, "standards source is stale")
 
+    def codex_pool(self, command, *args, code=0):
+        return self.invoke("codex", command, "--root", self.project, "--pm-id", "codex:scope-fixture",
+                           *args, code=code, helper="lib/task_pool_cli.py")
+
+    def test_codex_role_preflight_detects_same_version_definition_drift(self):
+        package = self.packages["codex"]
+        template = package / "native-agent-templates/codex/xy-backend.toml"
+        current = template.read_text(encoding="utf-8")
+        definition = self.workspace / "effective-role.toml"
+        definition.write_text(current + 'model = "local-preference"\n', encoding="utf-8")
+        args = ("codex-role-preflight", "--root", self.project, "--pm-id", "codex:fixture-pm", "--role", "xy-backend",
+                "--definition", definition)
+        helper = "lib/task_pool_cli.py"
+        before = project_files(self.project)
+        matched = self.invoke("codex", *args, helper=helper)
+        self.assertEqual("matched", matched["status"])
+        self.assertNotIn("local-preference", str(matched))
+
+        old_instructions = current.replace("Codex managed role bootstrap v1:", "Older same-version instructions:", 1)
+        definition.write_text(old_instructions, encoding="utf-8")
+        blocked = self.invoke("codex", *args, helper=helper, code=2)
+        self.assertEqual("codex_role_definition_mismatch", blocked["reason"])
+        self.assertEqual(matched["plugin_version"], blocked["plugin_version"])
+        self.assertEqual(matched["template_sha256"], blocked["template_sha256"])
+        self.assertNotEqual(matched["definition_sha256"], blocked["definition_sha256"])
+        self.assertEqual(blocked, self.invoke("codex", *args, helper=helper, code=2))
+        self.assertEqual(before, project_files(self.project))
+
     def native_pm_entry(self, host, package):
         if host == "codex":
             hook = subprocess.run(

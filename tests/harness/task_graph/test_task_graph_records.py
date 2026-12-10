@@ -1389,6 +1389,147 @@ class RecordCliTest(unittest.TestCase):
         result = self.invoke("qa-ready", "--input", self.source)
         self.assertFalse(json.loads(result.stdout)["qa_ready"])
 
+    def test_replan_preflight_groups_ouclearn_rejections_without_writing(self):
+        from tests.harness.dispatch.test_task_pool import TaskPoolTest
+        from tests.harness.task_graph.test_task_graph_init import ADAPTER
+
+        pool = TaskPoolTest()
+        pool.setUp()
+        self.addCleanup(pool.doCleanups)
+        original, patch_file = pool.root / "graph.json", pool.work / "replan-patch.json"
+        request = "ouclearn-admin-pro-v6"
+        source = graph()
+        source["request_id"] = request
+        current = source["tasks"][0]
+        current["request_id"] = request
+        (pool.root / "project.yaml").write_text(ADAPTER, encoding="utf-8")
+        contract = source["standards_contract"]
+        index = contract["index_path"]
+        for path, body in ((index, "# Fixture standards\n"),
+                           ("docs/standards/GENERAL.md", "[eng-common-001] [hard] Fixture rule\n")):
+            target = pool.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body, encoding="utf-8")
+            fingerprint = records.file_digest(pool.root, path)
+            if path == index:
+                contract["index_fingerprint"] = fingerprint
+            for entry in contract["leaves"] + current["controlled_document_access"]["documents"]:
+                if entry["path"] == path:
+                    entry["content_fingerprint"] = fingerprint
+        pool.write(original, source)
+        pool.reg(original)
+        claim_basis = pool.sha(original)
+        self.assertEqual("claimed", pool.claim(original, request=request, task_id=current["id"])["status"])
+        previous_sha, before = pool.sha(original), original.read_bytes()
+
+        def pool_bytes():
+            return {path.relative_to(pool.state).as_posix(): path.read_bytes() if path.is_file() else None
+                    for path in pool.state.rglob("*")}
+
+        pool_before = pool_bytes()
+        self.assertTrue(any(path.endswith("/index.json") and claim_basis.encode() in body
+                            for path, body in pool_before.items() if body))
+        writer = copy.deepcopy(current)
+        writer.update(id="pro-tailwind-entry", role="xy-web", module="admin-web", agent_alias="root-web",
+                      owned_paths=["admin-web/src/tailwind.css"], qa_scope="task", audit_surfaces=[],
+                      semantic_locks=[])
+        access = writer["controlled_document_access"]
+        access["documents"] = [{**access["documents"][0], "applies_to": writer["owned_paths"]}]
+        correction = {"replan": {"request_id": request, "source": "audit:omitted-tailwind-entry",
+                                 "add_writers": [writer]}}
+
+        def invoke(value, *, preview=True, sha=previous_sha):
+            pool.write(patch_file, value)
+            args = ("update", "--root", pool.root, "--input", original, "--expect-sha256", sha,
+                    "--patch", patch_file)
+            return self.invoke(*args, *(("--dry-run",) if preview else ()), env=pool.env)
+
+        # 原提交先后四次才暴露同一项的完整问题；预检一次指出四项。
+        legacy = copy.deepcopy(correction)
+        for message, change in (
+            ("new task agent_alias must be admin-web-web", {"agent_alias": "admin-web-web-tailwind"}),
+            ("qa_scope must be 'request'", {"qa_scope": "request"}),
+            ("requires standards-conformance audit surface", {"audit_surfaces": ["standards-conformance"]}),
+            ("requires at least one selected engineering standards leaf", {}),
+        ):
+            result = invoke(legacy, preview=False)
+            self.assertEqual(2, result.returncode, result.stderr)
+            self.assertIn(message, json.loads(result.stderr)["error"])
+            legacy["replan"]["add_writers"][0].update(change)
+
+        result = invoke(correction)
+        self.assertEqual(2, result.returncode, result.stderr)
+        blocked = json.loads(result.stderr)
+        self.assertEqual(("blocked", previous_sha), (blocked["status"], blocked["sha256"]))
+        self.assertNotIn("patch", blocked)
+        self.assertEqual([("agent_alias", "error"), ("qa_scope", "error"), ("audit_surfaces", "normalized"),
+                          ("controlled_document_access", "error")],
+                         [(item["field"], item["status"]) for item in blocked["diagnostics"]])
+        self.assertIn("requires at least one selected engineering standards leaf", blocked["diagnostics"][-1]["message"])
+        self.assertEqual(before, original.read_bytes())
+        self.assertEqual(pool_before, pool_bytes())
+        self.assertEqual(correction, json.loads(patch_file.read_bytes()))
+        mixed = invoke({**correction, "capacity": source["capacity"]})
+        self.assertEqual(2, mixed.returncode, mixed.stderr)
+        self.assertIn("exclusive replan", mixed.stderr)
+
+        # 显式选叶，验证整理结果的摘要和覆盖来自原权威与新 Writer 的准确路径。
+        for field in ("agent_alias", "qa_scope", "controlled_document_access"):
+            del writer[field]
+        writer["selected_standards"] = ["docs/standards/unknown.md"]
+        unknown = invoke(correction)
+        self.assertEqual(2, unknown.returncode, unknown.stderr)
+        self.assertIn("leaf absent from standards", unknown.stderr)
+        selected = [leaf["path"] for leaf in contract["leaves"]]
+        writer["selected_standards"] = selected
+        wrong_module = copy.deepcopy(correction)
+        wrong_module["replan"]["add_writers"][0]["module"] = "other-module"
+        denied = invoke(wrong_module)
+        self.assertEqual(2, denied.returncode, denied.stderr)
+        self.assertIn("owned_paths must stay inside module other-module", denied.stderr)
+
+        result = invoke(correction)
+        self.assertEqual(0, result.returncode, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(("validated", previous_sha), (report["status"], report["sha256"]))
+        patch_to_submit = report["patch"]
+        normalized = patch_to_submit["replan"]["add_writers"][0]
+        self.assertEqual("admin-web-web", normalized["agent_alias"])
+        self.assertEqual("request", normalized["qa_scope"])
+        self.assertEqual(["standards-conformance"], normalized["audit_surfaces"])
+        documents = normalized["controlled_document_access"]["documents"]
+        self.assertEqual([index, *selected], [doc["path"] for doc in documents])
+        self.assertEqual([contract["index_fingerprint"], *(leaf["content_fingerprint"] for leaf in contract["leaves"])],
+                         [doc["content_fingerprint"] for doc in documents])
+        self.assertTrue(all(doc["applies_to"] == writer["owned_paths"] for doc in documents))
+        self.assertEqual(before, original.read_bytes())
+        self.assertEqual(pool_before, pool_bytes())
+        scope_added = {**normalized, "controlled_document_access": access, "selected_standards": selected}
+        conflicting = copy.deepcopy(patch_to_submit)
+        conflicting["replan"]["add_writers"] = [scope_added]
+        self.assertIn("use either selected_standards or controlled_document_access", invoke(conflicting).stderr)
+
+        unapproved = copy.deepcopy(patch_to_submit)
+        unapproved["replan"]["add_writers"][0]["gates"] = []
+        denied = invoke(unapproved, preview=False)
+        self.assertEqual(2, denied.returncode, denied.stderr)
+        self.assertIn("writer requires requirements_approved", denied.stderr)
+        result = invoke(patch_to_submit, preview=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        current_sha = json.loads(result.stdout)["sha256"]
+        self.assertEqual(current_sha, pool.sha(original))
+        self.assertEqual(source["approved_gates"], json.loads(original.read_bytes())["approved_gates"])
+        for preview in (True, False):
+            stale = invoke(patch_to_submit, preview=preview)
+            self.assertEqual(2, stale.returncode, stale.stderr)
+            self.assertIn("graph fingerprint differs from --expect-sha256", stale.stderr)
+            broader = invoke({"replan": {"request_id": request, "source": "unapproved broadening",
+                                         "change_writers": {writer["id"]: {"owned_paths": ["admin-web"]}}}},
+                             preview=preview, sha=current_sha)
+            self.assertEqual(2, broader.returncode, broader.stderr)
+            self.assertIn("replan can only narrow an existing Writer's ownership", broader.stderr)
+        self.assertEqual(current_sha, pool.sha(original))
+
     def test_worktree_checkpoint_and_integration_update_run_through_installed_cli_contract(self):
         source = isolated_graph(self.root)
         self.source.write_text(json.dumps(source), encoding="utf-8")
