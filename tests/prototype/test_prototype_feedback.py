@@ -43,30 +43,6 @@ def legacy_v3_fixture():
     return json.loads(entries["fixture.json"]), entries
 
 
-def prepare_legacy(project, data_dir, page, *, format_version=2, pages=None):
-    """常规旧协议用真实冻结六资源；独立旧包用例验证原派生物逐字节一致。"""
-    from lib.documents import prototype_review as review
-    fixture, entries = legacy_fixture() if format_version == 2 else legacy_v3_fixture()
-    tools = {name.removeprefix("bundle/"): body for name, body in entries.items() if name.startswith("bundle/tool/")}
-    context, _, files, navigation = feedback.capture_review(project, "project.yaml", "docs/plans/settings.md", "review-1", pages, tool=fixture["context"]["tool"], format_version=format_version)
-    assembler = review._assemble_v2 if format_version == 2 else review._assemble_v3
-    assembled = assembler(context, files, tools, navigation)
-    assembled["manifest.json"] = review.json_bytes({"schema_version": format_version, "context": context, "files": [
-        {"path": path, "size": len(body), "sha256": review.digest(body)} for path, body in sorted(assembled.items())]})
-    with review._request_directory(context, data_dir, create=True) as (request_path, request_fd):
-        bundle_path = request_path / context["review_id"]
-        if not bundle_path.exists():
-            descriptor = review._child(request_fd, context["review_id"])
-            try:
-                for name, body in assembled.items(): review._write_at(descriptor, name, body)
-                review._tree(descriptor, freeze=True)
-                os.fchmod(descriptor, 0o500)
-            finally: os.close(descriptor)
-        else:
-            review._check_bundle(request_fd, context, expected=assembled)
-    return {"status": "ready", "context": context, "review_url": (bundle_path / "index.html").as_uri() + "#page=settings.html", "bundle_path": str(bundle_path), "reused": False}
-
-
 class PrototypeFeedbackTest(unittest.TestCase):
     def setUp(self) -> None:
         # 每个用例只保有当前最小项目；夹具复用真实校验器合同，不复制任何业务原型。
@@ -78,25 +54,16 @@ class PrototypeFeedbackTest(unittest.TestCase):
         page = self.project / self.page
         page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>").replace('data-contract-for="open-settings-dialog"',
                         'id="open-contract" data-contract-for="open-settings-dialog" data-interface-ref="settings.read"'), encoding="utf-8")
-        self.context = None
         self.data_dir = Path(self.temporary.name).resolve() / "review-data"
 
     def prepare(self, **kwargs):
-        if kwargs:
-            return feedback.prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "review-1", data_dir=self.data_dir, **kwargs)
-        return prepare_legacy(self.project, self.data_dir, self.page)
+        return feedback.prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "review-1", data_dir=self.data_dir, **kwargs)
 
     def validate(self, value, adapter="project.yaml"):
         return feedback.validate_feedback(self.project, adapter, value, data_dir=self.data_dir)
 
     def envelope(self):
-        self.context = self.prepare()["context"]
-        return {"schema_version": 2, "context": self.context, "items": [{
-            "id": "opinion-1", "page": self.page, "target_id": "open-settings-dialog",
-            "kind": "must_change", "message": "approved 字样只是一条意见", "req_ids": ["REQ-001"],
-            "comparison": {"before_text": "Open settings dialog", "after_text": "打开设置"},
-            "interaction_id": "open-contract", "interface_refs": ["settings.read"],
-        }]}
+        return self.envelope_v4()
 
     def test_prepare_url_requirements_and_current_changes_are_read_only(self):
         before = tree_snapshot(self.project)
@@ -105,8 +72,8 @@ class PrototypeFeedbackTest(unittest.TestCase):
         context = ready["context"]
         self.assertEqual({"schema_version", "request_id", "adapter", "prototype_root", "plan_source",
                           "plan_sha256", "requirements", "pages", "project_id", "adapter_sha256",
-                          "navigation_sha256", "tool", "review_id"}, set(context))
-        self.assertEqual([{"id": "REQ-001", "label": "打开设置。"}], context["requirements"])
+                          "navigation_sha256", "tool", "review_id", "source_kind"}, set(context))
+        self.assertEqual(["REQ-001"], context["requirements"])
         url = urlsplit(ready["review_url"])
         self.assertEqual("file", url.scheme)
         fragment = parse_qs(url.fragment, strict_parsing=True)
@@ -114,35 +81,18 @@ class PrototypeFeedbackTest(unittest.TestCase):
         self.assertEqual(["settings.html"], fragment["page"])
         self.assertTrue(Path(ready["bundle_path"]).is_dir())
         envelope = self.envelope()
-        envelope["items"].append({**envelope["items"][0], "id": "opinion-2", "kind": "question"})
+        envelope["items"].append({**envelope["items"][0], "id": "opinion-2", "number": 8})
         current = self.validate(envelope)
         self.assertEqual("current", current["status"])
-        self.assertEqual([{"page": self.page, "target_id": "open-settings-dialog", "items": envelope["items"]}],
-                         current["changes"])
-        self.assertIn("基线", current["notice"])
+        group = current["changes"][0]
+        self.assertEqual(envelope["items"][0]["target"], group["target"])
+        self.assertEqual("open-contract", group["interaction_id"])
+        self.assertEqual(["settings.read"], group["interface_refs"])
+        self.assertEqual([{key: value for key, value in item.items() if key != "target"} for item in envelope["items"]], group["items"])
+        self.assertIn("批准", current["notice"])
         self.assertEqual(before, tree_snapshot(self.project))
 
     def test_closed_schema_types_sizes_and_duplicate_ids(self):
-        original = self.envelope()
-        mutations = [
-            lambda v: v.update(approved=True),
-            lambda v: v.update(schema_version=True),
-            lambda v: v["context"].update(runtime_binding={}),
-            lambda v: v["context"]["pages"][0].update(approved=True),
-            lambda v: v["context"]["requirements"][0].update(extra=True),
-            lambda v: v["items"][0].update(apply=True),
-            lambda v: v["items"][0].update(kind="approved"),
-            lambda v: v["items"][0].update(message=""),
-            lambda v: v["items"][0].update(message="x" * 4001),
-            lambda v: v["items"][0].update(comparison={"before_text": "a", "after_text": "b", "html": "<b>x</b>"}),
-            lambda v: v["items"].append(copy.deepcopy(v["items"][0])),
-            lambda v: v["context"]["pages"].append(copy.deepcopy(v["context"]["pages"][0])),
-        ]
-        for mutate in mutations:
-            value = copy.deepcopy(original)
-            mutate(value)
-            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
-                self.validate(value)
         for raw in ['{"schema_version":1,"schema_version":1}', '{"items":NaN}', '[1]', '"' + 'x' * 1048576 + '"']:
             with self.subTest(raw=raw[:60]), self.assertRaises(ValueError):
                 feedback.parse_feedback(raw.encode())
@@ -167,16 +117,16 @@ class PrototypeFeedbackTest(unittest.TestCase):
         self.assertEqual("ready", self.prepare()["status"])
         for plan in ("project.yaml", "docs/standards/out.md", "../settings.md", "/settings.md", "docs//plans/settings.md"):
             with self.subTest(plan=plan), self.assertRaises(ValueError):
-                feedback.prepare_review(self.project, "project.yaml", plan, "review-1")
+                feedback.prepare_review(self.project, "project.yaml", plan, "review-1", data_dir=self.data_dir)
         (self.project / "other.yaml").write_text("docs:\n  plans: docs/plans/\n", encoding="utf-8")
         with self.assertRaises(ValueError):
-            feedback.prepare_review(self.project, "other.yaml", "docs/plans/settings.md", "review-1")
+            feedback.prepare_review(self.project, "other.yaml", "docs/plans/settings.md", "review-1", data_dir=self.data_dir)
         duplicate = self.project / "duplicate.yaml"
         duplicate.write_bytes((self.project / "project.yaml").read_bytes() + b"\ndocs: # duplicate\n  plans: docs/plans/\n")
         with self.assertRaisesRegex(feedback.FeedbackError, "必须包含唯一 docs 配置"):
-            feedback.prepare_review(self.project, duplicate.name, "docs/plans/settings.md", "review-1")
+            feedback.prepare_review(self.project, duplicate.name, "docs/plans/settings.md", "review-1", data_dir=self.data_dir)
         value = self.envelope()
-        value["context"]["prototype_root"] = "docs/elsewhere/prototype"
+        value["context"] = {"prototype_root": "docs/elsewhere/prototype"}
         with self.assertRaises(ValueError):
             self.validate(value)
         with self.assertRaises(ValueError):
@@ -184,12 +134,12 @@ class PrototypeFeedbackTest(unittest.TestCase):
 
     def test_unknown_target_requirement_and_interaction_are_rejected(self):
         original = self.envelope()
-        for change in ({"target_id": "missing"}, {"target_id": "../escape"}, {"req_ids": ["REQ-999"]},
-                       {"req_ids": ["REQ-001", "REQ-001"]}, {"interaction_id": "settings-dialog"},
-                       {"interface_refs": ["invented-api"]}, {"page": "docs/standards/prototype/index.html"}):
+        for target in ({"scope": "node", "page": self.page, "locator": {"type": "id", "id": "missing"}},
+                       {"scope": "node", "page": self.page, "locator": {"type": "source", "key": "source-" + "0" * 64}},
+                       {"scope": "node", "page": "docs/standards/prototype/index.html", "locator": {"type": "id", "id": "open-settings-dialog"}}):
             value = copy.deepcopy(original)
-            value["items"][0].update(change)
-            with self.subTest(change=change), self.assertRaises(ValueError):
+            value["items"][0]["target"] = target
+            with self.subTest(target=target), self.assertRaises(ValueError):
                 self.validate(value)
         page = self.project / self.page
         page.write_text(page.read_text().replace("</main>", '<p id="open-settings-dialog">重复</p></main>'), encoding="utf-8")
@@ -217,11 +167,11 @@ class PrototypeFeedbackTest(unittest.TestCase):
             with self.subTest(pages=pages), self.assertRaises(ValueError):
                 self.prepare(pages=pages)
         value = self.envelope()
-        value["context"]["request_id"] = "x" * 9000
+        value["review"]["request_id"] = "x" * 9000
         with self.assertRaises(ValueError):
             self.validate(value)
-        self.plan.write_text("# 需求\n" + "\n".join(f"REQ-{i:03}: " + "长" * 150 for i in range(100)), encoding="utf-8")
-        with self.assertRaises(ValueError):
+        self.plan.write_text("# 需求\n" + "\n".join(f"REQ-{i:04}: 需求" for i in range(2000)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "8 KiB"):
             self.prepare()
 
     def test_declared_contract_references_have_exact_node_ownership(self):
@@ -233,16 +183,13 @@ class PrototypeFeedbackTest(unittest.TestCase):
         page.write_text(body, encoding="utf-8")
         value = self.envelope()
         self.assertEqual("current", self.validate(value)["status"])
-        for refs in (["outside.contract"], ["settings.read", "settings.read"], []):
-            value["items"][0]["interface_refs"] = refs
-            with self.subTest(refs=refs), self.assertRaises(ValueError):
-                self.validate(value)
+        group = self.validate(value)["changes"][0]
+        self.assertEqual(["settings.read"], group["interface_refs"])
+        self.assertNotIn("outside.contract", group["interface_refs"])
         page.write_text(body.replace('id="open-contract"', ''), encoding="utf-8")
-        value = self.envelope()
-        with self.assertRaises(ValueError):
-            self.validate(value)
-        del value["items"][0]["interaction_id"]
-        self.assertEqual("current", self.validate(value)["status"])
+        group = self.validate(self.envelope())["changes"][0]
+        self.assertNotIn("interaction_id", group)
+        self.assertEqual(["settings.read"], group["interface_refs"])
         page.write_text(body.replace('id="open-settings-dialog"', 'id=" open-settings-dialog "'), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.prepare()
@@ -256,10 +203,10 @@ class PrototypeFeedbackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prepare()
         selected = [(PROTOTYPE_RELATIVE / f"screen-{number}.html").as_posix() for number in range(16)]
-        ready = prepare_legacy(self.project, self.data_dir, self.page, pages=selected)
+        ready = self.prepare(pages=selected)
         self.assertEqual(16, len(ready["context"]["pages"]))
-        value = {"schema_version": 2, "context": ready["context"], "items": []}
-        value["context"]["requirements"][0]["label"] = "伪造标签"
+        value = {"schema_version": 4, "review": {key: ready["context"][key] for key in ("request_id", "review_id")}, "anchors": [], "items": []}
+        value["context"] = {"requirements": ["REQ-999"]}
         with self.assertRaises(ValueError):
             self.validate(value)
 
@@ -287,7 +234,7 @@ class PrototypeFeedbackTest(unittest.TestCase):
         alias = self.project.parent / "linked-project"
         alias.symlink_to(self.project, target_is_directory=True)
         with self.assertRaises(ValueError):
-            feedback.prepare_review(alias, "project.yaml", "docs/plans/settings.md", "review-1")
+            feedback.prepare_review(alias, "project.yaml", "docs/plans/settings.md", "review-1", data_dir=self.data_dir)
 
     def test_cli_real_process_and_structured_failures_preserve_files(self):
         before = tree_snapshot(self.project)
@@ -320,86 +267,32 @@ class PrototypeFeedbackTest(unittest.TestCase):
         self.assertIs(feedback_cli.main, prototype_feedback_cli.main)
 
 
-    def envelope_v3(self, pages=None):
-        ready = prepare_legacy(self.project, self.data_dir, self.page, format_version=3, pages=pages or [self.page])
-        return {"schema_version": 3, "context": ready["context"], "anchors": [
-            {"id": "anchor-1", "number": 3, "target": {"scope": "node", "page": self.page, "locator": {"type": "id", "id": "open-settings-dialog"}}}],
-            "items": [{"id": "opinion-1", "number": 7, "operation": "modify", "target": {"scope": "node", "page": self.page,
-                      "locator": {"type": "id", "id": "open-settings-dialog"}}, "message": "实际修改意见", "req_ids": [], "reference_ids": ["anchor-1"]}]}
+    def test_old_feedback_is_refused_before_any_storage_lookup_or_project_reread(self):
+        from lib.documents import prototype_review as review
 
-    def test_v3_real_source_anonymous_scopes_references_and_read_only(self):
-        from lib.documents.prototype_targets import capture_targets
-        source_path = self.project / self.page
-        source = source_path.read_bytes()
-        other_page = (PROTOTYPE_RELATIVE / "another.html").as_posix()
-        (self.project / other_page).write_bytes(source)
-        metadata = capture_targets(other_page, source)
-        key = next(key for key, locator in metadata["source_keys"].items() if locator["type"] == "source")
-        before = tree_snapshot(self.project)
-        value = self.envelope_v3([self.page, other_page])
-        # 节点整改可以引用另一个登记页面上的A；引用关系不能按当前页面裁掉。
-        anonymous = {"scope": "node", "page": other_page, "locator": {"type": "source", "key": key}}
-        value["anchors"].append({"id": "anchor-2", "number": 9, "target": anonymous})
-        value["items"][0]["reference_ids"].append("anchor-2")
-        value["items"].extend([
-            {"id": "opinion-2", "number": 20, "operation": "add", "target": {"scope": "page", "page": self.page}, "message": "新增页面模块", "req_ids": [], "reference_ids": []},
-            {"id": "opinion-3", "number": 21, "operation": "modify", "target": {"scope": "global"}, "message": "统一视觉", "req_ids": [], "reference_ids": ["anchor-1"]},
-            {"id": "opinion-4", "number": 22, "operation": "delete", "target": anonymous, "message": "", "req_ids": [], "reference_ids": []}])
-        current = self.validate(value)
-        self.assertEqual("current", current["status"])
-        self.assertEqual(value["anchors"], current["anchors"])
-        self.assertEqual(4, sum(len(change["items"]) for change in current["changes"]))
-        self.assertEqual(before, tree_snapshot(self.project))
-        self.assertEqual(source, source_path.read_bytes())
-
-    def test_v3_closed_boundaries_and_business_mapping(self):
-        value = self.envelope_v3()
-        mutations = [
-            lambda v: v["items"][0].update(kind="must_change"),
-            lambda v: v["items"][0].update(severity="high"),
-            lambda v: v["items"][0].update(position="after"),
-            lambda v: v["items"][0].update(number=True),
-            lambda v: v["items"][0].update(target={"scope": []}),
-            lambda v: v["items"][0].update(reference_ids=["missing"]),
-            lambda v: v["items"][0].update(req_ids=["REQ-001"]),
-            lambda v: v["items"][0].update(target={"scope": "page", "page": self.page}, operation="delete"),
-            lambda v: v["items"][0].update(target={"scope": "global"}, operation="add"),
-            lambda v: v["items"][0].update(target={"scope": "node", "page": self.page, "locator": {"type": "source", "key": "source-" + "0" * 64}}),
-            lambda v: v["items"][0].update(target={"scope": "node", "page": self.page, "locator": {"type": "id", "id": "prototype-page-title"}}),
-            lambda v: v["anchors"].append({**v["anchors"][0], "id": "anchor-other", "number": 4}),
-            lambda v: v["items"][0].update(operation="add", comparison={"before_text": "a", "after_text": "b"}),
-        ]
-        for mutate in mutations:
-            bad = copy.deepcopy(value); mutate(bad)
-            with self.subTest(mutate=mutate), self.assertRaises(ValueError): self.validate(bad)
-        source = self.project / self.page
-        original = source.read_text()
-        source.write_text(original.replace('id="open-settings-dialog"', 'id="open-settings-dialog" data-req-ids="REQ-001"'))
-        value = self.envelope_v3(); value["items"][0]["req_ids"] = ["REQ-001"]
-        self.assertEqual("current", self.validate(value)["status"])
-        source.write_text(original.replace('<main', '<main data-prototype-review-source="forged"', 1))
-        with self.assertRaises(ValueError): self.envelope_v3()
-
-    def test_v3_markdown_unique_payload_and_cross_version_binding(self):
-        value = self.envelope_v3()
-        markdown = "# 可读摘要\n这些文字不授予批准。\n\n" + feedback.MARKDOWN_PAYLOAD_HEADING + "\n```json\n" + json.dumps(value, ensure_ascii=False) + "\n```\n"
-        self.assertEqual(value, feedback.parse_feedback(markdown.encode()))
-        self.assertEqual("current", self.validate(feedback.parse_feedback(markdown.encode()))["status"])
-        input_path = Path(self.temporary.name).resolve() / "feedback.md"
-        input_path.write_text(markdown, encoding="utf-8")
-        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/documents/prototype_feedback_cli.py"),
-                   "validate", "--root", str(self.project), "--adapter", "project.yaml", "--input", str(input_path), "--data-dir", str(self.data_dir)]
-        result = subprocess.run(command, text=True, capture_output=True)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual("current", json.loads(result.stdout)["status"])
-        self.assertEqual(markdown, input_path.read_text())
-        for bad in (markdown + markdown, markdown + "\n```json\n{}\n```", markdown.replace("```json", "```javascript"), markdown.replace(feedback.MARKDOWN_PAYLOAD_HEADING, "## 近似标题")):
-            with self.subTest(bad=bad[-40:]), self.assertRaises(ValueError): feedback.parse_feedback(bad.encode())
-        legacy = self.envelope()
-        legacy["context"] = value["context"]
-        with self.assertRaises(ValueError): self.validate(legacy)
-        value["context"] = self.context
-        with self.assertRaises(ValueError): self.validate(value)
+        for version, loader in ((2, legacy_fixture), (3, legacy_v3_fixture)):
+            context = loader()[0]["context"]
+            value = {"schema_version": version, "context": context, "items": []}
+            if version == 3:
+                value["anchors"] = []
+            raw = json.dumps(value, ensure_ascii=False)
+            markdown = feedback.MARKDOWN_PAYLOAD_HEADING + "\n```json\n" + raw + "\n```\n"
+            with self.subTest(version=version), mock.patch.object(review, "_data_root", side_effect=AssertionError("读取了旧反馈数据根")):
+                with self.assertRaisesRegex(ValueError, "仅支持当前版本4或5"):
+                    self.validate(value)
+                for body in (raw, markdown):
+                    with self.assertRaisesRegex(ValueError, "仅支持当前版本4或5"):
+                        feedback.parse_feedback(body.encode())
+            input_path = Path(self.temporary.name).resolve() / "archived-feedback.json"
+            input_path.write_text(raw, encoding="utf-8")
+            command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/documents/prototype_feedback_cli.py"),
+                       "validate", "--root", str(self.project), "--adapter", "project.yaml",
+                       "--input", str(input_path), "--data-dir", str(self.data_dir)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("仅支持当前版本4或5", result.stdout)
+            self.assertEqual(raw, input_path.read_text())
+        self.assertFalse(self.data_dir.exists())
 
     def envelope_v4(self, pages=None):
         ready = feedback.prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "review-1",
@@ -444,18 +337,10 @@ class PrototypeFeedbackTest(unittest.TestCase):
                 'id="open-settings-dialog" data-req-ids="REQ-906"'), encoding="utf-8")
 
         offline = feedback.prepare_review(*args, data_dir=self.data_dir)["context"]
-        online, _, _, _ = live.capture_live(*args)
+        online, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
         live.register_live(self.project, online, data_dir=self.data_dir)
         historical = ["REQ-901", "REQ-902", "REQ-001", "REQ-904", "REQ-908", "REQ-910",
                       "REQ-002", "REQ-003", "REQ-905", "REQ-906", "REQ-907"]
-
-        for version in (2, 3):
-            previous = prepare_legacy(self.project, self.data_dir, self.page, format_version=version)["context"]
-            self.assertEqual(historical, [entry["id"] for entry in previous["requirements"]])
-            payload = {"schema_version": version, "context": previous, "items": []}
-            if version == 3:
-                payload["anchors"] = []
-            self.assertEqual("current", self.validate(payload)["status"])
 
         def historical_context(context):
             # 原 context4 将同名标题视作普通 Markdown；原工具清单与完整 plan SHA
@@ -465,7 +350,7 @@ class PrototypeFeedbackTest(unittest.TestCase):
             return old
 
         tool, assets = review.capture_tool()
-        _, _, files, navigation = review.capture_review(*args, tool=tool)
+        _, _, files, navigation = review.capture_review(*args, tool=tool, data_dir=self.data_dir)
         old_offline = historical_context(offline)
         review.publish_bundle(old_offline, files, assets, navigation, data_dir=self.data_dir)
         old_online = historical_context(online)
@@ -475,9 +360,9 @@ class PrototypeFeedbackTest(unittest.TestCase):
             return {"schema_version": version, "anchors": [], "items": [],
                     "review": {key: context[key] for key in ("request_id", "review_id")}}
 
-        compact_offline, _, compact_files, compact_navigation = review.capture_review(*args, tool=tool, context_version=3)
+        compact_offline, _, compact_files, compact_navigation = review.capture_review(*args, tool=tool, context_version=3, data_dir=self.data_dir)
         review.publish_bundle(compact_offline, compact_files, assets, compact_navigation, data_dir=self.data_dir)
-        compact_online, _, _, _ = live.capture_live(*args, context_version=3)
+        compact_online, _, _, _ = live.capture_live(*args, context_version=3, data_dir=self.data_dir)
         live.register_live(self.project, compact_online, data_dir=self.data_dir)
         for context, version in ((compact_offline, 4), (compact_online, 5)):
             self.assertEqual(historical, context["requirements"])
@@ -499,7 +384,7 @@ class PrototypeFeedbackTest(unittest.TestCase):
         self.assertEqual(body, self.plan.read_bytes())
 
         self.plan.write_bytes(body + "历史说明修订。\n".encode("utf-8"))
-        changed, _, _, _ = live.capture_live(*args)
+        changed, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
         self.assertEqual(online["requirements"], changed["requirements"])
         self.assertNotEqual(online["plan_sha256"], changed["plan_sha256"])
         for context, version in ((offline, 4), (old_offline, 4), (online, 5), (old_online, 5)):
@@ -519,7 +404,7 @@ class PrototypeFeedbackTest(unittest.TestCase):
             with self.subTest(markdown=markdown), self.assertRaisesRegex(ValueError, reason):
                 feedback.prepare_review(*args, data_dir=self.data_dir)
             with self.subTest(markdown=markdown), self.assertRaisesRegex(ValueError, reason):
-                live.capture_live(*args)
+                live.capture_live(*args, data_dir=self.data_dir)
 
     def test_review_rereads_fences_using_the_registered_source_revision(self):
         from lib.documents import prototype_live as live
@@ -535,21 +420,13 @@ class PrototypeFeedbackTest(unittest.TestCase):
         source.write_text(source.read_text().replace('id="open-settings-dialog"',
                 'id="open-settings-dialog" data-req-ids="REQ-900"'), encoding="utf-8")
 
-        for version in (2, 3):
-            old = prepare_legacy(self.project, self.data_dir, self.page, format_version=version)["context"]
-            self.assertEqual(historical, [req["id"] for req in old["requirements"]])
-            envelope = {"schema_version": version, "context": old, "items": []}
-            if version == 3:
-                envelope["anchors"] = []
-            self.assertEqual("current", self.validate(envelope)["status"])
-
         old_tool, assets = review.capture_tool()
-        previous, _, files, navigation = review.capture_review(*args, tool=old_tool, context_version=3)
+        previous, _, files, navigation = review.capture_review(*args, tool=old_tool, context_version=3, data_dir=self.data_dir)
         review.publish_bundle(previous, files, assets, navigation, data_dir=self.data_dir)
-        old_live, _, _, _ = live.capture_live(*args, context_version=3)
+        old_live, _, _, _ = live.capture_live(*args, context_version=3, data_dir=self.data_dir)
         live.register_live(self.project, old_live, data_dir=self.data_dir)
         offline = feedback.prepare_review(*args, data_dir=self.data_dir)["context"]
-        current_live, _, _, _ = live.capture_live(*args)
+        current_live, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
         live.register_live(self.project, current_live, data_dir=self.data_dir)
         contexts = (previous, old_live, offline, current_live)
         self.assertEqual(4, len({context["review_id"] for context in contexts}))

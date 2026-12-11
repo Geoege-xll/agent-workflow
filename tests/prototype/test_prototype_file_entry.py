@@ -25,11 +25,10 @@ class PrototypeFileEntryTest(unittest.TestCase):
     def prepare(self, pages=None):
         return entry.prepare_delivery(self.project, "project.yaml", pages or [self.page], data_dir=self.data)
 
-    def test_historical_mount_and_live_reference_use_their_own_verified_data(self):
+    def test_historical_mount_is_diagnosed_without_reading_or_rewriting_its_root(self):
         from lib.documents.prototype_feedback import validate_feedback
         from lib.documents.prototype_live import capture_live, register_live
         from lib.documents.prototype_service import open_service, service_status, stop_service
-        from urllib.request import urlopen
 
         with tempfile.TemporaryDirectory(prefix="prototype-old-mount-") as directory:
             base = Path(directory).resolve()
@@ -37,65 +36,42 @@ class PrototypeFileEntryTest(unittest.TestCase):
             bind_requirement_documents(project)
             page = project / self.page
             page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>"))
-            legacy = base / "legacy-review-root"
-            current = base / "home" / ".xy-workflow" / "prototype-reviews"
+            legacy, current = base / "legacy-review-root", base / "current-review-root"
             args = (project, "project.yaml", "docs/plans/settings.md", "preserved-history", [self.page])
-            # 3.1.3 与当前候选格式5使用同一工具资产闭包，版本仍参与内容身份。
-            _, old_assets = review.capture_tool(format_version=5)
-            version = b"3.1.3\n"
-            old_assets["tool/version.txt"] = version
-            old_tool = {"version": "3.1.3", "payload_sha256": review._payload(
-                version, {name: old_assets["tool/" + name] for name in review.LIVE_TOOL_ASSETS}, format_version=5)}
-            with mock.patch.object(review, "capture_tool", return_value=(old_tool, old_assets)):
-                entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=legacy)
-            old_context, _, _, _ = capture_live(*args, tool=old_tool)
+            entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=legacy)
+            old_context, _, _, _ = capture_live(*args, data_dir=legacy)
             register_live(project, old_context, data_dir=legacy)
             value = {"schema_version": 5, "review": {key: old_context[key] for key in ("request_id", "review_id")},
                      "anchors": [], "items": []}
             mount = page.parent / entry.MOUNT
             old_link = os.readlink(mount)
+            old_catalog = Path(old_link) / "catalog.js"
+            old_catalog.write_bytes(b"unreadable historical catalog")
+            project_before, archive_before = tree_snapshot(project), tree_snapshot(legacy)
+            real = review._data_root
+
+            def selected(data_dir, *, create):
+                self.assertEqual(current, review.selected_data_dir(data_dir), "跨根读取历史挂载")
+                return real(data_dir, create=create)
 
             with (mock.patch.object(review, "default_data_dir", return_value=current),
-                  mock.patch.object(review, "legacy_data_dir", return_value=legacy)):
-                source_fd = workspace._open_root(page.parent, "历史交付路径")
-                try:
-                    catalog = entry.verify_mount(source_fd, project, str(Path(self.page).parent), expected_data_dir=legacy)
-                finally:
-                    os.close(source_fd)
-                self.assertEqual(old_tool, catalog["tool"])
-                self.assertEqual([self.page], [row["path"] for row in catalog["pages"]])
-                old_assets_path = Path(old_link) / "assets"
-                self.assertEqual(version, (old_assets_path / "version.txt").read_bytes())
-                old_tool_root = old_assets_path.resolve()
-                self.assertEqual("current", validate_feedback(project, "project.yaml", value)["status"])
+                  mock.patch.object(review, "_data_root", side_effect=selected)):
+                for operation in (
+                    lambda: entry.require_prepared(project, "project.yaml", [self.page]),
+                    lambda: entry.prepare_delivery(project, "project.yaml", [self.page]),
+                    lambda: open_service(*args),
+                    lambda: workspace.capture_selected_pages(project, str(Path(self.page).parent), pages=[Path(self.page).name], adapter="project.yaml"),
+                ):
+                    with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, "另一数据目录"):
+                        operation()
+                with self.assertRaisesRegex(ValueError, "没有找到精确"):
+                    validate_feedback(project, "project.yaml", value)
                 self.assertEqual("stopped", service_status(project, args[3])["status"])
+                self.assertEqual("stopped", stop_service(project, args[3])["status"])
                 self.assertFalse(current.exists())
-                with self.assertRaises(entry.PreparationError):
-                    entry.require_prepared(project, "project.yaml", [self.page], data_dir=current)
-                with self.assertRaises(ValueError):
-                    validate_feedback(project, "project.yaml", value, data_dir=current)
-                with self.assertRaisesRegex(entry.PreparationError, "工具版本已更新"):
-                    entry.require_prepared(project, "project.yaml", [self.page])
-                entry.prepare_delivery(project, "project.yaml", [self.page])
-                catalog, saved_root = entry.prepared_delivery(project, "project.yaml", [self.page])
-                self.assertEqual(legacy, saved_root)
-                self.assertNotEqual(old_tool, catalog["tool"])
-                self.assertEqual(version, (old_tool_root / "version.txt").read_bytes())
-                try:
-                    opened = open_service(*args)
-                    self.assertEqual("ready", service_status(project, args[3])["status"])
-                    with urlopen(opened["http_delivery_url"], timeout=3) as result:
-                        self.assertEqual(200, result.status)
-                    self.assertTrue(open_service(*args)["reused"])
-                    self.assertEqual("current", validate_feedback(project, "project.yaml", value)["status"])
-                finally:
-                    stop_service(project, args[3])
-                self.assertEqual("stopped", service_status(project, args[3])["status"])
             self.assertEqual(old_link, os.readlink(mount))
-            self.assertTrue((Path(old_link) / "catalog.js").is_file())
-            identity = old_context["project_id"]
-            self.assertFalse((legacy / identity / args[3] / "live" / "connection.json").exists())
-            self.assertFalse((current / identity / "delivery").exists())
+            self.assertEqual(project_before, tree_snapshot(project))
+            self.assertEqual(archive_before, tree_snapshot(legacy))
 
     def test_exact_tag_ignores_comment_example_and_preserves_original_source_keys(self):
         body = ('<!doctype html><html><head><!--' + entry.ENTRY + '-->' + entry.ENTRY + '</head><body><main data-prototype-page-content><p>中文匿名节点</p></main></body></html>').encode()
@@ -143,12 +119,14 @@ class PrototypeFileEntryTest(unittest.TestCase):
         catalog = entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
         self.assertEqual({"schema_version", "project_id", "directory_sha256", "tool", "pages"}, set(catalog))
         self.assertEqual(1, (self.project / self.page).read_text().count(entry.ENTRY))
-        source = workspace.capture_selected_pages(self.project, str(Path(self.page).parent), pages=[Path(self.page).name], adapter="project.yaml")
+        with review.selected_mount_data_dir(self.project, self.data):
+            source = workspace.capture_selected_pages(self.project, str(Path(self.page).parent), pages=[Path(self.page).name], adapter="project.yaml")
         self.assertFalse(any(entry.MOUNT in name for name in source["files"]))
         fingerprint = source["pages"][0]["dependency_fingerprint"]
         context = {"project_id": catalog["project_id"], "request_id": "public-binding", "review_id": "f" * 64}
         entry.publish_binding(self.project, "project.yaml", [self.page], context, {"instance": "a" * 48, "port": 43210}, data_dir=self.data)
-        current = workspace.capture_selected_pages(self.project, str(Path(self.page).parent), pages=[Path(self.page).name], adapter="project.yaml")
+        with review.selected_mount_data_dir(self.project, self.data):
+            current = workspace.capture_selected_pages(self.project, str(Path(self.page).parent), pages=[Path(self.page).name], adapter="project.yaml")
         self.assertEqual(fingerprint, current["pages"][0]["dependency_fingerprint"])
         text = (self.prototype / entry.MOUNT / "catalog.js").read_text()
         for forbidden in ("token", "management", str(self.project), "argv", "active_request"):
@@ -183,26 +161,38 @@ class PrototypeFileEntryTest(unittest.TestCase):
         finally:
             os.close(fd)
 
-    def test_published_file_tool_schema_upgrades_without_rewriting_original(self):
-        """旧3.0.4/3.0.5完整挂载可维护升级，不能因当前新增主题资产而误判篡改。"""
+    def test_old_file_tool_schema_is_diagnosed_without_rewriting_original(self):
         self.prepare()
-        original = (self.project / self.page).read_bytes()
+        catalog = self.verify_current_mount()
+        published = Path(os.readlink(self.prototype / entry.MOUNT))
+        original_catalog = (published / "catalog.js").read_bytes()
+        original_links = {name: os.readlink(published / name) for name in ("entry.js", "shell.js", "assets")}
         for version in ("3.0.4", "3.0.5"):
             with self.subTest(version=version):
-                historical = self.historical_file_tool(version)
-                with mock.patch.object(review, "capture_tool", return_value=historical):
-                    self.prepare()
-                self.assertEqual(historical[0], self.verify_current_mount()["tool"])
-                # 识别旧完整挂载并不把旧代码当作当前正式工具；open仍要求重新prepare。
-                with self.assertRaisesRegex(entry.PreparationError, "交付工具版本已更新"):
-                    entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
-                self.assertEqual("prepared", self.prepare()["status"])
-                current, _ = review.capture_tool(format_version=5)
-                self.assertEqual(current, self.verify_current_mount()["tool"])
-                self.assertEqual(original, (self.project / self.page).read_bytes())
+                tool, tools = self.historical_file_tool(version)
+                # Construct the exact old tool closure in the fixture; the production
+                # prepare path cannot publish or upgrade that format anymore.
+                cache = entry._publish_cache(self.data, tool, tools)
+                try:
+                    (published / "catalog.js").write_bytes(entry._catalog_bytes({**catalog, "tool": tool}))
+                    for name, destination in (("entry.js", cache / "file-entry.js"), ("shell.js", cache / "shell.js"), ("assets", cache)):
+                        path = published / name
+                        path.unlink(); path.symlink_to(destination)
+                    before, cache_before = tree_snapshot(self.project), tree_snapshot(self.data)
+                    with self.assertRaisesRegex(entry.PreparationError, "不是当前格式"):
+                        self.verify_current_mount()
+                    with self.assertRaisesRegex(entry.PreparationError, "不是当前格式"):
+                        self.prepare()
+                    self.assertEqual(before, tree_snapshot(self.project))
+                    self.assertEqual(cache_before, tree_snapshot(self.data))
+                finally:
+                    (published / "catalog.js").write_bytes(original_catalog)
+                    for name, target in original_links.items():
+                        path = published / name
+                        path.unlink(); path.symlink_to(target)
 
     def test_file_tool_schema_never_accepts_missing_unknown_or_tampered_assets(self):
-        """新闭包缺主题、历史闭包变造/多项与新版本伪装旧schema均保持拒绝。"""
+        """当前闭包缺主题、出现未知项或摘要改变均保持拒绝。"""
         self.prepare()
         original = (self.project / self.page).read_bytes()
         cache = self.prototype / entry.MOUNT / "assets"
@@ -215,10 +205,6 @@ class PrototypeFileEntryTest(unittest.TestCase):
             finally:
                 for name, (body, mode) in saved.items():
                     (cache / name).write_bytes(body); (cache / name).chmod(mode)
-        historical = self.historical_file_tool("3.0.5")
-        with mock.patch.object(review, "capture_tool", return_value=historical):
-            self.prepare()
-        self.verify_current_mount()
         for name, body in (("unknown.js", b"unknown"), ("file-page.js", b"changed"), ("shell.js", b"changed"), ("version.txt", b"3.0.6\n")):
             path = cache / name
             before = path.read_bytes() if path.exists() else None
@@ -231,12 +217,6 @@ class PrototypeFileEntryTest(unittest.TestCase):
             finally:
                 if before is None: path.unlink()
                 else: path.write_bytes(before); path.chmod(mode)
-        self.prepare()
-        for version in ("3.0.3", "3.0.6", "2.9.9"):
-            before = tree_snapshot(self.project)
-            with self.subTest(impostor_version=version), mock.patch.object(review, "capture_tool", return_value=self.historical_file_tool(version)):
-                with self.assertRaises(entry.PreparationError): self.prepare()
-            self.assertEqual(before, tree_snapshot(self.project), "被拒绝的schema不能改业务原稿或现有挂载")
         self.assertEqual(original, (self.project / self.page).read_bytes())
 
     def test_tampering_mount_cache_tag_and_hardlink_rejected_without_source_mutation(self):
@@ -344,7 +324,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
             path.write_bytes(entry.strip_entry(before))
             legacy = prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "untagged-v4", [self.page], data_dir=self.data)
             tool, tools = review.capture_tool()
-            current, _, files, navigation = review.capture_review(self.project, "project.yaml", "docs/plans/settings.md", "untagged-v4", [self.page], tool=tool)
+            current, _, files, navigation = review.capture_review(self.project, "project.yaml", "docs/plans/settings.md", "untagged-v4", [self.page], tool=tool, data_dir=self.data)
             with mock.patch.object(entry, "strip_entry", side_effect=lambda value: value):
                 unchanged = review._assemble(current, files, tools, navigation)
             self.assertEqual(unchanged["project/" + self.page], (Path(legacy["bundle_path"]) / "project" / self.page).read_bytes())
@@ -376,7 +356,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
         from lib.documents.prototype_live import capture_live
         self.prepare()
         tool, _ = review.capture_tool(format_version=5)
-        before, _, files, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "display-projection", [self.page], tool=tool)
+        before, _, files, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "display-projection", [self.page], tool=tool, data_dir=self.data)
         source = files[self.page]
         try:
             # 只改变file目录的纯展示投影，同tool、同原稿字节下不得改变旧live5的
@@ -384,7 +364,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
             with mock.patch.object(entry, "presentation", return_value={"platform": "ios", "display": "fixed", "groups": None,
                     "viewport": {"width": 390, "height": 844}, "plan_source": ""}):
                 self.prepare()
-            after, _, new_files, new_navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "display-projection", [self.page], tool=tool)
+            after, _, new_files, new_navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "display-projection", [self.page], tool=tool, data_dir=self.data)
             self.assertEqual(source, new_files[self.page])
             self.assertEqual(before, after)
             self.assertEqual(navigation, new_navigation)
@@ -414,7 +394,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
             self.assertGreater(len(value["pages"]), 16)
             self.assertLessEqual(len(catalog_path.read_bytes()), review.MAX_MANIFEST_BYTES)
             with self.assertRaises(ValueError):
-                capture_live(self.project, "project.yaml", "docs/plans/settings.md", "review-limit", pages[:17])
+                capture_live(self.project, "project.yaml", "docs/plans/settings.md", "review-limit", pages[:17], data_dir=self.data)
             # 生产序列化在任何换名前拒绝超过原字节预算的目录，原可读目录保持完整。
             current = catalog_path.read_bytes()
             with entry._delivery(self.project, self.data) as (_, fd):

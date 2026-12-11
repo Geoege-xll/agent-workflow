@@ -1,11 +1,12 @@
-"""插件原型工具的私有离线装配、完整性复核与显式有界迁移。
+"""插件原型工具的私有离线装配、完整性复核与显式归档读取。
 
-项目始终拥有业务原型；这里的包仅是可重建派生物。所有发布和恢复操作
+项目始终拥有业务原型；这里的包仅是可重建派生物。所有读写操作
 都以已打开的真实目录描述符为锚点，不沿用户提供的符号链接执行写入。
 """
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import fcntl
 import copy
 import html
@@ -16,21 +17,20 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import stat
-import sys
 import uuid
 from urllib.parse import unquote, urlsplit
 
 from lib.documents.safe_documents import digest, normalized_relative, snapshot
 from lib.documents import validate_prototype_workspace as workspace
 from lib.documents.prototype_targets import (check_context, capture_targets,
-    FeedbackError, _identifier, _relative, _requirements, _ContractReferences, MAX_PAGES,
+    FeedbackError, _identifier, _relative, _requirements, MAX_PAGES,
     json_bytes, review_id)
 # 文件交付入口沿用这里的 validate_docs 导出；评审使用额外要求唯一 docs 节的显式入口。
 from lib.project.validate_project_config import validate_docs as validate_docs, validate_explicit_docs
 from lib.runtime.platform_fs import user_storage_root
 from lib.prototype.review_assembly import (
     LEGACY_TOOL_ASSETS, V3_TOOL_ASSETS, V4_TOOL_ASSETS,
-    _assemble_v2, _assemble_v3, _assemble, _assemble_source_bundle,
+    _assemble, _render_index,
 )
 from lib.runtime.task_sources import validate_task_source
 
@@ -155,17 +155,16 @@ def navigation_data(index: bytes | None, pages: list[dict], files: dict[str, byt
 def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
                     pages: list[str] | None, *, tool: dict, format_version: int = 4,
                     navigation_source: str = "legacy_index", context_version: int | None = None,
-                    registered_context: dict | None = None) -> tuple[dict, dict, dict, list]:
+                    registered_context: dict | None = None, data_dir=None) -> tuple[dict, dict, dict, list]:
     """无条件确认项目画像与来源，再复用原校验器；导航缺失不能跳过这些边界。"""
-    if type(format_version) is not int or format_version not in {2, 3, 4}:
-        raise FeedbackError("来源捕获仅支持明确的包格式2、3或4")
-    if navigation_source not in ("legacy_index", "registered_pages") or (navigation_source == "registered_pages" and format_version != 4):
-        raise FeedbackError("导航来源须为历史索引或活动源登记页；旧格式仅允许历史索引")
-    # 新捕获默认使用当前语义；重读时由通过来源校验的旧快照或live元数据指定。
-    # 包2/3只能重建context2，包4及复用其捕获逻辑的live才有新旧两种紧凑上下文。
+    if type(format_version) is not int or format_version != 4:
+        raise FeedbackError("来源捕获仅支持当前离线4或活动5")
+    if navigation_source not in ("legacy_index", "registered_pages"):
+        raise FeedbackError("导航来源须为离线索引或活动源登记页")
+    # 当前离线4和活动5已登记的紧凑上下文3仍按其原版身份重读。
     if context_version is None:
-        context_version = 4 if format_version == 4 else 2
-    if type(context_version) is not int or context_version not in ((3, 4) if format_version == 4 else (2,)):
+        context_version = 4
+    if type(context_version) is not int or context_version not in (3, 4):
         raise FeedbackError("来源捕获格式与上下文版本不匹配")
     project = Path(root)
     if not project.is_absolute() or ".." in project.parts or "\\" in str(project):
@@ -227,17 +226,13 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
         parser.close()
         if parser.plan_source and parser.plan_source != plan:
             raise FeedbackError("评审页面已绑定另一份需求 Markdown：" + page)
-        if format_version >= 3:
-            metadata[page] = capture_targets(page, body.encode("utf-8"))
-        else:
-            # 旧包重读仍使用发布时的ID/契约语义，不强加新来源属性合同。
-            references = _ContractReferences()
-            references.feed(body); references.close()
-            metadata[page] = {"ids": references.ids, "contracts": references.contracts}
-    # 沿用同一 DependencyValidator 与指纹域；独立页不再依赖项目通用外壳。
-    evidence = workspace.capture_selected_pages(project, prototype, pages=[Path(page).name for page in chosen], adapter=adapter)
+        metadata[page] = capture_targets(page, body.encode("utf-8"))
+    # 只在本次来源捕获中向工作区依赖验证传递已选数据根。挂载本身不能
+    # 选择根；即使目标合法也不能打开另一根中的历史工具或公开目录。
+    with selected_mount_data_dir(root, data_dir):
+        evidence = workspace.capture_selected_pages(project, prototype, pages=[Path(page).name for page in chosen], adapter=adapter)
     index_path = prototype_path / "index.html"
-    # 默认分支永久保留历史2/3/4对旧索引字节、标签、分组及读取竞态的原合同。
+    # 离线4保留业务索引字节、标签、分组及读取竞态的原合同。
     # live必须显式选择登记页：完全不读取可选旧index，防止已退役工具壳的新增/
     # 改字让业务原稿不变的评审失效，也不能从旧壳重新引入过期目录标签或分组。
     index_snapshot = snapshot(index_path, required=False) if navigation_source == "legacy_index" else None
@@ -264,7 +259,7 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
     if context_version == 4:
         context["source_kind"] = source_kind
     context["review_id"] = review_id(context)
-    check_context(context, compact_source=source_kind if format_version == 4 else None)
+    check_context(context, compact_source=source_kind)
     # adapter/Markdown/节点元数据均由 snapshot 末尾复查，防止绑定检查与结果之间被替换。
     for path in tuple(captures):
         capture(path)
@@ -281,28 +276,38 @@ def default_data_dir() -> Path:
     return user_storage_root() / "prototype-reviews"
 
 
-def legacy_data_dir() -> Path:
-    """定位 3.1.3 的原型评审历史根；只访问调用方验证过的精确对象。"""
-    home = user_storage_root().parent
-    if sys.platform == "darwin":
-        return home / "Library/Application Support/agent-workflow/prototype-reviews"
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".local/share"
-    return base / "agent-workflow/prototype-reviews"
-
-
-def review_data_dirs(data_dir=None) -> tuple[Path, ...]:
-    """显式隔离根不访问默认或历史数据；默认只识别两个精确来源。"""
-    if data_dir is not None:
-        return (Path(data_dir),)
-    return tuple(dict.fromkeys((default_data_dir(), legacy_data_dir())))
+def selected_data_dir(data_dir=None) -> Path:
+    """所有现行操作只使用一个数据根；不存在按历史版本回退的入口。"""
+    return default_data_dir() if data_dir is None else Path(data_dir)
 
 
 def require_external_data_dir(root: str | Path, data_dir=None) -> None:
     """评审数据必须在项目外，显式测试目录也不能偷偷变成项目写入口。"""
     project = Path(root)
-    if any(selected.is_relative_to(project) for selected in review_data_dirs(data_dir)):
+    selected = selected_data_dir(data_dir)
+    if not selected.is_absolute() or ".." in selected.parts or "\\" in str(selected):
+        raise ValueError("data-dir 必须是无父跳转的实际绝对目录")
+    if selected.is_relative_to(project):
         raise ValueError("评审 data-dir 必须位于物理项目之外的用户级私有数据目录")
+
+
+# 现有工作区验证器的窄挂载例外没有 data-dir 参数。只在明确来源捕获期间
+# 传递所选根，离开调用即还原，避免跨线程／请求共享测试数据根。
+_mount_data_dir = ContextVar("prototype_mount_data_dir", default=None)
+
+
+@contextmanager
+def selected_mount_data_dir(root, data_dir):
+    require_external_data_dir(root, data_dir)
+    token = _mount_data_dir.set(selected_data_dir(data_dir))
+    try:
+        yield
+    finally:
+        _mount_data_dir.reset(token)
+
+
+def mount_data_dir(expected=None) -> Path:
+    return selected_data_dir(expected if expected is not None else _mount_data_dir.get())
 
 
 def _private(info, label):
@@ -325,7 +330,7 @@ def _child(parent: int, name: str, *, create: bool = True) -> int:
 
 
 def _data_root(data_dir: str | Path | None, *, create: bool) -> tuple[Path, int]:
-    path = default_data_dir() if data_dir is None else Path(data_dir)
+    path = selected_data_dir(data_dir)
     if not path.is_absolute() or ".." in path.parts or "\\" in str(path):
         raise ValueError("data-dir 必须是无父跳转的实际绝对目录")
     # 允许建立缺失的用户数据祖先；每个组件均在已打开父目录下 mkdir/open，
@@ -375,12 +380,10 @@ def _optional_saved_directory(directory):
 
 
 def _read_saved_review(read, data_dir):
-    values = [value for directory in review_data_dirs(data_dir) if (value := read(directory)) is not None]
-    if not values:
-        raise FeedbackError("没有找到精确的历史评审修订")
-    if any(value != values[0] for value in values[1:]):
-        raise FeedbackError("当前与历史评审记录冲突；请核对原件")
-    return values[0]
+    value = read(selected_data_dir(data_dir))
+    if value is None:
+        raise FeedbackError("当前数据根没有找到精确的评审修订；请重新准备评审")
+    return value
 
 
 @contextmanager
@@ -402,7 +405,7 @@ def _lock(directory_fd: int):
 
 @contextmanager
 def _project_lock(context: dict, data_dir):
-    # 迁移跨 request 共享同一项目锁，避免两个不同请求交错删除与补偿恢复。
+    # 公开交付目录跨请求共享项目锁，避免并发覆盖各自的页面登记。
     _, root_fd = _data_root(data_dir, create=True)
     project_fd = -1
     try:
@@ -428,12 +431,12 @@ def _read_at(root_fd: int, relative: str, limit=workspace.MAX_DEPENDENCY_SIZE) -
         os.close(fd)
 
 
-def _write_at(root_fd: int, relative: str, body: bytes, *, mode=0o400, private=True):
+def _write_at(root_fd: int, relative: str, body: bytes, *, mode=0o400):
     path = normalized_relative(relative)
     parent = os.dup(root_fd)
     try:
         for part in path.parts[:-1]:
-            child = _child(parent, part) if private else workspace._open_directory_at(parent, part, "恢复项目父目录")
+            child = _child(parent, part)
             os.close(parent); parent = child
         fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=parent)
         try:
@@ -484,12 +487,13 @@ def _closed_json(body: bytes) -> dict:
 
 
 def _check_bundle(request_fd: int, context: dict, *, expected: dict[str, bytes] | None = None,
-                  source_files: dict[str, bytes] | None = None, navigation: list[dict] | None = None) -> dict:
+                  source_files: dict[str, bytes] | None = None, navigation: list[dict] | None = None,
+                  archive=False) -> dict:
     fd = _child(request_fd, context["review_id"], create=False)
     try:
         manifest = _closed_json(_read_at(fd, "manifest.json", MAX_MANIFEST_BYTES))
         if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "context", "files"}
-                or type(manifest["schema_version"]) is not int or manifest["schema_version"] not in {2, 3, 4}
+                or type(manifest["schema_version"]) is not int or manifest["schema_version"] not in ({2, 3, 4} if archive else {4})
                 or manifest["context"] != context or not isinstance(manifest["files"], list)
                 or not 1 <= len(manifest["files"]) < MAX_BUNDLE_FILES):
             raise ValueError("评审包清单不匹配")
@@ -513,15 +517,45 @@ def _check_bundle(request_fd: int, context: dict, *, expected: dict[str, bytes] 
         format_version = manifest["schema_version"]
         asset_names = LEGACY_TOOL_ASSETS if format_version == 2 else V3_TOOL_ASSETS if format_version == 3 else V4_TOOL_ASSETS
         tool_paths = {"tool/" + name for name in asset_names} | {"tool/version.txt"}
-        if not tool_paths.issubset(files): raise ValueError("评审包缺少工具载荷")
+        required_paths = tool_paths | {"index.html", "project/" + context["plan_source"]} | {
+            "project/" + page["path"] for page in context["pages"]}
+        if not required_paths.issubset(files) or {path for path in files if path.startswith("tool/")} != tool_paths:
+            raise ValueError("评审包缺少入口、登记页面或固定工具载荷")
         if (files["tool/version.txt"].decode("utf-8").strip() != context["tool"]["version"]
                 or _payload(files["tool/version.txt"], {name: files["tool/" + name] for name in asset_names}, format_version=format_version)
                 != context["tool"]["payload_sha256"]):
             raise ValueError("评审包工具版本或摘要不匹配")
+        if archive:
+            # 归档没有当前原稿，不能声称当前来源有效。仍验证归档内已绑定的
+            # Markdown、已保存的适配器，以及由冻结工具和登记导航组成的原入口。
+            if digest(files["project/" + context["plan_source"]]) != context["plan_sha256"]:
+                raise ValueError("归档需求来源摘要不匹配")
+            adapter_path = "project/" + context["adapter"]
+            if adapter_path in files and digest(files[adapter_path]) != context["adapter_sha256"]:
+                raise ValueError("归档适配器摘要不匹配")
+            if any(path not in tool_paths and path != "index.html" and not path.startswith("project/") for path in files):
+                raise ValueError("归档包含未知顶层文件")
+            boot_matches = re.findall(br'<script type="application/json" id="prototype-review-data">(.*?)</script>', files["index.html"], re.S)
+            if len(boot_matches) != 1:
+                raise ValueError("归档入口缺少唯一评审上下文")
+            boot = _closed_json(boot_matches[0])
+            if (not isinstance(boot, dict) or set(boot) != {"schema_version", "context", "pages"}
+                    or type(boot["schema_version"]) is not int or boot["schema_version"] != format_version
+                    or boot["context"] != context or not isinstance(boot["pages"], list)
+                    or len(boot["pages"]) != len(context["pages"])):
+                raise ValueError("归档入口上下文不匹配")
+            for nav, page in zip(boot["pages"], context["pages"]):
+                if (not isinstance(nav, dict) or set(nav) != {"name", "path", "url", "label", "groups"}
+                        or nav["path"] != page["path"] or nav["name"] != Path(page["path"]).name
+                        or nav["url"] != "project/" + page["path"]):
+                    raise ValueError("归档入口导航与登记页面不匹配")
+            if files["index.html"] != _render_index(context, boot["pages"], files["tool/index.html"], format_version=format_version):
+                raise ValueError("归档入口与固定工具不匹配")
         if source_files is not None:
             original_tools = {path: files[path] for path in tool_paths}
-            assembler = _assemble_v2 if format_version == 2 else _assemble_v3 if format_version == 3 else _assemble
-            expected = assembler(context, source_files, original_tools, navigation)
+            if format_version != 4:
+                raise ValueError("历史归档不参与当前来源重建")
+            expected = _assemble(context, source_files, original_tools, navigation)
         if expected is not None and files != {path: body for path, body in expected.items() if path != "manifest.json"}:
             raise ValueError("评审包派生文件不匹配真实来源与固定工具")
         return manifest
@@ -553,16 +587,15 @@ def _read_bundle(identity, data_dir, *, context=None, expected=None, source_file
         return _check_bundle(request_fd, context, expected=expected, source_files=source_files, navigation=navigation)
 
 
-def validate_bundle(context: dict, *, data_dir=None, source_files=None, navigation=None, format_version=None) -> dict:
-    if review_id(context) != context["review_id"]:
-        raise ValueError("评审内容身份不匹配")
+def validate_bundle(context: dict, *, data_dir=None, source_files=None, navigation=None, format_version=4) -> dict:
+    if type(format_version) is not int or format_version != 4:
+        raise ValueError("当前反馈只允许离线评审包4；旧包仅可显式归档读取")
+    check_context(context, compact_source="offline")
 
     def read(directory):
         return _read_bundle(context, directory, context=context, source_files=source_files, navigation=navigation)
 
     manifest = _read_saved_review(read, data_dir)
-    if format_version is not None and manifest["schema_version"] != format_version:
-        raise ValueError("反馈版本与不可变包格式不匹配")
     return manifest
 
 
@@ -581,6 +614,38 @@ def resolve_review_reference(root: str | Path, reference: dict, *, data_dir=None
     return _read_saved_review(lambda directory: _read_bundle(identity, directory), data_dir)["context"]
 
 
+def inspect_archive(*, data_dir, project_id: str, request_id: str, review_id: str) -> dict:
+    """只打开操作者显式选择的私有归档和精确修订；不读项目、不升级、不导入意见。"""
+    if data_dir is None:
+        raise FeedbackError("归档检查必须显式指定 data-dir")
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+           for value in (project_id, review_id)):
+        raise FeedbackError("归档项目或评审摘要无效")
+    _identifier(request_id, "请求 ID")
+    identity = {"project_id": project_id, "request_id": request_id, "review_id": review_id}
+    with _request_directory(identity, data_dir, create=False) as (path, request_fd):
+        fd = _child(request_fd, review_id, create=False)
+        try:
+            manifest = _closed_json(_read_at(fd, "manifest.json", MAX_MANIFEST_BYTES))
+        finally:
+            os.close(fd)
+        if not isinstance(manifest, dict) or set(manifest) != {"schema_version", "context", "files"}:
+            raise FeedbackError("归档评审清单无效")
+        version = manifest["schema_version"]
+        if type(version) is not int or version not in (2, 3, 4):
+            raise FeedbackError("归档检查仅支持离线包2、3或4")
+        context = check_context(manifest["context"], compact_source="offline" if version == 4 else None)
+        if any(context[key] != value for key, value in identity.items()):
+            raise FeedbackError("归档评审与指定项目、请求或修订身份不匹配")
+        verified = _check_bundle(request_fd, context, archive=True)
+        if verified != manifest:
+            raise FeedbackError("归档清单在读取期间变化")
+        bundle = path / review_id
+        return {"status": "archived", "schema_version": version, "context": context,
+                "bundle_path": str(bundle), "review_url": (bundle / "index.html").as_uri()}
+
+
+
 def publish_bundle(context: dict, files: dict[str, bytes], tools: dict[str, bytes], navigation: list[dict], *, data_dir=None) -> dict:
     # 装配并创建任何目录前先校验来源，避免错误的live上下文留下不可重用的离线包。
     check_context(context, compact_source="offline")
@@ -588,14 +653,8 @@ def publish_bundle(context: dict, files: dict[str, bytes], tools: dict[str, byte
     manifest = {"schema_version": 4, "context": context, "files": [
         {"path": path, "size": len(body), "sha256": digest(body)} for path, body in sorted(assembled.items())]}
     assembled["manifest.json"] = json_bytes(manifest)
-    current_dir, *legacy_dirs = review_data_dirs(data_dir)
-    with _request_directory(context, current_dir, create=True) as (path, fd), _lock(fd):
-        # 有历史原件时由本次真实源装配验证。只发布内容一致的不可变包，
-        # 保留旧位置和绝对链接。中断留下的暂存目录不会成为有效修订。
-        for directory in legacy_dirs:
-            previous = _read_bundle(context, directory, context=context, expected=assembled)
-            if previous is not None and previous != manifest:
-                raise FeedbackError("当前与历史评审记录冲突；请核对原件")
+    with _request_directory(context, data_dir, create=True) as (path, fd), _lock(fd):
+        # 仅在所选当前根发布。即使历史根存在同名内容或中断的迁移，也不打开它。
         try:
             os.stat(context["review_id"], dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -619,308 +678,3 @@ def publish_bundle(context: dict, files: dict[str, bytes], tools: dict[str, byte
             os.close(stage_fd)
         _check_bundle(fd, context, expected=assembled)
         return {"bundle_path": str(path / context["review_id"]), "reused": reused}
-
-# 这些名称只是候选范围；字节来源与实际引用检查共同成立才有删除资格。
-# prototype.css/js 经常混有业务样式，index 还保存业务分组，因此永不自动删。
-MIGRATION_TOOL_NAMES = {"workspace.css", "workspace.js", "feedback.css", "feedback.js", "page-shell.js"}
-
-
-def _migration_inventory(root: Path, prototype: str) -> dict[str, bytes]:
-    project_fd = workspace._open_root(root, "迁移项目根")
-    prototype_fd = -1
-    try:
-        prototype_fd = workspace._walk_directory(project_fd, PurePosixPath(prototype), "迁移原型根")
-        result = {}
-        total = 0
-        def walk(fd, prefix="", depth=0):
-            nonlocal total
-            if depth > workspace.MAX_DEPENDENCY_DEPTH: raise ValueError("迁移清点目录过深")
-            for name in sorted(os.listdir(fd)):
-                if name.startswith("."):
-                    raise ValueError("迁移原型目录有隐藏节点，须先人工确认：" + name)
-                relative = prefix + name
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    nested = workspace._open_directory_at(fd, name, "迁移清点子目录")
-                    try: walk(nested, relative + "/", depth + 1)
-                    finally: os.close(nested)
-                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                    body = _read_at(prototype_fd, relative)
-                    result[prototype + "/" + relative] = body
-                    total += len(body)
-                    if len(result) > workspace.MAX_DEPENDENCY_NODES or total > workspace.MAX_DEPENDENCY_TOTAL_SIZE:
-                        raise ValueError("迁移清点超过有界读取限额")
-                else:
-                    raise ValueError("迁移清点拒绝链接或特殊节点：" + relative)
-        walk(prototype_fd)
-        return result
-    finally:
-        if prototype_fd >= 0: os.close(prototype_fd)
-        os.close(project_fd)
-
-
-def migration_preview(root: str | Path, adapter: str, plan: str, request_id: str,
-                      pages: list[str] | None = None, *, confirm_no_active_use: bool = False) -> dict:
-    """只读清点；活动使用未知时不推定删除许可，所有候选均保留报告。"""
-    tool, tools = capture_tool()
-    # 迁移 preview 是独立既有协议，保持 context2 以读取原事务和恢复资料；
-    # 新评审的 context3/短反馈不静默升级或重绑任何迁移输入。
-    context, _, _, _ = capture_review(root, adapter, plan, request_id, pages, tool=tool, format_version=3)
-    inventory = _migration_inventory(Path(root), context["prototype_root"])
-    candidates, preserved = [], []
-    for path, body in sorted(inventory.items()):
-        name = Path(path).name
-        eligible = Path(path).parent.as_posix() == context["prototype_root"] and name in MIGRATION_TOOL_NAMES
-        if not eligible:
-            reason = "项目业务页面、索引或未确认资产"
-        elif body != tools["tool/" + name]:
-            reason = "来源未知、用户修改或混合业务内容"
-        elif not confirm_no_active_use:
-            reason = "活动使用尚未明确排除"
-        else:
-            # 在整个有界原型目录中寻找真实依赖。除解析出的静态引用外，再保守
-            # 保留任何含候选文件名字面值的业务文本，避免动态拼装或自定义加载器
-            # 被误判为未引用；宁可保留，不按文件名批量清除。
-            used = False
-            for source, source_body in inventory.items():
-                if source == path: continue
-                if Path(source).suffix.lower() in workspace.TEXT_DEPENDENCY_SUFFIXES:
-                    if name.encode("utf-8") in source_body:
-                        used = True; break
-            if not used:
-                candidates.append({"path": path, "sha256": digest(body), "mode": stat.S_IMODE((Path(root) / path).lstat().st_mode), "reason": "当前插件原字节纯工具且无实际引用"})
-                continue
-            reason = "项目页面或业务资产仍引用该工具"
-        preserved.append({"path": path, "reason": reason})
-    inventory_digest = [{"path": path, "sha256": digest(body)} for path, body in sorted(inventory.items())]
-    result = {"schema_version": 2, "status": "preview", "context": context,
-              "active_use_confirmed": confirm_no_active_use, "candidates": candidates, "preserved": preserved}
-    result["source_digest"] = digest(json_bytes({"preview": result, "inventory": inventory_digest}))
-    # 清点完成后再读取一次，拒绝 preview 内部读到两个不同的项目状态。
-    if _migration_inventory(Path(root), context["prototype_root"]) != inventory:
-        raise ValueError("迁移来源在清点期间变化")
-    return result
-
-
-def _state_write(fd: int, state: dict):
-    name = ".state-" + uuid.uuid4().hex
-    _write_at(fd, name, json_bytes(state), mode=0o600)
-    os.rename(name, "state.json", src_dir_fd=fd, dst_dir_fd=fd)
-    os.fsync(fd)
-
-
-def _quarantine_name(preview: dict) -> str:
-    return ".awf-prototype-migration-" + preview["source_digest"]
-
-
-def _restore_quarantine(project_fd: int, preview: dict) -> list[str]:
-    """通过排他硬链接恢复原节点，保留 inode/权限且不覆盖并发新文件。
-
-    先 rename 再核验的节点即使被外部进程换成不同内容或符号链接，也仍在
-    同文件系统隔离区中；恢复原节点本身，不打开链接目标或用旧前像覆盖它。
-    """
-    name = _quarantine_name(preview)
-    try:
-        os.stat(name, dir_fd=project_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return []
-    fd = _child(project_fd, name, create=False)
-    conflicts = []
-    try:
-        expected_names = {Path(entry["path"]).name for entry in preview["candidates"]}
-        if set(os.listdir(fd)) - expected_names: raise ValueError("迁移隔离区有未知节点，拒绝清理")
-        for entry in preview["candidates"]:
-            relative = PurePosixPath(entry["path"])
-            try: os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError: continue
-            parent = workspace._walk_directory(project_fd, relative.parent, "隔离恢复父目录")
-            try:
-                try:
-                    os.link(relative.name, relative.name, src_dir_fd=fd, dst_dir_fd=parent, follow_symlinks=False)
-                except FileExistsError:
-                    conflicts.append(entry["path"])
-                else:
-                    os.unlink(relative.name, dir_fd=fd)
-                    os.fsync(parent)
-            finally: os.close(parent)
-        if not os.listdir(fd): os.rmdir(name, dir_fd=project_fd)
-        os.fsync(project_fd)
-    finally: os.close(fd)
-    return conflicts
-
-
-def _recover_transaction(project_fd: int, transaction_fd: int, expected_project: str, preview: dict) -> dict:
-    state = _closed_json(_read_at(transaction_fd, "state.json", MAX_MANIFEST_BYTES))
-    if (not isinstance(state, dict) or set(state) != {"schema_version", "project_id", "source_digest", "status", "files"}
-            or state["schema_version"] != 2 or state["project_id"] != expected_project
-            or state["source_digest"] != preview["source_digest"]
-            or state["status"] not in {"collecting", "prepared", "committed", "recovered", "recovery_conflict"}
-            or state["files"] != [{"path": item["path"], "sha256": item["sha256"], "mode": item["mode"]} for item in preview["candidates"]]):
-        raise ValueError("迁移恢复记录与来源不匹配")
-    if state["status"] in {"committed", "recovered"}:
-        return state
-    if state["status"] == "collecting":
-        # collecting 阶段协议不允许动项目。即使前像只保存一部分，也能明确
-        # 恢复为无项目副作用状态；后续只补缺失前像，不删除已有恢复资料。
-        state["status"] = "recovered"
-        _state_write(transaction_fd, state)
-        return state
-    conflicts = _restore_quarantine(project_fd, preview)
-    for entry in state["files"]:
-        path = entry["path"]
-        body = _read_at(transaction_fd, "preimages/" + path)
-        if digest(body) != entry["sha256"]: raise ValueError("迁移前像损坏，拒绝不可信恢复")
-        try:
-            current = _read_at(project_fd, path)
-        except (OSError, ValueError):
-            # 本协议只 rename 到同盘隔离区；若原节点与隔离节点都不存在，说明
-            # 已超出本事务能证明的改动范围。保留前像并报告冲突，不复活外部删除。
-            conflicts.append(path)
-        else:
-            if current != body: conflicts.append(path)
-    state["status"] = "recovery_conflict" if conflicts else "recovered"
-    _state_write(transaction_fd, state)
-    if conflicts: raise ValueError("迁移恢复遇到用户新内容，已保留前像且未覆盖：" + ", ".join(conflicts))
-    return state
-
-
-def migration_recover(root: str | Path, adapter: str, preview: dict, *, data_dir=None) -> dict:
-    """恢复崩溃中断的精确候选；绝不覆盖期间产生的用户内容。"""
-    _validate_preview(preview, adapter)
-    require_external_data_dir(root, data_dir)
-    context = preview["context"]
-    if project_id(Path(root)) != context["project_id"]: raise ValueError("迁移恢复不是原物理项目")
-    with _project_lock(context, data_dir), _request_directory(context, data_dir, create=False) as (_, request_fd), _lock(request_fd):
-        migrations = _child(request_fd, "migrations", create=False)
-        transaction_fd = project_fd = -1
-        try:
-            transaction_fd = _child(migrations, preview["source_digest"], create=False)
-            project_fd = workspace._open_root(root, "迁移恢复项目根")
-            state = _recover_transaction(project_fd, transaction_fd, context["project_id"], preview)
-            return {"status": state["status"], "source_digest": preview["source_digest"]}
-        finally:
-            if project_fd >= 0: os.close(project_fd)
-            if transaction_fd >= 0: os.close(transaction_fd)
-            os.close(migrations)
-
-
-def _validate_preview(preview: dict, adapter: str):
-    if (not isinstance(preview, dict) or set(preview) != {"schema_version", "status", "context", "active_use_confirmed", "candidates", "preserved", "source_digest"}
-            or type(preview["schema_version"]) is not int or preview["schema_version"] != 2
-            or preview["status"] != "preview" or type(preview["active_use_confirmed"]) is not bool
-            or not isinstance(preview["source_digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", preview["source_digest"])):
-        raise ValueError("迁移 preview 字段不完整或包含未知字段")
-    context = check_context(preview["context"])
-    if context["adapter"] != adapter: raise ValueError("迁移适配器不一致")
-    for field, keys in (("candidates", {"path", "sha256", "mode", "reason"}), ("preserved", {"path", "reason"})):
-        if not isinstance(preview[field], list) or len(preview[field]) > workspace.MAX_DEPENDENCY_NODES:
-            raise ValueError("迁移清点记录超限")
-        seen = set()
-        for entry in preview[field]:
-            if not isinstance(entry, dict) or set(entry) != keys or not isinstance(entry["path"], str):
-                raise ValueError("迁移清点条目字段无效")
-            path = normalized_relative(entry["path"])
-            if not path.is_relative_to(context["prototype_root"]) or entry["path"] in seen:
-                raise ValueError("迁移候选越界或重复")
-            seen.add(entry["path"])
-            if field == "candidates" and (path.parent.as_posix() != context["prototype_root"] or path.name not in MIGRATION_TOOL_NAMES
-                    or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
-                    or type(entry["mode"]) is not int or not 0 <= entry["mode"] <= 0o777):
-                raise ValueError("迁移候选没有纯工具边界")
-
-
-def migration_apply(root: str | Path, adapter: str, preview: dict, *, data_dir=None) -> dict:
-    """要求同一 preview 来源 CAS；先落盘精确前像/日志，再删除未引用纯工具。"""
-    _validate_preview(preview, adapter)
-    require_external_data_dir(root, data_dir)
-    context = preview["context"]
-    current = migration_preview(root, adapter, context["plan_source"], context["request_id"],
-                                [page["path"] for page in context["pages"]],
-                                confirm_no_active_use=preview["active_use_confirmed"])
-    if current != preview: raise ValueError("迁移 preview 已过期；未修改项目，请重新预览")
-    if not preview["candidates"]: return {"status": "no_changes", "source_digest": preview["source_digest"], "removed": []}
-    with _project_lock(context, data_dir), _request_directory(context, data_dir, create=True) as (request_path, request_fd), _lock(request_fd):
-        migrations = _child(request_fd, "migrations")
-        project_fd = transaction_fd = -1
-        try:
-            project_fd = workspace._open_root(root, "迁移项目根")
-            existing_recovered = False
-            try: os.mkdir(preview["source_digest"], 0o700, dir_fd=migrations)
-            except FileExistsError:
-                transaction_fd = _child(migrations, preview["source_digest"], create=False)
-                state = _recover_transaction(project_fd, transaction_fd, context["project_id"], preview)
-                if state["status"] == "committed":
-                    return {"status": "already_applied", "source_digest": preview["source_digest"], "removed": [item["path"] for item in preview["candidates"]]}
-                existing_recovered = True
-            if transaction_fd < 0:
-                transaction_fd = _child(migrations, preview["source_digest"], create=False)
-            state = {"schema_version": 2, "project_id": context["project_id"], "source_digest": preview["source_digest"],
-                     "status": "collecting", "files": [{"path": item["path"], "sha256": item["sha256"], "mode": item["mode"]} for item in preview["candidates"]]}
-            _state_write(transaction_fd, state)
-            # 前像全部成功落盘之前不执行任何删除。只保存候选，绝不备份整项目。
-            for entry in state["files"]:
-                body = _read_at(project_fd, entry["path"])
-                if digest(body) != entry["sha256"]: raise ValueError("迁移来源在保存前像时变化")
-                preimage = "preimages/" + entry["path"]
-                if existing_recovered:
-                    try:
-                        saved = _read_at(transaction_fd, preimage)
-                    except workspace.ValidationError as exc:
-                        if not isinstance(exc.__cause__, FileNotFoundError): raise
-                        _write_at(transaction_fd, preimage, body)
-                    else:
-                        if saved != body: raise ValueError("先前恢复前像与重试来源不一致")
-                else:
-                    _write_at(transaction_fd, preimage, body)
-            state["status"] = "prepared"
-            _state_write(transaction_fd, state)
-            try:
-                # 再次核对完整 preview，避免准备前像期间另一进程修改业务引用。
-                if migration_preview(root, adapter, context["plan_source"], context["request_id"],
-                        [page["path"] for page in context["pages"]], confirm_no_active_use=preview["active_use_confirmed"]) != preview:
-                    raise ValueError("迁移来源在 apply 提交前变化")
-                quarantine_name = _quarantine_name(preview)
-                os.mkdir(quarantine_name, 0o700, dir_fd=project_fd)
-                quarantine_fd = _child(project_fd, quarantine_name, create=False)
-                try:
-                    for entry in state["files"]:
-                        relative = PurePosixPath(entry["path"])
-                        parent = workspace._walk_directory(project_fd, relative.parent, "迁移提交父目录")
-                        try:
-                            # 先原子移走实际叶节点，再读取核验；不能 stat/read 后直接
-                            # unlink，从而误删二者之间被用户换入的新业务字节。
-                            os.rename(relative.name, relative.name, src_dir_fd=parent, dst_dir_fd=quarantine_fd)
-                            moved = _read_at(quarantine_fd, relative.name)
-                            info = os.stat(relative.name, dir_fd=quarantine_fd, follow_symlinks=False)
-                            if digest(moved) != entry["sha256"] or stat.S_IMODE(info.st_mode) != entry["mode"]:
-                                raise ValueError("迁移候选在原子提交时变化，恢复原节点")
-                            os.fsync(parent)
-                        finally: os.close(parent)
-                    os.fsync(quarantine_fd)
-                    # 所有必要前像仍在用户数据中；隔离区里的原节点在 commit 日志
-                    # 成功落盘前绝不删除，因此崩溃恢复不会丢失最后一份业务内容。
-                finally: os.close(quarantine_fd)
-                state["status"] = "committed"
-                _state_write(transaction_fd, state)
-            except BaseException:
-                _recover_transaction(project_fd, transaction_fd, context["project_id"], preview)
-                raise
-            # 清理只涉及本事务移走且再次验证的纯工具。若清理受阻，保留隔离区
-            # 与 committed 日志供人工检查；项目业务不被补偿成“未提交”。
-            quarantine_fd = _child(project_fd, _quarantine_name(preview), create=False)
-            try:
-                for entry in state["files"]:
-                    name = Path(entry["path"]).name
-                    if digest(_read_at(quarantine_fd, name)) != entry["sha256"]:
-                        raise ValueError("迁移已提交，但隔离区出现新内容，已保留且未删除")
-                    os.unlink(name, dir_fd=quarantine_fd)
-                os.fsync(quarantine_fd)
-            finally: os.close(quarantine_fd)
-            os.rmdir(_quarantine_name(preview), dir_fd=project_fd)
-            os.fsync(project_fd)
-            return {"status": "applied", "source_digest": preview["source_digest"], "removed": [item["path"] for item in preview["candidates"]],
-                    "recovery_path": str(request_path / "migrations" / preview["source_digest"])}
-        finally:
-            if project_fd >= 0: os.close(project_fd)
-            if transaction_fd >= 0: os.close(transaction_fd)
-            os.close(migrations)

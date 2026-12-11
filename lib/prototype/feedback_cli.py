@@ -16,7 +16,7 @@ if not __package__:
 
 from lib.prototype.feedback import FeedbackError, parse_feedback, prepare_review, validate_feedback
 from lib.documents.safe_documents import snapshot
-from lib.documents.prototype_review import migration_preview, migration_apply, migration_recover, _closed_json
+from lib.documents.prototype_review import inspect_archive
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,25 +32,23 @@ def main(argv: list[str] | None = None) -> int:
     status = commands.add_parser("status", help="查询当前项目请求的服务有限状态")
     stop = commands.add_parser("stop", help="停止精确登记的本机服务实例，保留全部意见")
     validate = commands.add_parser("validate", help="复核导出的意见并输出节点交接")
-    preview = commands.add_parser("migration-preview", help="只读预览纯工具归属和安全迁移影响")
-    apply = commands.add_parser("migration-apply", help="凭同一来源 preview 显式迁移；不处理未知业务资产")
-    recover = commands.add_parser("migration-recover", help="恢复中断迁移，保留冲突的用户新内容")
-    for command in (prepare, delivery, validate, preview, apply, recover, live_open, status, stop):
+    archive = commands.add_parser("archive-inspect", help="只读核验明确历史归档与修订，返回原HTML入口（不导入反馈）")
+    archive.add_argument("--data-dir", required=True, type=Path, help="明确的私有归档绝对目录")
+    archive.add_argument("--project-id", required=True, help="归档内的精确项目摘要")
+    archive.add_argument("--request-id", required=True, help="归档内的精确请求ID")
+    archive.add_argument("--review-id", required=True, help="归档内的精确评审摘要")
+    for command in (prepare, delivery, validate, live_open, status, stop):
         command.add_argument("--root", required=True, type=Path, help="实际项目的绝对目录")
         if command not in (status, stop):
             command.add_argument("--adapter", required=True, help="本次显式选择的项目相对适配器")
-        if command is not preview:
-            command.add_argument("--data-dir", type=Path, help="用户级私有数据目录；测试应显式指定临时目录")
-    for command in (prepare, preview, live_open):
+        command.add_argument("--data-dir", type=Path, help="本次选定用户级私有数据目录；测试应显式指定临时目录")
+    for command in (prepare, live_open):
         command.add_argument("--plan", required=True, help="项目相对需求 Markdown")
         command.add_argument("--request-id", required=True, help="当前请求的稳定 ID")
         command.add_argument("--pages", nargs="+", required=command is live_open, help="项目相对具体 HTML 路径；open须显式登记")
     for command in (status, stop): command.add_argument("--request-id", required=True, help="当前请求的稳定 ID")
     delivery.add_argument("--pages", nargs="+", required=True, help="项目相对具体HTML路径")
     delivery.add_argument("--group", help="为本次所选旧页显式登记分组，例如 用户端/订单；空字符串取消分组")
-    preview.add_argument("--confirm-no-active-use", action="store_true", help="明确已排除本轮待迁移资产的活动使用；否则只报告保留")
-    for command in (apply, recover):
-        command.add_argument("--preview", required=True, type=Path, help="已审阅的原 preview JSON 文件")
     validate.add_argument("--input", required=True, type=Path, help="显式选择的反馈 JSON 或固定机器载荷 Markdown 文件")
     try:
         args = parser.parse_args(argv)
@@ -65,17 +63,9 @@ def main(argv: list[str] | None = None) -> int:
             else: result = stop_service(args.root, args.request_id, data_dir=args.data_dir)
         elif args.command == "prepare":
             result = prepare_review(args.root, args.adapter, args.plan, args.request_id, args.pages, data_dir=args.data_dir)
-        elif args.command == "migration-preview":
-            result = migration_preview(args.root, args.adapter, args.plan, args.request_id, args.pages,
-                                       confirm_no_active_use=args.confirm_no_active_use)
-        elif args.command in {"migration-apply", "migration-recover"}:
-            preview_path = args.preview.absolute()
-            raw, identity = snapshot(preview_path)
-            operation = migration_apply if args.command == "migration-apply" else migration_recover
-            parsed = _closed_json(raw)
-            # 操作开始前固定输入；执行后只检查，不重新解释或悄悄替换 preview。
-            if snapshot(preview_path) != (raw, identity): raise FeedbackError("迁移 preview 在读取期间变化")
-            result = operation(args.root, args.adapter, parsed, data_dir=args.data_dir)
+        elif args.command == "archive-inspect":
+            result = inspect_archive(data_dir=args.data_dir, project_id=args.project_id,
+                                     request_id=args.request_id, review_id=args.review_id)
         else:
             input_path = args.input.absolute()
             if ".." in input_path.parts or "\\" in str(input_path):

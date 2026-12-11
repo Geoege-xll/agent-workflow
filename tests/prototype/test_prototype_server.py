@@ -45,7 +45,8 @@ class PrototypeServerTest(unittest.TestCase):
     def setUp(self):
         self.base, self.project, self.page, self.data = live_fixture()
         prepare_delivery(self.project, "project.yaml", [self.page], data_dir=self.data)
-        self.context, _, _, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "http-test", [self.page])
+        self.context, _, _, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md",
+                                                       "http-test", [self.page], data_dir=self.data)
         register_live(self.project, self.context, data_dir=self.data)
         _, tools = review.capture_tool(format_version=5)
         self.server = PrototypeServer(LiveSource(self.project, self.context, data_dir=self.data), tools, navigation)

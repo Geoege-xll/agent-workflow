@@ -21,17 +21,6 @@ ENTRY = '<script src=".xy-prototype-entry/entry.js" data-xy-delivery-entry="1" c
 ENTRY_START = ENTRY.removesuffix("</script>")
 IGNORE = b"/.xy-prototype-entry/"
 CATALOG_PREFIX = b"window.XYFileDeliveryEntry.receiveCatalog("
-# 仅用于识别已经发布的受管 file 挂载，不是当前工具白名单的可选子集。
-# 3.0.4/3.0.5 的 format5 工具闭包在发布时固定为这17项；3.0.3没有受管
-# file入口，3.0.6起共享主题/许可属于完整新闭包。未来新增当前资产不能反向
-# 改变此历史身份，也不能因“恰好缺主题”而把不完整的新缓存降级成旧版本。
-_HISTORICAL_FILE_TOOL_VERSIONS = frozenset({"3.0.4", "3.0.5"})
-_HISTORICAL_FILE_TOOL_ASSETS = (
-    "delivery.html", "review.html", "live-workspace.js", "live-connection.js",
-    "canvas-host.js", "live.css", "workspace.css", "review-state.js", "review-camera.js",
-    "feedback.js", "feedback.css", "page-shell.js", "THIRD_PARTY_NOTICES.txt",
-    "file-entry.js", "file-delivery.js", "file-page.js", "canvas-presentation.js",
-)
 # 项目交付目录与单次评审是两个不同权限范围：目录可覆盖256页，单次live评审
 # 仍由prototype_targets.MAX_PAGES限制16页；不能因复用常量而截断整个项目目录。
 MAX_DELIVERY_PAGES = 256
@@ -310,15 +299,12 @@ def _link_cas(fd, name, expected, target):
 
 
 def _mounted_data_dir(prototype_fd, root, data_dir):
-    allowed = review.review_data_dirs(data_dir)
+    selected = review.selected_data_dir(data_dir)
     target = _link_value(prototype_fd, MOUNT)
-    if target is None:
-        return allowed[0]
     identity = review.project_id(Path(root))
-    for directory in allowed:
-        if target == str(directory / identity / "delivery"):
-            return directory
-    raise PreparationError("受管入口属于另一数据目录")
+    if target is not None and target != str(selected / identity / "delivery"):
+        raise PreparationError("受管入口属于另一数据目录（可能是历史挂载）；保留原链接和文件，不能自动迁移")
+    return selected
 
 
 def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
@@ -329,9 +315,12 @@ def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
     identity = review.project_id(Path(root))
     if not target.is_absolute() or ".." in target.parts or target.name != "delivery" or target.parent.name != identity:
         raise PreparationError("受管入口不属于当前项目")
-    data_dir = target.parent.parent
+    # 挂载目标只是待核验数据，不能反向选择读写根。独立工作区验证默认使用
+    # 当前根，明确传入测试/隔离根的业务调用通过本次捕获上下文传播选择。
+    data_dir = review.mount_data_dir(expected_data_dir)
     review.require_external_data_dir(root, data_dir)
-    if expected_data_dir is not None and data_dir != Path(expected_data_dir): raise PreparationError("受管入口属于另一数据目录")
+    if target != data_dir / identity / "delivery":
+        raise PreparationError("受管入口属于另一数据目录（可能是历史挂载）；保留原链接和文件，不能自动迁移")
     with _delivery(root, data_dir) as (published, fd):
         if target != published: raise PreparationError("受管入口发布目录不匹配")
         value = _catalog(fd)
@@ -349,17 +338,9 @@ def verify_mount(prototype_fd, root, prototype, *, expected_data_dir=None):
             version = review._read_at(cache_fd, "version.txt")
             actual_version = version.decode().strip()
             if actual_version != value["tool"]["version"]: raise PreparationError("不可变工具版本或摘要不匹配")
-            names = set(os.listdir(cache_fd))
-            if names == set(review.LIVE_TOOL_ASSETS) | {"version.txt", "shell.js"}:
-                asset_names = review.LIVE_TOOL_ASSETS
-            elif (actual_version in _HISTORICAL_FILE_TOOL_VERSIONS
-                  and names == set(_HISTORICAL_FILE_TOOL_ASSETS) | {"version.txt", "shell.js"}):
-                asset_names = _HISTORICAL_FILE_TOOL_ASSETS
-            else:
-                raise PreparationError("不可变工具清单改变")
-            # schema 只决定本次必须完整验证的封闭名单，不授予旧字节当前版本身份。
-            # 全载荷仍使用原format5长度前缀摘要；shell必须由同一份delivery原字节派生。
-            tools = {"tool/" + name: review._read_at(cache_fd, name) for name in asset_names}
+            if set(os.listdir(cache_fd)) != set(review.LIVE_TOOL_ASSETS) | {"version.txt", "shell.js"}:
+                raise PreparationError("不可变工具清单不是当前格式；保留原挂载和文件")
+            tools = {"tool/" + name: review._read_at(cache_fd, name) for name in review.LIVE_TOOL_ASSETS}
             if review._payload(version, {name.removeprefix("tool/"): body for name, body in tools.items()}, format_version=5) != value["tool"]["payload_sha256"]: raise PreparationError("不可变工具版本或摘要不匹配")
             if review._read_at(cache_fd, "shell.js") != _shell(tools): raise PreparationError("唯一交付外壳已改变")
         finally: os.close(cache_fd)
@@ -398,8 +379,7 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
     try:
         fd = workspace._walk_directory(project_fd, prototype, "交付原型目录")
         delivery_dir = _mounted_data_dir(fd, root, data_dir)
-        # 既有绝对挂载仍是目录的唯一权威，继续使用它的项目锁和条件写入。
-        # 新交付使用当前默认根；不复制目录、历史根链接或活动绑定。
+        # 仅所选根有写权限；在建立锁和缓存前拒绝任何另一数据根的挂载。
         with review._project_lock(identity, delivery_dir):
             try: os.stat(MOUNT, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError: old = None
@@ -409,7 +389,8 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
             originals = {Path(page).name: review._read_at(fd, Path(page).name, workspace.MAX_TEXT_FILE_SIZE) for page in pages}
             # prepare不绕过现有结构和依赖安全校验；裸原稿无挂载也走原no-follow闭包，
             # 已准备页则必须通过上面的可信挂载验证后才得到唯一工具依赖例外。
-            workspace.capture_selected_pages(root, str(prototype), pages=[Path(page).name for page in pages], adapter=adapter)
+            with review.selected_mount_data_dir(root, delivery_dir):
+                workspace.capture_selected_pages(root, str(prototype), pages=[Path(page).name for page in pages], adapter=adapter)
             replacements = {}
             entries = {page["name"]: page for page in old["pages"]} if old else {}
             for page in pages:
@@ -486,6 +467,7 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
 
 def prepared_delivery(root, adapter, pages, *, data_dir=None):
     """校验当前项目的公开目录并返回其精确数据根，供服务启动后持续复核。"""
+    review.require_external_data_dir(root, data_dir)
     prototype = _configuration(root, adapter, pages)
     project_fd = workspace._open_root(root, "交付项目")
     fd = -1
@@ -494,6 +476,8 @@ def prepared_delivery(root, adapter, pages, *, data_dir=None):
         try:
             delivery_dir = _mounted_data_dir(fd, root, data_dir)
             value = verify_mount(fd, root, prototype, expected_data_dir=delivery_dir)
+        except PreparationError:
+            raise
         except (OSError, ValueError) as exc: raise PreparationError("交付入口未准备或已失效；请显式执行 prepare-delivery --root --adapter --pages") from exc
         tool, _ = review.capture_tool(format_version=5)
         if value["tool"] != tool: raise PreparationError("交付工具版本已更新；请重新执行 prepare-delivery")
@@ -513,6 +497,9 @@ def require_prepared(root, adapter, pages, *, data_dir=None):
 
 def publish_binding(root, adapter, pages, context, connection, *, data_dir=None):
     """不同请求合并同一项目公开目录；只能更新本次显式页，绝无active_request指针。"""
+    review.require_external_data_dir(root, data_dir)
+    # 先拒绝跨根挂载，再取得当前根的写锁，并在锁内重新校验。
+    require_prepared(root, adapter, pages, data_dir=data_dir)
     with review._project_lock(context, data_dir):
         value = require_prepared(root, adapter, pages, data_dir=data_dir)
         binding = {"request_id": context["request_id"], "review_id": context["review_id"],

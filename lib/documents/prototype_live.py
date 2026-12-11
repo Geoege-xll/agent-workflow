@@ -34,13 +34,13 @@ def draft_lock(directory_fd):
     finally: os.close(fd)
 
 
-def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, context_version=4, registered_context=None):
+def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, context_version=4, registered_context=None, data_dir=None):
     """新登记绑定活动来源与当前需求语义；重读按该修订保存的上下文版本捕获。"""
     if tool is None: tool, _ = review.capture_tool(format_version=5)
     # live目录只来自显式登记页；不可沿用历史离线包对可选index壳的身份绑定。
     return review.capture_review(root, adapter, plan, request_id, pages, tool=tool, format_version=4,
                                  navigation_source="registered_pages", context_version=context_version,
-                                 registered_context=registered_context)
+                                 registered_context=registered_context, data_dir=data_dir)
 
 
 @contextmanager
@@ -76,13 +76,7 @@ def register_live(root, context, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     check_context(context, compact_source="live")
     value = {"schema_version": 5, "kind": "live", "context": context}
-    current_dir, *legacy_dirs = review.review_data_dirs(data_dir)
-    identity = {key: context[key] for key in ("project_id", "request_id", "review_id")}
-    for directory in legacy_dirs:
-        historical = _read_live_metadata(identity, directory)
-        if historical is not None and historical != context:
-            raise FeedbackError("当前与历史评审记录冲突；请核对原件")
-    with live_directory(context, current_dir, create=True) as (_, fd), review._lock(fd):
+    with live_directory(context, data_dir, create=True) as (_, fd), review._lock(fd):
         try:
             old = read_json(fd, "metadata.json", review.MAX_MANIFEST_BYTES)
         except FileNotFoundError:
@@ -110,16 +104,16 @@ def resolve_live(root, reference, *, data_dir=None):
     reference = check_review_reference(reference)
     review.require_external_data_dir(root, data_dir)
     identity = {"project_id": review.project_id(Path(root)), **reference}
-    # 历史短回执只读精确修订元数据。连接、锁和未完成草稿留在原来的实例。
+    # 当前短回执只从所选数据根读取精确修订元数据，不访问历史连接或草稿。
     return review._read_saved_review(lambda directory: _read_live_metadata(identity, directory), data_dir)
 
 
-def require_current(root, context):
+def require_current(root, context, *, data_dir=None):
     """来源身份固定在登记时；重读失败也按来源变化处理，旧草稿仍允许读取。"""
     try:
         current, metadata, files, navigation = capture_live(root, context["adapter"], context["plan_source"],
             context["request_id"], [page["path"] for page in context["pages"]], tool=context["tool"],
-            context_version=context["schema_version"], registered_context=context)
+            context_version=context["schema_version"], registered_context=context, data_dir=data_dir)
         if current != context: raise FeedbackError("来源修订已改变")
         return metadata, files, navigation
     except (ValueError, OSError, UnicodeError) as exc:
@@ -139,7 +133,7 @@ def validate_live_feedback(root, adapter, value, *, data_dir=None):
     context = resolve_live(root, value.get("review"), data_dir=data_dir)
     if adapter != context["adapter"]: raise FeedbackError("反馈适配器与显式选择不一致")
     check_feedback5(value, [page["path"] for page in context["pages"]])
-    metadata, _, _ = require_current(root, context)
+    metadata, _, _ = require_current(root, context, data_dir=data_dir)
     return compact_handoff(value, context, metadata)
 
 
@@ -239,7 +233,7 @@ class LiveSource:
     def __init__(self, root, context, *, data_dir=None):
         self.root, self.context, self.data_dir = Path(root), copy.deepcopy(context), data_dir
 
-    def current(self): return require_current(self.root, self.context)
+    def current(self): return require_current(self.root, self.context, data_dir=self.data_dir)
 
     def read_draft(self):
         with live_directory(self.context, self.data_dir) as (_, fd):

@@ -52,7 +52,7 @@ def empty_draft(context):
 class PrototypeLiveTest(unittest.TestCase):
     def setUp(self):
         self.base, self.project, self.page, self.data = live_fixture()
-        self.context, self.metadata, _, _ = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page])
+        self.context, self.metadata, _, _ = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page], data_dir=self.data)
         register_live(self.project, self.context, data_dir=self.data)
         self.source = LiveSource(self.project, self.context, data_dir=self.data)
 
@@ -74,6 +74,36 @@ class PrototypeLiveTest(unittest.TestCase):
         with live_directory(self.context, self.data) as (directory, _):
             self.assertEqual({"metadata.json"}, {path.name for path in directory.iterdir()} - {"draft.json"})
 
+    def test_default_live_registration_and_feedback_ignore_same_identity_history(self):
+        with tempfile.TemporaryDirectory(prefix="live-review-roots-") as directory:
+            base = Path(directory).resolve()
+            current, history = base / "current", base / "historical"
+            register_live(self.project, self.context, data_dir=history)
+            with live_directory(self.context, history) as (path, _):
+                metadata = path / "metadata.json"
+                metadata.chmod(0o600); metadata.write_bytes(b"conflicting historical metadata")
+            migration = history / self.context["project_id"] / self.context["request_id"] / "migrations" / "old"
+            migration.mkdir(parents=True); (migration / "state.json").write_text('{"status":"prepared"}')
+            before = tree_snapshot(history)
+            reference = {key: self.context[key] for key in ("request_id", "review_id")}
+            envelope = {"schema_version": 5, "review": reference, "anchors": [], "items": []}
+            real = review._data_root
+
+            def selected(data_dir, *, create):
+                self.assertEqual(current, review.selected_data_dir(data_dir))
+                return real(data_dir, create=create)
+
+            with (mock.patch.object(review, "default_data_dir", return_value=current),
+                  mock.patch.object(review, "_data_root", side_effect=selected)):
+                with self.assertRaisesRegex(ValueError, "没有找到精确"):
+                    resolve_live(self.project, reference)
+                self.assertFalse(current.exists())
+                register_live(self.project, self.context)
+                register_live(self.project, self.context)
+                self.assertEqual(self.context, resolve_live(self.project, reference))
+                self.assertEqual("current", feedback.validate_feedback(self.project, "project.yaml", envelope)["status"])
+            self.assertEqual(before, tree_snapshot(history))
+
     def test_draft_cas_source_change_retains_original_and_precise_reference(self):
         draft = empty_draft(self.context)
         initial = self.source.read_draft()["revision"]
@@ -88,7 +118,7 @@ class PrototypeLiveTest(unittest.TestCase):
             with self.assertRaises(LiveError) as changed: self.source.save_draft(saved["revision"], draft)
             self.assertEqual("source_changed", changed.exception.code)
             self.assertEqual(saved, self.source.read_draft())
-            current, _, _, _ = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page])
+            current, _, _, _ = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page], data_dir=self.data)
             register_live(self.project, current, data_dir=self.data)
             self.assertNotEqual(self.context["review_id"], current["review_id"])
             self.assertEqual(self.context, resolve_live(self.project, {key: self.context[key] for key in ("request_id", "review_id")}, data_dir=self.data))
@@ -117,7 +147,7 @@ class PrototypeLiveTest(unittest.TestCase):
         try:
             index.unlink(missing_ok=True)
             with mock.patch.object(review, "snapshot", side_effect=reject_index_read):
-                absent, _, _, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page])
+                absent, _, _, navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page], data_dir=self.data)
             self.assertEqual(self.context, absent)
             self.assertEqual([], navigation[0]["groups"])
             self.assertEqual("settings.html", navigation[0]["name"])
@@ -128,13 +158,13 @@ class PrototypeLiveTest(unittest.TestCase):
                 body = ('<!doctype html><html><head><title>Legacy</title></head><body><details open><summary>Legacy group</summary><a href="settings.html">' + label + '</a></details></body></html>').encode()
                 index.write_bytes(body)
                 with mock.patch.object(review, "snapshot", side_effect=reject_index_read):
-                    current, _, _, current_navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page])
+                    current, _, _, current_navigation = capture_live(self.project, "project.yaml", "docs/plans/settings.md", "live-test", [self.page], data_dir=self.data)
                     self.source.current()
                     result = feedback.validate_feedback(self.project, "project.yaml", envelope, data_dir=self.data)
                 self.assertEqual(absent, current)
                 self.assertEqual(navigation, current_navigation)
                 self.assertEqual("current", result["status"])
-                old, _, _, old_navigation = review.capture_review(self.project, "project.yaml", "docs/plans/settings.md", "index-history-control", [self.page], tool=legacy_tool)
+                old, _, _, old_navigation = review.capture_review(self.project, "project.yaml", "docs/plans/settings.md", "index-history-control", [self.page], tool=legacy_tool, data_dir=self.data)
                 self.assertEqual(review.digest(body), old["navigation_sha256"])
                 self.assertEqual(label, old_navigation[0]["label"])
                 historical.append(old)

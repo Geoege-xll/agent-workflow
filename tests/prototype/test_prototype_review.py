@@ -1,7 +1,6 @@
-"""离线评审包与迁移事务的真实文件系统回归，只使用显式临时 data-dir。"""
+"""离线评审包与显式归档的真实文件系统回归，只使用显式临时 data-dir。"""
 from __future__ import annotations
 
-import copy
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -40,94 +39,103 @@ class PrototypeReviewTest(unittest.TestCase):
         return feedback.validate_feedback(self.project, "project.yaml", {"schema_version": 4,
             "review": {key: ready["context"][key] for key in ("request_id", "review_id")}, "anchors": [], "items": []}, data_dir=self.data)
 
-    def preview(self, **kwargs):
-        return review.migration_preview(self.project, "project.yaml", "docs/plans/settings.md", "review-1", [self.page], **kwargs)
+    def archive_command(self, context):
+        return ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                str(PACK / "lib/documents/prototype_feedback_cli.py"), "archive-inspect",
+                "--data-dir", str(self.data), "--project-id", context["project_id"],
+                "--request-id", context["request_id"], "--review-id", context["review_id"]]
 
-    def test_released_v2_bundle_is_readable_without_new_assets_or_new_assembly(self):
-        """把原提交真实派生包原样落盘，旧分支不可借新白名单或新装配通过。"""
-        fixture, entries = legacy_fixture()
-        context = fixture["context"]
-        source = {name.removeprefix("source/"): body for name, body in entries.items() if name.startswith("source/")}
-        bundle = {name.removeprefix("bundle/"): body for name, body in entries.items() if name.startswith("bundle/")}
-        with review._request_directory(context, self.data, create=True) as (_, request_fd):
-            descriptor = review._child(request_fd, context["review_id"])
-            try:
-                for name, body in bundle.items(): review._write_at(descriptor, name, body)
-                review._tree(descriptor, freeze=True); os.fchmod(descriptor, 0o500)
-            finally: os.close(descriptor)
-        with mock.patch.object(review, "TOOL_ASSETS", ("nonexistent-new.js",)), mock.patch.object(review, "_assemble", side_effect=AssertionError("旧包调用了新装配")):
-            result = review.validate_bundle(context, data_dir=self.data, source_files=source, navigation=fixture["navigation"], format_version=2)
-        self.assertEqual(2, result["schema_version"])
-        self.assertEqual(6, len([name for name in bundle if name.startswith("tool/") and name != "tool/version.txt"]))
-        corrupted = dict(source); corrupted[self.page] += b"changed"
-        with self.assertRaises(ValueError): review.validate_bundle(context, data_dir=self.data, source_files=corrupted, navigation=fixture["navigation"], format_version=2)
+    def test_released_v2_and_v3_archives_require_explicit_identity_and_keep_original_html(self):
+        """真实发布 ZIP 原字节落盘；没有原物理项目也能显式只读检查，不重建旧反馈。"""
+        for version, fixture_loader in ((2, legacy_fixture), (3, legacy_v3_fixture)):
+            with self.subTest(version=version):
+                fixture, entries = fixture_loader()
+                context = fixture["context"]
+                bundle = {name.removeprefix("bundle/"): body for name, body in entries.items() if name.startswith("bundle/")}
+                with review._request_directory(context, self.data, create=True) as (request_path, request_fd):
+                    descriptor = review._child(request_fd, context["review_id"])
+                    try:
+                        for name, body in bundle.items():
+                            review._write_at(descriptor, name, body)
+                        review._tree(descriptor, freeze=True)
+                        os.fchmod(descriptor, 0o500)
+                    finally:
+                        os.close(descriptor)
+                path = request_path / context["review_id"]
+                before = tree_snapshot(self.data)
+                command = self.archive_command(context)
+                result = subprocess.run(command, text=True, capture_output=True)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                opened = json.loads(result.stdout)
+                self.assertEqual("archived", opened["status"])
+                self.assertEqual(version, opened["schema_version"])
+                self.assertEqual(context, opened["context"])
+                self.assertEqual(path / "index.html", Path(unquote(urlsplit(opened["review_url"]).path)))
+                self.assertEqual(bundle["index.html"], (path / "index.html").read_bytes())
+                self.assertNotIn("changes", opened)
+                self.assertEqual(before, tree_snapshot(self.data))
+                for flag in ("--data-dir", "--project-id", "--request-id", "--review-id"):
+                    index = command.index(flag)
+                    absent = subprocess.run(command[:index] + command[index+2:], text=True, capture_output=True)
+                    self.assertEqual(1, absent.returncode, absent.stdout + absent.stderr)
+                for field, wrong in (("project_id", "a" * 64), ("request_id", "../other"), ("review_id", "f" * 64)):
+                    identity = {key: context[key] for key in ("project_id", "request_id", "review_id")}
+                    identity[field] = wrong
+                    with self.assertRaises(ValueError):
+                        review.inspect_archive(data_dir=self.data, **identity)
+                with self.assertRaises(ValueError):
+                    review.validate_bundle(context, data_dir=self.data, format_version=version)
+                self.assertEqual(before, tree_snapshot(self.data))
+                target = path / "index.html"
+                manifest = path / "manifest.json"
+                target.chmod(0o600); manifest.chmod(0o600)
+                try:
+                    target.write_bytes(bundle["index.html"] + b"changed")
+                    identity = {key: context[key] for key in ("project_id", "request_id", "review_id")}
+                    with self.assertRaises(ValueError):
+                        review.inspect_archive(data_dir=self.data, **identity)
+                    forged = json.loads(bundle["manifest.json"])
+                    row = next(row for row in forged["files"] if row["path"] == "index.html")
+                    row.update(size=len(target.read_bytes()), sha256=review.digest(target.read_bytes()))
+                    manifest.write_bytes(review.json_bytes(forged))
+                    with self.assertRaisesRegex(ValueError, "归档入口与固定工具不匹配"):
+                        review.inspect_archive(data_dir=self.data, **identity)
+                finally:
+                    target.write_bytes(bundle["index.html"]); target.chmod(0o400)
+                    manifest.write_bytes(bundle["manifest.json"]); manifest.chmod(0o400)
 
-    def test_released_v3_original_bundle_keeps_context_assets_and_assembly(self):
-        """读取真实旧验收包原字节；篡改原源会失败，新资产变化不会影响旧包。"""
-        fixture, entries = legacy_v3_fixture()
-        context = fixture["context"]
-        source = {name.removeprefix("source/"): body for name, body in entries.items() if name.startswith("source/")}
-        bundle = {name.removeprefix("bundle/"): body for name, body in entries.items() if name.startswith("bundle/")}
-        self.assertEqual(2, context["schema_version"])
-        self.assertEqual(9, len([name for name in bundle if name.startswith("tool/") and name != "tool/version.txt"]))
-        with review._request_directory(context, self.data, create=True) as (_, request_fd):
-            descriptor = review._child(request_fd, context["review_id"])
-            try:
-                for name, body in bundle.items(): review._write_at(descriptor, name, body)
-                review._tree(descriptor, freeze=True); os.fchmod(descriptor, 0o500)
-            finally: os.close(descriptor)
-        with mock.patch.object(review, "TOOL_ASSETS", ("nonexistent-new.js",)), mock.patch.object(review, "_assemble", side_effect=AssertionError("旧v3包调用了新装配")):
-            result = review.validate_bundle(context, data_dir=self.data, source_files=source, navigation=fixture["navigation"], format_version=3)
-        self.assertEqual(3, result["schema_version"])
-        source[next(page["path"] for page in context["pages"])] += b"changed"
-        with self.assertRaises(ValueError):
-            review.validate_bundle(context, data_dir=self.data, source_files=source, navigation=fixture["navigation"], format_version=3)
 
-    def test_historical_link_and_short_reference_stay_valid_during_lazy_publication(self):
+    def test_default_publication_and_feedback_ignore_conflicting_unreadable_history(self):
         args = (self.project, "project.yaml", "docs/plans/settings.md", "history-storage", [self.page])
         old = feedback.prepare_review(*args, data_dir=self.data)
         old_path = Path(old["bundle_path"])
-        old_url_path = Path(unquote(urlsplit(old["review_url"]).path))
-        self.assertEqual(old_path / "index.html", old_url_path)
-        before = tree_snapshot(self.data)
-        home_root = self.base / "isolated-home" / ".xy-workflow"
         envelope = {"schema_version": 4,
                     "review": {key: old["context"][key] for key in ("request_id", "review_id")},
                     "anchors": [], "items": []}
+        # 同名旧包故意破坏清单并保留迁移事务；默认必须完全不打开旧根。
+        manifest = old_path / "manifest.json"
+        manifest.chmod(0o600); manifest.write_bytes(b"unreadable/conflicting historical manifest")
+        migrations = old_path.parent / "migrations" / "old-transaction"
+        migrations.mkdir(parents=True); (migrations / "state.json").write_bytes(b"retained")
+        before = tree_snapshot(self.data)
+        current = self.base / "current"
+        real_data_root = review._data_root
 
-        with (mock.patch.object(review, "user_storage_root", return_value=home_root),
-              mock.patch.object(review, "legacy_data_dir", return_value=self.data)):
-            self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
-            self.assertFalse(home_root.exists())
+        def isolated(data_dir, *, create):
+            self.assertEqual(current, review.selected_data_dir(data_dir), "默认流读取了非当前根")
+            return real_data_root(data_dir, create=create)
+
+        with (mock.patch.object(review, "default_data_dir", return_value=current),
+              mock.patch.object(review, "_data_root", side_effect=isolated)):
             with self.assertRaisesRegex(ValueError, "没有找到精确"):
-                feedback.validate_feedback(*args[:2], envelope, data_dir=review.default_data_dir())
-            with mock.patch.object(review, "_write_at", side_effect=OSError("fixture interruption")):
-                with self.assertRaisesRegex(OSError, "fixture interruption"):
-                    feedback.prepare_review(*args)
-            self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
-            self.assertEqual(before, tree_snapshot(self.data))
+                feedback.validate_feedback(*args[:2], envelope)
+            self.assertFalse(current.exists())
             new = feedback.prepare_review(*args)
             self.assertFalse(new["reused"])
-            new_path = Path(new["bundle_path"])
-            self.assertTrue(new_path.is_relative_to(home_root / "prototype-reviews"))
-            self.assertEqual(old_url_path.read_bytes(), (new_path / "index.html").read_bytes())
+            self.assertEqual(old["context"], new["context"])
+            self.assertTrue(Path(new["bundle_path"]).is_relative_to(current))
             self.assertTrue(feedback.prepare_review(*args)["reused"])
             self.assertEqual("current", feedback.validate_feedback(*args[:2], envelope)["status"])
-
-            # 第二份完整清单声明同一身份却指向不同派生字节。精确短引用必须报冲突，
-            # 不能仅因另一根仍能打开而接受篡改的副本。
-            changed = new_path / "project" / self.page
-            manifest = new_path / "manifest.json"
-            value = json.loads(manifest.read_bytes())
-            body = changed.read_bytes() + b"changed"
-            row = next(item for item in value["files"] if item["path"] == "project/" + self.page)
-            row.update(size=len(body), sha256=review.digest(body))
-            for path, content in ((changed, body), (manifest, review.json_bytes(value))):
-                path.chmod(0o600)
-                path.write_bytes(content)
-                path.chmod(0o400)
-            with self.assertRaisesRegex(ValueError, "记录冲突"):
-                feedback.validate_feedback(*args[:2], envelope)
         self.assertEqual(before, tree_snapshot(self.data))
 
     def test_standalone_selected_page_has_no_index_or_tool_requirement(self):
@@ -146,6 +154,9 @@ class PrototypeReviewTest(unittest.TestCase):
         derived = (bundle / "project" / self.page).read_text()
         injection = '<script src="../../../../tool/page-shell.js" data-prototype-review-bridge="4"></script>'
         self.assertEqual(inject_source_targets(self.page, original.encode()).decode().replace("</body>", injection + "</body>"), derived)
+        archive = review.inspect_archive(data_dir=self.data, **{key: ready["context"][key] for key in ("project_id", "request_id", "review_id")})
+        self.assertEqual((4, "archived"), (archive["schema_version"], archive["status"]))
+        self.assertEqual(bundle / "index.html", Path(unquote(urlsplit(archive["review_url"]).path)))
         self.assertEqual("current", self.validate(ready)["status"])
         self.assertTrue(self.prepare()["reused"])
         command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
@@ -290,92 +301,33 @@ class PrototypeReviewTest(unittest.TestCase):
         self.assertNotEqual(old["bundle_path"], new["bundle_path"])
         self.assertEqual("current", self.validate(new)["status"])
 
-    def test_migration_preserves_business_assets_and_requires_exact_preview(self):
+    def test_retired_migration_commands_preserve_project_and_transaction_files(self):
         candidate = self.prototype / "feedback.css"
         candidate.write_bytes((PACK / "templates/prototype/feedback.css").read_bytes())
-        for name in ("prototype.css", "prototype.js"):
-            if name == "prototype.js": (self.prototype / name).write_text("// custom business JS")
-        before = tree_snapshot(self.project)
-        unknown = self.preview()
-        self.assertEqual([], unknown["candidates"])
-        self.assertEqual(before, tree_snapshot(self.project))
-        preview = self.preview(confirm_no_active_use=True)
-        paths = [item["path"] for item in preview["candidates"]]
-        self.assertIn((PROTOTYPE_RELATIVE / "feedback.css").as_posix(), paths)
-        self.assertNotIn((PROTOTYPE_RELATIVE / "page-shell.js").as_posix(), paths)
-        self.assertTrue(any(item["path"].endswith("prototype.css") for item in preview["preserved"]))
-        candidate.write_bytes(candidate.read_bytes() + b"/* user business rule */")
-        with self.assertRaises(ValueError): review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)
-        self.assertTrue(candidate.exists())
-        candidate.write_bytes((PACK / "templates/prototype/feedback.css").read_bytes())
-        result = review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)
-        self.assertEqual("applied", result["status"])
-        self.assertFalse(candidate.exists())
-        self.assertTrue((self.prototype / "index.html").exists())
-        self.assertTrue((self.prototype / "prototype.css").exists())
-        self.assertEqual((PACK / "templates/prototype/feedback.css").read_bytes(),
-                         (Path(result["recovery_path"]) / "preimages" / PROTOTYPE_RELATIVE / "feedback.css").read_bytes())
+        ready = self.prepare()
+        transaction = Path(ready["bundle_path"]).parent / "migrations" / "old-transaction"
+        transaction.mkdir(parents=True)
+        (transaction / "state.json").write_text('{"status":"prepared"}')
+        project_before, data_before = tree_snapshot(self.project), tree_snapshot(self.data)
+        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                   str(PACK / "lib/documents/prototype_feedback_cli.py")]
+        for name in ("migration-preview", "migration-apply", "migration-recover"):
+            with self.subTest(name=name):
+                result = subprocess.run([*command, name, "--root", str(self.project), "--adapter", "project.yaml",
+                                         "--data-dir", str(self.data)], capture_output=True, text=True)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("error", json.loads(result.stdout)["status"])
+                self.assertIn("invalid choice", result.stdout)
+        # 现行流也不会检查数据根中的旧事务，不能触发恢复或迁移。
+        self.assertTrue(self.prepare()["reused"])
+        self.assertEqual("current", self.validate(ready)["status"])
+        self.assertEqual(project_before, tree_snapshot(self.project))
+        self.assertEqual(data_before, tree_snapshot(self.data))
 
-    def test_project_local_data_dir_and_interrupted_preimage_collection_are_safe(self):
+    def test_project_local_data_dir_is_rejected_without_creation(self):
         with self.assertRaises(ValueError):
             feedback.prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "r", [self.page], data_dir=self.project / "private-data")
         self.assertFalse((self.project / "private-data").exists())
-        candidate = self.prototype / "feedback.css"
-        candidate.write_bytes((PACK / "templates/prototype/feedback.css").read_bytes())
-        preview = self.preview(confirm_no_active_use=True)
-        before = tree_snapshot(self.project)
-        original = review._write_at
-        def fail_preimage(root_fd, relative, body, **kwargs):
-            if relative.startswith("preimages/"): raise OSError("fixture interrupted preimage collection")
-            return original(root_fd, relative, body, **kwargs)
-        with mock.patch.object(review, "_write_at", side_effect=fail_preimage), self.assertRaises(OSError):
-            review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)
-        self.assertEqual(before, tree_snapshot(self.project))
-        self.assertEqual("recovered", review.migration_recover(self.project, "project.yaml", preview, data_dir=self.data)["status"])
-        self.assertEqual("applied", review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)["status"])
-        self.assertFalse(candidate.exists())
-
-    def test_migration_atomic_move_preserves_racing_user_content(self):
-        candidate = self.prototype / "feedback.css"
-        candidate.write_bytes((PACK / "templates/prototype/feedback.css").read_bytes())
-        preview = self.preview(confirm_no_active_use=True)
-        rename = review.os.rename
-        def replace_before_move(source, target, *args, **kwargs):
-            if source == "feedback.css":
-                candidate.write_text("new user business content during apply")
-            return rename(source, target, *args, **kwargs)
-        with mock.patch.object(review.os, "rename", side_effect=replace_before_move), self.assertRaises(ValueError):
-            review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)
-        self.assertEqual("new user business content during apply", candidate.read_text())
-
-    def test_migration_failure_restores_exact_preimages_and_conflicts_do_not_overwrite(self):
-        for name in ("feedback.css", "feedback.js"):
-            (self.prototype / name).write_bytes((PACK / "templates/prototype" / name).read_bytes())
-        preview = self.preview(confirm_no_active_use=True)
-        before = tree_snapshot(self.project)
-        rename = review.os.rename
-        calls = 0
-        def interrupt(name, target, *args, **kwargs):
-            nonlocal calls
-            if name in {"feedback.css", "feedback.js"}:
-                calls += 1
-                if calls == 2: raise OSError("fixture move interrupted")
-            return rename(name, target, *args, **kwargs)
-        with mock.patch.object(review.os, "rename", side_effect=interrupt), self.assertRaises(OSError):
-            review.migration_apply(self.project, "project.yaml", preview, data_dir=self.data)
-        # 恢复保留原业务字节、节点类型与权限，目录mtime可以合法变化。
-        content = lambda entries: [(entry[0], entry[1], entry[2], entry[7]) for entry in entries]
-        self.assertEqual(content(before), content(tree_snapshot(self.project)))
-        self.assertEqual("recovered", review.migration_recover(self.project, "project.yaml", preview, data_dir=self.data)["status"])
-        # 显式模拟进程中断后的 prepared 日志；恢复不得覆盖用户新内容。
-        transaction = self.data / preview["context"]["project_id"] / "review-1/migrations" / preview["source_digest"]
-        state = json.loads((transaction / "state.json").read_text()); state["status"] = "prepared"
-        (transaction / "state.json").write_bytes(review.json_bytes(state))
-        changed = self.project / preview["candidates"][0]["path"]
-        changed.write_text("user new contents")
-        with self.assertRaises(ValueError): review.migration_recover(self.project, "project.yaml", preview, data_dir=self.data)
-        self.assertEqual("user new contents", changed.read_text())
-        self.assertEqual("recovery_conflict", json.loads((transaction / "state.json").read_text())["status"])
 
 
 if __name__ == "__main__": unittest.main()

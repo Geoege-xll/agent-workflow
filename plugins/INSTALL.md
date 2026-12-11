@@ -144,7 +144,7 @@ status/doctor 不准备组件、创建连接或权限记录，不启动 HTTP、�
 启动器按插件固定描述校验配套组件。开发候选使用与固定摘要匹配的显式离线包，已发布版本可按描述中的地址下载。插件使用运行账户的 `~/.xy-workflow/` 作为用户级数据根，操作需要时建立对应目录。
 
 - `task-pools/` 保存可恢复的任务池原件、占用和必要回执，仍按物理项目和 PM 宿主会话区分。
-- `prototype-reviews/` 保存新的原型评审数据。3.1.3 的历史根在 macOS 为 `~/Library/Application Support/agent-workflow/prototype-reviews/`，在 Linux 为 `$XDG_DATA_HOME/agent-workflow/prototype-reviews/`，未设置有效的绝对 XDG 路径时使用 `~/.local/share/agent-workflow/prototype-reviews/`。历史离线包、绝对链接、原型挂载和短回执继续从精确原件验证。重新准备同一历史离线修订时，插件以项目原稿及固定工具验证一致后原子发布，保留历史路径。已挂载项目继续在原目录维护同一公开目录，显式准备可升级现有挂载的工具。历史服务连接和草稿保留在原处。
+- `prototype-reviews/` 保存当前原型评审数据。普通离线 4、活动 5、准备交付及状态检查只访问 `~/.xy-workflow/prototype-reviews/` 或本次明确指定的私有 `--data-dir`，不探测、比较或迁移旧根。3.1.3 的历史根在 macOS 为 `~/Library/Application Support/agent-workflow/prototype-reviews/`，在 Linux 为 `$XDG_DATA_HOME/agent-workflow/prototype-reviews/`，未设置有效的绝对 XDG 路径时使用 `~/.local/share/agent-workflow/prototype-reviews/`。历史离线包 2／3／4 可显式指定归档根及项目、请求、评审 ID，以 `archive-inspect` 只读核验并取得原 HTML 入口；旧反馈 2／3、旧迁移操作不再进入现行流程。原文件、链接、迁移事务和草稿都保留。跨根或已退役格式的现有挂载明确报错，不自动改写、换链或迁移；不要将归档根作为新的工作根。调用见[反馈消费合同](https://github.com/Geoege-xll/agent-workflow/blob/main/platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)。
 - `components/native-agent-config/` 保存经固定摘要验证的组件发行包、版本载荷和活动登记。历史库存位于 `~/.local/share/agent-workflow/components/native-agent-config/`。`status` 和 `doctor` 可以检查匹配当前固定发行的历史库存，首次迁移由已确认的组件准备完成。插件重新验证活动登记与原包后发布，保留历史库存。同版摘要冲突或历史根存在更新登记时停止并报告。
 - `state/native-agent-config/<host>/<组件版本>/source-<插件物理根SHA-256>/` 存放配置控制台状态。独立组件通过现有 `--data-dir` 接收本路径并按其正常握手确认实例。同一身份重复打开复用服务。旧连接记录、锁和凭据留在旧目录，已运行的旧服务按其生命周期退出。
 

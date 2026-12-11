@@ -122,7 +122,7 @@ file 顶层经典 bootstrap 不依赖 file fetch 或 ES 模块，业务只在一
 
 本机服务仅绑定 127.0.0.1 随机端口，严格验证 Host／Origin／认证，网页没有任意 root、argv 或 file 接口。设计内容处于只读资源闭包与 allow-scripts sandbox 内，不能读取父控制认证；桥联合核验 source、当前页、token 与 null origin。公开 binding 无认证权限；控制 Bearer／精确 Origin 和私有管理 cap 保持，不进入公开日志。新工具与旧 V4 资产分别冻结，三端携带相同核心与完整白名单。
 
-历史 prepare 及 feedback 2／3／4 的离线不可变包继续按原合同只读装配／消费，原 index、浏览／批注、开发说明及对应 manifest／boot／bridge 不受 live 分支替换；不迁移旧包或草稿。已验收的 feedback 4 精简交接和配置恢复仍保留。3.0.4的独立QA和发行证据与历史记录分别保存，不以安装或服务就绪替代真实宿主指定模型运行采纳。旧壳迁移仍需明确授权的预览／执行／恢复，只清理可证明归属的纯工具，保留混合及未知业务资产。调用与封闭格式见[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)。
+现行离线 `prepare` 发布不可变包 4，活动 `open` 登记源和反馈 5，`validate` 只消费反馈 4／5；原 index、浏览／批注与开发说明仍按离线 4 合同使用。所有现行命令只访问默认 `~/.xy-workflow/prototype-reviews/` 或本次显式选择的私有 `--data-dir`，不会探测旧根、有冲突的历史记录或迁移事务。已有挂载指向其他根或已退役工具清单时，给出明确诊断并保留原件，不自动换链。旧包 2／3／4 可通过 `archive-inspect --data-dir <明确归档绝对目录> --project-id <原项目摘要> --request-id <原请求ID> --review-id <原评审摘要>` 只读核验并返回原 HTML 入口，不重建业务源、不交还整改、不授予批准。旧反馈 2／3 与旧迁移预览／执行／恢复入口不再支持；旧文件、链接、混合及未知业务资产、事务和草稿全部原地保留。调用与封闭格式见[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)。
 
 实施者按实际改动完成必要构建、运行或文档检查，提交真实证据。Full 由请求级唯一独立只读 QA 检查集成范围，失败交原职责作者修复并由原 Reviewer 复查。Light 按风险与明确请求选择必要独立审查；未做独立 QA 时只报告真实验证结果，不宣称 QA PASS。
 

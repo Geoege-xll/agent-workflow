@@ -175,11 +175,11 @@ def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     if not isinstance(pages, list) or not pages: raise ValueError("open必须显式登记具体页面数组")
     from lib.documents.prototype_file_entry import prepared_delivery, publish_binding
-    # open消费已验证的挂载。公开目录仍使用其原有路径，当前实例的私有连接
-    # 和新登记保存在当前数据根。两者都以明确路径传给子进程，避免启动后重选。
-    _, delivery_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
+    # open只消费当前所选根中的已验证挂载和登记。向子进程传入同一明确路径，
+    # 不允许公开目录把私有连接重定向到历史根。
+    _, data_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
     tool, _ = review.capture_tool(format_version=5)
-    context, _, _, navigation = capture_live(root, adapter, plan, request_id, pages, tool=tool)
+    context, _, _, navigation = capture_live(root, adapter, plan, request_id, pages, tool=tool, data_dir=data_dir)
     register_live(root, context, data_dir=data_dir)
     with service_directory(context, data_dir, create=True) as (_, fd), review._lock(fd):
         try: connection = _read_connection(fd, context)
@@ -188,13 +188,12 @@ def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
         if not reused:
             if connection: _stop(connection)
             configuration = {"root": str(root), "adapter": adapter, "plan": plan, "request_id": request_id,
-                "pages": [page["path"] for page in context["pages"]], "data_dir": str(review.review_data_dirs(data_dir)[0]),
-                "delivery_data_dir": str(delivery_dir),
+                "pages": [page["path"] for page in context["pages"]], "data_dir": str(data_dir),
                 "review_id": context["review_id"], "instance": secrets.token_hex(24)}
             connection = _launch(configuration, fd)
         base = "http://127.0.0.1:" + str(connection["port"])
         name = navigation[0]["name"]
-        publish_binding(root, adapter, [page["path"] for page in context["pages"]], context, connection, data_dir=delivery_dir)
+        publish_binding(root, adapter, [page["path"] for page in context["pages"]], context, connection, data_dir=data_dir)
         deliveries = [(Path(root) / page["path"]).as_uri() for page in context["pages"]]
         return {"status": "ready", "request_id": request_id, "review_id": context["review_id"], "reused": reused,
             "delivery_url": deliveries[0], "delivery_urls": deliveries,
@@ -219,16 +218,16 @@ def serve_from_pipe(fd):
     raw = b"".join(chunks)
     if len(raw) > 32768: raise ValueError("可信启动配置超限")
     value = review._closed_json(raw)
-    _object(value, {"root", "adapter", "plan", "request_id", "pages", "data_dir", "delivery_data_dir", "review_id", "instance"}, "可信启动")
+    _object(value, {"root", "adapter", "plan", "request_id", "pages", "data_dir", "review_id", "instance"}, "可信启动")
     if not isinstance(value["instance"], str) or not re.fullmatch(r"[a-f0-9]{48}", value["instance"]): raise ValueError("可信启动实例无效")
     tool, tools = review.capture_tool(format_version=5)
-    context, _, _, navigation = capture_live(value["root"], value["adapter"], value["plan"], value["request_id"], value["pages"], tool=tool)
+    context, _, _, navigation = capture_live(value["root"], value["adapter"], value["plan"], value["request_id"], value["pages"], tool=tool, data_dir=value["data_dir"])
     if context["review_id"] != value["review_id"]: raise ValueError("来源在启动期间变化")
     from lib.documents.prototype_file_entry import require_prepared
 
     def delivery_catalog():
         # 直接读取该项目最新受管登记，使已复用的服务也看到重新归组的旧页。
-        return require_prepared(value["root"], value["adapter"], value["pages"], data_dir=value["delivery_data_dir"])
+        return require_prepared(value["root"], value["adapter"], value["pages"], data_dir=value["data_dir"])
 
     server = PrototypeServer(LiveSource(value["root"], context, data_dir=value["data_dir"]), tools,
                              navigation, delivery_catalog=delivery_catalog, instance=value["instance"])
