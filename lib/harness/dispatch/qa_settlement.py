@@ -29,7 +29,7 @@ def _read(root, entries, target):
     path = task_pool._required_name(entries, target["record"])
     if path != target["record"]:
         raise TaskGraphError("QA settlement requires the exact registered original record locator")
-    task_pool._verify_persisted_entry(root, path, entries[path], validate_ready=False)
+    task_pool._verify_persisted_entry(root, path, entries[path])
     snap = task_pool._snapshot(root, path, validate_ready=False)
     task_pool._check_binding(entries[path], snap)
     return snap, task_pool._selected_task(snap, target)

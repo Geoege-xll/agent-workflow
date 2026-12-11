@@ -158,9 +158,10 @@ pool prepare-writer --record "$record" --request-id "$request_id" --task-id "$ta
 
 Add `--register` and optionally `--title` for first registration. Preparation checks authoritative
 admission and retains the original claim. On `status=prepared` with `next_action=invoke_native_once`,
-use `native_arguments` with the native tool and supply the exact `task_pack.path` and `task_pack.sha256`
-in the startup-only handoff. Codex uses the returned short `task_name` and the exact
-`startup_acknowledgment`. Select `fallback_task_name` only for confirmed prior use of the short
+use `native_arguments` with the native tool. On Codex, deliver only the exact
+`startup_acknowledgment` for the first turn. After durable binding, send the identifiers and
+complete bound pack to the same native ID for source and pack verification. On Claude, supply
+`task_pack.path` and `task_pack.sha256` in its startup-only handoff. Use the returned short `task_name`. Select `fallback_task_name` only for confirmed prior use of the short
 name. [Codex launch instructions](../../../../codex/references/pm-integration.md#native-launch-names-and-desktop-titles)
 
 In Claude Code, pass the returned `description` and the host's startup prompt. Preparation also arms

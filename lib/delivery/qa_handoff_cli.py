@@ -24,7 +24,7 @@ from lib.skills.qa_review_policy import METHODS
 from lib.skills.role_skills import IMPLEMENTER_ROLES
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.cli import _execute
-from lib.harness.task_graph.records import digest, read_record
+from lib.harness.task_graph.records import decode, digest, read_record
 from lib.harness.dispatch.continuation import validate_reference
 from lib.documents.standard_paths import builtin_source_path, source_domain, canonical_standard_source_path
 from lib.documents.validate_project_docs import builtin_standard_rule_catalog
@@ -89,12 +89,14 @@ def _parser() -> argparse.ArgumentParser:
         description="Validate fixed QA scope and standards-policy coverage JSON."
     )
     parser.add_argument("command", choices=("validate", "schema", "extract", "compose", "compare-target",
-                                            "preflight-standards", "run-verification", "check-verification"))
+                                            "preflight-standards", "run-verification", "check-verification",
+                                            "verify-release"))
     parser.add_argument("--input", type=Path, help="JSON file; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--host", choices=HOSTS, help="Native terminal envelope host; extract only")
     parser.add_argument("--task-pack", type=Path, help="required current self-contained QA task pack; schema accepts none")
     parser.add_argument("--task-pack-sha256", help="exact original-byte SHA-256 of the delivered bound pack")
     parser.add_argument("--record", type=Path, help="original registered task record")
+    parser.add_argument("--request-id", help="exact release request ID for verify-release")
     parser.add_argument("--pm-id", help="original native PM identity")
     parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
     parser.add_argument("--check-command", help="exact command selected from the current verification plan")
@@ -901,6 +903,50 @@ def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference:
                                                            builtin_catalog=builtin_catalog)}
 
 
+def verify_release(record: Path, request_id: str, expected: dict, *, root: Path) -> str:
+    """Return the accepted QA handoff SHA for the exact frozen release scope, without writes."""
+    from lib.harness.dispatch.admission_cli import record_locator
+    from lib.harness.qa.foundation import current_request_receipt
+    from lib.harness.task_graph.snapshot import require_version
+
+    if not isinstance(expected, dict) or set(expected) != {"repositories"}:
+        raise QAHandoffError("invalid_release_scope")
+    try:
+        _validate_scope({"scope_ref": expected})
+    except QAHandoffError as exc:
+        raise QAHandoffError("invalid_release_scope") from exc
+    # The review checkout can differ from the owning project of the durable original.
+    # The original locator checks its project identity and physical storage independently.
+    record = record_locator(str(record))
+    graph_bytes = read_record(record)
+    graph = decode(graph_bytes)
+    if not isinstance(graph, dict):
+        raise QAHandoffError("invalid_release_graph")
+    require_version(graph)
+    if not isinstance(graph.get("tasks"), list) or any(not isinstance(task, dict) for task in graph["tasks"]):
+        raise QAHandoffError("invalid_release_graph")
+    reviewers = [task for task in graph["tasks"]
+                 if task.get("request_id") == request_id and task.get("task_type") == "qa"]
+    if len(reviewers) != 1:
+        raise QAHandoffError("release_reviewer_not_unique")
+    reviewer, = reviewers
+    if not current_request_receipt(graph, reviewer, root=root, record_path=record):
+        raise QAHandoffError("release_receipt_not_current")
+    evidence = reviewer["request_receipt"]["handoff"]
+    body = read_record(Path(evidence["path"]))
+    sha = digest(body)
+    if sha != evidence["sha256"]:
+        raise QAHandoffError("release_receipt_not_current")
+    actual = decode_handoff_json(body)["review_method"]["scope_ref"]
+    reviewed = sorted(actual["repositories"], key=lambda repo: repo["path"])
+    requested = sorted(expected["repositories"], key=lambda repo: repo["path"])
+    if reviewed != requested:
+        raise QAHandoffError("release_scope_mismatch")
+    if read_record(record) != graph_bytes:
+        raise QAHandoffError("release_graph_changed")
+    return sha
+
+
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
@@ -911,6 +957,25 @@ def main() -> int:
             parser.error("schema does not accept --input, --host or --task-pack")
         print(json.dumps(qa_handoff_schema(), ensure_ascii=False, sort_keys=True))
         return 0
+    if args.command == "verify-release":
+        if args.record is None or not args.request_id or args.request_id.strip() != args.request_id:
+            parser.error("verify-release requires --record and --request-id")
+        try:
+            scope = read_handoff_json(args.input)
+        except (OSError, ValueError):
+            failure = "invalid_release_scope"
+        else:
+            try:
+                sha = verify_release(args.record, args.request_id, scope, root=Path.cwd())
+            except QAHandoffError as exc:
+                failure = str(exc)
+            except (OSError, ValueError, TypeError, KeyError):
+                failure = "invalid_release_graph"
+            else:
+                print(json.dumps({"status": "verified", "handoff_sha256": sha}))
+                return 0
+        print(json.dumps({"status": "rejected", "reason": failure}))
+        return 2
     if args.command == "extract" and (args.input is None or args.host is None):
         parser.error("extract requires --host and --input")
     if args.command != "extract" and args.host is not None:

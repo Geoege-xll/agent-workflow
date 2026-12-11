@@ -181,7 +181,7 @@ raise SystemExit(pool_cli.main(args))
         return self.pool(host, "claim", *target, code=code)
 
     def creation(self, host, claim, role, *, refusal=False, code=0, native_options=None, marker=None,
-                 startup_acknowledgment=None, startup_role=None):
+                 startup_acknowledgment=None, startup_role=None, child_workspace=None):
         pm = self.pm_ids[host]
         fields = ("--root", self.project, "--pm-id", pm, "--claim-sha256", claim["previous_sha256"],
                   *(item for key, value in claim["target"].items() for item in ("--" + key.replace("_", "-"), value)))
@@ -189,13 +189,15 @@ raise SystemExit(pool_cli.main(args))
             pending = self.invoke(host, POOL, "host-event", "creation", *fields)
             self.assertEqual("waiting", pending["status"], pending)
             marker = pending["dispatch_marker"]
+            if host == "codex" and not refusal:
+                startup_acknowledgment = startup_acknowledgment or pending["startup_acknowledgment"]
         account_store = self.workspace / (host + "-native")
         log, rows = self.creation_log(host, account_store, pm.split(":", 1)[1], marker, role, refusal, native_options)
         if startup_acknowledgment is not None:
             from tests.harness.dispatch.test_host_events import codex_startup_fixture
 
             name = json.loads(rows[1]["payload"]["arguments"])["task_name"]
-            _, activity = codex_startup_fixture(log.parent, owner=pm.split(":", 1)[1], workspace=self.project,
+            _, activity = codex_startup_fixture(log.parent, owner=pm.split(":", 1)[1], workspace=child_workspace or self.project,
                                                 agent="/root/" + name, acknowledgment=startup_acknowledgment,
                                                 role=startup_role or role)
             rows.insert(2, activity)
@@ -356,7 +358,8 @@ raise SystemExit(pool_cli.main(args))
                 self.assertNotIn("agent_ref", task_in(original))
 
                 # 保留已发布原领取，模拟证明单独丢失及改坏。使用最初已获的标记观察同一原生调用。
-                proof_sha = original_claim["dispatch_marker"].removeprefix("writer-preparation-v1:")
+                proof_sha = original_claim["dispatch_marker"].removeprefix(
+                    "codex-startup-ack-v1:writer:" if host == "codex" else "writer-preparation-v1:")
                 proof, = self.state.rglob(f"writer-preparation-{proof_sha}.json")
                 proof_body = proof.read_bytes()
                 self.assertEqual(proof_sha, digest(proof))
@@ -408,7 +411,7 @@ raise SystemExit(pool_cli.main(args))
         self.assertEqual(row["sha256"], digest(original))
         index, = self.state.rglob("index.json")
         retained = json.loads(index.read_bytes())["records"][str(original)]["claims"][row["task_id"]]
-        proof_sha = retained["dispatch_marker"].removeprefix("writer-preparation-v1:")
+        proof_sha = retained["dispatch_marker"].removeprefix("codex-startup-ack-v1:writer:")
         self.assertEqual(proof_sha, digest(index.with_name(f"writer-preparation-{proof_sha}.json")))
 
         target_flags = ("--record", original, "--request-id", row["request_id"], "--task-id", row["task_id"])
@@ -426,7 +429,7 @@ raise SystemExit(pool_cli.main(args))
 
         row = self.locate(host, "Interrupt Writer preparation")
         stepwise = self.claim(host, row)
-        self.assertNotIn("dispatch_marker", stepwise)
+        self.assertEqual("codex-startup-ack-v1", stepwise["dispatch_marker"])
         self.assertEqual(stepwise, self.pool(host, "claim-receipt", *target_flags))
         self.assertEqual("bound", self.creation(host, stepwise, "xy-backend")["status"])
 
@@ -577,7 +580,7 @@ raise SystemExit(pool_cli.main(args))
         shadow = worktree / ".codex/agents/xy-backend.toml"
         shadow.parent.mkdir(parents=True)
         shadow.write_bytes((self.codex_roles / "xy-backend.toml").read_bytes())
-        blocked = self.creation(host, claim, "xy-backend")
+        blocked = self.creation(host, claim, "xy-backend", child_workspace=worktree)
         self.assertEqual("blocked", blocked["status"])
         self.assertIn(str(shadow), blocked["reason"])
         self.assertEqual(original_sha, digest(original))
@@ -585,12 +588,12 @@ raise SystemExit(pool_cli.main(args))
         shadow.rename(retained)
         config = retained.parent / "config.toml"
         config.write_text('[agents.old_backend]\nconfig_file = "retained-worktree-role.toml"\n', encoding="utf-8")
-        blocked = self.creation(host, claim, "xy-backend")
+        blocked = self.creation(host, claim, "xy-backend", child_workspace=worktree)
         self.assertEqual("blocked", blocked["status"])
         self.assertIn(str(config), blocked["reason"])
         self.assertEqual(original_sha, digest(original))
         config.rename(self.workspace / "retained-worktree-config.toml")
-        self.assertEqual("bound", self.creation(host, claim, "xy-backend")["status"])
+        self.assertEqual("bound", self.creation(host, claim, "xy-backend", child_workspace=worktree)["status"])
 
     def test_codex_default_binds_only_an_explicit_general_task_and_native_selector(self):
         host = "codex"
@@ -723,8 +726,11 @@ raise SystemExit(pool_cli.main(args))
                 self.assertEqual(before, original.read_bytes())
 
                 claim = self.claim(host, row)
-                self.assertEqual({"schema_version", "status", "target", "prior_state", "previous_sha256", "claimed_sha256"},
-                                 set(claim))
+                fields = {"schema_version", "status", "target", "prior_state", "previous_sha256", "claimed_sha256"}
+                if host == "codex":
+                    fields.add("dispatch_marker")
+                    self.assertEqual("codex-startup-ack-v1", claim["dispatch_marker"])
+                self.assertEqual(fields, set(claim))
                 self.assertEqual(host, task_in(original)["native_creation_host"])
                 receipt = self.workspace / (host + "-claim.json")
                 receipt.write_text(json.dumps(claim), encoding="utf-8")
@@ -1171,11 +1177,8 @@ raise SystemExit(pool_cli.main(args))
                        "--pack-sha256", pack_sha or digest(pack_path), "--sources-sha256", source_sha]
             return subprocess.run(command, env=self.env, cwd=self.workspace, text=True, capture_output=True, timeout=45)
 
-        actual = bootstrap()
-        self.assertEqual(0, actual.returncode, actual.stderr)
-        source = json.loads(actual.stdout)
-        self.assertEqual((str(installed), source_sha), (source["root"], source["manifest_sha256"]))
-        self.assertNotEqual(0, bootstrap(*identifiers[:-1], "0" * 64).returncode)
+        self.assertNotEqual(0, bootstrap().returncode)
+        self.assertNotEqual(0, bootstrap(*identifiers, "bound-child", str(pack_path), "0" * 64).returncode)
         self.assertIn("bound native child", check(pack_sha="0" * 64).stderr)
         retention = self.pool("codex", "view")["codex_source_retention"]
         self.assertEqual("blocked", retention["status"])
@@ -1191,6 +1194,10 @@ raise SystemExit(pool_cli.main(args))
         native_handoff = bootstrap(*identifiers, "bound-child", str(pack_path), digest(pack_path))
         self.assertEqual(0, native_handoff.returncode, native_handoff.stderr)
         self.assertEqual(json.loads(accepted.stdout), json.loads(native_handoff.stdout))
+        result = json.loads(native_handoff.stdout)
+        self.assertEqual((str(installed), source_sha), (result["source_root"], result["source_sha256"]))
+        wrong_claim = (*identifiers[:-1], "0" * 64, "bound-child", str(pack_path), digest(pack_path))
+        self.assertNotEqual(0, bootstrap(*wrong_claim).returncode)
         self.assertNotEqual(0, check(agent="wrong-child").returncode)
         self.assertNotEqual(0, check(name="xy-qa").returncode)
         self.assertIn("pack digest", check(pack_sha="0" * 64).stderr)
@@ -1203,7 +1210,6 @@ raise SystemExit(pool_cli.main(args))
         original = imported.read_bytes()
         try:
             imported.write_bytes(original + b'\nraise RuntimeError("unverified import executed")\n')
-            self.assertEqual(0, bootstrap().returncode)  # The frozen entry anchors have been preserved.
             failed = bootstrap(*identifiers, "bound-child", str(pack_path), digest(pack_path))
             self.assertNotEqual(0, failed.returncode)
             self.assertIn("digest mismatch", failed.stderr)
@@ -1212,7 +1218,7 @@ raise SystemExit(pool_cli.main(args))
             imported.write_bytes(original)
         try:
             manifest.write_bytes(manifest_body + b"\n")  # Valid metadata under the same physical path and version.
-            self.assertNotEqual(0, bootstrap().returncode)
+            self.assertNotEqual(0, bootstrap(*identifiers, "bound-child", str(pack_path), digest(pack_path)).returncode)
             self.assertIn("original claim source", check().stderr)
         finally:
             manifest.write_bytes(manifest_body)
@@ -1517,21 +1523,23 @@ raise SystemExit(pool_cli.main(args))
                 denied = self.invoke("codex", "lib/dispatch_admission_cli.py", "claim", "--input", manifest,
                                      "--record", rival, "--request-id", task["request_id"], "--task-id", "rival", code=2)
                 self.assertIn("current PM task pool", denied["error"])
-                # 拷贝真正已领取的字节再登记自己，依然缺少本路径的冻结领取依据。
-                rival.write_bytes(path.read_bytes())
-                # 单独的 PM 索引承载人为导入的活跃副本，正常项目池继续保留两个
-                # 独立任务的准确占用。既无权靠换 PM 导出，也不能借用原生 ID。
-                other_pm = "codex:separate-session"
-                self.invoke("codex", POOL, "register", "--root", self.project, "--pm-id", other_pm,
-                            "--record", rival, "--expect-sha256", digest(rival))
-                denied = self.invoke("codex", GRAPH, "task", "--input", rival, "--pm-id", other_pm, code=2)
-                self.assertIn("recorded admission", denied["error"])
-                denied = self.invoke("codex", GRAPH, "update", "--input", rival, "--expect-sha256", digest(rival),
-                                     "--patch", "-", value={"tasks": {name: {"set": {"agent_ref": {
-                                         "host": "codex", "agent_id": "unproven-id"}}}}}, code=2)
-                self.assertIn("current PM task pool", denied["error"])
             receipts.append(receipt_file)
             paths.append(path)
+
+        # 两个合法包均已领取后，再向另一个 PM 注入未持原回执的同请求副本。
+        # 拷贝真正已领取的字节再登记自己，依然缺少本路径的冻结领取依据。
+        rival.write_bytes(paths[0].read_bytes())
+        # 单独的 PM 索引承载人为导入的活跃副本，正常项目池继续保留两个
+        # 独立任务的准确占用。既无权靠换 PM 导出，也不能借用原生 ID。
+        other_pm = "codex:separate-session"
+        self.invoke("codex", POOL, "register", "--root", self.project, "--pm-id", other_pm,
+                    "--record", rival, "--expect-sha256", digest(rival))
+        denied = self.invoke("codex", GRAPH, "task", "--input", rival, "--pm-id", other_pm, code=2)
+        self.assertIn("recorded admission", denied["error"])
+        denied = self.invoke("codex", GRAPH, "update", "--input", rival, "--expect-sha256", digest(rival),
+                             "--patch", "-", value={"tasks": {"checkout": {"set": {"agent_ref": {
+                                 "host": "codex", "agent_id": "unproven-id"}}}}}, code=2)
+        self.assertIn("current PM task pool", denied["error"])
 
         def bind(index, native_id, code=0):
             return self.pool("codex", "bind", "--receipt", receipts[index], "--host", "codex",

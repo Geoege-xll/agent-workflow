@@ -57,7 +57,10 @@ class TaskPoolTest(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.env.update(TMPDIR=str(self.work), PYTHONDONTWRITEBYTECODE="1",
                         AWF_TASK_POOL_STATE_HOME=str(self.state))
-        self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
+        # 源码夹具的进程内调用与子进程一样，不能继承验证 runner 的实装包根。
+        isolated = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_WORKFLOW_")}
+        isolated["AWF_TASK_POOL_STATE_HOME"] = str(self.state)
+        self.enterContext(mock.patch.dict(os.environ, isolated, clear=True))
 
     def call(self, args, *, expect=0, pm=None, project=None):
         raw = subprocess.run([sys.executable, "-B", str(PACK / "lib/task_pool_cli.py"), *args,
@@ -188,7 +191,13 @@ class TaskPoolTest(unittest.TestCase):
             self.reg(path)
         self.assertEqual("recovered", self.call(["recover"])["status"])
         settled.unlink()
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            observed = task_pool.registered_tasks(self.root, self.pm, historical_observation=True)
+            self.assertEqual({str(path) for path in (old, conflict, independent)}, {item.record for item in observed})
         old.unlink()
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with self.assertRaisesRegex(ValueError, str(old)):
+                task_pool.registered_tasks(self.root, self.pm, historical_observation=True)
         index = next(self.state.glob("projects/*/*/index.json"))
         retained = index.read_bytes()
         diagnostics = self.call(["recovery-diagnostics", "--all-pms"])
@@ -999,6 +1008,116 @@ class TaskPoolTest(unittest.TestCase):
         self.assertIn("cannot be replaced",
                       self.call([*bind, "codex", "--agent-id", "different-child"], expect=2)["error"])
 
+    def test_unreadable_settled_full_graph_retains_taskless_request_authority(self):
+        peer = self.record("peer", level="Full", path="src/peer")
+        graph = json.loads(peer.read_bytes())
+        graph["request_scope"] = {"selected": "discussion_only"}
+        self.write(peer, graph)
+        self.reg(peer)
+        self.graph_call("update", "--input", str(peer), "--expect-sha256", self.sha(peer), "--patch", "-",
+                        patch={"tasks": {"peer": {"withdraw": {"reason": "explicitly withdrawn"}}}})
+        self.call(["recover"])
+        peer.unlink()
+        selected = self.record("selected")
+        self.reg(selected)
+        before = selected.read_bytes()
+        self.assertIn("verified independent scope", self.claim(selected, expect=2)["error"])
+        self.pm = "codex:another-pm"
+        self.reg(selected)
+        self.assertIn("cross-PM occupancy scope unresolved", self.claim(selected, expect=2)["error"])
+        self.assertEqual(before, selected.read_bytes())
+
+    def test_claim_register_checks_all_full_graph_requests(self):
+        owner = self.record("owned")
+        self.reg(owner)
+        other = self.record("different", level="Full", path="src/other")
+        graph = json.loads(other.read_bytes())
+        graph["request_scope"] = {"owned": "discussion_only"}
+        self.write(other, graph)
+        before = other.read_bytes()
+        result = self.call(["claim", "--register", "--record", str(other), "--request-id", "different",
+                            "--task-id", "different", "--expect-sha256", self.sha(other), *self.capacity],
+                           pm="codex:another", expect=2)
+        self.assertIn("request ownership overlaps", result["error"])
+        direct = self.call(["register", "--record", str(other), "--expect-sha256", self.sha(other)],
+                           pm="codex:another", expect=2)
+        self.assertIn("request ownership overlaps", direct["error"])
+        self.assertEqual(before, other.read_bytes())
+        self.assertEqual("claimed", self.claim(owner)["status"])
+
+    def test_graph_extension_cannot_claim_foreign_request(self):
+        owner = self.record("owned")
+        self.reg(owner)
+        graph = self.record("other", level="Full", path="src/other")
+        command = ["register", "--record", str(graph), "--expect-sha256"]
+        self.call([*command, self.sha(graph)], pm="codex:another")
+        payload = json.loads(graph.read_bytes())
+        extra = self.child(payload["tasks"][0])
+        extra["request_id"] = owner.stem
+        payload["tasks"].append(extra)
+        self.write(graph, payload)
+        rejected = self.call([*command, self.sha(graph)], pm="codex:another", expect=2)
+        self.assertIn("ownership overlaps", rejected["error"])
+
+    def test_closeout_checks_new_members_of_other_registered_full_graphs(self):
+        selected = self.record("selected")
+        self.reg(selected)
+        peer = self.record("peer", level="Full", path="src/peer")
+        self.reg(peer)
+        graph = json.loads(peer.read_bytes())
+        added = self.child(graph["tasks"][0])
+        added["request_id"] = "selected"
+        graph["tasks"].append(added)
+        self.write(peer, graph)
+        response = self.call(["closeout", "--request-id", "selected"], expect=2)
+        self.assertIn(str(peer), response["error"])
+
+    def test_release_checks_taskless_discussion_scope_in_another_graph(self):
+        selected = self.record("selected")
+        self.reg(selected)
+        receipt = self.work / "claim.json"
+        self.write(receipt, self.claim(selected))
+        peer = self.record("peer", level="Full", path="src/peer")
+        payload = json.loads(peer.read_bytes())
+        payload["request_scope"] = {"selected": "discussion_only"}
+        self.write(peer, payload)
+        self.reg(peer)
+        held = self.sha(selected)
+        for filters in (["--request-id", "selected"], []):
+            resumed = self.call(["resume-view", *filters])
+            self.assertTrue(any("conflicting request_scope" in row.get("diagnostic", "") and row["request_id"] == "selected"
+                                for row in resumed["blockers"]))
+        response = self.call(["release", "--receipt", str(receipt), "--outcome", "definitely_not_created",
+                              *self.capacity], expect=2)
+        self.assertIn("conflicting request_scope", response["error"])
+        self.assertIn("conflicting request_scope", self.call(["closeout", "--request-id", selected.stem], expect=2)["error"])
+        report = self.call(["batch-reports", "--request-id", selected.stem])
+        self.assertFalse(report["candidates"])
+        self.assertTrue(any("conflicting request_scope" in err["error"] for err in report["errors"]))
+        self.assertEqual(held, self.sha(selected))
+
+    def test_release_checks_request_peers_and_isolates_unrelated_unreadable_records(self):
+        path = self.record("release")
+        self.reg(path)
+        receipt = self.work / "release-claim.json"
+        self.write(receipt, self.claim(path))
+        peer = self.record("peer", request=path.stem, path="src/peer")
+        other = self.record("other", path="src/other")
+        self.reg(peer)
+        self.reg(other)
+        held, peer_body = path.read_bytes(), peer.read_bytes()
+        other.write_bytes(b"unreadable history")
+        peer.unlink()
+        release = ["release", "--receipt", str(receipt), *self.capacity, "--outcome", "definitely_not_created"]
+        self.assertIn(str(peer), self.call(release, expect=2)["error"])
+        self.assertEqual(held, path.read_bytes())
+        self.assertIn(str(peer), self.call(["closeout", "--request-id", path.stem], expect=2)["error"])
+        peer.write_bytes(peer_body)
+        self.assertEqual("released", self.call(release)["status"])
+        self.assertEqual("READY", json.loads(path.read_bytes())["task"]["state"])
+        self.assertEqual(peer_body, peer.read_bytes())
+        self.assertEqual(b"unreadable history", other.read_bytes())
+
     def test_batch_report_recovers_after_scratch_cleanup_and_archive(self):
         from lib.harness.settlement.batch_reporting import VerifiedDelivery, VerifiedNotSent
 
@@ -1435,137 +1554,69 @@ class TaskPoolTest(unittest.TestCase):
                 self.assertEqual(revised, footprint["sha256"])
                 self.assertEqual(["src/one"], footprint["members"][request]["paths"])
 
-    def legacy_empty_slot(self, pm="codex:previous", *, old=True):
-        scratch = self.graph_call("scratch", "--request-id", "legacy-operations")
-        slot = Path(scratch["project_scratch_root"]) / "task-pools" / digest(pm.encode())
-        slot.parent.mkdir(mode=0o700, exist_ok=True)
-        slot.mkdir(mode=0o700)
-        if old:
-            os.utime(slot, (1, 1))
-        return slot
-
-    def test_legacy_empty_slot_can_be_isolated_and_restored_without_changing_registered_records(self):
-        registered = self.record("durable")
-        self.reg(registered)
-        slot = self.legacy_empty_slot()
-        node = slot.stat().st_ino
-        recover = ["recover", "--legacy-empty-slot", slot.name]
-        preview = [*recover, "--legacy-empty-preview"]
-        with mock.patch.object(tempfile, "tempdir", str(self.work)):
-            with self.assertRaisesRegex(task_pool.MissingPoolIndex, "--legacy-empty-preview"):
-                task_pool.registered_record_paths(self.root)
-            observation = self.call(preview)
-            self.assertEqual("preview", observation["status"])
-            quarantine = Path(observation["target"])
-            self.assertTrue(slot.is_dir())
-            self.assertFalse(quarantine.parent.exists())
-            confirm = [*recover, "--legacy-empty-confirm", observation["preview_sha256"]]
-            denied = self.call(confirm, pm="codex:other-observer", expect=2)
-            self.assertIn("preview changed", denied["error"])
-            self.assertEqual("isolated", self.call(confirm)["status"])
-            self.assertFalse(slot.exists())
-            self.assertEqual(node, quarantine.stat().st_ino)
-            self.assertEqual([], list(quarantine.iterdir()))
-            self.assertEqual(frozenset({registered}), task_pool.registered_record_paths(self.root))
-            self.assertTrue(registered.is_file())
-            reverse = self.call([*preview, "--restore"])
-            self.assertEqual("restored", self.call(
-                [*recover, "--legacy-empty-confirm", reverse["preview_sha256"], "--restore"])["status"])
-            self.assertFalse(quarantine.exists())
-            self.assertEqual(node, slot.stat().st_ino)
-            with self.assertRaises(task_pool.MissingPoolIndex):
-                task_pool.registered_record_paths(self.root)
-
-    def test_legacy_empty_slot_preview_rejects_uncertain_slots(self):
-        from lib.runtime.platform_fs import directory_lock
-
-        durable = self.record("current")
-        self.reg(durable)
-        occupied = self.legacy_empty_slot()
-        evidence = occupied / "audit.log"
-        evidence.write_text("retained evidence")
-        recent = self.legacy_empty_slot("codex:recent", old=False)
-        duplicate = self.legacy_empty_slot(self.pm)
-        locked = self.legacy_empty_slot("codex:busy")
-        linked = occupied.parent / digest(b"codex:linked")
-        linked.symlink_to(locked, target_is_directory=True)
-        invalid = occupied.parent / digest(b"codex:incorrect").upper()
-        absent = occupied.parent / digest(b"codex:missing")
-        with directory_lock(locked, "pm-task-pool"):
-            for slot, message in ((occupied, "contains an index or other evidence"), (recent, "last five minutes"),
-                                  (duplicate, "durable task pool slot already exists"), (locked, "unavailable"),
-                                  (linked, None), (invalid, "one lowercase SHA-256"),
-                                  (absent, "does not exist at its exact locator")):
-                with self.subTest(slot=slot.name):
-                    error = self.call(["recover", "--legacy-empty-slot", slot.name, "--legacy-empty-preview"],
-                                      expect=2)["error"]
-                    if message is not None:
-                        self.assertIn(message, error)
-        self.assertEqual("retained evidence", evidence.read_text())
-        self.assertTrue(linked.is_symlink())
-        self.assertTrue(recent.is_dir())
-        self.assertTrue(duplicate.is_dir())
-        self.assertTrue(locked.is_dir())
-
-    def test_legacy_empty_slot_confirmation_rechecks_inode_contents_and_project_lock(self):
-        from lib.runtime.platform_fs import directory_lock
-
-        slot = self.legacy_empty_slot()
-        recover = ["recover", "--legacy-empty-slot", slot.name]
-        preview = [*recover, "--legacy-empty-preview"]
-        observation = self.call(preview)
-        confirm = [*recover, "--legacy-empty-confirm", observation["preview_sha256"]]
-        with directory_lock(self.root, "project-task-pool-inventory"):
-            self.assertIn("unavailable", self.call(confirm, expect=2)["error"])
-        (slot / "index.json").write_text("{}")
-        self.assertIn("contains an index or other evidence", self.call(confirm, expect=2)["error"])
-        self.assertEqual("{}", (slot / "index.json").read_text())
-        (slot / "index.json").unlink()
-        slot.rename(self.work / "retained-slot")
-        slot.mkdir(mode=0o700)
-        os.utime(slot, (1, 1))
-        self.assertIn("preview changed", self.call(confirm, expect=2)["error"])
-        self.assertTrue(slot.is_dir())
-        self.assertFalse(Path(observation["target"]).parent.exists())
-
-    def test_legacy_partial_recovery_keeps_unknown_occupancy_and_is_repeatable(self):
-        from lib.hosts.handoff import project_scratch_base
-
-        request = "old-running"
+    def test_fresh_pool_ignores_old_inventories_and_resumes_after_scratch_disappears(self):
+        request = "fresh-pool"
         scratch = self.graph_call("scratch", "--request-id", request)
-        original = Path(scratch["scratch_dir"]) / (request + ".json")
-        self.record(request, state="RUNNING").rename(original)
-        peer = Path(scratch["scratch_dir"]) / "peer.json"
-        self.record("peer", path="src/two").rename(peer)
-        source, peer_body = original.read_bytes(), peer.read_bytes()
-        with mock.patch.object(tempfile, "tempdir", str(self.work)):
-            legacy = project_scratch_base(self.root) / "task-pools"
-            key = digest(self.pm.encode())
-            index = legacy / key / "index.json"
-            legacy.mkdir(mode=0o700)
-            index.parent.mkdir(mode=0o700)
-            entries = {str(path): {**task_pool._snapshot(self.root, str(path)).binding, "title": None}
-                       for path in (original, peer)}
-            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": entries})
-        index_body = index.read_bytes()
-        peer.unlink()
-        interrupted = self.call(["recover"])
-        self.assertEqual(("blocked", 2), (interrupted["status"], interrupted["registered_records"]))
-        self.assertEqual([str(peer)], [row["record"] for row in interrupted["errors"]])
-        self.assertIsNone(self.call(["view", *self.capacity])["admission"])
-        self.assertEqual(index_body, index.read_bytes())
-        self.assertEqual(source, original.read_bytes())
-        peer.write_bytes(peer_body)
-        first = self.call(["recover"])
-        self.assertEqual("recovered", first["status"])
-        self.assertEqual(first, self.call(["recover"]))
-        self.assertEqual(peer_body, peer.read_bytes())
-        self.assertEqual(index_body, index.read_bytes())
-        for path in (original, peer):
-            path.unlink()
-        index.unlink()
-        view = self.call(["view", *self.capacity])
-        self.assertEqual(([], 2, 1), (view["errors"], view["registered_records"], view["admission"]["active_writers"]))
+        legacy = Path(scratch["project_scratch_root"]) / "task-pools"
+        key = digest(self.pm.encode())
+        legacy_slot = legacy / key
+        legacy_slot.mkdir(parents=True, mode=0o700)
+        old_index = legacy_slot / "index.json"
+        old_task = self.record("old-active", state="RUNNING")
+        old_body = old_task.read_bytes()
+        entry = {**task_pool._snapshot(self.root, str(old_task)).binding, "title": None}
+        task_pool._save(old_index, {**task_pool._index_scope(self.root, key), "records": {str(old_task): entry}})
+        old_index_body = old_index.read_bytes()
+        (legacy / digest(b"codex:broken-old-index")).mkdir(mode=0o700)
+        self.assertEqual(0, self.call(["view"])["registered_records"])
+        self.assertEqual("absent", self.call(["recover"])["status"])
+        self.assertEqual([], self.call(["recovery-diagnostics", "--all-pms"])["records"])
+        self.assertEqual([], list(self.state.glob("projects/*/*/index.json")))
+
+        current = Path(scratch["scratch_dir"]) / "original.json"
+        self.record(request).rename(current)
+        registered = self.reg(current)
+        claim = self.claim(current, request=request, task_id=request)
+        self.assertEqual("claimed", claim["status"])
+        self.assertEqual(old_index_body, old_index.read_bytes())
+        self.assertEqual(old_body, old_task.read_bytes())
+        self.assertEqual(str(current), self.call(["view"])["tasks"][0]["record"])
+        durable_index, = self.state.glob("projects/*/*/index.json")
+        durable = json.loads(durable_index.read_bytes())
+        task_pool._save(durable_index, {**durable, "legacy_sha256": "a" * 64})
+        self.assertEqual(1, self.call(["view"])["registered_records"])
+
+        shutil.rmtree(scratch["project_scratch_root"])
+        self.assertFalse(current.exists())
+        result = self.call(["resume-view", "--request-id", request])
+        running, = result["in_flight"]
+        self.assertEqual((request, "RUNNING"), (running["task_id"], running["state"]))
+        self.assertEqual(claim["claimed_sha256"], self.sha(Path(registered["storage_path"])))
+        conflict = self.record("current-conflict")
+        self.call(["register", "--record", str(conflict), "--expect-sha256", self.sha(conflict)],
+                  pm="codex:another")
+        outcome = self.call(["claim", "--record", str(conflict), "--request-id", conflict.stem,
+                             "--task-id", conflict.stem, "--expect-sha256", self.sha(conflict), *self.capacity],
+                            pm="codex:another", expect=2)
+        self.assertIn("cross-PM task occupancy conflict", outcome["error"])
+
+    def test_readonly_worker_resolves_existing_legacy_locator_without_writable_temp(self):
+        from lib.hosts.handoff import SCRATCH_ROOT_NAME, project_scratch_base, project_scratch_name
+
+        primary, alternate = self.work / "primary-temp", self.work / "alternate-temp"
+        name = project_scratch_name(self.root)
+        base = primary / SCRATCH_ROOT_NAME / name
+        base.mkdir(parents=True)
+        with (mock.patch.object(tempfile, "gettempdir", side_effect=FileNotFoundError("no writable temp")),
+              mock.patch.dict(os.environ, {"TMPDIR": str(alternate), "TEMP": str(primary), "TMP": str(primary)})):
+            self.assertEqual(base, project_scratch_base(self.root, allow_missing_temp=True))
+            self.assertFalse(alternate.exists())
+            with self.assertRaises(FileNotFoundError):
+                project_scratch_base(self.root)
+            (alternate / SCRATCH_ROOT_NAME / name).mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "ambiguous existing"):
+                project_scratch_base(self.root, allow_missing_temp=True)
+
 
     def test_durable_authority_uses_verified_case_aliases_and_keeps_distinct_files(self):
         request = "case-proof"
@@ -1685,32 +1736,6 @@ class TaskPoolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple durable authorities"):
             self.sha(original)
 
-    def test_late_legacy_overlap_preserves_both_inventories_and_blocks_admission(self):
-        from lib.hosts.handoff import project_scratch_base
-
-        current = self.record("durable")
-        self.reg(current)
-        other = self.record("legacy-active", state="RUNNING", path="src/two")
-        self.graph_call("scratch", "--request-id", "legacy-overlap")
-        with mock.patch.object(tempfile, "tempdir", str(self.work)):
-            legacy = project_scratch_base(self.root) / "task-pools"
-            key = digest(self.pm.encode())
-            index = legacy / key / "index.json"
-            index.parent.mkdir(mode=0o700, parents=True)
-            entry = {**task_pool._snapshot(self.root, str(other)).binding, "title": None}
-            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": {str(other): entry}})
-        original_index = index.read_bytes()
-        for command in (["view", *self.capacity], ["recover"]):
-            result = self.call(command, expect=2)
-            self.assertIn("unexpected legacy pool overlap", result["error"])
-        result = self.claim(current, expect=2)
-        self.assertIn("unexpected legacy pool overlap", result["error"])
-        result = self.graph_call("cleanup-scratch", "--all", "--dry-run", code=2)
-        self.assertIn("unexpected legacy pool overlap", result["error"])
-        self.assertEqual(original_index, index.read_bytes())
-        self.assertEqual("READY", json.loads(current.read_bytes())["task"]["state"])
-        self.assertEqual("RUNNING", json.loads(other.read_bytes())["task"]["state"])
-
     def test_closeout_retains_independent_binary_evidence_after_scratch_is_cleared(self):
         request = "native-terminal"
         folder = Path(self.graph_call("scratch", "--request-id", request)["scratch_dir"])
@@ -1726,6 +1751,10 @@ class TaskPoolTest(unittest.TestCase):
         delivered.write_bytes(b"durable closeout deliverable")
         proof = folder / "proof.json"
         self.write(proof, [{"path": str(delivered), "sha256": self.sha(delivered)}])
+        unrelated = self.record("other-request", path="src/unrelated")
+        self.reg(unrelated)
+        unrelated_body = unrelated.read_bytes()
+        unrelated.unlink()
         plan = self.call(["closeout", "--request-id", request, "--preservation", str(proof)])
         target, = plan["targets"]
         native = folder / "native.bin"
@@ -1741,6 +1770,8 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("retired", result["status"])
         self.assertEqual({"status": "deferred", "reason": "native_terminal_unconfirmed"}, result["cleanup"])
         self.assertTrue(native.is_file() and observation.is_file() and proof.is_file())
+        # 批量删除还需要核实原件中引用的任意文件；恢复无关原件后才预览删除。
+        unrelated.write_bytes(unrelated_body)
         preview = self.graph_call("cleanup-scratch", "--pm-id", self.pm, "--request-id", request, "--dry-run")
         self.assertEqual("preview", preview["status"])
 
@@ -2337,6 +2368,42 @@ class TaskPoolTest(unittest.TestCase):
             self.assertEqual("no_owned_temporary_state", retried["cleanup"]["reason"])
             self.assertTrue(transient.is_file())
             self.assertTrue(all(Path(item["path"]).is_file() for item in raw_evidence))
+
+    def test_claude_observation_ignores_foreign_legacy_inventory(self):
+        from lib.hosts.handoff import project_scratch_base
+
+        self.pm = "claude:observing"
+        original = self.record("claude-done", state="BUILD_VERIFIED")
+        value = json.loads(original.read_bytes())
+        value["task"]["agent_ref"] = {"host": "claude", "agent_id": "done-agent"}
+        self.write(original, value)
+        self.reg(original)
+        self.graph_call("scratch", "--request-id", original.stem)
+        target = {"record": str(original), "request_id": original.stem, "task_id": original.stem}
+        self.pm = "codex:foreign-split"
+        self.reg(self.record("durable", path="src/other"))
+        old = self.record("legacy", path="src/old")
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            base = project_scratch_base(self.root) / "task-pools"
+            key = digest(self.pm.encode())
+            slot = base / key
+            slot.mkdir(parents=True, mode=0o700)
+            base.chmod(0o700)
+            index = slot / "index.json"
+            entry = {**task_pool._snapshot(self.root, str(old)).binding, "title": None}
+            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": {str(old): entry}})
+            original_index = index.read_bytes()
+            self.pm = "claude:observing"
+            task_pool.arm_claude_observation(self.root, self.pm, target, self.sha(original))
+            event = {"cwd": str(self.root), "session_id": "observing"}
+            task_pool.observe_claude({**event, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                "tool_use_id": "fixture-call", "tool_input": {"prompt": "review"},
+                "tool_response": {"status": "completed", "agentId": "done-agent", "content": ["fixture"]}})
+            task_pool.observe_claude({**event, "hook_event_name": "Stop", "background_tasks": [], "session_crons": []})
+            result = task_pool.claude_observation(self.root, self.pm, target)
+            self.assertEqual("observed", result["status"], result)
+            self.assertTrue(Path(result["native_evidence"]["path"]).is_file())
+            self.assertEqual(original_index, index.read_bytes())
 
     def test_claude_observation_accepts_only_the_registered_external_worktree(self):
         self.pm = "claude:worktree-parent"
@@ -3219,19 +3286,18 @@ class TaskPoolTest(unittest.TestCase):
         # 两种旧格式的原件仍各按原来的回执合同首绑；已绑定 ID 可在原生日志归档后续用。
         legacy = json.loads(claimed)
         legacy_claim = {field: legacy["task"]["antigravity_claim"][field] for field in ("parent", "nonce")}
-        def recover_legacy_receipt(receipt):
-            # 旧格式测试需模拟原槽尚未持久化回执，不允许修改了现代原件后借存量回执绑定。
+        def retain_original_receipt(receipt):
             with task_pool._index(self.root, self.pm, create=False) as (index, data):
-                data["records"][str(path)].pop("claims")
+                task_id = receipt["target"]["task_id"]
+                data["records"][str(path)]["claims"] = {task_id: receipt}
                 task_pool._save(index, data)
-            self.assertEqual("recovered", task_pool.recover(self.root, self.pm, receipt)["status"])
 
         legacy["task"]["antigravity_claim"] = {**legacy_claim, "prompt_format": "task-pack-v1"}
         self.write(path, legacy)
         v1_marker = antigravity_dispatch.dispatch_marker(self.root, current["target"], current["previous_sha256"],
                                                           legacy["task"]["antigravity_claim"])
         v1_receipt = {**current, "dispatch_marker": v1_marker, "claimed_sha256": self.sha(path)}
-        recover_legacy_receipt(v1_receipt)
+        retain_original_receipt(v1_receipt)
         v1_prompt = antigravity_dispatch.initial_prompt(self.root, current["target"], v1_marker)
         transcript([invocation(v1_prompt + "\n"), response()])
         with self.assertRaisesRegex(ValueError, "no matching native"):
@@ -3244,7 +3310,7 @@ class TaskPoolTest(unittest.TestCase):
         marker = antigravity_dispatch.dispatch_marker(self.root, current["target"],
                                                       current["previous_sha256"], legacy_claim)
         legacy_receipt = {**current, "dispatch_marker": marker, "claimed_sha256": self.sha(path)}
-        recover_legacy_receipt(legacy_receipt)
+        retain_original_receipt(legacy_receipt)
         transcript([invocation(marker + "\n旧格式任务说明"), response()])
         legacy_bound = bind(receipt=legacy_receipt)
         log.unlink()

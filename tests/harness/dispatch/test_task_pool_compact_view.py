@@ -168,6 +168,7 @@ class CompactPoolViewTest(unittest.TestCase):
                 self.assertEqual(2, waiting["admission"]["waiting_count"])
                 self.assertIn("thread_capacity", json.loads(waiting_raw)["admission"]["waiting"][0]["reasons"])
 
+                registered_bytes = original.read_bytes()
                 original.unlink()
                 error_path = scratch / "error.json"
                 first_error = self.compact(host, request, error_path, *CAPACITY)
@@ -180,6 +181,8 @@ class CompactPoolViewTest(unittest.TestCase):
                 self.assertEqual(first_error["errors"], repeated_error["errors"])
                 self.assertIsNone(repeated_error["admission"])
                 self.assertEqual(str(self.project), repeated_error["scope"]["project"])
+                # The next host uses this project; end this host's missing-original scenario.
+                original.write_bytes(registered_bytes)
 
     def test_valid_sha_only_suppresses_the_same_scope_and_observation(self):
         request = "scope"
@@ -309,23 +312,18 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertIn("ownership", json.loads(failure)["error"])
         self.assertFalse(ambiguous.exists())
 
-    def test_missing_legacy_original_cannot_be_replaced_by_a_receipt(self):
+    def test_missing_durable_original_cannot_be_replaced_by_a_receipt(self):
         host = "codex"
-        request = "legacy-request"
+        request = "missing-request"
         scratch = self.scratch(host, request)
         original = scratch / "original.json"
-        self._write_original(original, request)
-        key = hashlib.sha256(f"{host}:{self.uuids[host]}".encode()).hexdigest()
-        legacy = scratch.parent / "task-pools"
-        index = legacy / key / "index.json"
-        legacy.mkdir(mode=0o700)
-        index.parent.mkdir(mode=0o700)
-        with mock.patch.object(tempfile, "tempdir", str(self.workspace)):
-            binding = task_pool._snapshot(self.project, str(original)).binding
-            task_pool._save(index, {**task_pool._index_scope(self.project, key),
-                                    "records": {str(original): {**binding, "title": None}}})
+        body = self._write_original(original, request)
+        registered = json.loads(self.pool(host, "register", "--record", original,
+                                          "--expect-sha256", hashlib.sha256(body).hexdigest()))
+        index, = self.state.rglob("index.json")
         index_body = index.read_bytes()
         original.unlink()
+        Path(registered["storage_path"]).unlink()
         raw = self.pool(host, "view", *CAPACITY)
         failure = self.pool(host, "view", "--display", "concise", "--request-id", request,
                             "--receipt", original, code=2)
@@ -337,7 +335,6 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual(str(original), diagnostics["errors"][0]["record"])
         self._assert_receipt(diagnostics, receipt_path, raw)
         self.assertEqual(index_body, index.read_bytes())
-        self.assertEqual([], list(self.state.iterdir()))
 
     def test_replacement_build_at_same_plugin_path_and_version_refreshes_observation(self):
         host = "codex"
@@ -349,7 +346,8 @@ class CompactPoolViewTest(unittest.TestCase):
 
         plugin = self.packages[host]
         source = self.workspace / "replacement-source"
-        shutil.copytree(PACK, source, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        ignored = shutil.ignore_patterns(".git", ".codegraph", "__pycache__", ".awf-task-pool-test-*")
+        shutil.copytree(PACK, source, ignore=ignored)
         workflow = source / "product/WORKFLOW.md"
         workflow.write_bytes(workflow.read_bytes() + b"\n")
         replacement = builder.build(source, self.workspace / "replacement-archive", host)

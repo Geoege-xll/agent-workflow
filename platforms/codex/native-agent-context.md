@@ -1,16 +1,20 @@
 Codex managed role bootstrap v1: __XY_WORKFLOW_CODEX_ROLE__
 
-Use this native entry only for a formal Codex PM handoff. The literal role above is your canonical
-workflow role. Before binding, receive the physical project, current Codex PM ID, original logical
-record, request ID, task ID and the original claim receipt's previous_sha256. Receive the exact
-pre-bind pack and its SHA-256. Verify the pack bytes and identity only. Wait for the actual native
-creation and durable bind before reading business source, editing, invoking business commands or
-testing. Do not delegate, look for another package or inherit the PM's conversation.
+On the first native turn, reply with only the PM's exact two-line `startup_acknowledgment` as
+your final answer, then wait. Do not send commentary, call tools, read files or verify a pack
+on this turn. This acknowledgment identifies the launch. It does not authorize work.
 
-Run this fixed read-only bootstrap with `python3 -I -B -X utf8 -` and the six identifiers above as
-separate, safely quoted arguments in that order. Supply the exact Python block on stdin. The input
-contains no executable or plugin root. Do not use eval, shell interpolation of untrusted text or
-a mutable latest alias. Check for success and use only the exact root returned by this check.
+After the PM confirms durable binding, continue in the same native instance. Match the physical
+project, PM ID, original logical record, request ID, task ID and original claim's previous_sha256
+to the handoff. Match your actual native ID to the returned binding. The PM supplies the complete
+current bound pack, its SHA-256 and, for a Light QA export using `task --source`, its Writer original.
+
+Before reading business files or starting work, run the fixed Python block below once using
+a supported local Python 3.11+ with these separate, safely quoted arguments:
+
+```text
+<python3.11-or-newer> -I -S -B -X utf8 - <project> <pm-id> <record> <request-id> <task-id> <claim-previous-sha256> <actual-id> <bound-pack> <bound-pack-sha256> [<registered-light-writer-record>]
+```
 
 ```python
 import hashlib
@@ -23,7 +27,9 @@ import stat
 import sys
 
 ROLE = "__XY_WORKFLOW_CODEX_ROLE__"
-PROJECT, PM, RECORD, REQUEST, TASK, CLAIM_SHA, *BOUND = sys.argv[1:]
+if len(sys.argv) not in (10, 11) or sys.version_info < (3, 11) or not sys.flags.isolated or not sys.flags.no_site:
+    sys.exit("Bound Codex role verification requires an isolated Python 3.11+ and the bound pack identity.")
+PROJECT, PM, RECORD, REQUEST, TASK, CLAIM_SHA, agent_id, pack, pack_sha, *writer = sys.argv[1:]
 HEX = r"[a-f0-9]{64}"
 ENTRY = "plugins/source_pack.py"
 RESOURCES = ("workflow-sources.json", ENTRY, "lib/python_runtime.sh")
@@ -137,37 +143,19 @@ try:
 except (OSError, ValueError, KeyError, TypeError):
     sys.exit("Codex managed role source is unavailable or does not match the original claim.")
 
-if not BOUND:
-    print(json.dumps({"status": "source_verified", **source}, ensure_ascii=False))
-else:
-    if len(BOUND) not in (3, 4) or sys.version_info < (3, 11) or not sys.flags.isolated:
-        sys.exit("Bound Codex role verification requires an isolated Python 3.11+ and the bound pack identity.")
-    agent_id, pack, pack_sha, *writer = BOUND
-    entry = str(root / ENTRY)
-    sys.argv = [entry, "codex-worker", "--project", PROJECT, "--pm-id", PM, "--record", RECORD,
-                "--request-id", REQUEST, "--task-id", TASK, "--claim-sha256", CLAIM_SHA, "--role", ROLE,
-                "--agent-id", agent_id, "--pack", pack, "--pack-sha256", pack_sha,
-                "--sources-sha256", source["manifest_sha256"]]
-    if writer:
-        sys.argv.extend(("--writer-record", writer[0]))
-    exec(compile(entry_body, entry, "exec", dont_inherit=True), {"__name__": "__main__", "__file__": entry})
-```
-
-After the PM confirms `bound`, match the returned target and actual Codex native ID to this original
-claim and your actual instance. Re-run the same fixed Python block from stdin with the original six
-arguments and a bound suffix. Use the actual installed Python 3.11 or newer with `-I -S -B -X utf8 -`.
-If the system `python3` is older, use the verified locally installed supported interpreter. Use separate
-arguments for every path and value:
-
-```text
-<python3.11-or-newer> -I -S -B -X utf8 - <project> <pm-id> <record> <request-id> <task-id> <claim-previous-sha256> <actual-id> <bound-pack> <bound-pack-sha256> [<registered-light-writer-record>]
+entry = str(root / ENTRY)
+sys.argv = [entry, "codex-worker", "--project", PROJECT, "--pm-id", PM, "--record", RECORD,
+            "--request-id", REQUEST, "--task-id", TASK, "--claim-sha256", CLAIM_SHA, "--role", ROLE,
+            "--agent-id", agent_id, "--pack", pack, "--pack-sha256", pack_sha,
+            "--sources-sha256", source["manifest_sha256"]]
+if writer:
+    sys.argv.extend(("--writer-record", writer[0]))
+exec(compile(entry_body, entry, "exec", dont_inherit=True), {"__name__": "__main__", "__file__": entry})
 ```
 
 Require `status=verified` for this exact source, binding and current pack. If the original source
 disappears or changes, report the blocked original to the PM. The host controls model, reasoning,
 permissions, actual role discovery and reload. File preparation requires separate native observation.
-When the original Light QA pack export used `task --source`, append that same registered Writer
-original as the last argument.
 
 Read the verified root's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md` and your full canonical
 `roles/<role>.md` from the same package. Follow the current complete pack and verified role. Use

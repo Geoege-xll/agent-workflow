@@ -1072,6 +1072,7 @@ def scratch_workspace(root: Path, request_id: str | None = None, *, handoff: Han
 
 def write_scratch_receipt(
     root: Path, request_id: str, destination: str, body: bytes, *, handoff: HandoffPolicy = SYSTEM_HANDOFF,
+    registered_paths=None,
 ) -> None:
     """Atomically create a new JSON receipt in this request's existing physical scratch slot."""
     import secrets
@@ -1091,7 +1092,18 @@ def write_scratch_receipt(
         directory_info = os.fstat(slot)
         if directory_info.st_uid != os.getuid() or stat.S_IMODE(directory_info.st_mode) & 0o077:
             raise TaskGraphError("receipt requires a private request scratch slot owned by the current user")
-        if published_record_path(path, root=root) != path:
+        if registered_paths is None:
+            reserved = published_record_path(path, root=root) != path
+        else:
+            # The caller holds the project inventory lock. Reuse its verified inventory and
+            # retain the physical binding check for previously archived durable originals.
+            from lib.harness.dispatch.pool_records import record_storage
+
+            name = unicodedata.normalize("NFD", destination).casefold()
+            reserved = record_storage(path, root=root) != path or any(
+                unicodedata.normalize("NFD", str(original)).casefold() == name or (path.exists() and same_record(path, Path(original)))
+                for original in registered_paths)
+        if reserved:
             raise TaskGraphError("receipt path is reserved by a registered durable original")
         temporary = ".receipt-" + secrets.token_hex(12)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW

@@ -68,13 +68,7 @@ class RecordView:
         return self.resource_paths[task["id"]]
 
 
-def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int]) -> dict[str, Any]:
-    """投影共享线程、Writer、真实执行路径与项目级语义锁，逐项解释等待。
-
-    本轮输入的 host_available_subagents 是 PM 的原生宿主观察，不能由记录证明。
-    即使退役或尚未绑定，RUNNING 仍占资源；退役不证明底层实例已经停止。
-    Writer 上限只约束 Writer，不能阻止有线程名额的只读/QA 工作。
-    """
+def validate_capacity(capacity: dict[str, int]) -> None:
     expected = {"configured_subagents", "configured_writers", "host_available_subagents"}
     if not isinstance(capacity, dict) or set(capacity) != expected:
         raise TaskGraphError("capacity requires configured_subagents/configured_writers/host_available_subagents")
@@ -82,6 +76,16 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int])
         minimum = 0 if name == "host_available_subagents" else 1
         if type(value) is not int or value < minimum:
             raise TaskGraphError(f"{name} must be integer >= {minimum}")
+
+
+def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int]) -> dict[str, Any]:
+    """投影共享线程、Writer、真实执行路径与项目级语义锁，逐项解释等待。
+
+    本轮输入的 host_available_subagents 是 PM 的原生宿主观察，不能由记录证明。
+    即使退役或尚未绑定，RUNNING 仍占资源；退役不证明底层实例已经停止。
+    Writer 上限只约束 Writer，不能阻止有线程名额的只读/QA 工作。
+    """
+    validate_capacity(capacity)
     paths: list[ResourceIdentity] = []
     locks: set[tuple[str, str]] = set()
     threads = writers = unbound_claims = 0

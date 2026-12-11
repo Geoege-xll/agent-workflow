@@ -47,9 +47,10 @@ Before claiming a named role, run `lib/task_pool_cli.py codex-role-preflight --r
 For general non-UI `read_only` and `evidence` work, explicitly set `role: default` on the authorized original before claiming. Use `pool claim` and `pool host-event creation`. Pass `agent_type: "default"` and `fork_turns: "none"` as returned by the creation helper. The pool checks the on-disk user, project and worktree role definitions at claim and first binding. When a live session has seen role configuration edits or a selected Codex profile, check the effective role configuration in that session before spawning. Bind using the observed call and result, deliver the current task pack, and settle through the existing result entry. Writers, UI and accessibility audits, and independent QA use their named roles.
 
 The generated `Codex managed role bootstrap v1` definition binds a role name to the original
-claim's verified source. After the current package's pool claim, give the worker the physical
-project, current PM ID, original logical record, request ID, task ID, claim `previous_sha256` and
-the exact pre-bind pack and its digest. The fixed bootstrap independently obtains the source from
+claim's verified source. For creation, send only the exact two-line startup acknowledgment
+and ask the child to return it verbatim. After durable binding, give that same native instance
+the physical project, PM ID, original record, request ID, task ID, claim `previous_sha256`,
+actual native ID, full bound pack and its digest. Its fixed bootstrap obtains the source from
 the private pool and checks the package anchor before the worker invokes anything from it. A bare
 package path, a version label and a separately built same-version package are insufficient.
 Require the worker's verified current bound pack before business work. Use the same source for
@@ -148,20 +149,19 @@ already belongs to an earlier invocation. It adds the full marker for this claim
 path. Keep a claim pending while name availability is unresolved. Select the name before the single
 `collaboration.spawn_agent` call.
 
-For the short name, include the exact pre-bind identities, pack path and SHA in `message` and ask the
-child to return the supplied `startup_acknowledgment` verbatim as its entire first final response.
+For the short name, send the supplied `startup_acknowledgment` in `message` and ask the child to return
+it verbatim as its entire first final response.
 The startup turn is only that reply. Keep tools, business files and follow-up messages for after durable
 binding. Codex may encrypt the startup message in the rollout. The binding helper pairs the exact
 parent call, started activity and result, then checks the associated child's original first completed
-turn for the expected acknowledgment. The fallback uses its full native name as claim proof and the
-usual startup-only handoff.
+turn for the expected acknowledgment. The collision fallback carries the marker in its name and follows the same acknowledgment-only first turn.
 
 Pass `fork_turns: "none"` and the verified selector and options. A prepared Writer supplies these
 in `native_arguments`. A `role: default` original supplies the explicit selector through `host-event creation`.
 The Worker verifies the original handoff and complete bound pack before
 accessing business files, running business commands or testing.
 
-After the creation response, use `host-event creation` with the same claim SHA, `--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and `--native-call-id` for that exact creation. Require `status=bound` and match the target and returned `agent_ref` to the native result. Use the returned record SHA to verify the updated original and deliver the bound pack to that native ID. Have the Worker verify its SHA and acknowledge the current revision through the existing receipt path. If creation or binding is unconfirmed, keep the claim and verify the same invocation. The stepwise legacy binding entry applies when the original PM can verify the exact stored claim receipt for an unmarked historical claim.
+After the creation response, use `host-event creation` with the same claim SHA, `--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and `--native-call-id` for that exact creation. Require `status=bound` and match the target and returned `agent_ref` to the native result. Use the returned record SHA to verify the updated original and deliver the bound pack to that native ID. Include the literal bound `agent_ref.agent_id` (for example `/root/root_qa_protocol_check`) as the verifier’s child argument. The thread UUID identifies the rollout. Have the Worker verify its SHA and acknowledge the current revision through the existing receipt path. If creation or binding is unconfirmed, keep the claim and verify the same invocation. The stepwise legacy binding entry applies when the original PM can verify the exact stored claim receipt for an unmarked historical claim.
 
 The actual result must give the child path for the exact invoked `task_name`. An older call whose
 name was the complete marker is still readable from the original rollout. Keep a short-name claim
@@ -169,7 +169,29 @@ occupied when a refusal leaves no child startup acknowledgment to prove claim at
 the same invocation if its outcome is uncertain. After binding and follow-up work, read the existing
 binding by the original claim and use its verified native path for continuation and settlement.
 
-When recovering from 3.1.3, first invoke `pool recover` with the original `codex:<native-session>` while the old temporary directory remains readable. Use `pool claim-receipt` to read this invocation's retained claim with `record`, request ID and task ID. If the original PM pool has no retained receipt, keep the reservation and report the missing claim evidence. Verify the actual spawn response before binding a recoverable claim. Query `storage_path` is for byte verification. Updates and handoffs continue using `record` from the original receipt.
+If an ACK-only claim produced commentary and the exact acknowledgment with zero tool calls,
+observe the original child to completion and obtain the original parent’s subsequent native inventory.
+Once the child is absent, use the same `host-event creation` with `--recover-invalid-startup`,
+the current original’s `--expect-sha256` and all capacity flags. A release archives that actual
+attempt and returns the task to admission. A missing terminal observation keeps the claim occupied.
+Any first-turn tool activity, including a failed startup command from an older role, keeps the
+original claim and its occupancy. The original PM must verify the child’s terminal state and the
+actual effects before closing the original through its authorized workflow.
+
+For an unbound startup with observed tool activity, or a complete tool-free acknowledgment
+that satisfies the original binding checks, and a confirmed terminal child, use
+`host-event creation --settle-terminal-startup <impact-review.json> --impact-sha256 <sha256>`
+with the original parent and call ID, current original `--expect-sha256`, original claim SHA and
+capacity flags. The impact review records `schema_version: 1`, `pm_id`, the exact `target`
+(`record`, `request_id`, `task_id`), `claim_sha256`, the original native child rollout
+`child_sha256` and the PM’s `impact` finding. Check the actual native execution and any effects
+before preparing this file. Incomplete tool activity is not proof of a tool-free acknowledgment.
+The preview retains the reservation. Confirm the same reviewed native
+facts with `--confirm-terminal-sha256 <confirm_sha256>` to mark the original attempt `WITHDRAWN`.
+The receipt identifies the real child and preserves the claim’s history. A withdrawn attempt does
+not report delivery acceptance or authorize another launch.
+
+Run `pool recover` with the original `codex:<native-session>` to refresh registrations in its durable PM slot. Use `pool claim-receipt` with the original `record`, request ID and task ID to read its retained claim. If the current slot is missing the receipt, retain the reservation and report the missing claim evidence. Verify the actual spawn response before binding. Query `storage_path` is for byte verification. Updates and handoffs use `record` from the original receipt.
 
 <a id="codex-项目写入分工"></a>
 

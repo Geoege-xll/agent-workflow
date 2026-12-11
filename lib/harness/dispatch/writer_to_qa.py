@@ -41,6 +41,7 @@ def _read(root, entries, target):
     key = task_pool._required_name(entries, target["record"])
     if key != target["record"]:
         raise TaskGraphError("use the exact registered original record locator")
+    task_pool._verify_persisted_entry(root, key, entries[key])
     snap = task_pool._snapshot(root, key, validate_ready=False)
     task_pool._check_binding(entries[key], snap)
     return snap, task_pool._selected_task(snap, target)
@@ -493,9 +494,9 @@ def _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint
         if records.digest(records.read_record(original, root=root)) != current.descriptor["sha256"]:
             raise TaskGraphError("original changed before prospective QA export")
     with directory_lock(root, "project-task-pool-inventory"):
-        task_pool._registered_inventory(root, exclusive_request=(qa["request_id"], entries["pm"]))
+        registered = task_pool._registered_inventory(root, exclusive_request=(qa["request_id"], entries["pm"]))
         try:
-            records.write_scratch_receipt(root, qa["request_id"], str(path), body, handoff=handoff)
+            records.write_scratch_receipt(root, qa["request_id"], str(path), body, handoff=handoff, registered_paths=registered)
         except FileExistsError:
             if records.read_record(path) != body:
                 raise TaskGraphError("prospective QA pack bytes changed") from None
@@ -538,7 +539,7 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
     target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
     original = Path(target["record"])
     handoff = handoff_policy(host)
-    with task_pool._index(root, pm_id, create=False, recover=not observe_host_event) as (index, data):
+    with task_pool._index(root, pm_id, create=False) as (index, data):
         entries = data["records"]
         snap, task = _read(root, entries, target)
         response = {"target": target, "writer": {"state": task["state"], "active": active(task), "sha256": snap.descriptor["sha256"]}}

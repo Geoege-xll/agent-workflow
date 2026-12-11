@@ -65,6 +65,16 @@ def validate_child_id(parent: str, agent_id: str) -> None:
         raise TaskGraphError("AGY binding requires the child conversation UUID returned by invoke_subagent")
 
 
+CODEX_ACK = "codex-startup-ack-v1"
+CODEX_PREPARATION_MARKER = CODEX_ACK + ":writer:"
+
+
+def codex_ack_required(receipt: dict) -> bool:
+    marker = receipt.get("dispatch_marker")
+    return marker == CODEX_ACK or (isinstance(marker, str) and
+            re.fullmatch(re.escape(CODEX_PREPARATION_MARKER) + r"[0-9a-f]{64}", marker) is not None)
+
+
 def reject_unexpected_marker(task: dict, receipt: dict) -> None:
     if "dispatch_marker" in receipt and "antigravity_claim" not in task:
         raise TaskGraphError("unexpected AGY dispatch marker on a non-AGY claim")

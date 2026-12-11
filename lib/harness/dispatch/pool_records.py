@@ -544,11 +544,7 @@ def occupancy_rows(path, entry, snap=None):
     ]
 
 
-def verify_persisted_entry(root: Path, path: str, entry: dict, *, validate_ready=True,
-                           registered_history=False) -> None:
-    if entry.get("durable") is False:
-        check_binding(entry, snapshot(root, path, validate_ready=validate_ready, registered_history=registered_history))
-        raise TaskGraphError(f"registered original recovery is incomplete; recover {path}")
+def verify_persisted_entry(root: Path, path: str, entry: dict) -> None:
     if entry.get("durable") is True and record_storage(Path(path), root=root) == Path(path):
         raise TaskGraphError(f"missing durable registered original binding: {path}")
 
@@ -561,8 +557,7 @@ def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
         if selected is not None and selected != path:
             continue
         try:
-            verify_persisted_entry(root, path, entry, validate_ready=validate_ready,
-                                   registered_history=registered_history)
+            verify_persisted_entry(root, path, entry)
             snap = snapshot(root, path, validate_ready=validate_ready, registered_history=registered_history)
             check_binding(entry, snap)
             total += snap.size

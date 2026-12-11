@@ -679,15 +679,16 @@ class ConversationScopeTest(unittest.TestCase):
             # 夹具从不读写当前用户的真实 Codex rollout。
             call_id = f"call_{marker}"
             child = f"/root/{marker}"
+            from tests.harness.dispatch.test_host_events import codex_startup_fixture
+            _, activity = codex_startup_fixture(session_dir, owner=owner, workspace=self.project, agent=child,
+                acknowledgment="## Native startup\nCodex startup claim: " + marker, role=role, call_id=call_id)
+            arguments = {"task_name": marker, "fork_turns": "none", "agent_type": role}
+            rows = [{"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                     "name": "spawn_agent", "call_id": call_id, "arguments": json.dumps(arguments)}},
+                    activity, {"type": "response_item", "payload": {"type": "function_call_output",
+                    "call_id": call_id, "output": json.dumps({"task_name": child})}}]
             with parent_log.open("a", encoding="utf-8") as stream:
-                arguments = {"task_name": marker, "fork_turns": "none", "agent_type": role}
-                for row in (
-                    {"type": "function_call", "namespace": "collaboration", "name": "spawn_agent",
-                     "call_id": call_id, "arguments": json.dumps(arguments)},
-                    {"type": "function_call_output", "call_id": call_id,
-                     "output": json.dumps({"task_name": child})},
-                ):
-                    stream.write(json.dumps({"type": "response_item", "payload": row}) + "\n")
+                stream.writelines(json.dumps(row) + "\n" for row in rows)
             command = plugin_helper(package, self.project, "lib/task_pool_cli.py",
                                     codex_roles=self.codex_roles, native_home=fixture_home)
             observed = subprocess.run(
@@ -760,6 +761,16 @@ class ConversationScopeTest(unittest.TestCase):
                                                  "task_pack_sha256": accepted_pack["sha256"], "evidence": observation},
                                   "result": {"task_pack_sha256": accepted_pack["sha256"], "evidence": [observation]},
                                   "verification": []}
+                    failure = self.invoke("codex", "update", "--root", self.project, "--input", service,
+                                "--expect-sha256", current_task(service)["sha256"], "--patch", "-",
+                                code=2, value={"tasks": {service.stem: {"settle": settlement}}})
+                    self.assertIn("after binding", str(failure))
+                    bound = accepted.with_name("service-bound.json")
+                    self.invoke("codex", "task", "--root", self.project, "--input", service, "--output", bound,
+                                "--expect-sha256", "missing")
+                    settlement["task_pack"] = evidence(bound)
+                    for field in ("completion", "result"):
+                        settlement[field]["task_pack_sha256"] = settlement["task_pack"]["sha256"]
                     self.invoke("codex", "update", "--root", self.project, "--input", service,
                                 "--expect-sha256", current_task(service)["sha256"],
                                 "--patch", "-", value={"tasks": {service.stem: {"settle": settlement}}})

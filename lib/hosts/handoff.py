@@ -1,6 +1,7 @@
 """请求交接的路径合同以及所有宿主共用的系统临时根。"""
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -27,9 +28,29 @@ def project_scratch_name(root: Path) -> str:
 
 
 def project_scratch_base(root: Path, *, allow_missing_temp: bool = False) -> Path:
-    """分配使用现有临时根；旧索引查询也可定位已经消失的临时根。"""
+    """分配使用现有临时根，原件查询可以定位已经清理的临时路径。"""
     name = project_scratch_name(root)
-    configured_temp = Path(tempfile.gettempdir())
+    try:
+        configured_temp = Path(tempfile.gettempdir())
+    except FileNotFoundError:
+        # CPython probes candidates by writing a file. A read-only worker can
+        # locate a POSIX scratch directory even when every such probe is denied.
+        if not allow_missing_temp or os.name != "posix":
+            raise
+        candidates = [os.environ.get(key) for key in ("TMPDIR", "TEMP", "TMP")]
+        candidates.extend(("/tmp", "/var/tmp", "/usr/tmp", os.getcwd()))
+        roots = list(dict.fromkeys(Path(item).resolve() for item in candidates if item))
+        matches = []
+        for candidate in roots:
+            base = candidate / SCRATCH_ROOT_NAME / name
+            try:
+                base.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            matches.append(candidate)
+        if len(matches) > 1:
+            raise TaskGraphError("ambiguous existing project scratch roots in read-only verification")
+        configured_temp = matches[0] if matches else roots[0]
     try:
         temp_root = configured_temp.resolve(strict=True)
     except FileNotFoundError:

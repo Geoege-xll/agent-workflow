@@ -124,6 +124,9 @@ class AdmissionTest(unittest.TestCase):
                                       "host_available_subagents": 4}}
         self.environment = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
         self.environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        state = self.workspace / "admission-state"
+        state.mkdir(mode=0o700)
+        self.environment["AWF_TASK_POOL_STATE_HOME"] = str(state)
         self.environment_patch = patch.dict(os.environ, self.environment, clear=True)
         self.environment_patch.start()
         self.addCleanup(self.environment_patch.stop)
@@ -422,14 +425,58 @@ class AdmissionTest(unittest.TestCase):
         malformed = {**receipt, "prior_state": []}
         with self.assertRaisesRegex(ValueError, "invalid prior_state"):
             cli.admission("release", self.manifest, receipt=malformed, outcome="definitely_not_created")
-        retained = cli.admission("release", self.manifest, receipt=receipt, outcome="unknown")
+        # 已领取的名额不依赖本轮候选排序，也不依赖新的宿主空位。
+        self.manifest["capacity"]["host_available_subagents"] = 0
+        with patch.object(cli.admission_rules, "select_candidates", side_effect=AssertionError("unexpected ranking")):
+            retained = cli.admission("release", self.manifest, receipt=receipt, outcome="unknown")
+            self.assertEqual(held, path.read_bytes())
+            result = cli.admission("release", self.manifest, receipt=receipt, outcome="definitely_not_created")
         self.assertEqual("retained", retained["status"])
-        self.assertEqual(held, path.read_bytes())
-        result = cli.admission("release", self.manifest, receipt=receipt, outcome="definitely_not_created")
         self.assertEqual("READY", result["state"])
         self.assertEqual("READY", json.loads(path.read_bytes())["task"]["state"])
         with self.assertRaises(ValueError):
             cli.admission("release", self.manifest, receipt=receipt, outcome="definitely_not_created")
+
+    def test_direct_unknown_managed_codex_release_recognizes_its_receipt(self):
+        from lib.hosts.dispatch_contract import CODEX_ACK, ManagedCreationDispatch
+
+        path = self.add_record("retained", level="Light")
+        policy = ManagedCreationDispatch("codex")
+        receipt = cli.admission("claim", self.manifest, self.key(path), policy=policy, pool_operation=True,
+                                prepare_claim=lambda _: None)
+        self.refresh(path)
+        before = path.read_bytes()
+        for marker in (CODEX_ACK, CODEX_ACK + ":writer:" + "a" * 64):
+            observation = cli.admission("release", self.manifest, receipt={**receipt, "dispatch_marker": marker},
+                                        outcome="unknown", policy=policy)
+            self.assertEqual("retained", observation["status"])
+        with self.assertRaisesRegex(ValueError, "unexpected AGY"):
+            cli.admission("release", self.manifest, receipt={**receipt, "dispatch_marker": CODEX_ACK + ":bad"},
+                          outcome="unknown", policy=policy)
+        with self.assertRaisesRegex(ValueError, "current PM task pool"):
+            cli.admission("release", self.manifest, receipt={**receipt, "dispatch_marker": CODEX_ACK},
+                          outcome="definitely_not_created", policy=policy)
+        self.assertEqual(before, path.read_bytes())
+
+    def test_release_checks_related_qa_and_native_identity_without_ranking_candidates(self):
+        original = self.add_record("release", level="Light")
+        receipt = cli.admission("claim", self.manifest, self.key(original))
+        self.refresh(original)
+        held = original.read_bytes()
+        first = self.add_record("qa-one", level="Light", task_type="qa")
+        second = self.add_record("qa-two", level="Light", task_type="qa")
+        for path in (first, second):
+            self.modify(path, lambda source: source["task"].update(request_id="release"))
+        with self.assertRaisesRegex(ValueError, "one QA task per request"):
+            cli.admission("release", self.manifest, receipt=receipt, outcome="definitely_not_created")
+        self.manifest["records"].pop()
+        writer = self.add_record("peer", level="Light")
+        reference = {"host": "codex", "agent_id": "same-instance"}
+        for path in (first, writer):
+            self.modify(path, lambda source: source["task"].update(request_id="release", state="RUNNING", agent_ref=reference))
+        with self.assertRaisesRegex(ValueError, "agent_ref is shared"):
+            cli.admission("release", self.manifest, receipt=receipt, outcome="definitely_not_created")
+        self.assertEqual(held, original.read_bytes())
 
     def test_sha_change_bound_or_retired_claim_cannot_release_or_spawn_again(self):
         path = self.add_record("a")

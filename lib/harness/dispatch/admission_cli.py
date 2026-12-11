@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
@@ -29,9 +30,9 @@ from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch import admission as admission_rules
 from lib.harness.qa.foundation import project_qa_read_only
-from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy
+from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy, codex_ack_required
 from lib.runtime.task_sources import PLUGIN_ENV, PROJECT_ENV, project_root, validate_task_source
-from lib.harness.task_graph.request_scope import request_scopes
+from lib.harness.task_graph.request_scope import check_record_scopes, request_scopes
 from lib.harness.task_graph import shared_solution_records
 from lib.harness.task_graph.model import TaskGraphError
 
@@ -495,12 +496,34 @@ def claim_target(receipt: dict) -> dict:
     return target
 
 
+def _check_release_members(views, request_id):
+    """Check request ownership and duplicate identities affecting the original release."""
+    scopes, reviewers, agents, relevant_agents = {}, [], Counter(), set()
+    for view in views:
+        scope = view.semantic_scope or view.project_root
+        tasks = [task for task in view.tasks if task["request_id"] == request_id]
+        declared = view.request_scopes or {}
+        check_record_scopes(scopes, scope, (request_id for _ in tasks),
+                            {request_id: declared[request_id]} if request_id in declared else {})
+        reviewers.extend((scope, request_id) for task in tasks if task["task_type"] == "qa")
+        for task in view.tasks:
+            if ref := task.get("agent_ref"):
+                identity = (ref["host"], ref["agent_id"])
+                if task["request_id"] == request_id:
+                    relevant_agents.add(identity)
+                agents[identity] += 1
+    if len(reviewers) != len(set(reviewers)):
+        raise TaskGraphError("one QA task per request is required across authoritative records")
+    if any(agents[identity] > 1 for identity in relevant_agents):
+        raise TaskGraphError("agent_ref is shared across authoritative records, including history")
+
+
 def admission(command: str, manifest: dict, target: dict | None = None,
               receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
               prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH,
               historical_records: frozenset[tuple[str, str]] = frozenset(),
               pool_operation: bool = False, check_observation=None,
-              startup_recovery_sha=None, prepare_release=None) -> dict:
+              startup_recovery_sha=None, prepare_release=None, terminal_withdrawal=False) -> dict:
     """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
 
     claim 成功返回的 receipt 只关联原字节和原任务，不是宿主启动凭据。release 要求
@@ -530,7 +553,6 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             _recheck(views)
             count = shared_solution_records.bind(views)
             return {"schema_version": 1, "status": "bound", "changed_decisions": count}
-        projection = admission_rules.select_candidates(views, manifest["capacity"])
         if command == "release":
             if target is not None or outcome not in {"definitely_not_created", "unknown", "created_unbound_terminal"}:
                 raise TaskGraphError("release requires receipt and explicit native creation outcome")
@@ -538,6 +560,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                     not pool_operation or check_observation is None or prepare_release is None):
                 raise TaskGraphError("terminal startup recovery requires the registered native observation")
             target = claim_target(receipt)
+            _check_release_members(views, target["request_id"])
         elif receipt is not None or outcome is not None:
             raise TaskGraphError("claim accepts only target")
         _object(target, {"record", "request_id", "task_id"}, "target")
@@ -551,6 +574,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
+            projection = admission_rules.select_candidates(views, manifest["capacity"])
             if task.get("role") == "default" and policy.native_creation_host != "codex":
                 raise TaskGraphError("default dispatch requires the verified Codex package")
             if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:
@@ -567,8 +591,15 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         else:
             # 同图中别的任务可先行变更。新领取绑定本任务领取前的 SHA 和原待派状态，
             # 旧版无此绑定时仍须核对领取整图 SHA；旧撤回已将被撤回的 SHA 保存在原件中。
+            admission_rules.validate_capacity(manifest["capacity"])
             stopping = task["state"] == "STOP_REQUESTED"
-            verified_pool_release = policy.check_release(root, target, task, receipt)
+            if outcome != "unknown" and not pool_operation and (policy.native_creation_host or task.get("native_creation_host")):
+                raise TaskGraphError("confirmed native release requires the current PM task pool")
+            observed_receipt = receipt
+            if (outcome == "unknown" and task.get("native_creation_host") == "codex"
+                    and "antigravity_claim" not in task and codex_ack_required(receipt)):
+                observed_receipt = {key: value for key, value in receipt.items() if key != "dispatch_marker"}
+            verified_pool_release = policy.check_release(root, target, task, observed_receipt)
             if "claim_basis_sha256" in task:
                 matching = (task["claim_basis_sha256"] == receipt["previous_sha256"]
                             and task.get("claim_prior_state") == receipt["prior_state"])
@@ -578,27 +609,25 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             if (not matching or task["state"] not in {"RUNNING", "STOP_REQUESTED"}
                     or "agent_ref" in task or task.get("agent_retired")):
                 raise TaskGraphError("release requires unchanged, unbound, non-retired RUNNING claim or its matching stop request")
-            if outcome == "created_unbound_terminal" and (stopping or task.get("native_creation_host") != "codex"
-                    or task.get("task_type") != "writer" or "claim_basis_sha256" not in task):
+            if outcome == "created_unbound_terminal" and ((stopping and not terminal_withdrawal) or task.get("native_creation_host") != "codex"
+                    or "claim_basis_sha256" not in task):
                 raise TaskGraphError("terminal startup recovery requires the original unbound RUNNING Codex Writer")
             if outcome == "unknown":
                 _recheck(views)
                 return {"schema_version": 1, "status": "retained", "target": target,
                         "sha256": view.sha256, "reason": "native_creation_unknown; verify before further action"}
             if policy.native_creation_host or task.get("native_creation_host"):
-                if not pool_operation:
-                    raise TaskGraphError("confirmed native release requires the current PM task pool")
                 if task.get("native_creation_host") and check_observation is None:
                     raise TaskGraphError("current managed claim requires verified native noncreation via host-event creation")
                 verified_pool_release = True
             if check_observation is not None:
                 check_observation(task)
-            state = "WITHDRAWN" if stopping else receipt["prior_state"]
+            state = "WITHDRAWN" if stopping or terminal_withdrawal else receipt["prior_state"]
         _recheck(views)
         if command == "claim":
             claim_fields, receipt_fields = policy.claim_fields(root, target, view.sha256)
             operation = {"claim": {"previous_sha256": view.sha256, **claim_fields}}
-        elif state == "WITHDRAWN":
+        elif state == "WITHDRAWN" and not terminal_withdrawal:
             version = "previous_sha256" if "claim_basis_sha256" in task else "claimed_sha256"
             operation = {"confirm_uncreated": {version: receipt[version], "outcome": outcome}}
         elif "claim_basis_sha256" in task:
@@ -606,6 +635,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                                            "prior_state": receipt["prior_state"], "outcome": outcome}}
             if outcome == "created_unbound_terminal":
                 operation["release_claim"]["evidence_sha256"] = _sha(startup_recovery_sha)
+                if terminal_withdrawal:
+                    operation["release_claim"]["withdraw_after_terminal_review"] = True
         else:
             operation = {"set": {"state": state}}
         patch = {"tasks": {task["id"]: operation}}

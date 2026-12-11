@@ -88,18 +88,6 @@ def project_pool(root: Path) -> Path:
     return base / "projects" / records.digest(str(root).encode("utf-8"))
 
 
-@contextmanager
-def legacy_pools_directory(base: Path):
-    with ExitStack() as stack:
-        parent = stack.enter_context(records._scratch_base_directory(base))
-        require_private_directory(parent)
-        container = stack.enter_context(records._scratch_directory(base.parent))
-        require_private_directory(container)
-        pools = stack.enter_context(records._scratch_directory("task-pools", parent=parent))
-        require_private_directory(pools)
-        yield pools
-
-
 def read_private_bytes(path: Path) -> bytes | None:
     body = read_file(path)
     if body is not None:
@@ -125,20 +113,6 @@ def pm_pool_lock(slot: Path, *, blocking: bool = False, deadline: float | None =
                     raise
                 time.sleep(min(0.025, remaining))
         yield
-
-
-@contextmanager
-def locked_legacy_slot(file: Path, *, lock_deadline: float | None = None):
-    with ExitStack() as stack:
-        try:
-            pools = stack.enter_context(legacy_pools_directory(file.parent.parent.parent))
-            slot = stack.enter_context(records._scratch_directory(file.parent.name, parent=pools))
-            require_private_directory(slot)
-        except FileNotFoundError:
-            yield False
-            return
-        stack.enter_context(pm_pool_lock(file.parent, deadline=lock_deadline))
-        yield True
 
 
 @contextmanager

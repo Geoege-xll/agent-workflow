@@ -187,9 +187,11 @@ def settle_task(payload: dict, task: dict, value: Any, *, read: Callable, decode
     validate_task_source(pack)
     validate_task_source(payload)
     accepted = pack["task"]
-    # 首次create之前，已claim的完整接受包不可能知道宿主随后返回的ID；该包
-    # 原字节及SHA应一直保留。创建后单独bind的当前身份仍是唯一执行归属，若
-    # 接受包已经携带身份则必须同值，不能用“元数据可变”放过另一个实例。
+    if task.get("native_creation_host") == "codex":
+        if "claim_basis_sha256" in accepted and accepted["claim_basis_sha256"] != task.get("claim_basis_sha256"):
+            raise TaskGraphError("accepted Task Pack belongs to a different Codex claim")
+        if "agent_ref" not in accepted:
+            raise TaskGraphError("Codex settlement requires the Task Pack exported after binding")
     validate_identity(accepted)
     if (accepted.get("state") != "RUNNING"
             or ("agent_ref" in accepted and accepted["agent_ref"] != reference)

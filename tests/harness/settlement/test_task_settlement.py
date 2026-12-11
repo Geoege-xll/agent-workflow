@@ -501,11 +501,17 @@ class TaskSettlementTest(unittest.TestCase):
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
         environment.update(TMPDIR=str(self.root), PLUGIN_ROOT=str(installed))
-        native_session = "fixture-native-pm"
+        from uuid import uuid4
+        from tests.harness.dispatch.test_dispatch_admission import codex_user_role_fixture
+        from tests.harness.dispatch.test_host_events import codex_startup_fixture
+
+        native_session = str(uuid4())
         pm_id = "codex:" + native_session
         capacity = ("--configured-subagents", "1", "--configured-writers", "1", "--host-available-subagents", "1")
         graph_cli = plugin_helper(installed, project, "lib/task_graph_cli.py")
-        pool_cli = plugin_helper(installed, project, "lib/task_pool_cli.py")
+        account = self.root / "native-home"
+        roles = codex_user_role_fixture(installed, account / ".codex/agents")
+        pool_cli = plugin_helper(installed, project, "lib/task_pool_cli.py", codex_roles=roles, native_home=account)
         hook_config = json.loads((installed / "hooks/hooks.json").read_bytes())
         closeout = hook_config["hooks"]["Stop"][0]["hooks"][0]["command"]
 
@@ -517,7 +523,8 @@ class TaskSettlementTest(unittest.TestCase):
             return observed.stdout if code == 0 else observed.stderr
 
         def pool(command, *args, code=0):
-            return json.loads(run(pool_cli, command, "--root", project, "--pm-id", pm_id, *args, code=code))
+            entry = (command,) if isinstance(command, str) else command
+            return json.loads(run(pool_cli, *entry, "--root", project, "--pm-id", pm_id, *args, code=code))
 
         def sha():
             return records.digest(self.source.read_bytes())
@@ -542,13 +549,31 @@ class TaskSettlementTest(unittest.TestCase):
         pool("register", "--record", self.source, "--expect-sha256", sha())
         target = ("--record", self.source, "--request-id", initial["request_id"])
         claimed = pool("claim", *target, "--task-id", initial["id"], "--expect-sha256", sha(), *capacity)
-        receipt = self.root / "claim.json"
-        receipt.write_text(json.dumps(claimed), encoding="utf-8")
         self.accepted.unlink()
         run(graph_cli, "task", "--input", self.source, "--task-id", initial["id"],
             "--output", self.accepted, "--expect-sha256", "missing")
         self.assertEqual({}, hook())  # 只领取、未知原生创建结果，不触发结算。
-        pool("bind", "--receipt", receipt, "--host", reference["host"], "--agent-id", reference["agent_id"])
+        creation = (*target, "--task-id", initial["id"], "--claim-sha256", claimed["previous_sha256"])
+        waiting = pool(("host-event", "creation"), *creation)
+        name = waiting["native_arguments"]["task_name"]
+        reference = {"host": "codex", "agent_id": "/root/" + name}
+        folder = account / ".codex/sessions/2026/12/05"
+        folder.mkdir(parents=True)
+        parent = folder / f"rollout-2026-12-05T13-00-00-{native_session}.jsonl"
+        _, activity = codex_startup_fixture(folder, owner=native_session, workspace=project,
+            agent=reference["agent_id"], acknowledgment=waiting["startup_acknowledgment"], role=initial["role"])
+        args = {"task_name": name, "agent_type": initial["role"], "fork_turns": "none"}
+        rows = [{"type": "session_meta", "payload": {"cwd": str(project), "id": native_session}},
+                {"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                    "name": "spawn_agent", "call_id": "call_fixture", "arguments": json.dumps(args)}}, activity,
+                {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_fixture",
+                    "output": json.dumps({"task_name": reference["agent_id"]})}}]
+        parent.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        bound = pool(("host-event", "creation"), *creation, "--native-parent-log", parent, "--native-call-id", "call_fixture")
+        self.assertEqual(("bound", reference), (bound["status"], bound.get("agent_ref")), bound)
+        self.accepted = self.root / "bound-accepted.json"
+        run(graph_cli, "task", "--input", self.source, "--task-id", initial["id"],
+            "--output", self.accepted, "--expect-sha256", "missing")
         change = self.settlement_patch({**initial, "agent_ref": reference})
         waiting = pool("view", *capacity)["admission"]
         self.assertEqual(1, waiting["active_subagents"])

@@ -60,6 +60,8 @@ Omit `--known-fingerprint` on the first observation or when the previous complet
 
 For an unregistered request, uncertain ownership or no dedicated evidence location for this request, use the default full `view` to narrow the scope and locate the original. The default query writes no receipt. Observe again in response to an actual wait or new input. Retain real evidence from other commands under the [tool receipt rules](#tool-output-handoff).
 
+Task pool intake, observation and admission use the single durable project inventory. Request scratch can be removed after its required inputs are preserved. `pool recover` refreshes observations of originals already registered in the durable PM slot. Old temporary pool indexes stay outside the current task inventory.
+
 ## Recover a native host event
 
 Use `pool host-event creation|writer|qa` for one exact `--root`, `--pm-id`, `--record`,
@@ -312,6 +314,10 @@ appear as a final accepted batch candidate. A final PASS discovers current accep
 through `batch-reports`. Use the separate reporting, rework, dispatch and native closeout operations
 for any subsequent activity. A reported Writer rework operation uses the original reviewed Writer
 and affected path. The PM checks current authorization before proceeding.
+
+### Read-only release QA verification
+
+Run `lib/delivery/qa_handoff_cli.py verify-release --record <absolute-original-graph> --request-id <exact-release-request>` through the installed source-pack `helper --project <physical-review-root>`. Provide the frozen `{"repositories":[...]}` scope on stdin. The command checks the current final QA receipt and exact repository scope and returns `status`, `handoff_sha256` on success or `status`, `reason` on rejection. Rejection exits with code 2. The caller retains its own release authority and Git provenance checks.
 
 ### Writer to QA readiness
 

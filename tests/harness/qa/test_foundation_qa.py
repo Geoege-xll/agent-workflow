@@ -983,26 +983,57 @@ class FoundationQATest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unchanged independent"):
             records.publish(target, after, records.digest(before))
 
-    def test_foundation_receipt_after_legacy_scratch_is_removed(self):
+    def test_readonly_release_verification_requires_current_receipt_and_exact_git_scope(self):
+        from lib.harness.dispatch import task_pool
+
+        passed = self.passed_foundation()
+        final = self.start(self.update(passed, "feature", {"set": {"state": "BUILD_VERIFIED"}}))
+        _, handoff_value, refs = self.evidence(final, "release")
+        accepted = self.update(final, "qa", {"accept_request": refs})
+        scratch = Path(records.scratch_workspace(self.root, final["request_id"])["scratch_dir"])
+        graph = scratch / "release-graph.json"
+        graph.write_text(json.dumps(accepted))
+        graph_bytes = graph.read_bytes()
+        registered = task_pool.register(self.root, "codex:release-verification", str(graph),
+                                        records.digest(graph_bytes), None)
+        self.assertNotEqual(str(graph), registered["storage_path"])
+        frozen = handoff_value["review_method"]["scope_ref"]
+        proof = Path(refs["handoff"]["path"])
+        proof_bytes = proof.read_bytes()
+        entry = [sys.executable, "-B", str(REPO / "lib/delivery/qa_handoff_cli.py"), "verify-release",
+                 "--record", str(graph), "--request-id", final["request_id"]]
+
+        def verify(scope):
+            result = subprocess.run(entry, cwd=self.root, input=json.dumps(scope), capture_output=True, text=True)
+            self.assertEqual(graph_bytes, records.read_record(graph))
+            return result.returncode, json.loads(result.stdout)
+
+        self.assertEqual((0, {"status": "verified", "handoff_sha256": refs["handoff"]["sha256"]}), verify(frozen))
+        self.assertEqual(proof_bytes, proof.read_bytes())
+        shutil.rmtree(scratch)
+        self.assertFalse(graph.exists())
+        self.assertEqual((0, {"status": "verified", "handoff_sha256": refs["handoff"]["sha256"]}), verify(frozen))
+        different = copy.deepcopy(frozen)
+        different["repositories"][0]["head_revision"] = "f" * 40
+        self.assertEqual((2, {"status": "rejected", "reason": "release_scope_mismatch"}), verify(different))
+        proof.write_bytes(proof_bytes + b"\n")
+        self.assertEqual((2, {"status": "rejected", "reason": "release_receipt_not_current"}), verify(frozen))
+        self.assertEqual(proof_bytes + b"\n", proof.read_bytes())
+
+    def test_foundation_receipt_after_current_scratch_is_removed(self):
         from lib.harness.dispatch import task_pool
 
         started = self.start(self.source)
         before = json.dumps(started).encode()
         expected = records.digest(before)
         pm = "codex:foundation-recovery"
-        key = records.digest(pm.encode())
-        with tempfile.TemporaryDirectory(prefix="foundation-legacy-") as scratch, patch.object(tempfile, "tempdir", scratch):
+        with tempfile.TemporaryDirectory(prefix="foundation-scratch-") as scratch, patch.object(tempfile, "tempdir", scratch):
             folder = Path(records.scratch_workspace(self.root, started["request_id"])["scratch_dir"])
             logical = folder / "original.json"
             logical.write_bytes(before)
-            index = task_pool._legacy_index(self.root, key)
-            index.parent.parent.mkdir(mode=0o700)
-            index.parent.mkdir(mode=0o700)
-            entry = {**task_pool._snapshot(self.root, str(logical)).binding, "title": None}
-            task_pool._save(index, {**task_pool._index_scope(self.root, key), "records": {str(logical): entry}})
-            self.assertEqual("recovered", task_pool.recover(self.root, pm)["status"])
+            registered = task_pool.register(self.root, pm, str(logical), expected, None)
+            self.assertNotEqual(str(logical), registered["storage_path"])
             shutil.rmtree(folder)
-            index.unlink()
         self.assertFalse(logical.exists())
 
         _, _, sources = self.evidence(started)

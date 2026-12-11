@@ -20,6 +20,8 @@ RECORD_FIELDS = CLAIM_FIELDS | {"withdrawal", "task_revision", "revision_source"
                                 "revision_history", "revision_change_sha256",
                                 "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
 STARTUP_RECOVERY_PREFIX = "Codex startup recovery receipt: "
+ROLE_RECOVERY_PREFIX = "Codex role startup recovery receipt: "
+RECOVERY_PREFIXES = (STARTUP_RECOVERY_PREFIX, ROLE_RECOVERY_PREFIX)
 
 
 def _fields(value, names, label):
@@ -74,29 +76,29 @@ def _validate_creation_host(host):
 def _startup_markers(values):
     if not isinstance(values, list):
         return []
-    return [item for item in values if isinstance(item, str) and item.startswith(STARTUP_RECOVERY_PREFIX)]
+    return [item for item in values if isinstance(item, str) and item.startswith(RECOVERY_PREFIXES)]
 
 
 def startup_recovery_history(task):
     """识别原件内可由既有 schema 2 包读取的正式恢复引用；不将普通验收文案当作证据。"""
     history, seen = [], set()
     for marker in _startup_markers(task.get("acceptance_evidence")):
+        prefix = STARTUP_RECOVERY_PREFIX if task.get("task_type") == "writer" else ROLE_RECOVERY_PREFIX
         try:
-            item = json.loads(marker[len(STARTUP_RECOVERY_PREFIX):])
+            item = json.loads(marker.removeprefix(prefix))
         except json.JSONDecodeError as exc:
             raise TaskGraphError("invalid Codex startup recovery evidence") from exc
         _fields(item, {"claim_sha256", "evidence_sha256"}, "startup recovery history entry")
         if (any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in item.values())
-                or item["claim_sha256"] in seen or marker != _startup_marker(item)
-                or task.get("task_type") != "writer"):
+                or item["claim_sha256"] in seen or marker != _startup_marker(item, prefix)):
             raise TaskGraphError("invalid or duplicate Codex startup recovery evidence")
         seen.add(item["claim_sha256"])
         history.append(item)
     return history
 
 
-def _startup_marker(item):
-    return STARTUP_RECOVERY_PREFIX + json.dumps(item, sort_keys=True, separators=(",", ":"))
+def _startup_marker(item, prefix=STARTUP_RECOVERY_PREFIX):
+    return prefix + json.dumps(item, sort_keys=True, separators=(",", ":"))
 
 
 def _protect_startup_history(task, fields, additions=None):
@@ -155,6 +157,13 @@ def validate_intent(task):
                 raise TaskGraphError("stop confirmation must finish withdrawal")
             if "agent_ref" in task:
                 _confirmed_stop(task, withdrawal["confirmation"])
+            elif isinstance(withdrawal["confirmation"], dict) and withdrawal["confirmation"].get("outcome") == "created_unbound_terminal":
+                confirmation = withdrawal["confirmation"]
+                _fields(confirmation, {"outcome", "previous_sha256", "evidence_sha256"}, "terminal withdrawal")
+                if (task.get("native_creation_host") != "codex" or task.get("agent_retired")
+                        or task.get("claim_basis_sha256") != confirmation["previous_sha256"]
+                        or {"claim_sha256": confirmation["previous_sha256"], "evidence_sha256": confirmation["evidence_sha256"]} not in history):
+                    raise TaskGraphError("terminal withdrawal requires archived original Codex claim evidence")
             else:
                 _confirmed_uncreated(task, withdrawal["confirmation"])
         elif task["state"] == "WITHDRAWN" and (prior not in PENDING | {"FAILED"} or "agent_ref" in task):
@@ -295,24 +304,33 @@ def apply_control(task, name, value, *, record_sha):
         return
     if name == "release_claim":
         startup = isinstance(value, dict) and value.get("outcome") == "created_unbound_terminal"
-        _fields(value, {"previous_sha256", "outcome", "prior_state"} | ({"evidence_sha256"} if startup else set()),
-                "release_claim")
-        if (state != "RUNNING" or value["prior_state"] != task.get("claim_prior_state")
+        manual = startup and "withdraw_after_terminal_review" in value
+        _fields(value, {"previous_sha256", "outcome", "prior_state"} | ({"evidence_sha256"} if startup else set())
+                | ({"withdraw_after_terminal_review"} if manual else set()), "release_claim")
+        if (manual and value["withdraw_after_terminal_review"] is not True
+                or state not in ({"RUNNING", "STOP_REQUESTED"} if manual else {"RUNNING"})
+                or value["prior_state"] != task.get("claim_prior_state")
                 or task.get("agent_retired") or "claim_basis_sha256" not in task):
             raise TaskGraphError("release_claim requires the original unbound RUNNING claim")
         if startup:
             # 使用既有受池保护的 release_claim 原子操作；仅这条路径保留真实已创建的历史，
             # 绝不将它标记为 definitely_not_created 或授予旧实例业务绑定。
             proof = value["evidence_sha256"]
-            if (task.get("native_creation_host") != "codex" or task.get("task_type") != "writer"
+            if (task.get("native_creation_host") != "codex"
                     or task.get("agent_ref") or value["previous_sha256"] != task["claim_basis_sha256"]
                     or not isinstance(proof, str) or not re.fullmatch(r"[0-9a-f]{64}", proof)):
-                raise TaskGraphError("startup recovery requires the original unbound Codex Writer claim")
+                raise TaskGraphError("startup recovery requires the original unbound Codex claim")
             task.setdefault("acceptance_evidence", []).append(_startup_marker(
-                {"claim_sha256": value["previous_sha256"], "evidence_sha256": proof}))
+                {"claim_sha256": value["previous_sha256"], "evidence_sha256": proof},
+                STARTUP_RECOVERY_PREFIX if task["task_type"] == "writer" else ROLE_RECOVERY_PREFIX))
         else:
             _confirmed_uncreated(task, {key: value[key] for key in ("previous_sha256", "outcome")})
-        task["state"] = value["prior_state"]
+        if manual:
+            withdrawal = task.setdefault("withdrawal", {"prior_state": state, "reason": "Original PM reviewed native terminal startup"})
+            withdrawal["confirmation"] = {key: value[key] for key in ("outcome", "previous_sha256", "evidence_sha256")}
+            task["state"] = "WITHDRAWN"
+        else:
+            task["state"] = value["prior_state"]
         return
     if name in {"confirm_stop", "confirm_uncreated"}:
         if state != "STOP_REQUESTED":
@@ -494,5 +512,5 @@ def handoff_task(task):
     result = {key: value for key, value in task.items() if key not in omitted}
     if _startup_markers(task.get("acceptance_evidence")):
         result["acceptance_evidence"] = [item for item in task["acceptance_evidence"]
-                                         if not isinstance(item, str) or not item.startswith(STARTUP_RECOVERY_PREFIX)]
+                                         if not isinstance(item, str) or not item.startswith(RECOVERY_PREFIXES)]
     return result

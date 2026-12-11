@@ -187,13 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     codex = sub.add_parser("codex-role-preflight", parents=[common], help="领取前比对已观察到的 Codex 角色定义")
     codex.add_argument("--role", choices=sorted(ROLE_SKILLS), required=True)
     codex.add_argument("--definition", type=Path, required=True)
-    recover = sub.add_parser("recover", parents=[common], help="核对并持久恢复原登记，不领取任务")
-    recovery_mode = recover.add_mutually_exclusive_group()
-    recovery_mode.add_argument("--receipt", type=Path, help="核对仍在途的原领取回执；Codex 和 Claude 需已在原 PM 槽留存")
-    recovery_mode.add_argument("--legacy-empty-preview", action="store_true", help="只读核对一处遗留空槽")
-    recovery_mode.add_argument("--legacy-empty-confirm", metavar="PREVIEW_SHA256", help="按预览指纹移动同一空槽")
-    recover.add_argument("--legacy-empty-slot", metavar="SLOT_SHA256", help="错误中列出的一处遗留 PM 槽目录名")
-    recover.add_argument("--restore", action="store_true", help="将已隔离的空槽移回原位置")
+    sub.add_parser("recover", parents=[common], help="重新核对当前持久池的登记，不领取任务")
     replay = sub.add_parser("claim-receipt", parents=[common], help="取回尚未绑定的原领取回执")
     _target_args(replay)
     reg = sub.add_parser("register", parents=[common], help="登记一份原图或 Light 单包；可用最新 SHA 显式扩员")
@@ -236,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     resume.add_argument("--request-id", help="只观察此确切请求 ID")
     resume.add_argument("--known-fingerprint", help="同范围上次完整恢复视图的 SHA-256")
     diagnostics = sub.add_parser("recovery-diagnostics", parents=[common], help="只读诊断各 PM 已登记原件及占用边界")
-    diagnostics.add_argument("--all-pms", action="store_true", help="同时读取项目其它 PM 的登记，不迁移旧槽")
+    diagnostics.add_argument("--all-pms", action="store_true", help="同时读取项目其它 PM 的持久登记")
     intake = sub.add_parser("record-intake", parents=[common], help="登记 PM 已明确处置的原生消息引用")
     _target_args(intake)
     intake.add_argument("--expect-sha256", required=True)
@@ -283,8 +277,12 @@ def main(argv: list[str] | None = None) -> int:
     creation_outcome.add_argument("--definitely-not-created", action="store_true",
                                   help="the original native call definitively created no child")
     creation_outcome.add_argument("--recover-invalid-startup", action="store_true",
-                                  help="recover a uniquely created, unbound Codex Writer with verified terminal failed startup")
-    creation.add_argument("--expect-sha256", help="exact current original CAS for invalid startup recovery")
+                                  help="recover an unbound Codex startup with verified terminal evidence and the original claim")
+    creation_outcome.add_argument("--settle-terminal-startup", type=Path, metavar="IMPACT_REVIEW",
+                                  help="preview a manual terminal withdrawal after reviewing the exact child log")
+    creation.add_argument("--impact-sha256", help="SHA256 of the original PM's impact review")
+    creation.add_argument("--confirm-terminal-sha256", help="exact digest returned by the manual settlement preview")
+    creation.add_argument("--expect-sha256", help="exact current original CAS for invalid startup disposition")
     _capacity_args(creation)
     _result_args(event_sub.add_parser("writer", parents=[event_common]), WRITER_EVIDENCE, capacity=True)
     _result_args(event_sub.add_parser("qa", parents=[event_common]), ("task-pack", "handoff"))
@@ -364,16 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             result = task_pool.record_intake(root, args.pm_id, _target(args), args.expect_sha256,
                                              message=args.message, disposition=args.disposition)
         elif args.command == "recover":
-            empty_mode = args.legacy_empty_preview or args.legacy_empty_confirm is not None
-            if empty_mode != (args.legacy_empty_slot is not None) or (args.restore and not empty_mode):
-                raise TaskGraphError("legacy empty slot recovery requires --legacy-empty-slot and "
-                                     "exactly one of --legacy-empty-preview or --legacy-empty-confirm")
-            if empty_mode:
-                result = task_pool.recover_legacy_empty(root, args.pm_id, args.legacy_empty_slot,
-                                                        expected=args.legacy_empty_confirm, restore=args.restore)
-            else:
-                receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
-                result = task_pool.recover(root, args.pm_id, receipt, installed=packaged_host())
+            result = task_pool.recover(root, args.pm_id)
         elif args.command == "claim-receipt":
             result = task_pool.claim_receipt(root, args.pm_id, _target(args))
         elif args.command == "register":
@@ -417,6 +406,9 @@ def main(argv: list[str] | None = None) -> int:
                                native_call_id=args.native_call_id)
                 if args.recover_invalid_startup or args.expect_sha256 is not None:
                     options.update(recover_invalid_startup=args.recover_invalid_startup, expected=args.expect_sha256)
+                if args.settle_terminal_startup is not None or args.impact_sha256 is not None or args.confirm_terminal_sha256 is not None:
+                    options.update(impact=args.settle_terminal_startup, impact_sha=args.impact_sha256,
+                                   confirm=args.confirm_terminal_sha256)
             else:
                 fields = WRITER_EVIDENCE if args.event == "writer" else QA_EVIDENCE
                 options = {"expected": args.expect_sha256, **_result_evidence(args, fields)}
