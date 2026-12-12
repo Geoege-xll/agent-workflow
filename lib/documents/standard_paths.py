@@ -16,13 +16,11 @@ BUILTIN_STANDARD_SOURCES = {
     "platforms/shared/skills/xy-ui-design/references/foundations-rules.md": "design",
     "platforms/shared/skills/xy-ui-design/references/components-rules.md": "design",
 }
-BUILTIN_INSTALL_PREFIX = ".agent-workflow/"
 
 
 def builtin_source_path(path: str) -> str | None:
-    """把两种精确权威路径归一到源包键；大小写、重复前缀及路径别名均不接受。"""
-    relative = path[len(BUILTIN_INSTALL_PREFIX):] if path.startswith(BUILTIN_INSTALL_PREFIX) else path
-    return relative if relative in BUILTIN_STANDARD_SOURCES else None
+    """只识别清单原样路径，拒绝历史安装别名。"""
+    return path if path in BUILTIN_STANDARD_SOURCES else None
 
 
 def source_domain(path: str, root: str) -> str | None:

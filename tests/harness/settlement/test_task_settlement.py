@@ -486,6 +486,73 @@ class TaskSettlementTest(unittest.TestCase):
         self.assertEqual(0, admitted["active_subagents"])
         self.assertEqual(["next"], [candidate["task_id"] for candidate in admitted["candidates"]])
 
+    def test_full_resume_after_writer_acceptance_stops_at_the_current_scope(self):
+        from tests.harness.dispatch.test_writer_qa_handoff import WriterQAHandoffTest
+
+        fixture = WriterQAHandoffTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start()
+        self.assertEqual("qa_scope_required", fixture.advance(codex_rollout=fixture.rollout(), scope=None)["qa"]["reason"])
+        before = task_pool.resume_view(fixture.root, fixture.pm)
+        checkpoint, = before["qa_checkpoints"]
+        self.assertEqual(("qa_scope_required", "provide_exact_review_scope", []),
+                         (checkpoint["phase"], checkpoint["next_action"], checkpoint["pending_writer_ids"]))
+        self.assertEqual("build_verified", checkpoint["writers"][0]["phase"])
+        self.assertEqual([], before["accepted"])
+        self.assertEqual("ready", fixture.advance()["qa"]["status"])
+        after = task_pool.resume_view(fixture.root, fixture.pm, known_fingerprint=before["observation_sha256"])
+        self.assertEqual("qa_dispatch_pending", after["qa_checkpoints"][0]["phase"])
+        self.assertEqual([], after["accepted"])
+        self.assertIn("resume-view", task_pool.qa_reminder(fixture.root, fixture.pm))
+
+    def test_full_resume_uses_the_matching_independent_receipt_and_original_reviewer(self):
+        from tests.harness.dispatch.test_qa_settlement import QASettlementTest
+
+        for verdict in ("PASS", "FAIL"):
+            with self.subTest(verdict=verdict):
+                fixture = QASettlementTest()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                fixture.start()
+                proof = fixture.proof("review", fail=verdict == "FAIL")
+                path = fixture.rollout(fixture.text(proof, verdict=verdict))
+                # 即使原生结果在磁盘上，未走原件收件也不得自行推断通过。
+                before = task_pool.resume_view(fixture.root, fixture.pm)
+                item, = before["qa_checkpoints"]
+                self.assertEqual("qa_receipt_pending", item["phase"])
+                self.assertEqual([], before["accepted"])
+                self.assertEqual("settled", fixture.settle(proof, codex_rollout=path)["status"])
+                result = task_pool.resume_view(fixture.root, fixture.pm)
+                checkpoint, = result["qa_checkpoints"]
+                self.assertEqual(fixture.agent, checkpoint["agent_ref"]["agent_id"])
+                if verdict == "FAIL":
+                    self.assertEqual("qa_failed", checkpoint["phase"])
+                    self.assertEqual([], result["accepted"])
+                    self.assertIn("resume-view", task_pool.qa_reminder(fixture.root, fixture.pm))
+                    continue
+                self.assertEqual("qa_passed", checkpoint["phase"])
+                self.assertEqual(proof["handoff"], checkpoint["evidence"])
+                self.assertEqual("", task_pool.qa_reminder(fixture.root, fixture.pm))
+                (fixture.root / "src/foundation.py").write_text("outside the reviewed scope\n")
+                revised = task_pool.resume_view(fixture.root, fixture.pm)
+                self.assertEqual("qa_receipt_invalid", revised["qa_checkpoints"][0]["phase"])
+                self.assertEqual([], revised["accepted"])
+                # 恢复原文件后，另一份同请求 Writer 原件仍不能借用先前批次的验收。
+                (fixture.root / "src/foundation.py").write_bytes(b"foundation-v1")
+                self.assertEqual("", task_pool.qa_reminder(fixture.root, fixture.pm))
+                extra = graph()
+                extra.update(request_id=fixture.target["request_id"], active_paths=[], active_semantic_locks=[])
+                extra["tasks"][0].update(request_id=extra["request_id"], state="BUILD_VERIFIED",
+                                          agent_ref={"host": "codex", "agent_id": "/root/addition"})
+                additional = fixture.root / "additional.json"
+                ref = fixture.write(additional, extra)
+                task_pool.register(fixture.root, fixture.pm, str(additional), ref["sha256"], None)
+                unreviewed = task_pool.resume_view(fixture.root, fixture.pm)
+                self.assertEqual([], unreviewed["accepted"])
+                self.assertEqual("qa_receipt_invalid", unreviewed["qa_checkpoints"][0]["phase"])
+                self.assertIn("resume-view", task_pool.qa_reminder(fixture.root, fixture.pm))
+
     def test_real_plugin_hook_retains_occupancy_until_existing_settle_releases_it(self):
         """实际包内 Hook 和正式任务池入口；用明确夹具代表宿主事件和证据。"""
         project = self.root / "project"
@@ -506,6 +573,7 @@ class TaskSettlementTest(unittest.TestCase):
         from tests.harness.dispatch.test_host_events import codex_startup_fixture
 
         native_session = str(uuid4())
+        environment["CODEX_THREAD_ID"] = native_session
         pm_id = "codex:" + native_session
         capacity = ("--configured-subagents", "1", "--configured-writers", "1", "--host-available-subagents", "1")
         graph_cli = plugin_helper(installed, project, "lib/task_graph_cli.py")
@@ -516,15 +584,17 @@ class TaskSettlementTest(unittest.TestCase):
         closeout = hook_config["hooks"]["Stop"][0]["hooks"][0]["command"]
 
         def run(command, *args, payload=None, code=0, cwd=project):
+            if payload is not None and not isinstance(payload, str):
+                payload = json.dumps(payload)
             observed = subprocess.run([*command, *map(str, args)], cwd=cwd, env=environment,
-                                      input=json.dumps(payload) if payload is not None else None,
-                                      text=True, capture_output=True, timeout=60)
+                                      input=payload, text=True, capture_output=True, timeout=60)
             self.assertEqual(code, observed.returncode, observed.stdout + observed.stderr)
             return observed.stdout if code == 0 else observed.stderr
 
-        def pool(command, *args, code=0):
+        def pool(command, *args, payload=None, code=0):
             entry = (command,) if isinstance(command, str) else command
-            return json.loads(run(pool_cli, *entry, "--root", project, "--pm-id", pm_id, *args, code=code))
+            return json.loads(run(pool_cli, *entry, "--root", project, "--pm-id", pm_id, *args,
+                                  payload=payload, code=code))
 
         def sha():
             return records.digest(self.source.read_bytes())
@@ -550,8 +620,6 @@ class TaskSettlementTest(unittest.TestCase):
         target = ("--record", self.source, "--request-id", initial["request_id"])
         claimed = pool("claim", *target, "--task-id", initial["id"], "--expect-sha256", sha(), *capacity)
         self.accepted.unlink()
-        run(graph_cli, "task", "--input", self.source, "--task-id", initial["id"],
-            "--output", self.accepted, "--expect-sha256", "missing")
         self.assertEqual({}, hook())  # 只领取、未知原生创建结果，不触发结算。
         creation = (*target, "--task-id", initial["id"], "--claim-sha256", claimed["previous_sha256"])
         waiting = pool(("host-event", "creation"), *creation)
@@ -570,11 +638,8 @@ class TaskSettlementTest(unittest.TestCase):
                     "output": json.dumps({"task_name": reference["agent_id"]})}}]
         parent.write_text("".join(json.dumps(row) + "\n" for row in rows))
         bound = pool(("host-event", "creation"), *creation, "--native-parent-log", parent, "--native-call-id", "call_fixture")
-        self.assertEqual(("bound", reference), (bound["status"], bound.get("agent_ref")), bound)
-        self.accepted = self.root / "bound-accepted.json"
-        run(graph_cli, "task", "--input", self.source, "--task-id", initial["id"],
-            "--output", self.accepted, "--expect-sha256", "missing")
-        change = self.settlement_patch({**initial, "agent_ref": reference})
+        self.assertEqual(("bound", reference), (bound["status"], bound.get("agent_ref")))
+        self.assertIn("delivery_credential", bound.keys())
         waiting = pool("view", *capacity)["admission"]
         self.assertEqual(1, waiting["active_subagents"])
         self.assertEqual([], waiting["candidates"])
@@ -607,8 +672,25 @@ class TaskSettlementTest(unittest.TestCase):
         self.assertFalse(self.source.exists())
         displaced.rename(self.source)
 
+        # 绑定只签发凭据。PM 无权代领，即使已有完成证据，原实例取包前仍须保持占用。
+        ids = ("--request-id", initial["request_id"], "--task-id", initial["id"])
+        evidence = ("--completion", self.evidence, "--result", self.evidence, "--check", "0", self.evidence)
+        read = ("task-read", *ids, "--agent-id", reference["agent_id"])
+        credential = bound["delivery_credential"] + "\n"
+        pool(*read, payload=credential, code=2)
+        blocked = pool("settle-result", *ids, *evidence, code=2)
+        self.assertEqual(("blocked", True, "RUNNING"), (blocked["status"], blocked["active"], blocked["state"]))
+        self.assertEqual(before, self.source.read_bytes())
+        with patch.dict(environment, CODEX_THREAD_ID=activity["payload"]["item"]["agent_thread_id"]):
+            delivered = pool(*read, payload=credential)
+        self.assertEqual("verified", delivered["status"])
+        accepted = delivered["task_pack"]
+        self.assertEqual(reference, accepted["task"]["agent_ref"])
+
+        # 只在独立副本中注入失效字段，验证旧补丁入口不能绕过校验。正式验收使用池内交付原件。
+        self.accepted.write_text(json.dumps(accepted), encoding="utf-8")
         accepted_bytes = self.accepted.read_bytes()
-        accepted = json.loads(accepted_bytes)
+        change = self.settlement_patch(accepted["task"])
         accepted["runtime_binding"] = {"unexpected": "old central record"}
         self.accepted.write_text(json.dumps(accepted), encoding="utf-8")
         rejected_change = copy.deepcopy(change)
@@ -621,7 +703,14 @@ class TaskSettlementTest(unittest.TestCase):
         self.assertIn("runtime_binding", run(graph_cli, *settle, payload=rejected_change, code=2))
         self.assertEqual(before, self.source.read_bytes())
         self.accepted.write_bytes(accepted_bytes)
-        self.assertTrue(json.loads(run(graph_cli, *settle, payload=change))["updated"])
+        preview = pool("settle-result", *ids, *evidence)
+        self.assertEqual(("preview", True), (preview["status"], preview["active"]))
+        self.assertEqual(delivered["pack_sha256"], preview["task_pack"]["sha256"])
+        self.assertTrue({"--export-receipt", "--task-pack", "--task-pack-sha256"}.isdisjoint(preview["submit_args"]))
+        self.assertEqual(before, self.source.read_bytes())
+        published = pool("settle-result", *ids, "--accept-preview", payload=preview)
+        self.assertEqual(("settled", False, sha()),
+                         (published["status"], published["active"], published["record_sha256"]))
         self.assertEqual("RESULT_VERIFIED", records.decode(self.source.read_bytes())["tasks"][0]["state"])
         self.assertEqual({}, hook())  # 当前任务结算后，迟到 Stop 不触发再次结算。
         settled = self.source.read_bytes()

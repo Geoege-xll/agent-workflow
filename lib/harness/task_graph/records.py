@@ -252,8 +252,11 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
         recheck_visual_publication(before, body, root)
         if root is not None and task_update and before is not None:
             from lib.harness.dispatch.task_pool import preserve_receipts
+            from lib.harness.dispatch.writer_to_qa import verify_publication
 
-            preserve_receipts(root, logical, decode(body), decode(before))
+            previous, current = decode(before), decode(body)
+            verify_publication(root, logical, previous, current, actual, digest(body))
+            preserve_receipts(root, logical, current, previous)
             if historical_fail is not None:
                 from lib.harness.dispatch.pool_records import is_temporary_original, preserve_original
                 from lib.harness.qa.foundation import historical_fail_references
@@ -341,12 +344,10 @@ def document_digest(root: Path, relative: str) -> str:
     外部 core_root 获得读取权限。项目索引、专项叶及其他文档仍使用 file_digest。
     """
     validate_task_source({}, root=root)
-    if builtin_source_path(relative) is not None:
-        if PLUGIN_ENV in os.environ:
-            return digest(read_builtin_source(relative))
-        if relative.startswith(".agent-workflow/"):
-            raise TaskGraphError("historical builtin aliases require a verified plugin source")
-
+    if relative.startswith(".agent-workflow/"):
+        raise TaskGraphError("obsolete .agent-workflow document source")
+    if builtin_source_path(relative) is not None and PLUGIN_ENV in os.environ:
+        return digest(read_builtin_source(relative))
     return file_digest(root, relative)
 
 

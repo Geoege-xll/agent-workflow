@@ -15,6 +15,7 @@ from lib.delivery import writer_native_receipts as native
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.admission import select_candidates
 from lib.harness.dispatch.continuation import active, validate_reference
+from lib.harness.dispatch.native_evidence import ParentAdvanced, ParentRollouts
 from lib.harness.settlement.closeout import closeout_host
 from lib.harness.task_graph import records, shared_solution_records
 from lib.harness.task_graph.model import TaskGraphError
@@ -46,9 +47,22 @@ def _dispatch_marker(root, pm_id, receipt, task):
 def _codex_launch_fields(alias, marker, native_arguments=None):
     # 当前别名用短横线，历史记录还可能含点号。Codex 原生名称只接受小写字母、数字和下划线。
     name = alias.replace("-", "_").replace(".", "_")
-    return {"native_arguments": {**(native_arguments or {}), "task_name": name},
+    acknowledgment = f"## Native startup\nCodex startup claim: {marker}"
+    # 整条启动指令随 spawn 一次投递。绑定前不发送任务包，也不需要再发一条消息解释如何回复。
+    message = ("Return exactly the following two lines as your entire first final answer. "
+               "No tools, commentary or other action. Wait for durable binding.\n" + acknowledgment)
+    return {"native_arguments": {**(native_arguments or {}), "task_name": name, "message": message},
             "fallback_task_name": f"{name}_{marker}",
-            "startup_acknowledgment": f"## Native startup\nCodex startup claim: {marker}"}
+            "startup_acknowledgment": acknowledgment}
+
+
+class _ExtraStartupMessage(TaskGraphError):
+    """已创建但违反单次投递约定，禁止重发、首绑和自动释放。"""
+
+    def __init__(self):
+        super().__init__("Codex startup has an extra MESSAGE or parent interaction before binding. "
+                         "Keep the claim, do not resend. Only the original PM may review "
+                         "--settle-terminal-startup after verified completion.")
 
 
 def _native_events(path, project, *, source="parent", limit=2, stop_after=None, max_bytes=native.MAX_ROLLOUT):
@@ -124,8 +138,9 @@ def _codex_event(root, owner, marker, call_id, primary, fallback, number, row):
         return None
     if row.get("type") == "event_msg" and item.get("type") == "item_completed":
         activity = item.get("item")
-        if isinstance(activity, dict) and (activity.get("type"), activity.get("kind"), activity.get("id")) == (
-                "SubAgentActivity", "started", call_id):
+        if isinstance(activity, dict) and (activity.get("type"), activity.get("id")) == ("SubAgentActivity", call_id):
+            if activity.get("kind") != "started":
+                raise TaskGraphError("ambiguous native activity for the original Codex call")
             return {"kind": "activity", "owner": item.get("thread_id"), "path": activity.get("agent_path"),
                     "thread": activity.get("agent_thread_id"), "timestamp": row.get("timestamp")}
     if row.get("type") != "response_item":
@@ -134,14 +149,14 @@ def _codex_event(root, owner, marker, call_id, primary, fallback, number, row):
         arguments = item.get("arguments")
         args = records.decode(arguments.encode("utf-8")) if isinstance(arguments, str) else None
         name = args.get("task_name") if isinstance(args, dict) else None
-        # 历史名称和占用时的备用名称直接携带标记。短名称的领取证明来自配对子线程的首次答复。
+        # 同标记的第二次调用始终冲突，包括裸标记。原调用只认职责短名或本次完整备用名。
         matches_claim = isinstance(name, str) and (name == marker or name.endswith("_" + marker))
         if matches_claim and item.get("call_id") != call_id:
-            raise TaskGraphError("more than one Codex creation call names the current claim")
+            raise TaskGraphError("more than one Codex creation call names the current claim (another creation)")
         if item.get("call_id") == call_id:
             if (not matches_claim and name != primary) or args.get("fork_turns") != "none":
                 raise TaskGraphError("Codex creation call does not match this claim marker and fresh role")
-            if name not in (marker, primary, fallback):
+            if name not in (primary, fallback):
                 raise TaskGraphError("Codex creation call used a task name outside the original claim's dispatch name")
             selector = args.get("agent_type")
             return {"kind": "call", "task_name": name,
@@ -149,6 +164,8 @@ def _codex_event(root, owner, marker, call_id, primary, fallback, number, row):
                     "options": {name: args[name] for name in ("model", "reasoning_effort") if args.get(name) is not None}}
     if item.get("type") == "function_call_output" and item.get("call_id") == call_id:
         return {"kind": "result", "output": item.get("output")}
+    if item.get("call_id") == call_id:
+        raise TaskGraphError("ambiguous Codex creation call ID")
     return None
 
 
@@ -272,11 +289,20 @@ def _codex_startup_event(root, owner, role, path, thread, expected, number, row,
                 raise TaskGraphError("Codex startup configuration must contain only a native reasoning effort")
             return ("configuration", reasoning["effort"])
         if kind == "agent_message":
-            header = f"Message Type: NEW_TASK\nTask name: {path}\nSender: /root\nPayload:\n"
+            suffix = f"\nTask name: {path}\nSender: /root\nPayload:\n"
             content = item.get("content")
             if (item.get("author") != "/root" or item.get("recipient") != path
-                    or not isinstance(content, list) or len(content) < 2
-                    or content[0] != {"type": "input_text", "text": header}):
+                    or not isinstance(content, list) or len(content) < 2):
+                raise TaskGraphError("Codex startup delivery does not match the original PM and child")
+            if content[0] == {"type": "input_text", "text": "Message Type: MESSAGE" + suffix}:
+                # 密文不可与父调用明文比较。核销另核对父调用、实际子线程、活动和空结果。
+                body = content[1]
+                if (len(content) != 2 or not isinstance(body, dict) or set(body) != {"type", "encrypted_content"}
+                        or body["type"] != "encrypted_content" or not isinstance(body["encrypted_content"], str)
+                        or not body["encrypted_content"].strip()):
+                    raise TaskGraphError("Codex startup MESSAGE lacks its original native payload")
+                return ("message", None)
+            if content[0] != {"type": "input_text", "text": "Message Type: NEW_TASK" + suffix}:
                 raise TaskGraphError("Codex startup delivery does not match the original PM and child")
             return ("delivery", None)
         if not reviewed_terminal and isinstance(kind, str) and kind.endswith(("_call", "_call_output")):
@@ -312,8 +338,7 @@ def _codex_inherited_app_result(row):
     return result_id, records.digest(json.dumps(item, sort_keys=True, ensure_ascii=False).encode("utf-8"))
 
 
-def _verify_codex_inherited_results(root, owner, parent, call_id, call_sha, inherited, *, parents=None):
-    parents = _codex_parent_rollouts(owner, parent) if parents is None else parents
+def _verify_codex_inherited_results(root, owner, parent, call_id, call_sha, inherited, *, parents):
 
     def segment_events(path):
         before_call = True
@@ -334,7 +359,7 @@ def _verify_codex_inherited_results(root, owner, parent, call_id, call_sha, inhe
                 return ("receipt", (receipt, timestamp))
             return None
 
-        return _native_events(path, project, limit=len(inherited) + 1, max_bytes=STARTUP_PARENT_BYTES)
+        return parents.events(path, project, limit=len(inherited) + 1)
 
     def native_time(value):
         try:
@@ -345,9 +370,7 @@ def _verify_codex_inherited_results(root, owner, parent, call_id, call_sha, inhe
         except (TypeError, ValueError, OverflowError) as exc:
             raise TaskGraphError("Codex cross-segment startup requires native timestamps") from exc
 
-    events = [(path, kind, value, sha) for path in parents for (kind, value), sha in segment_events(path)]
-    if parents != _codex_parent_rollouts(owner, parent):
-        raise native.NativeResultPending("original PM segments changed while checking startup context")
+    events = [(path, kind, value, sha) for path in parents.paths for (kind, value), sha in segment_events(path)]
     calls = [(path, time, sha) for path, kind, time, sha in events if kind == "call"]
     if len(calls) > 1:
         raise TaskGraphError("Codex startup has more than one original parent call across segments")
@@ -369,7 +392,8 @@ def _verify_codex_inherited_results(root, owner, parent, call_id, call_sha, inhe
     return [matched[result_id] for result_id in inherited]
 
 
-def _codex_startup(root, execution_root, owner, role, agent, activity, expected, *, parent, call_id, call_sha, require_ack, bound_replay=False, recovering=False):
+def _codex_startup(root, execution_root, owner, role, agent, activity, expected, *, parents, parent, call_id, call_sha,
+                   require_ack, bound_replay=False, recovering=False, reviewed_message_sha=None):
     thread = activity["thread"]
     if (activity["owner"] != owner or activity["path"] != agent or thread == owner
             or not isinstance(thread, str) or not re.fullmatch(native.CODEX_THREAD_ID, thread)):
@@ -391,6 +415,8 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
             _record_startup_final(row, finals)
         event = _codex_startup_event(execution_root, owner, role, agent, thread, expected, number, row,
                                      require_ack=strict, recovering=recovering)
+        if event is not None and event[0] == "message" and reviewed_message_sha is None:
+            raise _ExtraStartupMessage()
         if event is not None and event[0] == "start":
             started = True
         return event
@@ -398,12 +424,16 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
     # A bound worker may already be executing a later authorized turn. Verify its
     # original handshake again, up to and including native completion.
     stop = (lambda event: event[0] == "complete") if bound_replay else None
-    events = _native_events(path, project, source="child", limit=1024 if recovering else 5, stop_after=stop)
+    limit = 6 if reviewed_message_sha is not None else 5
+    events = _native_events(path, project, source="child", limit=1024 if recovering else limit, stop_after=stop)
     order = ("start", "delivery", "final", "complete")
     handshake = []
     commentary = False
     configuration = None
     for event, sha in events:
+        if event[0] == "message" and len(handshake) == 2 and sha == reviewed_message_sha:
+            reviewed_message_sha = None
+            continue
         if event[0] == "commentary" and len(handshake) == 2:
             commentary = True
             continue
@@ -415,6 +445,8 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
         if len(handshake) >= len(order) or event[0] != order[len(handshake)]:
             raise TaskGraphError("Codex startup requires one ordered first turn and one original delivery")
         handshake.append((event, sha))
+    if reviewed_message_sha is not None:
+        raise TaskGraphError("reviewed Codex startup MESSAGE changed during observation")
     if len(handshake) != len(order):
         raise native.NativeResultPending("await the Codex child's first completed startup acknowledgment")
     (start, _), (_, delivery_sha), (_, final_sha), (complete, completion_sha) = handshake
@@ -432,7 +464,7 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
         evidence["configuration_update"] = configuration
     if inherited:
         evidence["inherited_app_evidence"] = _verify_codex_inherited_results(
-            root, owner, parent, call_id, call_sha, inherited)
+            root, owner, parent, call_id, call_sha, inherited, parents=parents)
     if recovering:
         return {**evidence, "events_sha256": [sha for _, sha in events], "outcome": "commentary_without_tools"}
     return {**evidence, "delivery_sha256": delivery_sha, "final_sha256": final_sha, "event_sha256": completion_sha}
@@ -568,28 +600,58 @@ def _unique_codex_rollout(path, thread):
         raise TaskGraphError("startup recovery requires unique original unsegmented Codex rollouts")
 
 
-# Keep the original PM proof bounded when a session spans multiple rollouts.
-STARTUP_PARENT_BYTES = 128 * 1024 * 1024
-
-
 def _codex_parent_rollouts(owner, selected):
     paths = sorted(_child_rollouts(owner), key=lambda p: (p.name, str(p)))
-    if selected not in paths or len(paths) > 16 or sum(p.lstat().st_size for p in paths) > STARTUP_PARENT_BYTES:
-        raise TaskGraphError("startup evidence requires bounded original PM rollouts")
+    if selected not in paths:
+        raise TaskGraphError("startup evidence requires the original PM rollout")
     return paths
 
 
-def _startup_terminal_parent(root, owner, path, child, agent, creation, *, paths=None, marker=None):
-    manual = paths is not None
+def _observe_parents(root, owner, path, call_id, **options):
+    if not CALL_ID.fullmatch(call_id) or not path.is_absolute() or ".." in path.parts:
+        raise TaskGraphError("native creation requires a physical parent log and actual call ID")
+    if native.codex_rollout_thread(path) != owner:
+        raise TaskGraphError("Codex native creation requires the original PM's dated parent rollout")
+    return ParentRollouts(root, owner, path, _codex_parent_rollouts(owner, path), **options)
+
+
+def _collaboration_arguments(item):
+    raw = item.get("arguments")
+    args = records.decode(raw.encode("utf-8")) if isinstance(raw, str) else None
+    if not isinstance(args, dict):
+        raise TaskGraphError("native parent collaboration call has invalid arguments")
+    return args
+
+
+def _reject_unbound_contact(row, agent, thread):
+    # 宿主可能在父端已记录发送和 interacted 时完成子端首轮，子端还没有 MESSAGE。
+    # 只在首次绑定前检查。已绑定后的同 ID 续派不能反过来污染首轮证明。
+    item = row.get("payload")
+    if not isinstance(item, dict):
+        return
+    if (row.get("type"), item.get("type"), item.get("namespace")) == ("response_item", "function_call", "collaboration"):
+        if _collaboration_arguments(item).get("target") in (agent, agent.rsplit("/", 1)[-1], thread):
+            raise _ExtraStartupMessage()
+    if row.get("type") == "event_msg" and item.get("type") == "item_completed":
+        activity = item.get("item")
+        if (isinstance(activity, dict) and activity.get("type") == "SubAgentActivity"
+                and activity.get("kind") == "interacted" and
+                (activity.get("agent_path") == agent or activity.get("agent_thread_id") == thread)):
+            raise _ExtraStartupMessage()
+
+
+def _startup_terminal_parent(root, owner, path, child, agent, creation, *, parents, manual, marker):
     if not manual:
         _unique_codex_rollout(path, owner)
-        paths = [path]
     thread, turn = child["thread_id"], child["turn_id"]
+    short_name = agent.rsplit("/", 1)[-1]
     phase = None
     inventories = set()
+    send_id = None
+    observed_ids = set()
 
     def project(number, row):
-        nonlocal phase
+        nonlocal phase, send_id
         if number == 0 and native.codex_session_metadata(row, owner, root) is None:
             raise TaskGraphError("startup recovery terminal evidence is not from the original PM")
         item = row.get("payload")
@@ -597,43 +659,73 @@ def _startup_terminal_parent(root, owner, path, child, agent, creation, *, paths
             return None
         if row.get("type") == "event_msg" and item.get("type") == "item_completed":
             a = item.get("item")
-            if isinstance(a, dict) and a.get("type") == "SubAgentActivity" and (
-                    a.get("agent_path") == agent or a.get("agent_thread_id") == thread):
+            if isinstance(a, dict) and a.get("type") == "SubAgentActivity":
+                # 同一调用 ID 决不能再指向其它线程，哪怕另有一条看似正确的活动。
+                # 真正无关的兄弟实例同时拥有独立的路径、线程和调用 ID。
+                activity_id = a.get("id")
+                if isinstance(activity_id, str):
+                    observed_ids.add(activity_id)
+                if (a.get("agent_path") != agent and a.get("agent_thread_id") != thread
+                        and activity_id not in (creation["call_id"], "subagent-completed-" + turn)
+                        and (send_id is None or activity_id != send_id)):
+                    return None
                 if (item.get("thread_id") != owner or a.get("agent_path") != agent or a.get("agent_thread_id") != thread):
                     raise TaskGraphError("startup recovery terminal activity belongs to a different native child")
                 if phase is None and (a.get("kind"), a.get("id")) == ("started", creation["call_id"]):
                     phase = "started"
                     return ("start", None)
-                if phase == "started" and (a.get("kind"), a.get("id")) == ("completed", "subagent-completed-" + turn):
+                if phase == "sending" and (a.get("kind"), a.get("id")) == ("interacted", send_id):
+                    phase = "interacted"
+                    return ("interaction", send_id)
+                if phase in {"created", "sent"} and (a.get("kind"), a.get("id")) == ("completed", "subagent-completed-" + turn):
                     phase = "completed"
                     return ("complete", None)
                 raise TaskGraphError("startup recovery native child has ambiguous or later parent activity")
         if row.get("type") != "response_item":
             return None
-        if manual and (item.get("type"), item.get("namespace"), item.get("name")) == ("function_call", "collaboration", "spawn_agent"):
-            raw = item.get("arguments")
-            args = records.decode(raw.encode("utf-8")) if isinstance(raw, str) else None
-            name = args.get("task_name") if isinstance(args, dict) else None
-            if (item.get("call_id") != creation["call_id"] and isinstance(name, str)
-                    and (name in {marker, agent.rsplit("/", 1)[-1]} or name.endswith("_" + marker))):
-                raise TaskGraphError("manual startup settlement found another creation for the original claim")
-        if phase != "completed":
-            return None
+        call_id = item.get("call_id")
+        kind = item.get("type")
+        if isinstance(call_id, str) and kind in {"function_call", "function_call_output"}:
+            # 不保留无关调用正文。先见到同 ID 的其它调用或结果时，不能再用它证明唯一发送。
+            seen_id = call_id in observed_ids
+            observed_ids.add(call_id)
+            if call_id == creation["call_id"]:
+                if kind == "function_call" and not seen_id and phase is None:
+                    return ("spawn", None)
+                if kind == "function_call_output" and phase == "started":
+                    phase = "created"
+                    return ("created", None)
+                raise TaskGraphError("startup recovery parent creation is ambiguous or out of order")
+            if call_id == send_id:
+                if kind != "function_call_output" or phase != "interacted" or item.get("output") != "":
+                    raise TaskGraphError("startup recovery requires one matching empty send_message result")
+                phase = "sent"
+                return ("send_result", send_id)
         if (item.get("type"), item.get("namespace")) == ("function_call", "collaboration"):
-            args = item.get("arguments")
-            args = records.decode(args.encode("utf-8")) if isinstance(args, str) else None
-            if not isinstance(args, dict):
-                raise TaskGraphError("native parent collaboration call has invalid arguments")
-            if item.get("name") == "list_agents" and not args:
-                call_id = item.get("call_id")
+            args = _collaboration_arguments(item)
+            if manual and item.get("name") == "spawn_agent":
+                name = args.get("task_name")
+                if isinstance(name, str) and (name in {marker, short_name} or name.endswith("_" + marker)):
+                    raise TaskGraphError("manual startup settlement found another creation for the original claim")
+            if args.get("target") in (agent, short_name, thread):
+                if phase == "completed":
+                    raise TaskGraphError("startup recovery native child received later parent activity")
+                if not manual:
+                    raise _ExtraStartupMessage()
+                if (phase != "created" or child["tool_activity"] or item.get("name") != "send_message"
+                        or set(args) != {"target", "message"} or args["target"] == thread
+                        or not isinstance(args["message"], str) or not args["message"].strip()
+                        or not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id) or seen_id):
+                    raise TaskGraphError("manual startup settlement requires one original send_message before completion")
+                phase = "sending"
+                send_id = call_id
+                return ("send", send_id)
+            if phase == "completed" and item.get("name") == "list_agents" and not args:
                 if not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id) or call_id in inventories:
                     raise TaskGraphError("startup recovery native inventory is ambiguous")
                 inventories.add(call_id)
                 return ("inventory_call", call_id)
-            if args.get("target") in (agent, thread):
-                raise TaskGraphError("startup recovery native child received later parent activity")
-        if item.get("type") == "function_call_output" and item.get("call_id") in inventories:
-            call_id = item["call_id"]
+        if kind == "function_call_output" and isinstance(call_id, str) and call_id in inventories:
             output = item.get("output")
             result = records.decode(output.encode("utf-8")) if isinstance(output, str) else None
             rows = result.get("agents") if isinstance(result, dict) else None
@@ -652,16 +744,27 @@ def _startup_terminal_parent(root, owner, path, child, agent, creation, *, paths
             return ("inventory_result", (call_id, terminal))
         return None
 
-    events = [event for segment in paths for event in _native_events(
-        segment, project, limit=1024, max_bytes=STARTUP_PARENT_BYTES if manual else native.MAX_ROLLOUT)]
-    if manual and set(paths) != set(_child_rollouts(owner)):
-        raise native.NativeResultPending("original PM segments changed during terminal observation")
-    if not events or events[0] != (("start", None), creation["startup"]["activity_sha256"]):
-        raise TaskGraphError("startup recovery parent start changed during terminal observation")
-    if len(events) < 2 or events[1][0] != ("complete", None):
+    events = [event for segment in parents.paths for event in parents.events(segment, project, limit=1024)]
+    parents.check_current(_codex_parent_rollouts(owner, path))
+    if events[:3] != [(("spawn", None), creation["call_sha256"]),
+                      (("start", None), creation["startup"]["activity_sha256"]),
+                      (("created", None), creation["result_sha256"])]:
+        raise TaskGraphError("startup recovery parent creation changed during terminal observation")
+    events = events[3:]
+    contact = {}
+    if send_id is not None:
+        if [kind for (kind, _), _ in events[:3]] != ["send", "interaction", "send_result"]:
+            raise TaskGraphError("manual startup settlement lacks the complete send_message evidence")
+        contact["send_message"] = {"call_id": send_id, "call_sha256": events[0][1],
+                                   "activity_sha256": events[1][1], "result_sha256": events[2][1],
+                                   "child_message_sha256": child.get("message_sha256")}
+        events = events[3:]
+    elif "message_sha256" in child:
+        raise TaskGraphError("Codex startup MESSAGE lacks the original PM's matching send_message")
+    if not events or events[0][0] != ("complete", None):
         raise native.NativeResultPending("await the original PM's native completion of the exact child turn")
     pending, seen, first_absent, latest = {}, set(), None, None
-    for (kind, entry), sha in events[2:]:
+    for (kind, entry), sha in events[1:]:
         if kind == "inventory_call":
             pending[entry] = sha
         elif kind == "inventory_result":
@@ -676,7 +779,7 @@ def _startup_terminal_parent(root, owner, path, child, agent, creation, *, paths
                 raise TaskGraphError("startup recovery native child reappeared in a later inventory")
     if pending or latest is None or not latest[1]:
         raise native.NativeResultPending("await an original PM native inventory confirming the child terminal state")
-    return {"completion_sha256": events[1][1], "inventory_call_id": first_absent[0],
+    return {**contact, "completion_sha256": events[0][1], "inventory_call_id": first_absent[0],
             "inventory_call_sha256": first_absent[2], "inventory_result_sha256": first_absent[3]}
 
 
@@ -711,16 +814,56 @@ def _claude_event(root, owner, marker, call_id, row):
 
 
 def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, execution_root, prepared_arguments, codex_fields,
-                           recovering=False, bound_agent=None, require_ack=False, max_parent_bytes=native.MAX_ROLLOUT):
+                           recovering=False, bound_agent=None, require_ack=False, parents=None, allow_refresh=True):
     if not CALL_ID.fullmatch(call_id) or not path.is_absolute() or ".." in path.parts:
         raise TaskGraphError("native creation requires a physical parent log and actual call ID")
+    if host == "codex" and parents is None:
+        parents = _observe_parents(root, owner, path, call_id)
+    # 宿主可能在检查期间追加活动。只在锁外重做只读观察，复核既有前缀后再读新增行，
+    # 重跑全部唯一性及子实例检查。不得重放原生调用或任何发布操作。
+    for attempt in range(3):
+        try:
+            proof = _creation_from_rollouts(root, host, owner, path, call_id, marker, role, execution_root,
+                                             prepared_arguments, codex_fields, recovering, bound_agent,
+                                             require_ack, parents)
+            if parents is not None:
+                parents.check_current(_codex_parent_rollouts(owner, path))
+            return proof
+        except ParentAdvanced:
+            if not allow_refresh or attempt == 2:
+                raise
+            parents.refresh(_codex_parent_rollouts(owner, path))
+
+
+def _creation_from_rollouts(root, host, owner, path, call_id, marker, role, execution_root, prepared_arguments,
+                            codex_fields, recovering, bound_agent, require_ack, parents):
     if host == "codex":
-        if native.codex_rollout_thread(path) != owner:
-            raise TaskGraphError("Codex native creation requires the original PM's dated parent rollout")
         primary = codex_fields["native_arguments"]["task_name"]
-        events = _native_events(path, lambda number, row: _codex_event(
-            root, owner, marker, call_id, primary, codex_fields["fallback_task_name"], number, row), limit=3,
-                               max_bytes=max_parent_bytes)
+        creation_activity = None
+
+        def project(number, row):
+            nonlocal creation_activity
+            if creation_activity is not None and not recovering and bound_agent is None:
+                _reject_unbound_contact(row, creation_activity["path"], creation_activity["thread"])
+            event = _codex_event(root, owner, marker, call_id, primary, codex_fields["fallback_task_name"], number, row)
+            if event is not None and event["kind"] == "activity" and isinstance(event["path"], str):
+                creation_activity = event
+            return event
+
+        events = parents.events(path, project, limit=3)
+
+        # 仅指定原段能给出有序的调用与结果。追加段 UUID 没有时间顺序，
+        # 首绑、拒绝、核销和已绑定回放都要排除其它段中的同 ID 调用、结果或活动。
+        def other_segment(number, row):
+            event = _codex_event(root, owner, marker, call_id, primary, codex_fields["fallback_task_name"], number, row)
+            if event is not None:
+                raise TaskGraphError("ambiguous Codex creation call or result across original PM segments")
+            if creation_activity is not None and not recovering and bound_agent is None:
+                _reject_unbound_contact(row, creation_activity["path"], creation_activity["thread"])
+
+        for segment in parents.paths:
+            if segment != path:
+                parents.events(segment, other_segment)
     else:
         home = _claude_projects()
         if (not CLAUDE_SESSION.fullmatch(owner) or not path.is_relative_to(home)
@@ -793,7 +936,7 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, ex
         if activity is None:
             raise native.NativeResultPending("await the Codex start activity for the exact spawn call")
         startup = _codex_startup(root, execution_root, owner, actual_role, agent, activity, codex_fields["startup_acknowledgment"],
-                                 parent=path, call_id=call_id, call_sha=call_sha, require_ack=require_ack,
+                                 parents=parents, parent=path, call_id=call_id, call_sha=call_sha, require_ack=require_ack,
                                  bound_replay=bound_agent == agent)
         startup["activity_sha256"] = activity_sha
     return agent, refused, {"path": str(path), "call_id": call_id, "call_sha256": call_sha, "result_sha256": result_sha,
@@ -826,6 +969,15 @@ def _creation_state(root, pm_id, receipt, snap, task, reference, not_created, in
     sha = snap.descriptor["sha256"]
     if not bound and not active(task):
         release = task_pool._host_release(index, receipt)
+        if (task["state"] == "WITHDRAWN" and task.get("withdrawal", {}).get("confirmation", {}).get("outcome")
+                == "created_unbound_terminal"):
+            archived = task_pool.startup_recovery_readback(index, receipt, task)
+            if archived is None or "impact_review" not in archived["evidence"]:
+                raise TaskGraphError("terminal withdrawal requires its original reviewed startup evidence")
+            if reference is not None or not_created:
+                raise TaskGraphError("reviewed terminal withdrawal cannot be bound or released as noncreation")
+            return {**facts, "record_sha256": sha, **archived["release"], "outcome": "created_unbound_terminal",
+                    "next_action": "inspect_original"}
         # 正式释放保留原领取基线。私有回执优先给出发布时的摘要，回包途中断时按同一原件
         # 的已释放状态恢复，不能把未发布的准备记录当作释放。
         if release or task["state"] == receipt["prior_state"] or (
@@ -895,18 +1047,23 @@ def _reviewed_startup_child(root, execution, owner, role, agent, creation, ackno
                     used_tool = True
         return event
 
-    events = _native_events(path, project, source="child", limit=4)
-    if tuple(event[0] for event, _ in events) != ("start", "delivery", "final", "complete"):
+    events = _native_events(path, project, source="child", limit=5)
+    order = tuple(event[0] for event, _ in events)
+    message_sha = None
+    if order == ("start", "delivery", "message", "final", "complete") and not used_tool:
+        message_sha = events[2][1]
+    elif order != ("start", "delivery", "final", "complete"):
         raise TaskGraphError("manual settlement requires exactly one original completed child turn")
     turn = events[0][0][1]
     if not isinstance(turn, str) or not re.fullmatch(native.CODEX_THREAD_ID, turn) or events[-1][0][1] != turn:
         raise TaskGraphError("manual settlement requires matching Codex turn identities")
     if not used_tool:
-        # 没有配对工具回执不等于零工具。仅在首绑使用的严格识别器也能证明
-        # 完整、纯 ACK 首轮时，才允许原 PM 进入同一终态影响复核流程。
+        # 没有配对工具回执不等于零工具。只允许复核这一条额外投递，仍按首绑规则
+        # 严格核对配置、原生消息、ACK 与零工具，之后还必须与父端发送证据配对。
         startup = _codex_startup(root, execution, owner, role, agent, activity, acknowledgment,
-                                 parent=Path(creation["path"]), call_id=creation["call_id"],
-                                 call_sha=creation["call_sha256"], require_ack=True)
+                                 parents=parents, parent=Path(creation["path"]), call_id=creation["call_id"],
+                                 call_sha=creation["call_sha256"], require_ack=True,
+                                 reviewed_message_sha=message_sha)
         if (startup["source"], startup["turn_id"]) != (str(path), turn):
             raise native.NativeResultPending("reviewed Codex child changed during observation")
         _unique_codex_rollout(path, thread)
@@ -916,6 +1073,7 @@ def _reviewed_startup_child(root, execution, owner, role, agent, creation, ackno
     if _rollout_digest(path).hex() != digest:
         raise native.NativeResultPending("reviewed Codex child changed during observation")
     return {"source": str(path), "thread_id": thread, "turn_id": turn, "source_sha256": digest,
+            "tool_activity": used_tool, **({"message_sha256": message_sha} if message_sha else {}),
             "acknowledgment": acknowledgment, "outcome": "pm_reviewed_terminal"}
 
 
@@ -966,28 +1124,27 @@ def _recover_invalid_startup(root, pm_id, target, *, host, owner, claim_sha256, 
     fields = _codex_launch_fields(task["agent_alias"], marker)
 
     execution_root = Path(snap.descriptor["execution_roots"][task["id"]])
+    parents = _observe_parents(root, owner, native_parent_log, native_call_id, index=index, marker=marker)
 
-    def native_evidence():
+    def native_evidence(*, allow_refresh):
         agent, refused, creation = _native_creation_proof(root, host, owner, native_parent_log, native_call_id,
             marker, task["role"], prepared_arguments=(original_source["preparation"]["launch"]["native_arguments"]
                                                        if "preparation" in original_source else None),
-            codex_fields=fields, execution_root=execution_root, recovering=True,
-            max_parent_bytes=STARTUP_PARENT_BYTES if manual else native.MAX_ROLLOUT)
+            codex_fields=fields, execution_root=execution_root, recovering=True, parents=parents,
+            allow_refresh=allow_refresh)
         if refused or agent is None:
             raise TaskGraphError("startup recovery is distinct from native noncreation")
         acknowledgment = fields["startup_acknowledgment"]
-        parents = None
         if manual:
-            parents = _codex_parent_rollouts(owner, native_parent_log)
             child = _reviewed_startup_child(root, execution_root, owner, task["role"], agent, creation,
                                             acknowledgment, parents)
             review = _manual_impact(impact, impact_sha, pm_id, receipt["target"], claim_sha, child)
         else:
             child = _codex_startup(root, execution_root, owner, task["role"], agent, creation["startup"]["activity"],
-                                   acknowledgment, parent=native_parent_log, call_id=native_call_id,
+                                   acknowledgment, parents=parents, parent=native_parent_log, call_id=native_call_id,
                                    call_sha=creation["call_sha256"], require_ack=True, recovering=True)
         terminal = _startup_terminal_parent(root, owner, native_parent_log, child, agent, creation,
-                                            paths=parents, marker=marker)
+                                            parents=parents, manual=manual, marker=marker)
         evidence = {**original_source, "original_record_sha256": expected,
                     "creation": creation, "child": child, "terminal": terminal,
                     "agent_ref": {"host": "codex", "agent_id": agent}}
@@ -995,7 +1152,7 @@ def _recover_invalid_startup(root, pm_id, target, *, host, owner, claim_sha256, 
             evidence["impact_review"] = review
         return evidence
 
-    evidence = native_evidence()
+    evidence = native_evidence(allow_refresh=True)
     if manual:
         confirmation_sha = task_pool.startup_evidence_sha(evidence)
         if confirm is None:
@@ -1010,7 +1167,7 @@ def _recover_invalid_startup(root, pm_id, target, *, host, owner, claim_sha256, 
         if (_dispatch_marker(root, pm_id, receipt, current) != marker
                 or current["agent_alias"] != task["agent_alias"]
                 or _original_startup_source(index, receipt, current) != original_source
-                or native_evidence() != evidence):
+                or native_evidence(allow_refresh=False) != evidence):
             raise TaskGraphError("startup recovery original preparation or native terminal evidence changed")
 
     deadline = time.monotonic() + LOCK_SECONDS
@@ -1051,18 +1208,26 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     if expected is not None:
         raise TaskGraphError("--expect-sha256 is only used for terminal startup recovery")
     claim_sha = dispatch._sha(claim_sha256)
-    if (native_parent_log is None) != (native_call_id is None):
+    if ((native_parent_log is None) != (native_call_id is None)
+            or host != "antigravity" and agent_id is not None and native_parent_log is None):
         raise TaskGraphError("native creation requires both a parent log and its call ID")
     reference, evidence, not_created = None, None, False
+    parents = None
     deadline = time.monotonic() + LOCK_SECONDS
     with task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
         receipt, snap, task = _creation_task(root, target, claim_sha, data)
+        policy.require_current_claim(task, receipt)
         original_state = _creation_state(root, pm_id, receipt, snap, task, None, False, index)
         marker = _dispatch_marker(root, pm_id, receipt, task)
         role = task["role"]
-        default_arguments = {"agent_type": "default", "fork_turns": "none"} if role == "default" else None
-        codex_fields = _codex_launch_fields(task["agent_alias"], marker, default_arguments) if host == "codex" else {}
         preparation = task_pool.read_writer_preparation(index, receipt)
+        codex_fields = {}
+        if host == "codex":
+            arguments = (preparation["launch"].get("native_arguments") if preparation is not None
+                         else {"agent_type": role, "fork_turns": "none"})
+            if not isinstance(arguments, dict) or arguments.get("agent_type") != role or arguments.get("fork_turns") != "none":
+                raise TaskGraphError("Codex creation requires the verified original selector and fresh context")
+            codex_fields = _codex_launch_fields(task["agent_alias"], marker, arguments)
     if host == "antigravity":
         if native_parent_log is not None:
             raise TaskGraphError("Antigravity creation uses its existing native dispatch evidence")
@@ -1074,7 +1239,7 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     else:
         prepared_arguments = None
         if preparation is not None:
-            # 本候选的首绑还核对该原领取冻结的 selector 与参数。旧分步领取沿原证据规则。
+            # prepare-writer 的首绑还核对该原领取冻结的 selector 与参数。
             launch = preparation["launch"]
             manifest = read_file(PACKAGE / "sources.json")
             if (launch.get("package") != str(PACKAGE) or manifest is None
@@ -1083,20 +1248,25 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
                     or not isinstance(launch.get("native_arguments"), dict)):
                 raise TaskGraphError("native creation requires the original Writer preparation source and role")
             prepared_arguments = launch["native_arguments"]
-        def native_proof():
+        def native_proof(*, allow_refresh):
             return _native_creation_proof(root, host, owner, native_parent_log, native_call_id, marker, role,
                                           prepared_arguments=prepared_arguments, codex_fields=codex_fields,
                                           execution_root=Path(snap.descriptor["execution_roots"][task["id"]]),
                                           require_ack=(task_pool.codex_ack_required(receipt) or
                                                        task.get("native_creation_host") == "codex" and not task.get("agent_ref")),
-                                          bound_agent=(task.get("agent_ref") or {}).get("agent_id"))
+                                          bound_agent=(task.get("agent_ref") or {}).get("agent_id"), parents=parents,
+                                          allow_refresh=allow_refresh)
 
         try:
-            child, not_created, evidence = native_proof()
+            if host == "codex":
+                parents = _observe_parents(root, owner, native_parent_log, native_call_id,
+                                            index=index, marker=marker, bound=bool(task.get("agent_ref")))
+            child, not_created, evidence = native_proof(allow_refresh=True)
         except native.NativeResultPending as exc:
             if original_state["status"] != "waiting":
                 raise
-            return {**original_state, "dispatch_marker": marker, "reason": str(exc)}
+            # 已提交实际调用时只允许核对原调用，不能把等待回执再当成一次创建准备。
+            return {**original_state, "reason": str(exc)}
         if (agent_id is not None and agent_id != child) or (definitely_not_created and not not_created):
             raise TaskGraphError("supplied creation outcome differs from the verified native result")
     if child == owner:
@@ -1111,6 +1281,10 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
             raise TaskGraphError("task revision changed after native creation was observed")
         if host == "codex" and current["agent_alias"] != task["agent_alias"]:
             raise TaskGraphError("task alias changed after native creation was observed")
+        if parents is not None:
+            parents.check_current(_codex_parent_rollouts(owner, native_parent_log))
+            if current.get("agent_ref"):
+                parents.binding(evidence)
         if policy.native_creation_host == "codex" and reference is not None and current.get("agent_ref") is None:
             execution = dispatch.execution_root(snap.source, current, root)
             current_role = require_codex_dispatch_role(root, pm_id, current["role"], execution=execution)
@@ -1121,8 +1295,10 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     def check_binding_publication(current):
         check_observation(current)
         if (host == "codex" and not current.get("agent_ref") and evidence and "startup" in evidence
-                and native_proof() != (child, not_created, evidence)):
+                and native_proof(allow_refresh=False) != (child, not_created, evidence)):
             raise TaskGraphError("Codex startup evidence changed before first binding")
+        if parents is not None and not current.get("agent_ref"):
+            parents.binding(evidence, publish=True)
 
     def readback():
         with task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
@@ -1517,6 +1693,14 @@ def _basis(result):
     return facts
 
 
+def binding_attempt(pm_id, event, options):
+    """区分实际绑定提交与准备、只读回查、明确未创建释放和终态核销。"""
+    return (event == "creation" and pm_id.startswith(("codex:", "claude:"))
+            and not options.get("definitely_not_created") and not options.get("recover_invalid_startup")
+            and options.get("impact") is None
+            and any(options.get(key) is not None for key in ("native_parent_log", "native_call_id", "agent_id")))
+
+
 def observe(root, pm_id, target, event, *, known_fingerprint=None, installed=None, **options):
     """Check the original before emitting a full response or a short unchanged observation."""
     host, owner = closeout_host(pm_id, installed)
@@ -1541,6 +1725,8 @@ def observe(root, pm_id, target, event, *, known_fingerprint=None, installed=Non
         result = {"status": "blocked", "reason": "pool_scope_busy", "next_action": "retry_host_event"}
     except native.NativeResultPending as exc:
         result = {"status": "waiting", "reason": str(exc), "next_action": "verify_original_native_call"}
+    except _ExtraStartupMessage as exc:
+        result = {"status": "blocked", "reason": str(exc), "next_action": "review_terminal_startup"}
     except (OSError, ValueError, RecursionError) as exc:
         result = {"status": "blocked", "reason": str(exc).split("\n", 1)[0][:240] or "invalid_native_evidence",
                   "next_action": "recheck_registered_host_evidence"}
@@ -1548,6 +1734,7 @@ def observe(root, pm_id, target, event, *, known_fingerprint=None, installed=Non
     basis = [task_pool._index_scope(root, records.digest(pm_id.encode("utf-8"))), header,
              options.get("claim_sha256"), _basis(result)]
     fingerprint = records.digest(json.dumps(basis, sort_keys=True, separators=(",", ":")).encode("ascii"))
-    if fingerprint == known_fingerprint:
+    # 指纹描述绑定事实，不含首签状态。不能用 unchanged 遮蔽等待原因、阻断或待签发的原绑定。
+    if fingerprint == known_fingerprint and not binding_attempt(pm_id, event, options):
         return {**header, "status": "unchanged", "fingerprint": fingerprint}
     return {**result, **header, "fingerprint": fingerprint}

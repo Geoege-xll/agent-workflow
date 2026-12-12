@@ -334,7 +334,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--input", type=Path, help="JSON graph or explicit init decisions; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--source", type=Path, help="authoritative Full graph or Light writer pack for UI QA scope verification")
-    parser.add_argument("--patch", help="update patch JSON file, or - for stdin")
+    parser.add_argument("--patch", help="update patch JSON file, or - for stdin. For a registered read_only/evidence "
+                                        "result use task_pool_cli.py settle-result --request-id ID --task-id ID")
     parser.add_argument("--expect-sha256", help="old output fingerprint for writes, or prior metadata snapshot for scratch deletion")
     parser.add_argument("--task-id", help="existing task to export")
     parser.add_argument("--host", choices=HOSTS, help="current native host, only for continuation")
@@ -984,7 +985,15 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
                 raise TaskGraphError("task export cannot overwrite an original containing native closeout metadata")
     changed = records.publish(args.output, new_body, args.expect_sha256,
                               bound_export=bound_export_reference(original), policy=dispatch_policy())
-    return {"exported": changed, "sha256": records.digest(new_body), "graph_sha256": records.digest(body)}
+    receipt = {"exported": changed, "sha256": records.digest(new_body), "graph_sha256": records.digest(body)}
+    if original["task_type"] in {"read_only", "evidence"} and original["state"] == "RUNNING":
+        # 导出位置属于交接回执，不进可变原图。仅原 PM 核实实际交付后才能把这份回执用于结算。
+        receipt.update(task_pack={"path": str(args.output.absolute()), "sha256": receipt["sha256"]},
+                       target={"record": str(args.input.absolute()), "request_id": original["request_id"],
+                               "task_id": original["id"]},
+                       next_action="After actual delivery, use pool settle-result --request-id REQUEST "
+                                   "--task-id TASK --export-receipt FILE --completion EVENT --result RESULT")
+    return receipt
 
 
 if __name__ == "__main__":

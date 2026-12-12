@@ -17,7 +17,7 @@ if sys.version_info < (3, 11):
     raise SystemExit("需要 Python >= 3.11；请使用 bash scripts/python_runtime.sh packaging/build_agent_config.py")
 sys.path.insert(0, str(ROOT))
 from product.command_identity import load_identity
-from product.release_channels import version_channel
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 README = """# Native Agent Config
 
@@ -81,7 +81,7 @@ bash <解压根>/scripts/agent_config.sh candidate trial-close --transaction <�
 ```
 
 网页入口输出包含片段令牌的本地 URL；console 默认尝试打开浏览器，--no-browser 仅输出。
-0.1.3 首次连接后清除入口片段，以服务签发的短期派生会话恢复普通刷新及原平台／范围／
+首次连接后清除入口片段，以服务签发的短期派生会话恢复普通刷新及原平台／范围／
 项目；原入口令牌不写浏览器存储。派生凭据按精确 origin 绑定且有过期与容量上限；
 会话存储可能被同源 opener 复制，不代表严格标签页独占。存储拒绝时当前页仅内存运行，
 刷新或服务变化后须用原独立命令重新打开，不自动保存未提交草稿。
@@ -165,20 +165,22 @@ def read_source(source: Path, relative: str):
 
 def payload(source: Path):
     source = source.resolve(strict=True)
-    version = read_source(source, "native_config/VERSION").decode("ascii").strip()
-    version_channel(version)
     root = source / "native_config"
     if root.is_symlink():
         raise ValueError("核心目录不能使用符号链接")
     # 两个独立产品只共享这些标准库身份与发行文件，不把工作流本体带入配置组件。
     load_identity(source)
     files = {name: read_source(source, name) for name in (
-        "native_config/VERSION", "product/__init__.py", "product/command_identity.py", "product/command_identity.json", "product/release_channels.py")}
+        VERSION_SOURCE, "product/__init__.py", "product/command_identity.py",
+        "product/command_identity.json", "product/release_channels.py")}
+    version = version_from_bytes(files[VERSION_SOURCE])
     for name in ("product/__init__.py", "product/command_identity.py", "product/release_channels.py"):
         for node in ast.walk(ast.parse(files[name], filename=name)):
             modules = [item.name for item in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
             if any(module.split(".")[0] not in sys.stdlib_module_names for module in modules):
                 raise ValueError("共用身份合同包含非标准库依赖：" + name)
+    shared_names = {"product.command_identity": {"load_identity"},
+                    "product.release_channels": {"distribution_branch", "VERSION_SOURCE", "version_from_bytes"}}
     python_files = {}
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
@@ -214,13 +216,14 @@ def payload(source: Path):
                 modules = [node.module or ""]
             else:
                 continue
-            # 身份合同是唯一获准的本地依赖：精确模块、绝对导入与唯一函数都需匹配。
+            # 身份与发行分支合同是获准的本地依赖，按指定模块和函数校验绝对导入。
             # 不接受 product 的其他正文、星号或相对导入，避免白名单扩成工作流依赖。
-            identity_import = (isinstance(node, ast.ImportFrom) and node.level == 0
-                               and node.module == "product.command_identity"
-                               and [(item.name, item.asname) for item in node.names] == [("load_identity", None)])
+            shared_import = (isinstance(node, ast.ImportFrom) and node.level == 0
+                             and node.module in shared_names
+                             and all(item.name in shared_names[node.module] and item.asname is None
+                                     for item in node.names))
             if any(module.split(".")[0] not in sys.stdlib_module_names and module not in local_modules
-                   and not identity_import for module in modules):
+                   and not shared_import for module in modules):
                 raise ValueError("独立核心包含非标准库或工作流依赖：" + relative)
         files[relative] = body
     # 网页的连接生命周期和原生定义视图已拆成独立脚本；精确列入发行闭包，

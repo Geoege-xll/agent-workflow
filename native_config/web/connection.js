@@ -1,8 +1,8 @@
 /* 浏览器连接生命周期：只持有服务签发的短期凭据，配置草稿仍由 console.js 管理。 */
 (() => {
   "use strict";
-  const STORAGE_KEY = "agent-workflow.console.session.v1";
-  const HISTORY_KEY = "agentWorkflowConsole";
+  const STORAGE_KEY = "xy-workflow.console.session.v1";
+  const HISTORY_KEY = "xyWorkflowConsole";
   const HOSTS = ["codex", "claude", "antigravity"];
   const REOPEN = "请回到宿主主会话，显式运行 xy-workflow:xy-config Skill 重新打开配置页。";
   const object = value => value !== null && typeof value === "object" && !Array.isArray(value);

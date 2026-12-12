@@ -142,7 +142,7 @@ def recheck_visual_publication(before: bytes | None, after: bytes, root: Path | 
                     check_visual_page(current, task, page, root, stage="approval")
         if task["state"] != earlier.get("state") and task["state"] in EXECUTING_OR_DELIVERED:
             # 领取或登记交付也可能恰遇 worktree 被移动、重置或换掉 CSS。此处
-            # 在 CAS 锁里按现有依赖及批准再查一次，包括只有旧视觉门的历史图。
+            # 在 CAS 锁里按现有依赖及批准再查一次，同时核对本任务的页面来源。
             require_writer(current, task, root)
 
 
@@ -170,18 +170,12 @@ def writer_blockers(graph: dict, task: dict, root: Path | None, *, review_reques
         gate = _gate(ref["authority_id"], ref["content_fingerprint"])
         if gate not in task["gates"] or gate in missing:
             continue
-        # 门的旧公开格式只有页面 ID 和摘要。不同请求/物理路径共用门值时，
-        # 只有匹配当前请求及页面的来源可以解锁；单一语义的旧批准保持兼容。
-        users = [item for item in graph["tasks"] if gate in item["gates"]]
-        identities = {(item["request_id"], r["path"]) for item in users for r in _prototype_refs(item)
-                      if _gate(r["authority_id"], r["content_fingerprint"]) == gate}
-        pages = [page for item in users for page in item.get("visual_approval", {}).get("pages", [])
-                 if (page["request_id"], page["path"], page["authority_id"], page["dependency_fingerprint"])
-                 == (task["request_id"], ref["path"], ref["authority_id"], ref["content_fingerprint"])]
-        if not pages and len(identities) > 1:
-            blockers.append("ambiguous visual approval requires a request-bound page receipt")
-        # 单一语义的旧图也有完整的页面权威和门值，沿用原批准并重算物理页。
-        # 即使旧图还没有 approve_visuals 的来源记录，删除文件或篡改 CSS 也不能继续写。
+        # 相同门值可能跨任务或请求重复出现。批准必须来自当前任务已核验的页面回执。
+        pages = task.get("visual_approval", {}).get("pages", [])
+        if not any((page["authority_id"], page["path"], page["dependency_fingerprint"]) ==
+                   (ref["authority_id"], ref["path"], ref["content_fingerprint"]) for page in pages):
+            blockers.append("visual approval requires a request-bound page receipt")
+            continue
         try:
             check_visual_page(graph, task, {"path": ref["path"], "dependency_fingerprint": ref["content_fingerprint"]},
                               root, stage="qa" if review_request else "writer", review_request=review_request)

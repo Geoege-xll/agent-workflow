@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 from uuid import RFC_4122, UUID
 
@@ -14,7 +15,7 @@ sys.path.insert(0, str(PLUGIN))
 
 from lib.harness.dispatch import task_pool
 from lib.harness.dispatch.admission_cli import physical_name
-from lib.harness.dispatch.continuation import active, validate_reference
+from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.task_graph.records import decode, digest
 from lib.hosts.factory import packaged_host
 
@@ -67,15 +68,29 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
     context = (
         "Current native Claude PM session and verified plugin source: " + json.dumps(facts) + ". "
         f"For an explicit standalone audit or delegated work, invoke Skill {WORKFLOW_SKILL} first. "
-        f"Use this package's {PLUGIN / 'platforms/claude/references/pm-integration.md'} for the native route. "
-        "Read required package resources from this root. Inspect the project with its packaged project_context.py "
-        "helper. Use this project and PM identity for scratch, original registration, claims and exact recovery. "
-        "Keep discussion and status on their own routes. Apply normal Claude permissions to every operation."
+        "Use this root, project and PM. Verify the installed executable source before using its helpers. "
+        "Keep discussion and status separate. Respect Claude permissions."
     )
     if event["source"] in ("resume", "compact"):
+        # 恢复只给出当前 PM 的只读入口。路径逐项引用，避免空格或 shell 元字符
+        # 改变命令。由任务池核对真实阶段，Hook 不猜测任务、读取原件或执行结算。
+        observe = shlex.join([
+            "bash", str(PLUGIN / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+            str(PLUGIN / "plugins/source_pack.py"), "helper", "--project", str(project),
+            "lib/task_pool_cli.py", "resume-view", "--root", str(project), "--pm-id", pm_id,
+        ])
         context += (
-            " Recover outstanding result and report state for each known current request with "
-            "the task pool's batch-reports in this same project and PM slot."
+            " For registered work, recover once with this read-only command:\n"
+            f"{observe}\n"
+            "Follow the matching row's phase, missing evidence and next_action. Keep unknown launches occupied. "
+            "Verify the original child and actual completion before PM acceptance. "
+            "Use only the relevant troubleshooting section on failure. Never search plugin code or private storage."
+        )
+    else:
+        context += (
+            " For new work use the packaged project_context.py inspect helper. "
+            "Claim before native launch. Request only READY with zero tools. After durable binding, "
+            "resume that same ID for task-read. Keep independent QA."
         )
     return context
 
@@ -111,20 +126,35 @@ def approval_context(event: dict, project: Path, pm_id: str) -> str | None:
     )
 
 
-def worker_is_bound(event: dict, pm_id: str, role: str) -> bool:
-    # CLAUDE_PROJECT_DIR stays at the initiating project even when native Agent uses a worktree.
-    project = directory(os.environ.get("CLAUDE_PROJECT_DIR"))
-    cwd = directory(event.get("cwd"))
-    reference = validate_reference({"host": "claude", "agent_id": event.get("agent_id")})
-    # 已认证的旧登记保留占用，不参与本次身份匹配。共享读回重新校验当前原件及其登记，
-    # 碰到未知来源或损坏原件仍拒绝，避免用不完整的任务池授予工具访问。
-    matched = [
-        row for row in task_pool.registered_tasks(project, pm_id, historical_observation=True)
-        if row.task.get("agent_ref") == reference and row.task["role"] == role
-        and row.task["state"] != "STOP_REQUESTED" and active(row.task) and not row.task.get("agent_retired")
-        and cwd.is_relative_to(row.execution_root)
-    ]
-    return len(matched) == 1
+TOOL_DENIALS = {
+    "no_match": "Wait for the PM to verify the native binding, role and execution directory.",
+    "inactive": "This task is stopping, retired or no longer active. Contact the PM.",
+    "busy": "The task pool is busy or changed during verification. Retry after the update.",
+    "invalid_record": "The plugin, registration or task original could not be verified. Ask the PM to inspect it.",
+}
+
+
+def worker_status(event: dict, role: str) -> str:
+    from product.command_identity import load_identity
+
+    try:
+        if role not in load_identity(PLUGIN)["managed_roles"]:
+            return "no_match"
+        # 原生工作树只改变 cwd，登记身份仍属于发起项目。
+        project = directory(os.environ.get("CLAUDE_PROJECT_DIR"))
+        cwd = directory(event.get("cwd"))
+        pm_id = session_identity(event)
+        reference = validate_reference({"host": "claude", "agent_id": event.get("agent_id")})
+    except (OSError, ValueError, RuntimeError):
+        return "no_match"
+    try:
+        package_identity()
+        return task_pool.claude_tool_status(project, pm_id, reference, role, cwd)
+    except BlockingIOError:
+        return "busy"
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        # 原件和索引异常只返回稳定的分类，不把私有路径、原件或摘要发给子实例。
+        return "invalid_record"
 
 
 def hook_output(event: dict) -> dict | None:
@@ -137,21 +167,13 @@ def hook_output(event: dict) -> dict | None:
         namespace, _, role = agent_type.partition(":")
         if namespace != PM_AGENT.partition(":")[0] or role == "pm":
             return None
-        from product.command_identity import load_identity
-
-        try:
-            identity = load_identity(PLUGIN)
-            if role not in identity["managed_roles"]:
-                return None
-            package_identity()
-            if worker_is_bound(event, session_identity(event), role):
-                return None
-        except (OSError, ValueError, RecursionError):
-            pass
-        return {"hookEventName": kind, "permissionDecision": "deny", "permissionDecisionReason": (
-            "This managed Claude role needs its own active native binding in the initiating project and PM session. "
-            "Wait for the PM to verify and deliver that binding through the original native Agent."
-        )}
+        status = worker_status(event, role)
+        if status == "active":
+            return None
+        if status not in TOOL_DENIALS:
+            status = "invalid_record"
+        return {"hookEventName": kind, "permissionDecision": "deny",
+                "permissionDecisionReason": f"[{status}] {TOOL_DENIALS[status]}"}
 
     if agent_type != PM_AGENT or "agent_id" in event:
         return None

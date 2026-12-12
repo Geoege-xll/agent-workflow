@@ -14,7 +14,7 @@ from lib.documents.standard_paths import (
 from lib.documents.validate_project_docs import (
     STANDARD_RULE_RE, builtin_standard_rule_catalog, validate_rule_definitions,
 )
-from lib.runtime.plugin_resources import PLUGIN_ENV, read_builtin_source, read_source
+from lib.runtime.plugin_resources import PLUGIN_ENV, read_builtin_source
 from lib.runtime.safe_text import read_file
 
 from .fields import (
@@ -59,15 +59,7 @@ STANDARDS_EXCEPTION_FIELDS = {
     "verification_commands",
 }
 PACK_ROOT = Path(__file__).resolve().parents[3]
-# 此摘要对应 e5dbb0588bc7aac6ec5498e6ebb3f682ff14c3a0 的工程规则原字节，
-# 与旧 Codex 3.1.6 候选一致。同版本号、原件自报路径或用户缓存均不构成来源授权。
-_REGISTERED_BUILTIN_HISTORY = {
-    ("platforms/shared/skills/xy-code-standards/references/rules.md",
-     "c1f00aa29c8395a376463e7c1ca940b70b7d511b663103d05201557404909e25"),
-    # 3e9b41516603b0b3e066ad666199ab85b2aa9886 的原组件规范字节。
-    ("platforms/shared/skills/xy-ui-design/references/components-rules.md",
-     "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"),
-}
+
 
 
 def _stable_id_list(value: Any, label: str) -> tuple[str, ...]:
@@ -124,8 +116,7 @@ def verify_known_qa_standards(pack: dict, applicable: Any, root: Path) -> None:
             raise TaskGraphError(f"prospective QA pack omits applicable standards rules in {relative}: {', '.join(missing)}")
 
 
-def historical_builtin_catalog(payload: dict, sources: dict[str, bytes], *,
-                               current_catalog: dict | None = None) -> dict | None:
+def historical_builtin_catalog(payload: dict, sources: dict[str, bytes]) -> dict | None:
     """Recover rule definitions from exact bytes pinned by the original graph's built-in leaves."""
     if not sources:
         return None
@@ -133,7 +124,7 @@ def historical_builtin_catalog(payload: dict, sources: dict[str, bytes], *,
     leaves = contract.get("leaves") if isinstance(contract, dict) else None
     if not isinstance(leaves, list):
         raise TaskGraphError("historical standards require the original graph's frozen leaves")
-    catalog = (builtin_standard_rule_catalog(PACK_ROOT) if current_catalog is None else current_catalog.copy())
+    catalog = builtin_standard_rule_catalog(PACK_ROOT)
     for source, body in sources.items():
         domain = BUILTIN_STANDARD_SOURCES.get(source)
         if domain is None:
@@ -153,42 +144,6 @@ def historical_builtin_catalog(payload: dict, sources: dict[str, bytes], *,
             raise TaskGraphError(f"invalid original historical built-in standards source: {source}")
         catalog[source] = {"domain": domain, "content_fingerprint": digest, "rules": dict(rules)}
     return catalog
-
-
-def registered_builtin_history(payload: dict) -> dict | None:
-    """只为池内已登记原件解析内置历史规则，原合同继续决定须校验的叶。"""
-    contract = payload.get("standards_contract")
-    leaves = contract.get("leaves") if isinstance(contract, dict) else None
-    if not isinstance(leaves, list):
-        return None
-    frozen = []
-    for leaf in leaves:
-        if not isinstance(leaf, dict) or not isinstance(leaf.get("path"), str):
-            continue
-        source = builtin_source_path(leaf["path"])
-        digest = leaf.get("content_fingerprint")
-        if source is not None and isinstance(digest, str) and SHA256_RE.fullmatch(digest):
-            frozen.append((source, digest))
-    if not frozen:
-        return None
-    current = builtin_standard_rule_catalog(PACK_ROOT)
-    sources = {}
-    for source, digest in frozen:
-        if digest == current[source]["content_fingerprint"]:
-            continue
-        if (source, digest) not in _REGISTERED_BUILTIN_HISTORY:
-            raise TaskGraphError(f"unrecognized historical builtin standards source: {source} (SHA-256 {digest})")
-        archive = f"{source.rsplit('/', 1)[0]}/history/{digest}.md"
-        try:
-            body = read_source(archive) if PLUGIN_ENV in os.environ else read_file(PACK_ROOT / archive)
-        except (OSError, ValueError) as exc:
-            raise TaskGraphError(f"historical builtin standards source unavailable: {archive}: {exc}") from exc
-        if body is None:
-            raise TaskGraphError(f"missing historical builtin standards source: {archive}")
-        if hashlib.sha256(body).hexdigest() != digest:
-            raise TaskGraphError(f"historical builtin standards source SHA-256 mismatch: {archive}")
-        sources[source] = body
-    return historical_builtin_catalog(payload, sources, current_catalog=current)
 
 
 def resolve_standards_contract(payload: dict[str, Any], *,
@@ -270,7 +225,7 @@ def resolve_standards_contract(payload: dict[str, Any], *,
             raise TaskGraphError("standards_contract.leaves must not duplicate paths")
         source_identities.add(identity.casefold())
         domain = raw_leaf["domain"]
-        if domain not in {"engineering", "design"}:
+        if domain not in ("engineering", "design"):
             raise TaskGraphError(f"{label}.domain must be engineering or design")
         if not canonical_standard_source_path(leaf_path, root) or source_domain(leaf_path, root) != domain:
             raise TaskGraphError(f"{label}.path must be an exact builtin source or direct {domain} Markdown leaf inside {root}")
@@ -531,7 +486,7 @@ def validate_standards_access(
             )
         seen_document_paths.add(path)
         mode = document["mode"]
-        if mode not in {"targeted", "full", "skip"}:
+        if mode not in ("targeted", "full", "skip"):
             raise TaskGraphError(f"{label}.mode must be targeted, full, or skip")
         reason = nonempty_string(document["reason"], f"{label}.reason")
         sections = string_list(document["sections_or_queries"], f"{label}.sections_or_queries")

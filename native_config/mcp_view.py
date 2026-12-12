@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 
+from .transport import service_version
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 THEME = WEB_ROOT.parents[1] / "templates" / "prototype" / "tool-theme.css"
@@ -23,5 +24,6 @@ def render_model_settings() -> str:
         source = re.sub(r"</script", r"<\\/script", source, flags=re.IGNORECASE)
         script_tags.append(f"<script>\n{source}\n</script>")
         page = page.replace(f'<script src="/{name}" defer></script>', "")
-    page = page.replace('<body class="sg-page sg-scope">', '<body class="sg-page sg-scope" data-transport="mcp">')
+    page = page.replace('<body class="sg-page sg-scope">',
+                        f'<body class="sg-page sg-scope" data-transport="mcp" data-app-version="{service_version()}">')
     return page.replace("</body>", "\n".join(script_tags) + "\n</body>")

@@ -78,7 +78,9 @@ def reconcile(event: object) -> dict:
 
     # 使用本次官方 Hook 所加载的物理包，避免父进程残留其他版本的资源路径。
     os.environ[PLUGIN_ENV] = str(PLUGIN)
-    for snapshot in task_pool.registered_tasks(root, pm_id, historical_observation=True):
+    snapshots = task_pool.registered_tasks(root, pm_id, historical_observation=True)
+    follow_up = {}
+    for snapshot in snapshots:
         task = snapshot.task
         ref = task.get("agent_ref")
         # RUNNING 仍可能只是历史登记或尚未收尾。这里只决定是否提醒 PM 核对，
@@ -86,8 +88,19 @@ def reconcile(event: object) -> dict:
         if (task["task_type"] in {"read_only", "evidence"} and task["state"] == "RUNNING"
                 and not task.get("withdrawal") and not task.get("agent_retired")
                 and ref and ref["host"] == "codex" and ref["agent_id"] != session):
-            return continuation(root, pm_id, task["request_id"])
-    return {}
+            follow_up = continuation(root, pm_id, task["request_id"])
+            break
+    # 没有 Full 实施时保留原来的轻量路径。两种待办共存时一同提示，避免首轮只收
+    # 后台结果，下一轮又被 stop_hook_active 安全条件抑制而漏掉独立审查。
+    if any(item.task["workflow_level"] == "Full" and item.task["task_type"] == "writer"
+           for item in snapshots):
+        reminder = task_pool.qa_reminder(root, pm_id)
+        if reminder:
+            if follow_up:
+                follow_up["reason"] += " " + reminder
+            else:
+                follow_up = {"decision": "block", "reason": reminder}
+    return follow_up
 
 
 def main() -> int:

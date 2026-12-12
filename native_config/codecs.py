@@ -281,32 +281,6 @@ def parse(host: str, body: bytes) -> AgentDocument:
     return _toml(text) if host == "codex" else _yaml(host, text)
 
 
-def patch_prepared_fields(document, old, target):
-    """只替换根级受管字段的字符串值；用户额外字段、注释、表和换行保留原字节。"""
-    text = document.text
-    replacements = {}
-    changed = {key for key in ("description", "developer_instructions") if old[key] != target[key]}
-    # 已创建的定义使用单行 JSON 转义。复用 TOML 语句边界，防止多行用户
-    # 设置或子表中出现看似赋值的行时误改；无法精确定位则保留整个定义。
-    for start, end in _statements(text):
-        statement = text[start:end]
-        if statement.lstrip(" \t").startswith("["):
-            break
-        assignment = re.match(r"[ \t]*(description|developer_instructions)[ \t]*=[ \t]*", statement)
-        if assignment is None or assignment[1] not in changed:
-            continue
-        key = assignment[1]
-        encoded = json.dumps(old[key], ensure_ascii=False)
-        offset = assignment.end()
-        if not statement.startswith(encoded, offset):
-            return None
-        first = start + offset
-        replacements[key] = (first, first + len(encoded), json.dumps(target[key], ensure_ascii=False))
-    if replacements.keys() != changed:
-        return None
-    for start, end, value in sorted(replacements.values(), reverse=True):
-        text = text[:start] + value + text[end:]
-    return text.encode()
 
 
 def patch(host: str, body: bytes, edits: dict) -> bytes:
@@ -315,6 +289,9 @@ def patch(host: str, body: bytes, edits: dict) -> bytes:
     edits = validate_fields(host, edits, edits=True)
     replacements, inserted = [], []
     for field, value in edits.items():
+        # 预览只列值的变化。相同值不能因重新序列化而改写用户的引号或触发文件替换。
+        if document.fields.get(field) == value:
+            continue
         span = document.spans.get(field)
         if span is not None:
             if value is None:
@@ -328,6 +305,8 @@ def patch(host: str, body: bytes, edits: dict) -> bytes:
     if inserted:
         prefix = document.newline if document.insertion and document.text[document.insertion - 1] != "\n" else ""
         replacements.append((document.insertion, document.insertion, prefix + "".join(inserted)))
+    if not replacements:
+        return body
     result = document.text
     for start, end, value in sorted(replacements, key=lambda item: (item[0], item[1]), reverse=True):
         result = result[:start] + value + result[end:]

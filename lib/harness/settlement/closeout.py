@@ -9,13 +9,12 @@ from lib.harness.dispatch.continuation import HOSTS, validate_reference
 from lib.harness.qa.foundation import current_request_receipt
 from lib.harness.task_graph.request_scope import request_scopes
 from lib.harness.task_graph.model import TaskGraphError, delivery_complete
-from lib.harness.settlement.result import _evidence
+from lib.harness.settlement.result import _evidence, _object
 
 
 FIELD = "native_closeout"
 CONFIRMATION = "confirmation"
 CLAUDE_COMPLETION = "claude_completion"
-LEGACY_PREFIX = "Native closeout receipt: "
 
 
 def request_tasks(snapshots, request_id):
@@ -149,7 +148,7 @@ def validate_metadata(payload, tasks):
 
 
 def observations(receipt):
-    # 旧版平面观察仍是原字节证据的权威；后续可核实终态只追加，不覆盖退役历史。
+    # 首次退役和后续可核实的终态确认均由原件的 native_closeout 记录；只追加，不覆盖。
     history = []
     while isinstance(receipt, dict) and CONFIRMATION in receipt:
         if len(history) == 2:
@@ -575,20 +574,67 @@ def _references(value):
         yield value
 
 
-def _preserved_references(source):
+def _build_references(value, original):
+    """沿用签发时封存的交付，清理时不能用当前工作树重算历史版本的验证结果。"""
+    from lib.harness.dispatch import pool_records, task_pool, writer_to_qa
+    from lib.harness.qa import verification_evidence
+
+    build = records.decode(value[len(task_pool.BUILD_VERIFICATION_PREFIX):])
+    if not isinstance(build, dict) or "verification" not in build:
+        data = records.decode(_evidence(build, records.read_record, "supplemental Writer build receipt"))
+        yield evidence_path(build)
+    else:
+        fields = {"task_pack", "files", "checks"}
+        _object(build, fields | {"verification", "native_result"}, "Writer build receipt")
+        proof = build["verification"]
+        data = records.decode(_evidence(proof, records.read_record, "Writer verification"))
+        if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("project", "pm_id", "record")):
+            raise TaskGraphError("Writer verification lacks its registered identity")
+        identity = {key: item for key, item in data.items() if key not in fields}
+        root, pm_id = Path(identity["project"]), identity["pm_id"]
+        index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
+        seal = writer_to_qa._read_seal(index, identity)
+        if (seal["entry"] != value or seal["verification"] != proof
+                or not records.same_record(Path(identity["record"]), original)
+                or any(build[key] != data.get(key) for key in fields)):
+            raise TaskGraphError("Writer build receipt differs from its registered delivery")
+        yield evidence_path(proof)
+        yield verify_evidence(build["task_pack"])
+        for reference in pool_records._receipt_references(build["native_result"]):
+            yield verify_evidence(reference)
+    if not isinstance(data, dict) or not isinstance(data.get("checks"), list) or not data["checks"]:
+        raise TaskGraphError("Writer build receipt requires original checks")
+    for check in data["checks"]:
+        if not isinstance(check, dict) or "output" not in check:
+            raise TaskGraphError("Writer build receipt requires original output")
+        yield verify_evidence(check["output"])
+        if "run_evidence" in check:
+            if "verification" not in build:
+                raise TaskGraphError("unexpected supplemental Writer run evidence")
+            yield verify_evidence(check["run_evidence"])
+            verification_evidence._seal(root, pm_id, check["run_evidence"])
+
+
+def _preserved_references(source, original):
     from lib.harness.dispatch.task_pool import BUILD_VERIFICATION_PREFIX
 
     receipts = [observation for receipt in source.get(FIELD, {}).values() for observation in observations(receipt)]
-    # 早期候选若已写入历史证据，只保全其引用。它不作为本版的退役权威。
     texts = []
+    durable_only = set()
     for value in _references(source):
-        if value.startswith(LEGACY_PREFIX):
-            receipts.append(records.decode(value[len(LEGACY_PREFIX):].encode()))
-        elif value.startswith(BUILD_VERIFICATION_PREFIX):
-            build = records.decode(value[len(BUILD_VERIFICATION_PREFIX):])
-            original = _evidence(build, records.read_record, "supplemental Writer build receipt")
-            texts.append(build["path"])
-            texts.extend(str(verify_evidence(check["output"])) for check in records.decode(original)["checks"])
+        if value.startswith(BUILD_VERIFICATION_PREFIX):
+            seen = set()
+            for path in _build_references(value, original):
+                stored = records.record_path(path)
+                info = stored.stat()
+                node = (info.st_dev, info.st_ino)
+                if node in seen or stored == original:
+                    raise TaskGraphError("Writer build evidence requires independent originals")
+                seen.add(node)
+                if stored != path and not path.exists():
+                    durable_only.add(str(path))
+                else:
+                    texts.append(str(path))
         else:
             texts.append(value)
     for receipt in receipts:
@@ -597,7 +643,7 @@ def _preserved_references(source):
         texts.extend(source["path"] for source in native_sources(receipt))
         texts.append(proof["path"])
         texts.extend(str(verify_evidence(item)) for item in records.decode(stored))
-    return texts
+    return [item for item in texts if item not in durable_only]
 
 
 def _text_scratch_paths(text, slot, target):
@@ -654,6 +700,6 @@ def keep_scratch(target, originals, keeps):
         relative = relative_under(path, target)
         if relative is not None:
             keep.add(relative.as_posix())
-        for item in _preserved_references(source):
+        for item in _preserved_references(source, path):
             keep.update(_text_scratch_paths(item, slot, target))
     return tuple(sorted(keep))

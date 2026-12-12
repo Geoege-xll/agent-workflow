@@ -32,11 +32,11 @@ HELPERS = frozenset({
     # PM 从任务池恢复已登记的原记录，再沿既有准入和更新流程执行；只开放命令入口。
     "lib/dispatch_admission_cli.py", "lib/task_pool_cli.py",
     "lib/documents/validate_prototype_workspace.py",
-    # 同一个反馈 CLI 提供显式项目的 prepare-delivery/open/status/stop 与历史 prepare/validate。
+    # 同一个反馈 CLI 提供显式项目的 prepare-delivery/open/status/stop 与离线 prepare/validate。
     # prepare-delivery 仅准备受管文件入口；open 验证准备后登记已允许源并启动本机受限服务，
     # 二者均不接受网页任意 root/argv/file；
     # 白名单不授予项目写权限、HTML patch 批准或系统自启动权限。
-    "lib/prototype/feedback_cli.py", "lib/documents/prototype_feedback_cli.py",
+    "lib/prototype/feedback_cli.py",
     "lib/validate_project_docs.py",
     "lib/project/validate_project_config.py", "lib/project/ensure_project_id.py",
     "lib/delivery/qa_handoff_cli.py", "lib/delivery/worktree_cli.py",
@@ -214,11 +214,8 @@ class _AnchoredWorkerImports:
 
 
 def _codex_worker(args) -> int:
-    if not sys.flags.isolated or _AnchoredWorkerImports.namespaces.intersection(sys.modules):
+    if not sys.flags.isolated or not sys.flags.no_site or _AnchoredWorkerImports.namespaces.intersection(sys.modules):
         raise ValueError("Codex managed worker requires a fresh isolated Python interpreter")
-    original = (args.original_source_root, args.original_sources_sha256)
-    if (original[0] is None) != (original[1] is None):
-        raise ValueError("Codex retained Writer verification requires both original source root and SHA-256")
     manifest = _package_bootstrap_bytes("sources.json")
     if hashlib.sha256(manifest).hexdigest() != args.sources_sha256:
         raise ValueError("Codex worker package differs from the original claim source")
@@ -231,13 +228,12 @@ def _codex_worker(args) -> int:
     os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
     sys.dont_write_bytecode = True
     os.chdir(project)
-    from lib.harness.dispatch.task_pool import check_codex_worker_handoff
+    from lib.harness.dispatch.task_delivery import read_task
 
-    target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
-    result = check_codex_worker_handoff(project, args.pm_id, target, args.claim_sha256, args.role,
-                                        {"host": "codex", "agent_id": args.agent_id}, args.pack,
-                                        args.pack_sha256, codex_worker_source(), args.writer_record,
-                                        original_source=original if original[0] is not None else None)
+    # 固定入口先锚定原包和角色，再从标准输入接收一次凭据。原领取、当前版本和
+    # 原生实例由同一交付入口在池锁内复核，不接受调用方另选的任务包或摘要。
+    result = read_task(project, args.pm_id, args.agent_id, args.request_id, args.task_id,
+                       sys.stdin.readline(128).strip(), installed="codex", role=args.role)
     print(json.dumps(result))
     return 0
 
@@ -304,10 +300,11 @@ def _shared_resource_provenance(metadata: dict) -> tuple[str, Callable[[str], st
             raise ValueError("shared resource package source digest mismatch: " + relative)
         return digest
 
-    version_bytes = _package_bootstrap_bytes("product/PLUGIN_VERSION")
-    if hashlib.sha256(version_bytes).hexdigest() != source_digest("product/PLUGIN_VERSION"):
+    from product.release_channels import VERSION_SOURCE, version_from_bytes
+    version_bytes = _package_bootstrap_bytes(VERSION_SOURCE)
+    if hashlib.sha256(version_bytes).hexdigest() != source_digest(VERSION_SOURCE):
         raise ValueError("shared resource package version digest mismatch")
-    version = version_bytes.decode("ascii").strip()
+    version = version_from_bytes(version_bytes)
     if metadata["plugin_version"] != version:
         raise ValueError("shared resource package version mismatch")
     return version, source_digest
@@ -422,17 +419,10 @@ def main(argv: list[str] | None = None) -> int:
     preferences.add_argument("--agent", required=True)
     preferences.add_argument("--project", type=Path)
     preferences.add_argument("--home", type=Path)
-    worker = commands.add_parser("codex-worker", help="verify the live Codex role claim and its bound task pack")
+    worker = commands.add_parser("codex-worker", help="read the bound Codex task with a one-time credential on stdin")
     worker.add_argument("--project", required=True, type=Path)
-    for flag in ("pm-id", "record", "request-id", "task-id", "claim-sha256", "role", "agent-id", "pack-sha256",
-                 "sources-sha256"):
+    for flag in ("pm-id", "request-id", "task-id", "role", "agent-id", "sources-sha256"):
         worker.add_argument("--" + flag, required=True)
-    worker.add_argument("--pack", required=True, type=Path)
-    worker.add_argument("--writer-record", type=Path, help="registered Light Writer original used by task --source")
-    worker.add_argument("--original-source-root",
-                        help="exact retained Codex Writer package root (requires --original-sources-sha256)")
-    worker.add_argument("--original-sources-sha256",
-                        help="retained Writer's original manifest SHA-256; --sources-sha256 pins this reader")
     args = parser.parse_args(argv)
     try:
         if args.command == "dispatch-preferences":
@@ -454,8 +444,7 @@ def main(argv: list[str] | None = None) -> int:
             from lib.skills.playwright_runtime import run as playwright_run
             return playwright_run(args.arguments, root=ROOT)
         if args.command == "resource":
-            # 历史受管路径只是只读逻辑别名；项目适配器绝不走这条映射。
-            relative = args.path.removeprefix(".agent-workflow/")
+            relative = args.path
             if relative not in _json("workflow-sources.json")["files"]:
                 raise ValueError("resource is not an original packaged source")
             path = _file(relative)

@@ -22,6 +22,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
+from product.release_channels import parse_version
+
 
 PACK = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("awf_plugin_builder", PACK / "packaging/build_plugin.py")
@@ -30,9 +32,10 @@ _SPEC.loader.exec_module(builder)
 
 
 def isolated_environment(root: Path) -> dict[str, str]:
-    """只用应用专属配置位置隔离测试，不重设HOME或CODEX_HOME等宿主根变量。"""
+    """隔离测试配置与启动测试的真实会话，保留 HOME、CODEX_HOME 等宿主根变量。"""
+    # 夹具按场景指定自己的 PM 或子线程。继承调用方的会话 ID 会使模拟领取与首签身份冲突。
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
+                   if not key.startswith("AGENT_WORKFLOW_") and key not in {"PYTHONPATH", "CODEX_THREAD_ID"}}
     environment.update(CLAUDE_CONFIG_DIR=str(root / "claude-config"), PYTHONDONTWRITEBYTECODE="1")
     return environment
 
@@ -131,12 +134,12 @@ class ArchiveModesTest(unittest.TestCase):
         # 在版本门禁之后停止，不重复装配三宿主；真实载荷与依赖闭包由统一冻结构建验证。
         for version in ("3.0.1", "3.0.0-alpha.10"):
             with self.subTest(version=version), \
-                 mock.patch.object(builder, "read_source", return_value=version.encode()), \
+                 mock.patch.object(builder, "read_source", return_value=(version + "\n").encode("ascii")), \
                  mock.patch.object(builder, "validate_business_confirmation_pack", side_effect=RuntimeError("reached-source-contract")):
                 with self.assertRaisesRegex(RuntimeError, "reached-source-contract"):
                     builder.payload(PACK, "codex")
         for version in ("03.0.1", "3.0.1-beta.1", "3.0.1+local", "3.0.1-alpha.01"):
-            with self.subTest(version=version), mock.patch.object(builder, "read_source", return_value=version.encode()):
+            with self.subTest(version=version), mock.patch.object(builder, "read_source", return_value=(version + "\n").encode("ascii")):
                 with self.assertRaisesRegex(ValueError, "发行版本"):
                     builder.payload(PACK, "codex")
 
@@ -280,16 +283,18 @@ class PluginDeliveryTest(unittest.TestCase):
                     description = re.search(r"(?m)^description: (.+(?:\n[ \t]+[^\n]+)*)", header.decode())
                     self.assertIsNotNone(description, entry)
                     descriptions.append(description[1])
-                for metadata in root.glob("skills/*/agents/openai.yaml"):
-                    descriptions.extend(re.findall(r"(?m)^\s*short_description:\s*(.+)$", metadata.read_text()))
+                for agent_yaml in root.glob("skills/*/agents/openai.yaml"):
+                    descriptions.extend(re.findall(r"(?m)^\s*short_description:\s*(.+)$", agent_yaml.read_text()))
                 for value in descriptions:
                     self.assertRegex(value, "[a-zA-Z]")
                     self.assertNotRegex(value, r"[\u3400-\u9fff\uff00-\uffef]")
                 self.assertNotIn("agents", manifest)
-                self.assertEqual((PACK / "product/PLUGIN_VERSION").read_text().strip(), manifest["version"])
-                # 3.x 插件以 PLUGIN_VERSION 为唯一产品版本源，三端发现清单与包内字节需一致。
-                self.assertRegex(manifest["version"], r"^3\.")
-                self.assertEqual(manifest["version"], (root / "product/PLUGIN_VERSION").read_text().strip())
+                # 版本格式由共用发行合同定义，三端清单、来源记录和包内版本都需匹配源码。
+                version = (PACK / "product/PLUGIN_VERSION").read_bytes()
+                parse_version(manifest["version"])
+                self.assertEqual(version.decode("ascii").strip(), manifest["version"])
+                self.assertEqual(manifest["version"], metadata["plugin_version"])
+                self.assertEqual(version, (root / "product/PLUGIN_VERSION").read_bytes())
                 self.assertFalse((root / "product/VERSION").exists())
                 self.assertTrue((root / "skills/xy-workflow/SKILL.md").is_file())
                 self.assertEqual(host != "codex", (root / "agents").exists())
@@ -314,18 +319,8 @@ class PluginDeliveryTest(unittest.TestCase):
     def test_packaged_first_party_instructions_use_english(self):
         # 验证模型实际读取的正文。引文、固定标记、旧链接和用户侧文档有自己的语言约定。
         literal = re.compile(r'<a id="[^"]+"></a>|\]\([^)]+\)|`[^`]+`|“[^”]+”')
-        # 仅冻结的两份历史规范保留旧语言原字节；必须先证明路径、原文与包内摘要
-        # 一致，不能按 history 目录或文件名格式跳过活动指令的英文校验。
-        historical = {
-            f"skills/{skill}/references/history/{sha}.md": sha
-            for skill, sha in (
-                ("xy-code-standards", "c1f00aa29c8395a376463e7c1ca940b70b7d511b663103d05201557404909e25"),
-                ("xy-ui-design", "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"),
-            )
-        }
         for host, root in self.installed.items():
-            metadata = json.loads((root / "sources.json").read_bytes())
-            originals = json.loads((root / "workflow-sources.json").read_bytes())["files"]
+            self.assertEqual([], list(root.glob("skills/xy-*/references/history/*.md")))
             paths = {
                 *root.glob("skills/xy-*/**/*.md"), *root.glob("roles/*.md"),
                 *root.glob("agents/*.md"), *root.glob("rules/*.md"),
@@ -335,21 +330,8 @@ class PluginDeliveryTest(unittest.TestCase):
                 root / "product/AGENT_SCHEMA.md", root / "product/GLOBAL_CONSTRAINTS.md",
             }
             paths.update(root.glob("native-agent-templates/codex/*.toml"))
-            paths.update(root / relative for relative in historical)
             for path in sorted(paths):
                 with self.subTest(host=host, path=path.relative_to(root)):
-                    relative = path.relative_to(root).as_posix()
-                    if relative in historical:
-                        expected = historical[relative]
-                        source = f"platforms/shared/{relative}"
-                        archived = path.read_bytes()
-                        self.assertEqual(expected, hashlib.sha256(archived).hexdigest())
-                        self.assertEqual((PACK / source).read_bytes(), archived)
-                        self.assertEqual({"source": source, "transform": "identity"}, metadata["projections"][relative])
-                        self.assertEqual(expected, metadata["source_files"][source])
-                        self.assertEqual(expected, metadata["payload_sha256"][relative])
-                        self.assertEqual(expected, originals[source])
-                        continue
                     body = path.read_text(encoding="utf-8")
                     if path.suffix == ".toml":
                         body = tomllib.loads(body)["developer_instructions"]
@@ -542,7 +524,9 @@ class PluginDeliveryTest(unittest.TestCase):
         root = self.installed["codex"]
         command = ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8",
                    str(root / "hooks/session_start.py")]
-        env = isolated_environment(self.root / "hook-home")
+        with mock.patch.dict(os.environ, CODEX_THREAD_ID="01a22506-2713-7550-bc68-97093b6550ec"):
+            env = isolated_environment(self.root / "hook-home")
+            self.assertNotIn("CODEX_THREAD_ID", env)
         session_id = "01a22506-2713-7550-bc68-97093b6550ed"
         env["CODEX_THREAD_ID"] = session_id
         transcript = self.root / "session-start-transcript.jsonl"
@@ -643,9 +627,9 @@ class PluginDeliveryTest(unittest.TestCase):
             builder.validate_manifest("codex", manifest, "3.0.0-alpha.1")
 
     def test_package_has_no_external_links_installers_or_paused_delivery_assets(self):
-        # 根层是已发布的五个 helper、两个历史 Python 导入及两个启动依赖。
+        # 根层仅保留五个 helper 和两个启动依赖。
         public_root = {
-            "__init__.py", "python_runtime.sh", "task_graph.py", "dispatch_admission.py",
+            "__init__.py", "python_runtime.sh",
             "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py",
             "task_pool_cli.py", "validate_project_docs.py",
         }
@@ -679,6 +663,7 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
                 # 共享任务记录在三个包中均须可结算和复核，AGY 取证代码只随其宿主交付。
                 for relative in ("lib/harness/settlement/result.py", "lib/harness/settlement/closeout.py",
+                                 "lib/harness/dispatch/qa_checkpoint.py",
                                  "lib/harness/qa/projection.py", "lib/harness/feedback/replan.py",
                                  "lib/prototype/review_assembly.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
@@ -688,12 +673,12 @@ class PluginDeliveryTest(unittest.TestCase):
                 else:
                     self.assertNotIn(agy_pool, files.namelist())
                 # 文档和明确模板闭包进入三端包，不能依靠开发仓补齐反馈依赖。
-                for relative in ("lib/documents/prototype_feedback.py",
-                                 "lib/prototype/__init__.py", "lib/prototype/feedback.py",
+                self.assertNotIn("lib/documents/prototype_feedback.py", files.namelist())
+                self.assertNotIn("lib/documents/prototype_feedback_cli.py", files.namelist())
+                for relative in ("lib/prototype/__init__.py", "lib/prototype/feedback.py",
                                  "lib/prototype/feedback_cli.py",
                                  "lib/documents/prototype_handoff.py",
                                  "lib/documents/prototype_review.py",
-                                 "lib/documents/prototype_feedback_cli.py",
                                  "templates/prototype/feedback.js", "templates/prototype/feedback.css",
                                  "platforms/shared/skills/xy-ui-design/references/prototype-feedback.md"):
                     self.assertIn(relative, files.namelist())
@@ -759,7 +744,7 @@ class PluginDeliveryTest(unittest.TestCase):
         self.copy_core_sources(source)
         authority = source / "product/PLUGIN_VERSION"
         previous = authority.read_text(encoding="ascii").strip()
-        version = "97.2.1-alpha.4" if previous != "97.2.1-alpha.4" else "97.2.2"
+        version = "97.2.1-alpha.4" if previous != "97.2.1-alpha.4" else "97.2.2-alpha.1"
         authority.write_text(version + "\n", encoding="ascii")
         fields = {"README.md": ("本源码为 **xy-workflow ",),
                   "plugins/INSTALL.md": ("本页对应 `xy-workflow ",),
@@ -789,6 +774,14 @@ class PluginDeliveryTest(unittest.TestCase):
 
         subprocess.run([*cli, "--sync-version-docs"], check=True, capture_output=True)
         self.assertEqual(expected, {name: (source / name).read_bytes() for name in fields})
+        # 同步文档不会重绑组件。旧描述须单独拒绝，再在夹具内提供同版本的未发布描述。
+        with self.assertRaisesRegex(ValueError, "组件描述"):
+            builder.validate_maintenance_descriptor(source, version)
+        component = source / "plugins/maintenance/component.json"
+        data = json.loads(component.read_bytes())
+        data.update(version=version, channel="alpha", release_status="unpublished",
+                    artifact={"name": f"native-agent-config-{version}.zip", "sha256": "", "url": ""})
+        component.write_bytes(builder.json_bytes(data))
         subprocess.run([*cli, "--host", "all", "--output-dir", str(output)], check=True, capture_output=True)
         for host in builder.HOSTS:
             with self.subTest(host=host), zipfile.ZipFile(output / f"xy-workflow-{host}-{version}.zip") as archive:
@@ -922,22 +915,15 @@ class PluginDeliveryTest(unittest.TestCase):
             with self.subTest(host=host):
                 python = ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8"]
                 env = isolated_environment(self.root)
-                # 对外的旧 Python 导入不会由 helper 自动加载，须在没有源码仓的解包环境单独核验。
+                # 在已解包的独立环境核对当前导入，并确认退役的转发模块不可发现。
                 probe = """
-import pickle
+import importlib.util
 import sys
-from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from lib.dispatch_admission import RecordView, ResourceIdentity, _overlap, select_candidates, task_key
-from lib.harness.dispatch import admission
-from lib.harness.task_graph import model
-from lib.task_graph import Task, TaskGraphError
-assert RecordView is admission.RecordView and ResourceIdentity is admission.ResourceIdentity
-assert Task is model.Task and TaskGraphError is model.TaskGraphError
-assert pickle.loads(b"clib.task_graph\\nTask\\n.") is model.Task
-sys.path.insert(0, str(Path(sys.argv[1]) / "lib"))
-import task_graph
-assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.TaskGraphError
+from lib.harness.dispatch.admission import RecordView, ResourceIdentity, select_candidates
+from lib.harness.task_graph.model import Task, TaskGraphError
+for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototype_feedback"):
+    assert importlib.util.find_spec(name) is None
 """
                 imported = subprocess.run([*python, "-c", probe, str(root)], cwd=project, env=env,
                                           capture_output=True, text=True, timeout=60)
@@ -971,12 +957,11 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                 metadata = json.loads((root / "sources.json").read_bytes())
                 projection = metadata["projections"][builder.PREFERENCE_PROJECTION]
                 digest = hashlib.sha256(expected).hexdigest()
-                dependencies = {relative: hashlib.sha256((PACK / relative).read_bytes()).hexdigest()
-                                for relative in ("product/__init__.py", "product/command_identity.py", "product/command_identity.json")}
                 self.assertEqual({"source": builder.PREFERENCE_SOURCE, "transform": "identity",
-                                  "source_sha256": digest, "projection_sha256": digest, "dependencies": dependencies}, projection)
+                                  "source_sha256": digest, "projection_sha256": digest}, projection)
                 self.assertEqual(digest, metadata["source_files"][builder.PREFERENCE_SOURCE])
-        for body in (b"from .service import ConfigService", b"import native_config.server", b"import lib.role_models"):
+        for body in (b"from .service import ConfigService", b"import native_config.server", b"import lib.role_models",
+                     b"from product.command_identity import load_identity"):
             with self.subTest(forbidden_import=body):
                 with self.assertRaisesRegex(ValueError, "standard library|relative imports"):
                     builder.validate_preference_reader(body)
@@ -1091,6 +1076,13 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                         # 发现入口与规范资源共用同根引用；源路径可解析之外，发现路径也要保留原文。
                         self.assertEqual(original, (root / relative.removeprefix("platforms/shared/")).read_bytes())
                     self.assertEqual([], list(project.iterdir()))
+
+            retired = subprocess.run([sys.executable, "-B", str(root / "plugins/source_pack.py"),
+                                      "resource", ".agent-workflow/product/WORKFLOW.md"],
+                                     cwd=project, env=isolated_environment(self.root / "home"),
+                                     capture_output=True, text=True, timeout=15)
+            self.assertEqual(2, retired.returncode, retired.stdout + retired.stderr)
+            self.assertIn("not an original packaged source", retired.stderr)
 
     def test_detached_selected_skill_failures_reject_before_any_script(self):
         from lib.skills.selected_skills import VENDOR, skill_path
@@ -1463,8 +1455,27 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                 waiting = invoke("lib/task_graph_cli.py", "ready", "--input", current)
                 self.assertEqual(0, waiting.returncode, waiting.stderr)
                 self.assertEqual([], json.loads(waiting.stdout)["ready"])
-                value["approved_gates"].append("visual_approved:settings@" + fingerprint)
-                current.write_text(json.dumps(value), encoding="utf-8")
+                # 单独补入视觉门值缺少本页批准来源，不能用于放行生产任务。
+                unverified = project / "unverified.json"
+                bare_gate = "visual_approved:settings@" + fingerprint
+                unverified.write_text(json.dumps({**value, "approved_gates": [*value["approved_gates"], bare_gate]}),
+                                      encoding="utf-8")
+                blocked = invoke("lib/task_graph_cli.py", "ready", "--input", unverified)
+                self.assertEqual(0, blocked.returncode, blocked.stderr)
+                self.assertEqual([], json.loads(blocked.stdout)["ready"])
+                # 使用已解包的正式入口登记页面批准，绑定需求、具体文件及本次读取的依赖摘要。
+                web = value["tasks"][1]
+                approval = {"request_id": web["request_id"], "task_id": web["id"], "authority_id": "settings",
+                            "path": "docs/standards/prototype/settings.html",
+                            "requirements_fingerprint": value["requirements_fingerprint"],
+                            "previous_fingerprint": fingerprint, "dependency_fingerprint": fingerprint,
+                            "approval_ref": "user:fixture/settings", "changed_scope": ["设置页导航"],
+                            "interactions": ["从原型索引打开设置页"]}
+                patch = project / "visual-approval.json"
+                patch.write_text(json.dumps({"approve_visuals": [approval]}), encoding="utf-8")
+                approved = invoke("lib/task_graph_cli.py", "update", "--input", current, "--root", project,
+                                  "--expect-sha256", hashlib.sha256(current.read_bytes()).hexdigest(), "--patch", patch)
+                self.assertEqual(0, approved.returncode, approved.stderr)
                 ready = invoke("lib/task_graph_cli.py", "ready", "--input", current)
                 self.assertEqual(0, ready.returncode, ready.stderr)
                 self.assertEqual(["web"], json.loads(ready.stdout)["ready"])
@@ -1530,19 +1541,19 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                 verified = helper("lib/documents/validate_prototype_workspace.py", project,
                     "docs/standards/prototype", "--adapter", adapter, "--standalone", "--json", "--page", "live.html")
                 self.assertEqual([page], [entry["path"] for entry in verified["pages"]])
-                arguments = ("lib/documents/prototype_feedback_cli.py", "open", "--root", project,
+                arguments = ("lib/prototype/feedback_cli.py", "open", "--root", project,
                     "--adapter", adapter, "--plan", plan, "--request-id", "live-packaged", "--pages", page, "--data-dir", data)
                 # 未准备不能默默改原稿；这条负控与随后真实prepare/open共享同一项目和数据根。
                 unprepared = invoke("helper", "--project", project, *arguments, expected=1)
                 self.assertEqual("preparation_required", unprepared["error"]["code"])
-                prepared = helper("lib/documents/prototype_feedback_cli.py", "prepare-delivery", "--root", project,
+                prepared = helper("lib/prototype/feedback_cli.py", "prepare-delivery", "--root", project,
                     "--adapter", adapter, "--pages", page, "--data-dir", data)
                 self.assertEqual("prepared", prepared["status"])
                 prepared_source = concrete.read_bytes()
                 self.assertTrue((prototype / ".xy-prototype-entry").is_symlink())
                 self.assertIn(b'.xy-prototype-entry/entry.js', prepared_source)
                 # 同一次准备必须幂等，不改变用户业务字节或重复插入活动标签。
-                self.assertEqual("prepared", helper("lib/documents/prototype_feedback_cli.py", "prepare-delivery",
+                self.assertEqual("prepared", helper("lib/prototype/feedback_cli.py", "prepare-delivery",
                     "--root", project, "--adapter", adapter, "--pages", page, "--data-dir", data)["status"])
                 self.assertEqual(prepared_source, concrete.read_bytes())
                 before = tree_snapshot(project)
@@ -1651,7 +1662,7 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                         "review": {"request_id": "live-packaged", "review_id": ready["review_id"]},
                         "anchors": [], "items": [{"id": "item1", "number": 1, "operation": "modify",
                             "target": {"scope": "global"}, "message": "包外验证"}]}, ensure_ascii=False), encoding="utf-8")
-                    current = helper("lib/documents/prototype_feedback_cli.py", "validate", "--root", project,
+                    current = helper("lib/prototype/feedback_cli.py", "validate", "--root", project,
                         "--adapter", adapter, "--input", feedback, "--data-dir", data)
                     self.assertEqual("current", current["status"])
                     self.assertEqual("包外验证", current["changes"][0]["items"][0]["message"])
@@ -1661,7 +1672,7 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                         self.assertEqual((PACK / "templates/prototype" / stored.name).read_bytes(), stored.read_bytes())
                     self.assertEqual(before, tree_snapshot(project))
                 finally:
-                    stopped = helper("lib/documents/prototype_feedback_cli.py", "stop", "--root", project,
+                    stopped = helper("lib/prototype/feedback_cli.py", "stop", "--root", project,
                         "--request-id", "live-packaged", "--data-dir", data)
                     self.assertEqual("stopped", stopped["status"])
 
@@ -1765,7 +1776,7 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                                      (bundle / "tool" / name).read_bytes())
                     if name != "index.html":
                         self.assertFalse((prototype / name).exists())
-                repeated = helper(legacy_cli, *command)
+                repeated = helper(current_cli, *command)
                 self.assertEqual(0, repeated.returncode, repeated.stdout + repeated.stderr)
                 self.assertTrue(json.loads(repeated.stdout)["reused"])
                 self.assertEqual(ready["review_url"], json.loads(repeated.stdout)["review_url"])
@@ -1787,10 +1798,10 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                     self.assertEqual(common_feedback, feedback)
                 exported = self.root / "feedback-input.json"
 
-                def validate(value, cli=current_cli):
+                def validate(value):
                     exported.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
                     original = exported.read_bytes()
-                    result = helper(cli, "validate",
+                    result = helper(current_cli, "validate",
                                     "--root", project, "--adapter", adapter, "--input", exported,
                                     "--data-dir", self.root / "review-data")
                     self.assertEqual(original, exported.read_bytes())
@@ -1815,7 +1826,7 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                 markdown.write_text("## Agent Workflow Feedback Payload\n\n```json\n" +
                                     json.dumps(feedback, ensure_ascii=False, separators=(",", ":")) + "\n```\n", encoding="utf-8")
                 markdown_original = markdown.read_bytes()
-                validated_markdown = helper(legacy_cli, "validate",
+                validated_markdown = helper(current_cli, "validate",
                                             "--root", project, "--adapter", adapter, "--input", markdown,
                                             "--data-dir", self.root / "review-data")
                 self.assertEqual(0, validated_markdown.returncode, validated_markdown.stdout + validated_markdown.stderr)
@@ -1828,9 +1839,9 @@ assert task_graph.Task is model.Task and task_graph.TaskGraphError is model.Task
                 self.assertEqual(1, rejected.returncode, rejected.stdout + rejected.stderr)
                 self.assertEqual("error", json.loads(rejected.stdout)["status"])
                 self.assertIn("未知字段", json.loads(rejected.stdout)["error"]["message"])
-                legacy_rejected = validate(unknown, legacy_cli)
-                self.assertEqual(rejected.returncode, legacy_rejected.returncode)
-                self.assertEqual(json.loads(rejected.stdout), json.loads(legacy_rejected.stdout))
+                legacy_rejected = helper(legacy_cli, "validate")
+                self.assertEqual(2, legacy_rejected.returncode)
+                self.assertIn("invalid choice", legacy_rejected.stderr)
                 denied = helper("lib/prototype/feedback.py")
                 self.assertEqual(2, denied.returncode)
                 self.assertIn("invalid choice", denied.stderr)

@@ -1,4 +1,4 @@
-# Agent Workflow 3.0 — Product Discipline and Workflow (Cross-Platform Source of Truth)
+# Agent Workflow — Product Discipline and Workflow (Cross-Platform Source of Truth)
 
 This document defines the portable product workflow. Platform adapters only expose the
 entry points required by each host. They must not copy and rewrite a parallel workflow.
@@ -844,7 +844,7 @@ Public catalog schema 1 contains only project_id, directory_sha256, tool and pag
 
 Standalone review opens directly in annotation mode, without a directory, persistent browse-mode toggle or developer notes. Hold the indicated modifier for temporary interaction and release to resume annotation. Both pages read the same physical original and reuse components, while each keeps its own camera and interaction state. The backend's LIVE_TOOL_ASSETS is the sole declaration of live assets, adding file-entry.js, file-delivery.js, file-page.js and canvas-presentation.js. Packaging consumes only its ordered union with the nine historical V4 assets. Keep the previous TOOL_ASSETS alias.
 
-New reviews use context 4 to record an offline or live source and extract requirements using complete fence boundaries. Reread context 3 for existing offline 4 and live 5 registrations. Current live boot/bridge 5 and context are versioned independently. Context binds the physical project identity, adapter, requirements bytes, registered page navigation digest, per-page dependencies, tool version/payload digest and actual source revision review_id. The requirements projection contains only an array of actual REQ ID strings. Copied feedback consists only of the fixed heading `## Agent Workflow Feedback Payload` and compact `{schema_version:5,review:{request_id,review_id},anchors,items}` inside one json fence. Plain JSON is also accepted. The short reference locates only an existing local live source revision for the specified request in the current actual project. Fail explicitly on absence, changed source or integrity error. Do not scan, fall back to external context or rebind latest via the active pointer. Save drafts independently by source revision. Make CAS conflicts visible. A changed original preserves existing comments and prevents incorrect submission. Never write live metadata into historical immutable packages or add retained source attributes to project source. Source capabilities do not imply that an already installed 3.0.3 release gains the new format.
+New reviews use context 4 to record an offline or live source and extract requirements using complete fence boundaries. Offline 4 and live 5 both require context 4, including when reopening a review or importing feedback. Current live boot/bridge 5 and context are versioned independently. Context binds the physical project identity, adapter, requirements bytes, registered page navigation digest, per-page dependencies, tool version/payload digest and actual source revision review_id. The requirements projection contains only an array of actual REQ ID strings. Copied feedback consists only of the fixed heading `## Agent Workflow Feedback Payload` and compact `{schema_version:5,review:{request_id,review_id},anchors,items}` inside one json fence. Plain JSON is also accepted. The short reference locates only an existing local live source revision for the specified request in the current actual project. Fail explicitly on absence, changed source or integrity error. Do not scan, fall back to external context or rebind latest via the active pointer. Save drafts independently by source revision. Make CAS conflicts visible. A changed original preserves existing comments and prevents incorrect submission. Never write live metadata into historical immutable packages or add retained source attributes to project source.
 
 Offline preparation publishes immutable bundle 4. Active review registers live source 5. Preparation, publication and feedback validation use only the default current data root or the explicitly chosen private data root. The feedback entry accepts formats 4 and 5. For offline preparation, remove only the exact file entry tag after injecting source keys from original bytes and keep the nine V4 assets.
 
@@ -964,7 +964,7 @@ not evidence that a native worker started. Bind `agent_ref` only after confirmed
 unchanged unbound claim only for `definitely_not_created`; `unknown` retains it while PM checks the
 original creation result. Never automatically retry an uncertain creation or infer native idempotence.
 
-Each request retains its own approvals, complete pack, execution-resource authority and QA. This 3.0
+Each request retains its own approvals, complete pack, execution-resource authority and QA. The current
 helper accepts only the current verified plugin/source pack and rejects every old `runtime_binding`,
 central project marker or bridge context; it never invokes an older core or falls back to latest. Existing
 same-request `ready`, `capacity` and request-scoped `qa-ready` keep their responsibilities. Recompute only
@@ -980,7 +980,7 @@ For idle workers, use an actually available native followup tool. Never substitu
 restart A, duplicate its dispatch, inspect histories for progress, or silently make independent B part of A.
 Cancelled, missing, unknown, retired, cross-host, unbound or inactive instances block automatic reuse.
 Also stop automatically continuing the original ID when the current native invocation confirms context exhaustion. QA preserves the current build evidence and waits for a valid bound receipt. See [runtime records](../platforms/shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) for observation sources, terminal events and recovery boundaries for both entries.
-The explicit `agent_continuation_cli.py` query is read-only advice, not execution/approval; the legacy
+The explicit `agent_continuation_cli.py` query is read-only advice, not execution/approval; the
 `task_graph_cli.py continuation` keeps its original observation-only wait/followup behavior.
 
 Official documentation, generated configuration, version observations and target-session execution are
@@ -996,22 +996,36 @@ results and verification evidence. This means successful delivery of an audit or
 findings of defects; it does not mean product correctness, a build or implementation QA PASS. Writers cannot
 use this state. Their existing `BUILD_VERIFIED` and request-QA gates remain; explicit QA still requires the
 validated current handoff before `QA_PASSED`. A standalone audit gets no implementation/QA loop.
-Current 3.0 read_only/evidence records reject Writer success values BUILD_VERIFIED, QA_SCOPE_READY and QA.
+Current read_only/evidence records reject Writer success values BUILD_VERIFIED, QA_SCOPE_READY and QA.
 This closes result identity and evidence acceptance; it changes no requirements/visual confirmation,
 Writer build or unique-QA stage. Old source records remain ordinary read-only historical material;
 do not migrate them, rewrite them or invent evidence to make them current result tasks.
 
-Use the existing record `update` with one exclusive `settle` operation under the shared runtime-records
-reference. Bind the original native ID, accepted complete Task Pack's original-byte SHA, actual native
+Use [`pool settle-result --request-id REQUEST --task-id TASK`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#result-task-settlement).
+The original PM checks the preview and supplies the returned confirmation only after accepting the result.
+Harness locates the registered original, assembles one exclusive `settle` operation and publishes through
+the existing record `update`. Bind the original native ID, accepted complete Task Pack's original-byte SHA, actual native
 completion observation/source, current revised-scope result and declared verification evidence. PM checks
 the real completion and latest revision acknowledgement in the authorized host; a supplied `completed` word,
 JSON shape or SHA is not a host probe. Preserve any accepted-pack bytes and full logs needed for review using
 existing task artifacts, not a mandatory new report. Running, unknown, unbound, wrong-ID, stale-scope,
 changed/missing-evidence or rejected verification keeps the original task active. Do not hand-edit a result
 state, use retirement as completion, or turn old failed native fixtures green.
-For first dispatch, claim execution, export and freeze the complete current RUNNING Task Pack bytes before
-native creation, send that exact pack to the new instance, then bind the actual returned `agent_ref` through
-a separate update. The accepted pack may therefore omit `agent_ref`; binding the real ID afterward does
+For registered Codex and Claude Code work, recover through `resume-view` under the original PM and
+physical project. Follow the current phase, missing evidence and `next_action`. Use only relevant
+reference sections for exceptions or maintenance. Ordinary recovery, delivery and settlement require
+no helper source inspection, private storage search or hand-built internal JSON. An unissued preparation
+may be cancelled by its original PM. An issued or uncertain launch retains occupancy until verified.
+
+On first dispatch keep Codex's exact two-line startup acknowledgement and Claude's `READY` tool-free.
+For Codex and Claude Code, first delivery requires a successful `host-event creation` submission,
+the current claim's bound native ID and a fresh `delivery_credential`. A binding lookup alone
+cannot start work. Continue on that same ID with
+[private task-read](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+The pool checks the original claim, source, task version, authorization and native identity and retains
+the exact accepted pack bytes and SHA. Never relay a temporary pack location or manually copy its digest.
+Preserve the actual evidence, explicit PM acceptance, original CAS and separate Writer and QA gates.
+Where another host delivers the first pack before binding, it may omit `agent_ref`. Binding the real ID afterward does
 not require resending a pack solely to add the ID. Settlement and completion still name the exact current
 immutable native identity, and an ID present in the accepted pack must match it. Separate the accepted
 implementation contract from runtime/closeout metadata: `state`, `agent_ref`, `agent_retired`,
@@ -1179,8 +1193,11 @@ This is a capacity delay, not a semantic block, and it does not change the depen
 `RUNNING` means allocated execution; an unbound claim does not prove native creation.
 `STOP_REQUESTED` retains the task's execution occupancy pending a matching host outcome.
 `WITHDRAWN` removes the task from dispatch and leaves its existing work available for inspection.
-`BUILD_VERIFIED` means the writer has completed
-and returned real build/test evidence. `QA` means unified QA is running on the current request's
+`BUILD_VERIFIED` requires original Writer evidence for the actual delivered paths. Register
+implementation files under `owned_paths`. A `.patch` alone cannot cover those files, and structural
+checks alone cannot prove a successful build and run. On Codex and Claude Code the original PM
+uses `resume-view` and `qa_checkpoints` to locate outstanding Full handoffs. Neither a PM test nor
+a recovery observation establishes independent acceptance. `QA` means unified QA is running on the current request's
 dependency closure. When a semantic dependency is unsatisfied, a gate is unapproved, or an upstream
 task fails, the task remains blocked. An upstream failure blocks only its downstream dependents;
 independent branches continue running.

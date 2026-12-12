@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -87,6 +88,152 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual(raw, path.read_bytes())
         self.assertEqual({"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "exit_code": 0},
                          result["receipt"])
+
+    def _check_claim_preparation(self, host):
+        request = f"{host}-prepare"
+        original = self.project / "original.json"
+        body = self._write_original(original, request)
+        sha = hashlib.sha256(body).hexdigest()
+        target = ("--record", original, "--request-id", request, "--task-id", "api")
+        version = (*target, "--expect-sha256", sha)
+        event = ("host-event", "creation", "--root", self.project, "--pm-id", f"{host}:{self.uuids[host]}",
+                 *target, "--claim-sha256", sha)
+        pending = json.loads(self.pool(host, "claim", *version, *CAPACITY, "--register", "--prepare-only"))
+        self.assertEqual(body, original.read_bytes())
+        self.assertFalse({"dispatch_marker", "startup_acknowledgment", "native_arguments"} & pending.keys())
+        blocked = json.loads(self.invoke(host, POOL, *event))
+        self.assertEqual("blocked", blocked["status"])
+        self.assertNotIn("dispatch_marker", blocked)
+        self.assertFalse(list(self.state.rglob("codex-worker-*.json")))
+        preparation = ("--preparation-id", pending["preparation_id"])
+        issued = json.loads(self.pool(host, "claim", *version, *CAPACITY, *preparation))
+        observed = json.loads(self.invoke(host, POOL, *event))
+        self.assertEqual(("waiting", "native_creation_unknown", True),
+                         (observed["status"], observed["reason"], observed["active"]))
+        self.assertTrue(observed["dispatch_marker"].startswith("xyh_"))
+        self.pool(host, "cancel-preparation", *target, "--expect-sha256", issued["claimed_sha256"],
+                  *preparation, code=2)
+        receipt = self.workspace / "issued.json"
+        receipt.write_text(json.dumps(issued))
+        self.pool(host, "release", "--receipt", receipt, "--outcome", "definitely_not_created", *CAPACITY, code=2)
+        self.assertEqual(issued, json.loads(self.pool(host, "claim-receipt", *target)))
+        row, = json.loads(self.pool(host, "resume-view", "--request-id", request))["in_flight"]
+        self.assertEqual(("issued", "creation", True), (row["phase"], row["host_event"], row["active"]))
+        self.assertNotIn("preparation_id", row)
+
+    def test_codex_creation_parameters_require_issued_claim(self):
+        self._check_claim_preparation("codex")
+
+    def test_claude_creation_parameters_require_issued_claim(self):
+        self._check_claim_preparation("claude")
+
+    def test_full_checkpoint_keeps_uncollected_writers_and_unbound_claim_separate(self):
+        from copy import deepcopy
+        from lib.harness.dispatch import task_delivery
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+        from tests.harness.qa.test_foundation_qa import working_root
+
+        host = "codex"
+        owner = str(self.uuids[host])
+        pm = f"{host}:{owner}"
+        original = self.project / "current.json"
+        source, _ = writer_graph(self.project, second=True)
+        first, second, _, qa = source["tasks"]
+        request = source["request_id"]
+        third = deepcopy(second)
+        third.update(id="third", agent_alias="root-backend-third", owned_paths=["src/three"])
+        for document in third["controlled_document_access"]["documents"]:
+            document["applies_to"] = third["owned_paths"]
+        source["tasks"].insert(2, third)
+        source["capacity"] = 3
+        qa["depends_on"] = ["api", "second", "third"]
+        for writer in (first, second, third):
+            writer["blocks"] = ["qa"]
+            # 不存在的共同父目录会保守锁定整棵子树。让准入看到三个独立的物理节点。
+            (self.project / writer["owned_paths"][0]).mkdir(parents=True)
+        original.write_text(json.dumps(source))
+        plugin = self.packages[host]
+        command = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
+
+        def stop(**overrides):
+            event = {"hook_event_name": "Stop", "session_id": owner, "cwd": str(self.project),
+                     "turn_id": "checkpoint-turn", "stop_hook_active": False, **overrides}
+            observed = subprocess.run(["bash", "-c", command], cwd=self.project,
+                                      env={**self.env, "PLUGIN_ROOT": str(plugin)}, input=json.dumps(event),
+                                      capture_output=True, text=True, timeout=30, check=True)
+            return json.loads(observed.stdout)
+
+        def sha():
+            return hashlib.sha256(original.read_bytes()).hexdigest()
+
+        def view(*flags):
+            return json.loads(self.pool(host, "resume-view", "--request-id", request, *flags))
+
+        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.state)}), working_root(self.project):
+            task_pool.register(self.project, pm, str(original), sha(), None)
+            self.assertEqual({}, stop())
+            # 图中还有一个属于另一请求的可派只读任务，应为它保留独立名额。
+            capacity = {"configured_subagents": 4, "configured_writers": 3, "host_available_subagents": 4}
+            credentials = []
+            for task in (first, second, third):
+                target = {"record": str(original), "request_id": request, "task_id": task["id"]}
+                claimed = task_pool.operate(self.project, pm, "claim", capacity, target=target, expected=sha())
+                if task is third:
+                    break
+                ref = {"host": host, "agent_id": "/root/" + task["id"]}
+                task_pool.bind(self.project, pm, claimed, ref)
+                grant = task_delivery.issue_bound(self.project, pm, {"status": "bound", "target": target,
+                                                                    "agent_ref": ref}, installed=None)
+                credentials.append(grant["delivery_credential"])
+                if task is second:
+                    before = view()
+                    pending = {item["task_id"]: item for item in before["qa_checkpoints"][0]["writers"]}
+                    self.assertEqual("task_read_pending", pending["second"]["phase"])
+                task_delivery.read_task(self.project, pm, ref["agent_id"], request, task["id"],
+                                        credentials[-1], installed=None)
+        original_sha = sha()
+        state = {file: file.read_bytes() for file in self.state.rglob("*") if file.is_file()}
+        current = view()
+        checkpoint, = current["qa_checkpoints"]
+        self.assertEqual(("qa", "DECLARED", "writers_pending"),
+                         (checkpoint["task_id"], checkpoint["state"], checkpoint["phase"]))
+        self.assertEqual(["api", "second", "third"], checkpoint["pending_writer_ids"])
+        first, second, third = checkpoint["writers"]
+        for writer in (first, second):
+            self.assertEqual(("writer_verification_pending", "verify_original_writer_result"),
+                             (writer["phase"], writer["next_action"]))
+            self.assertIn("native_result", writer["missing"])
+        self.assertEqual(("binding_pending", "read_claim_receipt"), (third["phase"], third["next_action"]))
+        self.assertEqual([], current["accepted"])
+        self.assertEqual("unchanged", view("--known-fingerprint", current["observation_sha256"])["status"])
+        self.assertEqual([], json.loads(self.pool(host, "resume-view", "--request-id", "another-request"))["qa_checkpoints"])
+        reminder = stop(last_assistant_message="QA PASS")
+        self.assertEqual("block", reminder["decision"])
+        self.assertIn("resume-view", reminder["reason"])
+        self.assertIn("--request-id " + request, reminder["reason"])
+        self.assertEqual({}, stop(stop_hook_active=True))
+        self.assertEqual({}, stop(session_id=str(uuid4())))
+        self.assertEqual({}, stop(agent_id="/root/api"))
+        self.assertTrue(all(token not in json.dumps([current, reminder]) for token in credentials))
+        self.assertEqual(original_sha, sha())
+        self.assertEqual(state, {file: file.read_bytes() for file in self.state.rglob("*") if file.is_file()})
+
+    def test_scoped_checkpoint_retains_a_transitive_writer_under_its_original_request(self):
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+
+        source, _ = writer_graph(self.project, second=True)
+        first, shared, _, qa = source["tasks"]
+        shared.update(request_id="dependency", blocks=["api"])
+        first.update(depends_on=["second"], blocks=["qa"])
+        qa.update(depends_on=["api"])
+        original = self.project / "shared.json"
+        original.write_text(json.dumps(source))
+        self.pool("codex", "register", "--record", original, "--expect-sha256", hashlib.sha256(original.read_bytes()).hexdigest())
+        view = json.loads(self.pool("codex", "resume-view", "--request-id", source["request_id"]))
+        checkpoint, = view["qa_checkpoints"]
+        self.assertEqual({("api", source["request_id"]), ("second", "dependency")},
+                         {(item["task_id"], item["request_id"]) for item in checkpoint["writers"]})
+        self.assertEqual({"api", "qa"}, {item["task_id"] for item in view["in_flight"]})
 
     def test_packaged_observations_keep_legacy_bytes_and_show_changes(self):
         for host in self.packages:

@@ -75,9 +75,7 @@ class FeedbackLoopTest(unittest.TestCase):
         self.assertFalse(self.qa_ready())
         self.update({"tasks": {"qa": {"accept_request": old_review}}}, code=2)
         claim = self.pool.claim(self.path, request=self.request, task_id="missing")
-        claim_path = self.pool.work / "new-writer-claim.json"
-        self.pool.write(claim_path, claim)
-        self.pool.call(["bind", "--receipt", str(claim_path), "--host", "codex", "--agent-id", "new-writer"])
+        self.pool.bind_source_writer(claim, "new-writer")
         (self.pool.root / "src/missing.py").write_text("output = 1\n", encoding="utf-8")
         self.update({"tasks": {"missing": {"set": {"state": "BUILD_VERIFIED"}}}})
         self.assertTrue(self.qa_ready())

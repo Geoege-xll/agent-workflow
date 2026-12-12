@@ -20,7 +20,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 import webbrowser
 
-from ..transport import PROTOCOL_VERSION, ROOT, VERSION_PATTERN, parse_json, service_version, validate_location
+from ..transport import PROTOCOL_VERSION, ROOT, parse_json, service_version, validate_location
 
 
 def configuration_identity(service) -> str:
@@ -65,14 +65,12 @@ def _runtime_directory(directory):
 
 
 @contextmanager
-def process_lock(path: str | Path, *, blocking=True, timeout=None, dir_fd=None, existing=False):
+def process_lock(path: str | Path, *, blocking=True, timeout=None, dir_fd=None):
     """文件锁随进程退出自动释放；不使用 PID 猜测，也不代管任何 Agent。"""
     flags = os.O_RDWR | os.O_NOFOLLOW
     try:
         descriptor = os.open(path, flags, dir_fd=dir_fd)
     except FileNotFoundError:
-        if existing:
-            raise
         # macOS 上并发 openat(O_CREAT|O_NOFOLLOW) 可能返回 ENOENT。
         # 仅在不存在时尝试独占创建，另一个客户端抢先创建后打开同一文件。
         try:
@@ -83,12 +81,7 @@ def process_lock(path: str | Path, *, blocking=True, timeout=None, dir_fd=None, 
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
             raise ValueError("连接锁无效")
-        if existing:
-            # 恢复只能打开现有锁，不能用新建的锁判断旧记录已无主。
-            # 锁可在打开之前被替换，调用方还必须独立核对记录中的服务实例。
-            if stat.S_IMODE(info.st_mode) != 0o600:
-                raise ValueError("现有连接锁权限无效")
-        elif stat.S_IMODE(info.st_mode) != 0o600:
+        if stat.S_IMODE(info.st_mode) != 0o600:
             os.fchmod(descriptor, 0o600)
         # serve 保留非阻塞唯一锁；open 显式传总预算的剩余秒数，避免另一个
         # 启动进程持锁或失去响应时让当前客户端永久挂起。锁超时不代管持锁进程。
@@ -103,10 +96,6 @@ def process_lock(path: str | Path, *, blocking=True, timeout=None, dir_fd=None, 
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ConsoleLifecycleError("launch_timeout", "等待控制台启动锁超时") from exc
                 time.sleep(min(0.05, max(0, deadline - time.monotonic())) if deadline is not None else 0.05)
-        if existing:
-            current = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
-            if not os.path.samestat(info, current):
-                raise ValueError("现有连接锁已被替换")
         yield info
     finally:
         os.close(descriptor)
@@ -114,16 +103,30 @@ def process_lock(path: str | Path, *, blocking=True, timeout=None, dir_fd=None, 
 
 def write_connection(directory: Path, connection: dict):
     """在同目录原子替换记录，避免其他会话读到半个令牌或端口。"""
-    temporary = directory / ("connection-" + secrets.token_hex(8) + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            os.chmod(temporary, 0o600)
-            json.dump(connection, stream, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, directory / "connection.json")
-    finally:
-        temporary.unlink(missing_ok=True)
+    name = "connection-" + secrets.token_hex(8) + ".tmp"
+    with _runtime_directory(directory) as parent:
+        # 排他创建失败时同名文件不属于本次写入。持有文件和目录句柄，发布或回收前
+        # 都核对当前名称仍指向所创建的对象，成功发布后也不再清理已腾出的临时名。
+        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            def still_owned():
+                try:
+                    return os.path.samestat(os.fstat(descriptor), os.stat(name, dir_fd=parent, follow_symlinks=False))
+                except FileNotFoundError:
+                    return False
+
+            try:
+                os.fchmod(descriptor, 0o600)
+                json.dump(connection, stream, separators=(",", ":"))
+                stream.flush()
+                os.fsync(descriptor)
+                if not still_owned():
+                    raise ValueError("控制台连接临时记录在发布前变化")
+                os.replace(name, "connection.json", src_dir_fd=parent, dst_dir_fd=parent)
+            except BaseException:
+                if still_owned():
+                    os.unlink(name, dir_fd=parent)
+                raise
 
 
 def _file_identity(info):
@@ -156,17 +159,16 @@ def _connection_snapshot(directory_fd):
             or not re.fullmatch(r"[A-Za-z0-9_-]{43}", result["token"])
             or not isinstance(result.get("instance_id"), str)):
         raise ValueError("控制台连接记录无效")
-    return result, body, identity
+    return result
 
 
 def read_connection(directory: Path):
     """只读取已存在的私有目录及连接记录，不创建目录或锁。"""
     try:
         with _runtime_directory(directory) as directory_fd:
-            snapshot = _connection_snapshot(directory_fd)
+            return _connection_snapshot(directory_fd)
     except FileNotFoundError:
         return None
-    return snapshot[0] if snapshot is not None else None
 
 
 class ConsoleLifecycleError(ValueError):
@@ -190,79 +192,6 @@ def _record_state(record, version, identity):
     if record.get("configuration_identity") != identity:
         return "configuration_conflict"
     return "recorded"
-
-
-def _recoverable_older_record(record, version):
-    """只信任已知记录合同和明确较早的组件版本。"""
-    previous = record.get("service_version")
-    if (type(record.get("protocol_version")) is not int or record["protocol_version"] != PROTOCOL_VERSION
-            or not isinstance(previous, str) or not VERSION_PATTERN.fullmatch(previous)
-            or not re.fullmatch(r"[0-9a-f]{32}", record["instance_id"])
-            or type(record.get("pid")) is not int or not 1 <= record["pid"] < 2**31):
-        return False
-    # 同一数字发行版只有预发行到正式版的顺序可确认。不同预发行标签保守保留。
-    previous_release, previous_separator, _ = previous.partition("-")
-    current_release, current_separator, _ = version.partition("-")
-    try:
-        return (tuple(map(int, previous_release.split("."))), not previous_separator) < (
-            tuple(map(int, current_release.split("."))), not current_separator)
-    except ValueError:
-        return False
-
-
-def _older_instance_departed(record, timeout):
-    """只接受记录进程不存在且其本地端口明确拒绝连接的结果。"""
-    try:
-        os.getpgid(record["pid"])
-    except ProcessLookupError:
-        pass
-    else:
-        # 旧版记录没有进程启动时间。原进程仍在或 PID 已被复用时，都保留记录。
-        return False
-    if timeout <= 0:
-        return False
-    # 端口可能被另一个进程接管；这一步只尝试建立 TCP 连接，不发送旧鉴权令牌。
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-        connection.settimeout(timeout)
-        try:
-            connection.connect(("127.0.0.1", record["port"]))
-        except ConnectionRefusedError:
-            return True
-    return False
-
-
-def _recover_older_connection(directory_fd, version, identity, before_open, *, deadline=None):
-    """启动锁已持有；获得现有服务锁并验证旧实例已退出后才清理记录。"""
-    snapshot = _connection_snapshot(directory_fd)
-    if snapshot is None or not _recoverable_older_record(snapshot[0], version):
-        return False
-    if snapshot[0].get("configuration_identity") != identity:
-        raise _configuration_conflict()
-    try:
-        with process_lock("service.lock", blocking=False, dir_fd=directory_fd, existing=True) as lock_info:
-            # 旧服务可能在首次读取和获得服务锁之间正常退出。记录消失时
-            # 无需清理；任何不同的字节或文件身份都不能由这次检查授权删除。
-            current = _connection_snapshot(directory_fd)
-            if current is None:
-                return False
-            if current != snapshot:
-                raise ValueError("控制台连接记录已变化")
-            # 持有同名文件的锁不能证明旧实例未持有已被移走的原 inode。
-            # 查询内核进程表不发送信号，缺少明确的退出证据时保留原记录。
-            probe_timeout = 0.25 if deadline is None else min(0.25, deadline - time.monotonic())
-            if not _older_instance_departed(current[0], probe_timeout):
-                raise ValueError("无法确认旧控制台实例已退出")
-            if before_open is not None:
-                before_open()
-            lock_path = os.stat("service.lock", dir_fd=directory_fd, follow_symlinks=False)
-            record_path = os.stat("connection.json", dir_fd=directory_fd, follow_symlinks=False)
-            if not os.path.samestat(lock_info, lock_path) or _file_identity(record_path) != snapshot[2]:
-                raise ValueError("控制台连接记录或服务锁已变化")
-            os.unlink("connection.json", dir_fd=directory_fd)
-    except (OSError, ValueError) as exc:
-        # 活动锁、缺失或异常的锁、再次校验失败都无法证明记录是孤留文件。
-        raise _incompatible_service() from exc
-    return True
 
 
 def _health(record, timeout):
@@ -329,19 +258,14 @@ def reusable_connection(directory: Path, version: str, identity: str, *, timeout
 
 
 def runtime_state(data_dir, version, identity, *, probe=True):
-    """只读诊断；open 预检仅筛除已知冲突，旧记录交给启动锁内核验。"""
+    """只读诊断，协议、版本或配置不匹配时保留原记录。"""
     directory = data_dir / "console"
     try:
         record = read_connection(directory)
         if record is None:
             return "stopped", None
         if not probe:
-            state = _record_state(record, version, identity)
-            if state == "incompatible_service" and _recoverable_older_record(record, version):
-                if record.get("configuration_identity") != identity:
-                    return "configuration_conflict", None
-                return "older_record", None
-            return state, None
+            return _record_state(record, version, identity), None
         connection = reusable_connection(directory, version, identity)
         return ("ready", connection) if connection is not None else ("unreachable", None)
     except ConsoleLifecycleError as exc:
@@ -421,7 +345,7 @@ def _reap_starting_child(child, deadline):
 
 
 def open_console(data_dir, host="codex", project=None, *, home=None, preparation_source=None,
-                 open_browser=False, timeout=OPEN_TIMEOUT, before_open=None):
+                 open_browser=False, timeout=OPEN_TIMEOUT):
     """只有控制台请求才启动 HTTP；锁、输出、健康握手和失败回收共用总预算。"""
     validate_location(host, project)
     deadline = time.monotonic() + timeout
@@ -434,11 +358,8 @@ def open_console(data_dir, host="codex", project=None, *, home=None, preparation
     directory = private_runtime_dir(data_dir)
     with _runtime_directory(directory) as directory_fd, process_lock(
             "launch.lock", timeout=max(0, work_deadline - time.monotonic()), dir_fd=directory_fd):
-        recovered = _recover_older_connection(directory_fd, version, identity, before_open, deadline=work_deadline)
         connection = reusable_connection(directory, version, identity,
                                          timeout=min(1, max(0, work_deadline - time.monotonic())))
-        if before_open is not None and not recovered:
-            before_open()
         reused = connection is not None
         if connection is None:
             if time.monotonic() >= work_deadline:

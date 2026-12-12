@@ -293,6 +293,8 @@ def initialize(decisions: Any, root: Path, output: Path,
         inferred = "agent_alias" not in task and isinstance(task.get("module"), str) and isinstance(task.get("role"), str)
         if inferred:
             task["agent_alias"] = default_aliases[(task["module"], task["role"])]
+        # 身份校验会遍历写入路径，先拒绝非数组，避免无效输入绕过 CLI 的结构化报错。
+        _strings(task["owned_paths"], f"{label}.owned_paths")
         validate_new_alias(task)
         documents = _selected_leaf_documents(task.pop("selected_standards", []), indexed_leaves,
                                              f"{label}.selected_standards")

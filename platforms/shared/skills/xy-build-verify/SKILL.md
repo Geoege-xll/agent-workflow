@@ -25,8 +25,15 @@ Choose where to retain original output before execution. Use project-supported l
 For a check selected from the current registered, native-bound task, use the
 [verification runner](../xy-workflow/references/runtime-records.md#verification-runner) to capture
 the command, actual exit and complete output. Keep its returned check and original evidence
-reference together in the Writer verification. Interpret the expected diagnostic against the
-original output and report timeout, interruption or missing evidence to the PM.
+reference together in the Writer verification. Check the actual exit and expected diagnostic
+against the original output. Report timeout, interruption or missing evidence to the PM.
+
+For implementation, register the real source paths before writing. A `.patch` grants no authority
+over the files it describes. On Codex and Claude Code give `run-verification` one `--changed-path`
+per delivered file, including removals and both rename paths. Save the returned `writer_verification`
+for [native handoff](../xy-workflow/references/runtime-records.md#writer-to-qa-readiness).
+`git diff --check` checks formatting and `git apply --check` checks applicability. Neither proves
+an implementation builds or runs. Verify an explicitly requested document or patch by its own scope.
 
 ```text
 ## Build-verify

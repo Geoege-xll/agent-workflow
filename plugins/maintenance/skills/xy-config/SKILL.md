@@ -1,6 +1,6 @@
 ---
 name: xy-config
-description: "Open native model settings, check status and diagnostics, or preview and confirm Codex managed-role rebinding. Requires explicit invocation by the current user in the main session."
+description: "Open native model settings, check status and diagnostics, or inspect Codex managed-role definitions. Requires explicit invocation by the current user in the main session."
 ---
 
 # Native model configuration maintenance
@@ -31,14 +31,11 @@ Omit `--project` only if there is no explicit local project directory. The launc
 bash "<physical-plugin-root>/plugins/maintenance/launcher.sh" <action> --host @HOST@
 ```
 
-Use the shell action `open` only for the explicit `browser` invocation. For `status`, `doctor` and Codex `rebind`, use the corresponding shell action. Pass each actual path as a separately quoted argument. Use the fixed launcher for these actions. `status` and `doctor` are read-only and do not install components, start services or browsers, or create private links.
+Use the shell action `open` only for the explicit `browser` invocation. For `status`, `doctor` and Codex `rebind`, use the corresponding shell action. Pass each actual path as a separately quoted argument. Use the fixed launcher for these actions. `status`, `doctor` and `rebind` are read-only and do not install components, start services or browsers, or create private links.
 
-## Rebind Codex roles
+## Inspect Codex roles
 
-Run `rebind` first as a read-only preview with the original project scope. List the user-level definitions in `native_rebind.roles` and explain that they will adopt this package's managed role bootstrap. Use `native_rebind.inspection` to report the package version and each user definition's eligibility. Report matching project files from `project_definitions` with their role names and paths. If `project_definitions_omitted` is present, report the additional count. An empty selection may include current definitions and blocked ones. If the component is unprepared, direct the user to the component preparation flow under `browser`. Only after the user explicitly confirms this preview, append `--confirm "<revision-from-this-receipt>"` to the **same** fixed `rebind` invocation. Take the digest from your latest preview. A user-supplied digest, an older confirmation or an installation approval cannot replace this confirmation. On conflict, preview again and show the actual candidates. The completion receipt records the disk write and readback. Actual host reload, named role invocation and effective settings require separate host observations.
-
-For `definition_format_unsupported`, explain that the existing role was authenticated and its
-TOML layout could not be updated losslessly. The file remains byte-for-byte intact.
+Run `rebind` with the original project scope. Report the package version and digest from `native_rebind.inspection`, the reason for each definition and matching project paths from `project_definitions`. Include any `project_definitions_omitted` count. The `checked` status records a read-only inspection. Current definitions are recognized by the complete managed fields. Custom, ambiguous and unrecognized definitions need user review. If the component needs preparation, follow the `browser` preparation flow. Host reload, named role invocation and effective settings require separate host observations.
 
 ## First preparation
 
@@ -46,6 +43,6 @@ If the `browser` invocation's launcher returns `state=preparation_required`, exp
 
 ## Receipts and outcomes
 
-For the native `open`, use the tool or host outcome. An opened editor alone does not establish a save, host reload, or model execution. For the shell launcher's structured JSON, parse `state`, `component`, `service`, `location`, `browser`, `launch_file` and `diagnostics`. Do not decide from the exit code alone. After a successful browser open, report the actual host and scope. For Codex preparation, use the observed `created` and `preserved` counts. Report same-name project role paths from `native_preparation.project_role_conflicts` and any additional counts from `project_role_conflicts_omitted`. Older components may report a nonzero `project_provided` count. For `status` and `doctor`, briefly report the actual diagnostics. Codex doctor can expose `native_role_upgrade` with the current package digest, user-level reasons and any same-name `project_definitions` paths.
+For the native `open`, use the tool or host outcome. An opened editor alone does not establish a save, host reload, or model execution. For the shell launcher's structured JSON, parse `state`, `component`, `service`, `location`, `browser`, `launch_file` and `diagnostics`. Do not decide from the exit code alone. After a successful browser open, report the actual host and scope. For Codex preparation, use the observed `created` and `preserved` counts. Report same-name project role paths from `native_preparation.project_role_conflicts` and any additional counts from `project_role_conflicts_omitted`. For `status` and `doctor`, briefly report the actual diagnostics. Codex doctor can expose `native_role_upgrade` with the current package digest, user-level reasons and any same-name `project_definitions` paths.
 
 If `service` is ready but `browser` failed to open, report “服务已就绪，浏览器未打开” even on a nonzero exit, and give the user the receipt's private `launch_file` entry point. Preserve the ready service. Do not report a service-start failure or automatically restart or prepare again. Report startup and browser failure separately. An ordinary `console_url` has no authentication fragment. Never read, copy or display authentication URLs or tokens, or include private link file contents in replies. For exceptions, likewise show only safe diagnostics and available private file paths.

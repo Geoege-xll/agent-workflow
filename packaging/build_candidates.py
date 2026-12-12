@@ -16,7 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from product.command_identity import load_identity
-from product.release_channels import validate_channel, version_channel
+from product.release_channels import VERSION_SOURCE, validate_channel, version_channel, version_from_bytes
 IDENTITY = load_identity(ROOT)
 
 
@@ -94,6 +94,17 @@ def validate_component_metadata(descriptor, archive_name, version, archive_sha25
             "artifact_matches_candidate": bool(expected)}
 
 
+def candidate_version(manifest):
+    """登记与发布均须验证两种交付物来自同一版本源，不能只比较正式／预发行渠道。"""
+    versions = manifest["versions"]
+    if (not isinstance(versions, dict) or set(versions) != {"workflow", "native-config"}
+            or versions["workflow"] != versions["native-config"]
+            or manifest.get("version_sources") != {"workflow": VERSION_SOURCE, "native-config": VERSION_SOURCE}):
+        raise ValueError("候选插件和组件必须使用同一版本和来源")
+    validate_channel(versions["workflow"], manifest["channel"])
+    return versions["workflow"]
+
+
 def build(source, output):
     """只编排构建及交付元数据；载荷、白名单和宿主转换规则仍由原构建器唯一负责。"""
     source = source.resolve(strict=True)
@@ -101,12 +112,12 @@ def build(source, output):
     # 输出必须新建且在源码树外，既不覆写候选，也不让自身产物污染同源码摘要。
     if output.is_symlink() or output.exists() or output.resolve().is_relative_to(source):
         raise ValueError("请使用源码树外尚不存在的候选输出目录")
-    versions = {"workflow": (source / "product/PLUGIN_VERSION").read_text(encoding="ascii").strip(),
-                "native-config": (source / "native_config/VERSION").read_text(encoding="ascii").strip()}
-    # 两个产品独立版本化，但同一次候选的发行渠道必须一致；不能把未发布 alpha
-    # 组件与正式工作流混装后交给发布消费者决定如何解释。
-    channel = version_channel(versions["workflow"])
-    validate_channel(versions["native-config"], channel)
+    version_path = source / VERSION_SOURCE
+    if version_path.parent.is_symlink() or version_path.is_symlink() or not version_path.is_file():
+        raise ValueError("候选版本源必须是物理普通文件：" + VERSION_SOURCE)
+    version_body = version_path.read_bytes()
+    version = version_from_bytes(version_body)
+    channel = version_channel(version)
     before = source_state(source)
     builders = {name: digest((source / "packaging" / name).read_bytes()) for name in
                 ("build_candidates.py", "build_plugin.py", "build_agent_config.py")}
@@ -125,13 +136,15 @@ def build(source, output):
     component_descriptor = None
     identity_body = (source / "product/command_identity.json").read_bytes()
     for host in ("codex", "claude", "antigravity"):
-        primary = output / "workflow" / f"{IDENTITY['artifact_prefix']}-{host}-{versions['workflow']}.zip"
+        primary = output / "workflow" / f"{IDENTITY['artifact_prefix']}-{host}-{version}.zip"
         with zipfile.ZipFile(primary) as archive:
+            if archive.read(VERSION_SOURCE) != version_body:
+                raise ValueError("插件版本源与候选不一致")
             if archive.read("product/command_identity.json") != identity_body:
                 raise ValueError("插件包命令身份与唯一源不一致")
             provenance = archive.read("sources.json")
             record = json.loads(provenance)
-            if record["plugin_version"] != versions["workflow"] or record["host"] != host:
+            if record["plugin_version"] != version or record["host"] != host:
                 raise ValueError("工作流包身份与候选版本源不一致")
             descriptor = archive.read("plugins/maintenance/component.json")
             if component_descriptor is not None and descriptor != component_descriptor:
@@ -139,6 +152,9 @@ def build(source, output):
             component_descriptor = descriptor
         local = primary.with_name(primary.stem + "-local-source.zip")
         with zipfile.ZipFile(local) as archive:
+            prefix = IDENTITY["plugin_name"] + "/" if host == "antigravity" else "plugins/" + IDENTITY["plugin_name"] + "/"
+            if archive.read(prefix + VERSION_SOURCE) != version_body:
+                raise ValueError("本地安装源版本与候选不一致")
             matches = [name for name in archive.namelist() if name.endswith("/sources.json")]
             if len(matches) != 1 or archive.read(matches[0]) != provenance:
                 raise ValueError("本地安装源与对应插件包不一致")
@@ -148,16 +164,18 @@ def build(source, output):
                 raise ValueError("本地安装源组件描述符与对应插件包不一致")
         for path, kind in ((primary, "plugin"), (local, "local-source")):
             artifacts.append({"path": path.relative_to(output).as_posix(), "product": "workflow",
-                              "host": host, "kind": kind, "version": versions["workflow"]})
-    native = output / "native" / f"native-agent-config-{versions['native-config']}.zip"
+                              "host": host, "kind": kind, "version": version})
+    native = output / "native" / f"native-agent-config-{version}.zip"
     with zipfile.ZipFile(native) as archive:
+        if archive.read(VERSION_SOURCE) != version_body:
+            raise ValueError("独立包版本源与候选不一致")
         if archive.read("product/command_identity.json") != identity_body:
             raise ValueError("独立包命令身份与插件唯一源不一致")
-        if json.loads(archive.read("BUILD.json"))["version"] != versions["native-config"]:
+        if json.loads(archive.read("BUILD.json"))["version"] != version:
             raise ValueError("原生配置独立包与候选版本源不一致")
-    component_binding = validate_component_binding(component_descriptor, native, versions["native-config"])
+    component_binding = validate_component_binding(component_descriptor, native, version)
     artifacts.append({"path": native.relative_to(output).as_posix(), "product": "native-config",
-                      "kind": "standalone", "version": versions["native-config"]})
+                      "kind": "standalone", "version": version})
     if set(output.rglob("*.zip")) != {output / row["path"] for row in artifacts}:
         raise ValueError("候选必须恰有六个工作流 ZIP 与一个原生配置 ZIP")
     for row in artifacts:
@@ -165,8 +183,9 @@ def build(source, output):
         row["sha256"] = digest(path.read_bytes())
         path.with_suffix(".zip.sha256").write_text(row["sha256"] + "  " + path.name + "\n", encoding="ascii")
     manifest = {"schema_version": 1, "channel": channel, "status": "BUILD_VERIFIED",
-                "runtime_verified": False, "source": before, "versions": versions,
-                "version_sources": {"workflow": "product/PLUGIN_VERSION", "native-config": "native_config/VERSION"},
+                "runtime_verified": False, "source": before,
+                "versions": {"workflow": version, "native-config": version},
+                "version_sources": {"workflow": VERSION_SOURCE, "native-config": VERSION_SOURCE},
                 "builders_sha256": builders, "artifacts": artifacts,
                 "maintenance_component": component_binding,
                 "pending_acceptance": ["official host loading, dispatch, model and effort behavior",
@@ -177,7 +196,7 @@ def build(source, output):
                                                for row in artifacts), encoding="ascii")
     summary = ("# " + ("正式" if channel == "stable" else "Alpha") + "候选\n\n" + f"源码：`{before['revision']}`；工作树有改动：`{str(before['dirty']).lower()}`。\n\n"
                + f"源码文件摘要：`{before['tree_sha256']}`。\n\n"
-               + f"工作流：`{versions['workflow']}`；独立原生配置：`{versions['native-config']}`。\n\n"
+               + f"工作流与独立原生配置共用版本：`{version}`。\n\n"
                + "状态：`BUILD_VERIFIED`，`runtime_verified=false`。官方宿主实际加载、派发、模型/推理及跨更新保留仍待验收。\n\n"
                + "两个产品分别安装；工作流不需要配置网页、HTTP 服务或 MCP。此流程仅生成候选附件，不创建 tag 或 Release。\n\n"
                + "| 产物 | SHA-256 |\n| --- | --- |\n"

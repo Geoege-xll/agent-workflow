@@ -69,6 +69,26 @@ class NativeConfigServiceTest(unittest.TestCase):
         self.assertFalse(self.data.exists())
         self.assertEqual(saved["context"]["roles"][0]["role"], opaque)
 
+    def test_same_native_value_preserves_user_spelling_and_skips_publication(self):
+        for host, literal in (("codex", b"'sonnet'"), ("claude", b"sonnet")):
+            with self.subTest(host=host):
+                path = self.make(host=host, fields={"model": "sonnet", "effort": "low"})
+                before = path.read_bytes().replace(b'"sonnet"', literal)
+                path.write_bytes(before)
+                inode = path.stat().st_ino
+                role = self.context(host)["roles"][0]["role"]
+                plan = self.preview({role: {"model": "sonnet"}}, host=host)
+                self.assertEqual(plan["changes"], [])
+                result = self.service.apply(plan["preview_id"])
+                self.assertFalse(result["namespace_touched"])
+                self.assertEqual(result["results"], [])
+                self.assertEqual(path.stat().st_ino, inode)
+                self.assertEqual(path.read_bytes(), before)
+                plan = self.preview({role: {"model": "sonnet", "effort": "high"}}, host=host)
+                self.assertEqual([item["field"] for item in plan["changes"]], ["effort"])
+                self.assertTrue(self.service.apply(plan["preview_id"])["saved"])
+                self.assertEqual(path.read_bytes(), before.replace(b'"low"', b'"high"'))
+
     def test_project_is_complete_definition_and_null_does_not_merge_user_fields(self):
         self.make(host="claude", fields={"model": "opus", "effort": "high"})
         path = self.make(host="claude", fields={"model": "haiku"}, project=True)
@@ -1014,17 +1034,20 @@ class NativeConfigServiceTest(unittest.TestCase):
         isolated.mkdir()
         source = Path(__file__).resolve().parents[2]
         shutil.copytree(source / "native_config", isolated / "native_config")
-        # 独立发布包合法携带这三个仅依赖标准库的身份合同文件。按确切清单补齐
-        # 最小载荷，禁止复制整个 product/工作流或用源码路径回退掩盖漏打包依赖。
-        identity_files = {"__init__.py", "command_identity.py", "command_identity.json"}
+        product_files = {"__init__.py", "command_identity.py", "command_identity.json",
+                         "release_channels.py", "PLUGIN_VERSION"}
         (isolated / "product").mkdir()
-        for name in identity_files:
+        for name in product_files:
             shutil.copyfile(source / "product" / name, isolated / "product" / name)
         self.assertEqual({"native_config", "product"}, {path.name for path in isolated.iterdir()})
-        self.assertEqual(identity_files, {path.name for path in (isolated / "product").iterdir()})
+        self.assertEqual(product_files, {path.name for path in (isolated / "product").iterdir()})
         script = ("import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
-                  "import native_config; from product import command_identity; "
-                  "assert all(Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1])) for module in (native_config,command_identity)); "
+                  "import native_config; from product import command_identity, release_channels; "
+                  "assert all(Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1])) "
+                  "for module in (native_config, command_identity, release_channels)); "
+                  "from native_config.transport import service_version; "
+                  "assert service_version() == release_channels.version_from_bytes("
+                  "(Path(sys.argv[1])/release_channels.VERSION_SOURCE).read_bytes()); "
                   "from native_config import ModelService; "
                   "service=ModelService(Path(sys.argv[2]),Path(sys.argv[3])); "
                   "assert service.context('codex')['roles']==[]; "
@@ -1042,20 +1065,20 @@ class WorkflowActivationTest(unittest.TestCase):
     def codex(self, *, second=False):
         target = self.home / ".codex/config.toml"
         target.parent.mkdir(exist_ok=True)
-        target.write_text('[marketplaces."agent-workflow-alpha"]\nsource_type="git"\n'
-                          'source="https://github.com/Geoege-xll/agent-workflow.git"\nref="plugins-codex-alpha"\n'
-                          '[plugins."agent-workflow@agent-workflow-alpha"]\nenabled=true\n'
-                          + ('[plugins."agent-workflow@agent-workflow-local"]\nenabled=false\n' if second else ''))
+        target.write_text('[marketplaces."xy-workflow-alpha"]\nsource_type="git"\n'
+                          'source="https://github.com/Geoege-xll/agent-workflow.git"\nref="xy-workflow-codex-alpha"\n'
+                          '[plugins."xy-workflow@xy-workflow-alpha"]\nenabled=true\n'
+                          + ('[plugins."xy-workflow@xy-workflow-local"]\nenabled=false\n' if second else ''))
         return target
 
     def claude(self):
-        root, _ = claude_plugin(self.home, name="agent-workflow")
+        root, _ = claude_plugin(self.home, name="xy-workflow")
         registry = self.home / ".claude/plugins/installed_plugins.json"
         raw = json.loads(registry.read_bytes())
-        raw["plugins"]["agent-workflow@agent-workflow-alpha"] = raw["plugins"].pop("agent-workflow@market")
+        raw["plugins"]["xy-workflow@xy-workflow-alpha"] = raw["plugins"].pop("xy-workflow@market")
         registry.write_text(json.dumps(raw))
         target = self.home / ".claude/settings.json"
-        target.write_text('{"enabledPlugins":{"agent-workflow@agent-workflow-alpha":true},"other":42}\n')
+        target.write_text('{"enabledPlugins":{"xy-workflow@xy-workflow-alpha":true},"other":42}\n')
         return target, root
 
     def preview(self, host="codex", *, state="disabled", project=False, context=None):
@@ -1141,7 +1164,7 @@ class WorkflowActivationTest(unittest.TestCase):
         user, root = self.claude()
         shared = self.project / ".claude/settings.json"
         shared.parent.mkdir()
-        shared.write_text('{"enabledPlugins":{"agent-workflow@agent-workflow-alpha":false},"shared":true}\n')
+        shared.write_text('{"enabledPlugins":{"xy-workflow@xy-workflow-alpha":false},"shared":true}\n')
         context = self.service.context("claude", "project", self.project)
         row = context["workflow_activation"]
         self.assertEqual(row["source_path"], str(shared.with_name("settings.local.json")))
@@ -1156,7 +1179,7 @@ class WorkflowActivationTest(unittest.TestCase):
         result = self.service.apply(self.preview("claude", project=True, state="inherit")["preview_id"])
         self.assertEqual(result["context"]["workflow_activation"]["effective_state"], "disabled")
         preview = self.preview("claude", state="disabled")
-        (root / ".claude-plugin/plugin.json").write_text('{"name":"agent-workflow","version":"external"}')
+        (root / ".claude-plugin/plugin.json").write_text('{"name":"xy-workflow","version":"external"}')
         with self.assertRaises(ConflictError):
             self.service.apply(preview["preview_id"])
         self.assertEqual(user.read_bytes(), before[0])
@@ -1277,17 +1300,17 @@ class WorkflowActivationTest(unittest.TestCase):
         market = self.root / "market"
         manifest = market / ".agents/plugins/marketplace.json"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({"name": "agent-workflow-local", "plugins": [{"name": "agent-workflow", "source": {"source": "local", "path": "./plugins/agent-workflow"}}]}))
-        plugin = market / "plugins/agent-workflow/.codex-plugin/plugin.json"
+        manifest.write_text(json.dumps({"name": "xy-workflow-local", "plugins": [{"name": "xy-workflow", "source": {"source": "local", "path": "./plugins/xy-workflow"}}]}))
+        plugin = market / "plugins/xy-workflow/.codex-plugin/plugin.json"
         plugin.parent.mkdir(parents=True)
-        plugin.write_text('{"name":"agent-workflow"}')
-        config.write_text('[marketplaces."agent-workflow-local"]\nsource_type="local"\nsource=' + json.dumps(str(market))
-                          + '\n[plugins."agent-workflow@agent-workflow-local"]\nenabled=true\n')
+        plugin.write_text('{"name":"xy-workflow"}')
+        config.write_text('[marketplaces."xy-workflow-local"]\nsource_type="local"\nsource=' + json.dumps(str(market))
+                          + '\n[plugins."xy-workflow@xy-workflow-local"]\nenabled=true\n')
         context = self.service.context("codex")
         self.assertTrue(context["workflow_activation"]["writable"])
-        self.assertEqual(context["workflow_activation"]["plugin_id"], "agent-workflow@agent-workflow-local")
+        self.assertEqual(context["workflow_activation"]["plugin_id"], "xy-workflow@xy-workflow-local")
         preview = self.preview(context=context)
-        plugin.write_text('{"name":"agent-workflow","version":"external-change"}')
+        plugin.write_text('{"name":"xy-workflow","version":"external-change"}')
         with self.assertRaises(ConflictError):
             self.service.apply(preview["preview_id"])
 

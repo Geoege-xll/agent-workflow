@@ -176,34 +176,6 @@ class ConversationScopeTest(unittest.TestCase):
         web.write_bytes(web.read_bytes() + b"\nRevised.")
         check("codex", 2, "standards source is stale")
 
-    def codex_pool(self, command, *args, code=0):
-        return self.invoke("codex", command, "--root", self.project, "--pm-id", "codex:scope-fixture",
-                           *args, code=code, helper="lib/task_pool_cli.py")
-
-    def test_codex_role_preflight_detects_same_version_definition_drift(self):
-        package = self.packages["codex"]
-        template = package / "native-agent-templates/codex/xy-backend.toml"
-        current = template.read_text(encoding="utf-8")
-        definition = self.codex_roles / "xy-backend.toml"
-        definition.write_text(current + 'model = "local-preference"\n', encoding="utf-8")
-        args = ("codex-role-preflight", "--root", self.project, "--pm-id", "codex:fixture-pm", "--role", "xy-backend",
-                "--definition", definition)
-        helper = "lib/task_pool_cli.py"
-        before = project_files(self.project)
-        matched = self.invoke("codex", *args, helper=helper)
-        self.assertEqual("matched", matched["status"])
-        self.assertNotIn("local-preference", str(matched))
-
-        old_instructions = current.replace("Codex managed role bootstrap v1:", "Older same-version instructions:", 1)
-        definition.write_text(old_instructions, encoding="utf-8")
-        blocked = self.invoke("codex", *args, helper=helper, code=2)
-        self.assertEqual("codex_role_definition_mismatch", blocked["reason"])
-        self.assertEqual(matched["plugin_version"], blocked["plugin_version"])
-        self.assertEqual(matched["template_sha256"], blocked["template_sha256"])
-        self.assertNotEqual(matched["definition_sha256"], blocked["definition_sha256"])
-        self.assertEqual(blocked, self.invoke("codex", *args, helper=helper, code=2))
-        self.assertEqual(before, project_files(self.project))
-
     def native_pm_entry(self, host, package):
         if host == "codex":
             hook = subprocess.run(
@@ -422,6 +394,8 @@ class ConversationScopeTest(unittest.TestCase):
                                   ["requirements_approved", "visual_approved:settings@" + "f" * 64]):
                     graph["approved_gates"] = approvals
                     self.assertEqual([], self.invoke(host, "ready", value=graph)["ready"], approvals)
+                from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+                writer["visual_approval"] = page_receipt(writer, graph["requirements_fingerprint"])
                 graph["approved_gates"] = ["requirements_approved", gate]
                 self.assertEqual(["web"], self.invoke(host, "ready", value=graph)["ready"])
                 # A 的任务使用 A 的许可；图顶层 B 的只讨论范围不能覆盖 A 的单包。
@@ -674,15 +648,17 @@ class ConversationScopeTest(unittest.TestCase):
             task, = view["tasks"]
             return task
 
-        def observe_native_call(creation, role, marker):
+        def observe_native_call(creation, role, waiting):
+            marker = waiting["dispatch_marker"]
+            name = waiting["fallback_task_name"]
             # 在隔离子进程仅替换系统账户目录，保持原包入口、调用匹配与绑定校验。
             # 夹具从不读写当前用户的真实 Codex rollout。
             call_id = f"call_{marker}"
-            child = f"/root/{marker}"
+            child = f"/root/{name}"
             from tests.harness.dispatch.test_host_events import codex_startup_fixture
             _, activity = codex_startup_fixture(session_dir, owner=owner, workspace=self.project, agent=child,
                 acknowledgment="## Native startup\nCodex startup claim: " + marker, role=role, call_id=call_id)
-            arguments = {"task_name": marker, "fork_turns": "none", "agent_type": role}
+            arguments = {"task_name": name, "fork_turns": "none", "agent_type": role}
             rows = [{"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
                      "name": "spawn_agent", "call_id": call_id, "arguments": json.dumps(arguments)}},
                     activity, {"type": "response_item", "payload": {"type": "function_call_output",
@@ -719,7 +695,7 @@ class ConversationScopeTest(unittest.TestCase):
                         "--claim-sha256", receipt["previous_sha256"])
             waiting = pool(("host-event", "creation"), *creation)
             self.assertEqual("waiting", waiting["status"])
-            agent = observe_native_call(creation, packed["role"], waiting["dispatch_marker"])
+            agent = observe_native_call(creation, packed["role"], waiting)
             self.assertEqual(agent, current_task(record)["agent_ref"])
             return accepted, agent
 
@@ -914,7 +890,7 @@ class ConversationScopeTest(unittest.TestCase):
                 self.assertEqual(release_agent, flights[release.stem]["agent_ref"])
                 self.assertFalse(flights[feedback.stem]["active"])
 
-                # 使用同一个已登记池的前像建两个定位异常和一个可核旧标准。
+                # 使用同一个已登记池的前像建两个定位异常和一个已废止的内置标准摘要。
                 # 只有占用未确认项需保留冲突；结算过的旧不可读项单列历史错误。
                 settled = create("old-settled", "src/settled", light=True)
                 graph("update", settled, {"tasks": {settled.stem: {"withdraw": {"reason": "fixture-withdrawn"}}}})
@@ -924,7 +900,7 @@ class ConversationScopeTest(unittest.TestCase):
                 payload = json.loads(historical.read_bytes())
                 freeze_engineering_source(payload, HISTORICAL_ENGINEERING_SHA)
                 historical.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-                self.assertEqual("recovered", pool("recover")["status"])
+                self.assertEqual("blocked", pool("recover")["status"])
                 settled.unlink()
                 missing.unlink()
                 project_before = project_files(project)
@@ -932,14 +908,13 @@ class ConversationScopeTest(unittest.TestCase):
                 report = pool("recovery-diagnostics", "--all-pms")
                 self.assertEqual(6, len(report["records"]))
                 records = {Path(row["record"]).stem: row for row in report["records"]}
-                self.assertEqual(("historical", "historical_verified"),
+                self.assertEqual(("occupancy_unknown", "unreadable"),
                                  (records[historical.stem]["status"], records[historical.stem]["standards"]["status"]))
-                self.assertIn(HISTORICAL_ENGINEERING_SHA,
-                              [leaf["sha256"] for leaf in records[historical.stem]["standards"]["leaves"]])
+                self.assertIn("builtin standards fingerprint is stale", records[historical.stem]["diagnostic"])
                 self.assertEqual("verified", records[release.stem]["tasks"][0]["claim_status"])
                 self.assertEqual(original_claim["previous_sha256"], records[release.stem]["tasks"][0]["claim_sha256"])
                 self.assertEqual("bounded", records[missing.stem]["occupancy_scope"])
-                self.assertEqual([str(missing)], [row["record"] for row in report["blockers"]])
+                self.assertEqual({str(missing), str(historical)}, {row["record"] for row in report["blockers"]})
                 self.assertEqual([str(settled)], [row["record"] for row in report["historical_errors"]])
                 self.assertEqual(5, len(report["intake"]))
                 # 切到同源码另一宿主候选时，只用共享全项目诊断，不冒充旧宿主的 PM。

@@ -7,49 +7,124 @@ description: "Route discussions, prototypes, independent reviews, and authorized
 
 # xy-workflow
 
+## Continue registered work in Codex or Claude Code
+
+Use the verified physical plugin root, project and original SessionStart PM ID. Run once on recovery:
+
+```bash
+bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" helper --project "$project" lib/task_pool_cli.py resume-view --root "$project" --pm-id "$pm_id"
+```
+
+Match the request and task. Follow `phase`, `missing` and `next_action`. For each action below
+replace `resume-view` in that command, keeping the same prefix, root and PM ID. Receipt fields
+`target.record` and `task_pack.path` are logical locators. Verify by ID through the Harness only.
+Never probe, read or hash temporary copies. Skip manuals, source searches and hand-built internal
+JSON on the normal path. For a blocker or maintenance consult only the relevant section.
+
+- **Read-only or evidence result.** Go straight to `settle-result --request-id "$request_id" --task-id "$task_id"`.
+  On `waiting`, supply the missing evidence with `--completion EVENT --result FILE` and
+  `--check EXIT LOG` per declared check, using absolute paths. Save the raw read-only preview stdout.
+  The original PM verifies the bound child and native completion, accepted delivery, current scope,
+  revision, findings and logs. Only after acceptance repeat `settle-result` with the same IDs and
+  `--accept-preview < "$reviewed_preview"` using that exact stdout as stdin. Never auto-submit.
+  Implementation retains `writer-to-qa` and `settle-qa-result`.
+- **Launch or delivery.** Cancel only unissued preparations. Keep uncertain launches reserved.
+  First delivery needs `host-event creation` exit 0, `status=bound`, the matching native ID and a
+  fresh `delivery_credential`. Use [private task-read](references/dispatch.md#deliver-current-task-pack)
+  on that ID via protected stdin. Never relay plaintext credentials, pack paths or digests.
+- **Full recovery.** In [`qa_checkpoints`](references/runtime-records.md#resume-the-current-pm-session)
+  check the current request's pending Writers and original Reviewer. Verify each native result
+  before handoff. PM tests cannot establish independent QA PASS.
+
 ## Determine what the user asked to receive
 
-In the main session, choose the next step from the user's actual words for this request, the question awaiting an answer and the authorized deliverable. Answer a progress question about the corresponding task and continue other authorized work. A short reply such as “可以” or “继续” answers only the question it clearly refers to. After topics interleave or context is compacted, reuse applicable rules already available from the same source and version. If needed, retrieve the original request or current valid Task Pack. Clarify only a decision that still lacks evidence and affects the next step. Consult the relevant scope clause in `product/WORKFLOW.md#request-delivery-scope` when needed.
+Use the user's words, current request and pending question. “可以” or “继续” answers only the clear referent.
+Retrieve the original if needed. Reuse valid decisions. Ask only about material unresolved choices.
 
-- **Requirements discussion only.** Compare options, clarify and summarize in the conversation. If useful, give a provisional Small, Light or Full estimate and explain why. Ordinary discussion does not invoke Skills, initialize a project, save a plan file, build a graph or dispatch agents. If the user separately asks to save an artifact or verify a specific fact, do only that work within the actual permission. For a solution or document only, deliver the requested content and stop. Respect a denied read. Continue discussing B while A runs if needed. Replies about B do not change A, and authorization for A does not start B.
-- **Explicit assessment.** For a user request to clarify requirements, stress-test or assess a proposal, the PM uses this package's [xy-task-assessment](../xy-task-assessment/SKILL.md). Check accessible facts and give recommendations, consequences and preliminary work splits. Agreement on those items settles the discussion. Implementation requires an explicit commission for this request.
-- **Prototype only.** Check page scope and acceptance first. If they are unclear, confirm only this design goal. Reuse a still-valid confirmation. If choices affecting page behavior, states or exceptions remain open, the PM presents the solution and obtains a decision first. Read the applicable UI clauses below at design handoff. After static verification, deliver the concrete pages, accept annotations and check revisions and dependency fingerprints. Once the user confirms the current pages, retain the pages, scope and fingerprints and finish the design request. Do not dispatch a production Writer, perform production acceptance QA or publish automatically.
-- **Authorized development.** Classify the work as Small, Light or Full below. An answer or endorsement in a discussion settles only the item discussed. Implement a deliverable once the user explicitly commissions it. Within full development, “先做原型” releases an already-authorized dependent production task only after this request's goal, its prerequisite material solution decisions and visual approval for the relevant page are all valid. Choosing a prototype or approving its appearance does not commission development.
-- **Review of existing work only.** Use the standalone audit branch below. If the user later commissions repairs, classify the actual repair work then.
+- **Discussion.** Compare options in conversation. A provisional Small, Light or Full estimate is fine.
+  Skip Skills, initialization, saved plans and dispatch. Respect denied reads. Deliver only any
+  separately requested fact, artifact or solution. Discussion of B leaves A running on its own authority.
+- **Explicit assessment.** The PM uses [xy-task-assessment](../xy-task-assessment/SKILL.md) to clarify, stress-test or assess a proposal. Check facts and present recommendations, consequences and work splits. Implementation requires an explicit commission for this request.
+- **Prototype only.** Confirm unclear page scope or acceptance first. Reuse a still-valid confirmation.
+  Resolve material behavior choices before design. Apply the UI rules below at design handoff.
+  Deliver statically verified pages, handle feedback and check dependency fingerprints.
+  Record confirmed pages and scope, then stop. No automatic production, acceptance QA or publication.
+- **Authorized development.** Require explicit authorization. In commissioned development, “先做原型” releases
+  dependent implementation only after goal, solution and page approvals. A design choice alone
+  authorizes no production work.
+- **Existing work review.** Follow the standalone audit branch. Classify any later repair separately.
 
-**Selecting other Skills.** When the next step actually calls for choosing or using a Skill, read the [shared Skill selection policy](references/skill-selection.md) first and select for the current task. This applies to explicit assessment, Full requirements coverage and planning, prototype design, implementation, verification and standalone review. Reuse the complete policy if this instance already has it from the same source and version. Ordinary discussion, checking page scope alone or recovering context does not trigger this read. On first use of a packaged resource, if the host instructions are missing, read just those instructions first. Proceed here once that succeeds.
+**Selecting other Skills.** When the next step actually calls for choosing or using a Skill,
+apply the [shared selection policy](references/skill-selection.md) first. Ordinary discussion,
+checking page scope alone or recovering context does not trigger this read.
+Restore missing host instructions before using package resources.
 
 ## Standalone read-only audit
 
-For an authorized standalone audit, even one bounded stream needs a native reviewer before substantive investigation or tests. The PM handles discussion, scope mapping, confirmed status, dispatch and settlement. Use `product/WORKFLOW.md#standalone-read-only-audit` for the exception when the user expressly assigns compatible audit work to the PM personally. A progress question uses verified facts for the current task.
+The PM manages scope, dispatch, status and settlement. Even for one stream, register and claim the
+original, then create and bind a fresh native reviewer before work. Substantive investigation and tests stay with the reviewer.
+Use `product/WORKFLOW.md#standalone-read-only-audit` for explicit compatible PM-personal assignments.
 
-Register each independent stream's original. Within actual capacity claim each ready task, create a fresh native read-only reviewer and bind its returned ID immediately. When the user adds scope, recover any registered original under the same PM identity and map required evidence and independently acceptable deliverables before further investigation. Use the current continuation rules for the same stream and register a separate original for each independent stream. Carry forward valid earlier evidence and open checks. Keep registered work pending when a slot, permission or native capability is unavailable. Resume dispatch when the blocker clears. Substantive investigation and tests stay with the reviewer. Follow [continuous intake dispatch](references/dispatch.md#continuous-intake-dispatch) and [the shared reporting procedure](references/implementation-and-qa.md#progress-and-worker-reports).
+When the user adds scope, recover any registered original and map evidence to independent deliverables before further investigation.
+Continue the same stream under existing rules and register a separate original for each independent stream.
+Retain valid evidence and open checks. Keep blocked originals pending and dispatch when capacity,
+permission and capability allow. A progress question uses verified facts for the current task.
 
-Honor explicitly requested independent/full re-review and mandatory project checks. Report evidence gaps, deliver the scoped conclusions and stop. A standalone audit creates no implementation writer, BUILD_VERIFIED, implementation QA PASS or second audit of the report. Later authorized fixes use the applicable implementation route. Full implementation and Light acceptance requiring QA still need the single independent QA reviewer, the latest complete scope, standards and a validated handoff. See `product/WORKFLOW.md#standalone-read-only-audit`.
+Honor explicit independent or full re-review and mandatory project checks. Report gaps and conclusions,
+then stop. An audit creates no implementation Writer, BUILD_VERIFIED, implementation QA PASS or second
+audit of the report. Full implementation and required Light QA retain one independent reviewer,
+the complete current scope, standards and a validated handoff.
 
 ## Small, Light and Full
 
-For commissioned implementation, use this package's [xy-task-assessment](../xy-task-assessment/SKILL.md) to identify actual consumers, independently acceptable deliverables, shared writes and necessary prerequisites before classifying the work. Reuse valid decisions and acceptance for the same request. Classify a clear request directly and ask only about an unresolved material user choice. When scope changes, reassess only the affected judgments and apply the existing confirmation rules.
+For every commissioned implementation the PM uses [xy-task-assessment](../xy-task-assessment/SKILL.md)
+before classification. Identify consumers, independent deliverables, shared writes and real dependencies.
+Reuse authorization for the same scope. Reassess affected decisions on change. Never split to bypass gates.
 
-**Small.** Start from the user's precise instruction and deliver the completed result. Select a check appropriate to the change. A pure editorial correction may only need a reread. When current ownership calls for managed dispatch, use a schema 2 Light single-task pack and its applicable checks. Follow the Small delivery clause in `product/WORKFLOW.md#small-delivery` for the classification and ownership boundary.
-
-Accept only `schema_version: 2`. Light uses one self-contained Task Pack, the corresponding native implementation role and minimum sufficient verification. Proceed under an existing clear scope authorization. At handoff, assess independent QA, documentation and memory according to risk. Use `production_ui` with `UI-Conformance` for ordinary UI copy only after checking real consumers, semantics and resources, with current frozen design authority and no design change. Use Full for actual design or interaction changes, shared contracts or data, root configuration, multi-role delivery, or multiple implementation deliverables that can land and be accepted independently. Never split work to bypass approval or QA. If shared impact emerges during Light work, pause the affected work and reassess.
-
-**Full requirements and planning.** Pass the assessed scope, deliverables, write owners and necessary dependencies directly to `xy-plan` for drafting. The PM assesses which controlled documents to update after QA. Use [requirements, solution and prototype confirmation](references/requirements-confirmation.md) to present the goal, scope and acceptance, then identify material behavior or technical choices for the user. Reuse clear authorization for the same request. Obtain the decision on any solution that a new UI depends on before handing it to design. For a UI design change in commissioned full development, have the user explicitly choose a prototype or direct development. Give a reasoned recommendation. After approval and before dispatch, the PM saves the same recoverable Markdown. Update an existing long-lived topic in place and create a page only for a distinct new capability. Execution-only work or a conformance fix may reuse a durable request handoff. Bind a prototype to a stable in-project approval original and current REQs. Follow the [plan lifecycle](references/plan-lifecycle.md) when saving, revising, recovering or adding coverage links. A document, summary or fingerprint cannot grant approval.
+- **Small.** Deliver the precise commission with a proportionate check under
+  `product/WORKFLOW.md#small-delivery`. Managed dispatch uses a Light single-task pack.
+- **Light.** Proceed under an existing clear scope authorization. Use one self-contained
+  `schema_version: 2` pack and minimum sufficient verification.
+  Assess independent QA, documentation and memory at handoff. Ordinary UI copy requires verified
+  consumers, semantics, resources, `production_ui`, UI-Conformance and frozen design authority.
+  Pause and reassess shared impact.
+- **Full requirements and planning.** Use for design or interaction changes, shared contracts or data, root configuration,
+  multi-role work or independently acceptable implementation deliverables. Pass assessed scope, owners
+  and dependencies to `xy-plan` for drafting. Follow [confirmation](references/requirements-confirmation.md)
+  for scope, acceptance and material decisions. After approval and before dispatch save recoverable
+  Markdown under the [plan lifecycle](references/plan-lifecycle.md). Update existing topics in place.
+  Execution-only or conformance work may reuse a durable request handoff. A document grants no approval.
 
 <!-- workflow-contract: references/requirements-confirmation.md -->
 
-**UI design and authorization.** Follow the applicable [prototype and UI rules](references/ui-design.md) when selecting a UI route, handing off or verifying a prototype, or changing production authority. `UI-Conformance` requires applicable frozen authority. Direct development for a UI design change requires a valid user waiver for the exact surface. When a prototype is required, production UI depends on `visual_approved` for the concrete page, scope and fingerprint. For design-standards-only work or replacement of a visual system, also read the [design standards rules](references/design-standards.md). A `standards_only` design task may change only authorized standards leaves.
+**UI.** Resolve prerequisite solution decisions before design. For a UI design change in commissioned
+development, recommend an option and obtain the user's explicit prototype or direct-development choice.
+Require the scoped waiver or `visual_approved` for the concrete page, scope and fingerprint. Bind prototypes
+to stable in-project approval originals and current REQs. Follow [UI rules](references/ui-design.md)
+and, for standards or visual-system replacement, [design standards](references/design-standards.md).
+Restrict `standards_only` to authorized standards leaves.
 
 <!-- workflow-contract: references/ui-design.md -->
 
-**Dispatch and continuous intake.** Before dispatch, the PM reads the [dispatch rules](references/dispatch.md) for the current level, native preferences and the operation at hand. On first use of a packaged helper or native dispatch, check source, runtime and permissions against the host resource instructions in this package. Reuse the verified current plugin and project adapter. In both Light and Full, the corresponding native implementer changes production code unless the user explicitly asks the PM to implement this scope personally. A new instance receives only the complete current Task Pack, applicable role and standards, with `instance_policy: fresh` and `context_policy: handoff_only`. Before launch, register and claim the ready task from this request's original pack or graph. As soon as creation returns, bind the actual host ID to the same claim for progress, additions or withdrawal. Both Light and prototype-only work may use a standalone pack.
+**Dispatch.** Verify package, adapter, permissions, selector, preferences, gates and live capacity.
+Use [dispatch](references/dispatch.md) for the applicable operation.
+Use the corresponding native implementer unless the user explicitly assigns that scope to the PM.
+Register and claim each ready original before creation. Use `instance_policy: fresh` and
+`context_policy: handoff_only`. Send the single supplied Codex message or request only `READY` on
+Claude. Keep the first turn tool-free. Bind the actual returned ID before substantive work.
 
-As soon as an independent request B satisfies its own confirmation requirements, the PM checks current records, execution roots, paths, semantic locks and actual native capacity to determine whether it can run alongside A. Dispatch the independent task when ready and resources are available. If C overlaps A or B, reuse only delivered results whose actual inputs, acceptance scope and provenance still match. Reuse transfers no approval, Worker or QA. A same-task addition must fit the role and authorization. Update the complete contract and affected Task Packs, obtain necessary decisions and verify receipt by the original instance before accepting results for the new scope. Use a fresh instance for independent work. Record actual prerequisites as dependencies and wait out resource conflicts. Follow `product/WORKFLOW.md#continuous-pm-intake` and [continuous intake dispatch](references/dispatch.md#continuous-intake-dispatch). Consult [runtime records](references/runtime-records.md) for progress, resumption, settlement, pack export or evidence updates. Do not use an interrupt in place of a non-interrupting message.
+Dispatch independent authorized work as soon as roots, paths, locks, prerequisites and capacity allow.
+Reuse results only with matching inputs, scope and provenance. Never transfer approval, Worker or QA.
+For same-task additions check role and authority, revise affected contracts and confirm receipt by
+the original instance. Use non-interrupting messages. See `product/WORKFLOW.md#continuous-pm-intake`.
 
 <!-- workflow-contract: references/dispatch.md -->
 
-**Implementation, verification and closeout.** Apply `xy-code-standards` to code changes. For bug fixes, implementation handoff, independent acceptance or rework, follow the applicable [implementation and QA branch](references/implementation-and-qa.md). Full production implementation always needs acceptance by the single independent read-only `xy-qa` reviewer. For Light, complete the mandatory checks selected for the actual risk. Claim QA PASS only after actual QA. The original reviewer examines only affected changes and retains valid evidence. Follow [closeout](references/closeout.md) when deciding document updates, delivering results or ending an instance. Read [worktree delivery](references/worktree-delivery.md) for multi-feature isolation, worktree integration or local merge delivery. Apply the corresponding confirm/auto policy and Git safety rules. Merging grants no remote push authority.
+**Acceptance.** Apply `xy-code-standards` to code. Follow [implementation and QA](references/implementation-and-qa.md)
+for fixes, evidence, acceptance and rework. Full and required Light QA need one independent read-only
+`xy-qa`, validated handoff and current scope. Only actual QA can pass. The same Reviewer checks affected
+changes. Follow [closeout](references/closeout.md) and applicable [worktree delivery](references/worktree-delivery.md)
+for local integration and confirm/auto policy. No remote push authority follows.
 
 <!-- workflow-contract: references/implementation-and-qa.md -->
 <!-- workflow-contract: references/closeout.md -->
@@ -57,10 +132,16 @@ As soon as an independent request B satisfies its own confirmation requirements,
 
 ## Reading and reporting
 
-Follow these links when their stage applies. Use `product/WORKFLOW.md` in the current plugin root as the authority and locate the relevant section when a rule is missing. Ordinary intake does not require a full read. Use the actual project adapter. Each Agent independently reads the complete current Task Pack, selected Skill entry and any material explicitly required in full. For `targeted` `controlled_document_access`, read all applicable clauses, including scope, exceptions and dependencies. Reuse complete content still available to the same instance from the same source and version. [Restore required long text](references/runtime-records.md#read-required-long-documents-completely) when it is missing, truncated, compacted or changed. Honor explicit reread requirements. Hooks only remind the Agent to activate or resume. Automatic memory cannot determine authority or workflow. Current controlled documents and explicit user approvals win over recalled memory.
+Use applicable `product/WORKFLOW.md` sections. Independently read the full current Task Pack, selected
+Skill entries and explicitly required full sources. For targeted `controlled_document_access` cover
+applicable clauses, exceptions and dependencies. Reuse intact same-instance text from the same source
+and version. [Restore missing or changed text](references/runtime-records.md#read-required-long-documents-completely)
+and honor required rereads. Hooks and memory confer no authority.
 
-Internal orchestration records are not user-facing output. Never paste raw workflow YAML or DAG JSON into user messages. Provide Task Packs, fingerprints, gates, scheduling state and records such as `commit_decision` only when the user explicitly requests inspection or export. Deliver requested project artifacts in their requested format.
-
-Keep background work quiet by default. Verify and settle each eligible result internally on arrival, then resume eligible work. Use [batch report recovery](references/runtime-records.md#recover-pm-batch-reports) to recover what still needs a user-facing report. Update the user during execution when their involvement is needed or a current commitment materially changes, and answer direct status questions with verified facts. Use [progress and worker reports](references/implementation-and-qa.md#progress-and-worker-reports) for attribution, acceptance and host visibility.
-
-At closeout, account for every scoped deliverable, its verification, remaining risks and actions the user needs to take. If a Skill causes a pause, extra confirmation or departure from the request, identify the file, applicable instruction and impact. Follow higher-priority rules and host permissions.
+Internal orchestration records are not user-facing output. Never paste raw workflow YAML or DAG JSON into user messages.
+Expose packs, fingerprints, gates, scheduling and `commit_decision` only on explicit inspection or export.
+Follow [progress and worker reports](references/implementation-and-qa.md#progress-and-worker-reports).
+Verify and settle results promptly in the background. Report blockers needing user action, material
+commitment changes and requested status. Recover [pending reports](references/runtime-records.md#recover-pm-batch-reports).
+At closeout cover every deliverable, evidence, limits, risks and user actions. Name the Skill file,
+instruction and impact for any pause or extra confirmation it causes.

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import stat
 
-from . import codecs, storage
+from . import codecs, preference_contract, storage
 from .contracts import (ConfigError, MAX_AGENTS, MAX_INVENTORY_BYTES, absolute_path,
                         host_name, json_bytes, unique_json)
 
@@ -44,10 +44,11 @@ class Inventory:
     total_bytes: int = 0
     visited: int = 0
     complete: bool = True
+    _agent_ids: set[str] = field(default_factory=set, init=False)
 
     def diagnostic(self, code, source=None):
         if code in {"unsafe_or_unreadable_directory", "symlink_rejected", "unsupported_format", "invalid_request",
-                    "unsupported_claude_install_registry", "invalid_or_unsafe_plugin_install",
+                    "agent_missing", "invalid_agent", "unsupported_claude_install_registry", "invalid_or_unsafe_plugin_install",
                     "external_discovery_manifest_not_supported", "discovery_depth_limit",
                     "invalid_or_unsafe_json_source", "invalid_ady_plugin_manifest",
                     "unsupported_plugin_enablement", "unsupported_claude_install_record"}:
@@ -153,14 +154,26 @@ def _add(inventory, root, path, *, origin, scope, source_id, rank, plugin=None, 
         document = codecs.parse(inventory.host, node.body)
         relative = path.relative_to(root).as_posix()
         material = [inventory.host, origin, source_id, relative, document.name]
-        opaque = hashlib.sha256(json_bytes(material)).hexdigest()
+        opaque = "agent_" + hashlib.sha256(json_bytes(material)).hexdigest()
+        # 同一声明可经 ./ 别名或重复安装记录到达。重复 ID 会使控制台拒收整份清单；
+        # 只保留一次并降低完整性。不同文件的同名角色仍由 _precedence 判断冲突。
+        if opaque in inventory._agent_ids:
+            inventory.diagnostic("invalid_agent", path)
+            return
+        inventory._agent_ids.add(opaque)
         invoke_name = document.name
         if plugin and inventory.host == "claude":
             # 官方命名的最后一段来自 frontmatter.name，不能拿源文件名代替。
             # folders 仅由发现入口提供：默认 agents/ 递归保留子目录，manifest
             # 显式列出的文件不带子目录；源 relative 仍单独参与 opaque ID。
             invoke_name = ":".join((plugin, *folders, document.name))
-        inventory.agents.append(Agent("agent_" + opaque, inventory.host, origin, source_id, path, relative,
+            # 文件夹拼接出的调用名可能超长或带空格。保留可读的原生定义，不把它作为偏好键。
+            try:
+                preference_contract.target_name(invoke_name)
+            except preference_contract.PreferenceError:
+                inventory.diagnostic("invalid_agent", path)
+                invoke_verified = False
+        inventory.agents.append(Agent(opaque, inventory.host, origin, source_id, path, relative,
                                       document, node, scope, rank, plugin, enabled, invoke_name,
                                       invoke_name_verified=invoke_verified))
     except (OSError, ValueError) as exc:

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from lib.documents import prototype_feedback as feedback
+from lib.prototype import feedback
 from lib.documents import prototype_review as review
 from lib.documents.prototype_live import (LiveSource, capture_live, register_live, resolve_live,
     check_draft, LiveError, live_directory)

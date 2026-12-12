@@ -115,7 +115,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
 
     def test_task_recovery_preserves_component_inspections_and_reports_blockers(self):
         self.prepare()
-        inspection = {"package_version": "3.1.6", "package_sha256": "a" * 64, "runtime_verified": False,
+        inspection = {"package_version": self.version, "package_sha256": "a" * 64, "runtime_verified": False,
                       "definitions": [{"role": "xy-backend", "reason": "current_definition"}]}
         record = {"record": str(self.project / "original.json"), "status": "readable", "standards": {"status": "verified"},
                   "tasks": [{"task_id": "work", "active": True, "source_status": "manifest_verified", "claim_status": "verified"}]}
@@ -130,8 +130,8 @@ class PluginConfigLauncherTest(unittest.TestCase):
             response["task_recovery"] = {"untrusted": "component is not the recovery authority"}
             if command[2] == "doctor":
                 response["native_role_upgrade"] = inspection
-            elif command[2] == "rebind" and "--confirm" not in command:
-                response["native_rebind"] = {"status": "preview", "revision": "b" * 64, "roles": [], "inspection": inspection}
+            elif command[2] == "rebind":
+                response["native_rebind"] = {"status": "checked", "inspection": inspection}
             return SimpleNamespace(stdout=json.dumps(response), stderr="", returncode=0)
 
         before = self.snapshot()
@@ -145,10 +145,9 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.assertEqual((1, recovery, inspection), (code, value["task_recovery"], value["native_rebind"]["inspection"]))
         self.assertEqual("task_recovery_blocked", value["code"])
         self.assertIn("task_recovery_blocked", value["diagnostics"])
-        for args in (("status",), ("rebind", "--confirm", "b" * 64)):
-            value, code = self.run_launcher(*args, invoke=component)
-            self.assertEqual(0, code, value)
-            self.assertNotIn("task_recovery", value)
+        value, code = self.run_launcher("status", invoke=component)
+        self.assertEqual(0, code, value)
+        self.assertNotIn("task_recovery", value)
         value, code = launcher.run(["doctor", "--host", "codex", "--home", str(self.home)],
                                    descriptor_path=self.descriptor, component_root=self.base / "missing component")
         # 无项目时不要调用实际组件：直接使用独立空库存。
@@ -231,44 +230,31 @@ class PluginConfigLauncherTest(unittest.TestCase):
         return launcher.run([*args, "--host", "codex", "--project", str(self.project), "--home", str(self.home)],
                             descriptor_path=self.descriptor, invoke=invoke or self.fake_command)
 
-    def test_verified_legacy_inventory_stays_readable_and_retries_without_copying_runtime(self):
+    def test_legacy_root_is_not_used_even_when_its_archive_matches(self):
         legacy = self.home / ".local/share/agent-workflow/components/native-agent-config"
         storage = self.home / ".xy-workflow"
         current = storage / "components/native-agent-config"
-        old_target = store.prepare(legacy, self.data, self.artifact)
+        store.prepare(legacy, self.data, self.artifact)
         old_state = legacy / "state/codex" / self.version / "source-legacy" / "console"
         old_state.mkdir(parents=True)
         (old_state / "connection.json").write_text("isolated legacy connection sentinel")
         (old_state / "launch.lock").touch()
         before = self.snapshot()
 
-        for action in ("status", "doctor"):
+        for action in ("status", "doctor", "open", "rebind"):
             result, code = self.run_at_isolated_home(action)
-            self.assertEqual((0, "stopped"), (code, result["state"]), result)
-            self.assertIn("legacy_inventory_migration_available", result["diagnostics"])
-            self.assertEqual(str(old_target / "scripts/agent_config.sh"), self.calls[-1][0][1])
-        result, code = self.run_at_isolated_home("open")
-        self.assertEqual((2, "preparation_required"), (code, result["state"]))
+            self.assertEqual((2, "preparation_required"), (code, result["state"]))
+        result, code = self.run_at_isolated_home("open", "--prepare", "--no-browser")
+        self.assertEqual((1, "artifact_unavailable"), (code, result["code"]))
+        self.assertFalse(self.calls)
         self.assertEqual(before, self.snapshot())
         self.assertFalse(storage.exists())
 
-        original_replace = os.replace
-        def interrupt(source, destination, *args, **kwargs):
-            if Path(destination) == current / "registry.json":
-                raise OSError(errno.ENOSPC, "fixture interruption")
-            return original_replace(source, destination, *args, **kwargs)
-        with patch.object(os, "replace", side_effect=interrupt):
-            result, code = self.run_at_isolated_home("open", "--prepare", "--no-browser")
-        self.assertEqual((1, "component_command_failed"), (code, result["code"]))
-        self.assertFalse((current / "registry.json").exists())
-        target = current / "versions" / store.directory_name(self.data)
-        inode = target.stat().st_ino
-
-        result, code = self.run_at_isolated_home("open", "--prepare", "--no-browser")
+        result, code = self.run_at_isolated_home("open", "--prepare", "--artifact", str(self.artifact), "--no-browser")
         self.assertEqual((0, "ready"), (code, result["state"]), result)
-        self.assertEqual(target, store.installed(current, self.data))
-        self.assertEqual(inode, target.stat().st_ino)
         command = self.calls[-1][0]
+        target = store.installed(current, self.data)
+        self.assertEqual(command[1], str(target / "scripts/agent_config.sh"))
         source = str(ROOT.resolve())
         self.assertEqual(source, command[command.index("--preparation-source") + 1])
         stamp = "source-" + hashlib.sha256(source.encode()).hexdigest()
@@ -283,7 +269,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.assertEqual({name: value for name, value in before.items() if name.startswith(relative_legacy)},
                          {name: value for name, value in after.items() if name.startswith(relative_legacy)})
 
-    def test_same_version_independently_valid_legacy_inventory_conflict_is_readonly(self):
+    def test_current_root_same_version_digest_conflict_is_readonly_even_with_matching_legacy_root(self):
         legacy = self.home / ".local/share/agent-workflow/components/native-agent-config"
         current = self.home / ".xy-workflow/components/native-agent-config"
         store.prepare(legacy, self.data, self.artifact)
@@ -296,7 +282,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         before = self.snapshot()
         for action in ("status", "doctor"):
             result, code = self.run_at_isolated_home(action)
-            self.assertEqual((1, "legacy_inventory_conflict"), (code, result["code"]))
+            self.assertEqual((1, "component_version_conflict"), (code, result["code"]))
         self.assertFalse(self.calls)
         self.assertEqual(before, self.snapshot())
 
@@ -305,9 +291,9 @@ class PluginConfigLauncherTest(unittest.TestCase):
         response = launcher.receipt(args, self.data, "ready", "ready")
         conflict = str(self.project / ".codex/agents/legacy-web.toml")
         safe = {"supported": True, "status": "created", "created": 5, "preserved": 0,
-                "project_provided": 0, "runtime_verified": False, "project_role_conflicts": {"xy-web": [conflict]},
+                "runtime_verified": False, "project_role_conflicts": {"xy-web": [conflict]},
                 "project_role_conflicts_omitted": {"xy-web": 12}}
-        response["native_preparation"] = {**safe, "body": "private instructions"}
+        response["native_preparation"] = {**safe, "body": "private instructions", "project_provided": 0}
         self.assertEqual(launcher.safe_response(json.dumps(response), args, self.data)["native_preparation"], safe)
         for outside in (str(self.home / ".codex/agents/legacy-web.toml"),
                         str(self.project / ".codex/config.toml"), conflict + "\nprivate"):
@@ -325,41 +311,25 @@ class PluginConfigLauncherTest(unittest.TestCase):
                 response["native_preparation"]["created"] = invalid
                 launcher.safe_response(json.dumps(response), args, self.data)
 
-    def test_rebind_forwards_only_exact_confirmation_under_codex(self):
-        self.prepare()
-        revision = "a" * 64
-        def confirmed(command, **options):
-            self.assertEqual(command[-2:], ["--confirm", revision])
-            raw = self.fake_command(command, **options)
-            receipt = json.loads(raw.stdout)
-            receipt["native_rebind"] = {"status": "applied", "revision": revision, "roles": ["xy-backend"],
-                "inspection": {"package_version": "3.1.6", "package_sha256": "a" * 64, "runtime_verified": False,
-                    "definitions": [{"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4",
-                                     "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")],
-                                     "project_definitions_omitted": 12,
-                                     "previous_source": "missing", "source_path": "private source"}]}}
-            return SimpleNamespace(stdout=json.dumps(receipt), stderr="", returncode=0)
-        result, code = self.run_launcher("rebind", "--confirm", revision, invoke=confirmed)
-        self.assertEqual((code, result["native_rebind"]["roles"]), (0, ["xy-backend"]))
-        self.assertEqual(result["native_rebind"]["inspection"]["definitions"], [
-            {"role": "xy-backend", "reason": "rebind_available", "previous_version": "3.1.4", "previous_source": "missing",
-             "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")],
-             "project_definitions_omitted": 12}])
-        for args in (["rebind", "--confirm", "YES", "--host", "codex"],
-                     ["open", "--confirm", revision, "--host", "codex"], ["rebind", "--host", "claude"]):
+    def test_rebind_is_read_only_and_rejects_obsolete_write_receipts(self):
+        for args in (["rebind", "--confirm", "a" * 64, "--host", "codex"], ["rebind", "--host", "claude"]):
             with self.subTest(args=args), self.assertRaises(launcher.InputError):
                 launcher.arguments(args)
-
-    def test_doctor_preserves_unsupported_definition_reason(self):
-        args = launcher.arguments(["doctor", "--host", "codex", "--project", str(self.project)])
-        response = launcher.receipt(args, self.data, "stopped", "stopped")
-        row = {"role": "xy-backend", "reason": "definition_format_unsupported",
-               "previous_version": "3.1.4", "previous_source": "missing",
-               "project_definitions": [str(self.project / ".codex/agents/legacy-backend.toml")]}
-        response["native_role_upgrade"] = {"package_version": "3.1.6", "package_sha256": "a" * 64,
-                                           "runtime_verified": False, "definitions": [row]}
+        args = launcher.arguments(["rebind", "--host", "codex", "--project", str(self.project)])
+        response = launcher.receipt(args, self.data, "native_rebind_checked", "checked")
+        row = {"role": "xy-backend", "reason": "unknown_managed_template",
+               "project_definitions": [str(self.project / ".codex/agents/user-backend.toml")],
+               "project_definitions_omitted": 12}
+        inspection = {"package_version": self.version, "package_sha256": "a" * 64,
+                      "runtime_verified": False, "definitions": [{**row, "source_path": "private source"}]}
+        response["native_rebind"] = {"status": "checked", "inspection": inspection}
         inspected = launcher.safe_response(json.dumps(response), args, self.data)
-        self.assertEqual([row], inspected["native_role_upgrade"]["definitions"])
+        self.assertEqual([row], inspected["native_rebind"]["inspection"]["definitions"])
+        for fields in ({"status": "applied"}, {"roles": ["xy-backend"]}, {"revision": "b" * 64},
+                       {"inspection": {**inspection, "package_version": "3.1.6"}}):
+            with self.subTest(fields=fields), self.assertRaises(launcher.ComponentError):
+                bad = {**response, "native_rebind": {**response["native_rebind"], **fields}}
+                launcher.safe_response(json.dumps(bad), args, self.data)
 
     def test_unpublished_empty_digest_cannot_download_even_after_confirmation(self):
         self.write_descriptor()
@@ -405,7 +375,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         cases = [({**self.bodies, "../outside": b"bad"}, ()),
                  (self.bodies, (("scripts/agent_config.sh", b"duplicate"),)),
                  ({**self.bodies, "native_config/cli.py": b"tampered"}, ()),
-                 ({**self.bodies, "native_config/VERSION": b"99.0.0-alpha.1"}, ())]
+                 ({**self.bodies, "product/PLUGIN_VERSION": b"99.0.0-alpha.1"}, ())]
         for bodies, extras in cases:
             with self.subTest(extras=bool(extras), names=set(bodies) - set(self.bodies)):
                 artifact = self.write_package(bodies, extras)
@@ -473,56 +443,13 @@ class PluginConfigLauncherTest(unittest.TestCase):
         return Path(report["artifact"]), report["version"]
 
     def retain_historical_release(self):
-        """按真实 alpha.4 的 30 成员和 29 项 BUILD 名录模拟旧安装库存。
-
-        名录来自正式 ZIP d6a1f370df4c0015eda0a2ae3c06e57c537ec586ab031bc134dbaf435f473851。
-        夹具通过当前对应文件构造自洽的 ZIP 和登记，归档成员仍保留原名。旧组件不作为运行入口执行，
-        回归可离线验证旧库存保全及当前 ABI 拒绝。
-        """
-        version = "0.1.0-alpha.4"
-        historical_files = (
-            "README.md",
-            "native_config/VERSION",
-            "native_config/__init__.py",
-            "native_config/__main__.py",
-            "native_config/activation.py",
-            "native_config/activation_codecs.py",
-            "native_config/adapters.py",
-            "native_config/agy_models.py",
-            "native_config/catalog.py",
-            "native_config/claude_models.py",
-            "native_config/cli.py",
-            "native_config/codecs.py",
-            "native_config/codex_models.py",
-            "native_config/commands.py",
-            "native_config/contracts.py",
-            "native_config/inventory.py",
-            "native_config/mcp.py",
-            "native_config/preference_contract.py",
-            "native_config/preferences.py",
-            "native_config/server.py",
-            "native_config/service.py",
-            "native_config/storage.py",
-            "native_config/version_probe.py",
-            "native_config/web/console.css",
-            "native_config/web/console.js",
-            "native_config/web/index.html",
-            "scripts/agent_config.py",
-            "scripts/agent_config.sh",
-            "scripts/python_runtime.sh",
-        )
-        relocated = {
-            "native_config/agy_models.py": "native_config/models/antigravity.py",
-            "native_config/catalog.py": "native_config/models/catalog.py",
-            "native_config/claude_models.py": "native_config/models/claude.py",
-            "native_config/codex_models.py": "native_config/models/codex.py",
-        }
-        bodies = {name: self.bodies[relocated.get(name, name)] for name in historical_files}
+        version = "0.1.12"
+        bodies = dict(self.bodies)
+        del bodies["product/PLUGIN_VERSION"]
         bodies["native_config/VERSION"] = (version + "\n").encode("ascii")
         manifest = {"name": store.PRODUCT, "version": version, "third_party_dependencies": [],
-                    "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}}
+                    "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items() if name != "BUILD.json"}}
         bodies["BUILD.json"] = json.dumps(manifest, sort_keys=True).encode()
-        self.assertEqual((len(bodies), len(manifest["files"])), (30, 29))
         artifact = self.write_package(bodies)
         self.write_descriptor(artifact, version=version)
         self.root.mkdir(mode=0o700)
@@ -595,8 +522,8 @@ class PluginConfigLauncherTest(unittest.TestCase):
         self.assertNotEqual(self.data["version"], old_data["version"])
         target = self.fail_registry_publish_once(artifact)
         self.assertEqual((self.root / "registry.json").read_bytes(), old_registry)
-        # 旧库存可认证和保留，但不能因为登记中的版本/摘要自洽就充当当前 ABI。
-        self.assertIsNone(store.installed(self.root, self.data))
+        with patch.object(store, "verified_version", side_effect=AssertionError("低版本不应加载库存")):
+            self.assertIsNone(store.installed(self.root, self.data))
         self.assertEqual(self.version_snapshot(old_target), old_files)
         new_files = self.version_snapshot(target)
         retried = store.prepare(self.root, self.data, artifact)
@@ -631,11 +558,10 @@ class PluginConfigLauncherTest(unittest.TestCase):
 
     def test_historical_inventory_cannot_bypass_current_abi_on_selection_or_retry(self):
         target = self.retain_historical_release()
-        # 同一个已认证旧库存若被显式选为当前发行，仍不得返回运行路径。
         before = self.snapshot()
         with self.assertRaises(store.ComponentError) as error:
             store.installed(self.root, self.data)
-        self.assertEqual(str(error.exception), "invalid_build_manifest")
+        self.assertEqual(str(error.exception), "unsafe_archive_entry")
         self.assertEqual(self.snapshot(), before)
         # 模拟版本已发布、最后登记未成功的状态；重试也不能借历史认证补成当前版本。
         (self.root / "registry.json").unlink()
@@ -644,7 +570,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         before = self.snapshot()
         with self.assertRaises(store.ComponentError) as error:
             store.prepare(self.root, self.data, self.artifact)
-        self.assertEqual(str(error.exception), "invalid_build_manifest")
+        self.assertEqual(str(error.exception), "unsafe_archive_entry")
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(target.is_dir())
 
@@ -663,7 +589,6 @@ class PluginConfigLauncherTest(unittest.TestCase):
     def test_installed_stable_rejects_downgrade_and_same_version_rebinding(self):
         self.prepare()
         before = self.snapshot()
-        # 旧库存认证仍走自身原包；拒绝发生在选择新目标阶段，不覆盖任何活动版本。
         for version, digest, code in (("0.1.0-alpha.5", "a" * 64, "component_downgrade"),
                                       (self.version, "b" * 64, "component_version_conflict")):
             data = {**self.data, "version": version, "channel": version_channel(version),

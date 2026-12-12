@@ -7,7 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import pickle
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -76,34 +76,12 @@ raise SystemExit(source_pack.main(args))
 
 
 
-class AdmissionCompatibilityTest(unittest.TestCase):
-    def test_legacy_constructors_and_serialized_views_feed_current_admission(self):
-        from dataclasses import asdict
-        from lib import dispatch_admission as legacy
-        from lib.harness.dispatch import admission
-
-        self.assertIs(legacy.RecordView, admission.RecordView)
-        self.assertIs(legacy.ResourceIdentity, admission.ResourceIdentity)
-        task = {"id": "worker", "request_id": "req", "task_type": "writer", "state": "READY",
-                "owned_paths": ["src"], "semantic_locks": []}
-        resource = legacy.ResourceIdentity((((1, 2), ("src",)),))
-        view = legacy.RecordView("record", "a" * 64, "/project", (task,), {"worker": "/project"},
-                                 frozenset({"worker"}), resource_paths={"worker": (resource,)})
-        # pickle 将类保存为模块名和类名；按 3.1.5 的两个名称编码可信夹具，再经现行入口读取。
-        with patch.object(legacy.RecordView, "__module__", legacy.__name__), \
-             patch.object(legacy.ResourceIdentity, "__module__", legacy.__name__):
-            prior = pickle.dumps(view, protocol=4)
-        restored = pickle.loads(prior)
-        self.assertIs(type(restored), admission.RecordView)
-        self.assertEqual({"worker": "/project"}, asdict(restored)["execution_roots"])
-        owned, = restored.owned_resources(task)
-        self.assertIs(type(owned), admission.ResourceIdentity)
-        self.assertTrue(legacy._overlap(left=owned, right=resource))
-        self.assertFalse(legacy._overlap(left=owned, right=legacy.ResourceIdentity((((1, 2), ("docs",)),))))
-        key = {"record": "record", "request_id": "req", "task_id": "worker"}
-        self.assertEqual(key, legacy.task_key(record=restored, task=task))
-        limits = {"configured_subagents": 1, "configured_writers": 1, "host_available_subagents": 1}
-        self.assertEqual([key], legacy.select_candidates((restored,), limits)["candidates"])
+class AdmissionModuleTest(unittest.TestCase):
+    def test_retired_imports_are_unavailable(self):
+        for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototype_feedback",
+                     "lib.documents.prototype_feedback_cli"):
+            with self.subTest(module=name):
+                self.assertIsNone(importlib.util.find_spec(name))
 
 
 class AdmissionTest(unittest.TestCase):

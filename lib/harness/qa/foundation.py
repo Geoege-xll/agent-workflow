@@ -867,7 +867,7 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
             raise TaskGraphError("QA finding must identify a blocking issue for the original Writer role and path")
         issue = f"finding {index}"
     else:
-        # 旧版正式 FAIL 可通过硬规则的定向失败证据成立，沿用其原 affected_paths；
+        # 结构化 FAIL 也可按审查中明确失败的硬规则及原 affected_paths 定位；
         # 无实现路径的工具/能力故障需要 PM 协调，不能拿来重开任意已交付 Writer。
         rule = value["rule_id"]
         checks = handoff["standards_policy_coverage"]["rule_checks"]

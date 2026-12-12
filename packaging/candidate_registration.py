@@ -11,9 +11,9 @@ import zipfile
 
 from publish_plugin_sources import HOSTS, IDENTITY, MANIFEST, MARKET, archive_files, digest, expected_artifacts
 from publish_plugin_sources import validate_local_source
-from build_candidates import validate_component_metadata
+from build_candidates import candidate_version, validate_component_metadata
 from build_plugin import HOST_RESOURCE_TARGETS, validate_manifest
-from product.release_channels import validate_channel
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 from scripts.verify_claude_candidate import file_bytes, parse_json, physical_path, verify_tree
 
 
@@ -48,12 +48,7 @@ def frozen_manifest(root, pin):
             or type(source["dirty"]) is not bool or not re.fullmatch(r"[0-9a-f]{40}", source["revision"])
             or not re.fullmatch(r"[0-9a-f]{64}", source["tree_sha256"])):
         raise ValueError("冻结清单的构建状态或源码身份无效")
-    versions = manifest["versions"]
-    if set(versions) != {"workflow", "native-config"}:
-        raise ValueError("候选产品版本集合无效")
-    for version in versions.values():
-        validate_channel(version, manifest["channel"])
-    expected = expected_artifacts(versions)
+    expected = expected_artifacts(candidate_version(manifest))
     rows = manifest["artifacts"]
     if not isinstance(rows, list) or len(rows) != len(expected):
         raise ValueError("冻结清单必须含七个原始归档")
@@ -78,13 +73,15 @@ def pinned_bytes(root, row):
     return body
 
 
-def host_request(root, host, project, manifest, index):
+def host_request(root, host, project, manifest, index, version_body):
     version = manifest["versions"]["workflow"]
     plugin_row = index[host, "plugin"]
     local_row = index[host, "local-source"]
     plugin = archive_files(pinned_bytes(root, plugin_row))
     local = archive_files(pinned_bytes(root, local_row))
     validate_local_source(plugin, local, host, manifest["channel"])
+    if plugin[VERSION_SOURCE][0] != version_body:
+        raise ValueError("插件与独立组件版本源不符：" + host)
     validate_manifest(host, parse_json(plugin[MANIFEST[host]][0]), version)
     name = IDENTITY["plugin_name"]
     provenance = parse_json(plugin["sources.json"][0])
@@ -185,8 +182,12 @@ def prepare(candidate_dir, manifest_sha256, projects):
     for project in targets.values():
         if project.is_relative_to(root) or root.is_relative_to(project):
             raise ValueError("验收项目与冻结候选目录重叠：" + str(project))
-    pinned_bytes(root, index[None, "standalone"])
-    requests = [host_request(root, host, targets[host], manifest, index) for host in HOSTS]
+    native = archive_files(pinned_bytes(root, index[None, "standalone"]))
+    version_body = native[VERSION_SOURCE][0]
+    version = manifest["versions"]["workflow"]
+    if version_from_bytes(version_body) != version or parse_json(native["BUILD.json"][0])["version"] != version:
+        raise ValueError("独立组件与候选版本源不符")
+    requests = [host_request(root, host, targets[host], manifest, index, version_body) for host in HOSTS]
     return {"status": "pending_independent_maintenance", "candidate_manifest": str(root / "candidate-manifest.json"),
             "manifest_sha256": manifest_sha256, "source": manifest["source"], "requests": requests,
             "maintenance_prerequisites": ["recheck_frozen_inputs_at_use", "confirm_native_scope_for_each_project",

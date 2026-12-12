@@ -12,6 +12,7 @@ import unicodedata
 import zipfile
 
 from product.command_identity import load_identity
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 from ..contracts import ConfigError, HOSTS, json_bytes, unique_json
 from ..storage import directory, project_identity, read
@@ -222,6 +223,8 @@ def load(root, pin):
     if (type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
             or manifest["status"] != "BUILD_VERIFIED" or manifest["runtime_verified"] is not False
             or set(versions) != {"native-config", "workflow"} or manifest["channel"] != "stable"
+            or versions["native-config"] != versions["workflow"]
+            or manifest.get("version_sources") != {"native-config": VERSION_SOURCE, "workflow": VERSION_SOURCE}
             or not all(isinstance(v, str) and re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", v)
                        for v in versions.values())
             or type(source["dirty"]) is not bool or not re.fullmatch("[0-9a-f]{40}", source["revision"])
@@ -253,15 +256,19 @@ def load(root, pin):
         return members(body)
     native = checked(None, "standalone")
     build = unique_json(native["BUILD.json"][0])
-    if (build.get("name") != "native-agent-config" or build.get("version") != component
+    if (version_from_bytes(native[VERSION_SOURCE][0]) != component
+            or build.get("name") != "native-agent-config" or build.get("version") != component
             or build.get("files") != {name: digest(entry[0]) for name, entry in native.items() if name != "BUILD.json"}
             or unique_json(native["product/command_identity.json"][0]) != IDENTITY):
         raise ConfigError("独立组件身份、版本或载荷闭包不符")
+    native_version = native[VERSION_SOURCE][0]
     del native
     result = {}
     for host in HOSTS:
         plugin = checked(host, "plugin")
         validate_host(host, version, plugin, checked(host, "local-source"))
+        if plugin[VERSION_SOURCE][0] != native_version:
+            raise ConfigError(host + " 插件版本源与独立组件不一致")
         raw = plugin["plugins/maintenance/component.json"][0]
         declaration = unique_json(raw)
         artifact = declaration["artifact"]

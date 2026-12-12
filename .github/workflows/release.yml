@@ -55,7 +55,7 @@ jobs:
           python-version: '3.11'
       - name: Build both independent release products from the checked source
         run: bash lib/python_runtime.sh -B -X utf8 packaging/build_candidates.py --output-dir "$RUNNER_TEMP/awf-candidate"
-      - name: Summarize exact source, independent versions and artifact checksums
+      - name: Summarize exact source, shared release version and artifact checksums
         run: cat "$RUNNER_TEMP/awf-candidate/CANDIDATE.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload seven candidate packages and provenance
         # 官方 v4.6.2 release 对应的完整提交；只上传 ZIP/摘要，不上传展开的临时市场目录。

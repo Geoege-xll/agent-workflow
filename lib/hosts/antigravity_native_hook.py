@@ -9,7 +9,7 @@ import subprocess
 from time import monotonic
 
 from lib.harness.dispatch import task_pool
-from lib.harness.dispatch.admission_cli import _project_directory, authoritative_tasks, validate_registered_history
+from lib.harness.dispatch.admission_cli import _project_directory, authoritative_tasks
 from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch.pool_index import inventories
 from lib.harness.task_graph import records
@@ -116,9 +116,10 @@ def _check_worker(event: dict, directory: Path, parent: str, prompt: str) -> Non
     workspaces = event.get("workspacePaths")
     if not isinstance(workspaces, list) or str(workspace) not in workspaces:
         raise TaskGraphError(_WAIT_FOR_BINDING)
-    # Historic references had no separate project locator and used the shared checkout.
     indicated = native.bound_start_project(prompt)
-    project = _project_directory(indicated) if indicated not in (None, ".") else workspace
+    if indicated is None:
+        raise TaskGraphError(_WAIT_FOR_BINDING)
+    project = workspace if indicated == "." else _project_directory(indicated)
     native.validate_child_id(parent, directory.name)
     reference = {"host": "antigravity", "agent_id": directory.name}
     for row in task_pool.registered_tasks(project, "antigravity:" + parent, historical_observation=True):
@@ -217,63 +218,6 @@ def _known_managed_start(event: dict, directory: Path) -> bool:
     return False
 
 
-def _historical_unbound_close_claims(root: Path, pm: str, observed: list[dict],
-                                     current_records: set[str]) -> Iterator[tuple[dict, dict, Path]]:
-    """Read exact older claims for the targeted-close guard, including explicit stops."""
-    parent = native.parent_id(pm)
-    checked = set(current_records)
-
-    def validate_snapshot(payload: dict, path: Path) -> None:
-        if not validate_registered_history(payload, root, path):
-            raise TaskGraphError("Native close requires the verified historical original for this occupied claim.")
-
-    for row in observed:
-        if row["record"] in checked or "agent_ref" in row or not row["active"]:
-            continue
-        target = {key: row[key] for key in ("record", "request_id", "task_id")}
-        with task_pool.registered_task_reader(root, pm, target, validate_snapshot=validate_snapshot) as read:
-            snapshot, _ = read(row["sha256"])
-        checked.add(row["record"])
-        # 只采纳原领取所固定的原生父和已核验工作区。旧任务的读取结果不进入派发或子工具授权。
-        for task in snapshot.tasks:
-            claim = task.get("antigravity_claim", {})
-            if (claim.get("parent") != parent or claim.get("prompt_format") != AGY_TASK_PACK_REFERENCE
-                    or task.get("agent_ref") or not active(task)):
-                continue
-            workspace = snapshot.descriptor["execution_roots"][task["id"]]
-            if claim.get("pack_workspace") == workspace:
-                yield {"record": row["record"], "request_id": task["request_id"], "task_id": task["id"]}, task, Path(workspace)
-
-
-def _clear_historical_stopped_startup(root: Path, directory: Path, startups: dict[str, tuple[str, str]],
-                                      target: dict, task: dict, workspace: Path) -> None:
-    claim = task["antigravity_claim"]
-    if claim.get("prompt_format") != AGY_TASK_PACK_REFERENCE or claim.get("pack_workspace") != str(workspace):
-        return
-    marker = native.dispatch_marker(root, target, task["claim_basis_sha256"], claim)
-    path = native._reference_path(workspace, target, claim)
-    sha = claim["pack_sha256"]
-    project = Path(".") if workspace == root else root
-
-    def expected_prompt() -> tuple[str, str]:
-        # 停止只核对已派发的原引用，不重导已经撤回的任务包。
-        return (native._reference_prompt(marker, path, sha, project=project), native._reference_prompt(marker, path, sha))
-
-    role = task["role"]
-    for child, (sender, prompt) in tuple(startups.items()):
-        if sender != directory.name or prompt.partition("\n")[0] != marker:
-            continue
-        if not any(native._matches_prompt(selector, role, prompt, marker, expected_prompt) for selector in (role, "research")):
-            continue
-        try:
-            # 正式停止只移除这一个原生 ID 的保护，同时核对启动消息及可信的父创建回执。
-            native.verify_creation(directory.name, child, workspace, marker, role, brain=directory.parent,
-                                   expected_prompt=expected_prompt, verify_overwrite=True)
-        except TaskGraphError:
-            continue
-        del startups[child]
-
-
 def _check_close(event: dict, directory: Path, args: dict) -> None:
     action = args.get("Action")
     if action not in ("kill", "kill_all"):
@@ -299,7 +243,7 @@ def _check_close(event: dict, directory: Path, args: dict) -> None:
     if occupancy["errors"]:
         raise TaskGraphError(f"已登记任务原件需要核对: {occupancy['errors']}")
     bound = set()
-    # 可信旧原件只用于核对关闭目标的精确占用。已绑定 ID 先按其自身状态判定，避免将历史
+    # 已绑定 ID 先按其自身状态判定，避免将已确认的
     # 创建回执再归入无关的未绑定领取。派发和子工具仍分别核对其严格校验的当前原件。
     for row in occupancy["tasks"]:
         ref = row.get("agent_ref", {})
@@ -345,31 +289,25 @@ def _check_close(event: dict, directory: Path, args: dict) -> None:
             if marker in foreign_markers:
                 raise TaskGraphError(_SETTLE_FIRST)
             if stopped:
-                # 当前已核验原件沿用同父启动 marker 的正式停止授权，父轨迹可能暂不完整。
-                startups = {child: (sender, prompt) for child, (sender, prompt) in startups.items()
-                            if sender != directory.name or prompt.partition("\n")[0] != marker}
+                # 只放行同父、同领取、同工作区的原始启动正文。正式撤回后无需再导出运行中的包。
+                expected = native._expected_reference(root, row.execution_root, target, task, marker)
+                role = task["role"]
+                for child, (sender, prompt) in tuple(startups.items()):
+                    if sender == directory.name and any(
+                        native._matches_prompt(selector, role, prompt, marker, lambda: expected)
+                        for selector in (role, "research")
+                    ):
+                        del startups[child]
         if stopped:
             continue
         if claim.get("prompt_format") == AGY_TASK_PACK_REFERENCE:
             for child in pending:
-                if native.overwritten_creation_selectors(directory, child, row.execution_root):
+                selectors = native.overwritten_creation_selectors(directory, child, row.execution_root)
+                if selectors.intersection({task["role"], "research"}):
                     raise TaskGraphError(_SETTLE_FIRST)
     if not startups and not pending and not foreign_markers:
         return
-    scopes: dict[Path, set[str]] = {}
-    for target, task, workspace in _historical_unbound_close_claims(
-            root, pm, occupancy["tasks"], {row.record for row in current}):
-        if foreign_markers and native.dispatch_marker(
-                root, target, task["claim_basis_sha256"], task["antigravity_claim"]) in foreign_markers:
-            raise TaskGraphError(_SETTLE_FIRST)
-        if task["state"] == "STOP_REQUESTED":
-            if startups:
-                _clear_historical_stopped_startup(root, directory, startups, target, task, workspace)
-        elif pending:
-            # 子日志缺失时，只从同父的精确创建回执识别仍占用且未正式停止的旧任务。
-            scopes.setdefault(workspace, {"research"}).add(task["role"])
-    if startups or any(native.overwritten_creation_selectors(directory, child, workspace) & selectors
-                       for workspace, selectors in scopes.items() for child in pending):
+    if startups:
         raise TaskGraphError(_SETTLE_FIRST)
 
 

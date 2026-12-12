@@ -1,4 +1,4 @@
-"""派发准入使用的接口和已持久化的 AGY 历史格式。"""
+"""派发准入使用的接口和AGY 任务包引用合同。"""
 
 from contextlib import nullcontext
 import json
@@ -10,11 +10,10 @@ from typing import Callable
 from lib.harness.task_graph.model import TaskGraphError
 
 
-# 旧记录在任何宿主都必须使用同一 UUID、nonce 和父子身份规则。这里不读取宿主日志。
+# 各宿主都必须使用同一 UUID、nonce 和父子身份规则。这里不读取宿主日志。
 AGY_CONVERSATION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 AGY_PARENT_ERROR = "AGY dispatch requires --pm-id antigravity:<current parent conversation UUID>"
 AGY_RELEASE_ERROR = "AGY release requires the current PM task pool and original dispatch marker"
-AGY_TASK_PACK_PROMPT = "task-pack-v1"
 AGY_TASK_PACK_REFERENCE = "task-pack-ref-v2"
 AGY_NATIVE_HANDOFF_PROMPT = "XY-WORKFLOW-NATIVE-HANDOFF"
 NATIVE_CREATION_HOSTS = ("codex", "claude")
@@ -39,22 +38,17 @@ def agy_handoff_placeholder(event: object) -> bool:
 
 
 def validate_claim(claim: dict) -> None:
-    fields = {"parent", "nonce"}
-    if isinstance(claim, dict) and "prompt_format" in claim:
-        prompt_format = claim["prompt_format"]
-        if prompt_format not in (AGY_TASK_PACK_PROMPT, AGY_TASK_PACK_REFERENCE):
-            raise TaskGraphError("unsupported AGY claim prompt format")
-        fields.add("prompt_format")
-        if prompt_format == AGY_TASK_PACK_REFERENCE:
-            fields.update({"pack_sha256", "pack_workspace"})
-            sha = claim.get("pack_sha256")
-            workspace = claim.get("pack_workspace")
-            if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
-                    or not isinstance(workspace, str) or not workspace.isprintable()
-                    or not Path(workspace).is_absolute() or str(Path(workspace)) != workspace
-                    or ".." in Path(workspace).parts):
-                raise TaskGraphError("AGY claim requires a canonical workspace and task pack SHA-256")
-    if (not isinstance(claim, dict) or set(claim) != fields
+    fields = {"parent", "nonce", "prompt_format", "pack_sha256", "pack_workspace"}
+    if not isinstance(claim, dict) or claim.get("prompt_format") != AGY_TASK_PACK_REFERENCE:
+        raise TaskGraphError("unsupported AGY claim prompt format")
+    sha = claim.get("pack_sha256")
+    workspace = claim.get("pack_workspace")
+    if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or not isinstance(workspace, str) or not workspace.isprintable()
+            or not Path(workspace).is_absolute() or str(Path(workspace)) != workspace
+            or ".." in Path(workspace).parts):
+        raise TaskGraphError("AGY claim requires a canonical workspace and task pack SHA-256")
+    if (set(claim) != fields
             or not isinstance(claim["parent"], str) or not AGY_CONVERSATION_UUID.fullmatch(claim["parent"])
             or not isinstance(claim["nonce"], str) or not re.fullmatch(r"[0-9a-f]{64}", claim["nonce"])):
         raise TaskGraphError("invalid AGY parent or claim nonce")
@@ -145,6 +139,13 @@ class DispatchPolicy:
     def claim_fields(self, root: Path, target: dict, basis: str) -> tuple[dict, dict]:
         """分别返回要加入原件和本次回执的宿主字段。"""
         return {}, {}
+
+    def require_current_claim(self, task: dict, receipt: dict) -> None:
+        """实体宿主必须按本次原生领取协议处理首绑和释放，不能凭旧回执推断来源。"""
+        if self.native_creation_host and task.get("native_creation_host") != self.native_creation_host:
+            raise TaskGraphError("current managed claim requires its original native host")
+        if self.native_creation_host == "codex" and not codex_ack_required(receipt):
+            raise TaskGraphError("Codex claim requires the startup acknowledgment protocol")
 
     def check_release(self, root: Path, target: dict, task: dict, receipt: dict) -> bool:
         """校验本次回执；返回是否须使用持池锁的发布入口。"""

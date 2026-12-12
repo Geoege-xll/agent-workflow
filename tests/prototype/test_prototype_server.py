@@ -15,7 +15,7 @@ from unittest import mock
 from urllib.parse import urlsplit
 
 from lib.documents import prototype_review as review
-from lib.documents import prototype_feedback as feedback
+from lib.prototype import feedback
 from lib.documents.prototype_live import LiveSource, capture_live, register_live
 from lib.documents.prototype_server import PrototypeServer
 from lib.documents.prototype_service import open_service, service_status, stop_service
@@ -190,7 +190,7 @@ class PrototypeServiceLifecycleTest(unittest.TestCase):
         plan = project / "docs/plans/settings.md"
         original_plan = plan.read_bytes()
         request_id = "index-cli-test"
-        command = [sys.executable, "-B", str(review.TOOL_ROOT / "lib/documents/prototype_feedback_cli.py")]
+        command = [sys.executable, "-B", str(review.TOOL_ROOT / "lib/prototype/feedback_cli.py")]
         args = ["--root", str(project), "--request-id", request_id, "--data-dir", str(data)]
         def open_registered():
             result = subprocess.run(command + ["open"] + args + ["--adapter", "project.yaml", "--plan", "docs/plans/settings.md", "--pages", page], text=True, capture_output=True, timeout=20)
@@ -232,7 +232,7 @@ class PrototypeServiceLifecycleTest(unittest.TestCase):
 
     def test_real_cli_process_open_reuse_status_stop_and_private_state(self):
         base, project, page, data = live_fixture()
-        command = [sys.executable, "-B", str(review.TOOL_ROOT / "lib/documents/prototype_feedback_cli.py")]
+        command = [sys.executable, "-B", str(review.TOOL_ROOT / "lib/prototype/feedback_cli.py")]
         args = ["--root", str(project), "--request-id", "lifecycle-test", "--data-dir", str(data)]
         prepared = subprocess.run(command + ["prepare-delivery", "--root", str(project), "--adapter", "project.yaml",
             "--pages", page, "--data-dir", str(data)], text=True, capture_output=True, timeout=20)

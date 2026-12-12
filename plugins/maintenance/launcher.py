@@ -15,9 +15,10 @@ import sys
 # -I 保证不受当前项目或 PYTHONPATH 注入；组件仓从启动器自身物理目录导入，
 # 共用路径入口从组件仓已验证的物理包根导入。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from component_store import (ComponentError, PRODUCT, descriptor, installed, installations,
+from component_store import (ComponentError, PRODUCT, descriptor, installed,
                              physical, prepare, private_directory, storage_parent)
 from lib.runtime.platform_fs import user_storage_root
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 BUILTIN_ROLE_NAME = re.compile(r"xy-[a-z][a-z0-9-]{0,63}")
 
@@ -39,14 +40,12 @@ def arguments(argv):
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--confirm", metavar="预览摘要")
     args = parser.parse_args(argv)
     if args.action != "open" and (args.prepare or args.artifact is not None or args.no_browser):
         raise InputError("invalid_arguments")
     if args.artifact is not None and not args.prepare:
         raise InputError("preparation_confirmation_required")
-    if (args.action == "rebind" and args.host != "codex") or (args.confirm is not None and
-            (args.action != "rebind" or not re.fullmatch(r"[0-9a-f]{64}", args.confirm))):
+    if args.action == "rebind" and args.host != "codex":
         raise InputError("invalid_arguments")
     check_locations(args, args.artifact)
     return args
@@ -66,6 +65,18 @@ def check_locations(args, artifact=None):
         raise InputError("project_unavailable")
 
 
+def packaged_descriptor(source):
+    """运行时再核对同一物理插件的版本，拒绝单独替换的组件描述。"""
+    data = descriptor(source / "plugins/maintenance/component.json")
+    try:
+        version = version_from_bytes(physical(source / VERSION_SOURCE).read_bytes())
+    except (OSError, ValueError):
+        raise ComponentError("invalid_descriptor") from None
+    if data["version"] != version:
+        raise ComponentError("invalid_descriptor")
+    return data
+
+
 def launch_mcp(argv):
     """只读核对实体插件和已准备组件，然后用相同进程启动 stdio。"""
     from lib.harness.task_graph.model import TaskGraphError
@@ -80,11 +91,10 @@ def launch_mcp(argv):
             raise ComponentError("platform_paused")
         source = Path(__file__).resolve().parents[2]
         packaged_host(source, expected=args.host, resources=("plugins/maintenance/component.json",))
-        data = descriptor(source / "plugins/maintenance/component.json")
+        data = packaged_descriptor(source)
         storage_root = storage_parent(user_storage_root(args.home))
         root = storage_root / "components" / PRODUCT
-        legacy_root = storage_root.parent / ".local/share/agent-workflow/components" / PRODUCT
-        target, _ = installations(root, legacy_root, data)
+        target = installed(root, data)
         if target is None:
             print("Native model settings: preparation_required. Prepare the matching component through the "
                   "explicit xy-config browser action.", file=sys.stderr)
@@ -139,12 +149,10 @@ def project_definition_omission(value, project):
     return value
 
 
-def role_upgrade_inspection(value, project):
-    version = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?"
+def role_upgrade_inspection(value, project, version):
     reasons = {"missing_definition", "ambiguous_definition", "project_definition", "unmanaged_definition",
-               "read_only_definition", "current_definition", "untrusted_origin", "unknown_managed_template",
-               "definition_format_unsupported", "rebind_available"}
-    if (not isinstance(value, dict) or not re.fullmatch(version, value.get("package_version", ""))
+               "read_only_definition", "current_definition", "unknown_managed_template"}
+    if (not isinstance(value, dict) or value.get("package_version") != version
             or not re.fullmatch(r"[0-9a-f]{64}", value.get("package_sha256", ""))
             or value.get("runtime_verified") is not False
             or not isinstance(value.get("definitions"), list) or len(value["definitions"]) > 64):
@@ -152,11 +160,9 @@ def role_upgrade_inspection(value, project):
     definitions = []
     for row in value["definitions"]:
         if (not isinstance(row, dict) or not BUILTIN_ROLE_NAME.fullmatch(row.get("role", ""))
-                or row.get("reason") not in reasons or ("previous_version" in row
-                and not re.fullmatch(version, row["previous_version"])) or ("previous_source" in row
-                and row["previous_source"] not in {"same_path", "present", "missing", "unreadable"})):
+                or row.get("reason") not in reasons):
             raise ValueError
-        definition = {key: row[key] for key in ("role", "reason", "previous_version", "previous_source") if key in row}
+        definition = {"role": row["role"], "reason": row["reason"]}
         if "project_definitions" in row:
             definition["project_definitions"] = project_definition_paths(row["project_definitions"], project)
         if "project_definitions_omitted" in row:
@@ -207,7 +213,7 @@ def safe_response(raw, args, data):
                 if preparation["runtime_verified"] is not False:
                     raise ValueError
                 safe["runtime_verified"] = False
-            for key in ("created", "preserved", "project_provided"):
+            for key in ("created", "preserved"):
                 if key in preparation:
                     if type(preparation[key]) is not int or preparation[key] < 0:
                         raise ValueError
@@ -225,19 +231,14 @@ def safe_response(raw, args, data):
         if "native_rebind" in value:
             summary = value["native_rebind"]
             if (args.action != "rebind" or not isinstance(summary, dict)
-                    or summary.get("status") not in ({"preview"} if args.confirm is None else {"applied", "unchanged"})
-                    or not isinstance(summary.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", summary["revision"])
-                    or not isinstance(summary.get("roles"), list) or len(summary["roles"]) > 64
-                    or any(not isinstance(role, str) or not BUILTIN_ROLE_NAME.fullmatch(role)
-                           for role in summary["roles"])):
+                    or set(summary) != {"status", "inspection"} or summary["status"] != "checked"):
                 raise ValueError
-            response["native_rebind"] = {key: summary[key] for key in ("status", "revision", "roles")}
-            if "inspection" in summary:
-                response["native_rebind"]["inspection"] = role_upgrade_inspection(summary["inspection"], args.project)
+            inspection = role_upgrade_inspection(summary["inspection"], args.project, data["version"])
+            response["native_rebind"] = {"status": "checked", "inspection": inspection}
         if "native_role_upgrade" in value:
             if args.action != "doctor" or args.host != "codex":
                 raise ValueError
-            response["native_role_upgrade"] = role_upgrade_inspection(value["native_role_upgrade"], args.project)
+            response["native_role_upgrade"] = role_upgrade_inspection(value["native_role_upgrade"], args.project, data["version"])
         return response
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ComponentError("invalid_component_response") from None
@@ -311,38 +312,27 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         args = arguments(argv)
         if sys.platform not in {"darwin", "linux"}:
             raise ComponentError("platform_paused")
-        # 无项目、非预检动作或已确认写入的 rebind 不扫描任务历史；预检不依赖组件安装。
-        if args.project is not None and (args.action == "doctor" or (args.action == "rebind" and args.confirm is None)):
+        if args.project is not None and args.action in {"doctor", "rebind"}:
             recovery = task_recovery(args)
-        data = descriptor(descriptor_path or Path(__file__).resolve().with_name("component.json"))
-        legacy_root = legacy_target = None
+        source = Path(__file__).resolve().parents[2]
+        data = descriptor(descriptor_path) if descriptor_path is not None else packaged_descriptor(source)
         if component_root is not None:
             root = physical(Path(component_root))
             state_root = root / "state"
-            target = installed(root, data)
         else:
             storage_root = storage_parent(user_storage_root(args.home))
             root = storage_root / "components" / PRODUCT
             state_root = storage_root / "state" / PRODUCT
-            legacy_root = storage_root.parent / ".local/share/agent-workflow/components" / PRODUCT
-            target, legacy_target = installations(root, legacy_root, data)
-
-        use_legacy = target is None and legacy_target is not None and args.action in {"status", "doctor"}
-        if use_legacy:
-            # 查询可运行经固定发行验证的旧载荷，但始终查询候选自身状态槽。
-            target = legacy_target
+        target = installed(root, data)
         if target is None and not args.prepare:
             value = receipt(args, data, "preparation_required", "preparation_required")
-            if legacy_target is not None:
-                value["diagnostics"].append("legacy_inventory_migration_available")
             return finish(value, 2)
         if target is None:
-            target = prepare(root, data, args.artifact, legacy_root=legacy_root)
+            target = prepare(root, data, args.artifact)
 
         # 物理来源固定在启动器自身；同源、宿主、组件版本共用一个状态槽。
         # 旧服务连接、锁与凭据不复制。显式 open 由独立组件在新槽正常握手。
         # 组件内部会 resolve --data-dir，此处先拒绝已有链接，防止错误接回旧槽。
-        source = Path(__file__).resolve().parents[2]
         source_identity = "source-" + hashlib.sha256(str(source).encode("utf-8")).hexdigest()
         state = physical(state_root / args.host / data["version"] / source_identity, private=True)
         if args.action == "open":
@@ -357,15 +347,11 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
                 command.extend((flag, str(value)))
         if args.no_browser:
             command.append("--no-browser")
-        if args.confirm is not None:
-            command.extend(("--confirm", args.confirm))
         # 固定 argv、不使用 shell=True；空格和以破折号开头的项目名均作为单个绝对路径。
         result = invoke(command, capture_output=True, text=True, timeout=40)
         if len(result.stdout) > 64 * 1024:
             raise ComponentError("invalid_component_response")
         value = safe_response(result.stdout, args, data)
-        if use_legacy:
-            value["diagnostics"].append("legacy_inventory_migration_available")
         if result.returncode not in {0, 1, 2, 3}:
             raise ComponentError("component_command_failed")
         # exit3 是浏览器失败但服务仍 ready，完整保留私有打开入口，绝不重启或终止服务。

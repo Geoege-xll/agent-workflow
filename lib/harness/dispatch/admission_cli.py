@@ -309,22 +309,6 @@ def _query(payload: dict, root: Path, command: str, *, record_path: Path | None 
     return result
 
 
-def validate_registered_history(payload: dict, root: Path, path: Path, *, ready: bool = True) -> bool:
-    """池锁内只读重验旧原件，不产生任何候选资格或公开的旧规则输入。"""
-    from lib.harness.task_graph.cli import _execute
-    from lib.harness.task_graph.standards import registered_builtin_history
-
-    catalog = registered_builtin_history(payload)
-    if catalog is None:
-        return False
-    command = "ready" if ready else "validate"
-    # 保留普通 helper 的来源和上下文守卫。历史规则只在当前进程传给
-    # 同一校验器，既不经环境/JSON 输入，也不作为原件状态更新的参数。
-    _invocation(payload, root, [command])
-    _execute(command, payload, root=root, record_path=path, builtin_catalog=catalog)
-    return True
-
-
 def authoritative_tasks(payload: dict) -> Any:
     """Full 的执行权威在整张图，Light 的执行权威在原单包；池与显式清单共用识别边界。"""
     if not isinstance(payload, dict):
@@ -351,7 +335,7 @@ def execution_root(payload: dict, task: dict, root: Path) -> Path:
 
 
 def _load(
-    manifest: dict, *, historical_records: frozenset[tuple[str, str]] = frozenset(),
+    manifest: dict,
 ) -> tuple[Path, tuple[admission_rules.RecordView, ...], dict[str, dict]]:
     """安全读全部指定 SHA 后，逐记录调用原 validate/ready/qa-ready；不接受验证旗标。"""
     _object(manifest, {"schema_version", "project_root", "records", "capacity"}, "admission manifest")
@@ -390,19 +374,7 @@ def _load(
         candidate = copy.deepcopy(payload)
         if "task" not in candidate:
             candidate["capacity"] = len(tasks) if isinstance(tasks, list) else 0
-        historical = (identity, descriptor["sha256"]) in historical_records
-        if historical:
-            # 池仅传刚查验的原件定位和 SHA。持锁重读再验历史来源和原结构，
-            # 保留占用与批准事实；历史合同不授予任何新领取资格。
-            try:
-                verified = validate_registered_history(payload, root, path)
-            except (OSError, ValueError) as exc:
-                raise TaskGraphError(f"registered historical original {path}: {exc}") from exc
-            if not verified:
-                raise TaskGraphError(f"registered historical standards changed during admission: {path}")
-            eligible = set()
-        else:
-            eligible = set(_query(candidate, root, "ready")["ready"])
+        eligible = set(_query(candidate, root, "ready")["ready"])
         # 原 ready 已核实任务合同；本层只核实聚合所需的实际执行位置，绝不把
         # manifest.execution_roots 变成换根授权，也不接受调用者自报 validated。
         roots = descriptor["execution_roots"]
@@ -411,18 +383,16 @@ def _load(
         # 已登记成员即使被误漏也不能让另一成员的旧批准恢复候选资格。就绪只过滤用到
         # 该决定的任务；明确的 claim 仍在持锁登记时要求提交完整清单。
         eligible = set(shared_solution_records.filter_ready(path, tasks, eligible))
-        checked_roots = {}
         resource_paths = {}
         for task in tasks:
             execution = _absolute(roots[task["id"]], directory=True)
             expected = execution_root(payload, task, root)
             if not _same_directory(execution, expected):
                 raise TaskGraphError("execution root differs from original task binding")
-            checked_roots[task["id"]] = str(execution)
             resource_paths[task["id"]] = tuple(_resource_identity(execution / owned, directory_modes)
                                                 for owned in task.get("owned_paths", ()))
         for task in tasks:
-            if historical or task["task_type"] != "qa" or task["state"] not in {"DECLARED", "BLOCKED", "READY"}:
+            if task["task_type"] != "qa" or task["state"] not in {"DECLARED", "BLOCKED", "READY"}:
                 continue
             if "task" not in payload:
                 qa_input = copy.deepcopy(payload)
@@ -451,7 +421,7 @@ def _load(
         external_paths = tuple(set(payload.get("active_paths", ())) - known_paths)
         views.append(admission_rules.RecordView(
             path=identity, sha256=descriptor["sha256"], project_root=str(root), tasks=tuple(tasks),
-            execution_roots=checked_roots, eligible=frozenset(eligible),
+            eligible=frozenset(eligible),
             semantic_scope=semantic_scope, request_scopes=request_scopes(payload),
             approved_gates=frozenset(payload.get("approved_gates", [])), external_paths=external_paths,
             external_semantic_locks=tuple(set(payload.get("active_semantic_locks", ())) - known_locks),
@@ -521,7 +491,6 @@ def _check_release_members(views, request_id):
 def admission(command: str, manifest: dict, target: dict | None = None,
               receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
               prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH,
-              historical_records: frozenset[tuple[str, str]] = frozenset(),
               pool_operation: bool = False, check_observation=None,
               startup_recovery_sha=None, prepare_release=None, terminal_withdrawal=False) -> dict:
     """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
@@ -538,13 +507,13 @@ def admission(command: str, manifest: dict, target: dict | None = None,
     if command == "view":
         if target is not None or receipt is not None or outcome is not None:
             raise TaskGraphError("view accepts only manifest")
-        _, views, _ = _load(manifest, historical_records=historical_records)
+        _, views, _ = _load(manifest)
         result = admission_rules.select_candidates(views, manifest["capacity"])
         _recheck(views)
         return result
     root = _project_directory(manifest.get("project_root"))
     with _project_lock(root) as locked_scope:
-        _, views, sources = _load(manifest, historical_records=historical_records)
+        _, views, sources = _load(manifest)
         if any(not _same_directory(Path(view.semantic_scope), Path(locked_scope)) for view in views):
             raise TaskGraphError("project Git coordination identity changed during admission")
         if command == "bind-solutions":
@@ -568,8 +537,6 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         if len(matches) != 1:
             raise TaskGraphError("target must identify exactly one authoritative task")
         view, task = matches[0]
-        if (view.path, view.sha256) in historical_records:
-            raise TaskGraphError("registered historical standards only support original readback and occupancy")
         from lib.harness.task_graph.cli import is_standalone_prototype, publish_task_update
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
@@ -590,7 +557,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             state = "RUNNING"
         else:
             # 同图中别的任务可先行变更。新领取绑定本任务领取前的 SHA 和原待派状态，
-            # 旧版无此绑定时仍须核对领取整图 SHA；旧撤回已将被撤回的 SHA 保存在原件中。
+            # 整图 SHA 不能替代具体任务的领取依据，停止请求同样需要原领取身份。
             admission_rules.validate_capacity(manifest["capacity"])
             stopping = task["state"] == "STOP_REQUESTED"
             if outcome != "unknown" and not pool_operation and (policy.native_creation_host or task.get("native_creation_host")):
@@ -600,12 +567,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                     and "antigravity_claim" not in task and codex_ack_required(receipt)):
                 observed_receipt = {key: value for key, value in receipt.items() if key != "dispatch_marker"}
             verified_pool_release = policy.check_release(root, target, task, observed_receipt)
-            if "claim_basis_sha256" in task:
-                matching = (task["claim_basis_sha256"] == receipt["previous_sha256"]
-                            and task.get("claim_prior_state") == receipt["prior_state"])
-            else:
-                previous = task.get("withdrawal", {}).get("claimed_sha256") if stopping else view.sha256
-                matching = previous == receipt["claimed_sha256"]
+            matching = (task.get("claim_basis_sha256") == receipt["previous_sha256"]
+                        and task.get("claim_prior_state") == receipt["prior_state"])
             if (not matching or task["state"] not in {"RUNNING", "STOP_REQUESTED"}
                     or "agent_ref" in task or task.get("agent_retired")):
                 raise TaskGraphError("release requires unchanged, unbound, non-retired RUNNING claim or its matching stop request")
@@ -628,17 +591,14 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             claim_fields, receipt_fields = policy.claim_fields(root, target, view.sha256)
             operation = {"claim": {"previous_sha256": view.sha256, **claim_fields}}
         elif state == "WITHDRAWN" and not terminal_withdrawal:
-            version = "previous_sha256" if "claim_basis_sha256" in task else "claimed_sha256"
-            operation = {"confirm_uncreated": {version: receipt[version], "outcome": outcome}}
-        elif "claim_basis_sha256" in task:
+            operation = {"confirm_uncreated": {"previous_sha256": receipt["previous_sha256"], "outcome": outcome}}
+        else:
             operation = {"release_claim": {"previous_sha256": receipt["previous_sha256"],
                                            "prior_state": receipt["prior_state"], "outcome": outcome}}
             if outcome == "created_unbound_terminal":
                 operation["release_claim"]["evidence_sha256"] = _sha(startup_recovery_sha)
                 if terminal_withdrawal:
                     operation["release_claim"]["withdraw_after_terminal_review"] = True
-        else:
-            operation = {"set": {"state": state}}
         patch = {"tasks": {task["id"]: operation}}
         # 宿主只决定是否已为本次操作提供池内证据，核心仍持有准入锁、
         # 原件 CAS 和发布路径。旧记录无此证据时继续使用公开 helper。

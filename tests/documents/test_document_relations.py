@@ -77,6 +77,17 @@ class DocumentRelationsTest(unittest.TestCase):
         history = self.cli(self.standard, "--source", self.history)
         self.assertEqual(["historical_plan"], [row["source_kind"] for row in history["relations"]])
 
+    def test_destination_uses_markdown_escapes_before_url_decoding(self):
+        target = self.write("docs/rules/order(v2)&pay.md", "# 支付\n")
+        source = self.write("docs/topics/citations.md", "\n".join((
+            r"[规则](../rules/order\(v2\)&amp;pay.md#part&amp;two)",
+            r"[双重编码](../rules/order%2528v2%2529%26pay.md)",
+            r"[禁止的反斜线](../rules&#92;order(v2)&amp;pay.md)",
+        )))
+        report = self.cli(target, "--source", source)
+        self.assertEqual([(1, "规则", "part&two")],
+                         [(row["line"], row["label"], row["fragment"]) for row in report["relations"]])
+
     def test_fenced_commented_inline_escaped_and_unsafe_links_do_not_become_evidence(self):
         line = "[示例](../rules/金额.md)"
         fake = self.write("docs/topics/examples.md", "\n".join((

@@ -76,22 +76,6 @@ class RecordUpdateTest(unittest.TestCase):
     def update(self, change, source=None, root=None):
         return records.update(source or self.original, change, root, lambda command, value: _execute(command, value, root=root))
 
-    def test_registered_components_history_uses_exact_original_git_bytes(self):
-        from lib.harness.task_graph.standards import registered_builtin_history
-
-        source = "platforms/shared/skills/xy-ui-design/references/components-rules.md"
-        sha = "492abfae0a42c86e187efea88f181f216c0cdc3abf13b77680ff2513435ab675"
-        archive = PACK / source.rsplit("/", 1)[0] / "history" / (sha + ".md")
-        self.assertEqual(sha, records.digest(archive.read_bytes()))
-        original = {"standards_contract": {"leaves": [
-            {"path": source, "domain": "design", "content_fingerprint": sha}]}}
-        catalog = registered_builtin_history(original)
-        self.assertEqual(sha, catalog[source]["content_fingerprint"])
-        self.assertTrue(catalog[source]["rules"])
-        with patch("lib.harness.task_graph.standards.read_file", return_value=None):
-            with self.assertRaisesRegex(ValueError, "missing historical builtin standards source"):
-                registered_builtin_history(original)
-
     def test_approved_solution_and_previous_visual_gate_cannot_export_an_unfinished_prototype(self):
         from lib.harness.task_graph.cli import export_task_pack
         from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -103,6 +87,8 @@ class RecordUpdateTest(unittest.TestCase):
         writer.update(goal="实现订单交互", input_contracts=["当前原型"], output_contracts=["正式页面"],
                       acceptance_evidence=["交互核对"], verification_commands=["构建检查"])
         decision = {"id": "checkout", "content": "提交前显示确认步骤。"}
+        from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+        writer["visual_approval"] = page_receipt(writer, graph["requirements_fingerprint"])
         graph["approved_gates"].append(visual)
         prototype["state"] = "DECLARED"
         graph = self.update({"tasks": {"web": {"set": {"solution_decisions": [decision]}}}}, graph)
@@ -979,6 +965,8 @@ class RecordCliTest(unittest.TestCase):
                                       "task_type": "read_only", "state": "DECLARED", "depends_on": ["web"],
                                       "blocks": [], "gates": [], "owned_paths": [], "semantic_locks": []}))
         choice = {"id": "confirm", "content": "提交前必须确认。"}
+        from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+        web["visual_approval"] = page_receipt(web, value["requirements_fingerprint"])
         value["approved_gates"].append(page_gate)
         value = records.update(value, {"tasks": {"web": {"set": {"solution_decisions": [choice]}}}}, None, _execute)
         value = records.update(value, {"approve_solutions": [
@@ -1021,7 +1009,7 @@ class RecordCliTest(unittest.TestCase):
                 self.assertEqual(2, denied.returncode, (args, state, denied.stderr))
                 self.assertEqual(before, self.source.read_bytes())
 
-    def test_legacy_visual_gate_rechecks_actual_page_before_handoff_and_new_delivery(self):
+    def test_visual_gate_requires_its_page_receipt_and_rechecks_the_page_at_handoff_and_delivery(self):
         from tests.harness.qa.test_foundation_qa import working_root
         from tests.harness.integration.test_plugin_workflow_contract import visual_request
 
@@ -1037,13 +1025,17 @@ class RecordCliTest(unittest.TestCase):
         def check(allowed):
             self.assertEqual(allowed, "web" in json.loads(self.invoke("ready", "--input", self.source).stdout)["ready"])
             self.assertEqual(0 if allowed else 2, self.invoke("task", "--input", self.source, "--task-id", "web").returncode)
+        check(False)
+        from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+        writer["visual_approval"] = page_receipt(writer, value["requirements_fingerprint"])
+        self.source.write_text(json.dumps(value))
         check(True)
         for content in (original.replace(b"Configure the project settings.", b"Change application settings."), None):
             if content is None:
                 html.unlink()
             else:
                 html.write_bytes(content)
-            # 旧图未携带新格式回执、原型 Writer 仍显示已交付，也须按实物拒绝；结构查询继续可读。
+            # 批准后仍须复核实物，结构查询继续可读。
             check(False)
             self.assertEqual(0, self.invoke("validate", "--input", self.source).returncode)
             for state in ("RUNNING", "BUILD_VERIFIED", "QA_SCOPE_READY", "QA"):
@@ -1827,6 +1819,71 @@ class ScratchWorkspaceTest(unittest.TestCase):
         return records.cleanup_scratch(self.project, request_id, remove_all=remove_all,
                                        keep=keep, expected=preview["snapshot_sha256"])
 
+    def test_cleanup_preserves_registered_writer_delivery_and_rechecks_each_original(self):
+        from lib.harness.dispatch import task_pool
+        from lib.harness.settlement.closeout import keep_scratch
+        from lib.harness.task_graph.model import TaskGraphError
+        from tests.harness.dispatch.test_writer_qa_handoff import WriterQAHandoffTest
+
+        writer = WriterQAHandoffTest()
+        writer.setUp()
+        self.addCleanup(writer.doCleanups)
+        command = "cat src/one"
+        writer.start(checks=[command])
+        proof = writer.run_delivery(command, "src/one")
+        delivery = writer.advance(codex_rollout=writer.rollout(), scope=None)
+        self.assertEqual("BUILD_VERIFIED", delivery["writer"]["state"], delivery)
+        check, = proof["checks"]
+        pack = Path(proof["task_pack"]["path"])
+        self.assertFalse(pack.exists())
+        self.assertTrue(records.record_path(pack).is_file())
+        original = records.record_path(writer.original)
+        source = writer.load()
+
+        def kept():
+            return keep_scratch(writer.scratch, [(original, source)], ())
+
+        retained = (writer.verification, check["output"], check["run_evidence"])
+        expected = {Path(ref["path"]).name for ref in retained}
+        self.assertEqual(expected, set(kept()))
+        for ref in (*retained, proof["task_pack"]):
+            stored = records.record_path(Path(ref["path"]))
+            with self.subTest(original=ref["path"]):
+                before = stored.read_bytes()
+                try:
+                    stored.write_bytes(before + b" ")
+                    with self.assertRaisesRegex(TaskGraphError, "fingerprint changed"):
+                        kept()
+                finally:
+                    stored.write_bytes(before)
+
+        evidence = source["tasks"][0]["acceptance_evidence"]
+        prefix = task_pool.BUILD_VERIFICATION_PREFIX
+        receipt = records.decode(evidence[-1].removeprefix(prefix))
+        for field, replacement in (("task_pack", check["output"]), ("checks", []), ("files", {}),
+                                   ("native_result", {})):
+            with self.subTest(field=field):
+                evidence[-1] = prefix + json.dumps({**receipt, field: replacement}, ensure_ascii=False, sort_keys=True)
+                with self.assertRaisesRegex(TaskGraphError, "registered delivery"):
+                    kept()
+
+    def test_cleanup_preserves_supplemental_writer_receipt_and_independent_output(self):
+        from lib.harness.settlement.closeout import keep_scratch
+
+        fixture = RecordCliTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.root / "src").mkdir()
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        self.enterContext(patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(state), "TMPDIR": str(self.home)}))
+        fixture.register_historical_supplement("codex:fixture-parent", "scratch-supplement")
+        original = fixture.root / "supplemental.json"
+        source = records.decode(records.read_record(original))
+        slot = Path(records.scratch_workspace(fixture.root, "scratch-supplement")["scratch_dir"])
+        self.assertEqual(("supplemental-build.json", "supplemental-build.log"),
+                         keep_scratch(slot, [(records.record_path(original), source)], ()))
+
     def test_existing_graph_ids_map_to_safe_distinct_directories(self):
         ids = ("需求-文档复用", "issue:123", "feature/reuse", "../escape", "CON", "r" * 129,
                "Request-A", "request-a")
@@ -1979,7 +2036,7 @@ class ScratchWorkspaceTest(unittest.TestCase):
         self.clean(remove_all=True)
         self.assertEqual(b"unfinished legacy task", evidence.read_bytes())
 
-    def test_antigravity_handoff_previews_the_current_slot_before_legacy_and_preserves_pool(self):
+    def test_antigravity_handoff_only_previews_current_slot_and_preserves_external_pool(self):
         from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
 
         legacy = Path(records.scratch_workspace(self.project, "agy")["scratch_dir"])
@@ -1991,7 +2048,10 @@ class ScratchWorkspaceTest(unittest.TestCase):
         def cleanup(**options):
             return records.cleanup_scratch(self.project, "agy", handoff=ANTIGRAVITY_HANDOFF, **options)
 
-        old_preview = cleanup(dry_run=True, keep=("original.json",))
+        # 当前 AGY 槽为空时也不得回查系统临时目录的同名请求。
+        with self.assertRaisesRegex(records.ScratchCleanupError, "keep path must be an existing regular file"):
+            cleanup(dry_run=True, keep=("original.json",))
+        old_preview = records.cleanup_scratch(self.project, "agy", dry_run=True, keep=("original.json",))
         self.assertEqual(str(legacy), old_preview["target"])
         current = Path(records.scratch_workspace(self.project, "agy", handoff=ANTIGRAVITY_HANDOFF)["scratch_dir"])
         self.assertEqual(self.project / ".awf/agy-requests", current.parent)

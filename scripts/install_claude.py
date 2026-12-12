@@ -16,7 +16,7 @@ import tempfile
 MARKET = "xy-workflow"
 PLUGIN = "xy-workflow@xy-workflow"
 URL = "https://github.com/Geoege-xll/agent-workflow.git"
-REF = "plugins-claude-stable"
+REF = "xy-workflow-claude-stable"
 
 
 def unique_object(pairs):

@@ -265,6 +265,25 @@ class QASettlementTest(unittest.TestCase):
         self.assertIn("approvals", self.settle(proof, codex_rollout=path)["reason"])
         self.assertEqual(revoked, self.sha)
 
+    def test_blocking_finding_precedes_shared_hard_rule_for_same_role_writers(self):
+        self.fixture.source["tasks"][1]["agent_ref"] = {"host": self.host, "agent_id": "fixture-feature"}
+        self.start()
+
+        def target_feature(receipt):
+            receipt["review_details"]["findings"][0]["evidence_refs"] = ["file:src/feature.py:1"]
+            checks = receipt["standards_policy_coverage"]["rule_checks"]
+            shared = next(check for check in checks if check["severity"] == "hard")
+            self.assertCountEqual(["src/foundation.py", "src/feature.py"], shared["affected_paths"])
+            shared["disposition"] = "fail"
+
+        proof = self.proof("shared-rule", fail=True, change=target_feature)
+        result = self.settle(proof, codex_rollout=self.rollout(self.text(proof, verdict="FAIL")))
+        self.assertEqual("review_writer_rework", result["next_action"], result)
+        action, = result["rework"]
+        self.assertEqual("feature", action["task_id"])
+        self.assertEqual({**proof, "reviewer_id": "qa", "affected_path": "src/feature.py", "finding_index": 0},
+                         action["rework_from_qa"])
+
     def test_full_fail_has_atomic_authority_and_can_return_the_exact_writer_for_rework(self):
         self.start()
         proof = self.proof("fail", fail=True)
@@ -392,7 +411,7 @@ class QASettlementTest(unittest.TestCase):
         self.assertEqual("blocked", self.settle(first_proof, expected=final_sha)["status"])
         self.assertEqual(final_sha, self.sha)
 
-    def test_previous_full_failure_format_replays_and_rejects_an_equivalent_redispatched_pack(self):
+    def test_rejects_full_failure_without_its_original_pack_fingerprint(self):
         self.fixture.source["tasks"][0]["agent_ref"] = {"host": "codex", "agent_id": "fixture-original-writer"}
         self.start(stage=True)
         expected = self.sha
@@ -414,19 +433,9 @@ class QASettlementTest(unittest.TestCase):
         task_pool._save(old_seal_path, seal)
         old_seal = old_seal_path.read_bytes()
         replay = self.settle(expected=expected)
-        self.assertEqual(("replayed", result["evidence"]), (replay["status"], replay["evidence"]), replay)
-
-        self.update({"tasks": {"qa": {"set": {"state": "RUNNING"}}}})
-        current_sha = self.sha
-        old_pack = records.decode(Path(proof["task_pack"]["path"]).read_bytes())
-        reserialized = self.write(self.scratch / "equivalent-legacy-pack.json", qa_settlement._graph_bytes(old_pack))
-        self.assertNotEqual(proof["task_pack"]["sha256"], reserialized["sha256"])
-        receipt = records.decode(Path(proof["handoff"]["path"]).read_bytes())
-        receipt["handoff_ref"]["task_pack_sha256"] = reserialized["sha256"]
-        equivalent = {"task_pack": reserialized, "handoff": self.write(self.scratch / "equivalent-legacy-result.json", receipt)}
-        blocked = self.settle(equivalent, codex_rollout=self.rollout(self.text(equivalent, verdict="FAIL")))
-        self.assertIn("FAIL already published for this task pack", blocked["reason"])
-        self.assertEqual((current_sha, {old_key: previous}, old_seal),
+        self.assertEqual("blocked", replay["status"], replay)
+        self.assertIn("requires its original pack fingerprint", replay["reason"])
+        self.assertEqual((published["sha256"], {old_key: previous}, old_seal),
                          (self.sha, self.load()[qa_settlement.FULL_FAIL_FIELD], old_seal_path.read_bytes()))
 
     def test_isolated_request_receipt_requires_the_actual_current_integration_diff(self):

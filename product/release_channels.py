@@ -1,4 +1,4 @@
-"""两个独立产品共用的发行版本合同；仅接受正式版和保留的 alpha 历史。"""
+"""插件与独立组件共用的发行版本、渠道和宿主分支合同。"""
 from __future__ import annotations
 
 import re
@@ -8,6 +8,15 @@ import re
 # SemVer、未知预发行标签或构建元数据后再替调用方猜测渠道。
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-alpha\.([1-9][0-9]*))?")
 CHANNELS = ("stable", "alpha")
+VERSION_SOURCE = "product/PLUGIN_VERSION"
+MAX_VERSION_BYTES = 100
+
+
+def distribution_branch(host: str, channel: str) -> str:
+    """返回受管 Git 短分支名，拒绝未登记的宿主或渠道。"""
+    if host not in ("codex", "claude", "antigravity") or channel not in CHANNELS:
+        raise ValueError("未知的分发宿主或渠道")
+    return f"xy-workflow-{host}-{channel}"
 
 
 def parse_version(version: str) -> tuple[int, int, int, int, int]:
@@ -17,6 +26,17 @@ def parse_version(version: str) -> tuple[int, int, int, int, int]:
         raise ValueError("发行版本必须为 X.Y.Z 或 X.Y.Z-alpha.N，且不得含前导零")
     major, minor, patch, alpha = match.groups()
     return (int(major), int(minor), int(patch), int(alpha is None), int(alpha or 0))
+
+
+def version_from_bytes(body: bytes) -> str:
+    """解析源码与归档的同一版本文件，格式不合法时抛出 ValueError。"""
+    # 保持 ZIP 元数据读取的既有大小上限。禁止 strip 或自动换行转换，以免不同
+    # 字节经构建端规范化为同一版本，到安装端才因原文不符被拒。
+    if not isinstance(body, bytes) or len(body) > MAX_VERSION_BYTES or not body.endswith(b"\n"):
+        raise ValueError("发行版本文件必须为单行 ASCII 版本号并以一个 LF 结尾")
+    version = body[:-1].decode("ascii")
+    parse_version(version)
+    return version
 
 
 def version_channel(version: str) -> str:

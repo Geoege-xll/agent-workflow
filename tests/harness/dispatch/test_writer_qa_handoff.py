@@ -11,11 +11,13 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.delivery import writer_native_receipts
+from lib.delivery import qa_handoff_cli, writer_native_receipts
 from lib.delivery.worktree_cli import diff_bytes, git, head, scope
-from lib.harness.dispatch import pool_cli, task_pool, writer_to_qa
+from lib.harness.dispatch import pool_cli, qa_settlement, task_delivery, task_pool, writer_to_qa
 from lib.harness.qa.foundation import _scoped_content
 from lib.harness.task_graph import cli, records
+from lib.harness.task_graph.model import TaskGraphError
+from tests.harness.qa import test_foundation_qa as qa_fixtures
 from tests.harness.qa.test_foundation_qa import graph as foundation_graph, working_root
 from tests.harness.task_graph.test_scheduler_boundaries import v2_task
 from tests.harness.task_graph.test_task_graph_records import graph
@@ -103,7 +105,7 @@ class WriterQAHandoffTest(unittest.TestCase):
         return source["task"] if "task" in source else source["tasks"][0]
 
     def start(self, *, second=False, light=False, assessment=None, supplemental=False, foundation=False, isolated=False,
-              web=False, checks=None, reviewer_checks=None):
+              web=False, checks=None, reviewer_checks=None, owned=None):
         if foundation:
             source, qa = foundation_graph(self.root), None
             self.request = source["request_id"]
@@ -133,6 +135,11 @@ class WriterQAHandoffTest(unittest.TestCase):
                                                      "reason": "fixture risk assessment"}
         if checks is not None:
             (source["task"] if light else source["tasks"][0])["verification_commands"] = checks
+        if owned is not None:
+            writer = source["task"] if light else source["tasks"][0]
+            writer["owned_paths"] = owned
+            for document in writer["controlled_document_access"]["documents"]:
+                document["applies_to"] = owned
         if reviewer_checks is not None:
             (qa["task"] if light else source["tasks"][-1])["verification_commands"] = reviewer_checks
         git(self.root, "init", "-b", "main")
@@ -225,6 +232,181 @@ class WriterQAHandoffTest(unittest.TestCase):
         options = {"verification": self.verification, "scope": self.scope, "standards": self.standards,
                    "expected": self.sha, **values}
         return writer_to_qa.advance(self.root, self.pm, self.target, **options)
+
+    def read_delivery(self, target, agent):
+        binding = {"status": "bound", "target": target, "agent_ref": {"host": self.host, "agent_id": agent}}
+        result = task_delivery.issue_bound(self.root, self.pm, binding, installed=None)
+        self.assertIn("delivery_credential", result)
+        token = result["delivery_credential"]
+        return token, task_delivery.read_task(self.root, self.pm, agent, self.request, target["task_id"],
+                                              token, installed=None)
+
+    def run_delivery(self, command, *paths):
+        token, writer = self.read_delivery(self.target, self.agent)
+        argv = ["qa_handoff_cli.py", "run-verification", "--pm-id", self.pm, "--agent-id", self.agent,
+                "--request-id", self.request, "--task-id", "api", "--check-command", command]
+        for name in paths:
+            argv.extend(("--changed-path", name))
+        output, err = StringIO(), StringIO()
+        with (patch("sys.argv", argv), patch("sys.stdin", StringIO(token + "\n")),
+              redirect_stdout(output), redirect_stderr(err)):
+            self.assertEqual(0, qa_handoff_cli.main(), err.getvalue())
+        verification = json.loads(output.getvalue())["writer_verification"]
+        self.assertEqual(writer["pack_sha256"], verification["task_pack"]["sha256"])
+        self.assertEqual(0, verification["checks"][0]["exit_code"])
+        self.verification = self.write("result.json", verification)
+        return verification
+
+    def test_committed_patch_target_cannot_hide_behind_clean_worktree_or_material_name(self):
+        command = "test -s src/one"
+        self.start(owned=["report.patch"], checks=[command])
+        (self.root / "report.patch").write_bytes(diff_bytes(self.root, "HEAD~", "HEAD"))
+        self.run_delivery(command, "report.patch")
+        before = self.sha
+        result = self.advance(codex_rollout=self.rollout(), scope=None)
+        self.assertIn("outside its ownership", result["writer"]["reason"])
+        self.assertEqual(("RUNNING", before), (self.writer()["state"], self.sha))
+
+    def test_git_rename_and_delete_require_both_endpoints_in_original_verification(self):
+        new, gone = "src/--特殊 名\t换行\n.py", "src/remove.py"
+        owned = ["src/one", new, gone, "change.diff"]
+        command = "python3 -c 'from pathlib import Path; assert next(Path(\"src\").glob(\"*.py\")).read_text().strip() == \"delivered fixture\"'"
+        self.start(owned=owned, checks=[command])
+        (self.root / gone).write_text("removed\n")
+        git(self.root, "add", "--", gone)
+        git(self.root, "commit", "-m", "deletion baseline")
+        (self.root / "src/one").rename(self.root / new)
+        (self.root / gone).unlink()
+        git(self.root, "add", "-A", "--", "src")
+        (self.root / "change.diff").write_bytes(git(self.root, "diff", "--cached", "-M"))
+        index = (self.root / ".git/index").read_bytes()
+        verification = self.run_delivery(command, *owned)
+        before = self.sha
+        for missing in ("src/one", gone, new):
+            with self.subTest(missing=missing):
+                partial = deepcopy(verification)
+                del partial["files"][missing]
+                self.verification = self.write("partial.json", partial)
+                denied = self.advance(codex_rollout=self.rollout(), scope=None)
+                self.assertIn("actual delivered path", denied["writer"]["reason"])
+                self.assertEqual(before, self.sha)
+        self.verification = self.write("result.json", verification)
+        result = self.advance(codex_rollout=self.rollout(), scope=None)
+        self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
+        self.assertEqual(index, (self.root / ".git/index").read_bytes())
+
+    def assert_structural_check_rejected(self, command):
+        self.start(owned=["src/one", "change.patch"], checks=[{"run": command, "expected": "exit 0"}])
+        (self.root / "src/one").write_text("updated\n")
+        (self.root / "change.patch").write_bytes(diff_bytes(self.root, "HEAD"))
+        self.run_delivery(command, "src/one", "change.patch")
+        before = self.sha
+        result = self.advance(codex_rollout=self.rollout(), scope=None)
+        self.assertIn("build/run evidence", result["writer"]["reason"])
+        self.assertEqual(("RUNNING", before), (self.writer()["state"], self.sha))
+
+    def test_structural_checks_cannot_verify_applied_source_or_replace_original_run(self):
+        self.assert_structural_check_rejected("git diff --check HEAD && git apply -R --check change.patch")
+
+    def test_redirected_diff_cannot_verify_source(self):
+        self.assert_structural_check_rejected("git diff --check 2>&1")
+
+    def test_redirected_patch_check_cannot_verify_source(self):
+        self.assert_structural_check_rejected("git apply -R --check change.patch 2>&1")
+
+    def test_redirected_structural_chain_with_quoted_arguments_stays_structural(self):
+        from lib.harness.qa.verification_inputs import _structural_only
+
+        # macOS 系统 Bash 3.2 不支持 |&。单独核对这个分隔符的分类，
+        # 实际受管执行使用兼容的合流管道，避免把语法失败当成门禁拒绝。
+        self.assertTrue(_structural_only("git diff --check |& tee /dev/null"))
+        self.assertFalse(_structural_only("git diff --check |& ./check-project"))
+        self.assert_structural_check_rejected(
+            "2>&1 git diff --check -- ';' 'file & name' && "
+            "git apply -R --check 'change.patch' &> '/dev/null' && git diff --check 2>&1 | tee /dev/null")
+
+    def test_project_command_after_redirected_check_still_verifies_source(self):
+        command = ("git diff --check 2>&1 && "
+                   "python3 -c 'assert open(\"src/one\").read().strip() == \"delivered fixture\"' 2>&1")
+        self.start(checks=[command])
+        self.run_delivery(command, "src/one")
+        result = self.advance(codex_rollout=self.rollout())
+        self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
+
+    def test_unapplied_material_and_document_keep_scoped_structural_checks(self):
+        command = "git diff --check && git apply --check proposal.patch"
+        self.start(owned=["proposal.patch", "README.md"], checks=[command])
+        (self.root / "README.md").write_text("Planned change\n")
+        (self.root / "src/one").write_text("proposal\n")
+        (self.root / "proposal.patch").write_bytes(diff_bytes(self.root, "HEAD"))
+        (self.root / "src/one").write_text("delivered fixture\n")
+        (self.root / "src/unrelated").write_text("another writer\n")
+        self.run_delivery(command, "proposal.patch", "README.md")
+        result = self.advance(codex_rollout=self.rollout(), scope=None)
+        self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
+        self.assertEqual("delivered fixture\n", (self.root / "src/one").read_text())
+
+    def test_writer_publication_uses_only_its_registered_pm_and_private_completion(self):
+        command = "test -s src/one"
+        self.start(light=True, assessment="not_required", checks=[command])
+        verification = self.run_delivery(command, "src/one")
+        # 在签发、取包、执行之后留下一个缺索引的无关槽，不能影响原件 CAS。
+        sibling = task_pool._project_pool(self.root) / ("0" * 64)
+        sibling.mkdir(mode=0o700)
+        before = self.sha
+        state = {"set": {"state": "BUILD_VERIFIED"}}
+        with self.assertRaisesRegex(TaskGraphError, "writer-to-qa"):
+            self.update({"tasks": {"api": state}})
+        supplemental = task_pool.BUILD_VERIFICATION_PREFIX + json.dumps(self.verification)
+        with self.assertRaisesRegex(TaskGraphError, "writer-to-qa"):
+            self.update({"tasks": {"api": {**state, "append": {"acceptance_evidence": [supplemental]}}}})
+        # 正确的验证文件也不能代替原生核验后的私有封存。自报另一 PM 更不能
+        # 利用其索引不存在来跳过检查。
+        other = self.write("other-pm.json", {**verification, "pm_id": "codex:" + str(uuid4())})
+        for reference, error in ((self.verification, "registered Writer completion receipt"),
+                                 (other, "original PM index")):
+            entry = task_pool.BUILD_VERIFICATION_PREFIX + json.dumps({"verification": reference})
+            with self.subTest(error=error), self.assertRaisesRegex(TaskGraphError, error):
+                self.update({"tasks": {"api": {**state, "append": {"acceptance_evidence": [entry]}}}})
+            self.assertEqual(("RUNNING", before), (self.writer()["state"], self.sha))
+        result = self.advance(codex_rollout=self.rollout(), scope=None)
+        self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
+        self.assertEqual([], list(sibling.iterdir()))
+
+    def test_source_binding_without_delivery_keeps_ordinary_state_update(self):
+        self.start()
+        self.update({"tasks": {"api": {"set": {"state": "BUILD_VERIFIED"}}}})
+        self.assertEqual("BUILD_VERIFIED", self.writer()["state"])
+
+    def test_task_read_writer_verification_and_independent_qa_use_original_deliveries(self):
+        command = "test -s src/one"
+        self.start(checks=[command])
+        self.run_delivery(command, "src/one")
+        before = self.sha
+        for state in ("BUILD_VERIFIED", "QA_SCOPE_READY", "QA"):
+            with self.subTest(state=state), self.assertRaisesRegex(TaskGraphError, "writer-to-qa"):
+                self.update({"tasks": {"api": {"set": {"state": state}}}})
+        self.assertEqual(before, self.sha)
+        result = self.advance(codex_rollout=self.rollout())
+        self.assertEqual("ready", result.get("qa", {}).get("status"), result)
+        qa = {**self.target, "task_id": "qa"}
+        claim = task_pool.operate(self.root, self.pm, "claim", CAPACITY, target=qa, expected=self.sha)
+        self.agent, self.child = "/root/qa", str(uuid4())
+        task_pool.bind(self.root, self.pm, claim, {"host": self.host, "agent_id": self.agent})
+        _, receipt = self.read_delivery(qa, self.agent)
+        pack = receipt["task_pack"]
+        body = (json.dumps(pack, ensure_ascii=False, indent=2) + "\n").encode()
+        # 此 Writer 的夹具既有内置规则也有项目规则。仅为回执生成器补项目叶，
+        # 正式提交仍由真实原件、规范、冻结范围和宿主回执共同核验。
+        catalog = qa_fixtures.builtin_standard_rule_catalog(qa_fixtures.REPO)
+        catalog["docs/standards/GENERAL.md"] = {"rules": {"eng-common-001": "hard"}}
+        with patch.object(qa_fixtures, "builtin_standard_rule_catalog", return_value=catalog):
+            review = self.write("review.json", qa_fixtures.handoff(pack, body))
+        path = self.rollout(verification=review)
+        path.write_text(path.read_text().replace("## Build-verify\\nWriter verification SHA-256: ",
+                                                 "[Audit result] PASS\\nQA handoff SHA-256: "))
+        settled = qa_settlement.settle(self.root, self.pm, qa, self.sha, handoff=review, codex_rollout=path)
+        self.assertEqual("QA_PASSED", settled["state"], settled)
 
     def test_codex_authorized_cli_replay_capacity_and_changed_scope(self):
         self.start()

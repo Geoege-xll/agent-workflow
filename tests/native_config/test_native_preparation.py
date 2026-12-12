@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import tempfile
 import time
@@ -21,15 +20,20 @@ from native_config import preparation, storage
 from native_config.contracts import ConfigError, ConflictError
 from native_config.server import configuration_identity
 from native_config.service import ModelService, _Plan
+from native_config.transport import service_version
+from product.release_channels import VERSION_SOURCE
 
 
 TEST_NAMES = ("xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android", "xy-uiux", "xy-qa")
 
 
-def make_source(root, names=TEST_NAMES, *, version="3.0.4", role_body="角色正文", managed=False):
+def make_source(root, names=TEST_NAMES, *, version=None, role_body="角色正文", managed=True):
     """最小真实双摘要源包；测试修改后须显式重签，避免绕过完整性检查。"""
     root.mkdir(parents=True)
-    files = {"roles/source.md": b"canonical role\n", "product/ROLES.yaml": b"roles: canonical\n",
+    version = version or service_version()
+    files = {VERSION_SOURCE: (version + "\n").encode("ascii"),
+             "product/command_identity.json": json.dumps(preparation.IDENTITY).encode(),
+             "roles/source.md": b"canonical role\n", "product/ROLES.yaml": b"roles: canonical\n",
              "platforms/codex/WORKER_CONSTRAINTS.md": b"constraints\n", "plugins/codex/native-agent-context.md": b"context\n",
              ".codex-plugin/plugin.json": json.dumps({"name": "xy-workflow", "version": version}).encode()}
     if managed:
@@ -41,7 +45,7 @@ def make_source(root, names=TEST_NAMES, *, version="3.0.4", role_body="角色正
     for name in names:
         files["roles/" + name + ".md"] = b"canonical role\n"
         instructions = (files["plugins/codex/native-agent-context.md"].decode().replace("__XY_WORKFLOW_CODEX_ROLE__", name)
-                        if managed else "资源绝对根是：" + preparation.PLACEHOLDER + "\n" + role_body)
+                        if managed else "资源绝对根是：__XY_WORKFLOW_PLUGIN_ROOT__\n" + role_body)
         document = {"name": name, "description": "角色 " + name, "developer_instructions": instructions}
         body = ("\n".join(key + " = " + json.dumps(value, ensure_ascii=False) for key, value in document.items()) + "\n").encode()
         relative = "native-agent-templates/codex/" + name + ".toml"
@@ -117,7 +121,8 @@ class NativePreparationTest(unittest.TestCase):
             self.assertEqual(row["overrides"], {})
             document = tomllib.loads(Path(row["source_path"]).read_text())
             self.assertEqual(set(document), {"name", "description", "developer_instructions"})
-            self.assertIn(str(self.source), document["developer_instructions"])
+            self.assertNotIn(str(self.source), document["developer_instructions"])
+            self.assertTrue(document["developer_instructions"].startswith("Codex managed role bootstrap v1: " + row["name"] + "\n"))
         agent = context["roles"][0]
         edit = self.service.preview({"host": "codex", "revision": context["revision"],
                                      "edits": {agent["role"]: {"model": "gpt-test", "effort": "high"}}})
@@ -136,7 +141,8 @@ class NativePreparationTest(unittest.TestCase):
         project_agent.write_text('name="xy-web"\ndescription="project"\ndeveloper_instructions="project body"\nmodel="project-model"\n')
         before = project_agent.read_bytes(), project_agent.stat().st_mtime_ns
         receipt = self.service.prepare_missing_builtins(project=self.project)
-        self.assertEqual((receipt["created"], receipt["project_provided"], receipt["preserved"]), (7, 0, 0))
+        self.assertEqual((receipt["created"], receipt["preserved"]), (7, 0))
+        self.assertNotIn("project_provided", receipt)
         self.assertEqual(receipt["project_role_conflicts"], {"xy-web": [str(project_agent)]})
         context = self.context(project=True)
         same = {row["origin"]: row for row in context["roles"] if row["name"] == "xy-web"}
@@ -146,7 +152,7 @@ class NativePreparationTest(unittest.TestCase):
         self.assertTrue((self.home / ".codex/agents/xy-web.toml").is_file())
         with mock.patch.object(storage, "write_batch", side_effect=AssertionError("已有用户级定义不应重复写入")):
             second = self.service.prepare_missing_builtins(project=self.project)
-        self.assertEqual((second["created"], second["project_provided"], second["preserved"]), (0, 0, 7))
+        self.assertEqual((second["created"], second["preserved"]), (0, 7))
         self.assertEqual(second["project_role_conflicts"], receipt["project_role_conflicts"])
         self.assertEqual(before, (project_agent.read_bytes(), project_agent.stat().st_mtime_ns))
         self.assertEqual(len(list(project_agent.parent.glob("*.toml"))), 1)
@@ -157,16 +163,12 @@ class NativePreparationTest(unittest.TestCase):
             self.service.prepare_missing_builtins(project=self.home)
         self.assertFalse((self.home / ".codex/agents").exists())
 
-        old = make_source(self.root / "3.0.6", version="3.0.6")
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
+        self.service.prepare_missing_builtins()
         user_role = self.home / ".codex/agents/xy-web.toml"
         before = user_role.read_bytes()
-        self.assertIn("xy-web", self.service.rebind_builtins()["roles"])
-        preview = self.service.rebind_builtins(self.home)
-        self.assertEqual(preview["roles"], [])
-        row = next(row for row in preview["inspection"]["definitions"] if row["role"] == "xy-web")
+        inspection = self.service.inspect_builtin_rebind(preparation.load(self.source), self.home)
+        row = next(row for row in inspection["definitions"] if row["role"] == "xy-web")
         self.assertEqual((row["reason"], row["project_definitions"]), ("project_definition", [str(user_role)]))
-        self.assertEqual(self.service.rebind_builtins(self.home, confirm=preview["revision"])["status"], "unchanged")
         self.assertEqual(user_role.read_bytes(), before)
 
     def test_many_project_conflicts_fit_public_receipts_and_report_omissions(self):
@@ -177,8 +179,8 @@ class NativePreparationTest(unittest.TestCase):
             (agents / filename).write_text('name="xy-web"\ndescription="legacy"\ndeveloper_instructions="legacy"\n')
 
         opening = self.service.prepare_missing_builtins(project=self.project)
-        rebind = self.service.rebind_builtins(self.project)
-        row = next(row for row in rebind["inspection"]["definitions"] if row["role"] == "xy-web")
+        rebind = self.service.inspect_builtin_rebind(preparation.load(self.source), self.project)
+        row = next(row for row in rebind["definitions"] if row["role"] == "xy-web")
         self.assertEqual(row["reason"], "current_definition")
         listed = opening["project_role_conflicts"]["xy-web"]
         self.assertEqual(row["project_definitions"], listed)
@@ -240,377 +242,68 @@ class NativePreparationTest(unittest.TestCase):
         self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before})
         self.assertFalse((parent / "xy-web.toml").exists())
 
-    def test_cli_rebind_removed_cache_stale_confirmation_and_byte_preservation(self):
-        old = make_source(self.root / "3.0.6", version="3.0.6")
-        previous = ModelService(self.root / "data", home=self.home, preparation_source=old)
-        previous.prepare_missing_builtins()
-        shutil.rmtree(old)
-        parent = self.home / ".codex/agents"
-        own = parent / "xy-backend.toml"
-        extras = ('model = "personal" # 保留\nmodel_reasoning_effort = "high"\n'
-                  '[extras]\nnotes = """\ndeveloper_instructions = "保留"\n"""\n'
-                  + 'old = ' + json.dumps(str(old)) + '\n').encode()
-        own.write_bytes(own.read_bytes() + extras)
-        # 伪造文字仍保留正确的来源行和创建标记，完整旧模板摘要必须能区分。
-        custom = parent / "xy-qa.toml"
-        custom.write_bytes(custom.read_bytes().replace("角色正文".encode(), "私人正文".encode()))
-        project_agent = self.project / ".codex/agents/xy-web.toml"
-        project_agent.parent.mkdir(parents=True)
-        project_agent.write_bytes((parent / "xy-web.toml").read_bytes())
-        protected = {path: path.read_bytes() for path in (custom, project_agent)}
-        before = {path: path.read_bytes() for path in parent.glob("*.toml")}
-        script = Path(__file__).resolve().parents[2] / "scripts/agent_config.sh"
-        command = ["bash", str(script), "rebind", "--host", "codex", "--home", str(self.home),
-                   "--project", str(self.project), "--data-dir", str(self.root / "data"),
-                   "--preparation-source", str(self.source)]
-
-        def run(*flags, expected=0):
-            result = subprocess.run(command + list(flags), capture_output=True, text=True, timeout=20)
-            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-            return json.loads(result.stdout)
-
-        preview = run()["native_rebind"]
-        self.assertEqual(set(preview["roles"]), set(TEST_NAMES) - {"xy-qa"})
-        evidence = {role["role"]: role for role in preview["inspection"]["definitions"]}
-        self.assertEqual(evidence["xy-web"]["project_definitions"], [str(project_agent)])
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
-        self.assertFalse((self.root / "data").exists())
-        own.write_bytes(own.read_bytes() + b"# concurrent\n")
-        rejected = run("--confirm", preview["revision"], expected=1)
-        self.assertEqual(rejected["code"], "native_rebind_conflict")
-        self.assertIn(str(old), tomllib.loads(own.read_text())["developer_instructions"])
-        fresh = run()["native_rebind"]
-        self.assertEqual(run("--confirm", fresh["revision"])["native_rebind"]["status"], "applied")
-        self.assertIn(str(self.source), tomllib.loads(own.read_text())["developer_instructions"])
-        self.assertIn(str(self.source), tomllib.loads((parent / "xy-web.toml").read_text())["developer_instructions"])
-        self.assertTrue(own.read_bytes().endswith(extras + b"# concurrent\n"))
-        self.assertEqual(protected, {path: path.read_bytes() for path in protected})
-        self.assertEqual(run()["native_rebind"]["roles"], [])
-
-    def test_doctor_and_rebind_preview_report_same_static_role_eligibility_without_writes(self):
-        old = make_source(self.root / "3.0.6", version="3.0.6")
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        shutil.rmtree(old)
+    def test_doctor_and_rebind_inspect_only_current_definitions_and_preserve_user_fields(self):
+        self.service.prepare_missing_builtins()
         agents = self.home / ".codex/agents"
-        (agents / "xy-qa.toml").write_bytes((agents / "xy-qa.toml").read_bytes().replace(
-            "角色正文".encode(), "私人正文".encode()))
-        (agents / "xy-android.toml").chmod(0o400)
-        (agents / "xy-desktop.toml").write_bytes(next(item.body for item in preparation.load(self.source).candidates
-                                                    if item.name == "xy-desktop"))
-        (agents / "xy-uiux.toml").unlink()
-        (agents / "xy-web.toml").unlink()
-        for name in ("first-uiux", "second-uiux"):
-            (agents / f"{name}.toml").write_text(
-                'name="xy-uiux"\ndescription="user role"\ndeveloper_instructions="user body"\n')
-        project_agents = self.project / ".codex/agents"
-        project_agents.mkdir(parents=True)
-        for name in ("xy-web", "xy-apple", "xy-desktop"):
-            (project_agents / f"{name}.toml").write_text(
-                f'name="{name}"\ndescription="项目角色"\ndeveloper_instructions="保留项目角色"\n')
-        # 独立组件的外部显式来源只作静态数据，旧路径或自报摘要不授予执行候选代码的权力。
-        marker = self.root / "must-not-execute"
-        untrusted = self.source / "plugins/source_pack.py"
-        untrusted.parent.mkdir(exist_ok=True)
-        untrusted.write_text(f'from pathlib import Path\nPath({str(marker)!r}).touch()\n')
+        backend = agents / "xy-backend.toml"
+        previous = backend.read_text().splitlines()
+        previous[-1] = 'developer_instructions = "资源绝对根是：/old/3.1.5"'
+        backend.write_text("\n".join(previous) + "\n")
+        qa = agents / "xy-qa.toml"
+        qa.write_bytes(qa.read_bytes() + b'model = "custom"\nmodel_reasoning_effort = "high"\nsandbox_mode = "read-only"\n')
+        custom = agents / "xy-web.toml"
+        custom.write_bytes(custom.read_bytes().replace(b"Codex managed role bootstrap", b"Custom role"))
+        unmanaged = agents / "xy-uiux.toml"
+        unmanaged.write_bytes(unmanaged.read_bytes().split(b"\n", 1)[1])
+        (agents / "xy-apple.toml").chmod(0o400)
+        (agents / "other.toml").write_bytes((agents / "xy-desktop.toml").read_bytes())
+        (agents / "xy-android.toml").unlink()
+        project_role = self.project / ".codex/agents/xy-backend.toml"
+        project_role.parent.mkdir(parents=True)
+        project_role.write_bytes(backend.read_bytes())
 
-        def files():
+        def snapshot():
             return {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)
-                    for tree in (agents, project_agents) for path in tree.glob("*.toml")}
+                    for path in self.root.rglob("*") if path.is_file()}
 
-        before = files()
-        from native_config.commands import execute
-        options = {"home": self.home, "preparation_source": self.source}
-        doctor, code = execute("doctor", self.root / "data", "codex", str(self.project), **options)
-        self.assertEqual(0, code, doctor)
-        inspection = doctor["native_role_upgrade"]
-        self.assertEqual(hashlib.sha256((self.source / "sources.json").read_bytes()).hexdigest(),
-                         inspection["package_sha256"])
-        self.assertFalse(inspection["runtime_verified"])
-        rows = {row["role"]: row for row in inspection["definitions"]}
-        self.assertEqual({
-            "xy-web": "missing_definition", "xy-desktop": "current_definition",
-            "xy-backend": "rebind_available", "xy-apple": "rebind_available",
-            "xy-android": "read_only_definition", "xy-uiux": "ambiguous_definition",
-            "xy-qa": "unknown_managed_template",
-        }, {role: row["reason"] for role, row in rows.items()})
-        self.assertEqual(rows["xy-web"]["project_definitions"], [str(project_agents / "xy-web.toml")])
-        self.assertEqual(rows["xy-apple"]["project_definitions"], [str(project_agents / "xy-apple.toml")])
-        self.assertEqual(rows["xy-desktop"]["project_definitions"], [str(project_agents / "xy-desktop.toml")])
-        self.assertEqual(("3.0.6", "missing"), (rows["xy-backend"]["previous_version"],
-                                              rows["xy-backend"]["previous_source"]))
-        preview, code = execute("rebind", self.root / "data", "codex", str(self.project), **options)
-        self.assertEqual(0, code, preview)
-        self.assertEqual({"xy-backend", "xy-apple"}, set(preview["native_rebind"]["roles"]))
-        self.assertEqual(inspection, preview["native_rebind"]["inspection"])
-        self.assertEqual(before, files())
-        self.assertFalse(marker.exists())
-        self.assertFalse((self.root / "data").exists())
+        before = snapshot()
+        script = Path(__file__).resolve().parents[2] / "scripts/agent_config.sh"
 
-    def test_changed_release_template_requires_independent_historical_digest(self):
-        old = make_source(self.root / "3.0.6", ("xy-uiux",), version="3.0.6", role_body="旧版规范正文")
-        previous = ModelService(self.root / "data", home=self.home, preparation_source=old)
-        previous.prepare_missing_builtins()
-        template_sha = hashlib.sha256((old / "native-agent-templates/codex/xy-uiux.toml").read_bytes()).hexdigest()
-        shutil.rmtree(old)
-        target = self.home / ".codex/agents/xy-uiux.toml"
-        # 夹具中的旧版与当前模板内容不同，实际发行表也不会认证测试夹具。
-        self.assertEqual(self.service.rebind_builtins()["roles"], [])
-        with mock.patch.dict(preparation._RELEASE_TEMPLATES, {"3.0.6": {"xy-uiux": template_sha}}):
-            preview = self.service.rebind_builtins()
-            self.assertEqual(preview["roles"], ["xy-uiux"])
-            self.service.rebind_builtins(confirm=preview["revision"])
-        self.assertEqual(tomllib.loads(target.read_text())["developer_instructions"],
-                         "资源绝对根是：" + str(self.source) + "\n角色正文")
-
-    def test_quoted_managed_toml_key_is_diagnosed_and_preserved(self):
-        from native_config.commands import execute
-
-        old = make_source(self.root / "3.0.3", ("xy-backend", "xy-qa"), version="3.0.3")
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        shutil.rmtree(old)
-        role = self.home / ".codex/agents/xy-backend.toml"
-        original = role.read_bytes()
-        quoted = original.replace(b'developer_instructions = ', b'"developer_instructions" = ', 1)
-        self.assertNotEqual(quoted, original)
-        self.assertEqual(tomllib.loads(original.decode()), tomllib.loads(quoted.decode()))
-        role.write_bytes(quoted)
-        edited = role.with_name("xy-qa.toml")
-        edited.write_bytes(edited.read_bytes().replace("角色正文".encode(), "用户修改".encode()))
-        before = {path: path.read_bytes() for path in (role, edited)}
-
-        def inspect(action, **kwargs):
-            result, code = execute(action, self.root / "data", home=self.home,
-                                   preparation_source=self.source, **kwargs)
-            self.assertEqual(0, code, result)
+        def run(action, *flags, expected=0):
+            command = ["bash", str(script), action, "--host", "codex", "--home", str(self.home),
+                       "--project", str(self.project), "--preparation-source", str(self.source),
+                       "--data-dir", str(self.root / "data"), *flags]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
             return result
 
-        diagnosis = inspect("doctor")["native_role_upgrade"]
-        preview = inspect("rebind")["native_rebind"]
-        self.assertEqual(diagnosis, preview["inspection"])
-        self.assertEqual([], preview["roles"])
-        facts = {item["role"]: item for item in diagnosis["definitions"]}
-        self.assertEqual(facts["xy-backend"], {"role": "xy-backend", "reason": "definition_format_unsupported",
-                                             "previous_source": "missing", "previous_version": "3.0.3"})
-        self.assertEqual("unknown_managed_template", facts["xy-qa"]["reason"])
-        self.assertEqual("missing_definition", facts["xy-web"]["reason"])
-        self.assertEqual("unchanged", inspect("rebind", confirm=preview["revision"])["state"])
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        doctor = json.loads(run("doctor").stdout)["native_role_upgrade"]
+        checked = json.loads(run("rebind").stdout)["native_rebind"]
+        self.assertEqual(checked, {"status": "checked", "inspection": doctor})
+        self.assertEqual(doctor["package_version"], service_version())
+        self.assertEqual(doctor["package_sha256"], hashlib.sha256((self.source / "sources.json").read_bytes()).hexdigest())
+        rows = {row["role"]: row for row in doctor["definitions"]}
+        self.assertEqual({role: row["reason"] for role, row in rows.items()}, {
+            "xy-backend": "unknown_managed_template", "xy-qa": "current_definition",
+            "xy-web": "unknown_managed_template", "xy-uiux": "unmanaged_definition",
+            "xy-apple": "read_only_definition", "xy-desktop": "ambiguous_definition",
+            "xy-android": "missing_definition"})
+        self.assertEqual(rows["xy-backend"]["project_definitions"], [str(project_role)])
+        run("rebind", "--confirm", "a" * 64, expected=2)
+        self.assertEqual(snapshot(), before)
+        self.assertFalse((self.root / "data").exists())
 
-    def register_codex_local_candidate(self, source):
-        market = self.root / "registered-local-market"
-        declaration = market / ".agents/plugins/marketplace.json"
-        declaration.parent.mkdir(parents=True)
-        declaration.write_text(json.dumps({"name": "xy-workflow-local", "plugins": [
-            {"name": "xy-workflow", "source": {"source": "local", "path": "./plugins/xy-workflow"}}]}))
-        registered = market / "plugins/xy-workflow"
-        shutil.copytree(source, registered)
-        config = self.home / ".codex/config.toml"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[marketplaces.xy-workflow-local]\nsource_type = "local"\nsource = '
-                          + json.dumps(str(market)) + '\n[plugins."xy-workflow@xy-workflow-local"]\nenabled = true\n')
-        return config, registered / ".codex-plugin/plugin.json"
-
-    def test_registered_local_rebind_requires_matching_verified_provenance(self):
-        name = "xy-backend"
-        cache = self.home / ".codex/plugins/cache"
-        candidate = make_source(cache / "xy-workflow-local/xy-workflow/3.1.6", (name,), version="3.1.6")
-        alternate = make_source(self.root / "alternate", (name,), version="3.1.6", role_body="另一个候选正文")
-        _, manifest = self.register_codex_local_candidate(alternate)
-        registered = manifest.parent.parent
-        self.assertEqual(manifest.read_bytes(), (candidate / ".codex-plugin/plugin.json").read_bytes())
-        service = ModelService(self.root / "data", home=self.home, preparation_source=candidate)
-
-        def observe():
-            state = service._capture("codex")
-            return preparation.registered_local_rebind(state.preparation, state.activation, self.home / ".codex")
-
-        self.assertIsNotNone(preparation.capture(registered))
-        self.assertIsNone(observe())
-        shutil.copytree(candidate, registered, dirs_exist_ok=True)
-        matched = observe()
-        self.assertIsNotNone(matched)
-        self.assertEqual(matched.stable_family, cache / "xy-workflow/xy-workflow")
-        self.assertTrue(matched.allows(matched.stable_family / "3.1.4"))
-        self.assertTrue(matched.allows(matched.stable_family / "3.1.5"))
-        self.assertFalse(matched.allows(matched.stable_family / "3.1.3"))
-
-        descriptor = registered / "sources.json"
-        original = descriptor.read_bytes()
-        descriptor.write_bytes(original + b"\n")
-        # 仍是有效的双摘要源，但发行描述字节已经变化。
-        self.assertIsNotNone(preparation.capture(registered))
-        self.assertIsNone(observe())
-        descriptor.unlink()
-        self.assertIsNone(observe())
-        descriptor.write_bytes(b"{")
-        self.assertIsNone(observe())
-        descriptor.write_bytes(original)
-        self.assertIsNotNone(observe())
-        template = registered / f"native-agent-templates/codex/{name}.toml"
-        template.write_bytes(template.read_bytes() + b"\n")
-        self.assertIsNone(observe(), "仍与缓存同摘要的发行描述不能掩盖实际模板被替换")
-
-    def test_rebind_released_stable_roles_to_registered_local_candidate(self):
-        cache = self.home / ".codex/plugins/cache"
-        old = make_source(cache / "xy-workflow/xy-workflow/3.1.4", version="3.1.4", role_body="旧版规范正文")
-        next_source = make_source(cache / "xy-workflow-local/xy-workflow/3.1.6", version="3.1.6")
-        historical = {name: hashlib.sha256((old / f"native-agent-templates/codex/{name}.toml").read_bytes()).hexdigest()
-                      for name in TEST_NAMES}
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        shutil.rmtree(old)
-        _, registered_manifest = self.register_codex_local_candidate(next_source)
-
-        agents = self.home / ".codex/agents"
-        own = agents / "xy-backend.toml"
-        extras = b'model = "personal" # preserve\nmodel_reasoning_effort = "high"\n[extras]\nnotes = "keep"\n'
-        own.write_bytes(own.read_bytes() + extras)
-        custom = agents / "xy-qa.toml"
-        custom.write_bytes(custom.read_bytes().replace("旧版规范正文".encode(), "私人正文".encode()))
-        protected = agents / "xy-android.toml"
-        protected.chmod(0o400)
-        project_agent = self.project / ".codex/agents/xy-web.toml"
-        project_agent.parent.mkdir(parents=True)
-        project_agent.write_bytes((agents / project_agent.name).read_bytes())
-        unrelated = agents / "custom.toml"
-        unrelated.write_text('name="custom"\ndescription="project custom role"\ndeveloper_instructions="keep"\n')
-        before = {path: path.read_bytes() for path in (*agents.glob("*.toml"), project_agent)}
-        service = ModelService(self.root / "data", home=self.home, preparation_source=next_source)
-
-        with mock.patch.dict(preparation._RELEASE_TEMPLATES, {"3.1.5": historical}):
-            preview = service.rebind_builtins(self.project)
-            selected = set(TEST_NAMES) - {"xy-android", "xy-qa"}
-            self.assertEqual(set(preview["roles"]), selected)
-            facts = {row["role"]: row for row in preview["inspection"]["definitions"]}
-            self.assertEqual(facts["xy-backend"], {"role": "xy-backend", "reason": "rebind_available",
-                                               "previous_source": "missing", "previous_version": "3.1.4"})
-            self.assertEqual(facts["xy-qa"]["reason"], "unknown_managed_template")
-            self.assertEqual(facts["xy-android"]["reason"], "read_only_definition")
-            self.assertEqual(facts["xy-web"]["reason"], "rebind_available")
-            self.assertEqual(facts["xy-web"]["project_definitions"], [str(project_agent)])
-            self.assertEqual(before, {path: path.read_bytes() for path in before})
-            registered_manifest.write_bytes(registered_manifest.read_bytes() + b"\n")
-            with self.assertRaises(ConflictError):
-                service.rebind_builtins(self.project, confirm=preview["revision"])
-            self.assertEqual(before, {path: path.read_bytes() for path in before})
-            registered_manifest.write_bytes((next_source / ".codex-plugin/plugin.json").read_bytes())
-            fresh = service.rebind_builtins(self.project)
-            self.assertEqual(service.rebind_builtins(self.project, confirm=fresh["revision"])["status"], "applied")
-            self.assertEqual(service.rebind_builtins(self.project)["roles"], [])
-
-        self.assertTrue(own.read_bytes().endswith(extras))
-        for name in selected:
-            body = tomllib.loads((agents / f"{name}.toml").read_text())
-            self.assertEqual(body["developer_instructions"], f"资源绝对根是：{next_source}\n角色正文")
-        for path in (custom, protected, unrelated, project_agent):
-            self.assertEqual(path.read_bytes(), before[path])
-        self.assertFalse(old.exists())
-
-    def test_same_physical_version_requires_authentication_of_old_role_bytes(self):
-        name = "xy-backend"
-        cache = self.home / ".codex/plugins/cache"
-        old = make_source(cache / "xy-workflow-local/xy-workflow/3.1.6", (name,), version="3.1.6", role_body="Legacy")
-        historical_sha = hashlib.sha256((old / f"native-agent-templates/codex/{name}.toml").read_bytes()).hexdigest()
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        path = self.home / ".codex/agents" / f"{name}.toml"
-        before = path.read_bytes()
-        shutil.rmtree(old)
-        make_source(old, (name,), version="3.1.6", role_body="Replacement")
-        service = ModelService(self.root / "data", home=self.home, preparation_source=old)
-        observation = service.rebind_builtins()
-        self.assertEqual(observation["roles"], [])
-        self.assertEqual(observation["inspection"]["definitions"], [
-            {"role": name, "reason": "unknown_managed_template", "previous_source": "same_path",
-             "previous_version": "3.1.6"}])
-        self.assertEqual(path.read_bytes(), before)
-        with mock.patch.dict(preparation._LOCAL_316_TEMPLATES, {name: (historical_sha,)}):
-            stable = make_source(cache / "xy-workflow/xy-workflow/3.1.6", (name,), version="3.1.6",
-                                 role_body="Replacement")
-            stable_ref = before.replace(str(old).encode(), str(stable).encode())
-            path.write_bytes(stable_ref)
-            stable_service = ModelService(self.root / "data", home=self.home, preparation_source=stable)
-            self.assertEqual(stable_service.rebind_builtins()["roles"], [])
-            self.assertEqual(stable_ref, path.read_bytes())
-            path.write_bytes(before)
-            preview = service.rebind_builtins()
-            self.assertEqual(preview["roles"], [name])
-            self.assertEqual(service.rebind_builtins(confirm=preview["revision"])["status"], "applied")
-        self.assertIn("Replacement", path.read_text())
-
-    def test_registered_local_rebind_rechecks_provenance_through_publication_guard(self):
-        name = "xy-backend"
-        cache = self.home / ".codex/plugins/cache"
-        old = make_source(cache / "xy-workflow/xy-workflow/3.1.5", (name,), version="3.1.5")
-        candidate = make_source(cache / "xy-workflow-local/xy-workflow/3.1.6", (name,), version="3.1.6")
-        template_path = f"native-agent-templates/codex/{name}.toml"
-        historical = hashlib.sha256((old / template_path).read_bytes()).hexdigest()
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        shutil.rmtree(old)
-        role = self.home / ".codex/agents" / f"{name}.toml"
-        before = storage.read(role)
-        _, manifest = self.register_codex_local_candidate(candidate)
-        registered = manifest.parent.parent
-        service = ModelService(self.root / "data", home=self.home, preparation_source=candidate)
-
-        with mock.patch.dict(preparation._RELEASE_TEMPLATES, {"3.1.5": {name: historical}}):
-            preview = service.rebind_builtins()
-            self.assertEqual(preview["roles"], [name])
-            descriptor = registered / "sources.json"
-            replacement = registered / "sources.replacement.json"
-            shutil.copyfile(descriptor, replacement)
-            replacement.replace(descriptor)
-            with self.assertRaises(ConflictError):
-                service.rebind_builtins(confirm=preview["revision"])
-            self.assertEqual(storage.read(role), before)
-            fresh = service.rebind_builtins()
-            self.assertEqual(fresh["roles"], [name])
-
-            template = registered / template_path
-            changed = template.read_bytes() + b"\n"
-            fsync = os.fsync
-
-            def change_registration_after_staging(descriptor):
-                fsync(descriptor)
-                template.write_bytes(changed)
-
-            # 实际事务的首次 fsync 发生在写入候选暂存文件时，此时首次 guard
-            # 已成功。最终发布前的 guard 必须拦住市场候选的实际正文变化。
-            with mock.patch.object(storage.os, "fsync", side_effect=change_registration_after_staging):
-                with self.assertRaises(ConflictError):
-                    service.rebind_builtins(confirm=fresh["revision"])
-            self.assertEqual(template.read_bytes(), changed)
-            self.assertEqual(storage.read(role), before)
-
-    def test_cross_market_rebind_rejects_unregistered_source_and_unrecognized_old_binding(self):
-        name = "xy-backend"
-        cache = self.home / ".codex/plugins/cache"
-        old = make_source(cache / "xy-workflow/xy-workflow/3.1.5", (name,), version="3.1.5")
-        candidate = make_source(cache / "xy-workflow-local/xy-workflow/3.1.6", (name,), version="3.1.6")
-        unknown = make_source(cache / "unknown/xy-workflow/3.1.6", (name,), version="3.1.6")
-        ModelService(self.root / "data", home=self.home, preparation_source=old).prepare_missing_builtins()
-        role = self.home / ".codex/agents" / f"{name}.toml"
-        before = role.read_bytes()
-        historical = hashlib.sha256((old / f"native-agent-templates/codex/{name}.toml").read_bytes()).hexdigest()
-        shutil.rmtree(old)
-        service = ModelService(self.root / "data", home=self.home, preparation_source=candidate)
-
-        with mock.patch.dict(preparation._RELEASE_TEMPLATES, {"3.1.5": {name: historical}}):
-            self.assertEqual(service.rebind_builtins()["roles"], [])
-            config, _ = self.register_codex_local_candidate(candidate)
-            enabled = config.read_bytes()
-            config.write_bytes(enabled.replace(b"enabled = true", b"enabled = false"))
-            self.assertEqual(service.rebind_builtins()["roles"], [])
-            config.write_bytes(enabled)
-            self.assertEqual(ModelService(self.root / "data", home=self.home, preparation_source=unknown)
-                             .rebind_builtins()["roles"], [])
-            unknown_old = before.replace(str(old).encode(), str(cache / "unknown/xy-workflow/3.1.5").encode())
-            role.write_bytes(unknown_old)
-            self.assertEqual(service.rebind_builtins()["roles"], [])
-            self.assertEqual(role.read_bytes(), unknown_old)
-
-        role.write_bytes(before)
-        # 两代投影相同也不能代替官方旧模板的独立发行摘要。
-        self.assertEqual(service.rebind_builtins()["roles"], [])
-        self.assertEqual(role.read_bytes(), before)
+    def test_rejects_obsolete_or_unknown_sources_before_creating_any_definition(self):
+        for name, options in (("legacy", {"managed": False}), ("wrong-version", {"version": "0.1.12"}),
+                              ("incomplete", {"names": TEST_NAMES[:-1]}),
+                              ("extra", {"names": (*TEST_NAMES[:-1], "xy-unlisted")})):
+            with self.subTest(name=name):
+                source = make_source(self.root / name, **options)
+                self.assertIsNone(preparation.capture(source))
+                service = ModelService(self.root / "data", home=self.home, preparation_source=source)
+                with self.assertRaises(ConfigError):
+                    service.prepare_missing_builtins()
+                self.assertFalse(self.home.exists())
 
     def test_invalid_inventory_symlink_and_incomplete_source_fail_without_creation(self):
         parent = self.home / ".codex/agents"
@@ -724,7 +417,7 @@ class NativePreparationTest(unittest.TestCase):
 
     def test_managed_role_projection_requires_exact_bootstrap_not_just_header_or_digests(self):
         name = "xy-backend"
-        source = make_source(self.root / "pathless", (name,), version="3.1.6", managed=True)
+        source = make_source(self.root / "pathless", (name, *(role for role in TEST_NAMES if role != name)))
         path = source / "native-agent-templates/codex" / f"{name}.toml"
         loaded = preparation.load(source)
         role = tomllib.loads(loaded.candidates[0].body.decode())

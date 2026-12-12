@@ -18,6 +18,7 @@ from lib.harness.dispatch.pool_storage import (
     node_identity, pm_pool_lock, project_pool, read_private_bytes,
     require_private_directory, save_json, state_directory, state_home, sync_directory,
 )
+from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
 from lib.runtime.platform_fs import directory_lock
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.fields import safe_relative_path
@@ -46,10 +47,6 @@ def index_scope(root: Path, key: str) -> dict:
 def _decode_index(body: bytes, scope: dict) -> dict:
     data = records.decode(body)
     fields = set(scope) | {"records"}
-    # Some fully persisted indexes already carry a provenance digest. It does not select a source.
-    if isinstance(data, dict) and "legacy_sha256" in data:
-        fields.add("legacy_sha256")
-        dispatch._sha(data["legacy_sha256"])
     if isinstance(data, dict) and "intake" in data:
         fields.add("intake")
         if not isinstance(data["intake"], dict) or len(data["intake"]) > 4096:
@@ -63,7 +60,7 @@ def _decode_index(body: bytes, scope: dict) -> dict:
     for path, entry in data["records"].items():
         if not Path(path).is_absolute() or str(Path(path)) != path or ".." in Path(path).parts:
             raise TaskGraphError("invalid task pool record locator")
-        fields = {"parent_node", "kind", "request", "members", "title"}
+        fields = {"parent_node", "kind", "request", "members", "title", "footprint"}
         if isinstance(entry, dict) and "prototype_claim" in entry:
             fields.add("prototype_claim")
             dispatch._sha(entry["prototype_claim"])
@@ -78,10 +75,21 @@ def _decode_index(body: bytes, scope: dict) -> dict:
             for identifier, receipt in entry["claims"].items():
                 if identifier not in entry["members"] or dispatch.claim_target(receipt)["task_id"] != identifier:
                     raise TaskGraphError("invalid durable claim receipt target")
-        if isinstance(entry, dict) and "footprint" in entry:
-            fields.add("footprint")
-            validate_footprint(entry["footprint"], entry.get("members"))
+        if isinstance(entry, dict) and "preparations" in entry:
+            fields.add("preparations")
+            pending = entry["preparations"]
+            if not isinstance(pending, dict) or not pending or not isinstance(entry.get("members"), dict):
+                raise TaskGraphError("invalid claim preparations")
+            for identifier, preparation in pending.items():
+                dispatch._object(preparation, {"preparation_id", "sha256", "native_creation_host"},
+                                 "claim preparation")
+                dispatch._sha(preparation["preparation_id"])
+                dispatch._sha(preparation["sha256"])
+                if (identifier not in entry["members"]
+                        or preparation["native_creation_host"] not in (None, *NATIVE_CREATION_HOSTS)):
+                    raise TaskGraphError("invalid claim preparation target or host")
         dispatch._object(entry, fields, "registered record")
+        validate_footprint(entry["footprint"], entry["members"])
         if not isinstance(entry["members"], dict) or not entry["members"]:
             raise TaskGraphError("invalid task pool member bindings")
         for member in entry["members"].values():
@@ -177,8 +185,11 @@ def execution_directory_registered(data: dict, cwd: Path) -> bool:
 
 
 @contextmanager
-def locked_index(root: Path, pm_id: str, *, create: bool, lock_deadline: float | None = None):
+def locked_index(root: Path, pm_id: str, *, create: bool, lock_deadline: float | None = None,
+                 shared: bool = False):
     """Read or initialize the single durable PM slot under its existing lock."""
+    if create and shared:
+        raise TaskGraphError("shared reads cannot initialize a PM slot")
     validate_task_source({}, root=root)
     checked_text(pm_id, "pm-id", 256)
     if any(ch.isspace() for ch in pm_id):
@@ -199,7 +210,7 @@ def locked_index(root: Path, pm_id: str, *, create: bool, lock_deadline: float |
             stack.enter_context(state_directory(file.parent, create=False))
         else:
             new_slot = False
-        stack.enter_context(pm_pool_lock(file.parent, blocking=new_slot, deadline=lock_deadline))
+        stack.enter_context(pm_pool_lock(file.parent, blocking=new_slot, deadline=lock_deadline, shared=shared))
         yield file, _required_index(file, scope)
 
 

@@ -171,7 +171,9 @@ def expected_files(archive_bytes, pin):
             files[name] = (hashlib.sha256(archive.read(entry)).digest(), entry.file_size, mode & 0o111)
         metadata = parse_json(archive.read(".claude-plugin/plugin.json"))
         provenance = parse_json(archive.read("sources.json"))
+        # 独立脚本只与外部核实的 pin 比较原始字节，不能加载待验插件内的版本解析器。
         if (not isinstance(metadata, dict) or metadata.get("name") != PLUGIN
+                or archive.read("product/PLUGIN_VERSION") != (pin["version"] + "\n").encode("ascii")
                 or metadata.get("version") != pin["version"] or not isinstance(provenance, dict)
                 or provenance.get("host") != "claude" or provenance.get("plugin_name") != PLUGIN
                 or provenance.get("plugin_version") != pin["version"]):

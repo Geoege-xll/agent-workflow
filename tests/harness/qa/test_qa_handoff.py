@@ -127,9 +127,15 @@ class QAHandoffValidationTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertEqual({"status": "valid"}, json.loads(result.stdout))
 
+    @staticmethod
+    def blocking_details():
+        return {"findings": [{"severity": "P1", "blocking": True, "owner_role": "pm",
+                              "detail": "核对缺失的适用规则", "evidence_refs": ["diff:services/api.py"],
+                              "next_step": "补齐适用规范后交回原审查人"}], "verification": []}
+
     def test_summary_reports_valid_pass_and_fail_without_repeating_the_receipt(self) -> None:
         failed = copy.deepcopy(self.payload)
-        failed["audit_result"] = "FAIL"
+        failed.update(audit_result="FAIL", review_details=self.blocking_details())
         failed["standards_policy_coverage"]["rule_checks"][0]["disposition"] = "fail"
         for payload in (self.payload, failed):
             with self.subTest(audit_result=payload["audit_result"]):
@@ -278,11 +284,13 @@ class QAHandoffValidationTest(unittest.TestCase):
 
     def test_builtin_coverage_accepts_missing_project_index_and_exact_installed_source(self):
         payload = self.builtin_payload()
-        for prefix in ("", ".agent-workflow/"):
-            candidate = json.loads(json.dumps(payload))
-            candidate["standards_policy_coverage"]["rule_checks"][0]["source_path"] = prefix + payload["standards_policy_coverage"]["rule_checks"][0]["source_path"]
-            result = self.invoke(candidate)
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        result = self.invoke(payload)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        check = payload["standards_policy_coverage"]["rule_checks"][0]
+        check["source_path"] = ".agent-workflow/" + check["source_path"]
+        rejected = self.invoke(payload)
+        self.assertEqual(2, rejected.returncode)
+        self.assertIn("standards_policy_coverage.rule_checks[0].source_path", rejected.stderr)
 
     def test_builtin_rule_identity_severity_and_fingerprint_cannot_be_forged(self):
         for field, value, message in (("severity", "advisory", "ID/severity"),
@@ -342,6 +350,7 @@ class QAHandoffValidationTest(unittest.TestCase):
                     payload["audit_result"] = outcome
                     payload["review_method"].update(method)
                     if outcome == "FAIL":
+                        payload["review_details"] = self.blocking_details()
                         payload["standards_policy_coverage"]["rule_checks"][0]["disposition"] = "fail"
                     result = self.invoke(payload)
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -489,21 +498,21 @@ class QAHandoffValidationTest(unittest.TestCase):
         self.assertIn("omitted from the PM Task Pack", result.stderr)
 
         # 相同证据作为 FAIL 交回 PM 是合法的，因为它准确暴露了编排缺口。
-        payload["audit_result"] = "FAIL"
+        payload.update(audit_result="FAIL", review_details=self.blocking_details())
         result = self.invoke(payload)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
-    def test_legacy_fail_requires_actionable_mandatory_evidence(self) -> None:
+    def test_hard_failure_cannot_replace_structured_blocking_finding(self) -> None:
         self.payload["audit_result"] = "FAIL"
         self.payload["standards_policy_coverage"]["task_pack_rule_ids"] = []
         result = self.invoke(self.payload)
         self.assertEqual(2, result.returncode)
         self.assertIn("FAIL requires actionable", result.stderr)
 
-        # 已有的强制规则、适用路径及直接证据足以定位问题，无需补造结构化发现。
         self.payload["standards_policy_coverage"]["rule_checks"][0]["disposition"] = "fail"
         result = self.invoke(self.payload)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("FAIL requires actionable", result.stderr)
 
 
 class QAComposeTest(unittest.TestCase):

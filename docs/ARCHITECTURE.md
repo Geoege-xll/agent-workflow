@@ -10,11 +10,11 @@ Codex、Claude 和 Antigravity 共享工作流规则和 Python 工具。各平�
 
 插件的 [helper 清单](../plugins/source_pack.py)使用五条根层命令路径。任务图、派发准入、Agent 续用与持久池分别进入 [任务图](../lib/harness/task_graph/)和[派发](../lib/harness/dispatch/)；项目文档检查进入[文档模块](../lib/documents/validate_project_docs.py)。直接脚本与插件调用共用对应实现。
 
-根层另有 Python 包标记、[解释器脚本](../lib/python_runtime.sh)，以及为历史导入和序列化保留的[任务图类型](../lib/task_graph.py)与[派发类型](../lib/dispatch_admission.py)。跨模块文件访问和插件来源检查位于 [runtime](../lib/runtime/)，视觉批准位于[原型模块](../lib/prototype/visual_authority.py)，基础验收位于 [Harness QA](../lib/harness/qa/)，工作树交付约束位于[交付模块](../lib/delivery/worktree_policy.py)。
+根层另有 Python 包标记和[解释器脚本](../lib/python_runtime.sh)。任务图和派发类型分别定义于 [task_graph](../lib/harness/task_graph/model.py) 与 [dispatch](../lib/harness/dispatch/admission.py)。跨模块文件访问和插件来源检查位于 [runtime](../lib/runtime/)，视觉批准位于[原型模块](../lib/prototype/visual_authority.py)，基础验收位于 [Harness QA](../lib/harness/qa/)，工作树交付约束位于[交付模块](../lib/delivery/worktree_policy.py)。
 
 ### 平台插件与构建
 
-每个宿主的清单、Hook 与接入说明集中在 [platforms](../platforms/)。三端共用的插件入口在 [plugins](../plugins/)，流程与协议归 [product](../product/)，七个角色的职责正文归 [roles](../roles/)。[Native Agent Config](../native_config/) 单独打包并拥有自己的版本。
+每个宿主的清单、Hook 与接入说明集中在 [platforms](../platforms/)。三端共用的插件入口在 [plugins](../plugins/)，流程与协议归 [product](../product/)，七个角色的职责正文归 [roles](../roles/)。插件和 [Native Agent Config](../native_config/) 共用[版本源](../product/PLUGIN_VERSION)，分别打包。[组件描述](../plugins/maintenance/component.json)记录独立 ZIP 的摘要及发布状态。
 
 [插件构建器](../packaging/build_plugin.py)选择宿主资源、共享规则与工具，生成对应的插件包。[插件入口](../plugins/source_pack.py)负责在指定项目目录调用许可的工具。Codex 角色说明、Claude PM 原稿和 AGY 插件说明保有原包内路径；需要回查物理源码时，使用成品清单中相应条目的 `projections[包内路径].source`。验证实际成品可从[解包测试](../tests/packaging/test_plugin_delivery.py)进入。
 
@@ -32,11 +32,15 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 对可能包含独立交付或共享依赖的实施请求，主会话用[任务评估 Skill](../platforms/shared/skills/xy-task-assessment/SKILL.md)核对实际消费者、写入归属及可验证结果。Full 规划将这份判断写入[任务与依赖](../platforms/shared/skills/xy-plan/SKILL.md)。[派发准入算法](../lib/harness/dispatch/admission.py)只计算已登记候选、资源冲突与等待原因；[CLI](../lib/dispatch_admission_cli.py)读取原件、投影实际文件系统身份并展示结果，领取、原生绑定和结算沿用现有任务池。宿主空位影响本次可领取的数量，工作间的依赖由交付契约决定。
 
-[任务池入口](../lib/task_pool_cli.py)按当前项目与 PM 身份恢复登记。[登记索引](../lib/harness/dispatch/pool_index.py)维护 PM 槽事务和旧槽恢复。[任务原件](../lib/harness/dispatch/pool_records.py)核对物理身份、摘要与快照；[持久存储](../lib/harness/dispatch/pool_storage.py)负责目录、锁与原子写入。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/harness/task_graph/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。
+[任务池入口](../lib/task_pool_cli.py)按物理项目与 PM 身份定位持久登记。[登记索引](../lib/harness/dispatch/pool_index.py)管理每个 PM 槽的初始化、加锁和身份校验。[任务原件](../lib/harness/dispatch/pool_records.py)核对物理身份、摘要与快照；[持久存储](../lib/harness/dispatch/pool_storage.py)负责目录、锁与原子写入。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/harness/task_graph/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。
+
+Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_events.py)以原领取和宿主原始调用为依据。[交付模块](../lib/harness/dispatch/task_delivery.py)核对绑定实例并控制凭据首签。[任务池 CLI](../lib/harness/dispatch/pool_cli.py)把本次绑定提交的结果转换为[退出码和后续操作](development.md#原生绑定与首次交付)。查询已有绑定不会重新签发凭据。
+
+[恢复视图](../lib/harness/dispatch/task_pool.py)汇总任务进度，[Full 验收检查点](../lib/harness/dispatch/qa_checkpoint.py)从原请求和依赖关系定位缺项。写入仍由[实施交接](../lib/harness/dispatch/writer_to_qa.py)登记当前 Writer 的验证证据，由[独立 QA 结算](../lib/harness/dispatch/qa_settlement.py)核验原 Reviewer 对本次范围的正式回执。
 
 当 QA 发现漏拆的交付或失效的前置关系，PM 通过[任务图命令](../lib/task_graph_cli.py)更新原图。[任务拆分修订](../lib/harness/feedback/replan.py)校验新 Writer 和待派 Writer 的修改范围。[AGY 交接](../lib/hosts/antigravity_pool.py)按原件核对领取、真实绑定和下一项交接，随 Antigravity 包交付。
 
-[结果结算](../lib/harness/settlement/result.py)核对交付证据与已接受的任务包，由任务记录更新入口写回结果。[实例收口](../lib/harness/settlement/closeout.py)核对原生终态和需要保留的原件，任务池据此回收请求占用及临时目录。
+[只读与取证任务入口](../lib/harness/settlement/result_entry.py)按原 PM、项目、请求和任务定位已登记的原件，生成结算预览。PM 核对原生终态和交付内容后提交。[结果结算](../lib/harness/settlement/result.py)核对交付证据与已接受的任务包，由任务记录更新入口写回结果。[实例收口](../lib/harness/settlement/closeout.py)核对原生终态和需要保留的原件，任务池据此回收请求占用及临时目录。
 
 排查“任务为什么没有开始”时，先看[任务图回归](../tests/harness/task_graph/test_task_graph.py)中的依赖与批准，再看[派发准入回归](../tests/harness/dispatch/test_dispatch_admission.py)中的容量与占用。任务已完成但结果未交付时，查[结算回归](../tests/harness/settlement/test_task_settlement.py)；需要复现从批准到验收的完整流程时，查[跨阶段收口回归](../tests/harness/integration/test_workflow_closure.py)。运行命令见[开发手册](development.md#验证与证据)。
 
@@ -48,7 +52,7 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 ### 原型反馈
 
-反馈解析、评审准备与意见验证由 [lib/prototype/feedback.py](../lib/prototype/feedback.py) 实现。直接执行和插件 helper 均可使用[反馈命令](../lib/prototype/feedback_cli.py)。已有调用可继续使用 [Python 旧模块](../lib/documents/prototype_feedback.py)和[旧命令路径](../lib/documents/prototype_feedback_cli.py)。v2、v3、v4 离线包的生成和读回共用[字节装配模块](../lib/prototype/review_assembly.py)。[评审模块](../lib/documents/prototype_review.py)读取项目与工具，按清单复核来源，并持锁发布不可变文件。
+反馈解析、评审准备与意见验证由 [lib/prototype/feedback.py](../lib/prototype/feedback.py) 实现。直接执行和插件 helper 均可使用[反馈命令](../lib/prototype/feedback_cli.py)。离线包 4 和活动评审 5 只使用带来源的上下文 4。旧包只允许通过显式指定的只读归档检查核验。[字节装配模块](../lib/prototype/review_assembly.py)负责当前离线包的装配。[评审模块](../lib/documents/prototype_review.py)读取项目与工具，按清单复核来源，并持锁发布不可变文件。
 
 ### 本机模型配置
 
@@ -69,11 +73,11 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 | `standards/docs/` | 从同一发行来源提供的通用文档撰写、索引、链接及验收更新规则。 | [文档资源入口](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md#定位通用文档资源)按实际需要独立准备规则组和模板组。规则分页从已核验的共享版本读正文，以对应物理包的逻辑路径解析相对链接。明确全文及新实例读取义务继续执行。 |
 | `skills/` | 核验来源、版本、字节、许可证与通知后的可共享只读参考资源。 | 由固定 Skill 查询入口验证、分页和消费。原生发现、调用名、完整 Skill 正文、角色预载、Adapter 与脚本保持物理插件来源。共享目录不参与技能自动发现、执行或用户覆盖。 |
 
-3.1.3 的任务池迁移以已知系统临时路径和可验证原件为依据。原件缺失、身份不符、内容冲突或中断待核时，保留不确定占用并报告可定位的原因。恢复和重试沿现行 CAS、目录锁及原生回执。普通临时工作资料继续按请求管理和回收；需要原件或链接时先核对其保留条件。
+任务池只使用持久登记，忽略旧临时目录中的任务池索引。原 PM 可用 `resume-view` 只读查看当前状态，或用 [`recover`](../lib/harness/dispatch/task_pool.py) 重新核对槽内已登记的原件，按需更新已核实的占用信息。槽不存在时返回 `absent`。原件缺失、身份不符或内容冲突时，保留无法核实的占用并报告原因。领取、绑定和结算仍须遵守各自的 CAS、目录锁及原生回执要求。
 
-同一物理原件用不同路径拼写访问时，只有源节点能核对为同一个文件才复用登记。旧临时目录清除后使用登记原定位继续恢复。退役回执引用的必要原生证据与证据摘要一并保全。新索引启用后发现旧版同会话新增或改写的索引时，报告冲突并保留名额，待核实两边记录再继续准入。
+同一物理原件用不同路径拼写访问时，只有源节点能核对为同一个文件才复用登记。回收请求临时目录前，先保全仍需引用的原件、链接以及退役回执所需的原生证据和摘要。临时目录清除后，继续用登记时的原路径定位持久原件。
 
-历史用户级原型包和组件原件在原路径保留。读取只定位请求涉及的已知路径并执行原验证。迁移遇到冲突时保留证据和现行权威，成功发布前后分别核查可恢复性。旧服务的连接记录、锁和凭据归其原实例，新的来源槽通过实际握手取得新的运行证据。
+历史用户级原型包和组件原件在原路径保留。现行任务池只认可当前登记格式和已验证的物理原件。已发布的受管原件可通过原登记恢复，错误来源、缺少占用边界或缺少原生核对的记录不具备新的派发或释放权限。旧服务的连接记录、锁和凭据归其原实例，新的来源槽通过实际握手取得新的运行证据。
 
 具体产品 HTML、项目级样式、规范、需求及可协作的验收证据归项目。旧项目继续使用自己已验证的页面及依赖。交付与评审外壳取对应物理包或不可变评审包中经过版本与摘要核对的资源。宿主管理的插件安装登记、Hook 信任、原生 Agent 定义、授权和会话历史归宿主。
 

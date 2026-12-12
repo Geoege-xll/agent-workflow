@@ -1,4 +1,4 @@
-# Host entry points for the 3.x plugin
+# Host entry points for xy-workflow
 
 The current host manages tool permissions, sandboxing, approvals and user-owned Hooks. Dispatch and acceptance use the approved scope, role, worktree and verification requirements in the original plugin task record. Native tool calls follow the host's permission decisions.
 

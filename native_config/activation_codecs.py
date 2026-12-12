@@ -7,7 +7,7 @@ import json
 import re
 import tomllib
 
-from .codecs import _statements
+from .codecs import _comment, _statements
 from .contracts import ConfigError, MAX_FILE_BYTES, UnsupportedFormat, unique_json
 
 
@@ -73,13 +73,11 @@ def _toml_patch(text, plugin_id, value):
             if stripped.startswith("[["):
                 section = None
                 continue
-            match = re.fullmatch(r"\[([^\n]+)\][ \t]*(?:#[^\n]*)?", stripped)
-            if match is None:
-                section = None  # 数组表绝不被误认作目标插件表。
-            else:
-                section = _toml_path(match[1].strip())
-                if section == target[:-1]:
-                    insertion = end
+            # 整份 TOML 已解析。先排除引号外的行尾注释，避免把注释中的 ] 当作表头结束。
+            header = stripped[:_comment(stripped, yaml=False)].rstrip()
+            section = _toml_path(header[1:-1].strip())
+            if section == target[:-1]:
+                insertion = end
             continue
         # 用短键扫描定位 '='；完整 TOML 的合法性已由 parse 验证。
         match = re.match(r'''([ \t]*)(\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)[ \t]*=[ \t]*(true|false)(?=[ \t\r\n#]|$)''', statement)

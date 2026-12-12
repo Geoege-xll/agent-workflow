@@ -1,28 +1,28 @@
-# xy-workflow 0.3.17
+# xy-workflow 0.3.21
 
-本包为 `xy-workflow 0.3.17`。配套 Native Agent Config 的版本和发行状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.3.21`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。普通用户无需克隆工作流源码或本地构建；helper 运行仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
+插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。正式来源发布后，普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
 
 载荷保留 `product/`、`roles/`、`platforms/shared/skills/` 权威及必要 helper 的白名单依赖。内置核心 Skill 保留共用前置元数据、完整正文和原字节 references。每个入口使用相对链接定位同一物理插件包的宿主资源说明。当前实例可复用同一来源、同一版本的完整说明；独立启动或说明缺失时补读，来源或版本变化时重新读取。原生角色提示词保持完整角色正文。`sources.json` 记录来源、投影、包摘要与业务确认/执行合同检查结果；摘要证明内容一致性，不能证明宿主已经派发。
 
 交付分 Small、Light 和 Full。Small 根据用户明确的委托开工并交付，涉及受管派发时沿用 Light 单任务包。按实际委托和适用条件确认目标、实质方案及原型，Full 实施交付由独立 QA 验收。计划交付使用 Markdown，原型 HTML、静态验收、依赖指纹和视觉确认继续有效。完整工作流规则由产品、角色和共用 Skill 维护。
 
 精选第三方 Skill 包括 Impeccable、官方 Playwright CLI/Skill 和官方 agent-desktop。设计和浏览器入口通过 `xy-impeccable`、`xy-playwright` 发现。Impeccable 的正式分发 Markdown、LICENSE 与 NOTICE 随包保存在
-非发现目录，供设计角色按需离线读取。`agent-desktop` 按上游名称与原文直接发现，首版随包提供 macOS `arm64` 和 `x86_64`
+非发现目录，供 UI 设计、实现和只读审查按需离线读取。`agent-desktop` 按上游名称与原文直接发现，首版随包提供 macOS `arm64` 和 `x86_64`
 的 v1.3.1 原版 CLI 及同目录 helper。
 
 锁 `third_party/selected-skills.lock.json` 记录 `third_party/selected-skills/` 原版资源的固定来源、提交或
 发行版本、逐文件大小与摘要，随包保留许可证、引用、脚本、资产及署名元数据。
 
 主会话通过项目自有的 `xy-task-assessment` 核对交付边界和待决定的问题。`xy-uiux` 固定绑定 `xy-ui-design`。交付具体 HTML 原型时必须加载并执行
-`xy-prototype-verify`，仅维护设计规范时按文档验收。`xy-impeccable` 由当前设计需求决定是否选用。
+`xy-prototype-verify`，仅维护设计规范时按文档验收。`xy-impeccable` 由当前 UI 任务的具体问题决定是否选用。
 Claude 子代理的 skills 声明仅描述其预载配置。
 
 UI UX Pro Max 的 MIT 原版检索引擎、五个专题数据表和上游引用记录在非发现目录随包交付。
-有具体未决设计问题时，`xy-uiux` 通过同一物理插件的 `source_pack.py selected-skills query` 显式检索。沿用项目规范与 Impeccable 主设计方法。
+项目规范和平台指导未覆盖具体问题时，设计角色、Web／Apple／Android／桌面实现角色和独立 QA 可通过同一物理插件的 `source_pack.py selected-skills query` 查询一个专题。
 
 Playwright CLI采用锁定的官方发布包，不依赖用户全局命令或npm/npx临时下载；三个原包与
 原版Skill完整随包，Node仍为运行前提，浏览器复用官方匹配缓存、按已有任务授权和宿主权限准备。
@@ -58,7 +58,7 @@ Specialist，新 API／迁移才读 What's New；本机资源不随插件复制�
 
 Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用私有池中原始领取绑定的确切包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。已绑定任务继续使用自己的原始来源和 native ID。
 
-对历史路径绑定定义，`xy-config doctor` 报告实际来源和逐角色诊断。用 `xy-config rebind` 预览并确认本次摘要后写入符合条件的用户级角色。用户的模型、推理、自定义额外字段和项目定义受保护。正式 3.1.4／3.1.5 模板可由发行摘要核实。磁盘回读、原生选中角色、实际模型及工作流运行各需对应证据。维护启动器使用固定描述匹配独立组件，插件安装不会准备角色文件。
+`xy-config doctor` 报告实际来源和逐角色诊断。只认可当前模板，已存在的模型、推理、自定义额外字段和项目定义受保护。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
 
 Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` 的 SolidGlass 静态主题，完整 MIT 许可随包保留，业务原稿保持独立。原型普通滚轮由业务页面滚动；鼠标平移使用 Space 拖动或中键，Ctrl/Cmd 滚轮缩放。响应式长页保持可用设计视口，不把 iframe 撑成整页高度。
 
@@ -67,11 +67,11 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 工作流的核心 Skill 和精选入口由 `lib/skills/role_skills.py` 管理。跨产品安装身份由 `product/command_identity.json` 约束。远程分发与组件可用性以真实 Release 资产和
 `plugins/maintenance/component.json` 为准，本机是否已切换以客户端列表和实际安装回执为准；先完成当前活动任务。
 
-## 正式来源与历史 alpha
+## 分发来源
 
-三个正式分发分支为 `plugins-codex-stable`、`plugins-claude-stable`、`plugins-antigravity-stable`，Codex/Claude 的正式远程市场名为 `xy-workflow`，插件名为 `xy-workflow`。历史 `plugins-codex-alpha`、`plugins-claude-alpha`、`plugins-antigravity-alpha` 与 `xy-workflow-alpha` 市场保留审计；开发本地来源仍为 `xy-workflow-local`。完整官方命令见 [INSTALL](INSTALL.md)，不要交换 Codex 的 `--ref`、Claude 的 `#分支` 和 AGY 的 GitHub `tree/分支` 语法。
+三个正式分发分支为 `xy-workflow-codex-stable`、`xy-workflow-claude-stable`、`xy-workflow-antigravity-stable`，Codex/Claude 的正式远程市场名为 `xy-workflow`，插件名为 `xy-workflow`。预发行分支 `xy-workflow-codex-alpha`、`xy-workflow-claude-alpha`、`xy-workflow-antigravity-alpha` 与 `xy-workflow-alpha` 市场仅供预发行使用；开发本地来源仍为 `xy-workflow-local`。完整官方命令见 [INSTALL](INSTALL.md)，不要交换 Codex 的 `--ref`、Claude 的 `#分支` 和 AGY 的 GitHub `tree/分支` 语法。
 
-载荷来自同一成功 CI 的固定源码 SHA 与校验候选，发布过程不创建第二条构建链。旧来源不会自动迁移；已有本地测试安装按官方客户端确认来源与范围，避免同名候选同时启用。官方登录、权限和 Codex Hook 信任保持原流程；自有 Git 市场不代表官方公开目录审核通过。
+正式载荷取自同一成功 CI 的固定源码 SHA 与校验候选，发布过程不创建第二条构建链。旧来源不会自动迁移；已有本地测试安装按官方客户端确认来源与范围，避免同名候选同时启用。官方登录、权限和 Codex Hook 信任保持原流程；自有 Git 市场不代表官方公开目录审核通过。
 
 ## 精确资源与项目引导
 

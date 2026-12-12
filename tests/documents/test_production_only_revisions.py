@@ -38,7 +38,7 @@ class ProductionOnlyRevisionTest(unittest.TestCase):
         writer["input_contracts"] = ["当前用户明确选择直接修改产品；原型仅为历史参考"]
         if not required:
             return payload
-        from tests.harness.task_graph.test_scheduler_boundaries import write_visual_page
+        from tests.harness.task_graph.test_scheduler_boundaries import page_receipt, write_visual_page
         fingerprint = write_visual_page(self.project, "admin.html")
         designer.update(id="prototype", design_mode="prototype", state="BUILD_VERIFIED",
                         owned_paths=["docs/standards/prototype/admin.html"], blocks=["web"])
@@ -53,6 +53,7 @@ class ProductionOnlyRevisionTest(unittest.TestCase):
             "content_fingerprint": fingerprint, "resolution_state": "resolved",
         }]
         writer["gates"].append("visual_approved:admin@" + fingerprint)
+        writer["visual_approval"] = page_receipt(writer, payload["requirements_fingerprint"])
         payload["tasks"] = [designer, writer]
         return payload
 

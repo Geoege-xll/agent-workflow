@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 from lib.documents.standard_paths import builtin_source_path
 from lib.harness.dispatch.continuation import new_responsibility_alias, validate_new_alias
-from lib.hosts.dispatch_contract import AGY_TASK_PACK_PROMPT, AGY_TASK_PACK_REFERENCE
+from lib.hosts.dispatch_contract import AGY_TASK_PACK_REFERENCE
 from lib.harness.task_graph.fields import safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.standards import resolve_standards_contract, validate_standards_access
@@ -209,8 +209,7 @@ def preserve_unbound_handoffs(original, updated, *, root, record_path):
 
     for task in original["tasks"]:
         if (task["state"] not in {"RUNNING", "QA"} or "agent_ref" in task
-                or task.get("antigravity_claim", {}).get("prompt_format")
-                not in (AGY_TASK_PACK_PROMPT, AGY_TASK_PACK_REFERENCE)):
+                or task.get("antigravity_claim", {}).get("prompt_format") != AGY_TASK_PACK_REFERENCE):
             continue
         # Writer 的反向边和 Reviewer 的范围都可能因其他节点的修正而变。
         # 和 AGY 首次绑定使用同一完整包投影；其他成员更新仍可通过正常 CAS 发布。

@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from product.release_channels import version_channel
+from product.release_channels import MAX_VERSION_BYTES, VERSION_SOURCE, version_channel, version_from_bytes
 spec = importlib.util.spec_from_file_location("config_component_store", ROOT / "plugins/maintenance/component_store.py")
 store = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(store)
@@ -26,11 +26,12 @@ def assemble(artifact: Path, *, url="", downloader=None):
         if artifact.stat().st_size > store.MAX_ARCHIVE:
             raise store.ComponentError("archive_too_large")
         with zipfile.ZipFile(artifact) as package:
-            if package.getinfo("native_config/VERSION").file_size > 100:
+            if package.getinfo(VERSION_SOURCE).file_size > MAX_VERSION_BYTES:
                 raise store.ComponentError("invalid_distribution_version")
-            version = package.read("native_config/VERSION").decode("ascii").strip()
-        if not store.VERSION.fullmatch(version):
-            raise store.ComponentError("invalid_distribution_version")
+            try:
+                version = version_from_bytes(package.read(VERSION_SOURCE))
+            except ValueError:
+                raise store.ComponentError("invalid_distribution_version") from None
         name = f"{store.PRODUCT}-{version}.zip"
         if artifact.name != name:
             raise store.ComponentError("invalid_artifact_name")

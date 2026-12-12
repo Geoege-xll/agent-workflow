@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from lib.harness.dispatch import pool_index, task_pool
+from lib.harness.dispatch import pool_index, task_delivery, task_pool
 from lib.harness.task_graph import records as task_graph_records
 from lib.hosts import antigravity_dispatch
 from lib.harness.settlement.closeout import claude_hook_projection
@@ -108,6 +108,12 @@ class TaskPoolTest(unittest.TestCase):
         return self.call(["claim", "--record", str(path), "--request-id", request or path.stem,
                           "--task-id", task_id or path.stem, "--expect-sha256", sha or self.sha(path), *self.capacity],
                          expect=expect)
+
+    def bind_source_writer(self, claim, agent_id):
+        # 仅为源码模式的状态机测试绑定原领取，不签发原生交付凭据。
+        # 与 CLI 子进程使用同一临时根，保证已清理的逻辑原件仍由登记池解析。
+        with mock.patch.object(tempfile, "tempdir", str(self.work)):
+            return task_pool.bind(self.root, self.pm, claim, {"host": "codex", "agent_id": agent_id})
 
     def graph_call(self, *args, code=0, patch=None):
         result = subprocess.run(
@@ -215,8 +221,8 @@ class TaskPoolTest(unittest.TestCase):
         damaged = json.loads(index.read_bytes())
         del damaged["records"][str(old)]["footprint"]  # Model a v1 pre-envelope registration.
         self.write(index, damaged)
-        self.assertEqual("unbounded", self.call(["recovery-diagnostics"])["blockers"][0]["occupancy_scope"])
-        self.assertIsNone(self.call(["view", *self.capacity])["admission"])
+        self.assertEqual("unreadable_pool_index", self.call(["recovery-diagnostics"])["blockers"][0]["reason"])
+        self.assertIn("footprint", self.call(["view", *self.capacity], expect=2)["error"])
 
     def test_cross_pm_claim_register_rejects_conflict_before_original_preservation(self):
         old = self.record("old", request="owned-request", path="src/old")
@@ -284,13 +290,13 @@ class TaskPoolTest(unittest.TestCase):
         originals = (current, legacy, legacy_terminal, broken, unrelated)
         for path in (legacy, legacy_terminal, broken, unrelated):
             self.reg(path)
-        known_broken_body = broken.read_bytes()
+        clean = {path: path.read_bytes() for path in (legacy, legacy_terminal, broken)}
         for path, fingerprint in ((legacy, HISTORICAL_ENGINEERING_SHA),
                                   (legacy_terminal, HISTORICAL_ENGINEERING_SHA), (broken, "a" * 64)):
             payload = json.loads(path.read_bytes())
             freeze_engineering_source(payload, fingerprint)
             self.write(path, payload)
-        self.assertIn("unrecognized historical", self.claim(unrelated, expect=2)["error"])
+        self.assertIn("builtin standards fingerprint is stale", self.claim(unrelated, expect=2)["error"])
 
         command = ["resume-view"]
         scoped = [*command, "--request-id", request]
@@ -298,10 +304,14 @@ class TaskPoolTest(unittest.TestCase):
         observed = self.call(command)
         rows = {row["task_id"]: row for row in observed["in_flight"]}
         self.assertEqual(("RUNNING", "read_claim_receipt"), (rows[current.stem]["state"], rows[current.stem]["next_action"]))
-        self.assertEqual((True, "registered_history"), (rows[legacy.stem]["active"], rows[legacy.stem]["reason"]))
-        denied, = observed["blockers"]
-        self.assertEqual((str(broken), "unreadable_original"), (denied["record"], denied["reason"]))
-        self.assertIn("unrecognized historical builtin standards source", denied["diagnostic"])
+        self.assertEqual(("issued", ["native_creation_evidence"]),
+                         (rows[current.stem]["phase"], rows[current.stem]["missing"]))
+        self.assertEqual({current.stem, unrelated.stem}, set(rows))
+        self.assertEqual("READY", rows[unrelated.stem]["state"])
+        self.assertEqual({str(path) for path in clean}, {row["record"] for row in observed["blockers"]})
+        for denied in observed["blockers"]:
+            self.assertEqual("unreadable_original", denied["reason"])
+            self.assertIn("builtin standards fingerprint is stale", denied["diagnostic"])
         initial = self.call(scoped)
         self.assertEqual([rows[current.stem]], initial["in_flight"])
         self.assertEqual([], initial["blockers"])
@@ -322,17 +332,28 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assertEqual({p for p in before if p.is_relative_to(self.state)}, set(self.state.rglob("*.json")))
 
-        broken.write_bytes(known_broken_body)
-        self.call(["bind", "--receipt", str(claim_path), "--host", "codex", "--agent-id", "original-child"])
+        for path, body in clean.items():
+            path.write_bytes(body)
+        bound = self.call(["bind", "--receipt", str(claim_path), "--host", "codex", "--agent-id", "original-child"])
         changed = self.call(known)
         child, = changed["in_flight"]
-        self.assertEqual(("observed", "inspect_bound_agent", "original-child"),
+        self.assertEqual(("observed", "read_bound_task", "original-child"),
                          (changed["status"], child["next_action"], child["agent_ref"]["agent_id"]))
+        self.assertEqual(("bound", "issued", ["task_read"]),
+                         (child["phase"], child["delivery_status"], child["missing"]))
+        self.assertNotIn(bound["delivery_credential"], json.dumps(changed))
         outside = json.loads(unrelated.read_bytes())
         outside["task"]["goal"] = "Unrelated current goal"
         self.write(unrelated, outside)
         self.assertEqual("unchanged", self.call([*scoped, "--known-fingerprint",
                                                  changed["observation_sha256"]])["status"])
+        task_delivery.read_task(self.root, self.pm, "original-child", request, current.stem,
+                                bound["delivery_credential"], installed=None)
+        after = self.call([*scoped, "--known-fingerprint", changed["observation_sha256"]])
+        child, = after["in_flight"]
+        self.assertEqual(("working", "read", "inspect_bound_agent", ["writer_verification"]),
+                         (child["phase"], child["delivery_status"], child["next_action"], child["missing"]))
+        self.assertNotIn(bound["delivery_credential"], json.dumps(after))
 
     def test_resume_view_localizes_deep_original_and_refuses_an_unreadable_index(self):
         live = self.record("healthy-original", path="src/healthy")
@@ -365,120 +386,32 @@ class TaskPoolTest(unittest.TestCase):
                                 ("in_flight", "accepted", "pending_reporting", "confirmed_reports")))
         self.assertEqual(DEEPLY_NESTED_JSON, index.read_bytes())
 
-    def test_registered_history_reserves_resources_and_allows_current_claim_and_bind(self):
-        old = self.record("old-running", state="RUNNING", level="Full", path="src/occupied")
-        historic = self.record("old-pending", level="Full", path="src/old-pending")
-        conflict_path = self.record("path-conflict", path="src/occupied/child")
-        conflict_lock = self.record("lock-conflict", path="src/separate")
-        current = self.record("current", path="src/current")
-        for path in (old, conflict_lock):
-            payload = json.loads(path.read_bytes())
-            task = payload.get("task") or payload["tasks"][0]
-            task["semantic_locks"] = ["retained-lock"]
-            self.write(path, payload)
-        for path in (old, historic, conflict_path, conflict_lock, current):
-            self.reg(path)
-        # 旧包登记索引只冻结原件定位和任务身份。夹具保留同一索引、原件和身份，
-        # 仅将旧记录的规则冻结字段设成已独立核对的同版本旧来源，模拟切换后的读回。
-        for path in (old, historic):
-            payload = json.loads(path.read_bytes())
-            freeze_engineering_source(payload, HISTORICAL_ENGINEERING_SHA)
-            self.write(path, payload)
-        old_bodies = {path: path.read_bytes() for path in (old, historic)}
-        self.capacity = ["--configured-subagents", "3", "--configured-writers", "2",
-                         "--host-available-subagents", "3"]
-        view = self.call(["view", *self.capacity])
-        self.assertEqual([], view["errors"])
-        self.assertEqual(5, view["registered_records"])
-        self.assertEqual(1, view["admission"]["active_writers"])
-        self.assertEqual([str(current)], [row["record"] for row in view["admission"]["candidates"]])
-        waiting = {row["record"]: row["reasons"] for row in view["admission"]["waiting"]}
-        self.assertIn("path_conflict", waiting[str(conflict_path)])
-        self.assertIn("semantic_lock_conflict", waiting[str(conflict_lock)])
-        self.assertIn(str(historic), waiting)
-        self.assertEqual("recovered", self.call(["recover"])["status"])
-
-        receipt = self.work / "current-claim.json"
-        self.write(receipt, self.claim(current))
-        self.assertEqual("bound", self.call(["bind", "--receipt", str(receipt), "--host", "codex",
-                                             "--agent-id", "current-source-writer"])["status"])
-        self.assertEqual(old_bodies, {path: path.read_bytes() for path in (old, historic)})
-
-    def test_native_observation_can_read_verified_history_without_authorizing_it(self):
-        legacy = self.record("historical-observation", state="RUNNING", level="Full", path="src/older")
-        current = self.record("current-observation", path="src/current")
-        self.reg(legacy)
-        self.reg(current)
-        payload = json.loads(legacy.read_bytes())
-        freeze_engineering_source(payload, HISTORICAL_ENGINEERING_SHA)
-        self.write(legacy, payload)
-        frozen = legacy.read_bytes()
-
-        with mock.patch.object(tempfile, "tempdir", str(self.work)):
-            with self.assertRaisesRegex(ValueError, "已登记任务原件需要核对"):
-                task_pool.registered_tasks(self.root, self.pm)
-            registered, = task_pool.registered_tasks(self.root, self.pm, historical_observation=True)
-            self.assertEqual(str(current), registered.record)
-            self.assertEqual(frozen, legacy.read_bytes())
-
-            bad_sha = "b" * 64
-            freeze_engineering_source(payload, bad_sha)
-            self.write(legacy, payload)
-            with self.assertRaisesRegex(ValueError, "unrecognized historical builtin standards source") as error:
-                task_pool.registered_tasks(self.root, self.pm, historical_observation=True)
-            self.assertIn(str(legacy), str(error.exception))
-            self.assertIn(bad_sha, str(error.exception))
-
-    def test_unrecognized_missing_and_tampered_history_keeps_pool_blocked(self):
-        from lib.harness.task_graph import standards
-
-        old = self.record("old", level="Full")
+    def test_stale_builtin_standards_block_unknown_occupancy_without_rewriting_originals(self):
+        old = self.record("old", state="RUNNING", level="Full", path="src/occupied")
         current = self.record("next", path="src/next")
         self.reg(old)
         self.reg(current)
         original = json.loads(old.read_bytes())
-        capacity = {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}
-        target = {"record": str(current), "request_id": current.stem, "task_id": current.stem}
         current_body = current.read_bytes()
-
-        unknown = copy.deepcopy(original)
-        unknown_sha = "a" * 64
-        freeze_engineering_source(unknown, unknown_sha)
-        self.write(old, unknown)
-        rejected = self.call(["view", *self.capacity])
-        self.assertIsNone(rejected["admission"])
-        error, = rejected["errors"]
-        self.assertEqual(str(old), error["record"])
-        self.assertIn("unrecognized historical builtin standards source", error["error"])
-        self.assertIn(unknown_sha, error["error"])
-        self.assertEqual("blocked", self.call(["recover"])["status"])
-        self.assertIn(str(old), self.claim(current, expect=2)["error"])
-
-        freeze_engineering_source(original, HISTORICAL_ENGINEERING_SHA)
-        self.write(old, original)
-        original_body = old.read_bytes()
-        for body, reason in ((None, "missing historical builtin standards source"),
-                             (b"altered original source", "historical builtin standards source SHA-256 mismatch")):
-            with self.subTest(reason=reason), mock.patch.object(standards, "read_file", return_value=body):
-                view = task_pool.view(self.root, self.pm, path=None, query=None, capacity=capacity)
+        # 旧版白名单摘要和任意未知摘要都必须拒绝，不能让旧规则恢复准入或原生工具权限。
+        for sha in (HISTORICAL_ENGINEERING_SHA, "a" * 64):
+            with self.subTest(sha=sha):
+                freeze_engineering_source(original, sha)
+                self.write(old, original)
+                frozen = old.read_bytes()
+                view = self.call(["view", *self.capacity])
                 self.assertIsNone(view["admission"])
                 self.assertEqual([str(current)], [row["record"] for row in view["tasks"]])
                 error, = view["errors"]
                 self.assertEqual(str(old), error["record"])
-                self.assertIn(reason, error["error"])
-                self.assertIn(HISTORICAL_ENGINEERING_SHA, error["error"])
-                with self.assertRaisesRegex(task_graph_records.TaskGraphError, reason):
-                    task_pool.operate(self.root, self.pm, "claim", capacity, target=target, expected=self.sha(current))
-        self.assertEqual(original_body, old.read_bytes())
-        self.assertEqual(current_body, current.read_bytes())
-
-        # 已知历史摘要也不能让新登记、直接准入或新领取绕过当前规则。
-        impostor = self.record("new-with-old-rules", level="Full", path="src/new")
-        payload = json.loads(impostor.read_bytes())
-        freeze_engineering_source(payload, HISTORICAL_ENGINEERING_SHA)
-        self.write(impostor, payload)
-        self.assertIn("builtin standards fingerprint is stale", self.reg(impostor, expect=2)["error"])
-        self.assertIn("only support original readback and occupancy", self.claim(old, expect=2)["error"])
+                self.assertIn("builtin standards fingerprint is stale", error["error"])
+                self.assertEqual("blocked", self.call(["recover"])["status"])
+                self.assertIn(str(old), self.claim(current, expect=2)["error"])
+                self.assertIn("builtin standards fingerprint is stale", self.reg(old, expect=2)["error"])
+                with self.assertRaisesRegex(ValueError, "builtin standards fingerprint is stale"):
+                    task_pool.registered_tasks(self.root, self.pm, historical_observation=True)
+                self.assertEqual(frozen, old.read_bytes())
+                self.assertEqual(current_body, current.read_bytes())
 
     def test_new_external_temp_original_requires_current_managed_scratch(self):
         request = "external-temp"
@@ -559,7 +492,7 @@ class TaskPoolTest(unittest.TestCase):
         row, = self.call(["view"])["tasks"]
         self.assertEqual(str(external), row["record"])
 
-    def test_legacy_external_temp_original_can_recover_but_cannot_add_members(self):
+    def test_legacy_external_temp_registration_cannot_recover_or_grant_work(self):
         original = self.record("legacy-external", level="Full")
         external = self.work / original.name
         original.rename(external)
@@ -569,22 +502,24 @@ class TaskPoolTest(unittest.TestCase):
             with task_pool._index(self.root, self.pm, create=True) as (file, data):
                 data["records"][str(external)] = {**snap.binding, "title": None}
                 task_pool._save(file, data)
-        self.assertEqual("recovered", self.call(["recover"])["status"])
-        self.assertNotIn("storage_path", self.reg(external, "--title", "Existing original"))
+        before = file.read_bytes()
+        for args in (["recover"], ["view"], ["register", "--record", str(external),
+                                            "--expect-sha256", self.sha(external)]):
+            self.assertIn("footprint", self.call(args, expect=2)["error"])
+        self.assertEqual(before, file.read_bytes())
+        self.assertEqual(original_body, external.read_bytes())
 
-        extended = json.loads(original_body)
-        extended["tasks"].append(self.child(extended["tasks"][0]))
-        self.write(external, extended)
-        failure = self.reg(external, expect=2)
-        self.assertIn("outside managed scratch", failure["error"])
-        external.write_bytes(original_body)
-
-        claimed = self.claim(external)
-        receipt = self.work / "legacy-external-claim.json"
-        self.write(receipt, claimed)
-        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "legacy-fixture"])
-        self.assertEqual(bound["sha256"], self.sha(external))
-        self.assertFalse(original.exists())
+        # 即便索引已带完整占用字段，外部临时文件也不能恢复为可执行的原件。
+        with task_pool._index(self.root, "codex:another", create=True) as (other, data):
+            data["records"][str(external)] = {**snap.binding, "title": None,
+                                              "footprint": task_pool.occupancy_footprint(snap)}
+            task_pool._save(other, data)
+        before = other.read_bytes()
+        observed = self.call(["view"], pm="codex:another")
+        self.assertEqual([], observed["tasks"])
+        self.assertIn("outside managed scratch", observed["errors"][0]["error"])
+        self.assertEqual(before, other.read_bytes())
+        self.assertEqual(original_body, external.read_bytes())
 
     def test_legacy_cleanup_blocks_registered_request_even_with_original_outside_scratch(self):
         request = "protected"
@@ -1004,7 +939,12 @@ class TaskPoolTest(unittest.TestCase):
         command = [*bind, "codex", "--agent-id", "original-child"]
         bound = self.call(command)
         self.assertEqual("bound", bound["status"])
-        self.assertEqual(bound, self.call(command))
+        # 原绑定可按同一领取重读，首次交付凭据及其领取指令不可随回执重放。
+        self.assertTrue(bound.pop("delivery_credential"))
+        self.assertEqual("read_bound_task", bound.pop("next_action"))
+        replay = self.call(command)
+        self.assertNotIn("delivery_credential", replay)
+        self.assertEqual(bound, replay)
         self.assertIn("cannot be replaced",
                       self.call([*bind, "codex", "--agent-id", "different-child"], expect=2)["error"])
 
@@ -1128,9 +1068,7 @@ class TaskPoolTest(unittest.TestCase):
         waiting = self.record("withdrawn", request=request, path="src/other")
         self.reg(complete)
         self.reg(waiting)
-        receipt = self.work / "report-claim.json"
-        self.write(receipt, self.claim(complete, request=request))
-        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "completed-writer"])
+        bound = self.bind_source_writer(self.claim(complete, request=request), "completed-writer")
         update = ("update", "--input", str(complete), "--patch", "-", "--expect-sha256")
         done = self.graph_call(*update, bound["sha256"], patch={"tasks": {"finished": {
             "set": {"state": "BUILD_VERIFIED"}, "append": {"acceptance_evidence": ["Build and smoke passed"]}}}})
@@ -1345,13 +1283,17 @@ class TaskPoolTest(unittest.TestCase):
         request = "resume-corrupt-report"
         writer = self.record("accepted-writer", request=request, path="src/complete")
         running = self.record("running-writer", request=request, path="src/running")
+        self.reg(writer)
+        self.bind_source_writer(self.claim(writer, request=request), writer.stem)
+        self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
+        self.reg(running)
         receipt = self.work / "claim.json"
-        for original in (writer, running):
-            self.reg(original)
-            self.write(receipt, self.claim(original, request=request))
-            self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", original.stem])
-            if original == writer:
-                self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
+        self.write(receipt, self.claim(running, request=request))
+        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", running.stem])
+        # 另一个 Writer 由 CLI 签发了凭据，即使尚未取包，直接更新也不能将它列为已验收。
+        denied = self.update_light_reviewer(running, {"set": {"state": "BUILD_VERIFIED"}}, code=2)
+        self.assertIn("writer-to-qa", denied["error"])
+        self.assertEqual(bound["sha256"], self.sha(running))
         batch = self.call(["batch-report", "--request-id", request, "--select", "all-current"])
         self.assertEqual("ready", batch["status"])
         sidecar, = self.state.rglob("batch-reports-*.json")
@@ -1480,9 +1422,9 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("released", self.call([*release, "definitely_not_created"])["status"])
         self.call(replay, expect=2)
         latest = self.claim(original)
-        self.write(receipt, self.call(replay))
-        self.assertEqual(latest, self.call(replay))
-        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "native-fixture"])
+        recovered = self.call(replay)
+        self.assertEqual(latest, recovered)
+        bound = self.bind_source_writer(recovered, "native-fixture")
         update = ("update", "--input", str(original), "--patch", "-", "--expect-sha256")
         patch = {"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}}
         self.assertIn("fingerprint", self.graph_call(*update, latest["claimed_sha256"], code=2, patch=patch)["error"])
@@ -1584,7 +1526,11 @@ class TaskPoolTest(unittest.TestCase):
         durable_index, = self.state.glob("projects/*/*/index.json")
         durable = json.loads(durable_index.read_bytes())
         task_pool._save(durable_index, {**durable, "legacy_sha256": "a" * 64})
-        self.assertEqual(1, self.call(["view"])["registered_records"])
+        before = durable_index.read_bytes()
+        for args in (["view"], ["recover"]):
+            self.assertIn("task pool index requires exactly", self.call(args, expect=2)["error"])
+        self.assertEqual(before, durable_index.read_bytes())
+        task_pool._save(durable_index, durable)
 
         shutil.rmtree(scratch["project_scratch_root"])
         self.assertFalse(current.exists())
@@ -1600,7 +1546,7 @@ class TaskPoolTest(unittest.TestCase):
                             pm="codex:another", expect=2)
         self.assertIn("cross-PM task occupancy conflict", outcome["error"])
 
-    def test_readonly_worker_resolves_existing_legacy_locator_without_writable_temp(self):
+    def test_readonly_worker_resolves_existing_scratch_locator_without_writable_temp(self):
         from lib.hosts.handoff import SCRATCH_ROOT_NAME, project_scratch_base, project_scratch_name
 
         primary, alternate = self.work / "primary-temp", self.work / "alternate-temp"
@@ -1646,9 +1592,7 @@ class TaskPoolTest(unittest.TestCase):
         claim = self.claim(alias, request=request, task_id=request)
         self.assertEqual(str(original), claim["target"]["record"])
         self.assertEqual("RUNNING", self.call(query)["tasks"][0]["state"])
-        receipt = self.work / "case-claim.json"
-        self.write(receipt, claim)
-        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "case-fixture"])
+        bound = self.bind_source_writer(claim, "case-fixture")
         update = ("update", "--input", str(alias), "--patch", "-", "--expect-sha256")
         patch = {"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}}
         completed = self.graph_call(*update, bound["sha256"], patch=patch)
@@ -1674,7 +1618,7 @@ class TaskPoolTest(unittest.TestCase):
         self.assertIn("missing original alias", self.call(query, expect=2)["error"])
         self.assertIn("missing original alias", self.graph_call(*update, completed["sha256"], patch=patch, code=2)["error"])
 
-    def test_nested_clones_keep_old_authority_and_never_open_the_other_projects_original(self):
+    def test_nested_clones_reject_old_bucket_and_never_open_the_other_projects_original(self):
         outer = Path(self.graph_call("scratch", "--request-id", "outer")["scratch_dir"])
         request = "same-request"
         request_slot = "request-" + digest(request.encode())
@@ -1699,10 +1643,15 @@ class TaskPoolTest(unittest.TestCase):
         legacy_bucket.parent.chmod(0o700)
         historical = legacy_bucket / slot.name
         slot.rename(historical)
-        self.assertEqual(str(historical / "record"), self.reg(original)["storage_path"])
+        before = (historical / "record").read_bytes()
+        with self.assertRaisesRegex(ValueError, "durable original source or slot identity changed"):
+            self.sha(original)
+        self.assertEqual(before, (historical / "record").read_bytes())
+        historical.rename(slot)
+        self.assertEqual(str(slot / "record"), self.reg(original)["storage_path"])
         alias = original.with_name("task.json")
         if alias.exists() and alias.samefile(original):
-            self.assertEqual(str(historical / "record"), self.reg(alias)["storage_path"])
+            self.assertEqual(str(slot / "record"), self.reg(alias)["storage_path"])
 
         self.root = second
         mode = first.stat().st_mode & 0o777
@@ -1720,17 +1669,17 @@ class TaskPoolTest(unittest.TestCase):
         self.root = first
         original.unlink()
         claim = self.claim(original, request=request, task_id=request, sha=old_sha)
-        self.assertEqual(claim["claimed_sha256"], digest((historical / "record").read_bytes()))
+        self.assertEqual(claim["claimed_sha256"], digest((slot / "record").read_bytes()))
         self.assertNotEqual(old_sha, claim["claimed_sha256"])
         self.assertIn("fingerprint changed",
                       self.claim(original, request=request, task_id=request, sha=old_sha, expect=2)["error"])
         self.assertEqual(registered["sha256"], self.sha(counterpart))
 
         # 同一原件在两处都有自洽登记时不能猜哪次发布生效。
-        shutil.copytree(historical, slot)
-        duplicate = slot / "binding.json"
+        shutil.copytree(slot, historical)
+        duplicate = historical / "binding.json"
         metadata = json.loads(duplicate.read_bytes())
-        facts = slot.stat()
+        facts = historical.stat()
         metadata["slot_node"] = [facts.st_dev, facts.st_ino]
         self.write(duplicate, metadata)
         with self.assertRaisesRegex(ValueError, "multiple durable authorities"):
@@ -1742,9 +1691,7 @@ class TaskPoolTest(unittest.TestCase):
         original = folder / "record.json"
         self.record(request).rename(original)
         self.reg(original)
-        receipt = self.work / "native-claim.json"
-        self.write(receipt, self.claim(original, request=request, task_id=request))
-        bound = self.call(["bind", "--receipt", str(receipt), "--host", "codex", "--agent-id", "retire-fixture"])
+        bound = self.bind_source_writer(self.claim(original, request=request, task_id=request), "retire-fixture")
         self.graph_call("update", "--input", str(original), "--expect-sha256", bound["sha256"], "--patch", "-",
                         patch={"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}})
         delivered = self.work / "delivered.log"
@@ -1818,8 +1765,7 @@ class TaskPoolTest(unittest.TestCase):
         initialized = fixture.init(source)
         self.assertEqual(0, initialized.returncode, initialized.stderr)
         target = {"record": str(fixture.target), "request_id": source["request_id"], "task_id": "api"}
-        prompt = antigravity_dispatch.initial_prompt(fixture.root, target, "XY-WORKFLOW-CLAIM fixture")
-        pack = json.loads(prompt.splitlines()[-1])
+        pack = antigravity_dispatch._task_pack(fixture.root, target, json.loads(fixture.target.read_bytes()))
         index, builtin, project = pack["task"]["controlled_document_access"]["documents"]
         self.assertIn("scope and exceptions", index["reason"])
         self.assertIn("rule IDs", builtin["reason"])
@@ -1997,9 +1943,7 @@ class TaskPoolTest(unittest.TestCase):
         request = "light-no-supplement"
         writer = self.record("same-request-writer", request=request, path="src/known")
         self.reg(writer)
-        claim = self.work / "writer-claim.json"
-        self.write(claim, self.claim(writer, request=request, task_id=writer.stem))
-        self.call(["bind", "--receipt", str(claim), "--host", "codex", "--agent-id", "completed-light-writer"])
+        self.bind_source_writer(self.claim(writer, request=request), "completed-light-writer")
         self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
         record, scratch, scope = self.light_reviewer(request)
         before = record.read_bytes()
@@ -2997,6 +2941,88 @@ class TaskPoolTest(unittest.TestCase):
         self.write(path, value)
         self.assertIn("identity", self.reg(path, expect=2)["error"])
 
+    def test_preparation_cancel_and_replay_check_original_pm_token_and_version(self):
+        original = self.record("prepared")
+        target = ["--record", str(original), "--request-id", original.stem, "--task-id", original.stem]
+        sha = self.sha(original)
+        claim = ["claim", *target, "--expect-sha256", sha, *self.capacity]
+        prepare = [*claim, "--prepare-only"]
+        pending = self.call([*prepare, "--register"])
+        self.assertEqual(("prepared", False, sha), (pending["status"], pending["active"], self.sha(original)))
+        self.assertEqual(pending, self.call(prepare))
+        self.assertFalse({"dispatch_marker", "native_arguments", "startup_acknowledgment"} & pending.keys())
+        self.call(["claim-receipt", *target], expect=2)
+        creation = self.call(["host-event", "creation", *target, "--claim-sha256", sha])
+        self.assertEqual("blocked", creation["status"])
+        self.assertNotIn("dispatch_marker", creation)
+        self.assertIn("preparation", self.call(claim, expect=2)["error"])
+        self.assertEqual(0, self.call(["view", *self.capacity])["admission"]["unbound_claims"])
+        token = ["--preparation-id", pending["preparation_id"]]
+        resume = self.call(["resume-view"])
+        row, = resume["in_flight"]
+        self.assertEqual(("prepared", False, token[1], "issue_or_cancel_preparation"),
+                         (row["phase"], row["active"], row["preparation_id"], row["next_action"]))
+        cancel = ["cancel-preparation", *target, "--expect-sha256", sha, *token]
+        self.call(cancel, pm="codex:other-parent", expect=2)
+        self.call([*cancel[:-1], "a" * 64], expect=2)
+        self.assertEqual("cancelled", self.call(cancel)["status"])
+        self.assertEqual(sha, self.sha(original))
+        self.assertEqual("admission", self.call(["resume-view", "--known-fingerprint",
+                                                resume["observation_sha256"]])["in_flight"][0]["phase"])
+        self.call([*claim, *token], expect=2)
+        replacement = self.call(prepare)["preparation_id"]
+        self.assertNotEqual(token[1], replacement)
+        self.call(cancel, expect=2)
+        self.call([*claim, *token], expect=2)
+
+        changed = json.loads(original.read_bytes())
+        changed["task"]["goal"] = "Updated task"
+        self.write(original, changed)
+        self.assertEqual("preparation_stale", self.call(["resume-view"])["in_flight"][0]["phase"])
+        self.call([*cancel[:-1], replacement], expect=2)
+        self.call([*claim, "--preparation-id", replacement], expect=2)
+        claim[claim.index(sha)] = self.sha(original)
+        self.call([*claim, "--preparation-id", replacement], expect=2)
+        renewed = self.call([*claim, "--prepare-only"])
+        self.assertNotEqual(replacement, renewed["preparation_id"])
+        issue = [*claim, "--preparation-id", renewed["preparation_id"]]
+        unavailable = list(issue)
+        unavailable[unavailable.index("--host-available-subagents") + 1] = "0"
+        self.assertIn("not an admitted", self.call(unavailable, expect=2)["error"])
+        self.assertEqual(renewed["sha256"], self.sha(original))
+        issued = self.call(issue)
+        self.call(issue, expect=2)
+        self.assertEqual(issued, self.call(["claim-receipt", *target]))
+        receipt = self.work / "issued.json"
+        self.write(receipt, issued)
+        result = self.call(["release", "--receipt", str(receipt), "--outcome", "unknown", *self.capacity])
+        self.assertEqual("retained", result["status"])
+        self.call(["cancel-preparation", *target, "--expect-sha256", self.sha(original),
+                   "--preparation-id", renewed["preparation_id"]], expect=2)
+        self.assertEqual(issued, self.call(["claim-receipt", *target]))
+        self.assertEqual(1, self.call(["view", *self.capacity])["admission"]["unbound_claims"])
+
+    def test_preparation_cancel_and_issue_exclude_each_other_across_processes(self):
+        original = self.record("concurrent")
+        target = ["--record", str(original), "--request-id", original.stem, "--task-id", original.stem]
+        sha = self.sha(original)
+        version = [*target, "--expect-sha256", sha]
+        pending = self.call(["claim", "--register", "--prepare-only", *version, *self.capacity])
+        prepared = [*version, "--preparation-id", pending["preparation_id"]]
+        actions = [["claim", *prepared, *self.capacity], ["cancel-preparation", *prepared]]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as exe:
+            replies = list(exe.map(lambda args: self.call(args, expect=None), actions))
+        self.assertEqual([0, 2], sorted(reply.returncode for reply in replies), [reply.stderr for reply in replies])
+        claimed = not replies[0].returncode
+        self.assertEqual(claimed, self.sha(original) != sha)
+        self.assertEqual(int(claimed), self.call(["view", *self.capacity])["admission"]["unbound_claims"])
+        for action in actions:
+            self.call(action, expect=2)
+        if claimed:
+            self.assertEqual(json.loads(replies[0].stdout), self.call(["claim-receipt", *target]))
+        else:
+            self.call(["claim-receipt", *target], expect=2)
+
     def test_concurrent_claim_original_sha_and_receipt_replay(self):
         first, second = self.record("a"), self.record("b", path="src/two")
         self.reg(first)
@@ -3283,40 +3309,19 @@ class TaskPoolTest(unittest.TestCase):
         location.unlink()
         self.assertEqual(result, bind())
 
-        # 两种旧格式的原件仍各按原来的回执合同首绑；已绑定 ID 可在原生日志归档后续用。
+        # 原件里缺失引用或含旧内联格式，不能以原生日志或同名子会话补回领取依据。
         legacy = json.loads(claimed)
-        legacy_claim = {field: legacy["task"]["antigravity_claim"][field] for field in ("parent", "nonce")}
-        def retain_original_receipt(receipt):
-            with task_pool._index(self.root, self.pm, create=False) as (index, data):
-                task_id = receipt["target"]["task_id"]
-                data["records"][str(path)]["claims"] = {task_id: receipt}
-                task_pool._save(index, data)
-
-        legacy["task"]["antigravity_claim"] = {**legacy_claim, "prompt_format": "task-pack-v1"}
-        self.write(path, legacy)
-        v1_marker = antigravity_dispatch.dispatch_marker(self.root, current["target"], current["previous_sha256"],
-                                                          legacy["task"]["antigravity_claim"])
-        v1_receipt = {**current, "dispatch_marker": v1_marker, "claimed_sha256": self.sha(path)}
-        retain_original_receipt(v1_receipt)
-        v1_prompt = antigravity_dispatch.initial_prompt(self.root, current["target"], v1_marker)
-        transcript([invocation(v1_prompt + "\n"), response()])
-        with self.assertRaisesRegex(ValueError, "no matching native"):
-            bind(receipt=v1_receipt)
-        transcript([invocation(v1_prompt), response()])
-        self.assertEqual(child, bind(receipt=v1_receipt)["agent_ref"]["agent_id"])
-
-        legacy["task"]["antigravity_claim"] = legacy_claim
-        self.write(path, legacy)
-        marker = antigravity_dispatch.dispatch_marker(self.root, current["target"],
-                                                      current["previous_sha256"], legacy_claim)
-        legacy_receipt = {**current, "dispatch_marker": marker, "claimed_sha256": self.sha(path)}
-        retain_original_receipt(legacy_receipt)
-        transcript([invocation(marker + "\n旧格式任务说明"), response()])
-        legacy_bound = bind(receipt=legacy_receipt)
-        log.unlink()
-        self.assertEqual(reference := {"host": "antigravity", "agent_id": child}, legacy_bound["agent_ref"])
-        self.assertEqual(legacy_bound, bind(receipt=legacy_receipt))
-        self.assertEqual(reference, json.loads(path.read_bytes())["task"]["agent_ref"])
+        claim = legacy["task"]["antigravity_claim"]
+        fields = {key: claim[key] for key in ("parent", "nonce")}
+        for retired in (fields, {**fields, "prompt_format": "task-pack-v1"}):
+            legacy["task"]["antigravity_claim"] = retired
+            self.write(path, legacy)
+            before = path.read_bytes()
+            view = self.call(["view"])
+            self.assertIn("unsupported AGY claim prompt format", view["errors"][0]["error"])
+            with self.assertRaises(ValueError):
+                bind()
+            self.assertEqual(before, path.read_bytes())
 
     def test_antigravity_app_display_update_acks_must_precede_the_creation_receipt(self):
         parent, child = (str(uuid4()) for _ in range(2))
@@ -3328,7 +3333,8 @@ class TaskPoolTest(unittest.TestCase):
         marker = "XY-WORKFLOW-CLAIM " + "1" * 64
         steps = {"name": "update_steps", "args": {"steps": [{"status": "in_progress", "title": "派发原型设计师"}]}}
         focus = {"name": "update_focus", "args": {"focus": "派发原型设计师"}}
-        create = {"name": "invoke_subagent", "args": {"Prompt": marker, "TypeName": "xy-uiux"}}
+        prompt = antigravity_dispatch._reference_prompt(marker, self.root / "pack.json", "a" * 64, project=Path("."))
+        create = {"name": "invoke_subagent", "args": {"Prompt": prompt, "TypeName": "xy-uiux"}}
         native = {"source": "MODEL", "status": "DONE"}
         request = {**native, "step_index": 84, "type": "PLANNER_RESPONSE", "tool_calls": [steps, create]}
         timestamps = "Created At: 2026-11-23T10:57:46+08:00\nCompleted At: 2026-11-23T10:57:48+08:00\n" * 2
@@ -3348,7 +3354,7 @@ class TaskPoolTest(unittest.TestCase):
             target.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
         def verify():
-            antigravity_dispatch.verify_creation(parent, child, self.root, marker, "xy-uiux")
+            antigravity_dispatch.verify_creation(parent, child, self.root, marker, "xy-uiux", expected_prompt=lambda: prompt)
 
         def short_request(event):
             return {**event, "tool_calls": [
@@ -3371,6 +3377,7 @@ class TaskPoolTest(unittest.TestCase):
         write(full, focus_first, ack, focus_ack, batch_receipt)
         verify()
         for label, calls in {
+                "marker only": [steps, {**create, "args": {**create["args"], "Prompt": marker}}],
                 "different sibling tool": [{**steps, "name": "update_focus"}, create],
                 "creation first": [create, steps],
                 "multiple creations": [steps, create, create],
@@ -3399,7 +3406,11 @@ class TaskPoolTest(unittest.TestCase):
                 write(full, {**batch, "tool_calls": [steps, bad_focus, create]}, ack, focus_ack, batch_receipt)
                 with self.assertRaisesRegex(ValueError, "no matching native"):
                     verify()
-        write(full, {**request, "tool_calls": [focus, create]}, ack, receipt)
+        # App 2.36 的单焦点更新也可派发，必须有唯一相邻的成功确认。
+        focus_only = {**request, "tool_calls": [focus, create]}
+        write(full, focus_only, ack, receipt)
+        verify()
+        write(full, focus_only, {**ack, "status": "ERROR"}, receipt)
         with self.assertRaisesRegex(ValueError, "no matching native"):
             verify()
         for label, events in {

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import host_events, pool_cli, task_pool
+from lib.harness.dispatch import host_events, native_evidence, pool_cli, task_delivery, task_pool
 from lib.harness.task_graph import cli, records, task_intent
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, ManagedCreationDispatch
 from tests.harness.dispatch import test_qa_settlement as qa_fixture
@@ -64,8 +64,24 @@ class HostEventsTest(unittest.TestCase):
             args.extend(["--record", target["record"], "--task-id", target["task_id"]])
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(0, pool_cli.main([*args, *flags]), err.getvalue())
-        return json.loads(out.getvalue())
+            code = pool_cli.main([*args, *flags])
+        outcome = json.loads((err if code else out).getvalue())
+        self.assertFalse((out if code else err).getvalue())
+        proof_flags = {"--native-parent-log", "--native-call-id", "--agent-id"}
+        dispositions = {"--definitely-not-created", "--recover-invalid-startup", "--settle-terminal-startup"}
+        if (command == ["host-event", "creation"] and proof_flags.intersection(flags)
+                and dispositions.isdisjoint(flags)):
+            if outcome["status"] == "bound" and "delivery_credential" in outcome:
+                self.assertEqual(0, code)
+                self.assertEqual("read_bound_task", outcome["next_action"])
+            else:
+                self.assertNotIn("delivery_credential", outcome)
+                retry = (outcome["status"] == "waiting" and outcome["reason"] != "native_noncreation_verified"
+                         or outcome.get("reason") == "pool_scope_busy")
+                self.assertEqual((3 if retry else 2, retry), (code, outcome["retryable"]))
+        else:
+            self.assertEqual(0, code, err.getvalue())
+        return outcome
 
     def unbound(self, *, second=False):
         fixture = self.fixture(writer_fixture.WriterQAHandoffTest)
@@ -84,11 +100,40 @@ class HostEventsTest(unittest.TestCase):
     def creation_flags(self, claimed):
         return ("--claim-sha256", claimed["previous_sha256"])
 
+    def assert_bound_replay(self, fixture, bound, flags, evidence):
+        # 首次凭据只交给原实例。状态回查和带原件的重复观察都不得泄露、轮换或消费凭据。
+        credential = bound.get("delivery_credential")
+        self.assertTrue(credential)
+        expected = {key: value for key, value in bound.items() if key != "delivery_credential"}
+        current = self.call(fixture, ["host-event", "creation"], *flags)
+        self.assertNotIn("delivery_credential", current.keys())
+        self.assertEqual({k: v for k, v in expected.items() if k != "native_creation_evidence"}, current)
+
+        def replay():
+            observed = self.call(fixture, ["host-event", "creation"], *flags, *evidence)
+            self.assertNotIn("delivery_credential", observed.keys())
+            self.assertEqual({**expected, "delivery_status": "already_issued", "retryable": False,
+                              "next_action": "recheck_original_bound_delivery"}, observed)
+
+        replay()
+        agent = bound["agent_ref"]["agent_id"]
+        with self.assertRaisesRegex(ValueError, "bound delivery unavailable"):
+            task_delivery.read_task(fixture.root, fixture.pm, agent + "_wrong", None, None, credential, installed=None)
+        delivered = task_delivery.read_task(fixture.root, fixture.pm, agent, None, None, credential, installed=None)
+        self.assertEqual(("verified", bound["agent_ref"]), (delivered["status"], delivered["agent_ref"]))
+        replay()
+        self.assertEqual(bound["record_sha256"], fixture.sha)
+
+    @staticmethod
+    def fallback_name(fixture, marker):
+        slug = fixture.writer()["agent_alias"].replace("-", "_").replace(".", "_")
+        return f"{slug}_{marker}"
+
     def codex_creation(self, fixture, marker, *, role="xy-backend", refusal=None, call_id="call_fixture", terminal=True,
                        segment=None, task_name=None, message="opaque fixture"):
         suffix = f"_{segment}" if segment else ""
         path = fixture.native / f"rollout-2026-12-05T13-00-00-{fixture.owner}{suffix}.jsonl"
-        name = task_name if task_name is not None else marker
+        name = task_name if task_name is not None else self.fallback_name(fixture, marker)
         outcome = refusal if refusal is not None else json.dumps({"task_name": "/root/" + name})
         args = {"task_name": name, "fork_turns": "none", "message": message}
         if role is not None:
@@ -146,9 +191,15 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual("creation", next(row["host_event"] for row in resume["in_flight"] if row["task_id"] == "api"))
         marker = pending["dispatch_marker"]
         native_flags = self.codex_creation(fixture, marker, terminal=False)
+        with patch.object(host_events, "_creation", side_effect=BlockingIOError):
+            busy = self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
+            self.assertEqual(("pool_scope_busy", "retry_host_event"), (busy["reason"], busy["next_action"]))
         early = self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
         self.assertEqual("waiting", early["status"])
         self.assertTrue(early["active"])
+        self.assertNotIn("dispatch_marker", early)
+        self.assertEqual(early, self.call(fixture, ["host-event", "creation"], *flags, *native_flags,
+                                          "--known-fingerprint", early["fingerprint"]))
         self.codex_creation(fixture, marker)
 
         def bind():
@@ -170,13 +221,22 @@ class HostEventsTest(unittest.TestCase):
             first, duplicate = left.result(), right.result()
         self.assertEqual(1, len(writes))
         self.assertEqual(first, duplicate)
-        self.assertEqual(("bound", "/root/" + marker, fixture.sha),
+        self.assertEqual(("bound", "/root/" + self.fallback_name(fixture, marker), fixture.sha),
                          (first["status"], first["agent_ref"]["agent_id"], first["sha256"]))
         same = self.call(fixture, ["host-event", "creation"], *flags, "--known-fingerprint", first["fingerprint"])
         self.assertEqual("unchanged", same["status"])
         conflict = self.call(fixture, ["host-event", "creation"], *flags, *native_flags, "--agent-id", "/root/conflict")
         self.assertEqual("blocked", conflict["status"])
         self.assertEqual(fixture.sha, first["sha256"])
+
+        # 绑定已持久化但尚未签发。失效观察不准首签，重新核对原调用时指纹相同也应能取到首签。
+        stale = {**first, "run": {**first["run"], "claim_basis_sha256": "0" * 64}}
+        denied = task_delivery.issue_bound(fixture.root, fixture.pm, stale, installed=None)
+        self.assertEqual("blocked", denied["delivery_status"])
+        self.assertNotIn("delivery_credential", denied)
+        current = self.call(fixture, ["host-event", "creation"], *flags, *native_flags,
+                            "--known-fingerprint", first["fingerprint"])
+        self.assertTrue(current.get("delivery_credential"))
 
     def test_codex_resumed_parent_rollout_requires_its_own_metadata_and_unique_current_call(self):
         fixture = self.unbound()
@@ -221,7 +281,7 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual(before, fixture.sha)
         path.write_bytes(body)
         bound = observe()
-        self.assertEqual(("bound", "/root/" + marker), (bound["status"], bound["agent_ref"]["agent_id"]))
+        self.assertEqual(("bound", "/root/" + self.fallback_name(fixture, marker)), (bound["status"], bound["agent_ref"]["agent_id"]))
         self.assertEqual({"path": str(path), "call_id": native_flags[3], "call_sha256": records.digest(call),
                           "result_sha256": records.digest(result)}, bound["native_creation_evidence"])
         self.assertEqual(body, path.read_bytes())
@@ -365,6 +425,94 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual("complete", read(prefix)[0][0][0])
         with self.assertRaisesRegex(host_events.native.NativeResultPending, "prefix changed"):
             read(prefix.replace(b"metadata", b"tampered"))
+
+    def test_parent_scan_continues_and_rejects_cross_segment_replay_with_forged_cursor(self):
+        fixture, _, _, parent, rows, child, handshake, native_flags, flags, write = self.invalid_startup_fixture(stepwise=True)
+        write(child, handshake[:3] + handshake[-2:])
+        segments = [parent.with_name(parent.stem + f"_{uuid4()}.jsonl") for _ in range(17)]
+        for segment in segments:
+            write(segment, rows[:1])
+        before = fixture.sha
+
+        def observe():
+            return self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
+
+        extra = segments[-1]
+        write(extra, [rows[0], rows[3]])
+        self.assertIn("ambiguous", observe()["reason"])
+        write(extra, [rows[0], rows[1]])
+        self.assertIn("ambiguous", observe()["reason"])
+        self.assertEqual(before, fixture.sha)
+        write(extra, rows[:1])
+        padding = b'{"type":"event_msg","payload":{"type":"token_count"}}\n'
+        with parent.open("ab") as output:
+            output.write(padding * 15)
+        with patch.object(native_evidence, "SCAN_ROWS", 6):
+            for _ in range(5):
+                result = observe()
+                if result["status"] != "waiting":
+                    break
+                self.assertIn("checkpoint saved", result["reason"])
+                self.assertEqual(before, fixture.sha)
+            self.assertEqual("bound", result["status"], result)
+
+        # 恶意推进到文件末尾，伪造无命中偏移，并转义 JSON 字段。调用和结果仍须被发现。
+        with task_pool._index(fixture.root, fixture.pm, create=False) as (index, _):
+            folder = index.parent / "codex-parent"
+        cursor, = (p for p in folder.glob("cursor-*.json") if json.loads(p.read_bytes())["scope"]["path"] == str(extra))
+        for duplicate in (rows[1], rows[2], rows[3]):
+            line = json.dumps(duplicate).replace("function_call", r"\u0066unction_call").replace(
+                "call_id", r"\u0063all_id").replace("SubAgentActivity", r"\u0053ubAgentActivity")
+            extra.write_text(json.dumps(rows[0]) + "\n" + line + "\n")
+            edited = json.loads(cursor.read_bytes())
+            edited.update(end=extra.stat().st_size, locations=[0], sha256=records.digest(extra.read_bytes()))
+            cursor.write_text(json.dumps(edited))
+            self.assertIn("ambiguous", observe()["reason"])
+            self.assertEqual(result["record_sha256"], fixture.sha)
+        write(extra, rows[:1])
+        self.assertEqual(result, observe())
+        prefix = parent.read_bytes()
+        for body in (prefix[:-len(padding)], prefix.replace(b"token_count", b"token_other")):
+            parent.write_bytes(body)
+            self.assertEqual("blocked", observe()["status"])
+        parent.write_bytes(prefix)
+        self.assertEqual(result, observe())
+        backup = parent.with_suffix(".original")
+        parent.rename(backup)
+        parent.write_bytes(prefix)
+        self.assertEqual("blocked", observe()["status"])
+        backup.replace(parent)
+        anchor, = folder.glob("binding-*.json")
+        anchor.unlink()
+        self.assertIn("lacks its original", observe()["reason"])
+
+    def test_parent_append_during_observation_rechecks_new_calls_before_publication(self):
+        fixture, _, _, parent, rows, child, handshake, native_flags, flags, write = self.invalid_startup_fixture(stepwise=True)
+        write(child, handshake[:3] + handshake[-2:])
+        project = host_events._codex_event
+
+        def observe(extra):
+            appended = False
+
+            def append(*args):
+                nonlocal appended
+                result = project(*args)
+                if result and result["kind"] == "result" and not appended:
+                    with parent.open("a") as stream:
+                        stream.write(json.dumps(extra) + "\n")
+                    appended = True
+                return result
+
+            with patch.object(host_events, "_codex_event", side_effect=append):
+                return self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
+
+        before = fixture.sha
+        duplicate = observe(rows[3])
+        self.assertEqual("blocked", duplicate["status"], duplicate)
+        self.assertEqual(before, fixture.sha)
+        write(parent, rows)
+        normal = observe({"type": "event_msg", "payload": {"type": "token_count"}})
+        self.assertEqual("bound", normal["status"], normal)
 
     def test_tool_free_commentary_can_recover_only_after_terminal_inventory(self):
         fixture, claim, _, parent, parents, child, rows, native_flags, flags, write = self.invalid_startup_fixture(stepwise=True)
@@ -753,6 +901,130 @@ class HostEventsTest(unittest.TestCase):
             self.assertEqual("blocked", settle(expected, "--confirm-terminal-sha256", preview["confirm_sha256"])["status"])
             self.assertEqual((bound_sha, bound["agent_ref"]), (fixture.sha, fixture.writer()["agent_ref"]))
 
+    def test_extra_startup_message_requires_original_send_and_explicit_terminal_review(self):
+        fixture, claim, _, parent, parents, child, rows, native_flags, flags, write = self.invalid_startup_fixture(stepwise=True)
+        before = fixture.sha
+        original = fixture.original.read_bytes()
+        agent = parents[2]["payload"]["item"]["agent_path"]
+        name = agent.rsplit("/", 1)[-1]
+        payload = rows[2]["payload"]
+        header = payload["content"][0]["text"].replace("NEW_TASK", "MESSAGE")
+        message = {"type": "response_item", "metadata": {"client_authored": False},
+                   "payload": {**payload, "content": [{"type": "input_text", "text": header},
+                       {"type": "encrypted_content", "encrypted_content": "gAAAAABOpaqueChild"}]}}
+        configuration = {"type": "response_item", "metadata": {"client_authored": False,
+                         "harness_authored_configuration": True}, "payload": {
+                             "type": "configuration_update", "reasoning": {"effort": "xhigh"}}}
+        delivered = rows[:3] + [message, configuration] + rows[-2:]
+        ack_only = rows[:3] + rows[-2:]
+        send_id = "call_extra"
+        def send(target, call_id=send_id):
+            return {"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                    "name": "send_message", "call_id": call_id, "arguments": json.dumps({
+                        "target": target, "message": "gAAAAABOpaqueParent"})}}
+
+        activity = parents[2]["payload"]
+        interaction = {"type": "event_msg", "payload": {**activity,
+                       "item": {**activity["item"], "kind": "interacted", "id": send_id}}}
+        output = {"type": "response_item", "payload": {"type": "function_call_output",
+                  "call_id": send_id, "output": ""}}
+        chain = [send(name), interaction, output]
+        def insert(messages):
+            return parents[:4] + messages + parents[4:]
+
+        impact = fixture.scratch / "impact.json"
+        review = {"schema_version": 1, "pm_id": fixture.pm, "target": fixture.target,
+                  "claim_sha256": claim["previous_sha256"],
+                  "impact": "PM checked the original attempt, extra send and tool-free completion."}
+
+        def creation(*extra):
+            return self.call(fixture, ["host-event", "creation"], *flags, *native_flags, *extra)
+
+        def settle(*extra):
+            impact.write_text(json.dumps({**review, "child_sha256": records.digest(child.read_bytes())}))
+            return creation("--expect-sha256", before, *SLOT_FLAGS, "--settle-terminal-startup", str(impact),
+                            "--impact-sha256", records.digest(impact.read_bytes()), *extra)
+
+        def occupied():
+            self.assertEqual(original, fixture.original.read_bytes())
+            self.assertEqual(claim, task_pool.claim_receipt(fixture.root, fixture.pm, fixture.target))
+            self.assertNotIn("agent_ref", fixture.writer())
+
+        # 子端有额外消息时不得绑定。即便父端发送和子端完成竞态导致未落地，也不能自动放行。
+        for child_rows, parent_rows in ((delivered, parents), (delivered, insert(chain)), (ack_only, insert(chain))):
+            write(child, child_rows)
+            write(parent, parent_rows)
+            denied = creation()
+            self.assertEqual(("blocked", "review_terminal_startup"), (denied["status"], denied["next_action"]), denied)
+            self.assertIn("MESSAGE", denied["reason"])
+            self.assertEqual("blocked", creation("--recover-invalid-startup", "--expect-sha256", before,
+                                                 *SLOT_FLAGS)["status"])
+            occupied()
+
+        # 父请求已完整结束，子端未收到补发时，人工复核仍需精确 ACK 与零工具。
+        raced = settle()
+        self.assertEqual("review_ready", raced["status"], raced)
+        self.assertIsNone(raced["startup_recovery_evidence"]["terminal"]["send_message"]["child_message_sha256"])
+        occupied()
+        write(child, delivered)
+        bad_interaction = {"type": "event_msg", "payload": {**interaction["payload"], "item": {
+            **interaction["payload"]["item"], "agent_thread_id": str(uuid4())}}}
+        other_interaction = {"type": "event_msg", "payload": {**bad_interaction["payload"], "item": {
+            **bad_interaction["payload"]["item"], "agent_path": "/root/other"}}}
+        failed = {"type": "response_item", "payload": {**output["payload"], "output": "failed"}}
+        for case, parent_rows in (
+            ("orphan child delivery", parents),
+            ("orphan activity", insert([interaction])),
+            ("wrong target", insert([send("another"), interaction, output])),
+            ("wrong call", insert([send(name, "call_other"), interaction, output])),
+            ("wrong child thread", insert([send(name), bad_interaction, output])),
+            ("duplicate interaction", insert([send(name), interaction, interaction, output])),
+            ("same send also targets a sibling", insert(chain + [other_interaction])),
+            ("missing result", insert(chain[:2])),
+            ("unsuccessful send", insert(chain[:2] + [failed])),
+            ("result before interaction", insert([send(name), output, interaction])),
+            ("duplicate result", insert(chain + [output])),
+            ("duplicate send", insert(chain * 2)),
+            ("later short target", insert(chain) + [send(name, "call_later")]),
+            ("later absolute target", insert(chain) + [send(agent, "call_later")]),
+        ):
+            with self.subTest(case=case):
+                write(parent, parent_rows)
+                self.assertEqual("blocked", settle()["status"])
+                occupied()
+        write(parent, insert(chain))
+        wrong_sender = {**message, "payload": {**message["payload"], "author": "/root/other"}}
+        for body in (rows[:3] + [wrong_sender] + rows[-2:], rows[:3] + [message, message] + rows[-2:],
+                     rows[:3] + [message] + rows[3:], ack_only + [message], rows[:2] + [message] + rows[2:3] + rows[-2:]):
+            write(child, body)
+            self.assertEqual("blocked", settle()["status"])
+            occupied()
+        write(child, delivered)
+        self.assertEqual("blocked", settle("--confirm-terminal-sha256", raced["confirm_sha256"])["status"])
+        other_interaction["payload"]["item"]["id"] = "call_sibling"
+        write(parent, insert(chain + [other_interaction]))
+        preview = settle()
+        self.assertEqual("review_ready", preview["status"], preview)
+        proof = preview["startup_recovery_evidence"]["terminal"]["send_message"]
+        self.assertEqual(send_id, proof["call_id"])
+        self.assertEqual(records.digest((json.dumps(message) + "\n").encode()), proof["child_message_sha256"])
+        self.assertNotIn("OpaqueParent", json.dumps(preview))
+        confirm = ("--confirm-terminal-sha256", preview["confirm_sha256"])
+        # 短名与绝对路径分别可证，但原始调用字节改变后不能复用预览。
+        write(parent, insert([send(agent), interaction, output]))
+        self.assertEqual("review_ready", settle()["status"])
+        self.assertEqual("blocked", settle(*confirm)["status"])
+        occupied()
+        write(parent, insert(chain))
+        result = settle(*confirm)
+        self.assertEqual(("released", "WITHDRAWN", False), (result["status"], result["state"], result["active"]), result)
+        self.assertEqual(result, settle(*confirm))
+        self.assertFalse(fixture.load()["active_paths"])
+        self.assertEqual([{"claim_sha256": claim["previous_sha256"], "evidence_sha256": preview["confirm_sha256"]}],
+                         task_intent.startup_recovery_history(fixture.writer()))
+        readback = self.call(fixture, ["host-event", "creation"], *flags)
+        self.assertEqual(("released", "inspect_original"), (readback["status"], readback["next_action"]))
+
     def test_invalid_startup_recovery_rejects_current_bound_claim_even_with_terminal_evidence(self):
         fixture, claim, _, parent, rows, _, _, native_flags, flags, _ = self.invalid_startup_fixture()
         agent = rows[2]["payload"]["item"]["agent_path"]
@@ -871,7 +1143,8 @@ class HostEventsTest(unittest.TestCase):
                                            message="gAAAAABFixtureCiphertext")
         bare = self.call(fixture, ["host-event", "creation"], *self.creation_flags(second),
                          "--agent-id", "/root/" + name, target=other)
-        self.assertEqual(("waiting", True), (bare["status"], bare["active"]))
+        self.assertEqual(("blocked", False), (bare["status"], bare["retryable"]))
+        self.assertIn("parent log and its call ID", bare["reason"])
         wrong_task = self.call(fixture, ["host-event", "creation"], *self.creation_flags(second), *native_flags, target=other)
         self.assertEqual("blocked", wrong_task["status"], wrong_task)
         self.assertIn("claim marker", wrong_task["reason"])
@@ -912,6 +1185,7 @@ class HostEventsTest(unittest.TestCase):
             ({"task_name": name[:-1]}, "claim marker"),
             ({"task_name": name + "_other"}, "claim marker"),
             ({"task_name": f"unissued_{marker}"}, "dispatch name"),
+            ({"task_name": marker}, "dispatch name"),
             ({"fork_turns": "all"}, "fresh role"),
         ):
             with self.subTest(edits=edits):
@@ -975,10 +1249,21 @@ class HostEventsTest(unittest.TestCase):
         self.assertNotEqual("bound", observe()["status"])
         self.assertEqual(before, fixture.sha)
         segment.unlink()
+        parent_segment = path.with_name(f"rollout-2026-12-05T14-00-00-{fixture.owner}_{uuid4()}.jsonl")
+        contact = {"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                   "name": "send_message", "call_id": "call_contact", "arguments": json.dumps({
+                       "target": name, "message": "gAAAAABOpaque"})}}
+        parent_segment.write_text(meta + json.dumps(contact) + "\n")
+        self.assertIn("extra MESSAGE", observe()["reason"])
+        self.assertEqual(before, fixture.sha)
+        parent_segment.write_text(meta + json.dumps(contact).replace(name, "another_child") + "\n")
         bound = observe()
         self.assertEqual(("bound", "/root/" + name), (bound["status"], bound["agent_ref"]["agent_id"]))
         followup = {"type": "event_msg", "payload": {"type": "task_started", "turn_id": str(uuid4())}}
-        child.write_text("".join(original) + json.dumps(followup) + "\n")
+        tool = {"type": "response_item", "payload": {"type": "function_call", "call_id": "call_after_binding"}}
+        with parent_segment.open("a") as stream:
+            stream.write(json.dumps(contact) + "\n")
+        child.write_text("".join(original) + json.dumps(followup) + "\n" + json.dumps(tool) + "\n")
         self.assertEqual(bound, observe())
 
     def test_startup_uses_registered_worktree_for_child_and_project_for_parent(self):
@@ -1103,7 +1388,7 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual(str(child), startup["source"])
         self.assertEqual(activity["payload"]["item"]["agent_thread_id"], startup["thread_id"])
         self.assertEqual(records.digest(activity_line.encode()), startup["activity_sha256"])
-        self.assertEqual(bound, self.call(fixture, ["host-event", "creation"], *flags, *native_flags))
+        self.assert_bound_replay(fixture, bound, flags, native_flags)
 
     def test_codex_startup_accepts_only_one_native_reasoning_update_before_the_first_answer(self):
         fixture = self.unbound()
@@ -1160,7 +1445,7 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual("bound", bound["status"], bound)
         self.assertEqual({"effort": "xhigh", "sha256": records.digest(update.encode())},
                          bound["native_creation_evidence"]["startup"]["configuration_update"])
-        self.assertEqual(bound, self.call(fixture, ["host-event", "creation"], *flags, *native_flags))
+        self.assert_bound_replay(fixture, bound, flags, native_flags)
 
     def test_codex_startup_accepts_only_the_original_parent_app_result_before_the_first_turn(self):
         for method, segment in (("create_thread", None),
@@ -1254,7 +1539,22 @@ class HostEventsTest(unittest.TestCase):
                 self.assertEqual([{"path": str(receipt_source), "sha256": records.digest(parent_line.encode())}],
                                  bound["native_creation_evidence"]["startup"]["inherited_app_evidence"])
 
-    def test_retained_protocol_requires_startup_for_current_bare_marker_and_native_release(self):
+    def test_packaged_host_rejects_unmarked_binding_and_release_without_mutating_the_claim(self):
+        fixture = self.unbound()
+        claim = self.claim(fixture, register=True)
+        self.assertNotIn("native_creation_host", fixture.writer())
+        before = fixture.original.read_bytes()
+        policy = ManagedCreationDispatch("codex")
+        with self.assertRaisesRegex(ValueError, "original native host"):
+            task_pool.bind(fixture.root, fixture.pm, claim, {"host": "codex", "agent_id": fixture.agent}, policy=policy)
+        with self.assertRaisesRegex(ValueError, "original native host"):
+            task_pool.operate(fixture.root, fixture.pm, "release", CAPACITY, receipt=claim,
+                              outcome="definitely_not_created", policy=policy)
+        with self.assertRaisesRegex(ValueError, "acknowledgment protocol"):
+            policy.require_current_claim({"native_creation_host": "codex"}, claim)
+        self.assertEqual(before, fixture.original.read_bytes())
+
+    def test_current_fallback_requires_startup_and_native_release(self):
         fixture = self.unbound()
 
         task_pool.register(fixture.root, fixture.pm, str(fixture.original), fixture.sha, None)
@@ -1279,10 +1579,10 @@ class HostEventsTest(unittest.TestCase):
         parent = Path(native_flags[1])
         rows = parent.read_text().splitlines(keepends=True)
         _, activity = codex_startup_fixture(fixture.native, owner=fixture.owner, workspace=fixture.root,
-            agent="/root/" + marker, acknowledgment=launch["startup_acknowledgment"], role="xy-backend")
+            agent="/root/" + self.fallback_name(fixture, marker), acknowledgment=launch["startup_acknowledgment"], role="xy-backend")
         parent.write_text(rows[0] + rows[1] + json.dumps(activity) + "\n" + rows[2])
         bound = self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
-        self.assertEqual(("bound", "/root/" + marker), (bound["status"], bound["agent_ref"]["agent_id"]))
+        self.assertEqual(("bound", "/root/" + self.fallback_name(fixture, marker)), (bound["status"], bound["agent_ref"]["agent_id"]))
 
     def test_packaged_recover_keeps_unproven_claim_occupied(self):
         def invoke(fixture, command, *flags, code=0):
@@ -1446,7 +1746,7 @@ class HostEventsTest(unittest.TestCase):
             write_rows(call, result)
             bound = self.call(fixture, ["host-event", "creation"], *flags, *evidence)
             self.assertEqual(("bound", fixture.agent), (bound["status"], bound["agent_ref"]["agent_id"]))
-            self.assertEqual(bound, self.call(fixture, ["host-event", "creation"], *flags, *evidence))
+            self.assert_bound_replay(fixture, bound, flags, evidence)
 
     def claude_conflict(self, fixture, first, second):
         basic = {"cwd": str(fixture.root), "session_id": fixture.owner}

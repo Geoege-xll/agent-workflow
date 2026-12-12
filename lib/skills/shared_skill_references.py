@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 from lib.documents.prototype_templates import resolve_resources
 from lib.runtime.platform_fs import user_storage_root
 from lib.skills.selected_skills import IMPECCABLE_ROOT, SHARED_IMPECCABLE_REFERENCE, VENDOR, locked_file, read_regular
@@ -15,11 +16,10 @@ from lib.skills.selected_skills import IMPECCABLE_ROOT, SHARED_IMPECCABLE_REFERE
 def resolve(root: Path, item: dict, *, provision: bool, verify_source: Callable[[str, str], None] | None,
             home: Path | None = None) -> tuple[dict, bytes]:
     """只发布固定参考及其许可证和来源，无宿主可执行权。缺整组时返回包内原字节。"""
-    version_path = "product/PLUGIN_VERSION"
-    version_body = read_regular(root, version_path, max_bytes=128)
+    version_body = read_regular(root, VERSION_SOURCE, max_bytes=128)
     if verify_source is not None:
-        verify_source(version_path, hashlib.sha256(version_body).hexdigest())
-    version = version_body.decode("ascii").strip()
+        verify_source(VERSION_SOURCE, hashlib.sha256(version_body).hexdigest())
+    version = version_from_bytes(version_body)
 
     relative = f"{IMPECCABLE_ROOT}/{SHARED_IMPECCABLE_REFERENCE}"
     source_path = f"{VENDOR}/impeccable/{relative}"

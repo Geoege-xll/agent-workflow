@@ -68,8 +68,6 @@ def parser():
         sub.add_argument("--preparation-source", type=Path, default=None, help="显式绑定当前插件的物理准备来源；省略时不提供准备能力")
         if command in {"console", "open"}:
             sub.add_argument("--no-browser", action="store_true")
-        elif command == "rebind":
-            sub.add_argument("--confirm", metavar="预览摘要", help="确认应用同一来源、项目及文件快照的重绑预览")
         elif command == "serve":
             sub.add_argument("--port", type=int, default=0)
             sub.add_argument("--idle-timeout", type=int, default=1800)
@@ -94,8 +92,7 @@ def main(argv=None):
         from .commands import execute
         result, exit_code = execute(args.command, args.data_dir or default_data_dir(), args.host,
                                     args.project, home=args.home, preparation_source=args.preparation_source,
-                                    no_browser=getattr(args, "no_browser", False),
-                                    confirm=getattr(args, "confirm", None))
+                                    no_browser=getattr(args, "no_browser", False))
         print(json.dumps(result, ensure_ascii=False), flush=True)
         return exit_code
     try:

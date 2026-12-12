@@ -71,23 +71,18 @@ the prototype tree, adding approval or independent prototype QA. Existing HTML r
 
 ### Execution and acceptance
 
-For successful `read_only`/`evidence` delivery, apply WORKFLOW's `Result-task settlement` using the existing
-record `update` exclusive `settle` operation in [runtime records](runtime-records.md#result-task-settlement).
-Accept current-scope results and native completion first, then atomically record RESULT_VERIFIED/evidence
-and optional retirement. Never leave accepted completed result tasks RUNNING merely because close is absent.
-Unknown/running/old-scope results retain occupancy. After valid settlement, reassess waiting independent
-audit streams against actual native capacity and claim the next eligible stream when a slot is available.
-This adds no build or implementation QA to standalone audits and does not change the Writer/QA loop below.
-
-The graph, qa-ready and mandatory QA steps below apply to Full. Light uses only actually applicable
-verification, handoff and audit branches. Both levels follow WORKFLOW's `agent-instance-lifecycle` for
-instance identity, context and closure boundaries, without a separate pool.
+For `read_only` or `evidence`, the original PM verifies native completion and current results
+with [settle-result](runtime-records.md#result-task-settlement). Record accepted results promptly.
+Unknown or stale results retain occupancy. RESULT_VERIFIED releases workflow locks independently
+of native closure. Recheck actual capacity for pending audits. Keep this separate from implementation.
 
 1. Follow WORKFLOW's `continuous-pm-intake` from the first dispatch. Use the PM's [task pool](dispatch.md#continuous-intake-dispatch)
    to register and claim the current authorized original before native creation, then bind the returned ID
    with the claim receipt. Include every independent task, even when it is the only candidate. Keep original Task.state, each request's
    approvals, current plugin/source execution authority and QA. Unbound claims occupy resources but prove
-   no native start; bind the actual ID after confirmed creation. Release only definite non-creation and
+   no native start. On Codex and Claude Code the first turn is acknowledgment-only with zero tools.
+   Verify binding and first issuance for the actual ID, then resume that instance through
+   [private task-read](dispatch.md#deliver-current-task-pack). Release only definite non-creation and
    retain/verify unknown outcomes before redispatch. Resource delay adds no semantic dependency and does
    not resume paused work. Establish successful snapshot validation, then run `task_graph_cli.py ready`. Reuse a successful
    `update` result for the same bytes; otherwise run `validate` first. Dispatch every returned task
@@ -112,9 +107,9 @@ instance identity, context and closure boundaries, without a separate pool.
    every implementer to whole-repository tests. Return to PM early without progress; original self-repair
    limits do not reset or stack. Reuse configuration, environments, data and caches, and govern ownership/
    closeout of actual new resources under that policy and built-in `eng-common-030`, without new resource rules here.
-4. For a registered implementation Writer, use [the shared Writer-to-QA handoff](runtime-records.md#writer-to-qa-readiness)
-   when the current native result and verification evidence arrive. It records the build through the
-   original update and checks the applicable QA checkpoint. `qa-ready` remains the existing Full
+4. Verify the bound Writer's original native result, current revision, actual paths and engineering
+   evidence before [Writer-to-QA handoff](runtime-records.md#writer-to-qa-readiness). Record each eligible
+   result promptly. PM checks cannot replace Writer evidence or independent QA. `qa-ready` is the Full
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
    single integrated read-only `xy-qa` Reviewer under the existing rules.
@@ -151,12 +146,10 @@ instance identity, context and closure boundaries, without a separate pool.
    An unavailable required Skill blocks PASS; missing optional coverage remains explicit.
    Freeze each root or nested repository as an explicit base/head range, changed-path list, and
    SHA-256 diff fingerprint. For non-isolated ordinary Full, PM records that scope with
-   [`freeze_qa_scope`](runtime-records.md#full-qa-acceptance) before exporting the Reviewer pack.
-   The saved final handoff contains that complete scope. Run
-   `qa_handoff_cli.py validate --summary --input RESULT --task-pack CURRENT_QA_PACK` to validate the
-   full file and return its audit result and original location. Use the command's exit status and
-   summary for the PM handoff; open the actual findings, paths, rules and evidence needed to
-   substantiate the decision. Exit 0 means valid format and binding, including valid FAIL.
+   [`freeze_qa_scope`](runtime-records.md#full-qa-acceptance) before delivering the Reviewer pack.
+   Validate the complete scope and formal handoff. For explicit-file verification use
+   `qa_handoff_cli.py validate --summary --input RESULT --task-pack CURRENT_QA_PACK`.
+   Exit 0 covers binding and format, including valid FAIL. The PM checks actual evidence and findings.
    For managed settlement, use the prescribed verdict and byte-SHA lines in the same Reviewer's
    actual native final response and keep its exact formal handoff available to the PM.
    In the existing handoff, the PM retains the Reviewer's [verified evidence and open items for each batch](../../xy-qa-review/references/inputs.md#gather-evidence-in-batches). Where the same authorized invocation supports structured results, use [native extraction](../../xy-qa-review/references/inputs.md#native-structured-handoff). If an ordinary background Reviewer can hand off only by message, verify the original instance and final verdict, then [construct the fixed receipt](../../xy-qa-review/references/inputs.md#fixed-receipt-construction) to produce a candidate file. The PM can accept PASS only after verifying actual execution, evidence and the final verdict.

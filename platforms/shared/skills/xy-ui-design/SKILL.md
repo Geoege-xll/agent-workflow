@@ -37,6 +37,7 @@ Production implementation takes its scope from the current Writer pack. QA deriv
 - For baselines, colors and tokens, platform constraints, typography or accessibility, locate relevant headings or IDs in the [foundation rules](references/foundations-rules.md).
 - For component reuse, dialogs, segmented controls, state feedback or responsive layout, locate applicable [component and interaction rules](references/components-rules.md).
 - For cross-page consistency, content hierarchy or recovery from interruption, locate the relevant baseline, visual or component sections in [design quality](references/design-quality.md). Trace actual changes to states, call sites and project design authority. Examples do not limit applicable rules.
+- For a specific question left open by these sources, consult the shared [design guidance](../xy-workflow/references/skill-selection.md#impeccable-design-guidance) or [query one topic](../xy-workflow/references/skill-selection.md#design-topic-query) as needed. Keep implementation and review within the current approved design authority.
 
 <!-- workflow-contract: references/foundations-rules.md -->
 <!-- workflow-contract: references/components-rules.md -->
@@ -44,7 +45,7 @@ Production implementation takes its scope from the current Writer pack. QA deriv
 
 ## Design Agent authoring and delivery
 
-`xy-uiux` reads the design analysis, refinement, self-check and delivery clauses in design quality for the authorized mode. When additional design methods are needed, select Impeccable under the [shared Skill selection policy](../xy-workflow/references/skill-selection.md). If a specific chart, form accessibility, typography, color or style question remains, [query one topic](../xy-workflow/references/skill-selection.md#design-topic-query) as needed. Combine applicable foundation and component rules, actual links from the project index and analysis of relevant pages. Prioritize approved requirements and project rules and check actual values and mappings when needed.
+`xy-uiux` reads the design analysis, refinement, self-check and delivery clauses in design quality for the authorized mode. Follow [design method selection for xy-uiux](../xy-workflow/references/skill-selection.md#design-method-selection-for-xy-uiux) for the assessed task, and include any design guidance used in the existing handoff. Combine applicable foundation and component rules, actual links from the project index and analysis of relevant pages. Prioritize approved requirements and project rules and check actual values and mappings when needed.
 
 Use the [prototype canvas](references/prototype-canvas.md) to organize prototype pages and verify concrete pages under the [static verification contract](../xy-prototype-verify/SKILL.md). Antigravity delivers concrete HTML directly. Codex and Claude Code prepare a managed delivery entry under the [feedback consumption contract](references/prototype-feedback.md). Do not generate, save, attach, or present screenshots. Do not automate prototype browser operations by default. Apply only the existing verification contract’s exceptions for an explicit user request or diagnosis of a specific failure.
 

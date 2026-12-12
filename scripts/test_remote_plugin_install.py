@@ -29,9 +29,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "packaging"))
 from build_candidates import validate_component_metadata
 from git_tree_reader import tree_blobs
-from publish_plugin_sources import expected_artifacts, native_binding, validate_published_component
+from publish_plugin_sources import native_binding, validate_published_component
 from product.command_identity import load_identity
-from product.release_channels import CHANNELS, validate_channel, version_channel
+from product.release_channels import (
+    CHANNELS, VERSION_SOURCE, distribution_branch, validate_channel, version_channel, version_from_bytes,
+)
 IDENTITY = load_identity(ROOT)
 MARKETPLACE = IDENTITY["marketplaces"]["stable"]
 PLUGIN = IDENTITY["plugin_name"]
@@ -107,24 +109,18 @@ def plugin_row(host, payload, channel="stable"):
 def validate_distribution(record, host, expected_revision, expected_version, channel=None):
     """安装前先拒绝错误宿主、来源和版本，避免先安装再发现分发记录不属于本次验收。"""
     channel = version_channel(expected_version) if channel is None else validate_channel(expected_version, channel)
-    branch = "refs/heads/plugins-" + host + "-" + channel
+    branch = "refs/heads/" + distribution_branch(host, channel)
     if (record["schema_version"] != 1 or record["managed_by"] != "agent-workflow-plugin-source-v1"
             or record["repository"] != REPOSITORY or record["host"] != host
             or record["channel"] != channel or record["ref"] != branch
             or record["source_revision"] != expected_revision or record["version"] != expected_version):
         raise ValueError("Git 分发记录与本次来源/版本/宿主不一致")
-    # 独立组件有自己的版本。先从唯一 Native ZIP 名称解析并核实渠道，再按
-    # 发布器的同一合同列出三个宿主各自的主包及 local-source，校验精确路径集合。
-    native_version, _ = native_binding(record)
-    expected = expected_artifacts({"workflow": expected_version, "native-config": native_version})
-    hashes = record["artifacts_sha256"]
+    native_binding(record)
     primary = "workflow/" + IDENTITY["artifact_prefix"] + "-" + host + "-" + expected_version + ".zip"
     if (not re.fullmatch(r"[0-9a-f]{64}", record["candidate_sha256"])
             or not re.fullmatch(r"[0-9a-f]{64}", record["source_tree_sha256"])
-            or set(hashes) != set(expected)
-            or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in hashes.values())
-            or record["plugin_zip_sha256"] != hashes.get(primary)):
-        raise ValueError("Git 分发记录缺少七候选摘要或宿主主 ZIP 摘要绑定")
+            or record["plugin_zip_sha256"] != record["artifacts_sha256"][primary]):
+        raise ValueError("Git 分发记录缺少来源、候选或宿主主 ZIP 摘要绑定")
 
 
 class FileClosureMismatch(ValueError):
@@ -172,7 +168,7 @@ def verified_git_metadata(root, host, distribution_commit, channel="alpha"):
     branch = command(["git", "symbolic-ref", "--short", "HEAD"], root)
     origin = command(["git", "remote", "get-url", "origin"], root)
     if (Path(git_root).resolve() != root or Path(git_dir).resolve() != metadata
-            or head != distribution_commit or branch != "plugins-antigravity-" + channel
+            or head != distribution_commit or branch != distribution_branch("antigravity", channel)
             or origin not in {REMOTE, REMOTE.removesuffix(".git")}):
         raise ValueError("AGY 缓存 Git 工作树/HEAD/分支/origin 与本次官方分发身份不一致")
     names = {path.relative_to(root).as_posix() for path in entries if path.is_file()}
@@ -186,8 +182,9 @@ def verify_git_tree(reference, commit, record, host):
     expected = {**record["files"], "distribution.json": {"mode": "100644"}}
     prefix = "" if host == "antigravity" else "plugins/" + PLUGIN + "/"
     descriptor_name = prefix + "plugins/maintenance/component.json"
-    if descriptor_name not in record["files"]:
-        raise ValueError("远程 Git 分发缺少插件绑定的组件描述")
+    version_name = prefix + VERSION_SOURCE
+    if descriptor_name not in record["files"] or version_name not in record["files"]:
+        raise ValueError("远程 Git 分发缺少版本源或插件绑定的组件描述")
     seen = set()
     with tree_blobs(reference, commit) as entries:
         for name, mode, body in entries:
@@ -200,9 +197,10 @@ def verify_git_tree(reference, commit, record, host):
                 continue
             if hashlib.sha256(body).hexdigest() != expected[name]["sha256"]:
                 raise ValueError("远程 Git 文件摘要与分发记录不一致：" + host + "/" + name)
+            if name == version_name and version_from_bytes(body) != record["version"]:
+                raise ValueError("远程 Git 分发版本源与发布记录不一致")
             if name == descriptor_name:
-                # 用实际 Git 中已校验的描述交叉核对独立版本。保留历史 alpha
-                # 尚未冻结的空摘要；一旦具有冻结摘要，就必须对应同一候选 ZIP。
+                # 用真实 Git 文件将组件描述和分发记录中的统一版本、ZIP 摘要交叉核对。
                 native_version, native_hash = native_binding(record)
                 name = f"native-agent-config-{native_version}.zip"
                 binding = validate_component_metadata(body, name, native_version, native_hash)
@@ -270,7 +268,7 @@ def smoke(vendor, output, channel="stable"):
     output = output.absolute()
     if not vendor.is_relative_to(runner_temp) or not output.is_relative_to(runner_temp):
         raise ValueError("官方客户端与证据必须位于本次 runner 临时目录")
-    version = (ROOT / "product/PLUGIN_VERSION").read_text().strip()
+    version = version_from_bytes((ROOT / VERSION_SOURCE).read_bytes())
     validate_channel(version, channel)
     marketplace = IDENTITY["marketplaces"][channel]
     revision = os.environ["GITHUB_SHA"]
@@ -299,7 +297,8 @@ def smoke(vendor, output, channel="stable"):
             reference = work / host
             reference.mkdir()
             command(["git", "init", "--quiet", reference], work)
-            branch = "refs/heads/plugins-" + host + "-" + channel
+            short_branch = distribution_branch(host, channel)
+            branch = "refs/heads/" + short_branch
             command(["git", "fetch", "--quiet", "--depth=1", REMOTE, branch], reference)
             commit = command(["git", "rev-parse", "FETCH_HEAD"], reference)
             record_body = command(["git", "show", commit + ":distribution.json"], reference)
@@ -323,17 +322,17 @@ def smoke(vendor, output, channel="stable"):
             verify_git_tree(reference, commit, record, host)
             evidence["progress"]["stage"] = "official_git_installation"
             if host in {"codex", "claude"}:
-                source = REMOTE if host == "codex" else REMOTE + "#plugins-claude-" + channel
+                source = REMOTE if host == "codex" else REMOTE + "#" + short_branch
                 arguments = [client, "plugin", "marketplace", "add", source]
                 if host == "codex":
-                    arguments.extend(["--ref", "plugins-codex-" + channel])
+                    arguments.extend(["--ref", short_branch])
                 command(arguments + ["--json"], work, as_json=True)
                 install = [client, "plugin", "add" if host == "codex" else "install", PLUGIN + "@" + marketplace]
                 if host == "claude":
                     install.extend(["--scope", "user"])
                 result = command(install + ["--json"], work, as_json=True)
             else:
-                command([client, "plugin", "install", "https://github.com/" + REPOSITORY + "/tree/plugins-antigravity-" + channel], work)
+                command([client, "plugin", "install", "https://github.com/" + REPOSITORY + "/tree/" + short_branch], work)
                 command([client, "plugin", "enable", PLUGIN], work)
             evidence["progress"]["stage"] = "native_list_discovery"
             after = command([client, "plugin", "list", "--json"], work, as_json=True)

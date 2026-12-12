@@ -18,7 +18,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 from product.command_identity import load_identity
-from product.release_channels import compare_versions, validate_channel, version_channel
+from product.release_channels import compare_versions, validate_channel, version_channel, version_from_bytes
 
 
 def load(name, path):
@@ -47,7 +47,7 @@ class ConfigDistributionTest(unittest.TestCase):
         self.assertEqual(report["release_status"], "unpublished")
         # 真实独立包必须跟随唯一版本源，不能让旧发行号把正确的新版本构建误判
         # 为失败；渠道仍由现有严格合同推导，不从待验证的 report 自证期望值。
-        version = (ROOT / "native_config/VERSION").read_text(encoding="ascii").strip()
+        version = (ROOT / "product/PLUGIN_VERSION").read_text(encoding="ascii").strip()
         self.assertEqual((report["version"], report["channel"]), (version, version_channel(version)))
         self.assertEqual(report["artifact"]["url"], "")
         self.assertEqual(report["artifact"]["sha256"], hashlib.sha256(self.artifact.read_bytes()).hexdigest())
@@ -76,6 +76,12 @@ class ConfigDistributionTest(unittest.TestCase):
                 distribution.assemble(self.artifact, url=url)
 
     def test_unique_release_contract_strictly_matches_versions_channels_and_order(self):
+        for version in ("0.3.18", "0.3.18-alpha.1"):
+            self.assertEqual(version, version_from_bytes((version + "\n").encode("ascii")))
+        for body in (b"0.3.18", b"0.3.18\n\n", b"0.3.18\r\n", b" 0.3.18\n", b"0.3.18 \n", b"\xff\n",
+                     b"1" * 100 + b".0.0\n", b"03.0.0\n", b"0.3.18-alpha.0\n"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                version_from_bytes(body)
         self.assertEqual("stable", version_channel("3.0.1"))
         self.assertEqual("alpha", version_channel("3.0.0-alpha.9"))
         for value in ("03.0.1", "3.00.1", "3.0.01", "3.0.1-alpha.0", "3.0.1-alpha.01",
@@ -94,12 +100,13 @@ class ConfigDistributionTest(unittest.TestCase):
     def test_stable_identity_is_pinned_without_inventing_legacy_market_or_aliases(self):
         identity = load_identity(ROOT)
         self.assertEqual("xy-workflow", identity["marketplaces"]["stable"])
-        self.assertEqual({"alpha", "local"}, set(identity["legacy_marketplaces"]))
+        self.assertNotIn("legacy_marketplaces", identity)
+        self.assertNotIn("legacy_plugin_name", identity)
         isolated = self.base / "identity-fixture"
         (isolated / "product").mkdir(parents=True)
         for mutate in (lambda item: item["marketplaces"].update(stable="unapproved"),
                        lambda item: item["marketplaces"].update(beta="xy-workflow-beta"),
-                       lambda item: item["legacy_marketplaces"].update(stable="agent-workflow"),
+                       lambda item: item.update(legacy_marketplaces={"stable": "agent-workflow"}),
                        lambda item: item["skill_aliases"].update({"xy-config": "other"})):
             value = json.loads((ROOT / "product/command_identity.json").read_bytes())
             mutate(value)

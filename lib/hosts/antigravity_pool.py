@@ -12,7 +12,7 @@ from lib.harness.dispatch.continuation import active
 from lib.harness.settlement.closeout import evidence_path, verify_evidence
 from lib.hosts import antigravity_dispatch as native, antigravity_progress as progress
 from lib.hosts.antigravity_dispatch import (
-    AntigravityDispatch, dispatch_marker, initial_prompt, parent_id, publish_reference, validate_child_id,
+    AntigravityDispatch, dispatch_marker, parent_id, publish_reference, validate_child_id,
 )
 from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
 from lib.hosts.dispatch_contract import AGY_NATIVE_HANDOFF_PROMPT, AGY_TASK_PACK_REFERENCE
@@ -38,25 +38,18 @@ def handoff(root: Path, pm_id: str, receipt: dict) -> dict:
         marker = dispatch_marker(root, target, task["claim_basis_sha256"], claim)
         if receipt.get("dispatch_marker") != marker:
             raise TaskGraphError("AGY handoff requires the original dispatch marker")
-        uses_reference = claim.get("prompt_format") == AGY_TASK_PACK_REFERENCE
-        if uses_reference:
-            workspace = dispatch.execution_root(snap.source, task, root)
-            prompt = publish_reference(root, workspace, target, snap.source, task, marker)
-        else:
-            prompt = initial_prompt(root, target, marker)
+        workspace = dispatch.execution_root(snap.source, task, root)
+        prompt = publish_reference(root, workspace, target, snap.source, task, marker)
         if records.digest(records.read_record(Path(path))) != snap.descriptor["sha256"]:
             raise TaskGraphError("record changed during AGY handoff")
         result = {"target": target, "role": task["role"], "prompt": prompt,
                   "sha256": snap.descriptor["sha256"]}
-        if uses_reference:
-            result["native_prompt"] = AGY_NATIVE_HANDOFF_PROMPT
+        result["native_prompt"] = AGY_NATIVE_HANDOFF_PROMPT
         return result
 
 
 def _verified_writer_receipt(root: Path, original: Path, parent: str, task: dict, source: str, evidence: str) -> str:
-    if _native_writer_result(root, original, parent, task, source, legacy=not evidence.startswith("@")) is None:
-        # Preserve the attestation contract for Writers started by an older candidate.
-        return evidence
+    _native_writer_result(root, original, parent, task, source)
     path = Path(evidence[1:]) if evidence.startswith("@") else Path()
     slot = ANTIGRAVITY_HANDOFF.current_base(root) / validated_scratch_slot(task["request_id"])
     if not path.is_relative_to(slot) or ".." in path.parts:
@@ -90,15 +83,13 @@ def _verified_writer_receipt(root: Path, original: Path, parent: str, task: dict
     return f"{summary} | Verification: {path} SHA-256 {records.digest(body)}"
 
 
-def _native_inbox_result(root, original, parent, task, source, *, legacy=False, current_review=False):
+def _native_inbox_result(root, original, parent, task, source, *, current_review=False):
     from lib.delivery.writer_native_receipts import NativeResultPending
 
     agent = task["agent_ref"]["agent_id"]
     starts = [(brain, message[1]) for brain in native._brain_roots()
               if (message := native.first_native_message(brain / agent)) and message[0] == parent
               and native.bound_start_project(message[1]) in (".", str(root))]
-    if not starts and legacy:
-        return None
     if not starts:
         raise NativeResultPending("await the bound child's native startup transcript")
     if len(starts) != 1:
@@ -130,9 +121,9 @@ def _native_inbox_result(root, original, parent, task, source, *, legacy=False, 
     return result[1]
 
 
-def _native_writer_result(root, original, parent, task, source, *, legacy=False):
-    result = _native_inbox_result(root, original, parent, task, source, legacy=legacy)
-    if result is not None and result.partition("\n")[0].rstrip() != "## Build-verify":
+def _native_writer_result(root, original, parent, task, source):
+    result = _native_inbox_result(root, original, parent, task, source)
+    if result.partition("\n")[0].rstrip() != "## Build-verify":
         raise TaskGraphError("Writer completion requires the current native result from this bound child")
     return result
 

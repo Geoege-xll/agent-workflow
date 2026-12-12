@@ -19,11 +19,11 @@ SMOKE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SMOKE)
 
 
-def sample_hashes(plugin_version, native_version):
-    """使用三宿主共享的七包路径；两种产品分别指定版本，摘要只是离线合同样本。"""
-    files = {f"workflow/xy-workflow-{host}-{plugin_version}{suffix}.zip": "e" * 64
+def sample_hashes(version):
+    """使用三宿主共享的七包路径与统一版本，摘要只是离线合同样本。"""
+    files = {f"workflow/xy-workflow-{host}-{version}{suffix}.zip": "e" * 64
              for host in ("codex", "claude", "antigravity") for suffix in ("", "-local-source")}
-    files[f"native/native-agent-config-{native_version}.zip"] = "f" * 64
+    files[f"native/native-agent-config-{version}.zip"] = "f" * 64
     return files
 
 
@@ -121,10 +121,10 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                              for path in plugin.iterdir()}
                     record = {"schema_version": 1, "managed_by": "agent-workflow-plugin-source-v1",
                               "repository": "Geoege-xll/agent-workflow", "host": host, "channel": "alpha",
-                              "ref": "refs/heads/plugins-" + host + "-alpha", "source_revision": revision,
+                              "ref": "refs/heads/xy-workflow-" + host + "-alpha", "source_revision": revision,
                               "version": version, "files": files, "candidate_sha256": "c" * 64,
                               "source_tree_sha256": "d" * 64, "plugin_zip_sha256": "e" * 64,
-                              "artifacts_sha256": sample_hashes(version, "0.1.0-alpha.2")}
+                              "artifacts_sha256": sample_hashes(version)}
                     if host != "antigravity":
                         record["files"][".marketplace/ignored.json"] = {"sha256": "0" * 64, "mode": "100644"}
                     report = SMOKE.verify_installed(plugin, record, host, revision, version)
@@ -201,11 +201,11 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                  for path in root.iterdir()}
         record = {"schema_version": 1, "managed_by": "agent-workflow-plugin-source-v1",
                   "repository": "Geoege-xll/agent-workflow", "host": "antigravity", "channel": "alpha",
-                  "ref": "refs/heads/plugins-antigravity-alpha", "source_revision": revision,
+                  "ref": "refs/heads/xy-workflow-antigravity-alpha", "source_revision": revision,
                   "version": version, "files": files, "candidate_sha256": "c" * 64,
                   "source_tree_sha256": "d" * 64, "plugin_zip_sha256": "e" * 64,
-                  "artifacts_sha256": sample_hashes(version, "0.1.0-alpha.2")}
-        SMOKE.command(["git", "init", "--quiet", "--initial-branch=plugins-antigravity-alpha"], root)
+                  "artifacts_sha256": sample_hashes(version)}
+        SMOKE.command(["git", "init", "--quiet", "--initial-branch=xy-workflow-antigravity-alpha"], root)
         SMOKE.command(["git", "add", "sources.json", "run.sh"], root)
         SMOKE.command(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                        "-c", "user.name=Smoke fixture", "-c", "user.email=smoke@example.invalid",
@@ -224,7 +224,7 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             report = verify()
             self.assertEqual(2, report["files"])
             self.assertEqual(commit, report["verified_git_metadata"]["head"])
-            self.assertEqual("plugins-antigravity-alpha", report["verified_git_metadata"]["branch"])
+            self.assertEqual("xy-workflow-antigravity-alpha", report["verified_git_metadata"]["branch"])
             self.assertEqual(SMOKE.REMOTE, report["verified_git_metadata"]["origin"])
             self.assertGreater(report["verified_git_metadata"]["files"], 0)
             # 普通未记录的空目录没有可枚举的文件，但仍属于安装根额外节点；
@@ -247,7 +247,7 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             SMOKE.command(["git", "branch", "-m", "unexpected"], root)
             with self.assertRaises(ValueError):
                 verify()
-            SMOKE.command(["git", "branch", "-m", "plugins-antigravity-alpha"], root)
+            SMOKE.command(["git", "branch", "-m", "xy-workflow-antigravity-alpha"], root)
             (root / "unexpected.bin").write_bytes(b"not Git metadata")
             with self.assertRaises(SMOKE.FileClosureMismatch) as failure:
                 verify()
@@ -291,10 +291,20 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             root = Path(temporary).resolve()
             record, _, _, _ = self.create_agy_git_fixture(root)
             descriptor = "plugins/maintenance/component.json"
-            component = {"schema_version": 1, "product": "native-agent-config", "version": "0.1.0-alpha.2",
+            version_file = root / "product/PLUGIN_VERSION"
+            version_file.parent.mkdir()
+
+            def stage_version(version):
+                body = (version + "\n").encode("ascii")
+                version_file.write_bytes(body)
+                record["files"]["product/PLUGIN_VERSION"] = {"mode": "100644", "sha256": hashlib.sha256(body).hexdigest()}
+                SMOKE.command(["git", "add", "product/PLUGIN_VERSION"], root)
+
+            stage_version(record["version"])
+            component = {"schema_version": 1, "product": "native-agent-config", "version": "3.0.0-alpha.5",
                          "channel": "alpha", "cli_protocol": 1, "service_protocol": 2,
                          "release_status": "unpublished", "artifact": {
-                             "name": "native-agent-config-0.1.0-alpha.2.zip", "sha256": "f" * 64, "url": ""}}
+                             "name": "native-agent-config-3.0.0-alpha.5.zip", "sha256": "f" * 64, "url": ""}}
             (root / descriptor).parent.mkdir(parents=True)
             (root / descriptor).write_text(json.dumps(component))
             record["files"][descriptor] = {"mode": "100644",
@@ -303,11 +313,15 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             SMOKE.command(["git", "add", "distribution.json", descriptor], root)
             tree = SMOKE.command(["git", "write-tree"], root)
             SMOKE.verify_git_tree(root, tree, record, "antigravity")
+            stage_version("3.0.0-alpha.6")
+            with self.assertRaisesRegex(ValueError, "版本源"):
+                SMOKE.verify_git_tree(root, SMOKE.command(["git", "write-tree"], root), record, "antigravity")
+            stage_version(record["version"])
             record["files"]["run.sh"]["mode"] = "100644"
             with self.assertRaisesRegex(ValueError, "模式"):
                 SMOKE.verify_git_tree(root, tree, record, "antigravity")
             record["files"]["run.sh"]["mode"] = "100755"
-            record["artifacts_sha256"]["native/native-agent-config-0.1.0-alpha.2.zip"] = "a" * 64
+            record["artifacts_sha256"]["native/native-agent-config-3.0.0-alpha.5.zip"] = "a" * 64
             with self.assertRaises(ValueError):
                 SMOKE.verify_git_tree(root, tree, record, "antigravity")
 
@@ -334,17 +348,18 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                     verify_component({**component, key: value})
 
             # 正式渠道要求先发布组件，再绑定核实的固定 GitHub 资产来源。
-            record.update(channel="stable", artifacts_sha256=sample_hashes("3.0.1", "0.1.1"))
-            component.update(version="0.1.1", channel="stable")
-            component["artifact"].update(name="native-agent-config-0.1.1.zip", sha256="f" * 64)
+            record.update(channel="stable", version="3.0.1", artifacts_sha256=sample_hashes("3.0.1"))
+            stage_version(record["version"])
+            component.update(version="3.0.1", channel="stable")
+            component["artifact"].update(name="native-agent-config-3.0.1.zip", sha256="f" * 64)
             with self.assertRaisesRegex(ValueError, "发布"):
                 verify_component(component)
             component["release_status"] = "published"
-            component["artifact"]["url"] = "https://example.com/native-agent-config-0.1.1.zip"
+            component["artifact"]["url"] = "https://example.com/native-agent-config-3.0.1.zip"
             with self.assertRaisesRegex(ValueError, "来源"):
                 verify_component(component)
             component["artifact"]["url"] = ("https://github.com/Geoege-xll/agent-workflow/releases/download/"
-                                             "native-agent-config-v0.1.1/native-agent-config-0.1.1.zip")
+                                             "native-agent-config-v3.0.1/native-agent-config-3.0.1.zip")
             verify_component(component)
 
     def test_agy_download_failure_leaves_an_installation_receipt(self):
@@ -404,7 +419,8 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             root = Path(temporary)
             output = root / "receipt.json"
             evidence = {"progress": {"host": "antigravity", "stage": "distribution_source_verification"}}
-            record = {"files": {"plugins/maintenance/component.json": {"mode": "100644"}}}
+            record = {"files": {"plugins/maintenance/component.json": {"mode": "100644"},
+                                "product/PLUGIN_VERSION": {"mode": "100644"}}}
             with patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("git ls-tree", 180)), \
                  self.assertRaises(subprocess.TimeoutExpired), SMOKE.evidence_receipt(output, evidence):
                 SMOKE.verify_git_tree(root, "HEAD", record, "antigravity")
@@ -422,20 +438,21 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
             record, revision, _, _ = self.create_agy_git_fixture(root)
             version = "3.0.1"
             (root / "sources.json").write_text(json.dumps({"host": "antigravity", "plugin_version": version}))
-            SMOKE.command(["git", "branch", "-m", "plugins-antigravity-stable"], root)
+            SMOKE.command(["git", "branch", "-m", "xy-workflow-antigravity-stable"], root)
             SMOKE.command(["git", "add", "sources.json"], root)
             SMOKE.command(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                            "-c", "user.name=Smoke fixture", "-c", "user.email=smoke@example.invalid",
                            "commit", "--quiet", "-m", "Stable fixture only"], root)
             commit = SMOKE.command(["git", "rev-parse", "HEAD"], root)
-            record.update(version=version, channel="stable", ref="refs/heads/plugins-antigravity-stable")
+            record.update(version=version, channel="stable", ref="refs/heads/xy-workflow-antigravity-stable")
             record["files"]["sources.json"]["sha256"] = hashlib.sha256((root / "sources.json").read_bytes()).hexdigest()
-            record["artifacts_sha256"] = sample_hashes(version, "0.1.1")
+            record["artifacts_sha256"] = sample_hashes(version)
             # 仍保留七个键及本宿主主包摘要，仅替换另一宿主的本地源或组件名；
             # 发布验收必须能区分错误版本、错误渠道和非候选文件。
             for original, replacement in (
                 ("workflow/xy-workflow-codex-3.0.1-local-source.zip", "unrelated.zip"),
-                ("native/native-agent-config-0.1.1.zip", "native/native-agent-config-0.1.1-alpha.1.zip"),
+                ("native/native-agent-config-3.0.1.zip", "native/native-agent-config-3.0.1-alpha.1.zip"),
+                ("native/native-agent-config-3.0.1.zip", "native/native-agent-config-3.0.2.zip"),
             ):
                 changed = copy.deepcopy(record)
                 changed["artifacts_sha256"][replacement] = changed["artifacts_sha256"].pop(original)
@@ -443,8 +460,11 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                     SMOKE.validate_distribution(changed, "antigravity", revision, version)
             report = SMOKE.verify_installed(root, record, "antigravity", revision, version,
                                             distribution_commit=commit, channel="stable")
-            self.assertEqual("plugins-antigravity-stable", report["verified_git_metadata"]["branch"])
+            self.assertEqual("xy-workflow-antigravity-stable", report["verified_git_metadata"]["branch"])
             SMOKE.validate_distribution(record, "antigravity", revision, version)
+            with self.assertRaises(ValueError):
+                SMOKE.validate_distribution({**record, "ref": "refs/heads/plugins-antigravity-stable"},
+                                            "antigravity", revision, version)
             for channel in ("alpha", "beta"):
                 with self.subTest(channel=channel), self.assertRaises(ValueError):
                     SMOKE.validate_distribution(record, "antigravity", revision, version, channel)
@@ -452,6 +472,13 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
                 SMOKE.verified_git_metadata(root, "antigravity", commit, "alpha")
             with self.assertRaises(ValueError):
                 SMOKE.plugin_row("codex", {"installed": []}, "local")
+
+    def test_standalone_claude_installer_targets_current_stable_branch(self):
+        from scripts import install_claude
+        self.assertEqual(SMOKE.distribution_branch("claude", "stable"), install_claude.REF)
+        with self.assertRaises(ValueError):
+            install_claude.check_declaration({"extraKnownMarketplaces": {install_claude.MARKET: {
+                "source": {"source": "git", "url": install_claude.URL, "ref": "plugins-claude-stable"}}}})
 
     def test_native_list_discovery_requires_unique_plugin_identity(self):
         for channel, marketplace in (("stable", "xy-workflow"), ("alpha", "xy-workflow-alpha")):

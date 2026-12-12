@@ -1,10 +1,10 @@
-# xy-workflow 3.0 插件
+# xy-workflow 插件
 
-工作流插件通过三个宿主的 stable 来源分发。插件和独立配置组件分别版本化，每个插件包通过组件描述固定配套版本。正式发行与各宿主安装证据按版本记录。Windows 原生适配暂停。[插件版本源](../product/PLUGIN_VERSION) · [固定组件描述](../plugins/maintenance/component.json) · [发行记录](plans/stable-product-release.md)
+当前候选尚未发布。插件和独立配置组件共用版本，每个插件包通过组件描述固定独立组件 ZIP 的摘要。正式发行与各宿主安装证据按版本记录。Windows 原生适配暂停。[插件版本源](../product/PLUGIN_VERSION) · [固定组件描述](../plugins/maintenance/component.json) · [发行记录](plans/stable-product-release.md)
 
 ## 工作流保持
 
-交付按 Light 与 Full 两档运行。PM 在当前请求内核实目标和授权，有实质待决事项时先确认方案，选择原型时再确认实际页面。任务执行、独立 QA 与交付权限见[产品工作流](../product/WORKFLOW.md)及[使用示例](usage.md#两档交付与按需确认)。
+PM 按实际影响将交付分为 Small、Light 和 Full。需要受管派发的 Small 沿用 Light 单任务包。PM 在当前请求内核实目标和授权，有实质待决事项时先确认方案，选择原型时再确认实际页面。任务执行、独立 QA 与交付权限见[产品工作流](../product/WORKFLOW.md)及[使用示例](usage.md#交付分级与按需确认)。
 
 主会话是持续接单的 PM，按任务重叠、依赖和真实容量决定并行、复用、追加或等待。新生产任务交给原生子代理，使用 fresh/handoff_only 和当前最小完整任务包，不复制 PM 或兄弟会话。Full 保留请求级唯一独立只读 QA 与原收口顺序。准入 claim 仅代表预留，不能代替原生实例已创建；无法确认的实例不得自动释放并重新派发。
 
@@ -14,7 +14,7 @@
 
 插件交付工作流入口、共用产品/Skill/角色及必要 helper，并增加可选的“模型配置”维护 Skill 与轻量启动器。业务执行不要求中央项目登记、TUI 启用、配置服务或 MCP；不向项目复制第二套完整规范，不自动改写旧业务项目和用户客户端设置。
 
-原生 Agent 模型与推理管理是[独立配置工具](agent-configuration.md)，拥有自己的版本和离线包。它使用平台原生标识发现用户级、项目级和插件角色，不限工作流内置角色。网页、脚本与按需开启的 MCP 共用配置核心；服务不创建或调度子代理，保存不表示当前会话已经加载。
+原生 Agent 模型与推理管理是[独立配置工具](agent-configuration.md)，与插件共用发行版本，单独构建和校验离线包。它使用平台原生标识发现用户级、项目级和插件角色，不限工作流内置角色。网页、脚本与按需开启的 MCP 共用配置核心；服务不创建或调度子代理，保存不表示当前会话已经加载。
 
 插件角色模型配置使用独立的调用偏好，不写缓存或复制完整角色。PM 在后续原生派发前读取同源纯标准库解析器：没有配置时使用宿主默认，存在配置时按实际原生工具字段处理，无法表达时明确报告。插件仅包含该只读合同的投影，不携带配置服务、网页或写入接口；普通业务不需要启动独立组件。
 
@@ -38,13 +38,13 @@
 | `packaging/build_config_distribution.py` | 独立组件发行描述；已发布模式核验真实下载字节，不编造资产 |
 | `tests/`、`scripts/test_workflow.sh` | 行为/合同/真实消费者验证，不进入运行载荷 |
 
-网页、HTTP 和 MCP 只能调用配置核心，不能各自实现一份校验、保存或恢复。模型定义字段、命名 Agent 调用和单次覆盖参数分开表达；平台能力未知时返回诊断，不生成猜测参数。两套产品版本分别来自 `product/PLUGIN_VERSION` 和 `native_config/VERSION`。
+网页、HTTP 和 MCP 只能调用配置核心，不能各自实现一份校验、保存或恢复。模型定义字段、命名 Agent 调用和单次覆盖参数分开表达；平台能力未知时返回诊断，不生成猜测参数。源码与两种 ZIP 使用同一路径 `product/PLUGIN_VERSION`，组件协议编号仍单独校验。
 
-普通用户通过官方客户端直接安装三个固定 Git 分发分支，无需克隆或本地构建。正式 Codex/Claude 远程市场为 `xy-workflow`，插件名为 `xy-workflow`；AGY 直接安装宿主专属分支的 GitHub tree URL。新旧身份不自动混用，发行后按官方客户端确认范围再切换。完整命令、登录、Hook 信任、来源检查和更新区别见[安装说明](../plugins/INSTALL.md)。运行 helper 仍需已有 Python 3.11+ 和 Bash。
+正式发布后，用户可通过官方客户端安装对应宿主的 Git 分发分支，无需克隆或本地构建。正式 Codex/Claude 远程市场为 `xy-workflow`，插件名为 `xy-workflow`；AGY 直接安装宿主专属分支的 GitHub tree URL。新旧身份不自动混用，发行后按官方客户端确认范围再切换。完整命令、登录、Hook 信任、来源检查和更新区别见[安装说明](../plugins/INSTALL.md)。运行 helper 仍需已有 Python 3.11+ 和 Bash。
 
-源码构建只供开发与维护，沿既有 `packaging/build_plugin.py` 与 `build_candidates.py` 唯一构建链生成三宿主插件、本地来源与独立组件七包，详见[开发手册](development.md)。开发市场 `xy-workflow-local` 不与远程市场自动迁移或同时启用。八个基础核心、两个条件指导、四个精选别名与独立维护入口分别管理；两个指导入口可发现但不进入角色无条件预载，不把第三方原版直接混入核心发现目录。
+源码构建只供开发与维护，沿既有 `packaging/build_plugin.py` 与 `build_candidates.py` 唯一构建链生成三宿主插件、本地来源与独立组件七包，详见[开发手册](development.md)。开发市场 `xy-workflow-local` 不与远程市场自动迁移或同时启用。[角色与技能映射](../lib/skills/role_skills.py)区分核心入口、精选别名和角色预载。Web、Apple 与移动端指导按需选用。`xy-impeccable` 和 `xy-playwright` 通过适配入口发现，`agent-desktop` 直接使用上游名称。`xy-config` 单独提供维护入口。
 
-新手动发布工作流仅从 main 固定源码 SHA，读取同 SHA 成功 `release.yml` 的唯一候选 artifact。独立发布 job 校验来源、候选摘要、版本与干净输入后，将三个宿主来源普通 atomic push 到 所选渠道的 `plugins-codex-*`、`plugins-claude-*`、`plugins-antigravity-*`；不另建构建链、不 force 覆盖未知分支，拒绝同版不同载荷，相同候选可幂等重发。正式渠道为 stable、历史预发行渠道为 alpha，不代替官方公开目录审查。实际发布证据见[远程安装计划](archive/plugin-remote-install.md)。
+新手动发布工作流仅从 main 固定源码 SHA，读取同 SHA 成功 `release.yml` 的唯一候选 artifact。独立发布 job 校验来源、候选摘要、版本与干净输入后，将三个宿主来源通过 Git atomic push 发布到所选渠道的 `xy-workflow-codex-*`、`xy-workflow-claude-*`、`xy-workflow-antigravity-*`；不另建构建链、不 force 覆盖未知分支，拒绝同版不同载荷，相同候选可幂等重发。正式渠道为 stable、预发行渠道为 alpha，不代替官方公开目录审查。实际发布证据见[远程安装计划](archive/plugin-remote-install.md)。
 
 空项目通过包内 `plugins/project_context.py` 显式创建最小 `.awf/project.yaml`；inspect 本身零写入。已有有效根 `project.yaml` 可复用。项目 adapter 和安装插件中的权威资源分开读取；旧中央绑定或混用来源明确拒绝，不靠伪造 pin 或全局指令文件补入口。
 
@@ -61,7 +61,7 @@ bash scripts/test_workflow.sh --list current
 bash scripts/test_workflow.sh current
 ```
 
-`current` 运行两个产品、保留的原型链、验证入口与候选交付合同，是 PR 和开发分支 push 的门禁。可按实际变更单独选择 `plugin`、`native-config`、`prototype` 或 `packaging`；组合时按真实节点去重。`full` 发现仓内现行测试。官方客户端运行按实际范围记录。
+`current` 运行两个产品、保留的原型链、验证入口与候选交付合同，是 PR 和开发分支 push 的门禁。可按实际变更单独选择 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`；组合时按真实节点去重。`full` 发现仓内现行测试。官方客户端运行按实际范围记录。
 
 原生验收发现并修复了两项仅靠离线构建无法发现的问题：Codex CLI 0.167.0 对根级 portable 清单漏载 Hook，候选改用单一官方 `.codex-plugin/plugin.json` 格式；AGY CLI 1.5.5 会截断超过 24,000 字节的 Skill 正文，候选改用宿主专属适配说明并在构建时阻断超限，共用工作流正文保持完整。
 

@@ -1,4 +1,4 @@
-# Global Mandatory Constraints — 3.0
+# Global Mandatory Constraints
 
 Applies to every subagent. Complements PM orchestration in `$xy-workflow`.
 

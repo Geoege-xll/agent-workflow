@@ -170,7 +170,7 @@ assert.ok(new TextEncoder().encode(JSON.stringify(model.exportPayload())).length
     def test_actual_formatter_limits_utf8_and_preserves_failed_batch(self) -> None:
         """执行视图真正使用的formatter，验证多字节全文上限和提交前拒绝不改变草稿。"""
         # 此处消费真实生产生成文字与当前Python解析器，不复制formatter或伪造浏览器通信。
-        from lib.documents.prototype_feedback import parse_feedback
+        from lib.prototype.feedback import parse_feedback
 
         scenario = r"""
 vm.runInNewContext(input.feedback, {window, TextEncoder, TextDecoder, console});

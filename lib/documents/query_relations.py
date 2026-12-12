@@ -8,6 +8,7 @@ import re
 import stat
 from urllib.parse import unquote, urlsplit
 
+from lib.documents.document_links import decoded_link
 from lib.documents.markdown_links import line_links, prose_lines
 from lib.documents.plan_documents import (
     ATX_HEADING, inspect_local_target, parse_plan, project_path, visible_markdown_lines,
@@ -43,7 +44,11 @@ def _page(root: Path, path: Path) -> Path:
 
 def _destination(root: Path, source: Path, raw: str) -> tuple[Path, str] | None:
     """外部 URL、页内锚点及不确定的目的地不产生关系；绝不读取链接目标正文。"""
-    if len(raw) > 4096 or _BAD_PERCENT.search(raw) or _CONTROL.search(raw) or "\\" in raw:
+    if len(raw) > 4096:
+        return None
+    # 与链接校验及计划读取保持一致。先展开 Markdown 实体和转义括号，再检查 URL 边界。
+    raw = decoded_link(raw)
+    if _BAD_PERCENT.search(raw) or _CONTROL.search(raw) or "\\" in raw:
         return None
     # urlsplit 会清理部分控制字符，故先查原字节字符，再严格解码恰好一次。二次编码
     # 仍含 %HH 的路径可能有多个解释，不能把其中某个解释误记作项目资料来源。

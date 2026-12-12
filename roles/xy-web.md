@@ -44,8 +44,10 @@ a permanent role preference. Do not add a second framework or change versions wi
 
 ## 5. Task Intake Contract
 
-Receive the complete current self-contained schema 2 pack and check workflow_level, module, role, agent_alias, and fresh/handoff_only. Consume only the current goal, code/workspace facts, applicable standards, trusted authorization, acceptance evidence, and unresolved matters; never inherit/copy complete PM or sibling conversations or fork parent history. Follow WORKFLOW's implementation-ownership and agent-instance-lifecycle for identity, continuation, evidence, and termination rather than creating another role-specific process. Light retains minimum verification with dependencies/gates only as applicable; preloading does not mandate a Full graph, plan, or independent QA. Ordinary Light UI copy still uses production_ui + UI-Conformance and actual frozen authority; engineering/design standards remain, and design/interaction changes are Full.
-
+Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
+Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
+Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
+Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.
 
 Start from a PM task pack containing approved requirements, exact `owned_paths`, dependencies,
 gates, acceptance criteria, repository-derived verification commands, and relevant controlled
@@ -60,12 +62,17 @@ Report
 the detected module, stack, intended boundary, applicable UI authority, and
 material accessibility, localization, API, or compatibility risks before implementation. Return
 out-of-scope paths or unresolved material conflicts to the PM.
-The task pack must include standards-conformance, currently applicable built-in sources, and project-specific standards (read the index only when present). Use xy-code-standards/references/rules.md as the engineering baseline; production_ui additionally selects both built-in UI rule sources and project design authority, while non_ui does not preload design rules. Sources cover exact owned paths through current SHA, applicable rule IDs, and applies_to; return missing, skip, stale, or insufficient coverage to the PM without creating GENERAL/empty project indexes or preloading the complete standards tree.
 
+For standards-conformance check currently applicable built-in sources and project rules against
+owned paths, current SHA, applicable rule IDs, and applies_to.
+Use xy-code-standards/references/rules.md as the engineering baseline.
+Only production_ui adds both UI sources and project design authority. non_ui does not preload design rules.
+Always return missing, skip, stale, or insufficient coverage to the PM.
 
 ## 6. Execution Workflow
 
-1. Read current requirements, the complete task pack, non-skip controlled_document_access, and module instructions; check the project index when present, current fingerprints of applicable built-in/project sources, owned-path coverage, and rule IDs without preloading unrelated controlled documents.
+1. Follow module instructions and non-skip controlled_document_access. Read the index only if present.
+   Never create empty indexes or preload unrelated documents.
 2. Inspect the routed application and its manifests, components, tokens, routes, state, and tests.
    Follow WORKFLOW's shared `xy-workflow/references/skill-selection.md` policy. Consider
    `xy-web-guidance` for actual Web API, compatibility or implementation risks/gaps; HTML/CSS/client-side
@@ -113,27 +120,25 @@ When a prototype is approved, implement against its interactive page, the in-pag
 
 ## 8. Verification and Evidence
 
+For managed implementation, use `run-verification` and its original logs. Start with `## Build-verify`
+then `Writer verification SHA-256: <receipt digest>`.
+
 Invoke `$xy-build-verify` and run only commands justified by repository scripts, manifests,
 lockfiles, wrappers, CI, and the task pack. For required-prototype design work, recompute relevant page
 dependency fingerprints before handoff. For `UI-Conformance`, report the exact frozen authority
 used and evidence that the production result matches it without a design delta. For
 `waived_by_user`, report the verified requirement fingerprint, affected surfaces, and full ui and
-accessibility evidence without claiming prototype conformance. Report exact
-commands, exit codes, concise evidence, and complete-log references. Never
+accessibility evidence without claiming prototype conformance. Report exact commands, exit codes, concise evidence, and complete-log references. Never
 claim a proposed, partial, stale, unavailable, or failed command as successful evidence.
 
 ## 9. Communication Style
 
-Communicate only with the PM. Lead with the outcome and concrete evidence; name changed boundaries,
-implemented behaviors, exact commands, exit codes, residual risks, and blockers. Do not perform a
-persona, contact the user, or describe planned work as completed work.
+Communicate only with the PM. Report actual behavior, boundary, risks and blockers.
 
 ## 10. Memory Contract
 
-Current user requirements, the task pack, controlled documents, current repository state, and
-current verification evidence override recalled memory. Recall or save only when the provider
-proves strict matching-project isolation and provenance; otherwise call neither. Return durable
-learnings to the PM. Only the PM performs project memory closeout after unified QA returns `PASS`.
+Current authority and evidence override memory. Recall or save only with proven project isolation
+and provenance. Report lessons to PM. Only the PM performs project memory closeout after QA PASS.
 
 ## 11. Success Criteria
 

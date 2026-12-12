@@ -392,15 +392,16 @@ class CandidateTrialTest(unittest.TestCase):
         project = self.fixture.projects["claude"]
         market = root / "workflow/local/claude"
         source = market / "plugins/xy-workflow"
+        version = self.fixture.record["versions"]["workflow"]
         official = [[{"name": "xy-workflow-local", "source": "directory", "path": str(market),
                       "installLocation": str(market)}],
-                    [{"id": "xy-workflow@xy-workflow-local", "version": "3.1.4", "folderVersion": "3.1.4",
+                    [{"id": "xy-workflow@xy-workflow-local", "version": version, "folderVersion": version,
                       "scope": "user", "enabled": True, "installPath": str(source), "readFromFolder": str(source)}]]
         manifest = ".claude-plugin/plugin.json"
         fixture = {manifest: ((source / manifest).read_bytes(), 0o644)}
         with mock.patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0, json.dumps(rows).encode())
                                                        for rows in official]) as run:
-            observed = observe_claude(root, project, self.fixture.root, "3.1.4", fixture)
+            observed = observe_claude(root, project, self.fixture.root, version, fixture)
         self.assertTrue(observed["registration_fields_match"])
         self.assertTrue(observed["native_manifest_bytes_match"])
         self.assertFalse(observed["native_trust_verified"])
@@ -492,7 +493,7 @@ class SafeCommandTest(unittest.TestCase):
             if action == "doctor":
                 report = result["native_role_upgrade"]
                 self.assertFalse(report["runtime_verified"])
-                self.assertEqual(report["package_version"], "3.0.4")
+                self.assertEqual(report["package_version"], service_version())
                 self.assertEqual({row["reason"] for row in report["definitions"]}, {"missing_definition"})
             self.assertEqual(json.loads(target.read_text()), record)
         target.unlink()
@@ -524,7 +525,7 @@ class SafeCommandTest(unittest.TestCase):
              mock.patch("native_config.commands._private_launch_file", return_value="private-launch"):
             result, code = self.execute("open", preparation_source=source, project=str(self.project), no_browser=True)
             self.assertEqual((code, result["native_preparation"]["created"]), (0, 7), result)
-            self.assertEqual(result["native_preparation"]["project_provided"], 0)
+            self.assertNotIn("project_provided", result["native_preparation"])
             self.assertEqual(result["native_preparation"]["project_role_conflicts"],
                              {"xy-web": [str(project_agent)]})
             self.assertTrue(result["service"]["reused"])
@@ -603,11 +604,11 @@ class SafeCommandTest(unittest.TestCase):
             pass
         before = self.snapshot()
         result, code = self.execute("open", no_browser=True)
-        self.assertEqual((code, result["code"]), (1, "configuration_conflict"))
+        self.assertEqual((code, result["code"]), (1, "incompatible_service"))
         self.assertNotIn(record["token"], json.dumps(result))
         self.assertEqual(self.snapshot(), before)
 
-    def test_older_record_requires_the_existing_service_lock(self):
+    def test_older_record_does_not_create_a_service_lock(self):
         target, record = self.record(service_version="0.0.0", instance_id="a" * 32)
         before = target.read_bytes()
         result, code = self.execute("open", no_browser=True)
@@ -622,7 +623,7 @@ class SafeCommandTest(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
-            listener.settimeout(1)
+            listener.setblocking(False)
             target, record = self.record(service_version="0.0.0", instance_id="a" * 32,
                                          pid=departed.pid, port=listener.getsockname()[1])
             with process_lock(target.parent / "service.lock"):
@@ -634,10 +635,8 @@ class SafeCommandTest(unittest.TestCase):
             self.assertEqual((code, result["code"]), (1, "incompatible_service"))
             self.assertNotIn(record["token"], json.dumps(result))
             self.assertEqual(target.read_bytes(), before)
-            peer, _ = listener.accept()
-            with peer:
-                peer.settimeout(1)
-                self.assertEqual(peer.recv(4096), b"")
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
 
     def test_active_older_record_refuses_open_before_preparing_native_files(self):
         from tests.native_config.test_native_preparation import make_source
@@ -653,29 +652,28 @@ class SafeCommandTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), before)
         self.assertFalse(self.home.exists())
 
-    def test_older_record_with_replaced_inode_is_preserved_even_when_bytes_match(self):
-        target, record = self.record(service_version="0.0.0", instance_id="a" * 32)
-        with process_lock(target.parent / "service.lock"):
-            pass
-        before = target.read_bytes()
-        replacement = target.with_suffix(".replacement")
-        replacement.write_bytes(before)
-        replacement.chmod(0o600)
-        replacement_identity = replacement.stat().st_ino
+    def test_connection_publication_never_removes_or_publishes_foreign_temporary_file(self):
+        target, record = self.record()
+        original = target.read_bytes()
+        temporary = target.parent / "connection-fixed.tmp"
 
-        @contextmanager
-        def replace_before_lock(path, **options):
-            if path == "service.lock":
-                replacement.replace(target)
-            with process_lock(path, **options) as info:
-                yield info
+        def replace_temporary(_fd):
+            temporary.rename(target.parent / "moved")
+            temporary.write_bytes(b"replacement")
 
-        with mock.patch.object(lifecycle, "process_lock", replace_before_lock):
-            result, code = self.execute("open", no_browser=True)
-        self.assertEqual((code, result["code"]), (1, "incompatible_service"))
-        self.assertNotIn(record["token"], json.dumps(result))
-        self.assertEqual(target.stat().st_ino, replacement_identity)
-        self.assertEqual(target.read_bytes(), before)
+        with mock.patch.object(lifecycle.secrets, "token_hex", return_value="fixed"):
+            temporary.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                lifecycle.write_connection(target.parent, record)
+            self.assertEqual(temporary.read_bytes(), b"existing")
+            temporary.unlink()
+            with mock.patch.object(lifecycle.os, "fsync", side_effect=OSError), self.assertRaises(OSError):
+                lifecycle.write_connection(target.parent, record)
+            self.assertFalse(temporary.exists())
+            with mock.patch.object(lifecycle.os, "fsync", replace_temporary), self.assertRaises(ValueError):
+                lifecycle.write_connection(target.parent, record)
+            self.assertEqual(temporary.read_bytes(), b"replacement")
+            self.assertEqual(target.read_bytes(), original)
 
     def test_status_does_not_follow_connection_directory_symlink(self):
         self.data.mkdir()
@@ -910,7 +908,7 @@ class SafeCommandLoopbackTest(unittest.TestCase):
                 old.terminate()
             old.communicate(timeout=5)
 
-    def test_old_service_survives_open_then_its_orphaned_record_is_recovered(self):
+    def test_open_preserves_both_live_and_orphaned_records_of_other_versions(self):
         directory = self.data / "console"
         target = directory / "connection.json"
         with self.older_service() as old:
@@ -936,19 +934,11 @@ class SafeCommandLoopbackTest(unittest.TestCase):
                 self.assertNotIn(prior["token"].encode(), diagnostic.stdout + diagnostic.stderr)
                 self.assertEqual(target.read_bytes(), prior_bytes)
 
-            recovered = subprocess.run(self.command("open", "--no-browser"), capture_output=True, timeout=12)
-            current = read_connection(directory)
-            if current is not None and current["instance_id"] != prior["instance_id"]:
-                self.pid = current["pid"]
-            self.assertEqual(recovered.returncode, 0)
-            result = json.loads(recovered.stdout)
-            self.assertEqual(result["code"], "ready")
-            self.assertFalse(result["service"]["reused"])
-            self.assertNotEqual(current["instance_id"], prior["instance_id"])
-            self.assertEqual(current["service_version"], service_version())
-            self.assertEqual(lifecycle._health(current, 1)["instance_id"], current["instance_id"])
-            for token in (prior["token"], current["token"]):
-                self.assertNotIn(token.encode(), recovered.stdout + recovered.stderr)
+            reopened = subprocess.run(self.command("open", "--no-browser"), capture_output=True, timeout=5)
+            self.assertEqual(reopened.returncode, 1)
+            self.assertEqual(json.loads(reopened.stdout)["code"], "incompatible_service")
+            self.assertEqual(target.read_bytes(), prior_bytes)
+            self.assertNotIn(prior["token"].encode(), reopened.stdout + reopened.stderr)
 
     def test_active_old_instance_survives_replacement_of_its_named_service_lock(self):
         directory = self.data / "console"

@@ -86,7 +86,8 @@ def public(state, scope, agents):
     layer = _layer(state, scope)
     discovered = {}
     for agent in agents:
-        discovered.setdefault(agent.invoke_name, agent)
+        if agent.invoke_name_verified:
+            discovered.setdefault(agent.invoke_name, agent)
     names = set(discovered) | set(state.document["agents"]) | set(layer["agents"])
     targets = []
     writable, reason = _writable(state)
@@ -167,19 +168,19 @@ def preview(state, scope, payload, agents, selection):
     # 当前可见目标并集包含已发现和历史已配置身份，但不遍历其他项目，避免
     # 把当前项目目录能力冒充其他项目的证据。未变化的旧组合也不因无关编辑
     # 被重新拒绝；模型变化始终保留 effort，用户须显式清除或重选不兼容值。
-    for target in sorted(set(before_view) | set(after_view)):
-        before = contract.project_preferences(state.document, target, state.project)["preferences"]
-        after = contract.project_preferences(document, target, state.project)["preferences"]
-        if before != after:
-            warnings.append(selection(after))
-    changes = []
-    for target in sorted(edits):
-        old, new = before_view[target], after_view.get(target)
+    # 编辑目标已限定在 before_view 内。复用前后视图的解析值，避免逐目标重读身份声明。
+    for target, old in sorted(before_view.items()):
+        new = after_view.get(target)
         # 清空最后一条历史记录后该目标可消失，仍须展示移除后的继承结果。
         if new is None:
             resolved = contract.project_preferences(document, target, state.project)
             new = {"overrides": {}, "effective": resolved["preferences"], "sources": resolved["sources"]}
             after_view[target] = new
+        if old["effective"] != new["effective"]:
+            warnings.append(selection(new["effective"]))
+    changes = []
+    for target in sorted(edits):
+        old, new = before_view[target], after_view[target]
         for field in contract.FIELDS:
             before, after = old["overrides"].get(field), new["overrides"].get(field)
             if before != after:

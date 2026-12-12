@@ -515,12 +515,11 @@ class PlanAndShallowDocsTest(unittest.TestCase):
 
     def test_builtin_sources_do_not_expand_project_write_paths(self) -> None:
         source = "platforms/shared/skills/xy-code-standards/references/rules.md"
-        for path in (source, ".agent-workflow/" + source):
-            self.assertEqual("engineering", source_domain(path, "docs/standards"))
-            self.assertTrue(canonical_standard_source_path(path, "docs/standards"))
-            self.assertIsNone(standard_domain(path, "docs/standards"))
-            self.assertFalse(canonical_standard_path(path, "docs/standards"))
-        for path in (source.upper(), source.replace("rules.md", "other.md"),
+        self.assertEqual("engineering", source_domain(source, "docs/standards"))
+        self.assertTrue(canonical_standard_source_path(source, "docs/standards"))
+        self.assertIsNone(standard_domain(source, "docs/standards"))
+        self.assertFalse(canonical_standard_path(source, "docs/standards"))
+        for path in (source.upper(), source.replace("rules.md", "other.md"), ".agent-workflow/" + source,
                      ".agents/skills/xy-code-standards/references/rules.md",
                      ".claude/skills/xy-code-standards/references/rules.md"):
             for root in ("docs/standards", path.rsplit("/", 1)[0]):

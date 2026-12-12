@@ -191,10 +191,10 @@ class NativePreferencesTest(unittest.TestCase):
             code, result = lookup()
             self.assertEqual((1, "invalid_preferences"), (code, result.get("error", {}).get("code")), result)
 
-    def test_known_legacy_claude_roles_fill_fields_at_each_layer_without_writes(self):
-        """七个精确旧键只补新键缺失字段，四层优先级和原文件字节都保留。"""
-        identity = contract.load_identity(contract.PACKAGE_ROOT)
-        for role in identity["managed_roles"]:
+    def test_claude_role_preferences_do_not_inherit_from_previous_identity(self):
+        from native_config.activation import IDENTITY
+
+        for role in IDENTITY["managed_roles"]:
             old, new = "agent-workflow:" + role, "xy-workflow:" + role
             document = {**contract.empty_document("claude"), "defaults": {"model": "sonnet", "effort": "low"},
                 "agents": {old: {"model": "opus", "effort": "medium"}, new: {"effort": "high"}},
@@ -205,10 +205,10 @@ class NativePreferencesTest(unittest.TestCase):
             path.write_text(json.dumps(document))
             before = path.read_bytes()
             user = contract.resolve_preferences("claude", new, home=self.home)
-            self.assertEqual(user["preferences"], {"model": "opus", "effort": "high"})
+            self.assertEqual(user["preferences"], {"model": "sonnet", "effort": "high"})
             result = contract.resolve_preferences("claude", new, self.project, self.home)
-            self.assertEqual(result["preferences"], {"model": "fable", "effort": "max"})
-            self.assertEqual(result["sources"], {"model": "project_agent", "effort": "project_agent"})
+            self.assertEqual(result["preferences"], {"model": "fable", "effort": "high"})
+            self.assertEqual(result["sources"], {"model": "project_agent", "effort": "user_agent"})
             self.assertEqual(path.read_bytes(), before)
             # 未知角色、其他插件及 opaque inventory ID 没有别名回退。
             for unknown in ("xy-workflow:unknown", "other:" + role, "agent_opaque_123"):

@@ -60,11 +60,10 @@ def _confirmed_stop(task, value):
 
 
 def _confirmed_uncreated(task, value):
-    field = "previous_sha256" if "claim_basis_sha256" in task else "claimed_sha256"
-    basis = task.get("claim_basis_sha256") or task.get("withdrawal", {}).get("claimed_sha256")
-    _fields(value, {field, "outcome"}, "confirm_uncreated")
+    basis = task.get("claim_basis_sha256")
+    _fields(value, {"previous_sha256", "outcome"}, "confirm_uncreated")
     if (task.get("agent_ref") or value["outcome"] != "definitely_not_created"
-            or not isinstance(basis, str) or value[field] != basis):
+            or not isinstance(basis, str) or value["previous_sha256"] != basis):
         raise TaskGraphError("uncreated confirmation must match the original unbound claim")
 
 
@@ -102,7 +101,7 @@ def _startup_marker(item, prefix=STARTUP_RECOVERY_PREFIX):
 
 
 def _protect_startup_history(task, fields, additions=None):
-    # 兼容旧原包的既有文本数组不意味着业务 append/revise 可以签发或删除历史。
+    # 业务 append/revise 可更新验收文本，但不得签发或删除恢复证据。
     # 正式标记只由受持池 CAS 保护的 release_claim 写入，归档还须按其摘要独立验证。
     current = _startup_markers(task.get("acceptance_evidence"))
     if (("acceptance_evidence" in fields and _startup_markers(fields["acceptance_evidence"]) != current)
@@ -111,7 +110,7 @@ def _protect_startup_history(task, fields, additions=None):
 
 
 def validate_intent(task):
-    """读取旧记录时不补写字段。出现新状态时，同时校验产生它的原始依据。"""
+    """只读校验任务意图及产生各状态的原始依据。"""
     if CLAIM_FIELDS.intersection(task):
         if (not isinstance(task.get("claim_basis_sha256"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", task["claim_basis_sha256"])
@@ -120,8 +119,7 @@ def validate_intent(task):
         if "antigravity_claim" in task:
             validate_claim(task["antigravity_claim"])
             if "agent_ref" in task:
-                # 新领取的状态即使是从磁盘恢复，也不得把主会话、角色别名、
-                # 或其它宿主的引用报告成已绑定。旧记录没有此字段，仍按原协议读取。
+                # 从磁盘恢复也不得把主会话、角色别名或其它宿主的引用报告成已绑定。
                 ref = validate_reference(task["agent_ref"])
                 if ref["host"] != "antigravity":
                     raise TaskGraphError("AGY claim requires an AGY agent_ref")
@@ -144,13 +142,10 @@ def validate_intent(task):
         prior = withdrawal.get("prior_state")
         if not isinstance(prior, str) or prior not in PENDING | {"RUNNING", "QA", "FAILED"}:
             raise TaskGraphError("withdrawal requires the prior task state")
-        allowed = {"prior_state", "reason", "claimed_sha256", "confirmation"}
+        allowed = {"prior_state", "reason", "confirmation"}
         if set(withdrawal) - allowed:
             raise TaskGraphError("unsupported withdrawal evidence")
         _source(withdrawal.get("reason"), "withdrawal reason")
-        if "claimed_sha256" in withdrawal and not (isinstance(withdrawal["claimed_sha256"], str)
-                and re.fullmatch(r"[0-9a-f]{64}", withdrawal["claimed_sha256"])):
-            raise TaskGraphError("unbound withdrawal requires original claim SHA256")
         confirmed = "confirmation" in withdrawal
         if confirmed:
             if task["state"] != "WITHDRAWN":
@@ -350,8 +345,6 @@ def apply_control(task, name, value, *, record_sha):
         # 领取已经占槽，即便创建超时或绑定失败也不能直接撤销。保留此刻原记录
         # SHA 供已有 release 对照 claim 回执；绑定过的实例必须取得同一 ID 的停止观察。
         task["withdrawal"] = {"reason": value["reason"], "prior_state": state}
-        if active(task) and "agent_ref" not in task and "claim_basis_sha256" not in task:
-            task["withdrawal"]["claimed_sha256"] = record_sha
         task["state"] = "STOP_REQUESTED" if active(task) or "agent_ref" in task else "WITHDRAWN"
         return
     if task.get("agent_retired") or state == "FAILED":

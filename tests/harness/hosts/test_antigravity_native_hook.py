@@ -11,7 +11,7 @@ from unittest import mock
 
 from lib.delivery.worktree_cli import create, git, head
 from lib.harness.dispatch import task_pool
-from lib.harness.task_graph import records, standards
+from lib.harness.task_graph import records
 from lib.harness.task_graph.cli import publish_task_update
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.records import digest
@@ -94,7 +94,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         self.write_trace(self.parent, *create_steps)
         return child_trace, create_steps
 
-    def historical_claim(self):
+    def sibling_claim(self):
         old = self.claim("req-old", "old")
         child_trace, _ = self.native_creation()
         reference = {"agent_id": self.child, "host": "antigravity"}
@@ -105,14 +105,11 @@ class AntigravityNativeHookTests(unittest.TestCase):
             "Action": "kill", "ConversationIds": [self.child],
         }})
         original = Path(old["target"]["record"])
-        frozen = json.loads(original.read_bytes())
-        freeze_engineering_source(frozen, HISTORICAL_ENGINEERING_SHA)
-        original.write_text(json.dumps(frozen), encoding="utf-8")
         self.child = "30000000-0000-4000-8000-000000000003"
         return original, old_tool, old_close
 
     def test_current_dispatch_binding_tools_and_close_in_a_verified_mixed_pool(self):
-        original, old_tool, old_close = self.historical_claim()
+        original, old_tool, old_close = self.sibling_claim()
         preserved = original.read_bytes()
         claim = self.claim()
         view = task_pool.view(self.root, self.pm, path=None, query=None, capacity={
@@ -136,12 +133,12 @@ class AntigravityNativeHookTests(unittest.TestCase):
         task_pool.bind_registered_claim(self.root, self.pm, claim["target"], reference, policy=AntigravityDispatch(self.pm))
         self.assertEqual({"decision": "allow"}, antigravity_native_hook.handle(child_tool))
         self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
-        self.assertEqual("deny", antigravity_native_hook.handle(old_tool)["decision"])
+        self.assertEqual("allow", antigravity_native_hook.handle(old_tool)["decision"])
         self.assertEqual("deny", antigravity_native_hook.handle(old_close)["decision"])
         self.assertEqual(preserved, original.read_bytes())
 
-    def test_historical_active_binding_blocks_targeted_close_without_child_startup(self):
-        original, old_tool, old_close = self.historical_claim()
+    def test_current_active_binding_blocks_targeted_close_without_child_startup(self):
+        original, old_tool, old_close = self.sibling_claim()
         preserved = original.read_bytes()
         child = old_tool["conversationId"]
         row, = task_pool.view(self.root, self.pm, path=None, query=None, capacity=None)["tasks"]
@@ -175,7 +172,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         absent_pack = self.root / "absent-pack.json"
         self.assertFalse(absent_pack.exists())
         unrelated_prompt = antigravity_dispatch._reference_prompt(
-            antigravity_dispatch._MARKER + "a" * 64, absent_pack, "b" * 64)
+            antigravity_dispatch._MARKER + "a" * 64, absent_pack, "b" * 64, project=Path("."))
         self.write_trace(self.child, self.native_message(0, foreign_parent, unrelated_prompt))
         self.assertEqual({"decision": "allow"}, antigravity_native_hook.handle(close))
 
@@ -185,7 +182,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         self.write_trace(self.child, self.native_message(0, foreign_parent, local_prompt))
         self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
 
-    def test_historical_unbound_creation_blocks_only_the_matching_targeted_close(self):
+    def test_current_unbound_creation_blocks_only_the_matching_targeted_close(self):
         claim = self.claim("req-old", "old")
         original = Path(claim["target"]["record"])
         child_trace, parent_steps = self.native_creation()
@@ -196,10 +193,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         }})
         self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
 
-        historical = records.decode(original.read_bytes())
-        freeze_engineering_source(historical, HISTORICAL_ENGINEERING_SHA)
-        preserved = json.dumps(historical).encode()
-        original.write_bytes(preserved)
+        preserved = original.read_bytes()
         view = task_pool.view(self.root, self.pm, path=None, query=None, capacity=None)
         self.assertEqual([], view["errors"])
         row, = view["tasks"]
@@ -236,7 +230,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
         self.assertEqual(preserved, original.read_bytes())
 
-    def test_historical_unbound_creation_after_formal_stop_does_not_block_targeted_close(self):
+    def test_current_unbound_creation_after_formal_stop_does_not_block_targeted_close(self):
         claim = self.claim("req-old", "old")
         target = claim["target"]
         child_trace, parent_steps = self.native_creation()
@@ -255,10 +249,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
         self.assertEqual({"decision": "allow"}, antigravity_native_hook.handle(close))
         self.write_trace(self.parent, *parent_steps)
 
-        historical = records.decode(original.read_bytes())
-        freeze_engineering_source(historical, HISTORICAL_ENGINEERING_SHA)
-        preserved = json.dumps(historical).encode()
-        original.write_bytes(preserved)
+        preserved = original.read_bytes()
         child_trace.unlink()
         row, = task_pool.view(self.root, self.pm, path=None, query=None, capacity=None)["tasks"]
         self.assertEqual(("STOP_REQUESTED", True), (row["state"], row["active"]))
@@ -281,28 +272,11 @@ class AntigravityNativeHookTests(unittest.TestCase):
                 self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
         child_trace.write_bytes(startup)
 
-        wrong_workspace = copy.deepcopy(parent_steps)
-        wrong_workspace[1]["content"] = wrong_workspace[1]["content"].replace(self.root.as_uri(), self.base.as_uri(), 1)
-        wrong_selector = copy.deepcopy(parent_steps)
-        wrong_selector[0]["tool_calls"][0]["args"]["TypeName"] = "xy-qa"
-        for trace in (wrong_workspace, wrong_selector):
-            self.write_trace(self.parent, *trace)
-            self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
-        self.write_trace(self.parent, *parent_steps)
-
-        self.write_trace(other_child, self.native_message(0, self.parent, prompt))
-        wrong_child = self.event(toolCall={"name": "manage_subagents", "args": {
-            "Action": "kill", "ConversationIds": [other_child],
-        }})
-        self.assertIn("Durably settle", antigravity_native_hook.handle(wrong_child)["reason"])
-
         unknown = records.decode(preserved)
         freeze_engineering_source(unknown, "b" * 64)
         original.write_bytes(json.dumps(unknown).encode())
-        self.assertIn("unrecognized historical builtin standards source", antigravity_native_hook.handle(close)["reason"])
+        self.assertIn("builtin standards fingerprint is stale", antigravity_native_hook.handle(close)["reason"])
         original.write_bytes(preserved)
-        with mock.patch.object(standards, "read_file", return_value=b"changed historical source"):
-            self.assertIn("historical builtin standards source SHA-256 mismatch", antigravity_native_hook.handle(close)["reason"])
 
         self.claim("req-live", "live")
         self.child = other_child
@@ -337,7 +311,7 @@ class AntigravityNativeHookTests(unittest.TestCase):
             self.assertIn("Durably settle", antigravity_native_hook.handle(close)["reason"])
 
     def test_unknown_and_tampered_history_blocks_managed_calls_in_a_mixed_pool(self):
-        original, _, old_close = self.historical_claim()
+        original, _, old_close = self.sibling_claim()
         frozen = original.read_bytes()
         claim = self.claim()
         child_trace, _ = self.native_creation()
@@ -345,21 +319,23 @@ class AntigravityNativeHookTests(unittest.TestCase):
         child_tool = self.event(conversationId=self.child, transcriptPath=str(child_trace),
                                 toolCall={"name": "read_file", "args": {"Path": str(self.root / "src/api")}})
         unknown = json.loads(frozen)
-        freeze_engineering_source(unknown, "a" * 64)
+        freeze_engineering_source(unknown, HISTORICAL_ENGINEERING_SHA)
         original.write_text(json.dumps(unknown), encoding="utf-8")
         for event in (self.event(), child_tool, old_close):
             result = antigravity_native_hook.handle(event)
             self.assertEqual("deny", result["decision"])
             self.assertNotIn("overwrite", result)
-            self.assertIn("unrecognized historical builtin standards source", result["reason"])
+            self.assertIn("builtin standards fingerprint is stale", result["reason"])
         original.write_bytes(frozen)
         reference = {"agent_id": self.child, "host": "antigravity"}
         task_pool.bind_registered_claim(self.root, self.pm, claim["target"], reference, policy=AntigravityDispatch(self.pm))
         child_trace.unlink()
-        with mock.patch.object(standards, "read_file", return_value=b"changed historical source"):
-            result = antigravity_native_hook.handle(child_tool)
-            self.assertEqual("deny", result["decision"])
-            self.assertIn("historical builtin standards source SHA-256 mismatch", result["reason"])
+        freeze_engineering_source(unknown, "b" * 64)
+        original.write_text(json.dumps(unknown), encoding="utf-8")
+        result = antigravity_native_hook.handle(child_tool)
+        self.assertEqual("deny", result["decision"])
+        self.assertIn("builtin standards fingerprint is stale", result["reason"])
+        original.write_bytes(frozen)
         child_trace.write_bytes(startup)
         self.assertEqual({"decision": "allow"}, antigravity_native_hook.handle(child_tool))
         self.assertEqual(frozen, original.read_bytes())
@@ -529,12 +505,12 @@ class AntigravityNativeHookTests(unittest.TestCase):
             self.assertLess(monotonic() - started, 3)
             self.assertEqual(["worktree lookup"], attempts.read_text().splitlines())
             prompt = antigravity_dispatch._reference_prompt(antigravity_dispatch._MARKER + "a" * 64,
-                                                          workspace / "task-pack.json", "b" * 64)
+                                                          workspace / "task-pack.json", "b" * 64, project=Path("."))
             self.assertIn("durable task binding", antigravity_native_hook.handle({**event, "lastUserInput": prompt})["reason"])
             self.assertEqual(["worktree lookup"], attempts.read_text().splitlines())
 
     def test_writer_requires_actual_checks_and_durable_acceptance_before_close(self):
-        historical, _, _ = self.historical_claim()
+        historical, _, _ = self.sibling_claim()
         preserved = historical.read_bytes()
         claim = self.claim()
         child_trace, steps = self.native_creation()

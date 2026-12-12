@@ -1,14 +1,14 @@
-# Agent Workflow 3.0 使用手册
+# xy-workflow 使用手册
 
-工作流通过 Codex、Claude Code 和 Antigravity 的官方插件运行。安装前可核对当前正式插件及其固定配套的配置组件。[版本与安装入口](../README.md) · [发行记录](plans/stable-product-release.md)
+工作流通过 Codex、Claude Code 和 Antigravity 的官方插件运行。当前为未发布候选，插件与配套的独立配置组件共用版本。[版本与安装入口](../README.md) · [发行记录](plans/stable-product-release.md)
 
 运行 helper 需要已有 Python 3.11+ 和 Bash。各客户端分别管理安装范围与启用状态，项目级设置可能覆盖用户级默认。Windows 原生适配暂停。[插件安装说明](../plugins/INSTALL.md)
 
 ## 安装与会话入口
 
-普通用户由官方客户端直接安装远程 stable，无需克隆本仓库或构建。Codex 使用 Git 市场的 `--ref plugins-codex-stable`，Claude 使用 Git URL 的 `#plugins-claude-stable`，两者正式市场名均为 `xy-workflow`；AGY 使用 GitHub `tree/plugins-antigravity-stable` URL。具体完整命令与检查步骤见安装说明；不要把不同宿主的分支语法互换。安装不需要中央运行时、项目登记、TUI、Homebrew 或 npm 安装步骤。
+正式发布后，可通过官方客户端安装远程 stable。Codex 使用 Git 市场的 `--ref xy-workflow-codex-stable`，Claude 使用 Git URL 的 `#xy-workflow-claude-stable`，两者正式市场名均为 `xy-workflow`；AGY 使用 GitHub `tree/xy-workflow-antigravity-stable` URL。具体完整命令与检查步骤见安装说明；不要把不同宿主的分支语法互换。安装不需要中央运行时、项目登记、TUI、Homebrew 或 npm 安装步骤。
 
-开发用 `xy-workflow-local` 与远程 stable 及历史 alpha 来源分开，旧安装不会自动迁移。按官方客户端确认来源与范围，停用旧候选或使用其卸载流程移除，避免两个同名插件同时启用。源码构建及临时加载仅供开发，见[开发手册](development.md)。
+开发用 `xy-workflow-local` 与远程 stable 及预发行 alpha 来源分开，旧安装不会自动迁移。按官方客户端确认来源与范围，停用旧候选或使用其卸载流程移除，避免两个同名插件同时启用。源码构建及临时加载仅供开发，见[开发手册](development.md)。
 
 安装后开启新会话，并按宿主实际发现的入口使用工作流。Codex 的 SessionStart Hook 需要在官方客户端审阅并信任；Claude 的插件默认 PM 仍受用户设置优先级约束；Antigravity 由插件规则路由业务请求。发现 Skill、安装成功和配置文件正确，分别只能证明对应层次的状态，不能代替模型实际接管证据。
 
@@ -26,7 +26,9 @@ PM 使用会话中明确的实际项目目录。插件权威资源从当前安�
 
 主会话持续担当 PM。任务 A 运行时收到 B，PM 先判断它是补充、纠正还是独立请求，再结合真实路径、语义资源、依赖与平台容量决定并行、复用原 Agent、追加或等待。收到针对 A 的 C 时，将当前增量完整交给原职责实例；不同请求各自维护适用的需求、方案、原型批准及 QA 结果。
 
-任务池按项目和 PM 会话保存已委托工作的入口。你可以直接用任务名称或刚讨论过的内容指代它。恢复同一主会话后，PM 从原任务记录核对最新进度。[持续接单规则](../product/WORKFLOW.md#continuous-pm-intake)
+任务池按项目和 PM 会话保存已委托工作的入口。你可以直接用任务名称或刚讨论过的内容指代它。恢复同一主会话后，PM 从原任务记录核对当前阶段、缺少的证据和下一步。已绑定的执行者可以重新读取当前任务包，无需你找回临时文件或提供摘要。[持续接单规则](../product/WORKFLOW.md#continuous-pm-intake)
+
+只读审查和取证任务完成后，PM 会核对原执行者的完成事件、任务包和实际结果。证据不齐时，任务保留占用，PM 可从[结算回执](development.md#只读与取证任务结算)查到还缺哪些材料。Full 实施仍由独立 QA 验收。
 
 | 你可以怎么说 | PM 怎么处理 |
 | --- | --- |
@@ -35,7 +37,9 @@ PM 使用会话中明确的实际项目目录。插件权威资源从当前安�
 | “撤回登录，价格统计继续。” | 待派的登录任务退出候选。若已经执行，PM 先报告已请求停止，核对原执行者的停止结果和已有改动，再报告是否停妥。价格统计按自己的依赖和可用资源继续。 |
 | “还有什么在等我？” | PM 从已登记的当前记录列出需要你决定的事项，说明对应的任务和影响。 |
 
-PM 负责协调、计划、任务包、文档归属和交付。生产实现默认委派对应的原生子代理；新任务使用 fresh/handoff_only 的最小完整交接包，不复制 PM 或兄弟会话。同任务返工和原 Reviewer 的增量复查可复用原实例。claim 只表示准入预留；创建结果未知时，不能当作已创建或自动释放后重复派发。
+PM 负责协调、计划、任务包、文档归属和交付。Light 和 Full 的实施由相应原生子代理负责。只有你明确指定 PM 亲自实施当前范围时，才变更执行者。要求开始、继续或恢复任务不会改变写入权限，原有验证和独立验收要求照常适用。
+
+新任务使用 fresh/handoff_only 的最小完整交接包，不复制 PM 或兄弟会话。领取只预留名额。创建结果未知时，PM 核对原调用，保留占用，避免重复派发。若恢复时看到任务仍在等待，PM 会区分尚未绑定、待取包、交付待核验和待独立验收，按[原任务记录](development.md#实施交付与独立验收)继续。
 
 复用的是角色／配置及同任务必要上下文，不把空闲会话当作无关任务的通用池。任务收口后先保全交接和必要证据，再按宿主能力原生关闭；缺少关闭工具时逻辑退休，禁止误派，不宣称历史已擦除、进程已销毁或仍运行任务的锁已释放。
 
@@ -59,9 +63,11 @@ JavaScript 文件并不要求必选；已有可靠项目方案或纯业务逻辑
 技能不会更改项目栈、最低系统、设计依据、原型权限或 QA 职责；实际读取、查询运行和模型采纳
 分层判断，构建／测试／签名仍需各自真实证据。
 
-## 两档交付与按需确认
+<a id="两档交付与按需确认"></a>
 
-PM 先确定你本轮要的交付。讨论中可以继续追问，也可以估计“如果要做，会是 Light 还是 Full”。明确委托实施后，PM 先用[任务评估 Skill](../platforms/shared/skills/xy-task-assessment/SKILL.md)追到实际消费者，判断哪些结果能独立验收、哪些工作必须等待，再决定 Light 或 Full。只有交付、范围、影响或验收仍取决于你的选择时才追问。局部修复有明确目标和现成验收依据时可走 Light；涉及认证规则、数据边界或跨模块改造时通常走 Full。确认次数取决于哪些决定还需要你做。
+## 交付分级与按需确认
+
+PM 先确定你本轮要的交付。讨论阶段可以先估计工作范围。明确委托实施后，PM 先用[任务评估 Skill](../platforms/shared/skills/xy-task-assessment/SKILL.md)追到实际消费者，判断哪些结果能独立验收、哪些工作必须等待，再决定按 Small、Light 或 Full 交付。只有交付、范围、影响或验收仍取决于你的选择时才追问。像更正文档里的一个错字这样目标明确、范围单一且风险低的 Small 任务，按现有写入归属直接处理并核对结果。需要受管派发时沿用 Light 单任务包。普通产品界面文案调整和风险可控的局部修复可走 Light，涉及共享规则、数据边界或多个独立交付面的改造通常走 Full。确认次数取决于哪些决定还需要你做。
 
 PM 负责提出方案并向你解释推荐理由。已有依据足够时，PM 直接给建议；例如重试策略取决于服务端限流，PM 可以请后端 Agent 只读核对现有接口。涉及跨页面状态时，UI Agent 可以补充交互建议。PM 汇总影响和备选项，由你决定。独立 QA 在后续验收中核对结果。
 
@@ -102,8 +108,8 @@ Antigravity 直接交付静态验证通过的各具体 HTML 的绝对路径或 f
 Codex 和 Claude Code 交付前先从当前物理插件白名单 helper 执行 `prepare-delivery`，显式指定实际项目、同一 adapter 和本轮 pages；它幂等准备受管入口／公开目录，不启动服务或业务请求。再用 `open` 指定相同项目／adapter、唯一需求 Markdown、request-id 与 pages。open 先验证准备，缺失返回准确的 `preparation_required`，不会暗改业务 HTML。未准备模板不可作为完整交付。
 
 ```text
-bash <physical-plugin-root>/lib/python_runtime.sh -B -X utf8 <physical-plugin-root>/plugins/source_pack.py helper --project <physical-project-root> lib/documents/prototype_feedback_cli.py prepare-delivery --root <physical-project-root> --adapter <selected-project-adapter> --pages <project-relative-HTML>
-bash <physical-plugin-root>/lib/python_runtime.sh -B -X utf8 <physical-plugin-root>/plugins/source_pack.py helper --project <physical-project-root> lib/documents/prototype_feedback_cli.py open --root <physical-project-root> --adapter <selected-project-adapter> --plan <project-relative-Markdown> --request-id <request-id> --pages <project-relative-HTML>
+bash <physical-plugin-root>/lib/python_runtime.sh -B -X utf8 <physical-plugin-root>/plugins/source_pack.py helper --project <physical-project-root> lib/prototype/feedback_cli.py prepare-delivery --root <physical-project-root> --adapter <selected-project-adapter> --pages <project-relative-HTML>
+bash <physical-plugin-root>/lib/python_runtime.sh -B -X utf8 <physical-plugin-root>/plugins/source_pack.py helper --project <physical-project-root> lib/prototype/feedback_cli.py open --root <physical-project-root> --adapter <selected-project-adapter> --plan <project-relative-Markdown> --request-id <request-id> --pages <project-relative-HTML>
 ```
 
 ready 返回 `delivery_url` 为首个具体页 file URI、`delivery_urls` 为各页；`review_url` 是无秘密导航引导，保留的 HTTP 交付诊断链接另称 `http_delivery_url` 且无 fragment 秘密，正式 file／review URL 均无秘密。file 入口具有完整缩放／移动／复位画布、真实平台画板尺寸，并保留业务交互。目录默认收起并浮出，相机工具浮于画布，不挤占画面；取消旧大标题背景。需要向开发者交代的已确认行为写在具体 HTML 的开发说明中，由交付壳以弹窗展示；画面和交互已能完整表达时可以留空。目录来自项目公开登记元数据，并以 directory_sha256 校验当前 prototype 目录 canonical file URI（末尾带 `/`）的 UTF-8 SHA256，防止拷贝目录沿旧链接错绑；缺失、不匹配或 WebCrypto 不可用时保留画稿、拒绝旧评审绑定并提示 Agent 重新准备。label 最多1024字符，viewport 每轴为有限正数1..16384。各页可绑定不同请求，不能单一 active_request 覆盖其他页。项目完整交付目录最多256页，与单次review的16页限额分离；一次 open 仅绑定本次已批准同需求 1—16 页，不扫描全项目或旧 index；多页的 prepare-delivery 和 open 都使用 `--pages <project-relative-HTML-1> <project-relative-HTML-2>`。
@@ -124,7 +130,7 @@ file 顶层经典 bootstrap 不依赖 file fetch 或 ES 模块，业务只在一
 
 现行离线 `prepare` 发布不可变包 4，活动 `open` 登记源和反馈 5，`validate` 只消费反馈 4／5；原 index、浏览／批注与开发说明仍按离线 4 合同使用。所有现行命令只访问默认 `~/.xy-workflow/prototype-reviews/` 或本次显式选择的私有 `--data-dir`，不会探测旧根、有冲突的历史记录或迁移事务。已有挂载指向其他根或已退役工具清单时，给出明确诊断并保留原件，不自动换链。旧包 2／3／4 可通过 `archive-inspect --data-dir <明确归档绝对目录> --project-id <原项目摘要> --request-id <原请求ID> --review-id <原评审摘要>` 只读核验并返回原 HTML 入口，不重建业务源、不交还整改、不授予批准。旧反馈 2／3 与旧迁移预览／执行／恢复入口不再支持；旧文件、链接、混合及未知业务资产、事务和草稿全部原地保留。调用与封闭格式见[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)。
 
-实施者按实际改动完成必要构建、运行或文档检查，提交真实证据。Full 由请求级唯一独立只读 QA 检查集成范围，失败交原职责作者修复并由原 Reviewer 复查。Light 按风险与明确请求选择必要独立审查；未做独立 QA 时只报告真实验证结果，不宣称 QA PASS。
+实施者按实际改动完成必要构建、运行或文档检查，提交真实证据。用补丁交付源码时也要核对改动文件的归属，补丁能应用并不能说明功能已验证。Full 由本请求唯一的独立只读 QA 检查集成范围，失败交原职责作者修复并由原 Reviewer 复查。PM 自测和其他请求的验收结果不能代替本次 QA。Light 按风险与明确请求选择必要独立审查；未做独立 QA 时只报告真实验证结果，不宣称 QA PASS。
 
 QA 通过后由 PM 接收结果，按当前事实评估并原位更新受控文档，再执行已选择的本地交付策略。要求确认的 worktree 最终交付需呈现具体可评审结果；已有自动交付或明确合并推送授权按其范围执行。完成收口仍需说明实际改动、验证、交付位置及未验证边界，不用源码检查冒充宿主模型运行。
 
@@ -142,9 +148,9 @@ agentmemory 是可选服务。只有工具能强制按项目过滤并返回匹�
 
 ## 模型配置与工作流启停
 
-没有调用偏好时，工作流沿用宿主当前模型与推理设置。显式调用插件的 `xy-config` 或 `xy-config open` 可打开配置页。`status` 查看状态，`doctor` 读取诊断。Codex 还支持 `rebind`，可先预览上个插件版本留下的受管角色，再确认重新绑定。普通业务请求中提及命令名称不会触发维护操作。详见[原生 Agent 配置工具](agent-configuration.md)。
+没有调用偏好时，工作流沿用宿主当前模型与推理设置。显式调用插件的 `xy-config` 或 `xy-config open` 可打开配置页。`status` 查看状态，`doctor` 读取诊断。Codex 的 `rebind` 仅读取并核验当前受管角色。回执状态为 `checked`，逐角色结果见 `native_rebind.inspection`。所有定义原样保留。普通业务请求中提及命令名称不会触发维护操作。详见[原生 Agent 配置工具](agent-configuration.md)。
 
-首次缺组件时先展示固定版本、来源和准备信息，经确认才下载已核验发行包。配置页默认管理“调用偏好”，提供用户级和当前项目的通用默认／逐 Agent 设置；没有原生文件时也有通用入口。设置先预览再保存，PM 在下一次派发前通过纯只读 helper 解析，不需要常驻 HTTP 或 MCP。无法表达的已配置字段会明确报告，不会悄悄忽略。
+首次缺组件时先展示固定版本、来源和准备信息，经确认才准备组件。已发布版本按描述下载，未发布候选须提供与固定摘要匹配的离线 ZIP。配置页默认管理“调用偏好”，提供用户级和当前项目的通用默认／逐 Agent 设置；没有原生文件时也有通用入口。设置先预览再保存，PM 在下一次派发前通过纯只读 helper 解析，不需要常驻 HTTP 或 MCP。无法表达的已配置字段会明确报告，不会悄悄忽略。
 
 配置页通过短期派生会话恢复普通刷新后的平台／范围／真实项目；原入口片段首次使用后清除，原入口令牌不写浏览器存储。派生会话绑定精确 origin 与服务实例并有期限；存储拒绝时当前有效页面仅内存运行，刷新须重新打开。失效页面明确提示重开，恢复不会自动保存草稿。
 

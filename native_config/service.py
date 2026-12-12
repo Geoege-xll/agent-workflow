@@ -40,7 +40,6 @@ class _Plan:
     created: float
     kind: str = "native"
     catalog_stamp: str | None = None
-    registered_local: preparation.RegisteredLocalRebind | None = None
 
     @property
     def cost(self):
@@ -321,7 +320,6 @@ class ModelService:
             summary = {
                 "created": len(writes),
                 "preserved": len(state.preparation.candidates) - len(writes),
-                "project_provided": 0,  # 兼容现有客户端的计数结构。
                 "project_role_conflicts": project_conflicts,
                 "runtime_verified": False,
             }
@@ -343,57 +341,16 @@ class ModelService:
                 raise ConflictError("原生定义补齐后回读不一致")
             return {"status": "created", **summary}
 
-    def rebind_builtins(self, project=None, confirm=None):
-        """独立命令间使用内容绑定的预览摘要，预览无需服务、状态文件或写权限。"""
-        with self._lock:
-            state = self._capture("codex", "project" if project is not None else "global", project)
-            host_root = self.host_roots["codex"]
-            registered_local = preparation.registered_local_rebind(state.preparation, state.activation, host_root)
-            writes, registered_local_used, roles = preparation.rebind_plan(
-                state.preparation, state.inventory, host_root, registered_local=registered_local)
-            # 摘要同时绑定物理来源、明确项目、完整清单及新前后像。两个命令
-            # 各自读取当前状态，不能拿另一次预览的确认去应用新出现的候选。
-            changes = [(item.role, item.before.revision(), hashlib.sha256(item.after).hexdigest()) for item in writes]
-            confirmation = ["rebind-v1", state.preparation.id, state.preparation.revision, state.revision, changes]
-            if registered_local_used is not None:
-                # 跨市场角色还依赖登记侧物理修订，同字节替换也须重新确认。
-                confirmation.append(registered_local_used.revision)
-            revision = hashlib.sha256(json_bytes(confirmation)).hexdigest()
-            summary = {"status": "preview", "roles": [item.role for item in writes], "revision": revision,
-                       "inspection": self._rebind_inspection(state.preparation, roles)}
-            if confirm is None:
-                return summary
-            if confirm != revision:
-                raise ConflictError("重绑来源或清单已变化，请重新预览")
-            if writes:
-                result = self._apply_plan(_Plan(state, writes, time.monotonic(), "native_preparation",
-                                                registered_local=registered_local_used))
-                if result.get("error_type") in {"ConflictError", "BlockingIOError", "FileExistsError"}:
-                    raise ConflictError("受管原生定义的重绑前像已变化，请重新预览")
-                if not result["saved"]:
-                    raise ConfigError("受管原生定义重绑未完整保存，请核对实际文件")
-                if any(storage.read(item.path).body != item.after for item in writes):
-                    raise ConflictError("受管原生定义保存后回读不一致")
-            return {**summary, "status": "applied" if writes else "unchanged"}
-
-    @staticmethod
-    def _rebind_inspection(source, roles):
-        return {"package_version": source.version, "package_sha256": source.provenance_sha256,
-                "definitions": roles, "runtime_verified": False}
-
     def inspect_builtin_rebind(self, source, project=None):
-        """只读角色和登记来源，避免取服务上下文或无关的调用偏好快照。"""
+        """只读当前来源的角色，避免取服务上下文或无关的调用偏好快照。"""
         path = absolute_path(project) if project is not None else None
         if path is not None:
             storage.project_identity(path)
         host_root = self.host_roots["codex"]
         found = inventory.discover("codex", self.home, path, host_roots=self.host_roots)
-        active = activation.capture("codex", "project" if path is not None else "global", path, host_root,
-                                    data_dir=self.data_dir, home=self.home if self._explicit_home else None,
-                                    environment=self.environment, preparation_source=self.preparation_source)
-        registration = preparation.registered_local_rebind(source, active, host_root)
-        _, _, roles = preparation.rebind_plan(source, found, host_root, registered_local=registration)
-        return self._rebind_inspection(source, roles)
+        roles = preparation.inspect_definitions(source, found, host_root)
+        return {"package_version": source.version, "package_sha256": source.package_sha256,
+                "definitions": roles, "runtime_verified": False}
 
     def _apply_plan(self, plan):
         """唯一事务通路；调用方持有服务锁，外部进程仍由原有完整 guard/CAS 防护。"""
@@ -412,11 +369,6 @@ class ModelService:
             if plan.kind == "native_preparation":
                 if now.preparation is None or now.preparation.revision != before.preparation.revision:
                     raise ConflictError("准备来源在预览后变化，请重新预览")
-                if plan.registered_local is not None:
-                    registered_local = preparation.registered_local_rebind(
-                        now.preparation, now.activation, self.host_roots[before.host])
-                    if registered_local != plan.registered_local:
-                        raise ConflictError("登记的本地准备来源在预览后变化，请重新预览")
             if plan.catalog_stamp is not None:
                 fresh = model_catalog.source_stamp(self.host_roots[before.host], before.project, self.environment, host=before.host)
                 if fresh != plan.catalog_stamp:

@@ -54,24 +54,30 @@ class NativeInventoryTest(unittest.TestCase):
         self.project.mkdir()
         self.service = ModelService(self.root / "state", self.home)
 
-    def test_activation_new_legacy_ambiguous_and_unknown_sources_preserve_files(self):
-        """真实原生配置观察新旧族；歧义与未知来源只读，不批量修改插件。"""
+    def test_activation_requires_current_identity_exact_repository_and_matching_channel(self):
         directory = self.home / ".codex"
         directory.mkdir()
         config = directory / "config.toml"
-        def content(names, *, repository="https://github.com/Geoege-xll/agent-workflow.git"):
-            return "".join('[marketplaces."' + name + '-alpha"]\nsource_type="git"\nsource="' + repository +
-                '"\nref="plugins-codex-alpha"\n[plugins."' + name + '@' + name + '-alpha"]\nenabled=true\n' for name in names)
-        for name in ("xy-workflow", "agent-workflow"):
-            config.write_text(content([name]))
+
+        def content(channel="stable", *, repository="https://github.com/Geoege-xll/agent-workflow.git", ref=None):
+            market = "xy-workflow" if channel == "stable" else "xy-workflow-alpha"
+            branch = ref or "xy-workflow-codex-" + channel
+            return (f'[marketplaces."{market}"]\nsource_type="git"\nsource="{repository}"\nref="{branch}"\n'
+                    f'[plugins."xy-workflow@{market}"]\nenabled=true\n')
+
+        for channel in ("stable", "alpha"):
+            config.write_text(content(channel))
             before = config.read_bytes()
             observed = self.service.context("codex")["workflow_activation"]
             self.assertTrue(observed["writable"], observed)
-            self.assertEqual(observed["plugin_id"], name + "@" + name + "-alpha")
+            expected = "xy-workflow" if channel == "stable" else "xy-workflow-alpha"
+            self.assertEqual(observed["plugin_id"], "xy-workflow@" + expected)
             self.assertEqual(config.read_bytes(), before)
-        for body in (content(["xy-workflow", "agent-workflow"]),
-                     content(["xy-workflow"], repository="https://example.invalid/fork"),
-                     content(["xy-workflow"]) + '[plugins."xy-workflow@unknown"]\nenabled=true\n'):
+        for body in (content() + content("alpha"), content().replace("xy-workflow", "agent-workflow"),
+                     content(ref="plugins-codex-stable"), content("alpha", ref="plugins-codex-alpha"),
+                     content(ref="xy-workflow-codex-alpha"), content("alpha", ref="xy-workflow-codex-stable"),
+                     content(ref="xy-workflow-claude-stable"), content(repository="https://example.invalid/fork"),
+                     content() + '[plugins."xy-workflow@unknown"]\nenabled=true\n'):
             config.write_text(body)
             before = config.read_bytes()
             observed = self.service.context("codex")["workflow_activation"]
@@ -164,6 +170,32 @@ class NativeInventoryTest(unittest.TestCase):
         explicit = self.service.context("claude")["roles"]
         self.assertEqual({row["invoke_name"] for row in explicit}, {"review-kit:semantic-auditor"})
         self.assertTrue(all(row["definition_status"] == "ambiguous" and not row["invoke_ready"] for row in explicit))
+
+    def test_incomplete_claude_manifest_keeps_unique_rows_and_blocks_dispatch(self):
+        root, agent = claude_plugin(self.home)
+        relative = agent.relative_to(root).as_posix()
+        for extra, diagnostic in (("agents/missing.md", "agent_missing"), ("./" + relative, "invalid_agent")):
+            with self.subTest(extra=extra):
+                (root / ".claude-plugin/plugin.json").write_text(
+                    json.dumps({"name": "review-kit", "agents": [relative, extra]}))
+                context = self.service.context("claude")
+                self.assertEqual(len(context["roles"]), 1)
+                self.assertIn(diagnostic, {item["code"] for item in context["diagnostics"]})
+                self.assertFalse(context["inventory_complete"])
+                role = context["roles"][0]["role"]
+                self.assertEqual(self.service.resolve_subagent("claude", role)["dispatch"], {})
+
+    def test_invalid_claude_plugin_invocation_keeps_the_inventory_readable(self):
+        root, agent = claude_plugin(self.home)
+        agent.parent.rename(root / "agents/review team")
+        write_agent(self.home / ".claude/agents", "claude", "valid-reader")
+        context = self.service.context("claude")
+        self.assertFalse(context["inventory_complete"])
+        plugin = next(row for row in context["roles"] if row["origin"] == "plugin")
+        self.assertFalse(plugin["invoke_name_verified"])
+        self.assertFalse(plugin["dispatch_ready"])
+        self.assertEqual([row["target"] for row in context["dispatch_preferences"]["targets"]],
+                         ["*", "valid-reader"])
 
     def test_same_tree_duplicate_is_ambiguous_and_not_sorted_into_fake_precedence(self):
         root = self.home / ".claude/agents"

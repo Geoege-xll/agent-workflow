@@ -285,7 +285,7 @@ review_details:
 
 Use `P0` through `P3` for finding priority and mark blocking status explicitly with `blocking`. Every finding requires at least one evidence reference. FAIL requires at least one blocking finding with the original Writer role or `pm` and a concrete next step. PASS may include nonblocking suggestions. Set `owner_role` and `next_step` to `null` when no assignment is needed. Use empty arrays where there are no findings or no commands were run or checked. Interpret exit codes against command purpose. An expected negative control may exit nonzero. After field validation, the PM still verifies that references identify the current run and complete logs.
 
-Existing internal schema 2 receipts may omit `review_details`. A legacy FAIL requires a recorded hard-rule failure, a genuinely omitted applicable rule or a named mandatory Skill/audit-surface gap. When preserving existing extension metadata, `extract` returns the inner object intact. The new strict generation schema always emits `review_details`.
+The strict generation schema always emits `review_details`. Every schema 2 FAIL must include a blocking finding in `review_details.findings`, including failures caused by a hard rule, an omitted applicable rule or a mandatory Skill or audit-surface gap. `extract` preserves the inner object and its extension metadata.
 
 - Codex uses the current version's supported `exec --output-schema <schema-file>`. `codex review` lacks
   that flag; do not append it to review or bypass existing review_method order for structured output.

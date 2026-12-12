@@ -219,7 +219,7 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
         for role in TASK5_CANONICAL_ROLE_IDS:
             with self.subTest(role=role):
                 text = self._role_text(role)
-                folded = text.casefold()
+                folded = " ".join(text.split()).casefold()
                 for phrase in required:
                     self.assertIn(phrase.casefold(), folded)
                 for phrase in forbidden:

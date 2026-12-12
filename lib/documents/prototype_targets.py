@@ -55,9 +55,8 @@ class _SourceTargets(HTMLParser):
         self.stack, self.insertions, self.roots = [], [], 0
 
     def handle_starttag(self, tag, attributes):
-        attrs = dict(attributes)
-        if len(attrs) != len(attributes):
-            raise ValueError("来源 HTML 不得含重复属性")
+        # 与工作区校验及浏览器一致，裸属性按空字符串解析，仍拒绝重复属性。
+        attrs = workspace._attrs(attributes, self.page)
         if any(name.startswith("data-prototype-review-") for name in attrs):
             raise ValueError("来源 HTML 使用了评审器保留属性")
         identifier = attrs.get("id")
@@ -275,19 +274,23 @@ def _strings(value: object, label: str, limit: int, item_limit: int) -> list[str
     return result
 
 
-def _version(value: object, label: str) -> None:
-    # bool 是 Python int 的子类，但不属于 JSON 协议版本；必须使用精确整数类型。
-    if type(value) is not int or value != 2:
-        raise FeedbackError(f"{label}仅支持 schema_version 2（旧协议须重新 prepare）")
+def check_context(value: object, *, compact_source: str) -> dict:
+    """现行评审只认包含来源种类的上下文4。"""
+    if compact_source not in ("offline", "live"):
+        raise FeedbackError("评审上下文来源无效")
+    return _validate_context(value, schema_version=4, compact_source=compact_source)
 
 
-def check_context(value: object, *, schema_version: int = 2, compact_source: str | None = None) -> dict:
-    # 包4和live5都曾发布过context3。只有各自私有目录中的有效记录才能选择
-    # 历史语义；新context4还将来源种类纳入review_id，不能在两种目录间互换。
-    if compact_source is not None:
-        if compact_source not in ("offline", "live"):
-            raise FeedbackError("评审上下文来源无效")
-        schema_version = 3 if isinstance(value, dict) and value.get("schema_version") == 3 else 4
+def check_archive_context(value: object, version: int) -> dict:
+    """仅用于显式检查私有离线归档，不用于发布、草稿恢复或意见导入。"""
+    if version in (2, 3):
+        return _validate_context(value, schema_version=2)
+    if version == 4 and isinstance(value, dict) and value.get("schema_version") == 3:
+        return _validate_context(value, schema_version=3)
+    return check_context(value, compact_source="offline")
+
+
+def _validate_context(value: object, *, schema_version: int, compact_source: str | None = None) -> dict:
     fields = CONTEXT_FIELDS | {"source_kind"} if schema_version == 4 else CONTEXT_FIELDS
     context = _object(value, fields, "评审上下文")
     if len(_json_bytes(context)) > MAX_CONTEXT_BYTES:
@@ -340,103 +343,16 @@ def check_context(value: object, *, schema_version: int = 2, compact_source: str
 
 
 
-def _legacy_requirement_lines(markdown: str):
-    """重读历史context2/3时精确保留当时的围栏开关，包括遇到较短标记就关闭的行为。"""
-    fence = None
-    for line in markdown.splitlines():
-        stripped = line.lstrip()
-        marker = re.match(r"(`{3,}|~{3,})", stripped)
-        if marker:
-            if fence is None:
-                fence = marker[1][0]
-            elif fence == marker[1][0]:
-                fence = None
-            continue
-        if fence is None:
-            yield line
-
-
-def _requirements(body: bytes, *, context_version: int, registered_requirements: list | None = None) -> list:
-    """当前声明优先；已发行的旧目录可在同一来源字节下继续使用历史提取。"""
+def _requirements(body: bytes) -> list[str]:
+    """当前段优先。未声明当前段的普通 Markdown 只提取围栏外的需求 ID。"""
     markdown = body.decode("utf-8")
-    current = None
-    marker_error = None
-    if context_version == 4:
-        try:
-            current = current_requirement_ids(markdown, "评审需求 Markdown")
-        except ValueError as exc:
-            if registered_requirements is None:
-                raise FeedbackError(str(exc)) from exc
-            marker_error = exc
-        if current is not None and (registered_requirements is None or current == registered_requirements):
-            return current
-
-    lines = without_fenced_code(markdown).splitlines() if context_version == 4 else _legacy_requirement_lines(markdown)
-    result = {}
-    for line in lines:
-        for match in REQ_PATTERN.finditer(line):
-            req_id = match[0]
-            if req_id in result:
-                continue
-            # 表格优先保留需求列中的标签；正文去掉紧随 ID 的 Markdown/标点语法。
-            label = " ".join(line[match.end():].split("|", 1)[0].strip().strip("`*_ []：:-").split())
-            result[req_id] = {"id": req_id, "label": label or req_id}
-    historical = list(result)
-    # 只有调用方已核对完整原稿摘要、且原目录与旧提取完全相同，才可能是新标记
-    # 生效前保存的 context4。同名标题出现在旧稿里也不需要迁移；新捕获不会走这条路。
-    if marker_error is not None and historical != registered_requirements:
-        raise FeedbackError(str(marker_error)) from marker_error
-    if current is not None and historical != registered_requirements:
+    try:
+        current = current_requirement_ids(markdown, "评审需求 Markdown")
+    except ValueError as exc:
+        raise FeedbackError(str(exc)) from exc
+    if current is not None:
         return current
+    result = list(dict.fromkeys(match[0] for match in REQ_PATTERN.finditer(without_fenced_code(markdown))))
     if not result:
         raise FeedbackError("选定 Markdown 中没有已存在的 REQ 标签")
-    # 旧目录原样保留顺序和标签，不通过裁掉末尾需求满足上下文限额。
-    return list(result.values()) if context_version == 2 else historical
-
-
-class _ContractReferences(HTMLParser):
-    """只读提取目标契约内明确声明的引用，绝不从链接或文字猜测接口。"""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.contracts = {}
-        self.stack = []
-        self.ids = Counter()
-
-    def handle_starttag(self, tag, attributes):
-        attrs = dict(attributes)
-        if "id" in attrs:
-            stable_id = attrs["id"]
-            if not stable_id or not workspace.STABLE_ID_PATTERN.fullmatch(stable_id):
-                raise FeedbackError("DOM ID 必须是原样的稳定标识，不可用空白修正后定位")
-            self.ids[stable_id] += 1
-            if self.ids[stable_id] != 1:
-                raise FeedbackError("DOM ID 不得重复：" + stable_id)
-        contract = None
-        if "data-contract-for" in attrs:
-            target = attrs["data-contract-for"].strip()
-            if target in self.contracts:
-                raise FeedbackError("目标存在重复契约：" + target)
-            contract = {"id": attrs.get("id"), "interface_refs": set()}
-            self.contracts[target] = contract
-        owners = [owner for _, owner in self.stack if owner is not None]
-        if contract is not None:
-            owners.append(contract)
-        reference = attrs.get("data-interface-ref")
-        if reference is not None and reference.strip():
-            # 属性原始字面值是对照依据，不 trim 后重绑；只检查空白/限额，不解释成 URL。
-            for owner in owners:
-                owner["interface_refs"].add(reference)
-        if tag not in workspace.HTML_VOID_ELEMENTS:
-            self.stack.append((tag, contract))
-
-    def handle_startendtag(self, tag, attributes):
-        self.handle_starttag(tag, attributes)
-        if tag not in workspace.HTML_VOID_ELEMENTS:
-            self.handle_endtag(tag)
-
-    def handle_endtag(self, tag):
-        for index in range(len(self.stack) - 1, -1, -1):
-            if self.stack[index][0] == tag:
-                del self.stack[index:]
-                break
+    return result

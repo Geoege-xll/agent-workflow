@@ -468,7 +468,7 @@ class PrototypeFingerprintTest(unittest.TestCase):
                     self.assertEqual(before, self.fingerprints())
                     self.assertEqual(project_before, tree_snapshot(self.project))
                     tool_before = tool_after
-            version_path.write_text(tool_before['version'] + '-fixture-next\n', encoding='utf-8')
+            version_path.write_text("10.2.1-alpha.1\n", encoding="utf-8")
             tool_after, _ = prototype_review.capture_tool()
             self.assertNotEqual(tool_before['version'], tool_after['version'])
             self.assertNotEqual(tool_before['payload_sha256'], tool_after['payload_sha256'])

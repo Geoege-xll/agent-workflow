@@ -19,7 +19,7 @@ class RuleBoundaryContractTest(unittest.TestCase):
     def test_standalone_audit_exits_before_implementation_acceptance(self) -> None:
         # 只保护新增分支的早退与防绕过边界，不把文本合同冒充模型行为测试。
         for relative, start_anchor, following in (
-            ("platforms/shared/skills/xy-workflow/SKILL.md", "## Standalone read-only audit", "## Light and Full"),
+            ("platforms/shared/skills/xy-workflow/SKILL.md", "## Standalone read-only audit", "## Small, Light and Full"),
             ("platforms/shared/skills/xy-qa-review/SKILL.md", "- For an audit-only request", "## Implementation acceptance"),
         ):
             with self.subTest(source=relative):
@@ -73,6 +73,24 @@ class RuleBoundaryContractTest(unittest.TestCase):
                 self.assertIn("Light", after)
                 self.assertIn("Full", after)
                 self.assertIn("`request_unified_qa`", after)
+
+    def test_native_first_delivery_requires_a_fresh_grant_for_the_matching_call(self) -> None:
+        # 绑定回读也可能是 bound。两端必须从派发入口到达同一份退出码与首签合同。
+        workflow = read_contract(PACK / "platforms/shared/skills/xy-workflow/SKILL.md")
+        delivery = workflow.split('<a id="deliver-current-task-pack"></a>', 1)[1].lstrip().split("\n### ", 1)[0]
+        rows = dict(re.findall(r"^\| (\d+) \| (.+) \|$", delivery, re.MULTILINE))
+        for required in ("status=bound", "read_bound_task", "agent_ref", "target", "delivery_credential"):
+            self.assertIn(required, rows["0"])
+        self.assertIn("retryable", rows["3"])
+        self.assertIn("already_issued", rows["2"])
+        for code in ("2", "3"):
+            self.assertIn("stderr", rows[code])
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                pm = (PACK / "platforms" / host / "references/pm-integration.md").read_text()
+                submission = pm.split("`--native-call-id`", 1)[1].split("\n\n", 1)[0]
+                for token in ("status=bound", "agent_ref", "delivery_credential", "#deliver-current-task-pack"):
+                    self.assertIn(token, submission)
 
     def test_role_standards_paths_are_shallow_and_design_is_surface_scoped(self) -> None:
         backend = (PACK / "roles/xy-backend.md").read_text()

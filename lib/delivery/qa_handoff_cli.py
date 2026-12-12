@@ -96,7 +96,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--task-pack", type=Path, help="required current self-contained QA task pack; schema accepts none")
     parser.add_argument("--task-pack-sha256", help="exact original-byte SHA-256 of the delivered bound pack")
     parser.add_argument("--record", type=Path, help="original registered task record")
-    parser.add_argument("--request-id", help="exact release request ID for verify-release")
+    parser.add_argument("--request-id", help="exact registered request ID")
+    parser.add_argument("--task-id", help="use this bound task-read delivery, with its credential on stdin")
+    parser.add_argument("--changed-path", action="append", default=[], help="delivered Writer path in this run's scope")
     parser.add_argument("--pm-id", help="original native PM identity")
     parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
     parser.add_argument("--check-command", help="exact command selected from the current verification plan")
@@ -186,8 +188,8 @@ def qa_handoff_schema() -> dict[str, Any]:
     })
 
 
-def _validate_skill_evidence(payload: dict[str, Any], task: dict[str, Any], audit_result: str) -> bool:
-    """核对当前包的硬门槛；返回旧回执中已明确记录的强制项目缺口。"""
+def _validate_skill_evidence(payload: dict[str, Any], task: dict[str, Any], audit_result: str) -> None:
+    """核对当前包的强制技能与审查面，缺项只能随明确的阻断发现交回。"""
     evidence = _object(payload.get("skill_evidence"), "skill_evidence")
     missing = SKILL_EVIDENCE_FIELDS - set(evidence)
     if missing:
@@ -207,14 +209,13 @@ def _validate_skill_evidence(payload: dict[str, Any], task: dict[str, Any], audi
     uncovered = declared_surfaces & MANDATORY_AUDIT_SURFACES & set(reported_uncovered)
     unavailable = set(evidence["unavailable_required_skills"])
     if audit_result != "PASS":
-        return bool((missing_skills & unavailable) or uncovered)
+        return
     if unavailable:
         raise QAHandoffError("PASS requires empty skill_evidence.unavailable_required_skills")
     if missing_skills:
         raise QAHandoffError("PASS omits current task pack required Skill(s): " + ", ".join(sorted(missing_skills)))
     if uncovered:
         raise QAHandoffError("PASS leaves mandatory audit surface(s) uncovered: " + ", ".join(sorted(uncovered)))
-    return False
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:
@@ -760,7 +761,7 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
     # 外部 JSON 可把枚举伪装为数组／对象；先核对类型，避免集合查询泄漏 TypeError。
     if not isinstance(audit_result, str) or audit_result not in {"PASS", "FAIL"}:
         raise QAHandoffError("audit_result must be PASS or FAIL")
-    legacy_skill_blocker = _validate_skill_evidence(payload, task, audit_result)
+    _validate_skill_evidence(payload, task, audit_result)
     review_method = _object(payload.get("review_method"), "review_method")
     _validate_review_method(review_method)
     changed_paths = _validate_scope(review_method)
@@ -800,15 +801,7 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
     if "review_details" in payload:
         _validate_review_details(payload, audit_result, pack, expected)
     elif audit_result == "FAIL":
-        # 早期内部回执没有 review_details。已验证规则中的硬失败或实际漏派规则
-        # 仍能定位返工证据；回执自行删去 task_pack_rule_ids 不能凭空构成一条发现。
-        legacy_rule_blocker = any(
-            (check["severity"] == "hard" and check["disposition"] == "fail")
-            or (check["rule_id"] not in frozen_rules and check["disposition"] != "not_applicable")
-            for check in coverage["rule_checks"]
-        )
-        if not (legacy_rule_blocker or legacy_skill_blocker):
-            raise QAHandoffError("FAIL requires actionable review_details or a specific documented mandatory failure")
+        raise QAHandoffError("FAIL requires actionable review_details with a blocking finding")
 
 
 def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any], *,
@@ -980,14 +973,29 @@ def main() -> int:
         parser.error("extract requires --host and --input")
     if args.command != "extract" and args.host is not None:
         parser.error("--host is supported only for extract")
-    if args.task_pack is None:
+    if args.task_pack is None and args.task_id is None:
         parser.error(f"{args.command} requires --task-pack")
     try:
+        if args.task_id is not None:
+            from lib.harness.dispatch.task_delivery import read_task
+            from lib.hosts.factory import packaged_host
+
+            if (args.command not in {"run-verification", "check-verification", "compose"}
+                    or not all((args.pm_id, args.request_id, args.agent_id))
+                    or any(value is not None for value in (args.task_pack, args.record, args.task_pack_sha256))
+                    or args.command == "compose" and (args.input is None or args.input == Path("-"))):
+                raise QAHandoffError("use only the bound PM, agent, request and task IDs; compose requires --input FILE")
+            args.record, reference = read_task(Path.cwd(), args.pm_id, args.agent_id, args.request_id, args.task_id,
+                                               sys.stdin.readline(128).strip(), installed=packaged_host(),
+                                               verification=args.command)
+            args.task_pack, args.task_pack_sha256 = Path(reference["path"]), reference["sha256"]
         task_pack_body = read_record(args.task_pack)
         pack_sha = digest(task_pack_body)
         if args.task_pack_sha256 is not None and args.task_pack_sha256 != pack_sha:
             raise QAHandoffError("current task pack SHA-256 differs from the delivered original")
         pack_ref = {"path": str(args.task_pack), "sha256": pack_sha}
+        if args.changed_path and (not args.task_id or args.command != "run-verification"):
+            raise QAHandoffError("--changed-path requires run-verification by task ID")
         if args.command in ("run-verification", "check-verification"):
             from lib.harness.qa import verification_evidence
 
@@ -997,7 +1005,22 @@ def main() -> int:
             if args.command == "run-verification":
                 if not args.check_command or args.input is not None:
                     raise QAHandoffError("run-verification requires the explicitly selected --check-command")
+                if args.task_id is not None:
+                    from lib.harness.task_graph.records import scratch_workspace
+
+                    # 临时目录可被宿主清空。只重建本次日志目录；已接受的原包始终由持久槽提供。
+                    scratch_workspace(Path.cwd(), args.request_id)
                 result = verification_evidence.run(*authority, args.check_command, args.timeout)
+                if args.changed_path:
+                    # 仅纳入 Writer 明示的本轮交付文件，不把授权范围内无关的旧修改归给本轮。
+                    run = verification_evidence._read_run(Path.cwd(), args.pm_id, args.request_id, result["evidence"])
+                    files = run["snapshot"]["scope"]["files"]
+                    if (decode_handoff_json(task_pack_body)["task"]["task_type"] != "writer"
+                            or set(args.changed_path) - files.keys()):
+                        raise QAHandoffError("changed paths must belong to the bound Writer's verification scope")
+                    result["writer_verification"] = {**run["snapshot"]["identity"], "task_pack": pack_ref,
+                        "files": {name: files[name] for name in args.changed_path},
+                        "checks": [{**result["check"], "run_evidence": result["evidence"]}]}
             else:
                 if args.input is None or not args.evidence_sha256:
                     raise QAHandoffError("check-verification requires --input and --evidence-sha256")
@@ -1050,6 +1073,8 @@ def main() -> int:
                              ensure_ascii=False, sort_keys=True))
             return 0
         if args.command == "compose":
+            if args.task_id is not None:
+                payload.setdefault("task_pack_sha256", pack_sha)
             if "verification_runs" in payload:
                 from lib.harness.qa import verification_evidence
 

@@ -11,6 +11,15 @@ from lib.harness.task_graph.model import Task, TaskGraphError, effective_dispatc
 from lib.harness.task_graph.cli import _execute
 
 
+def page_receipt(task: dict, requirements: str) -> dict:
+    """为已获用户确认的夹具附上当前请求、任务和每个实际页面的审批来源。"""
+    return {"status": "approved", "pages": [
+        {"request_id": task["request_id"], "task_id": task["id"], "requirements_fingerprint": requirements,
+         "authority_id": ref["authority_id"], "path": ref["path"], "dependency_fingerprint": ref["content_fingerprint"],
+         "approval_ref": "user:settings/confirmed", "changed_scope": ["设置面板"], "interactions": ["提交设置"]}
+        for ref in task["ui_change"]["design_authority_refs"] if ref["kind"] == "prototype_contract"]}
+
+
 def write_visual_page(project: Path, name: str = "settings.html") -> str:
     """复用完整可验证的真实静态页面，供正式调度测试取得与 CSS 绑定的页面指纹。"""
     from lib.documents.validate_prototype_workspace import capture_selected_pages

@@ -50,6 +50,7 @@ class ClaudeCandidateSourceTest(unittest.TestCase):
         self.manifest_path.write_text(json.dumps(self.manifest))
         # 主插件 ZIP 包含普通正文与必须保留三个执行位的入口；两份载荷均单独落盘以捕获混装。
         payload = {
+            "product/PLUGIN_VERSION": (self.version + "\n", 0o644),
             ".claude-plugin/plugin.json": (json.dumps({"name": "xy-workflow", "version": self.version}), 0o644),
             "sources.json": (json.dumps({"host": "claude", "plugin_name": "xy-workflow",
                                          "plugin_version": self.version}), 0o644),

@@ -10,7 +10,5 @@
     "xy-impeccable": "impeccable",
     "xy-playwright": "playwright-cli"
   },
-  "managed_roles": ["xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android", "xy-uiux", "xy-qa"],
-  "legacy_plugin_name": "agent-workflow",
-  "legacy_marketplaces": {"alpha": "agent-workflow-alpha", "local": "agent-workflow-local"}
+  "managed_roles": ["xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android", "xy-uiux", "xy-qa"]
 }

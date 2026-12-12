@@ -28,12 +28,11 @@ class CandidateDeliveryTest(unittest.TestCase):
         for name in ("__init__.py", "command_identity.py", "command_identity.json", "release_channels.py"):
             shutil.copyfile(ROOT / "product" / name, self.source / "product" / name)
         (self.source / "product/PLUGIN_VERSION").write_text("3.0.0-alpha.2\n", encoding="ascii")
-        (self.source / "native_config/VERSION").write_text("0.1.0-alpha.2\n", encoding="ascii")
         (self.source / "plugins/maintenance/component.json").write_text(json.dumps({
-            "schema_version": 1, "product": "native-agent-config", "version": "0.1.0-alpha.2",
+            "schema_version": 1, "product": "native-agent-config", "version": "3.0.0-alpha.2",
             "channel": "alpha", "cli_protocol": 1, "service_protocol": 2,
             "release_status": "unpublished", "artifact": {
-                "name": "native-agent-config-0.1.0-alpha.2.zip", "sha256": "", "url": ""}}), encoding="utf-8")
+                "name": "native-agent-config-3.0.0-alpha.2.zip", "sha256": "", "url": ""}}), encoding="utf-8")
         self.calls = self.root / "builder-calls.jsonl"
         self.environment = {**os.environ, "AWF_TEST_CALLS": str(self.calls)}
         # 夹具只实现既有 CLI/归档元数据协议。真实产品白名单、离线加载和可复现
@@ -53,7 +52,8 @@ with Path(os.environ["AWF_TEST_CALLS"]).open("a", encoding="utf-8") as stream:
                              "python": sys.executable, "no_bytecode": sys.dont_write_bytecode}) + "\\n")
 def archive_bytes(files):
     # 候选编排器检查两产品身份同源；伪构建器也遵守真实JSON载荷协议。
-    files = {**files, "product/command_identity.json": (args.source / "product/command_identity.json").read_bytes()}
+    files = {"product/PLUGIN_VERSION": (args.source / "product/PLUGIN_VERSION").read_bytes(),
+             **files, "product/command_identity.json": (args.source / "product/command_identity.json").read_bytes()}
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as package:
         for path, body in files.items():
@@ -70,9 +70,8 @@ if mode == "wrong-component-version":
 if mode == "component-hash":
     component["artifact"]["sha256"] = "a" * 64
 if mode == "frozen-sha":
-    native_version = (args.source / "native_config/VERSION").read_text().strip()
     component["artifact"]["sha256"] = hashlib.sha256(archive_bytes({
-        "BUILD.json": json.dumps({"version": native_version})})).hexdigest()
+        "BUILD.json": json.dumps({"version": version})})).hexdigest()
 for host in ("codex", "claude", "antigravity"):
     record = json.dumps({"plugin_version": version, "host": host})
     stem = "xy-workflow-" + host + "-" + version
@@ -82,18 +81,23 @@ for host in ("codex", "claude", "antigravity"):
     archive(stem + ".zip", {"sources.json": record, "plugins/maintenance/component.json": descriptor})
     local = "{}" if os.environ.get("AWF_CASE") == "local-mismatch" else record
     local_component = "{}" if mode == "component-local-mismatch" else descriptor
-    archive(stem + "-local-source.zip", {"plugins/plugin/sources.json": local,
-        "plugins/plugin/plugins/maintenance/component.json": local_component})
+    prefix = "xy-workflow/" if host == "antigravity" else "plugins/xy-workflow/"
+    archive(stem + "-local-source.zip", {prefix + "sources.json": local,
+        prefix + "product/PLUGIN_VERSION": (args.source / "product/PLUGIN_VERSION").read_bytes(),
+        prefix + "plugins/maintenance/component.json": local_component})
 '''
-        native = '''version = (args.source / "native_config/VERSION").read_text().strip()
+        native = '''version = (args.source / "product/PLUGIN_VERSION").read_text().strip()
 mode = os.environ.get("AWF_CASE")
 if mode == "fail":
     print("构建器真实拒绝", file=sys.stderr)
     raise SystemExit(7)
 if mode == "drift":
-    (args.source / "native_config/VERSION").write_text(version + "\\n\\n")
+    (args.source / "product/PLUGIN_VERSION").write_text(version + "\\n\\n")
 record_version = "0.1.0-alpha.999" if mode == "wrong-version" else version
-archive("native-agent-config-" + version + ".zip", {"BUILD.json": json.dumps({"version": record_version})})
+native_files = {"BUILD.json": json.dumps({"version": record_version})}
+if mode == "wrong-version-source":
+    native_files["product/PLUGIN_VERSION"] = b"1.2.3"
+archive("native-agent-config-" + version + ".zip", native_files)
 if mode == "extra":
     archive("unexpected.zip", {"extra": "unexpected"})
 '''
@@ -129,13 +133,13 @@ if mode == "extra":
                 self.assertEqual(self.git("rev-parse", "HEAD"), manifest["source"]["revision"])
                 self.assertEqual(dirty, manifest["source"]["dirty"])
                 self.assertRegex(manifest["source"]["tree_sha256"], r"^[a-f0-9]{64}$")
-                self.assertEqual({"workflow": "3.0.0-alpha.2", "native-config": "0.1.0-alpha.2"}, manifest["versions"])
+                self.assertEqual({"workflow": "3.0.0-alpha.2", "native-config": "3.0.0-alpha.2"}, manifest["versions"])
                 self.assertEqual("alpha", manifest["channel"])
                 self.assertEqual("BUILD_VERIFIED", manifest["status"])
                 self.assertFalse(manifest["runtime_verified"])
                 self.assertEqual({"products_are_independent": True, "mcp_required": False}, manifest["installation"])
                 self.assertEqual("unpublished", manifest["maintenance_component"]["release_status"])
-                self.assertEqual("0.1.0-alpha.2", manifest["maintenance_component"]["version"])
+                self.assertEqual("3.0.0-alpha.2", manifest["maintenance_component"]["version"])
                 self.assertFalse(manifest["maintenance_component"]["artifact_matches_candidate"])
                 self.assertEqual(7, len(manifest["artifacts"]))
                 self.assertEqual(6, sum(row["product"] == "workflow" for row in manifest["artifacts"]))
@@ -147,7 +151,8 @@ if mode == "extra":
                 summary = (output / "CANDIDATE.md").read_text()
                 self.assertIn("runtime_verified=false", summary)
                 self.assertIn("3.0.0-alpha.2", summary)
-                self.assertIn("0.1.0-alpha.2", summary)
+                self.assertEqual({"workflow": "product/PLUGIN_VERSION", "native-config": "product/PLUGIN_VERSION"},
+                                 manifest["version_sources"])
                 calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
                 self.assertEqual(["build_plugin.py", "build_agent_config.py"], [row["builder"] for row in calls])
                 self.assertEqual(["all", None], [row["host"] for row in calls])
@@ -159,17 +164,16 @@ if mode == "extra":
     def test_formal_versions_produce_stable_candidate_and_reject_mixed_descriptor_channel(self):
         # 同一编排协议同时验证正式版本，不删去上方历史 alpha 来源覆盖。
         (self.source / "product/PLUGIN_VERSION").write_text("3.0.1\n", encoding="ascii")
-        (self.source / "native_config/VERSION").write_text("0.1.1\n", encoding="ascii")
         path = self.source / "plugins/maintenance/component.json"
         descriptor = json.loads(path.read_text())
-        descriptor.update(version="0.1.1", channel="stable")
-        descriptor["artifact"]["name"] = "native-agent-config-0.1.1.zip"
+        descriptor.update(version="3.0.1", channel="stable")
+        descriptor["artifact"]["name"] = "native-agent-config-3.0.1.zip"
         path.write_text(json.dumps(descriptor))
         result = self.invoke(self.root / "formal-candidate")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         manifest = json.loads(result.stdout)
         self.assertEqual("stable", manifest["channel"])
-        self.assertEqual({"workflow": "3.0.1", "native-config": "0.1.1"}, manifest["versions"])
+        self.assertEqual({"workflow": "3.0.1", "native-config": "3.0.1"}, manifest["versions"])
         self.assertIn("正式候选", (self.root / "formal-candidate/CANDIDATE.md").read_text())
         descriptor["channel"] = "alpha"
         path.write_text(json.dumps(descriptor))
@@ -177,12 +181,10 @@ if mode == "extra":
         self.assertEqual(1, rejected.returncode, rejected.stdout + rejected.stderr)
         self.assertFalse((self.root / "mixed-descriptor/candidate-manifest.json").exists())
 
-    def test_mixed_beta_or_missing_versions_fail_before_building(self):
-        for relative, version in (("product/PLUGIN_VERSION", "3.0.0"),
-                                  ("native_config/VERSION", "0.1.0-beta.1"),
-                                  ("native_config/VERSION", None)):
-            with self.subTest(relative=relative, version=version):
-                path = self.source / relative
+    def test_invalid_or_missing_shared_version_fails_before_building(self):
+        path = self.source / "product/PLUGIN_VERSION"
+        for version in ("03.0.0\n", "0.1.0-beta.1\n", "0.3.18", "0.3.18\n\n", None):
+            with self.subTest(version=version):
                 saved = path.read_bytes()
                 if version is None:
                     path.unlink()
@@ -194,6 +196,12 @@ if mode == "extra":
                 self.assertFalse(output.exists())
                 self.assertFalse(self.calls.exists())
                 path.write_bytes(saved)
+        outside = path.rename(self.root / "version")
+        path.symlink_to(outside)
+        result = self.invoke(self.root / "linked-version")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("物理普通文件", result.stderr)
+        self.assertFalse(self.calls.exists())
 
     def test_existing_or_in_source_output_is_never_overwritten(self):
         existing = self.root / "existing"
@@ -209,7 +217,7 @@ if mode == "extra":
         self.assertFalse((self.source / "new-output").exists())
 
     def test_builder_failures_source_drift_and_mixed_artifacts_do_not_emit_manifest(self):
-        for mode in ("fail", "drift", "wrong-version", "local-mismatch", "extra", "wrong-component-version",
+        for mode in ("fail", "drift", "wrong-version", "wrong-version-source", "local-mismatch", "extra", "wrong-component-version",
                      "component-host-mismatch", "component-local-mismatch", "component-hash"):
             with self.subTest(mode=mode):
                 output = self.root / mode
@@ -220,7 +228,7 @@ if mode == "extra":
                 if mode == "fail":
                     self.assertIn("构建器真实拒绝", result.stderr)
                 # 恢复的是本例自己的临时夹具；不接触共享工作树或其他作者的源码。
-                (self.source / "native_config/VERSION").write_text("0.1.0-alpha.2\n", encoding="ascii")
+                (self.source / "product/PLUGIN_VERSION").write_text("3.0.0-alpha.2\n", encoding="ascii")
 
     def test_frozen_offline_component_hash_matches_the_actual_standalone_zip(self):
         output = self.root / "frozen-offline"
@@ -260,12 +268,13 @@ class CandidateRegistrationTest(unittest.TestCase):
         from product.command_identity import load_identity
 
         builder = self.builder
-        workflow_version, native_version = "3.1.4", "0.1.8"
+        workflow_version = native_version = "0.3.18"
         identity = load_identity(ROOT)
         rows = []
         native = self.candidate / "native" / ("native-agent-config-" + native_version + ".zip")
         native.parent.mkdir(parents=True)
-        native_files = {"product/command_identity.json": (ROOT / "product/command_identity.json").read_bytes()}
+        native_files = {"product/PLUGIN_VERSION": (native_version + "\n").encode(),
+                        "product/command_identity.json": (ROOT / "product/command_identity.json").read_bytes()}
         native_files["BUILD.json"] = builder.json_bytes({"name": "native-agent-config", "version": native_version,
             "files": {p: builder.digest(v) for p, v in native_files.items()}})
         builder.write_archive(native_files, native)
@@ -281,6 +290,7 @@ class CandidateRegistrationTest(unittest.TestCase):
             native_manifest = template.replace("@PLUGIN_VERSION@", workflow_version).replace("@PLUGIN_NAME@", identity["plugin_name"])
             files = {p: (host + " fixture").encode() for p in builder.HOST_RESOURCE_TARGETS[host]}
             files.update({self.manifests[host]: native_manifest.encode(), "lib/python_runtime.sh": b"fixture\n",
+                          "product/PLUGIN_VERSION": native_files["product/PLUGIN_VERSION"],
                           "product/command_identity.json": native_files["product/command_identity.json"],
                           "plugins/maintenance/component.json": descriptor})
             if host in ("codex", "claude"):
@@ -344,6 +354,7 @@ class CandidateRegistrationTest(unittest.TestCase):
                              "product": "workflow", "version": workflow_version, "sha256": builder.digest(path.read_bytes())})
         self.record = {"schema_version": 1, "status": "BUILD_VERIFIED", "runtime_verified": False, "channel": "stable",
             "versions": {"workflow": workflow_version, "native-config": native_version},
+            "version_sources": {"workflow": "product/PLUGIN_VERSION", "native-config": "product/PLUGIN_VERSION"},
             "source": {"dirty": True, "revision": "a" * 40, "tree_sha256": "b" * 64}, "artifacts": rows,
             "maintenance_component": self.bind(descriptor, native, native_version)}
         self.pin = self.save_manifest()
@@ -415,6 +426,10 @@ class CandidateRegistrationTest(unittest.TestCase):
     def test_stale_pin_changed_archive_or_unmatched_local_source_is_rejected(self):
         self.freeze()
         self.rejected("SHA-256", pin="0" * 64)
+        self.record["versions"]["native-config"] = "0.3.17"
+        self.rejected("同一版本", pin=self.save_manifest())
+        self.record["versions"]["native-config"] = self.record["versions"]["workflow"]
+        self.save_manifest()
         row = next(r for r in self.record["artifacts"] if r.get("host") == "codex" and r["kind"] == "local-source")
         path = self.candidate / row["path"]
         self.builder.write_archive({"wrong-market": b"old plugin"}, path)

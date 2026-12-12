@@ -21,7 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from git_tree_reader import tree_blobs
 from product.command_identity import load_identity
-from product.release_channels import CHANNELS, compare_versions, validate_channel
+from product.release_channels import (
+    CHANNELS, VERSION_SOURCE, compare_versions, distribution_branch, validate_channel, version_from_bytes,
+)
+from build_candidates import candidate_version, validate_component_binding
 IDENTITY = load_identity(ROOT)
 
 HOSTS = ("codex", "claude", "antigravity")
@@ -121,7 +124,7 @@ def validate_published_component(channel, binding, descriptor_body):
     """安装源发布及远程验收在同一渠道使用相同的组件状态与下载来源规则。"""
     # 首轮正式 CI 可产出 unpublished 候选供独立组件发行；Git 安装源只能消费
     # 后续已发布、下载核验并精确绑定同一原生 ZIP 的候选，避免先插件后组件。
-    # 历史 alpha 的离线候选合同保持原样，不把新正式门禁追溯到旧渠道。
+    # alpha 可供离线预验，stable 必须有通过来源核验的真实组件。
     if channel == "stable" and (binding["release_status"] != "published"
                                 or binding["artifact_matches_candidate"] is not True):
         raise ValueError("正式插件发布前必须先发布并固定验证原生组件")
@@ -136,15 +139,15 @@ def validate_published_component(channel, binding, descriptor_body):
             raise ValueError("正式组件固定发行来源无效") from error
 
 
-def expected_artifacts(versions):
-    """发布与安装验收使用同一组七包路径及产品身份，两个版本分别取值。"""
+def expected_artifacts(version):
+    """发布与安装验收使用同一组七包路径及产品身份，所有文件名由同一发行版本生成。"""
     expected = {}
     for host in HOSTS:
         for kind, suffix in (("plugin", ""), ("local-source", "-local-source")):
-            name = f"workflow/{IDENTITY['artifact_prefix']}-{host}-{versions['workflow']}{suffix}.zip"
-            expected[name] = {"product": "workflow", "host": host, "kind": kind, "version": versions["workflow"]}
-    expected[f"native/native-agent-config-{versions['native-config']}.zip"] = {
-        "product": "native-config", "kind": "standalone", "version": versions["native-config"]}
+            name = f"workflow/{IDENTITY['artifact_prefix']}-{host}-{version}{suffix}.zip"
+            expected[name] = {"product": "workflow", "host": host, "kind": kind, "version": version}
+    expected[f"native/native-agent-config-{version}.zip"] = {
+        "product": "native-config", "kind": "standalone", "version": version}
     return expected
 
 
@@ -163,13 +166,8 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
             or source["revision"] != source_revision
             or not re.fullmatch(r"[a-f0-9]{64}", source["tree_sha256"])):
         raise ValueError("候选来源、干净状态或核验状态不匹配")
-    versions = candidate["versions"]
-    if set(versions) != {"workflow", "native-config"}:
-        raise ValueError("候选产品版本集合无效")
-    # 两个独立版本都必须匹配显式发布渠道，不能靠候选 channel 字段冒充正式发行。
-    for version in versions.values():
-        validate_channel(version, channel)
-    expected = expected_artifacts(versions)
+    version = candidate_version(candidate)
+    expected = expected_artifacts(version)
     rows = candidate["artifacts"]
     if len(rows) != 7 or {row["path"] for row in rows} != set(expected):
         raise ValueError("候选必须恰好绑定既有七包")
@@ -185,9 +183,11 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
             raise ValueError("候选 ZIP 摘要不匹配：" + name)
         hashes[name] = row["sha256"]
         archives[name] = archive_files(body)
-    native = archives[f"native/native-agent-config-{versions['native-config']}.zip"]
+    native = archives[f"native/native-agent-config-{version}.zip"]
     build = json.loads(native["BUILD.json"][0])
-    if (build["version"] != versions["native-config"] or build["name"] != "native-agent-config"
+    version_body = native[VERSION_SOURCE][0]
+    if (version_from_bytes(version_body) != version
+            or build["version"] != version or build["name"] != "native-agent-config"
             or build["files"] != {name: digest(value[0]) for name, value in native.items()
                                   if name != "BUILD.json"}):
         raise ValueError("独立配置包身份或来源闭包不一致")
@@ -197,13 +197,15 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
     distributions = {}
     descriptors = set()
     for host in HOSTS:
-        stem = f"workflow/{IDENTITY['artifact_prefix']}-{host}-{versions['workflow']}"
+        stem = f"workflow/{IDENTITY['artifact_prefix']}-{host}-{version}"
         plugin = archives[stem + ".zip"]
+        if plugin[VERSION_SOURCE][0] != version_body:
+            raise ValueError("插件和组件包内版本源不一致")
         if plugin["product/command_identity.json"][0] != identity_body:
             raise ValueError("两个独立产品的命令身份源字节不一致")
         provenance = json.loads(plugin["sources.json"][0])
         if (provenance["schema_version"] != 1 or provenance["host"] != host
-                or provenance["plugin_version"] != versions["workflow"]
+                or provenance["plugin_version"] != version
                 or provenance["product"] != "workflow-core"):
             raise ValueError("插件来源身份不一致")
         closure = {name: digest(value[0]) for name, value in plugin.items() if name != "sources.json"}
@@ -214,7 +216,7 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
             if name in plugin and digest(plugin[name][0]) != sha:
                 raise ValueError("插件规范源摘要不一致：" + name)
         identity = json.loads(plugin[MANIFEST[host]][0])
-        if identity["name"] != IDENTITY["plugin_name"] or identity["version"] != versions["workflow"]:
+        if identity["name"] != IDENTITY["plugin_name"] or identity["version"] != version:
             raise ValueError("插件清单身份不一致")
         descriptors.add(plugin["plugins/maintenance/component.json"][0])
         local = archives[stem + "-local-source.zip"]
@@ -222,9 +224,8 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
     if len(descriptors) != 1:
         raise ValueError("三个插件的组件描述符不同")
     # 复用候选构建器的组件 ABI 校验，不在发布器复制独立产品的安装规则。
-    from build_candidates import validate_component_binding
     binding = validate_component_binding(next(iter(descriptors)),
-        root / f"native/native-agent-config-{versions['native-config']}.zip", versions["native-config"])
+        root / f"native/native-agent-config-{version}.zip", version)
     if binding != candidate["maintenance_component"]:
         raise ValueError("候选组件绑定记录不一致")
     validate_published_component(channel, binding, next(iter(descriptors)))
@@ -232,11 +233,11 @@ def load_candidate(candidate_dir, source_revision, repository, channel="alpha"):
         if "distribution.json" in files:
             raise ValueError("插件不能占用外层分发记录路径")
         record = {"schema_version": 1, "managed_by": OWNER, "repository": repository,
-            "host": host, "channel": channel, "ref": "refs/heads/plugins-" + host + "-" + channel,
-            "version": versions["workflow"], "source_revision": source_revision,
+            "host": host, "channel": channel, "ref": "refs/heads/" + distribution_branch(host, channel),
+            "version": version, "source_revision": source_revision,
             "source_tree_sha256": source["tree_sha256"], "candidate_sha256": digest(manifest_body),
             "artifacts_sha256": hashes,
-            "plugin_zip_sha256": hashes[f"workflow/{IDENTITY['artifact_prefix']}-{host}-{versions['workflow']}.zip"],
+            "plugin_zip_sha256": hashes[f"workflow/{IDENTITY['artifact_prefix']}-{host}-{version}.zip"],
             "files": file_closure(files)}
         files["distribution.json"] = (json_bytes(record), "100644")
     return distributions
@@ -283,16 +284,15 @@ def validate_owned(repository, revision, expected):
 
 
 def native_binding(record):
-    """从已冻结七包记录取唯一配置组件绑定；兼容历史记录而不猜版本或来源。"""
-    prefix = "native/native-agent-config-"
-    artifacts = record["artifacts_sha256"]
-    names = [name for name in artifacts if name.startswith(prefix) and name.endswith(".zip")]
-    if len(names) != 1:
-        raise ValueError("已有分发缺少唯一原生组件绑定")
-    name = names[0]
-    version = name[len(prefix):-4]
+    """发布和安装前都按受管记录的统一版本核对七个包，再取得组件摘要。"""
+    version = record["version"]
     validate_channel(version, record["channel"])
-    return version, artifacts[name]
+    artifacts = record["artifacts_sha256"]
+    if (not isinstance(artifacts, dict) or artifacts.keys() != expected_artifacts(version).keys()
+            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in artifacts.values())):
+        raise ValueError("已有分发的七个包与统一版本或摘要要求不符")
+    return version, artifacts[f"native/native-agent-config-{version}.zip"]
 
 
 def publish(candidate_dir, source_revision, repository, remote, channel="alpha", apply=False):
@@ -303,7 +303,7 @@ def publish(candidate_dir, source_revision, repository, remote, channel="alpha",
     with tempfile.TemporaryDirectory(prefix="awf-plugin-publish-") as temporary:
         work = Path(temporary)
         git(work, "init", "--quiet")
-        refs = ["refs/heads/plugins-" + host + "-" + channel for host in HOSTS]
+        refs = ["refs/heads/" + distribution_branch(host, channel) for host in HOSTS]
         advertised = git(work, "ls-remote", "--refs", remote, *refs).decode().splitlines()
         tips = {line.split()[1]: line.split()[0] for line in advertised}
         if tips:
@@ -314,6 +314,7 @@ def publish(candidate_dir, source_revision, repository, remote, channel="alpha",
             ref, parent = record["ref"], tips.get(record["ref"])
             if parent:
                 old = validate_owned(work, parent, record)
+                native_binding(old)
                 if old["version"] == record["version"]:
                     # 同版仅当七个原始 ZIP 和完整安装树完全相同才幂等；候选外层文档
                     # 或源码提交变化不单独产生提交，保留首次发布的来源记录。
@@ -325,20 +326,8 @@ def publish(candidate_dir, source_revision, repository, remote, channel="alpha",
                     pushes.append(parent + ":" + ref)
                     plans.append({"host": host, "ref": ref, "action": "unchanged", "commit": parent})
                     continue
-                # 远端旧声明同样是不可信输入；先验证所属渠道，再按统一版本顺序拒绝降级。
-                validate_channel(old["version"], channel)
                 if compare_versions(old["version"], record["version"]) >= 0:
                     raise ValueError("发布版本必须向前递增")
-                # 工作流与配置工具分别版本化：工作流前进不授权组件倒退，也不授权
-                # 将同一组件版本重绑不同 ZIP。旧记录从原始 artifact 名提取已知身份，
-                # 不向历史 schema 追加必需字段；alpha 记录仍可按其原合同验证。
-                old_native, old_digest = native_binding(old)
-                new_native, new_digest = native_binding(record)
-                native_order = compare_versions(old_native, new_native)
-                if native_order > 0:
-                    raise ValueError("原生组件版本必须向前递增或保持原包")
-                if native_order == 0 and old_digest != new_digest:
-                    raise ValueError("同一组件版本已绑定不同候选字节")
             # 使用独立临时 index 直接写对象；不 checkout 或覆盖任何本地安装树。
             git(work, "read-tree", "--empty")
             entries = []

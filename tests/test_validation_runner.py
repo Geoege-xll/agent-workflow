@@ -135,7 +135,8 @@ import unittest
                 self.assertIn("full", result.stdout)
                 self.assertIn("--list", result.stdout)
                 self.assertIn("plugin、native-config、prototype、plans、packaging", result.stdout)
-                self.assertIn("3.x", result.stdout)
+                self.assertIn("xy-workflow", result.stdout)
+                self.assertIn("Native Agent Config", result.stdout)
                 self.assertEqual([], self.recorded_cases())
 
     def test_unknown_arguments_groups_and_nodes_reject_before_any_case(self):
@@ -412,7 +413,7 @@ import unittest
         self.assertEqual([qualified + ".test_one", qualified + ".test_two"],
                          [row["id"] for row in self.recorded_cases()])
 
-    def test_nested_workflow_selectors_resolve_each_node_once(self):
+    def test_nested_harness_selectors_resolve_each_node_once(self):
         modules = (
             "tests.harness.task_graph.test_task_graph",
             "tests.harness.qa.test_foundation_qa",
@@ -434,8 +435,7 @@ import unittest
         names = []
         for module in modules:
             basename = module.rsplit(".", 1)[1]
-            legacy = module.replace("tests.harness.", "tests.workflow.", 1)
-            names.extend(("tests." + basename, "tests.workflow." + basename, legacy, module))
+            names.extend(("tests." + basename, "tests.harness." + basename, module))
             self.write_case(module, ("test_one", "test_two"))
         for suffix, methods in (("", ("test_one", "test_two")),
                                 (".ExampleTest", ("test_one", "test_two")),
@@ -537,21 +537,24 @@ import unittest
         modules = ("tests.documents.test_same", "tests.harness.dispatch.test_same")
         for module in modules:
             self.write_case(module, ("test_ok",))
-        workflow_alias = "tests.workflow.test_same"
-        listed = self.invoke("--list", workflow_alias)
+        harness_alias = "tests.harness.test_same"
+        listed = self.invoke("--list", harness_alias)
         self.assertEqual(0, listed.returncode, listed.stderr)
         self.assertEqual([modules[1]], listed.stdout.splitlines())
 
         modules += ("tests.harness.task_graph.test_same",)
         self.write_case(modules[-1], ("test_ok",))
-        for ambiguous in ("tests.test_same", workflow_alias):
+        for ambiguous in ("tests.test_same", harness_alias):
             rejected = self.invoke(*modules, ambiguous)
             self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
             self.assertIn("名称有歧义", rejected.stderr)
             self.assertEqual([], self.recorded_cases())
 
-        qualified_legacy = "tests.workflow.dispatch.test_same"
-        result = self.invoke(*modules, qualified_legacy)
+        for removed in ("tests.workflow.dispatch.test_same", "tests.workflow.test_same.ExampleTest.test_ok"):
+            result = self.invoke(*modules, removed)
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertEqual([], self.recorded_cases())
+        result = self.invoke(*modules, modules[1])
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual([module + ".ExampleTest.test_ok" for module in modules],
                          [row["id"] for row in self.recorded_cases()])

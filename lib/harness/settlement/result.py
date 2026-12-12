@@ -163,12 +163,23 @@ def settle_task(payload: dict, task: dict, value: Any, *, read: Callable, decode
     completed是PM从实际原生工具核实后提供的观察；本地结构和哈希校验不能证明
     宿主确实运行、关闭或释放打开线程额度。未知或仍运行绝不按退休推定完成。
     """
+    if task["task_type"] not in {"read_only", "evidence"} or task["state"] != "RUNNING":
+        raise TaskGraphError("settle requires a RUNNING read_only or evidence task")
+    validate_result(payload, task, value, read=read, decode=decode)
+    # 已有acceptance_evidence承载最小来源绑定，不保存另一份状态或强制额外报告。
+    summary = SETTLEMENT_PREFIX + json.dumps(value, ensure_ascii=False, sort_keys=True)
+    fields = {"state": "RESULT_VERIFIED", "acceptance_evidence": [*task["acceptance_evidence"], summary]}
+    if value.get("retire"):
+        fields["agent_retired"] = True
+    return fields
+
+
+def validate_result(payload: dict, task: dict, value: Any, *, read: Callable, decode: Callable) -> None:
+    """预检、提交和已结算回读使用相同的合同、原生身份和原始证据检查，不授予状态迁移。"""
     value = _object(value, {"schema_version", "agent_ref", "task_pack", "completion", "result", "verification"},
                     "settle", optional={"retire"})
     if type(value["schema_version"]) is not int or value["schema_version"] != 1:
         raise TaskGraphError("settle requires schema_version 1")
-    if task["task_type"] not in {"read_only", "evidence"} or task["state"] != "RUNNING":
-        raise TaskGraphError("settle requires a RUNNING read_only or evidence task")
     reference = validate_reference(value["agent_ref"])
     if reference != task.get("agent_ref"):
         raise TaskGraphError("settle requires the original bound native agent_ref")
@@ -178,7 +189,8 @@ def settle_task(payload: dict, task: dict, value: Any, *, read: Callable, decode
     pack = decode(body)
     if (not isinstance(pack, dict) or type(pack.get("schema_version")) is not int
             or pack["schema_version"] != 2 or not isinstance(pack.get("task"), dict)
-            or set(pack) - {"schema_version", "task", "standards_contract", "approved_gates", "requirements_fingerprint", "runtime_binding", "ui_contract", "request_scope"}):
+            or set(pack) - {"schema_version", "task", "standards_contract", "approved_gates", "requirements_fingerprint",
+                            "runtime_binding", "ui_contract", "request_scope", "solution_approval_sources"}):
         raise TaskGraphError("settle requires a complete schema 2 Task Pack")
     # 3.0 接受包和原记录都必须属于当前插件/源码执行；不进入旧内容库补pin。
     # validate_task_source 仍是统一资源边界，存在旧字段时在调用它前明确失败关闭。
@@ -217,6 +229,9 @@ def settle_task(payload: dict, task: dict, value: Any, *, read: Callable, decode
     if (not gates <= set(payload.get("approved_gates", []))
             or pack.get("approved_gates") != [gate for gate in payload.get("approved_gates", []) if gate in gates]):
         raise TaskGraphError("accepted Task Pack approvals do not match current required gates")
+    sources = {gate: source for gate, source in payload.get("solution_approval_sources", {}).items() if gate in gates}
+    if pack.get("solution_approval_sources", {}) != sources:
+        raise TaskGraphError("accepted Task Pack solution approval sources changed")
     expected_ui = payload.get("ui_contract") if task.get("surface_kind") in {"production_ui", "design_ui"} else None
     if pack.get("ui_contract") != expected_ui:
         raise TaskGraphError("accepted Task Pack UI authority changed")
@@ -251,9 +266,3 @@ def settle_task(payload: dict, task: dict, value: Any, *, read: Callable, decode
         elif entry["exit_code"] != 0 or "expected" in entry:
             raise TaskGraphError("verification failed; string commands require exit 0")
         _evidence(entry["evidence"], read, "settle.verification.evidence")
-    # 已有acceptance_evidence承载最小来源绑定，不保存另一份状态或强制额外报告。
-    summary = SETTLEMENT_PREFIX + json.dumps(value, ensure_ascii=False, sort_keys=True)
-    fields = {"state": "RESULT_VERIFIED", "acceptance_evidence": [*task["acceptance_evidence"], summary]}
-    if value.get("retire"):
-        fields["agent_retired"] = True
-    return fields

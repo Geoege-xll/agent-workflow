@@ -105,11 +105,21 @@ class NativeDispatchHandoffTests(unittest.TestCase):
         self.assertEqual(finished, self.call(*bind))
         self.assertEqual({"api": ("RUNNING", self.first_id), "staff": ("RUNNING", self.second_id)},
                          {key: (row["state"], row["agent_ref"]["agent_id"]) for key, row in self.tasks().items()})
-        accepted = self.call("--task-id", "staff", "--agent-id", self.second_id,
-                             "--expect-sha256", finished["bound"]["sha256"], "--verification-exit-code", "0",
-                             "--source", "fixture:native-result", "--evidence", "fixture build passed",
-                             command="complete-writer")
-        self.assertEqual(("BUILD_VERIFIED", False), (accepted["state"], accepted["active"]))
+        arguments = ("--task-id", "staff", "--agent-id", self.second_id,
+                     "--expect-sha256", finished["bound"]["sha256"], "--verification-exit-code", "0",
+                     "--source", "fixture:native-result", "--evidence", "fixture build passed")
+        original = self.record.read_bytes()
+        pending = self.call(*arguments, command="complete-writer", code=2)
+        self.assertIn("native startup transcript", pending["error"])
+        prompt = second["handoff"]["prompt"]
+        startup = system(0, f"[Message] timestamp=2026-12-02T10:08:16+08:00 sender={self.parent} "
+                         f"priority=MESSAGE_PRIORITY_HIGH content={prompt}")
+        child_log = self.app / self.second_id / antigravity_dispatch._FULL_LOG
+        child_log.parent.mkdir(parents=True)
+        child_log.write_text(json.dumps(startup) + "\n", encoding="utf-8")
+        denied = self.call(*arguments, command="complete-writer", code=2)
+        self.assertIn("native result from this bound child", denied["error"])
+        self.assertEqual(original, self.record.read_bytes())
 
     def test_unproven_child_and_stale_next_claim_preserve_current_authority(self):
         first = self.first()

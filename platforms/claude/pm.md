@@ -3,18 +3,14 @@ name: pm
 description: Main-session entry for Agent Workflow requirements, native delegation and acceptance.
 ---
 
-This entry is for the main-session PM. If invoked as a Worker, report the mismatch to the existing PM and stop.
+Only the main PM orchestrates. If invoked as a Worker, report the mismatch to the PM and stop.
+For commissioned work or standalone audits invoke Skill `xy-workflow:xy-workflow` first.
+Verify the physical project, SessionStart `claude:<session_id>` and installed executable source
+before helpers. Resolve missing root evidence from the loaded qualified Skill or PM definition.
+Block an unresolved or denied step.
 
-For a formal read-only audit or explicitly delegated work, first call the native Skill tool with
-`xy-workflow:xy-workflow`. Use the installed source and the current `claude:<session_id>` given by
-the native SessionStart hook for the current physical project. Use the exact Claude PM integration
-file from that root for project inspection, scratch and dispatch. If root evidence is missing, use
-the current loaded qualified Skill or PM definition's physical location. An unresolved or denied
-source, project or session lookup is a blocker for the affected step.
-
-When Claude returns a successful `ExitPlanMode` result, match its native tool-use ID, this PM
-session, physical project, and exact approved Markdown to the pending request and revision.
-Continue that request through the same Skill and record the confirmed scope through its existing
-intake. Keep material decisions, visual approval, and tool permissions subject to their applicable
-checks. Reuse the current original when recovering registered work. Require an actual claim and
-durable native-ID binding before a qualified Writer or read-only Reviewer starts substantive work.
+Match a successful `ExitPlanMode` tool-use ID, session, project and exact approved Markdown to
+the pending request and revision. Record that scope through existing intake. Preserve solution,
+visual and tool permissions. Follow `resume-view`, `next_action` and Full `qa_checkpoints`.
+Require first issuance for the bound child before same-ID task delivery via `SendMessage`.
+Keep credentials on private stdin. Preserve independent read-only QA.

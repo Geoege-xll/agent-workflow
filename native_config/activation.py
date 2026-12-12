@@ -8,16 +8,17 @@ import os
 from pathlib import Path
 import shlex
 
-from . import activation_codecs as codec, inventory, storage, preference_contract
+from product.command_identity import load_identity
+from product.release_channels import distribution_branch
+
+from . import activation_codecs as codec, inventory, storage
 from .contracts import ConfigError, MAX_INVENTORY_BYTES, absolute_path, json_bytes, unique_json
 
 
-# 身份只从同物理包的产品声明读取；新旧受管族都能观察，但只能唯一选择。
-IDENTITY = preference_contract.load_identity(preference_contract.PACKAGE_ROOT)
-PLUGIN_IDS = tuple(name + "@" + market for name, markets in (
-    (IDENTITY["plugin_name"], IDENTITY["marketplaces"]),
-    (IDENTITY["legacy_plugin_name"], IDENTITY["legacy_marketplaces"])) for market in markets.values())
-PLUGIN_NAMES = (IDENTITY["plugin_name"], IDENTITY["legacy_plugin_name"])
+IDENTITY = load_identity(Path(__file__).resolve().parents[1])
+PLUGIN_NAME = IDENTITY["plugin_name"]
+PLUGIN_IDS = {PLUGIN_NAME + "@" + market: channel for channel, market in IDENTITY["marketplaces"].items()}
+CODEX_REPOSITORY = "https://github.com/Geoege-xll/agent-workflow"
 DOCUMENTATION = {"codex": "https://learn.chatgpt.com/docs/config-file/config-reference",
                  "claude": "https://code.claude.com/docs/en/plugins/cli-reference",
                  "antigravity": "https://antigravity.google/docs/plugins?tab=cli"}
@@ -64,10 +65,10 @@ def _recovery(host, scope, project, plugin_id, *, data_dir, home, environment, p
     if host == "claude":
         native_scope = "local" if scope == "project" else "user"
         steps = ["在官方 Claude 插件管理界面确认来源后重新启用；或在对应目录执行：claude plugin enable "
-                 + shlex.quote(plugin_id or PLUGIN_IDS[0]) + " --scope " + native_scope]
+                 + shlex.quote(plugin_id or PLUGIN_NAME + "@" + IDENTITY["marketplaces"]["stable"]) + " --scope " + native_scope]
     elif host == "codex":
         steps = ["在 Codex 官方 /plugins 或桌面插件管理中确认来源并启用；也可将本页目标配置中 plugins."
-                 + (plugin_id or PLUGIN_IDS[0]) + ".enabled 设为 true。Codex 没有本工具假设的 plugin enable 命令。"]
+                 + (plugin_id or PLUGIN_NAME + "@" + IDENTITY["marketplaces"]["stable"]) + ".enabled 设为 true。Codex 没有本工具假设的 plugin enable 命令。"]
     else:
         steps = ["使用 Antigravity 官方插件管理界面确认实际范围并启用；本工具不写未经核实的启停配置键。"]
     steps.append("保存仅改变磁盘配置；请启动新会话核实加载与实际工作流行为，当前会话已加载上下文不会因此清除。")
@@ -107,7 +108,7 @@ def capture(host, scope, project, host_root, *, data_dir, home, environment, pre
         if host == "codex":
             config = read_config(user)
             plugins = config.get("plugins", {})
-            # 当前项目若显式引用另一受管族，也构成身份歧义；不能仅看用户默认猜选。
+            # 当前项目若显式引用另一市场，也构成身份歧义；不能仅看用户默认猜选。
             if scope == "project":
                 project_plugins = read_config(target).get("plugins", {})
                 if not isinstance(plugins, dict) or not isinstance(project_plugins, dict):
@@ -116,21 +117,22 @@ def capture(host, scope, project, host_root, *, data_dir, home, environment, pre
             markets = config.get("marketplaces", {})
             if not isinstance(plugins, dict) or not isinstance(markets, dict):
                 raise ConfigError("Codex 插件或市场配置映射无效")
-            if any(any(key.startswith(name + "@") for name in PLUGIN_NAMES) and key not in PLUGIN_IDS for key in plugins):
+            if any(key.startswith(PLUGIN_NAME + "@") and key not in PLUGIN_IDS for key in plugins):
                 raise ConfigError("存在其他同名工作流市场来源，不能猜测所选身份")
             candidates = [key for key in PLUGIN_IDS if key in plugins]
             if len(candidates) != 1:
-                raise ConfigError("工作流来源未配置或同时存在 alpha/local，不能确定唯一插件身份")
+                raise ConfigError("工作流来源未配置或同时存在多个市场，不能确定唯一插件身份")
             plugin_id = candidates[0]
             market_name = plugin_id.split("@", 1)[1]
             source = markets.get(market_name)
             if not isinstance(source, dict):
                 raise ConfigError("缺少所选工作流的实际市场来源配置")
-            if market_name in {IDENTITY["marketplaces"]["alpha"], IDENTITY["legacy_marketplaces"]["alpha"]}:
+            channel = PLUGIN_IDS[plugin_id]
+            if channel != "local":
                 if (source.get("source_type") != "git"
-                        or source.get("source", "").removesuffix(".git").removesuffix("/") != "https://github.com/Geoege-xll/agent-workflow"
-                        or source.get("ref") != "plugins-codex-alpha"):
-                    raise ConfigError("alpha 市场来源不匹配已知官方分发分支")
+                        or source.get("source") not in (CODEX_REPOSITORY, CODEX_REPOSITORY + ".git")
+                        or source.get("ref") != distribution_branch("codex", channel)):
+                    raise ConfigError("市场来源不匹配已知官方分发分支")
             else:
                 if source.get("source_type") != "local":
                     raise ConfigError("local 市场必须有明确本地来源")
@@ -154,7 +156,7 @@ def capture(host, scope, project, host_root, *, data_dir, home, environment, pre
             if (not isinstance(registry, dict) or registry.get("version") != 2
                     or not isinstance(registry.get("plugins"), dict)):
                 raise ConfigError("未观察到可识别的 Claude 安装记录")
-            if any(any(key.startswith(name + "@") for name in PLUGIN_NAMES) and key not in PLUGIN_IDS for key in registry["plugins"]):
+            if any(key.startswith(PLUGIN_NAME + "@") and key not in PLUGIN_IDS for key in registry["plugins"]):
                 raise ConfigError("存在其他同名工作流市场安装来源")
             candidates = []
             for key in PLUGIN_IDS:

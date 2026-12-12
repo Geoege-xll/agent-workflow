@@ -96,6 +96,8 @@ def required_prototype_graph(root: Path, requirement_sha: str) -> tuple[dict, di
             "selected_policy": "required", "recommended_policy": "required", "recommendation_reason": "核对界面交互"},
         design_authority_refs=[{"kind": "prototype_contract", "authority_id": "settings", "path": page["path"],
             "anchor": "page-design-and-interaction-contract", "content_fingerprint": fingerprint, "resolution_state": "resolved"}])
+    from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+    feature["visual_approval"] = page_receipt(feature, requirement_sha)
     designer = copy.deepcopy(source["tasks"][0])
     designer.update(id="prototype", role="xy-uiux", surface_kind="design_ui", agent_alias="fixture-prototype",
                     blocks=["feature"], owned_paths=[page["path"]])

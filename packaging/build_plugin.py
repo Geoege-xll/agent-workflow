@@ -32,7 +32,7 @@ from lib.hosts.factory import ENTRY as HOST_ADAPTER_ENTRY, MANIFESTS
 from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS
 from lib.prototype.review_assembly import V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
 from product.command_identity import load_identity
-from product.release_channels import version_channel
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 from lib.skills.selected_skills import (
     DESKTOP_SKILL_ROOT, LOCK as SELECTED_LOCK, VENDOR as SELECTED_VENDOR,
     snapshot as selected_snapshot,
@@ -111,17 +111,18 @@ PRODUCT_FILES = (
     "__init__.py", "command_identity.json", "command_identity.py", "release_channels.py",
 )
 LIB_FILES = (
-    # 直接使用的公开 CLI、旧版导入与解释器入口保留在根层。各端装入同一组归属模块。
-    "__init__.py", "python_runtime.sh", "task_graph.py", "dispatch_admission.py",
+    # 根层仅保留直接使用的公开 CLI 与解释器入口。各端装入同一组归属模块。
+    "__init__.py", "python_runtime.sh",
     "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py", "task_pool_cli.py",
     "validate_project_docs.py",
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
     "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/continuation_cli.py",
-    "harness/dispatch/host_events.py",
+    "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
     "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
-    "harness/dispatch/qa_settlement.py", "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py",
+    "harness/dispatch/qa_checkpoint.py", "harness/dispatch/qa_settlement.py",
+    "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
@@ -130,8 +131,8 @@ LIB_FILES = (
     "harness/task_graph/shared_solution_records.py", "harness/task_graph/solution_confirmation.py",
     "harness/task_graph/writer_prerequisites.py",
     "harness/feedback/__init__.py", "harness/feedback/replan.py",
-    "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/closeout.py",
-    "harness/settlement/batch_reporting.py",
+    "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/result_entry.py",
+    "harness/settlement/closeout.py", "harness/settlement/batch_reporting.py",
     "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
     "harness/qa/verification_inputs.py", "harness/qa/applicable_standards.py",
     "harness/qa/verification_evidence.py",
@@ -201,12 +202,8 @@ def digest(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
-def validate_preference_reader(body: bytes, identity_body: bytes | None = None) -> None:
-    """偏好只读源只允许一个明确本地依赖，且该身份源码闭包本身必须仅用stdlib。
-
-    不把允许product根等同于允许任意产品模块；不允许动态import绕开静态闭包。
-    身份三文件原样进入两个产品，避免偏好投影各维护一份解析/常量。
-    """
+def validate_preference_reader(body: bytes) -> None:
+    """独立投影的偏好只读合同仅依赖标准库，拒绝动态或相对导入。"""
     for node in ast.walk(ast.parse(body, filename=PREFERENCE_SOURCE)):
         if isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == "__import__" or isinstance(node.func, ast.Attribute) and node.func.attr == "import_module"):
             raise ValueError("dispatch preference reader must not use dynamic imports")
@@ -215,12 +212,6 @@ def validate_preference_reader(body: bytes, identity_body: bytes | None = None) 
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 raise ValueError("dispatch preference reader must not use relative imports")
-            if node.module == "product.command_identity" and [item.name for item in node.names] == ["load_identity"]:
-                if identity_body is None:
-                    raise ValueError("dispatch identity dependency must be supplied for closure validation")
-                # 同一检查器在第二层不再提供本地依赖，确保身份模块不能继续引入本地树。
-                validate_preference_reader(identity_body)
-                continue
             modules = [node.module or ""]
         else:
             continue
@@ -432,7 +423,7 @@ def render_maintenance_skill(body: bytes, host: str) -> bytes:
     return render_maintenance_route(header + original_body, host)
 
 
-def validate_maintenance_descriptor(source: Path) -> None:
+def validate_maintenance_descriptor(source: Path, version: str) -> None:
     """复用薄组件的只读描述符校验；插件构建始终不导入 native_config。
 
     仅加载已经过 read_source 普通文件/软链检查的固定白名单模块。该模块只依赖
@@ -442,7 +433,9 @@ def validate_maintenance_descriptor(source: Path) -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        module.descriptor(source / "plugins/maintenance/component.json")
+        component = module.descriptor(source / "plugins/maintenance/component.json")
+        if component["version"] != version:
+            raise ValueError("组件描述与 product/PLUGIN_VERSION 不一致，请按当前源码重建组件及其描述")
     except module.ComponentError as error:
         raise ValueError("maintenance component descriptor is invalid: " + str(error)) from None
 
@@ -497,7 +490,7 @@ def render_codex_native_template(role: str, body: bytes, context: bytes) -> tupl
                                    for key, value in fields.items()) + "\n").encode("utf-8")
 
 
-# 只识别引言中的四处发行声明。正文中的旧版本与独立组件版本均为原文。
+# 只识别引言中的四处发行声明。正文中的历史记录保留原文。
 GUIDE_TITLE = r"^# xy-workflow (\S+)\r?$"
 DOC_VERSION_FIELDS = {
     "README.md": (r"^本源码为 \*\*xy-workflow ([^*\s]+)\*\*",),
@@ -507,10 +500,8 @@ DOC_VERSION_FIELDS = {
 
 
 def read_plugin_version(source: Path) -> tuple[str, bytes]:
-    body = read_source(source, "product/PLUGIN_VERSION")
-    version = body.decode("ascii").strip()
-    version_channel(version)
-    return version, body
+    body = read_source(source, VERSION_SOURCE)
+    return version_from_bytes(body), body
 
 
 def version_documents(source: Path, version: str, *, sync: bool = False) -> dict[str, bytes]:
@@ -570,9 +561,9 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
     if errors:
         raise ValueError("source workflow contract failed: " + "; ".join(errors))
     documents = version_documents(source, version)
-    result = {"product/PLUGIN_VERSION": version_body}
+    result = {VERSION_SOURCE: version_body}
     profile, source_files = load_host_profile(source, host)
-    source_files["product/PLUGIN_VERSION"] = digest(version_body)
+    source_files[VERSION_SOURCE] = digest(version_body)
     for name in ("plugins/INSTALL.md", "plugins/PLUGIN.md"):
         source_files[name] = digest(documents[name])
     source_files["packaging/build_plugin.py"] = digest(read_source(source, "packaging/build_plugin.py"))
@@ -653,16 +644,13 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
     # 唯一允许进入工作流插件的独立配置来源：只读合同按字节原样投影，包内不建
     # native_config 目录，也不复制业务服务。双摘要显式说明来源与投影的同源关系。
     preference_reader = read_source(source, PREFERENCE_SOURCE)
-    validate_preference_reader(preference_reader, read_source(source, "product/command_identity.py"))
+    validate_preference_reader(preference_reader)
     result[PREFERENCE_PROJECTION] = preference_reader
     source_files[PREFERENCE_SOURCE] = digest(preference_reader)
     projections[PREFERENCE_PROJECTION] = {
         "source": PREFERENCE_SOURCE, "transform": "identity",
         "source_sha256": digest(preference_reader),
         "projection_sha256": digest(result[PREFERENCE_PROJECTION]),
-        "dependencies": {"product/command_identity.py": digest(result["product/command_identity.py"]),
-                         "product/command_identity.json": digest(result["product/command_identity.json"]),
-                         "product/__init__.py": digest(result["product/__init__.py"])},
     }
     result["INSTALL.md"] = documents["plugins/INSTALL.md"]
     guide = documents["plugins/PLUGIN.md"]
@@ -671,7 +659,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         projections[target] = {
             "source": "plugins/PLUGIN.md", "transform": "plugin-guide-version-v1",
             "source_sha256": source_files["plugins/PLUGIN.md"], "projection_sha256": digest(guide),
-            "dependencies": {"product/PLUGIN_VERSION": source_files["product/PLUGIN_VERSION"]},
+            "dependencies": {VERSION_SOURCE: source_files[VERSION_SOURCE]},
         }
     # 完整适配仍随包交付给独立实例，原生角色也保留其权限边界。核心 Skill
     # 只引用本宿主的适配文件；通过来源记录可核对链接实际指向的包内字节。
@@ -704,7 +692,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
             copy(relative, target, single_link=True)
     for name in MAINTENANCE_FILES:
         copy("plugins/maintenance/" + name)
-    validate_maintenance_descriptor(source)
+    validate_maintenance_descriptor(source, version)
     settings_target = MODEL_SETTINGS_TARGETS[host]
     copy(f"platforms/{host}/model-settings.mcp.json", settings_target)
     validate_model_settings(host, result[settings_target])

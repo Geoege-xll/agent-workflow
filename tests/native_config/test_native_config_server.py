@@ -371,9 +371,9 @@ class ConsoleHttpTest(unittest.TestCase):
         home = root / "isolated-home"
         config = home / ".codex/config.toml"
         config.parent.mkdir(parents=True)
-        config.write_text('[marketplaces."agent-workflow-alpha"]\nsource_type="git"\n'
-                          'source="https://github.com/Geoege-xll/agent-workflow.git"\nref="plugins-codex-alpha"\n'
-                          '[plugins."agent-workflow@agent-workflow-alpha"]\nenabled=true\n')
+        config.write_text('[marketplaces."xy-workflow-alpha"]\nsource_type="git"\n'
+                          'source="https://github.com/Geoege-xll/agent-workflow.git"\nref="xy-workflow-codex-alpha"\n'
+                          '[plugins."xy-workflow@xy-workflow-alpha"]\nenabled=true\n')
         self.server.service = ModelService(root / "data", home)
         before = config.read_bytes()
         status, _, raw = self.request("GET", "/api/context?host=codex")

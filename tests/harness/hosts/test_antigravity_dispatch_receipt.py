@@ -29,13 +29,8 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
         self.task["state"] = "RUNNING"
         self.role = self.task["role"]
         self.target = {"record": str(self.record), "request_id": self.task["request_id"], "task_id": self.task["id"]}
-        basis = "1" * 64
-        claim = {"parent": self.parent, "nonce": "2" * 64, "prompt_format": "task-pack-v1"}
-        self.marker = antigravity_dispatch.dispatch_marker(self.workspace, self.target, basis, claim)
-        self.claim_receipt = {"dispatch_marker": self.marker}
-        self.task.update(antigravity_claim=claim, claim_basis_sha256=basis, claim_prior_state="READY")
-        self.record.write_text(json.dumps(self.graph), encoding="utf-8")
-        self.prompt = antigravity_dispatch.initial_prompt(self.workspace, self.target, self.marker)
+        self.prompt = self.reference_prompt()
+        self.marker = self.claim_receipt["dispatch_marker"]
         self.focus = {"name": "update_focus", "args": {"focus": "派发实现任务"}}
         self.creation = {"name": "invoke_subagent", "args": {
             "Prompt": self.prompt, "Role": "Backend engineer", "TypeName": self.role,
@@ -66,10 +61,10 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
-    def verify(self, *, expected_prompt=True):
+    def verify(self):
         antigravity_dispatch.verify_creation(
             self.parent, self.child, self.workspace, self.marker, self.role,
-            expected_prompt=(lambda: self.prompt) if expected_prompt else None, expected_task=self.target,
+            expected_prompt=lambda: self.prompt,
         )
 
     def check_binding(self, task, prompt):
@@ -111,9 +106,9 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
 
         with mock.patch.object(task_graph_cli, "export_current_task_pack",
                                wraps=task_graph_cli.export_current_task_pack) as export:
-            prompt = antigravity_dispatch.initial_prompt(self.workspace, target, self.marker)
+            pack = antigravity_dispatch._task_pack(self.workspace, target, source)
             export.assert_called_once_with(source, qa["id"], root=self.workspace, record_path=self.record)
-        self.assertEqual(qa["id"], json.loads(prompt.rsplit("\n", 1)[-1])["task"]["id"])
+        self.assertEqual(qa["id"], pack["task"]["id"])
 
     def test_ready_reads_the_original_and_rejects_a_different_snapshot(self):
         from lib.harness.dispatch.admission_cli import _query
@@ -129,7 +124,6 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
     def test_app_focus_then_create_accepts_adjacent_ack_and_receipt(self):
         self.write(self.app, self.plan, self.ack, self.receipt(self.app))
         self.verify()
-        self.verify(expected_prompt=False)  # 重放历史 V1 的规范化任务包。
 
     def reference_prompt(self):
         from lib.harness.task_graph.records import digest
@@ -149,7 +143,7 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
     def test_app_focus_then_create_accepts_the_exact_short_reference(self):
         from lib.harness.task_graph.records import digest
 
-        prompt = self.reference_prompt()
+        prompt = self.prompt
         _, label, location, checksum, _ = prompt.splitlines()
         self.assertLess(len(prompt), 640)
         self.assertEqual("XY-WORKFLOW-TASK-PACK-REF-V2", label)
@@ -162,7 +156,7 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
             self.check_binding(self.task, prompt.replace("SHA-256: ", "SHA256: "))
 
     def test_hook_receipt_binds_only_the_initial_prompt_actually_delivered_to_the_child(self):
-        prompt = self.reference_prompt()
+        prompt = self.prompt
         create = {**self.creation, "args": {**self.creation["args"], "Prompt": AGY_NATIVE_HANDOFF_PROMPT}}
         plan = {**self.plan, "tool_calls": [self.focus, create]}
         receipt = self.receipt(self.app)
@@ -238,17 +232,16 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
             self.verify()
 
     def test_binding_a_revised_withdrawal_requires_the_original_pack_identity(self):
-        header, data = self.prompt.rsplit("\n", 1)
-        original = json.loads(data)
+        path = Path(self.prompt.splitlines()[2].removeprefix("Path: "))
+        original = json.loads(path.read_bytes())
         stopped = {**self.task, "state": "STOP_REQUESTED", "goal": "Revised scope",
                    "task_revision": 1, "revision_source": "user:revision"}
         self.graph["tasks"] = [stopped]
         self.record.write_text(json.dumps(self.graph), encoding="utf-8")
         self.check_binding(stopped, self.prompt)
         for field in ("id", "request_id", "role"):
-            with self.subTest(field=field), self.assertRaisesRegex(TaskGraphError, "no matching native"):
+            with self.subTest(field=field), self.assertRaisesRegex(TaskGraphError, "SHA-256 differs"):
                 candidate = {**original, "task": {**original["task"], field: "different"}}
                 body = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-                self.check_binding(stopped, f"{header}\n{body}")
-        with self.assertRaisesRegex(TaskGraphError, "no matching native"):
-            self.check_binding(stopped, header + "\n{")
+                path.write_text(body)
+                self.check_binding(stopped, self.prompt)

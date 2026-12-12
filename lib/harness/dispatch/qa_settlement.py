@@ -65,8 +65,9 @@ def _failure_receipts(source):
             raise TaskGraphError("Full native QA FAIL receipt does not match its original identity and evidence")
         dispatch._sha(entry["scope_fingerprint"])
         dispatch._sha(entry["previous_sha256"])
-        if FAIL_PACK_FINGERPRINT in entry["identity"]:
-            dispatch._sha(entry["identity"][FAIL_PACK_FINGERPRINT])
+        if FAIL_PACK_FINGERPRINT not in entry["identity"]:
+            raise TaskGraphError("Full native QA FAIL receipt requires its original pack fingerprint")
+        dispatch._sha(entry["identity"][FAIL_PACK_FINGERPRINT])
         for reference in entry["proof"].values():
             evidence_path(reference)
     return receipts
@@ -189,20 +190,12 @@ def _failure_deliveries(source, identity, scope):
             yield receipt
 
 
-def _failure_pack_fingerprint(root, receipt):
-    if FAIL_PACK_FINGERPRINT in receipt["identity"]:
-        return receipt["identity"][FAIL_PACK_FINGERPRINT]
-    # 旧版提交只记录原始包字节引用；从保全原件复算同一规范摘要，不改写旧图或旧封存。
-    _, body = _artifact(receipt["proof"]["task_pack"], root, "previous Full QA task pack")
-    return foundation._json_digest(records.decode(body))
-
-
-def _failed_identity(root, source, identity, task):
+def _failed_identity(source, identity, task):
     # Foundation 的返工可能改变实际检查点而不递增 Reviewer 轮次。先用已发布的范围
     # 和失败包摘要定位本轮，再取当时的领取身份及结算后的轮次，不猜测递增规则。
     matches = [receipt["identity"] for receipt in _failure_deliveries(source, identity, task.get("qa_result_scope"))
                if receipt["review_revision_after"] == task.get("qa_review_revision")
-               and _failure_pack_fingerprint(root, receipt) == task.get("qa_failed_pack_fingerprint")]
+               and receipt["identity"][FAIL_PACK_FINGERPRINT] == task.get("qa_failed_pack_fingerprint")]
     if len(matches) != 1:
         raise TaskGraphError("current Full FAIL has no unique native receipt on the original")
     return matches[0]
@@ -210,7 +203,7 @@ def _failed_identity(root, source, identity, task):
 
 def _replay(root, original, snap, task, index, identity, expected, supplied):
     if task["state"] == "FAILED" and foundation.is_full_reviewer(task):
-        identity = _failed_identity(root, snap.source, identity, task)
+        identity = _failed_identity(snap.source, identity, task)
     body = task_pool._private_body(_seal_path(index, identity))
     if body is None:
         raise TaskGraphError("current QA state has no shared settlement for this native Review delivery")
@@ -235,7 +228,7 @@ def _persist_result(root, original, snap, task, index, identity, proof, pack, ha
         # 用原图失败状态采用的规范包摘要标识实际交付。不同的 Foundation 检查点可以
         # 使用同一 Reviewer 轮次，改写 JSON 空白也不能将已结算的包变成新的审查。
         failed_pack = foundation._json_digest(pack)
-        if any(_failure_pack_fingerprint(root, receipt) == failed_pack
+        if any(receipt["identity"][FAIL_PACK_FINGERPRINT] == failed_pack
                for receipt in _failure_deliveries(snap.source, identity, scope)):
             raise TaskGraphError("Full QA FAIL already published for this task pack; recheck the current review scope")
         identity = {**identity, FAIL_PACK_FINGERPRINT: failed_pack}
@@ -331,24 +324,35 @@ def _writer_rework(root, original, source, qa, proof, pack, handoff):
     paths = foundation._frozen_scope_paths(handoff["review_method"]["scope_ref"])
     findings = handoff.get("review_details", {}).get("findings", [])
     checks = handoff["standards_policy_coverage"]["rule_checks"]
-    failures = {path: [check["rule_id"] for check in checks if check["severity"] == "hard"
-                      and check["disposition"] == "fail" and path in check["affected_paths"]] for path in paths}
-    for writer in source["tasks"]:
-        if writer["id"] not in pack["qa_checkpoint"]["writer_ids"]:
-            continue
-        for path in paths:
-            if not any(is_within(path, owned) for owned in writer["owned_paths"]):
+    reviewed = [(writer, path) for writer in source["tasks"] if writer["id"] in pack["qa_checkpoint"]["writer_ids"]
+                for path in paths if any(is_within(path, owned) for owned in writer["owned_paths"])]
+
+    def candidates():
+        # 先在全部作者中定位阻断发现。若原件校验失败，保留给 PM 核查，不能改派给同一规则下的其他作者。
+        matched = False
+        for index, finding in enumerate(findings):
+            for writer, path in reviewed:
+                if foundation._finding_matches_writer(source, pack, finding, writer, path, paths):
+                    matched = True
+                    yield writer, path, {"finding_index": index}
+        if matched:
+            return
+        for check in checks:
+            if check["severity"] != "hard" or check["disposition"] != "fail":
                 continue
-            issues = [{"finding_index": index} for index, finding in enumerate(findings)
-                      if foundation._finding_matches_writer(source, pack, finding, writer, path, paths)]
-            issues.extend({"rule_id": rule} for rule in failures[path])
-            for issue in issues:
-                operation = {**proof, "reviewer_id": qa["id"], "affected_path": path, **issue}
-                try:
-                    foundation.return_writer_for_rework(source, copy.deepcopy(writer), operation, root=root, record_path=original)
-                except SETTLEMENT_ERRORS:
-                    continue
-                return [{"task_id": writer["id"], "rework_from_qa": operation}]
+            affected = set(check["affected_paths"])
+            targets = [(writer, path) for writer, path in reviewed if path in affected]
+            if len({writer["id"] for writer, _ in targets}) == 1:
+                for writer, path in targets:
+                    yield writer, path, {"rule_id": check["rule_id"]}
+
+    for writer, path, issue in candidates():
+        operation = {**proof, "reviewer_id": qa["id"], "affected_path": path, **issue}
+        try:
+            foundation.return_writer_for_rework(source, copy.deepcopy(writer), operation, root=root, record_path=original)
+        except SETTLEMENT_ERRORS:
+            continue
+        return [{"task_id": writer["id"], "rework_from_qa": operation}]
     return []
 
 
@@ -416,6 +420,13 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                     raise TaskGraphError("record fingerprint changed; inspect the registered original before settling QA")
                 if task.get("agent_retired"):
                     raise TaskGraphError("QA settlement requires its original active Reviewer")
+                from lib.harness.dispatch.task_delivery import accepted_pack
+
+                delivered = accepted_pack(root, pm_id, index, data, target, task, installed)
+                if delivered is not None:
+                    if task_pack is not None and task_pack != delivered:
+                        raise TaskGraphError("QA requires the exact task-read delivery")
+                    supplied["task_pack"] = delivered
                 if any(reference is None for reference in supplied.values()):
                     raise NativeResultPending("await the current QA task pack and formal handoff byte references")
                 pack, receipt = _evidence(supplied, root, original)

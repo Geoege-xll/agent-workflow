@@ -187,6 +187,42 @@ class PluginWorkflowContractTest(unittest.TestCase):
         self.assertIn("dispatch_marker", rules)
         self.assertNotIn("read_file", rules)
 
+    def test_packaged_resume_example_locates_pending_full_writer_without_accepting_it(self):
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                root = self.installed[host]
+                project = self.root / ("resume project " + host)
+                project.mkdir()
+                (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
+                pool = self.root / ("resume-pool-" + host)
+                pool.mkdir(mode=0o700)
+                env = dict(isolated_environment(self.root / "home"), AWF_TASK_POOL_STATE_HOME=str(pool),
+                           plugin_root=str(root), project=str(project), pm_id=f"{host}:{uuid4()}")
+                source, _ = writer_graph(project)
+                original = project / "original.json"
+                body = json.dumps(source).encode()
+                original.write_bytes(body)
+                register = [sys.executable, "-B", str(root / "plugins/source_pack.py"), "helper",
+                            "--project", project, "lib/task_pool_cli.py", "register", "--root", project,
+                            "--pm-id", env["pm_id"], "--record", original, "--expect-sha256", records.digest(body)]
+                execution = dict(cwd=project, env=env, capture_output=True, text=True, timeout=15)
+                registered = subprocess.run(register, **execution)
+                self.assertEqual(0, registered.returncode, registered.stderr)
+
+                # 原样执行已交付入口中的恢复示例，确认声明 QA 只会定位未交付的 Writer。
+                entry = (root / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
+                example = re.search(r"```bash\n([^\n]*resume-view[^\n]*)\n```", entry)[1]
+                result = subprocess.run(["bash", "-c", example], **execution)
+                self.assertEqual(0, result.returncode, result.stderr)
+                view = json.loads(result.stdout)
+                checkpoint, = view["qa_checkpoints"]
+                self.assertEqual(("writers_pending", "qa", ["api"]),
+                                 (checkpoint["phase"], checkpoint["task_id"], checkpoint["pending_writer_ids"]))
+                self.assertEqual([], view["accepted"])
+                self.assertEqual(body, original.read_bytes())
+
     def test_selected_skill_consumers_preserve_native_workflow_boundaries(self):
         """消费已构建三端的真实接入文字，锁定自动/显式入口与默认原型权限边界。"""
         for host, root in self.installed.items():
@@ -205,14 +241,27 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 # 会让沿用现有设计系统的局部任务被无关资源阻断。
                 selection_path = "platforms/shared/skills/xy-workflow/references/skill-selection.md"
                 selection = (root / selection_path).read_text(encoding="utf-8")
+                method_selection = selection.split("## Design method selection for xy-uiux", 1)[1].split("\n## ", 1)[0]
+                for required in ("must use at least one", "Use both.", "For execution-only work",
+                                 "(#impeccable-design-guidance)", "(#design-topic-query)", "existing handoff"):
+                    self.assertIn(required, method_selection)
+                method_link = "skill-selection.md#design-method-selection-for-xy-uiux"
+                for entry in (intake, design.split("## Design Agent authoring and delivery", 1)[1],
+                              (root / "roles/xy-uiux.md").read_text(encoding="utf-8"),
+                              (root / "skills/xy-workflow/references/ui-design.md").read_text(encoding="utf-8")):
+                    self.assertIn(method_link, entry)
                 design_policy = selection.split("## Impeccable design guidance", 1)[1].split("\n## ", 1)[0]
                 for boundary in ("next_offset", "eof", "sha256", "total_bytes",
                                  "selected-skills read xy-impeccable", str(original.relative_to(root))):
                     self.assertIn(boundary, design_policy)
+                for role in ("xy-uiux", "xy-web", "xy-apple", "xy-android", "xy-desktop", "xy-qa"):
+                    self.assertIn(f"`{role}`", design_policy)
                 self.assertNotRegex(design_policy, r"(?m)^bash .*selected-skills check\b")
                 self.assertIn(selection_path + "#impeccable-design-guidance", adapter)
                 self.assertNotIn("selected-skills read", adapter)
-                self.assertNotIn(b"hooks:", builder.split_frontmatter(adapter.encode())[0])
+                adapter_header = builder.split_frontmatter(adapter.encode())[0]
+                self.assertIn(b"UI design, implementation or read-only review", adapter_header)
+                self.assertNotIn(b"hooks:", adapter_header)
                 self.assertIn(b"name: impeccable", builder.split_frontmatter(original.read_bytes())[0])
                 for guidance in ("--reference reference/layout.md", "engines", "hooks", "static prototype checks"):
                     self.assertIn(guidance, design_policy)
@@ -220,9 +269,13 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 self.assertIn("Do not automate prototype browser operations by", design)
                 self.assertIn("Do not generate, save, attach, or present screenshots", " ".join(design.split()))
                 self.assertNotIn("ui-ux-pro-max", workflow + intake + design)
-                self.assertIn("skill-selection.md#design-topic-query", design)
+                production = design.split("## Production implementation and read-only QA", 1)[1].split("\n## ", 1)[0]
+                for route in ("impeccable-design-guidance", "design-topic-query"):
+                    self.assertIn(f"skill-selection.md#{route}", production)
                 self.assertNotIn("selected-skills query", design)
                 topic = selection.split("## Design topic query", 1)[1].split("\n## ", 1)[0]
+                self.assertIn("](#impeccable-design-guidance)", topic)
+                self.assertNotIn("Only `xy-uiux`", topic)
                 for guidance in ("selected-skills query chart", "specific unresolved question", "preload the corpus", "fallback",
                                  "English keywords", "`typography`", "`ux`", "`style`", "`color`"):
                     self.assertIn(guidance, topic)
@@ -347,8 +400,16 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 role_text = {}
                 for role in ("xy-web", "xy-uiux"):
                     if host == "codex":
-                        template = root / "native-agent-templates/codex" / (role + ".toml")
-                        prompt = tomllib.loads(template.read_text(encoding="utf-8"))["developer_instructions"]
+                        # Codex 先运行固定引导，绑定后从同一包的角色原文读取策略。
+                        template = f"native-agent-templates/codex/{role}.toml"
+                        bootstrap = tomllib.loads((root / template).read_text(encoding="utf-8"))["developer_instructions"]
+                        self.assertIn(f'ROLE = "{role}"', bootstrap)
+                        self.assertIn("roles/<role>.md", bootstrap)
+                        projection = json.loads((root / "sources.json").read_bytes())["projections"][template]
+                        self.assertEqual(f"roles/{role}.md", projection["source"])
+                        original = (root / projection["source"]).read_bytes()
+                        self.assertEqual(projection["source_sha256"], hashlib.sha256(original).hexdigest())
+                        prompt = original.decode("utf-8")
                     else:
                         prompt = (root / "agents" / (role + ".md")).read_text(encoding="utf-8")
                     role_text[role] = " ".join(prompt.split())
@@ -875,6 +936,8 @@ class PluginWorkflowContractTest(unittest.TestCase):
                     waiting = self.helper(host, project, "ready", "--input", target)
                     self.assertEqual(0, waiting.returncode, waiting.stderr)
                     self.assertEqual([], json.loads(waiting.stdout)["ready"])
+                    from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+                    value["tasks"][1]["visual_approval"] = page_receipt(value["tasks"][1], value["requirements_fingerprint"])
                     value["approved_gates"].append(gate)
                     target.write_text(json.dumps(value), encoding="utf-8")
                     ready = self.helper(host, project, "ready", "--input", target)

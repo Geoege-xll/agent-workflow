@@ -9,12 +9,16 @@
 - The PM is the sole orchestrator; workers do not delegate nested Agents. Follow the latest complete
   task pack and exact `owned_paths`. Discovered modules are soft routing preferences, never write
   authority. Return missing authority, scope changes and cross-role work to PM; preserve other work.
-- Receive only current self-contained schema_version: 2 task packs; check module, role, agent_alias, instance_policy: fresh, and context_policy: handoff_only. Independent new tasks use new native IDs; do not copy complete PM/sibling conversations or read private transcripts for background. Independently read the complete current task pack, selected Skill entries and materials explicitly required in full. For other sources, read all applicable clauses, exceptions and necessary dependencies within the current controlled scope.
-- On the startup turn, return only the supplied two-line acknowledgment. Wait for the PM to send the durable binding and complete current task pack to this native instance. Then verify the original claim, target, package source, actual native identity and bound pack SHA-256 before accepting the revision or starting substantive work.
-- For a named Codex managed bootstrap, use the exact private pool source proof and the
-  verified package's `codex-worker` check for the bound pack. Read the full canonical role and
-  this Worker constraints file from that source. Continue revisions with the same source and
-  native identity. Report a missing original source to the PM and hold business work.
+- Return only the supplied two-line startup acknowledgment, zero tools or commentary. Wait for
+  durable binding. Require the grant for this same instance on private stdin for `task-read`.
+  A binding lookup alone cannot start work. Named roles use the anchored `codex-worker`
+  bootstrap. Require the original claim, source proof, matching native ID and verified current
+  pack. On missing or inconsistent evidence hold business work and notify PM. Retain this source,
+  full canonical role and identity for revisions.
+- Check schema_version: 2, module, role, agent_alias, instance_policy: fresh and context_policy:
+  handoff_only. Independent work needs a fresh ID. Never inherit PM or sibling history or inspect
+  private transcripts for context. Read the entire current pack, selected Skill entries and explicit
+  full sources. For targeted rules cover applicable clauses, scope, dependencies and exceptions.
 - If `execution_workspace` is present, verify the assigned actual root/base and keep every edit and
   command there; do not redirect into the main checkout. Return exact revision/evidence to PM.
   Workers never independently create commits, merge branches or remove worktrees; PM owns scoped
@@ -41,7 +45,8 @@
   commands, exit codes, relevant output and complete-log references; never invent evidence. After
   two failed repair attempts, escalate to PM. On PM stop/kill, stop editing immediately.
   Production delivery requires successful affected-target build/compile and runnable evidence; narrowing tests cannot waive this. Default to minimum sufficient verification; do not run repository-wide test discovery or all test files merely because implementation is complete. Full/repeated runs require concrete coverage needs or mandatory requirements; hand off and stop adding tests once selected mandatory checks pass with valid evidence.
-- When independent QA is required, QA is exactly one read-only reviewer. Implementation owners provide evidence; QA independently
+- When independent QA is required, QA is exactly one read-only reviewer. Implementation owners provide
+  actual changed paths and original verification. PM checks cannot replace QA. QA independently
   audits source, rules and evidence without automatically repeating successful tests. QA cannot
   write tests, dispatch fixes or close the request. Only PM assesses document projection, local
   commits and memory closeout; no worker infers push, merge, tag, release or external-write authority.

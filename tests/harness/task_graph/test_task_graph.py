@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from tests.harness.task_graph.test_scheduler_boundaries import v2_graph, with_builtin_standards
 
-from lib.task_graph import (
+from lib.harness.task_graph.model import (
     Task,
     TaskGraphError,
     downstream_tasks,
@@ -308,9 +308,13 @@ class BuiltinSourceContractTest(unittest.TestCase):
 
     def test_builtin_and_project_supplements_validate_in_current_v2_graph(self):
         from tests.harness.task_graph.test_scheduler_boundaries import _writer_payload
-        for payload in (_builtin_standards_payload(), _builtin_standards_payload(".agent-workflow/"), _writer_payload()):
+        for payload in (_builtin_standards_payload(), _writer_payload()):
             result = self.invoke(payload)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+        obsolete = self.invoke(_builtin_standards_payload(".agent-workflow/"))
+        self.assertEqual(2, obsolete.returncode)
+        self.assertIn("error", json.loads(obsolete.stderr))
 
     def test_project_specialist_cannot_replace_general_or_builtin_engineering_floor(self):
         payload = _builtin_standards_payload()
@@ -329,6 +333,20 @@ class BuiltinSourceContractTest(unittest.TestCase):
         result = self.invoke(payload)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("builtin engineering baseline", result.stderr)
+
+    def test_non_scalar_standards_fields_return_structured_cli_errors(self):
+        for field, invalid, message in (
+            ("domain", [], "standards_contract.leaves[0].domain must be engineering or design"),
+            ("mode", {}, "tasks[0].controlled_document_access.documents[0].mode must be targeted, full, or skip"),
+        ):
+            with self.subTest(field=field):
+                payload = _builtin_standards_payload()
+                entry = (payload["standards_contract"]["leaves"][0] if field == "domain" else
+                         payload["tasks"][0]["controlled_document_access"]["documents"][0])
+                entry[field] = invalid
+                result = self.invoke(payload)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual({"error": message}, json.loads(result.stderr))
 
     def test_builtin_sources_reject_stale_ids_wrong_domains_and_missing_path_coverage(self):
         for mutation, message in (("stale", "fingerprint is stale"), ("unknown-id", "unknown rule"),
@@ -1641,6 +1659,8 @@ class TaskGraphTest(unittest.TestCase):
                 self.assertEqual(0, waiting.returncode, waiting.stdout + waiting.stderr)
                 self.assertEqual({"ready": []}, json.loads(waiting.stdout))
 
+                from tests.harness.task_graph.test_scheduler_boundaries import page_receipt
+                task["visual_approval"] = page_receipt(task, "a" * 64)
                 ready = invoke(
                     task,
                     "ready",

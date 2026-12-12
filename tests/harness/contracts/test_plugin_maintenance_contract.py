@@ -344,9 +344,7 @@ print(json.dumps({"report": report, "exit": status, "calls": calls}))
             for runtime, pid in reversed(owned_services):
                 cleanup_service(runtime, pid)
 
-    def test_detached_rebind_previews_then_applies_only_the_confirmed_user_definition(self):
-        # 组件与插件分别从当前源码离线构建。只用测试专用 home/组件目录；不启动控制台，
-        # 预览和确认均执行真实打包启动器与真实组件子进程，不替换命令或伪造成功回执。
+    def test_detached_rebind_inspects_current_fields_without_rewriting_custom_definitions(self):
         root = self.installed["codex"]
         case = self.root / "detached-rebind"
         case.mkdir()
@@ -384,20 +382,24 @@ else:
         self.assertGreater(invoke("prepare-fixture")["created"], 0)
         definition = home / ".codex/agents/xy-backend.toml"
         current = definition.read_bytes()
-        # 复用组件刚刚生成并校验过的真实受管正文，仅模拟旧缓存物理根。
-        # 其余六份定义已绑定当前来源，不应进入预览或被变更。
-        old = current.replace(str(root).encode(), str(root.parent / "3.0.6").encode())
-        self.assertNotEqual(current, old)
-        definition.write_bytes(old)
-        preview = invoke("codex")["native_rebind"]
-        self.assertEqual(("preview", ["xy-backend"]), (preview["status"], preview["roles"]))
-        self.assertEqual(old, definition.read_bytes())
+        # 当前包生成的引导不再固化路径。去掉组件创建标记后，即使正文相同也不得接管。
+        self.assertNotIn(str(root).encode(), current)
+        unmanaged = current.split(b"\n", 1)[1]
+        modified = current.replace(b"Codex managed role bootstrap", b"Customized bootstrap")
+        for body, reason in ((current, "current_definition"), (unmanaged, "unmanaged_definition"),
+                             (modified, "unknown_managed_template")):
+            definition.write_bytes(body)
+            preview = invoke("codex")["native_rebind"]
+            self.assertEqual({"status", "inspection"}, set(preview))
+            self.assertEqual("checked", preview["status"])
+            rows = {item["role"]: item["reason"] for item in preview["inspection"]["definitions"]}
+            self.assertEqual(reason, rows["xy-backend"])
+            self.assertEqual(body, definition.read_bytes())
+
         for other in ("claude", "antigravity"):
             self.assertEqual("invalid_arguments", invoke(other, expected=2)["code"])
-        self.assertEqual(old, definition.read_bytes())
-        applied = invoke("codex", "--confirm", preview["revision"])["native_rebind"]
-        self.assertEqual(("applied", ["xy-backend"]), (applied["status"], applied["roles"]))
-        self.assertEqual(current, definition.read_bytes())
+        self.assertEqual("invalid_arguments", invoke("codex", "--confirm", "b" * 64, expected=2)["code"])
+        self.assertEqual(modified, definition.read_bytes())
 
     def test_launcher_version_source_slots_preserve_legacy_ready_and_share_cross_project(self):
         # 运行两个真实打包物理入口，只替换独立组件选择/进程边界。旧连接记录代表
@@ -426,7 +428,7 @@ def launch(source, version, action, project):
     data = module["descriptor"](Path(source).with_name("component.json"))
     data["version"] = version
     data["artifact"]["name"] = "native-agent-config-" + version + ".zip"
-    module["run"].__globals__["descriptor"] = lambda path: data
+    module["run"].__globals__["packaged_descriptor"] = lambda source: data
     module["run"].__globals__["installed"] = lambda component_root, selected: component_root / "component"
     argv = [action, "--host", "codex", "--home", str(home), "--project", str(project)]
     if action == "open":

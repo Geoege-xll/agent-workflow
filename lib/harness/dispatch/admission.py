@@ -43,9 +43,6 @@ class RecordView:
     sha256: str
     project_root: str
     tasks: tuple[dict[str, Any], ...]
-    # 旧调用按位置传入已核实的执行根，历史序列化也含此字段。
-    # 写入冲突仍只比较文件边界投影的资源身份。
-    execution_roots: dict[str, str]
     eligible: frozenset[str]
     semantic_scope: str | None = None
     external_paths: tuple[str, ...] = ()

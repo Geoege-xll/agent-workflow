@@ -140,20 +140,26 @@ class PluginResourcesTest(unittest.TestCase):
             "assert resources.plugin_root() == Path(sys.argv[1])\n"
             "assert task_sources.validate_task_source({}) is None\n"
             f"assert records.document_digest(Path.cwd(), {ENGINEERING!r}) == {expected!r}\n"
-            f"assert records.document_digest(Path.cwd(), {'.agent-workflow/' + ENGINEERING!r}) == {expected!r}\n"
             f"assert records.file_digest(Path.cwd(), {ENGINEERING!r}) != {expected!r}\n"
             # 故意传源码根：插件模式不能据此读取源码中的同名内置规则。
             f"catalog = builtin_standard_rule_catalog(Path({str(PACK)!r}))\n"
             f"assert catalog[{ENGINEERING!r}]['content_fingerprint'] == {expected!r}\n"
-            f"assert resources.read_builtin_source({ENGINEERING!r}) == "
-            f"resources.read_builtin_source({'.agent-workflow/' + ENGINEERING!r})\n",
+            f"assert hashlib.sha256(resources.read_builtin_source({ENGINEERING!r})).hexdigest() == {expected!r}\n",
         )
+        alias = ".agent-workflow/" + ENGINEERING
+        self.assert_rejected(f"resources.read_builtin_source({alias!r})\n", "不是精确的内置规范来源")
+        self.assert_rejected(
+            "from lib.harness.task_graph import records\n"
+            f"records.document_digest(Path.cwd(), {alias!r})\n", "obsolete .agent-workflow document source")
+        self.assert_rejected(
+            "from lib.documents.context_read import read_page\n"
+            f"read_page(Path({alias!r}), root=Path.cwd())\n", "拒绝项目同名替代")
 
     def test_context_reader_resolves_manifest_sources_and_keeps_project_adapter_local(self):
         self.assert_success(
             "from lib.documents.context_read import read_page\n"
             f"expected = resources.read_builtin_source({ENGINEERING!r}).decode()\n"
-            f"for path in (Path({ENGINEERING!r}), Path({'.agent-workflow/' + ENGINEERING!r}), "
+            f"for path in (Path({ENGINEERING!r}), "
             f"Path.cwd() / {ENGINEERING!r}, Path(sys.argv[1]) / {ENGINEERING!r}):\n"
             "    page = read_page(path, root=Path.cwd())\n"
             "    assert page['text'] == expected[:6000]\n"

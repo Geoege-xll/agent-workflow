@@ -113,14 +113,8 @@ class SourceWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
         self.assertFalse((self.integration / BUILTIN).exists())
         self.assert_merged()
 
-    def test_builtin_logical_alias_ignores_same_named_business_decoy(self):
+    def test_builtin_source_ignores_same_named_business_decoy(self):
         alias = ".agent-workflow/" + BUILTIN
-        contract = self.graph["standards_contract"]
-        next(leaf for leaf in contract["leaves"] if leaf["path"] == BUILTIN)["path"] = alias
-        for task in self.tasks[:2]:
-            next(doc for doc in task["controlled_document_access"]["documents"] if doc["path"] == BUILTIN)["path"] = alias
-        next(check for check in self.payload["qa_handoff"]["standards_policy_coverage"]["rule_checks"]
-             if check["source_path"] == BUILTIN)["source_path"] = alias
         for relative in (BUILTIN, alias):
             decoy = self.integration / relative
             decoy.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +122,16 @@ class SourceWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
             self.allow_writer_path(relative)
         self.commit_candidate(BUILTIN, alias)
         self.assert_merged()
+
+    def test_obsolete_builtin_alias_cannot_authorize_a_project_decoy(self):
+        alias = ".agent-workflow/" + BUILTIN
+        contract = self.graph["standards_contract"]
+        next(leaf for leaf in contract["leaves"] if leaf["path"] == BUILTIN)["path"] = alias
+        for task in self.tasks[:2]:
+            next(doc for doc in task["controlled_document_access"]["documents"] if doc["path"] == BUILTIN)["path"] = alias
+        next(check for check in self.payload["qa_handoff"]["standards_policy_coverage"]["rule_checks"]
+             if check["source_path"] == BUILTIN)["source_path"] = alias
+        self.assert_rejected()
 
     def test_null_index_without_project_leaves_merges(self):
         self.builtin_only()

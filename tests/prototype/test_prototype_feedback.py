@@ -242,30 +242,21 @@ class PrototypeFeedbackTest(unittest.TestCase):
         envelope = json.dumps(self.envelope(), ensure_ascii=False)
         invalid = '{"schema_version":1,"schema_version":1}'
         common = ["--root", str(self.project), "--adapter", "project.yaml", "--data-dir", str(self.data_dir)]
-        for path in ("lib/documents/prototype_feedback_cli.py", "lib/prototype/feedback_cli.py"):
-            with self.subTest(path=path):
-                command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / path)]
-                result = subprocess.run([*command, "prepare", *common, "--plan", "docs/plans/settings.md",
-                                         "--request-id", "review-1", "--pages", self.page],
-                                        cwd=self.project, capture_output=True, text=True)
-                self.assertEqual(0, result.returncode, result.stderr + result.stdout)
-                self.assertEqual("ready", json.loads(result.stdout)["status"])
-                for body, exit_code, status in ((envelope, 0, "current"), (invalid, 1, "error")):
-                    input_file.write_text(body, encoding="utf-8")
-                    result = subprocess.run([*command, "validate", *common, "--input", str(input_file)],
-                                            cwd=self.project, capture_output=True, text=True)
-                    self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
-                    self.assertEqual(status, json.loads(result.stdout)["status"])
-                    self.assertEqual(body, input_file.read_text())
-                self.assertEqual(before, tree_snapshot(self.project))
-
-    def test_legacy_python_names_resolve_to_the_same_implementation(self):
-        from lib.documents import prototype_feedback, prototype_feedback_cli
-        from lib.prototype import feedback_cli
-
-        self.assertIs(feedback, prototype_feedback)
-        self.assertIs(feedback_cli.main, prototype_feedback_cli.main)
-
+        path = "lib/prototype/feedback_cli.py"
+        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / path)]
+        result = subprocess.run([*command, "prepare", *common, "--plan", "docs/plans/settings.md",
+                                 "--request-id", "review-1", "--pages", self.page],
+                                cwd=self.project, capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+        self.assertEqual("ready", json.loads(result.stdout)["status"])
+        for body, exit_code, status in ((envelope, 0, "current"), (invalid, 1, "error")):
+            input_file.write_text(body, encoding="utf-8")
+            result = subprocess.run([*command, "validate", *common, "--input", str(input_file)],
+                                    cwd=self.project, capture_output=True, text=True)
+            self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(status, json.loads(result.stdout)["status"])
+            self.assertEqual(body, input_file.read_text())
+        self.assertEqual(before, tree_snapshot(self.project))
 
     def test_old_feedback_is_refused_before_any_storage_lookup_or_project_reread(self):
         from lib.documents import prototype_review as review
@@ -285,7 +276,7 @@ class PrototypeFeedbackTest(unittest.TestCase):
                         feedback.parse_feedback(body.encode())
             input_path = Path(self.temporary.name).resolve() / "archived-feedback.json"
             input_path.write_text(raw, encoding="utf-8")
-            command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/documents/prototype_feedback_cli.py"),
+            command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/prototype/feedback_cli.py"),
                        "validate", "--root", str(self.project), "--adapter", "project.yaml",
                        "--input", str(input_path), "--data-dir", str(self.data_dir)]
             result = subprocess.run(command, capture_output=True, text=True)
@@ -360,13 +351,15 @@ class PrototypeFeedbackTest(unittest.TestCase):
             return {"schema_version": version, "anchors": [], "items": [],
                     "review": {key: context[key] for key in ("request_id", "review_id")}}
 
-        compact_offline, _, compact_files, compact_navigation = review.capture_review(*args, tool=tool, context_version=3, data_dir=self.data_dir)
-        review.publish_bundle(compact_offline, compact_files, assets, compact_navigation, data_dir=self.data_dir)
-        compact_online, _, _, _ = live.capture_live(*args, context_version=3, data_dir=self.data_dir)
-        live.register_live(self.project, compact_online, data_dir=self.data_dir)
-        for context, version in ((compact_offline, 4), (compact_online, 5)):
-            self.assertEqual(historical, context["requirements"])
-            self.assertEqual("current", self.validate(envelope(context, version))["status"])
+        for context in (offline, online):
+            previous = {**context, "schema_version": 3}
+            del previous["source_kind"]
+            previous["review_id"] = review.review_id(previous)
+            with self.assertRaises(ValueError):
+                if context is offline:
+                    review.publish_bundle(previous, files, assets, navigation, data_dir=self.data_dir)
+                else:
+                    live.register_live(self.project, previous, data_dir=self.data_dir)
 
         item = {"id": "item-1", "number": 1, "operation": "modify", "message": "修改设置",
                 "target": {"scope": "node", "page": self.page,
@@ -378,7 +371,8 @@ class PrototypeFeedbackTest(unittest.TestCase):
                 self.assertEqual(current["plan_sha256"], old["plan_sha256"])
                 self.assertNotEqual(current["review_id"], old["review_id"])
                 self.assertEqual("current", self.validate(envelope(current, version))["status"])
-                self.assertEqual(["REQ-906"], self.validate({**envelope(old, version), "items": [item]})["changes"][0]["req_ids"])
+                with self.assertRaises(ValueError):
+                    self.validate({**envelope(old, version), "items": [item]})
                 with self.assertRaisesRegex(ValueError, "需求关联"):
                     self.validate({**envelope(current, version), "items": [item]})
         self.assertEqual(body, self.plan.read_bytes())
@@ -406,32 +400,25 @@ class PrototypeFeedbackTest(unittest.TestCase):
             with self.subTest(markdown=markdown), self.assertRaisesRegex(ValueError, reason):
                 live.capture_live(*args, data_dir=self.data_dir)
 
-    def test_review_rereads_fences_using_the_registered_source_revision(self):
+    def test_review_rereads_fences_using_the_current_source_contract(self):
         from lib.documents import prototype_live as live
         from lib.documents import prototype_review as review
 
         # 较短的同类标记、混用另一种围栏或带文字的伪闭栏都不能暴露示例内容。
-        # 旧算法却会收录900/901并忽略最后的003；这个差异可以区分真正的历史重读。
         self.plan.write_bytes(b"REQ-001\r\n   ````md\r\n~~~\r\n```\r\nREQ-900\r\n```\r\n`````\r\n"
                               b"REQ-002\r\n~~~md\r\n~~~~text\r\nREQ-901\r\n~~~\r\nREQ-003\r\n")
-        historical = ["REQ-001", "REQ-900", "REQ-002", "REQ-901"]
         args = (self.project, "project.yaml", "docs/plans/settings.md", "review-1", [self.page])
         source = self.project / self.page
         source.write_text(source.read_text().replace('id="open-settings-dialog"',
                 'id="open-settings-dialog" data-req-ids="REQ-900"'), encoding="utf-8")
 
-        old_tool, assets = review.capture_tool()
-        previous, _, files, navigation = review.capture_review(*args, tool=old_tool, context_version=3, data_dir=self.data_dir)
-        review.publish_bundle(previous, files, assets, navigation, data_dir=self.data_dir)
-        old_live, _, _, _ = live.capture_live(*args, context_version=3, data_dir=self.data_dir)
-        live.register_live(self.project, old_live, data_dir=self.data_dir)
         offline = feedback.prepare_review(*args, data_dir=self.data_dir)["context"]
         current_live, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
         live.register_live(self.project, current_live, data_dir=self.data_dir)
-        contexts = (previous, old_live, offline, current_live)
-        self.assertEqual(4, len({context["review_id"] for context in contexts}))
+        contexts = (offline, current_live)
+        self.assertEqual(2, len({context["review_id"] for context in contexts}))
 
-        for context, version in zip(contexts, (4, 5, 4, 5)):
+        for context, version in zip(contexts, (4, 5)):
             envelope = {"schema_version": version, "anchors": [], "items": [],
                         "review": {key: context[key] for key in ("request_id", "review_id")}}
             self.assertEqual("current", self.validate(envelope)["status"])
@@ -439,19 +426,30 @@ class PrototypeFeedbackTest(unittest.TestCase):
                 self.validate({**envelope, "schema_version": 5 if version == 4 else 4})
             envelope["items"] = [{"id": "item-1", "number": 1, "operation": "modify", "message": "修改设置",
                     "target": {"scope": "node", "page": self.page, "locator": {"type": "id", "id": "open-settings-dialog"}}}]
-            if context["schema_version"] == 3:
-                self.assertEqual(historical, context["requirements"])
-                self.assertEqual(["REQ-900"], self.validate(envelope)["changes"][0]["req_ids"])
-            else:
-                self.assertEqual(["REQ-001", "REQ-002", "REQ-003"], context["requirements"])
-                with self.assertRaisesRegex(ValueError, "需求关联"):
-                    self.validate(envelope)
+            self.assertEqual(["REQ-001", "REQ-002", "REQ-003"], context["requirements"])
+            with self.assertRaisesRegex(ValueError, "需求关联"):
+                self.validate(envelope)
         # 即使重新计算内容哈希，也不能将离线修订登记为活动源；只改协议字段
         # 或新增来源字段而沿用旧review_id，必须在发布或草稿重读前被识别。
         with self.assertRaisesRegex(ValueError, "来源种类"):
             live.register_live(self.project, offline, data_dir=self.data_dir)
         with self.assertRaisesRegex(ValueError, "身份"):
             live.register_live(self.project, {**offline, "source_kind": "live"}, data_dir=self.data_dir)
+
+    def test_valueless_requirement_mapping_matches_empty_attribute(self):
+        source = self.project / self.page
+        original = source.read_text()
+        for attribute in ("data-req-ids", 'data-req-ids=""'):
+            with self.subTest(attribute=attribute):
+                body = original.replace('id="open-settings-dialog"', f'id="open-settings-dialog" {attribute}')
+                source.write_text(body, encoding="utf-8")
+                current = self.validate(self.envelope_v4())
+                self.assertNotIn("req_ids", current["changes"][0])
+                self.assertEqual(body, source.read_text())
+        source.write_text(original.replace('data-contract-for="open-settings-dialog"', "data-contract-for"),
+                          encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "invalid contract mapping target"):
+            self.prepare()
 
     def test_v4_grouped_source_associations_and_only_referenced_cross_page_anchors(self):
         source = self.project / self.page

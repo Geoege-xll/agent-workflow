@@ -10,7 +10,6 @@ from unittest import mock
 
 from lib.harness.dispatch import task_pool
 from lib.hosts import antigravity_dispatch, antigravity_progress
-from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
 from tests.harness.task_graph.test_task_graph_records import graph
 
 
@@ -47,7 +46,8 @@ class AntigravityProgressTest(unittest.TestCase):
         self.trace.parent.mkdir(parents=True)
         self.original = graph()
         self.task = self.original["tasks"][0]
-        self.task.update(state="RUNNING", antigravity_claim={"parent": self.parent, "nonce": "2" * 64},
+        self.task.update(state="RUNNING", antigravity_claim={"parent": self.parent, "nonce": "2" * 64,
+                         "prompt_format": "task-pack-ref-v2", "pack_sha256": "4" * 64, "pack_workspace": str(self.workspace)},
                          claim_basis_sha256="1" * 64, claim_prior_state="READY",
                          agent_ref={"host": "antigravity", "agent_id": self.child})
         self.record = self.workspace / "graph.json"
@@ -94,14 +94,13 @@ class AntigravityProgressTest(unittest.TestCase):
         body = json.dumps(original).encode()
         legacy.write_bytes(body)
         task_pool.register(self.workspace, self.pm, str(legacy), hashlib.sha256(body).hexdigest(), None)
-        freeze_engineering_source(original, HISTORICAL_ENGINEERING_SHA)
-        legacy.write_text(json.dumps(original), encoding="utf-8")
 
     def add_sibling(self):
         task = graph()["tasks"][0]
         task.update(
             id="ui", agent_alias="root-backend-ui", owned_paths=["src/ui"], semantic_locks=["ui"],
-            state="RUNNING", antigravity_claim={"parent": self.parent, "nonce": "3" * 64},
+            state="RUNNING", antigravity_claim={"parent": self.parent, "nonce": "3" * 64,
+                         "prompt_format": "task-pack-ref-v2", "pack_sha256": "4" * 64, "pack_workspace": str(self.workspace)},
             claim_basis_sha256="3" * 64, claim_prior_state="READY",
             agent_ref={"host": "antigravity", "agent_id": self.second},
         )

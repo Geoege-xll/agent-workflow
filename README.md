@@ -2,18 +2,24 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话作为 PM 持续接收需求，按依赖和文件占用协调原生子代理，并组织原型确认、独立 QA 与交付。
 
-本源码为 **xy-workflow 0.3.17**。当前可从 `main` 构建并在本机安装。GitHub 尚未发布 `0.3.17` Release，现有 stable 分发分支仍提供 `3.1.5`。[源码版本](product/PLUGIN_VERSION) · [发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 0.3.21**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
 
-## 0.3.17 更新
+## 当前版本
 
+- **Claude Code 工具授权。** 同一实例的并行工具调用可以同时核验当前任务。每次调用仍须匹配原件中的有效绑定和执行目录。
+- **只读与取证任务。** PM 可凭请求和任务编号查询缺失证据，核对原生完成事件和结果后提交结算。[结算与恢复](docs/development.md#只读与取证任务结算)
+- **统一发行。** 三端插件和独立配置包使用相同版本。插件中的[组件描述](plugins/maintenance/component.json)绑定离线 ZIP 摘要，未发布时不提供下载地址。
+- **配置与任务记录。** 仅使用当前命令身份、已核验来源和现行任务池格式。旧库存与未识别的原生定义保留原样。
 - **任务池持久化。** 任务原件、文件占用和必要回执保存在 `~/.xy-workflow/task-pools/`。清理系统临时交接目录后，原会话仍可凭持久原件继续。全新测试使用空任务池。
-- **Codex 派发与恢复。** 原生执行或审查角色首轮只回启动确认，零工具调用。绑定成功后，由同一实例核验任务包并开始工作。恢复会话时可用宿主分段原件核验原派发证据。
-- **异常领取核销。** 已启动、已结束且未绑定的领取，由原 PM 核验原领取、原实例及宿主终态后核销，凭正式回执释放占用。
+- **绑定后交付。** Codex 原生角色首轮只回启动确认，零工具调用。Codex 和 Claude Code 提交绑定时，只有原领取、原实例核验通过且首次签发交付凭据，才能继续交付。等待、拒绝及重复提交的处理见[原生绑定与首次交付](docs/development.md#原生绑定与首次交付)。
+- **实施范围与验收。** 源码补丁按实际受影响路径核对归属，实施者提交当前改动的验证证据。Full 由本请求的独立 QA 验收。[使用说明](docs/usage.md#原型验证与独立-qa)
+- **派发与恢复。** PM 从[恢复视图](docs/development.md#任务池持久恢复)逐项核对绑定、取包、实施交付和独立 QA 的进度。Codex 会话恢复后可分批核对宿主日志原件。
+- **异常领取核销。** 创建参数尚未发放时可取消准备。发放后若创建结果未知，保留占用。已启动、已结束且未绑定的领取，由原 PM 核验原领取、原实例及宿主终态后核销，凭正式回执释放占用。
 - **原型评审。** 新评审使用当前目录和格式。旧原型可显式通过 `archive-inspect` 只读核验和查找原 HTML 入口。[原型评审说明](docs/usage.md#原型验证与独立-qa)
 
 ## 安装与验证
 
-### 从源码本地安装 0.3.17
+### 从源码本地安装
 
 在仓库根目录运行。需要对应的宿主客户端、Bash 与 Python 3.11+。构建输出请使用一个全新的绝对路径。
 
@@ -39,9 +45,9 @@ claude plugin list --json
 
 安装后用上述列表确认实际版本。在 Codex 的 `/hooks` 中审阅并信任当前构建的 SessionStart 和 Stop，然后在对应宿主中新开会话。[构建与验证指南](docs/development.md#本地构建)
 
-### 现有远程 stable 渠道
+### 远程 stable 渠道
 
-远程分发入口见各宿主分支。安装前请核对分支提供的版本，安装后以客户端列表为准。[Codex](https://github.com/Geoege-xll/agent-workflow/tree/plugins-codex-stable) · [Claude Code](https://github.com/Geoege-xll/agent-workflow/tree/plugins-claude-stable) · [Antigravity](https://github.com/Geoege-xll/agent-workflow/tree/plugins-antigravity-stable) · [三端安装说明](plugins/INSTALL.md)
+本版的正式分支为 `xy-workflow-codex-stable`、`xy-workflow-claude-stable`、`xy-workflow-antigravity-stable`。旧分支不提供本版。请在发布后按[三端安装说明](plugins/INSTALL.md)核对实际来源与版本。
 
 ## 工作流与配置
 

@@ -1,5 +1,9 @@
 ## Codex-only integration
 
+Use the current supplied instruction first. Recover registered work with `resume-view` under
+the original PM and project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only
+the relevant section for a missing rule, failure or maintenance.
+
 Business dispatch follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For an internal role, use its verified native selector to resolve preferences. Map model and reasoning_effort only when the actual schema exposes those fields. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence. The explicit maintenance branch skips business preference lookup.
 
 - Light and Full implementation activate `$xy-workflow:xy-workflow`; Light does not require Full planning or a DAG.
@@ -47,22 +51,18 @@ Before claiming a named role, run `lib/task_pool_cli.py codex-role-preflight --r
 For general non-UI `read_only` and `evidence` work, explicitly set `role: default` on the authorized original before claiming. Use `pool claim` and `pool host-event creation`. Pass `agent_type: "default"` and `fork_turns: "none"` as returned by the creation helper. The pool checks the on-disk user, project and worktree role definitions at claim and first binding. When a live session has seen role configuration edits or a selected Codex profile, check the effective role configuration in that session before spawning. Bind using the observed call and result, deliver the current task pack, and settle through the existing result entry. Writers, UI and accessibility audits, and independent QA use their named roles.
 
 The generated `Codex managed role bootstrap v1` definition binds a role name to the original
-claim's verified source. For creation, send only the exact two-line startup acknowledgment
-and ask the child to return it verbatim. After durable binding, give that same native instance
-the physical project, PM ID, original record, request ID, task ID, claim `previous_sha256`,
-actual native ID, full bound pack and its digest. Its fixed bootstrap obtains the source from
-the private pool and checks the package anchor before the worker invokes anything from it. A bare
-package path, a version label and a separately built same-version package are insufficient.
-Require the worker's verified current bound pack before business work. Use the same source for
-same-ID revisions and pass the original registered Light Writer when the QA export used
-`task --source`. The original pool sets the write and read scope throughout.
+claim's verified source. Use the returned `native_arguments.message` once in the creation call.
+It already requests the exact two-line reply. After first issuance, follow
+[current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+Supply the credential only on private stdin. The fixed bootstrap checks the unique original claim and package anchor
+before calling `codex-worker` for `task-read`. The named role uses its bootstrap for every delivery.
+For the native default role, supply the verified same-package helper command instead.
+Require the complete verified pack before business work. Preserve the original package, binding
+and permissions for all revisions. Another package at the same version cannot replace that source.
 
-For a legacy path-bound definition, check its physical package root, version and source digests
-against the actually loaded plugin before selecting it. An effective disk update may require a
-fresh host session. Preserve the original physical package for an already started legacy worker
-continuing under its original native ID. Use unfiltered `pool view` in each known PM slot before
+Reject a path-bound definition. Use the current verified user-level bootstrap and observe the actual host after any definition change. Preserve the physical package for each already bound Worker continuing under its original native ID. Use unfiltered `pool view` in each known PM slot before
 the host's update/removal. Treat `codex_source_retention.status=blocked` as a block to cleaning
-those sources. Unknown legacy or unreadable originals require investigation or settlement first.
+those sources. Unknown or unreadable originals require investigation or settlement first.
 The host owns cache lifecycle and can remove a resource independently of this check.
 
 ## Handoff after a native approval
@@ -99,15 +99,11 @@ Use [native review target verification](../../shared/skills/xy-qa-review/referen
 
 ## Native Tool Short Path
 
-After a `read_only`/`evidence` worker actually completes, accept its latest-scope result and revision
-acknowledgement, then use the existing record `update` exclusive `settle` operation under shared
-`runtime-records.md#result-task-settlement`. Bind the original Codex native ID and accepted complete pack
-bytes plus actual native result/event and verification evidence. RESULT_VERIFIED ends record execution
-occupancy; optional retirement does not prove close or release open native threads. Writer/QA gates remain.
+Recover through the [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session).
+Check actual capacity for [admission](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation).
+For `read_only`/`evidence`, [settle-result](../../shared/skills/xy-workflow/references/runtime-records.md#result-task-settlement)
+requires a real completed work turn on the original Codex child. Startup alone cannot establish it.
 
-Apply WORKFLOW's `continuous-pm-intake` and the shared dispatch checks for all relationship,
-authorization, ownership, pin and request-QA decisions; this adapter supplies only Codex-native differences.
-On reopening or compacting the original Codex thread, use the shared [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session) with its native PM identity and physical project. For admission decisions, use [task-pool observation](../../shared/skills/xy-workflow/references/runtime-records.md#task-pool-observation) with actual Codex availability.
 The [current CLI documentation](https://learn.chatgpt.com/docs/developer-commands?surface=cli) says Enter
 injects instructions into the working turn and Tab queues a followup for the next turn; inspect actual
 client/key bindings and use injection when B needs PM coordination during A. The
@@ -133,8 +129,8 @@ interruption. A successful version probe/configuration projection proves none of
 
 Use the same task pool for each independent managed task in Codex. For a first Writer, use
 [`pool prepare-writer`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-the-first-codex-or-claude-writer)
-with the current observed role and source. For other tasks or the stepwise entry, claim, export the
-current pack and get the launch fields from
+with the current observed role and source. For other tasks or the stepwise entry, claim and get
+the launch fields from
 [`pool host-event creation`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
 with the original claim SHA.
 
@@ -149,22 +145,27 @@ already belongs to an earlier invocation. It adds the full marker for this claim
 path. Keep a claim pending while name availability is unresolved. Select the name before the single
 `collaboration.spawn_agent` call.
 
-For the short name, send the supplied `startup_acknowledgment` in `message` and ask the child to return
-it verbatim as its entire first final response.
-The startup turn is only that reply. Keep tools, business files and follow-up messages for after durable
-binding. Codex may encrypt the startup message in the rollout. The binding helper pairs the exact
+Pass the complete `native_arguments.message` unchanged in that one call for either name.
+It supplies the single `NEW_TASK` and requests only `startup_acknowledgment` as the child's first
+final response, with zero tools or commentary. Never supplement it with `send_message` or
+`followup_task` while awaiting binding. Codex may encrypt the message. The binding helper pairs the exact
 parent call, started activity and result, then checks the associated child's original first completed
 turn for the expected acknowledgment. The collision fallback carries the marker in its name and follows the same acknowledgment-only first turn.
 
-Pass `fork_turns: "none"` and the verified selector and options. A prepared Writer supplies these
-in `native_arguments`. A `role: default` original supplies the explicit selector through `host-event creation`.
+Use the returned `fork_turns: "none"` and explicit selector, including for `role: default`.
+Preserve the prepared Writer's verified options or apply the stepwise claim's verified preferences.
 The Worker verifies the original handoff and complete bound pack before
 accessing business files, running business commands or testing.
 
-After the creation response, use `host-event creation` with the same claim SHA, `--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and `--native-call-id` for that exact creation. Require `status=bound` and match the target and returned `agent_ref` to the native result. Use the returned record SHA to verify the updated original and deliver the bound pack to that native ID. Include the literal bound `agent_ref.agent_id` (for example `/root/root_qa_protocol_check`) as the verifier’s child argument. The thread UUID identifies the rollout. Have the Worker verify its SHA and acknowledge the current revision through the existing receipt path. If creation or binding is unconfirmed, keep the claim and verify the same invocation. The stepwise legacy binding entry applies when the original PM can verify the exact stored claim receipt for an unmarked historical claim.
+After the creation response, repeat `host-event creation` with the same claim SHA,
+`--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and
+`--native-call-id` for that exact creation. Keep the original file and segment identity intact.
+For first delivery require exit 0, `status=bound`, matching `target` and `agent_ref`, and a fresh
+`delivery_credential`. Follow the [binding checks](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+For `read_bound_task` privately resume the literal `agent_ref.agent_id`. The thread UUID identifies
+the rollout. Require current revision acknowledgement. An unmarked claim cannot be bound or released.
 
-The actual result must give the child path for the exact invoked `task_name`. An older call whose
-name was the complete marker is still readable from the original rollout. Keep a short-name claim
+The actual result must give the child path for the exact invoked `task_name`. Use only the returned short name or its exact fallback. A bare marker cannot identify a valid dispatch. Keep a short-name claim
 occupied when a refusal leaves no child startup acknowledgment to prove claim attribution. Observe
 the same invocation if its outcome is uncertain. After binding and follow-up work, read the existing
 binding by the original claim and use its verified native path for continuation and settlement.
@@ -178,8 +179,17 @@ Any first-turn tool activity, including a failed startup command from an older r
 original claim and its occupancy. The original PM must verify the child’s terminal state and the
 actual effects before closing the original through its authorized workflow.
 
-For an unbound startup with observed tool activity, or a complete tool-free acknowledgment
-that satisfies the original binding checks, and a confirmed terminal child, use
+An extra startup `MESSAGE` blocks binding and automatic recovery. Keep the original claim and
+check the original child's completion and the PM's subsequent native inventory. Only manual
+settlement may account for one extra `send_message` before completion. It requires the original
+short or absolute target, matching `interacted` activity on the exact child thread and the same
+call's empty result. The tool-free child must have delivered the exact acknowledgment after
+one `NEW_TASK` and at most one matching `MESSAGE`. The parent can finish sending while the child
+finishes its answer without receiving that message. Missing or conflicting evidence, duplicate
+sends or later child activity keep the reservation.
+
+For this case, a complete tool-free acknowledgment, or a separately reviewed startup with
+observed tool activity, the original PM can settle the unbound, confirmed terminal child using
 `host-event creation --settle-terminal-startup <impact-review.json> --impact-sha256 <sha256>`
 with the original parent and call ID, current original `--expect-sha256`, original claim SHA and
 capacity flags. The impact review records `schema_version: 1`, `pm_id`, the exact `target`
@@ -213,19 +223,23 @@ For an implementation Reviewer, call [shared QA result settlement](../../shared/
 
 On receiving a bound Worker's native completion result, the PM goes directly to the result acceptance above. Before the main-session turn ends, a trusted [Codex Stop Hook](https://learn.chatgpt.com/docs/hooks#stop) reads registrations for the same project and session. It prompts the PM to continue the turn for a current bound Codex `read_only` or `evidence` task that still occupies a slot. Trusted historical originals remain verifiable with their existing occupancy. If Stop has already continued this turn, `stop_hook_active` skips the Hook. An unreadable or untrusted original produces a diagnostic and preserves occupancy. The PM follows current user pause, withdrawal and authorization scope.
 
-The PM rereads the original pool and current record and verifies the original ID against an actual host completion result or native wait/status. If the Worker is running and waiting is permitted, the PM coordinates using host wait. `SubagentStop` can fire before actual Worker completion. Settle using a later observation of actual completion, the complete current delivered and accepted pack (including applicable revision receipts), and result and verification evidence. Settlement releases record occupancy. Observe actual native availability, including open threads when that limits admission, before claiming pending work. When capacity returns, continue eligible authorized work without a new business prompt. Writers, the single independent QA, native thread reclamation and cancellation retain their existing entry points.
-
-Stop runs only before the current main-session turn ends. If the session is already idle, the Hook is disabled or untrusted, or the host lacks completion evidence for the original ID, verify through the existing native handoff and task pool recovery entry points and retain unconfirmed occupancy.
+When Stop is unavailable, verify completion through the same native ID and pool. Wait when permitted.
+Preserve occupancy without evidence. After settlement recheck actual capacity including open threads
+and dispatch eligible work. Keep Writer, QA, cancellation and reclamation separate.
 
 After settlement use [the shared `batch-report` entry](../../shared/skills/xy-workflow/references/runtime-records.md#recover-pm-batch-reports) in the same Codex PM pool. Pass the intended member selection and use the returned facts and next action. Recover the exact `report_id` after compaction, reopening or interruption. The original PM composes and sends the user summary and can record an actual publication attempt. User-visible confirmation requires a trusted native observation for the exact Codex parent thread, request and report version. Stop runs before it can observe delivery. If `verify_native_delivery` reports the observation unavailable, preserve the unresolved report and continue independently eligible work.
 
-Before independent dispatch, verify `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`. When the current tool is collaboration.spawn_agent, explicitly set `fork_turns: "none"`; other native entries must also prove independent initial context and receive only a self-contained current-task prompt. Report a blocker if unavailable rather than falling back to a parent-history fork. Current effective configuration still determines host permissions, model, and effort. Inspect the current native spawn schema for its supported role selector; `task_name` names the task and does not prove a `xy-*` descriptor, model, or effort was selected. Use a native role argument only when that current authorized surface actually exposes it. Do not report native role/model execution as verified from file parsing or a task label; preserve the existing dispatch flow and report the missing native selection evidence.
+Independent dispatch requires `schema_version: 2`, `instance_policy: fresh`, `context_policy: handoff_only`
+and `fork_turns: "none"` in collaboration.spawn_agent. Block if independent context is unavailable.
+Verify the exposed selector and effective settings. Neither a task name nor file proves native adoption.
 
 Continuous same-task implementation, recent short rework, and same-round Reviewer delta checks may reuse the original ID. After the feedback window, PM acceptance, necessary verification/QA, and safe results/logs, use the currently exposed authorized termination capability. If this session exposes only interrupt_agent, it stops current execution without clearing context or proving closure/thread-capacity release; without close/kill or when execution fails, record agent_retired and prohibit continuation, with native termination unconfirmed. Retirement releases no still-running task locks. Record stop, retirement, closure, and permanent history deletion separately; do not delete history without authority. Use [the shared closeout and cleanup steps](../../shared/skills/xy-workflow/references/closeout.md#回收已验收的原生实例) for the registered request and exact target. Verify an unload using the original same-thread App Server `thread/closed` notification. Verify an execution stop using `turn/completed` with `turn.status: interrupted`. Match the exact registered native thread ID on the original host connection and verify the latest run and scratch use before submitting. For a registered native path such as `/root/worker`, attach `codex_agent_evidence` as a path and SHA-256 reference to the child's original `session_meta` record. Its PM parent, native path and child thread ID must match. Use the single native metadata record without transcript contents. If the association is unavailable or the only evidence is an unsubscribe response, `notLoaded`, or ordinary completion, keep the native outcome unconfirmed. An unload preserves native history. Closeout retains request scratch. Use the shared preview and confirmation procedure for manual cleanup. [Codex App Server lifecycle events](https://learn.chatgpt.com/docs/app-server#unsubscribe-from-a-loaded-thread) Observe running and open-thread counts separately using actual host definitions; under pressure reclaim accepted instances with sufficient handoff first, retain executing instances, undelivered evidence, and necessary reviewers, and reserve capacity for later necessary QA/integration. resume/compact restores only original context, not prepareForReuse; create no Agent pool or second state machine.
 
 Where the current App Server exposes `thread/loaded/list`, compare the relevant thread IDs before and after authorized unload on the same current connection. Its loaded-thread inventory and an actual limit or native availability observation establish capacity for that surface. An individual `thread/closed` proves that thread unloaded. It cannot by itself establish the total slots currently available. Leave additional work pending when the host's capacity observation is unavailable and required for admission.
 
-Use doctor, native usage, and `continuation` paths in `xy-workflow/references/runtime-records.md` as needed; diagnostic documented/source_observed/runtime_unverified is not evidence of this session's execution. The PM obtains actual IDs from current native tools and records `agent_ref` through existing update. After querying with a live running/idle observation, reuse the same Agent only for continuous same-task work or short rework through currently exposed native follow-up/wait capabilities. Do not automatically recover cancelled, retired, invalid, unknown, or cross-host instances, or create a runner/Reviewer. Use [the same-instance handoff](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for new facts, evidence references and current revisions. Report absent follow-up capabilities truthfully; a new user chat is not same-Agent continuation.
+Before [same-instance follow-up](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack),
+verify a current running/idle observation and exposed capability with `continuation`. Report gaps.
+Never revive cancelled, retired, invalid, unknown or cross-host instances or substitute a new chat.
 
 See `xy-qa-review/references/inputs.md` for structured QA output: when supported, use `codex exec --output-schema <schema-file>` in the same authorized invocation, obtain the final object with `--output-last-message <native-result.json>`, then run `qa_handoff_cli.py extract --host codex --input <native-result.json> --task-pack <current-qa-pack.json>`. `codex review` does not support this schema flag; do not change the original method order, model/effort, or permissions to obtain structured output. Deduplicate native usage by response, disclose sample scope and missing values truthfully, and infer no costs or savings rates.
 

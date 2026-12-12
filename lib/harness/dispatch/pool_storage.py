@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import time
 import unicodedata
 
 from lib.harness.task_graph import records
@@ -97,22 +96,9 @@ def read_private_bytes(path: Path) -> bytes | None:
     return body
 
 
-@contextmanager
-def pm_pool_lock(slot: Path, *, blocking: bool = False, deadline: float | None = None):
-    """仅原生观察等待短时竞争；期限只包围加锁。"""
-    with ExitStack() as stack:
-        while True:
-            try:
-                stack.enter_context(directory_lock(slot, "pm-task-pool", blocking=blocking))
-                break
-            except BlockingIOError:
-                if deadline is None:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise
-                time.sleep(min(0.025, remaining))
-        yield
+def pm_pool_lock(slot: Path, *, blocking: bool = False, deadline: float | None = None, shared: bool = False):
+    """PM 登记写入默认排他，明确的只读查询可在同一目录锁内并行。"""
+    return directory_lock(slot, "pm-task-pool", blocking=blocking, deadline=deadline, shared=shared)
 
 
 @contextmanager

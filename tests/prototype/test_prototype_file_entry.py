@@ -26,7 +26,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
         return entry.prepare_delivery(self.project, "project.yaml", pages or [self.page], data_dir=self.data)
 
     def test_historical_mount_is_diagnosed_without_reading_or_rewriting_its_root(self):
-        from lib.documents.prototype_feedback import validate_feedback
+        from lib.prototype.feedback import validate_feedback
         from lib.documents.prototype_live import capture_live, register_live
         from lib.documents.prototype_service import open_service, service_status, stop_service
 
@@ -305,7 +305,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
             for path, original in zip(paths, originals): path.write_bytes(original)
 
     def test_prepared_source_is_consumable_by_v4_without_copying_file_entry(self):
-        from lib.documents.prototype_feedback import prepare_review, validate_feedback
+        from lib.prototype.feedback import prepare_review, validate_feedback
         self.prepare()
         before = (self.project / self.page).read_bytes()
         ready = prepare_review(self.project, "project.yaml", "docs/plans/settings.md", "prepared-v4", [self.page], data_dir=self.data)

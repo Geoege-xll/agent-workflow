@@ -156,7 +156,7 @@ def verify_helper_sources(expected_root: Path, *logical_paths: str) -> None:
 
 
 def read_builtin_source(path: str) -> bytes:
-    """只有三份内置标准及既有精确别名获得跨项目根读取权限。"""
+    """只有三份内置标准原样路径获得跨项目根读取权限。"""
     relative = builtin_source_path(path)
     if relative is None:
         raise PluginResourceError("不是精确的内置规范来源")
@@ -166,8 +166,8 @@ def read_builtin_source(path: str) -> bytes:
 def resource_path(path: Path, project_root: Path) -> str | None:
     """为分页器定位清单来源；其余文件仍交回实际项目的安全读取器。
 
-    接受安装根中的物理路径及项目根下的只读逻辑路径；.agent-workflow 仅允许
-    一次既有来源别名，project.yaml 始终留在项目中，不读取插件中的配置冒充。
+    接受安装根中的物理路径及项目根下的只读逻辑路径。
+    project.yaml 始终留在项目中，不读取插件中的配置冒充。
     """
     root = _root()
     if root is None:
@@ -187,7 +187,7 @@ def resource_path(path: Path, project_root: Path) -> str | None:
     if raw in {"project.yaml", ".agent-workflow/project.yaml"}:
         return None
     if raw.startswith(".agent-workflow/"):
-        raw = raw[len(".agent-workflow/"):]
+        raise PluginResourceError("插件权威资源不在插件来源清单中；拒绝项目同名替代")
     if raw in sources:
         return raw
     if PurePosixPath(raw).parts[0] in _AUTHORITY_DIRECTORIES:

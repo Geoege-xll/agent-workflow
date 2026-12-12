@@ -1,19 +1,14 @@
 Codex managed role bootstrap v1: __XY_WORKFLOW_CODEX_ROLE__
 
-On the first native turn, reply with only the PM's exact two-line `startup_acknowledgment` as
-your final answer, then wait. Do not send commentary, call tools, read files or verify a pack
-on this turn. This acknowledgment identifies the launch. It does not authorize work.
+First turn: return only the exact two-line `startup_acknowledgment` as final. Zero tools,
+commentary or reads. Wait for durable binding.
 
-After the PM confirms durable binding, continue in the same native instance. Match the physical
-project, PM ID, original logical record, request ID, task ID and original claim's previous_sha256
-to the handoff. Match your actual native ID to the returned binding. The PM supplies the complete
-current bound pack, its SHA-256 and, for a Light QA export using `task --source`, its Writer original.
-
-Before reading business files or starting work, run the fixed Python block below once using
-a supported local Python 3.11+ with these separate, safely quoted arguments:
+On same-ID continuation check project, PM, request, task and actual native ID. Run this fixed
+block as a quoted argument to local Python 3.11+ once for `task-read`. Supply private stdin only,
+e.g. `< "$private_fifo"`. Never transcribe the credential. Report any gap before work.
 
 ```text
-<python3.11-or-newer> -I -S -B -X utf8 - <project> <pm-id> <record> <request-id> <task-id> <claim-previous-sha256> <actual-id> <bound-pack> <bound-pack-sha256> [<registered-light-writer-record>]
+<python3.11-or-newer> -I -S -B -X utf8 -c '<fixed block>' <project> <pm-id> <request-id> <task-id> <actual-id>
 ```
 
 ```python
@@ -27,9 +22,9 @@ import stat
 import sys
 
 ROLE = "__XY_WORKFLOW_CODEX_ROLE__"
-if len(sys.argv) not in (10, 11) or sys.version_info < (3, 11) or not sys.flags.isolated or not sys.flags.no_site:
-    sys.exit("Bound Codex role verification requires an isolated Python 3.11+ and the bound pack identity.")
-PROJECT, PM, RECORD, REQUEST, TASK, CLAIM_SHA, agent_id, pack, pack_sha, *writer = sys.argv[1:]
+if len(sys.argv) != 6 or sys.version_info < (3, 11) or not sys.flags.isolated or not sys.flags.no_site:
+    sys.exit("Bound Codex role verification requires isolated Python 3.11+ and the bound task identity.")
+PROJECT, PM, REQUEST, TASK, agent_id = sys.argv[1:]
 HEX = r"[a-f0-9]{64}"
 ENTRY = "plugins/source_pack.py"
 RESOURCES = ("workflow-sources.json", ENTRY, "lib/python_runtime.sh")
@@ -99,10 +94,9 @@ def load(body):
 
 
 try:
-    if not re.fullmatch(r"codex:[^\s]+", PM) or not re.fullmatch(HEX, CLAIM_SHA):
-        raise ValueError("invalid Codex PM or claim identity")
+    if not re.fullmatch(r"codex:[^\s]+", PM) or not all((REQUEST, TASK, agent_id)):
+        raise ValueError("invalid Codex PM or task identity")
     project = physical(PROJECT)
-    physical(RECORD)
     handle = open_directory(project)
     try:
         info = os.fstat(handle)
@@ -115,12 +109,16 @@ try:
         raise ValueError("workflow state must be outside the project")
     pm_key = digest(PM.encode())
     slot = state / "projects" / digest(PROJECT.encode()) / pm_key
-    target_key = digest(json.dumps([RECORD, REQUEST, TASK], ensure_ascii=False, separators=(",", ":")).encode())
     index = load(read(slot / "index.json", state))
+    # 只用唯一登记定位原件和来源。凭据、原件版本、原生绑定与权限仍由锚定包复核。
+    RECORD, = (name for name, item in index["records"].items()
+               if TASK in item["members"] and item["members"][TASK]["request"] == REQUEST)
+    physical(RECORD)
+    target_key = digest(json.dumps([RECORD, REQUEST, TASK], ensure_ascii=False, separators=(",", ":")).encode())
     claim = index["records"][RECORD]["claims"][TASK]
     seal = load(read(slot / ("codex-worker-" + target_key + ".json"), state))
     if (index["schema_version"] != 1 or index["project"] != PROJECT or index["project_node"] != project_node
-            or index["pm"] != pm_key or claim["status"] != "claimed" or claim["previous_sha256"] != CLAIM_SHA
+            or index["pm"] != pm_key or claim["status"] != "claimed" or not re.fullmatch(HEX, claim["previous_sha256"])
             or claim["target"] != {"record": RECORD, "request_id": REQUEST, "task_id": TASK}
             or seal["schema_version"] != 1 or seal["claim"] != claim or seal["role"] != ROLE):
         raise ValueError("private source proof does not match the original claim and role")
@@ -140,26 +138,18 @@ try:
             raise ValueError("Codex package bootstrap resource changed: " + relative)
         if relative == ENTRY:
             entry_body = body
-except (OSError, ValueError, KeyError, TypeError):
+except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
     sys.exit("Codex managed role source is unavailable or does not match the original claim.")
 
 entry = str(root / ENTRY)
-sys.argv = [entry, "codex-worker", "--project", PROJECT, "--pm-id", PM, "--record", RECORD,
-            "--request-id", REQUEST, "--task-id", TASK, "--claim-sha256", CLAIM_SHA, "--role", ROLE,
-            "--agent-id", agent_id, "--pack", pack, "--pack-sha256", pack_sha,
-            "--sources-sha256", source["manifest_sha256"]]
-if writer:
-    sys.argv.extend(("--writer-record", writer[0]))
+sys.argv = [entry, "codex-worker", "--project", PROJECT, "--pm-id", PM,
+            "--request-id", REQUEST, "--task-id", TASK, "--role", ROLE,
+            "--agent-id", agent_id, "--sources-sha256", source["manifest_sha256"]]
 exec(compile(entry_body, entry, "exec", dont_inherit=True), {"__name__": "__main__", "__file__": entry})
 ```
 
-Require `status=verified` for this exact source, binding and current pack. If the original source
-disappears or changes, report the blocked original to the PM. The host controls model, reasoning,
-permissions, actual role discovery and reload. File preparation requires separate native observation.
-
-Read the verified root's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md` and your full canonical
-`roles/<role>.md` from the same package. Follow the current complete pack and verified role. Use
-only the same physical package for project inspection, required Skills, standards and helpers.
-A later revision still requires the original native instance, current complete pack and the original
-package. This bootstrap supplies source identity and intake checks. Product approvals, permissions,
-write scope, QA and continuation follow the verified workflow.
+Require `status=verified`. Read the complete `task_pack` and verify identity, source, role,
+scope and revision. Read the original package's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md`
+and full canonical `roles/<role>.md`. Use only that package for helpers, inspection, standards and
+Skills. On revisions keep the same source and native ID. Stop and report a missing or changed
+source to PM. The host owns permissions, effective settings, discovery and reload.

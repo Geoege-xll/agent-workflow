@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -58,7 +59,7 @@ def _physical_scratch_name(path: Path) -> Path:
 
 
 def is_temporary_original(root: Path, path: Path, *, ancestor: bool = False) -> bool:
-    """核对真实管理目录；旧索引迁移不要求当前 TMPDIR 与旧路径相同。"""
+    """核对登记时的受管路径，即使当前 TMPDIR 已变更。"""
     return _managed_locator(root, path, ancestor=ancestor) or (
         _scratch_spelling(path) and _managed_locator(root, _physical_scratch_name(path), ancestor=ancestor))
 
@@ -105,7 +106,7 @@ def require_registration_source(root: Path, path: Path) -> None:
     if record_storage(path, root=root) != path:
         return
     # 新原件必须位于当前项目 scratch 的直接请求槽。只模仿槽名称的外部目录
-    # 不获得新登记资格，已保全的旧权威仍可通过原登记定位使用。
+    # 不获得新登记资格，已保全的当前原件仍可通过原登记定位使用。
     physical = _physical_scratch_name(path)
     relative = relative_under(physical, base)
     if (relative is not None and len(relative.parts) >= 2 and SCRATCH_SLOT_RE.fullmatch(relative.parts[0])
@@ -131,7 +132,7 @@ class _OriginalGroup:
 
 
 def _original_groups(path: Path, *, owner: Path | None = None) -> tuple[_OriginalGroup, ...]:
-    # 发布只选择保全项目自己的管理目录。无项目参数的历史读取由登记元数据
+    # 发布只选择保全项目自己的管理目录。无项目参数的读取由登记元数据
     # 核实归属，可能使用内层子项目桶，也可能使用父项目的外层桶。
     parts = tuple(part.casefold() for part in path.parts)
     owner_slot = project_scratch_name(owner).casefold() if owner is not None else None
@@ -184,7 +185,7 @@ def _original_metadata(slot: Path) -> dict | None:
                 raise TaskGraphError(f"durable original source or slot identity changed: {slot}")
             return binding
     except FileNotFoundError:
-        # 只将未创建的槽解释为尚未迁移。槽打开后的丢失不允许退回旧文件。
+        # 尚未发布的槽没有持久原件，槽打开后的丢失必须报错。
         if os.path.lexists(slot):
             raise
         return None
@@ -207,7 +208,7 @@ def _file_sha256(path: Path) -> str:
 
 
 def _same_alias_group(group: _OriginalGroup, other: dict) -> bool:
-    # 旧桶可同时存放多个克隆。先只读持久元数据判别归属，再触碰候选原路径。
+    # 先只读持久元数据判别归属，再触碰候选原路径。
     # AGY 使用登记时的物理项目节点，保留同一项目不同大小写拼写的别名。
     logical = _original_groups(Path(other["source"]))
     if logical and logical[0] == group:
@@ -282,10 +283,13 @@ def _original_binding(path: Path, *, root: Path | None = None) -> tuple[Path, di
         return None
     slot, binding = match
     source = Path(binding["source"])
-    if slot.parent not in _available_buckets(reversed(_original_groups(source))):
-        raise TaskGraphError(f"durable original source or slot identity changed: {slot}")
-    physical = Path(binding["physical_source"])
+    # 嵌套项目中外层临时目录只能存放外层项目自己的原件。目录节点相同
+    # 不能证明旧桶仍有权交付内层项目的任务，必须与源项目的发布位置相同。
     project = dispatch._project_directory(binding["project"])
+    physical = Path(binding["physical_source"])
+    owned = _original_groups(physical, owner=project)
+    if not owned or slot.parent != owned[0].bucket():
+        raise TaskGraphError(f"durable original source or slot identity changed: {slot}")
     if ((root is not None and project != root) or binding["project_node"] != node_identity(project)
             or not physical.is_absolute() or str(physical) != binding["physical_source"]
             or ".." in physical.parts or not _managed_locator(project, physical, ancestor=True)):
@@ -295,7 +299,7 @@ def _original_binding(path: Path, *, root: Path | None = None) -> tuple[Path, di
         dispatch._sha(sha)
     if _source_node(source) is not None and (
             node_identity(source.parent) != binding["source_parent"] or _file_sha256(source) != sha):
-        raise TaskGraphError(f"legacy original conflicts with the durable authority: {path}")
+        raise TaskGraphError(f"scratch original conflicts with the durable authority: {path}")
     return slot, binding
 
 
@@ -437,11 +441,10 @@ class Snapshot:
     external_occupancy: bool
     size: int
     source: dict
-    historical: bool = False
 
 
 def snapshot(root: Path, path: str, expected: str | None = None, *, validate_ready=True,
-             validate_snapshot=None, registered_history=False) -> Snapshot:
+             validate_snapshot=None) -> Snapshot:
     """从原件提取本次查询用快照。正规 CAS 会替换文件 inode，不能把它当稳定业务 ID。
 
     绑定原记录所在目录节点、图/包与请求、原任务成员身份及物理执行根。状态、合同正文、
@@ -450,7 +453,7 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
     """
     file = dispatch.record_locator(path, root=root)
     stored = record_storage(file, root=root)
-    body = records.read_record(file, root=root if validate_snapshot is not None or registered_history else None)
+    body = records.read_record(file, root=root)
     sha = records.digest(body)
     if expected is not None and sha != dispatch._sha(expected):
         raise TaskGraphError("record fingerprint changed; inspect the current task before issuing another command")
@@ -460,12 +463,8 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
         raise TaskGraphError("execution pool requires a record with executable tasks")
     # 原 ready 包含完整结构校验，并额外校验图容量和活动资源字段。不能以准入
     # 为跨记录分配临时替换的 capacity 掩盖损坏原图；当前候选仍只由原准入决定。
-    historical = False
     if validate_snapshot is not None:
         validate_snapshot(payload, file)
-    elif registered_history:
-        historical = dispatch.validate_registered_history(payload, root, file, ready=validate_ready)
-    if validate_snapshot is not None or historical:
         if record_storage(file, root=root) != stored or records.read_record(file, root=root) != body:
             raise TaskGraphError("record changed during historical validation")
     elif validate_ready:
@@ -490,8 +489,7 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
                "request": payload.get("request_id"), "members": members}
     return Snapshot(binding, {"path": path, "sha256": sha, "execution_roots": roots}, tasks,
                     set(payload.get("approved_gates", [])),
-                    bool(payload.get("active_paths") or payload.get("active_semantic_locks")), len(body), payload,
-                    historical)
+                    bool(payload.get("active_paths") or payload.get("active_semantic_locks")), len(body), payload)
 
 
 def check_binding(entry: dict, snap: Snapshot, *, extend: bool = False) -> None:
@@ -507,7 +505,7 @@ def check_binding(entry: dict, snap: Snapshot, *, extend: bool = False) -> None:
 def occupancy_footprint(snap: Snapshot, *, settled: bool = False) -> dict:
     """只保存已核实登记的冲突边界，不复制或推测当前状态。
 
-    新成员必须显式登记，池领取时再次冻结当前合同。旧版存在未经过正式领取
+    新成员必须显式登记，池领取时再次冻结当前合同。原件存在未经过正式领取
     的活动任务时不能证明占用上界，坏原件只保留阻断而不授予候选资格。
     """
     return {
@@ -525,13 +523,13 @@ def occupancy_footprint(snap: Snapshot, *, settled: bool = False) -> dict:
 
 def occupancy_rows(path, entry, snap=None):
     """只从已校验原件投影状态、实例身份；坏原件仅可展示原有登记边界。"""
-    footprint = entry.get("footprint")
+    footprint = entry["footprint"]
     if snap is None:
         return [
             {"request_id": member["request"], "task_id": identifier, "role": member["role"],
              "task_type": member["type"], "execution_root": member["root"],
-             **({"owned_paths": footprint["members"][identifier]["paths"],
-                 "semantic_locks": footprint["members"][identifier]["locks"]} if footprint else {})}
+             "owned_paths": footprint["members"][identifier]["paths"],
+             "semantic_locks": footprint["members"][identifier]["locks"]}
             for identifier, member in sorted(entry["members"].items())
         ]
     return [
@@ -545,12 +543,19 @@ def occupancy_rows(path, entry, snap=None):
 
 
 def verify_persisted_entry(root: Path, path: str, entry: dict) -> None:
-    if entry.get("durable") is True and record_storage(Path(path), root=root) == Path(path):
+    original = Path(path)
+    if entry.get("durable") is True:
+        if record_storage(original, root=root) == original:
+            raise TaskGraphError(f"missing durable registered original binding: {path}")
+        return
+    # 非受管临时路径既不能通过旧索引授权，也不能借新建同名文件重新取得占用。
+    if is_temporary_original(root, original):
         raise TaskGraphError(f"missing durable registered original binding: {path}")
+    require_registration_source(root, original)
 
 
 def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
-                   validate_ready=True, registered_history=False) -> tuple[list[Snapshot], list[dict]]:
+                   validate_ready=True) -> tuple[list[Snapshot], list[dict]]:
     snapshots, errors = [], []
     total = 0
     for path, entry in entries.items():
@@ -558,7 +563,7 @@ def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
             continue
         try:
             verify_persisted_entry(root, path, entry)
-            snap = snapshot(root, path, validate_ready=validate_ready, registered_history=registered_history)
+            snap = snapshot(root, path, validate_ready=validate_ready)
             check_binding(entry, snap)
             total += snap.size
             if total > 16 * 1024 * 1024:
@@ -569,3 +574,28 @@ def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
             # 领取入口会检查完整 errors，绝不按仅成功读取的子集申请原生资源。
             errors.append({"record": path, "title": entry["title"], "error": str(exc)})
     return snapshots, errors
+
+
+def snapshots_current(root: Path, entries: dict, snapshots: list[Snapshot], *, deadline: float) -> bool:
+    """持共享 PM 锁的读者在同一发布边界复核授权所依据的全部原件。"""
+    # 通用 update 只持原件发布目录的排他锁。按发布者的物理节点顺序共享加锁，
+    # 包含原件直接位于项目根的情形，且同目录多条登记只锁一次。
+    directories = {}
+    for snap in snapshots:
+        parent = record_storage(Path(snap.descriptor["path"]), root=root).parent
+        directories[tuple(node_identity(parent))] = parent
+    with ExitStack() as locks:
+        for node, directory in sorted(directories.items()):
+            fd = locks.enter_context(directory_lock(directory, shared=True, deadline=deadline))
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != node:
+                return False
+        for snap in snapshots:
+            name = snap.descriptor["path"]
+            verify_persisted_entry(root, name, entries[name])
+            original = Path(name)
+            stored = record_storage(original, root=root)
+            if (tuple(node_identity(stored.parent)) not in directories
+                    or records.digest(records.read_record(original, root=root)) != snap.descriptor["sha256"]):
+                return False
+        return True

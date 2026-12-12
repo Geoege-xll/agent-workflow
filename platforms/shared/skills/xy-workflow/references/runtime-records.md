@@ -1,11 +1,8 @@
 # Reuse runtime record tools
 
-Use this reference to locate registered originals, maintain internal task snapshots, export changed complete Task Packs,
-generate/check file fingerprints or read long documents within bounds. It adds no task level, state,
-business confirmation, QA phase or mandatory report. Light may directly maintain a same-shape single-task
-pack without creating a Full graph or second ledger. Accept only schema_version:2.
-
-Use the verified plugin root and the actual project for each [helper invocation](dispatch.md#workflow-helper-execution). Keep the selected adapter and task identity unchanged across calls.
+Use the verified [helper](dispatch.md#workflow-helper-execution), original project, adapter and
+task identity. Follow `next_action` first. Consult the relevant section for gaps or maintenance.
+Schema 2 Light needs no second ledger or Full graph.
 
 ## Resume the current PM session
 
@@ -18,31 +15,40 @@ request, including its confirmed report history after archive.
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py resume-view --root "<project-root>" --pm-id "<host:native-pm-id>"
 ```
 
-On `status: observed`, use `in_flight` for the recorded work and binding status, `accepted` for
-currently validated outcomes, `pending_reporting` for existing reports awaiting delivery proof
-and unfrozen outcomes, and `blockers` for diagnostics and unresolved work. `confirmed_reports`
-locates the exact saved delivery evidence, including historical versions. Task rows locate the
-logical original by `record`, `request_id`, `task_id` and its observed `sha256`. Follow each
-row's `next_action` through the existing owner. In particular:
+On `status: observed` match the request and task IDs. Use `phase`, `missing` and `next_action`
+from the current `in_flight` row. Check native state, current approvals and capacity before acting.
 
-- Recheck live host state and actual capacity with the existing native and admission entries
-  before making a dispatch, continuation or release decision. Use `claim-receipt` to recover an
-  unbound durable claim, and use the original record for applicable approvals or settlement.
-- For a pending or attempted report use `batch-report --report-id` with the saved ID, then the
-  owning host's trusted visibility check. For `state: unfrozen` use the existing explicit batch
-  selection only when the intended membership is known.
-- For a blocker use its locator and read the relevant original or focused diagnostic through the
-  existing pool or report entry. Verified historical tasks retain their observed status and
-  occupancy under the existing historical rules. An unreadable report preserves independently
-  verified task facts. If a report's request identity cannot be verified after archive, use the
-  returned `report_record` locator.
+| Phase | Evidence and action |
+| --- | --- |
+| `prepared` | No occupancy. Only the original PM may [issue or cancel](dispatch.md#stepwise-claim-and-marker). For `preparation_stale` prepare again. |
+| `issued` | Recover the unbound `claim-receipt`. Verify the same native call. Keep unknown outcomes occupied. |
+| `bound` | Follow `delivery_status`. On `read_bound_task` use [private delivery](dispatch.md#deliver-current-task-pack). |
+| `working` | Inspect that same child. Wait for the actual result or missing evidence. |
+| `settlement` | Check the indicated result evidence or request QA barrier. |
+| `accepted` | Use verified outcomes under `accepted`. Check reporting separately. |
 
-For a repeat with the same project, PM and requested scope, pass the previous
-`observation_sha256` as `--known-fingerprint` while its complete observation is available.
-`status: unchanged` returns only the schema, request selector, status and fingerprint. After
-context loss, omit the fingerprint to obtain the complete current projection. The command
-performs only reads and returns locators with short diagnostics. Existing authorized operations
-own approvals, native actions, settlement, report preparation and delivery confirmation.
+For Full implementation, match `qa_checkpoints` by `request_id` and `kind`. Inspect
+`pending_writer_ids` and each `writers` row by original record and task ID. Stop reminders point
+here. They grant no authority to resume paused work, dispatch, accept or release.
+
+| Checkpoint or Writer phase | Authorized next check |
+| --- | --- |
+| `writers_pending` | Inspect the listed Writers individually. Keep verified results while other work is pending. |
+| `binding_pending` / `task_read_pending` | Check the original call or outstanding private delivery to the bound ID. Never launch again on uncertainty. |
+| `writer_verification_pending` | Check that Writer's actual terminal result, revision, original verification and logs before [Writer handoff](#writer-to-qa-readiness). Wait if unproven. |
+| `qa_scope_required` / `qa_dispatch_pending` | Supply the exact review scope when missing. Check `qa-ready`, admission and capacity before claiming or continuing the sole Reviewer. |
+| `qa_receipt_pending` / `qa_failed` | Verify the original Reviewer's [formal result](#qa-result-settlement) or follow [bounded rework](#writer-qa-rework) with that Reviewer. |
+| `qa_passed` | Check the current request receipt. A Foundation PASS, PM check or another request's PASS cannot close this request. |
+
+Follow `host_event` for implementation and [settle-result](#result-task-settlement) for result tasks.
+Inspect `blockers` via their original locators. Preserve unresolved occupancy and block an unknown scope.
+For `pending_reporting`, use `batch-report --report-id` and verify native visibility. Select unfrozen
+membership explicitly. `confirmed_reports` locates saved evidence. An unreadable report leaves verified
+task facts intact. Use `report_record` after archive if request identity is missing.
+
+For identical scope pass `observation_sha256` as `--known-fingerprint` only while the complete
+prior view remains available. `unchanged` omits the rows. Omit the flag after context loss.
+Observation is read-only.
 
 <a id="task-pool-observation"></a>
 
@@ -60,7 +66,9 @@ Omit `--known-fingerprint` on the first observation or when the previous complet
 
 For an unregistered request, uncertain ownership or no dedicated evidence location for this request, use the default full `view` to narrow the scope and locate the original. The default query writes no receipt. Observe again in response to an actual wait or new input. Retain real evidence from other commands under the [tool receipt rules](#tool-output-handoff).
 
-Task pool intake, observation and admission use the single durable project inventory. Request scratch can be removed after its required inputs are preserved. `pool recover` refreshes observations of originals already registered in the durable PM slot. Old temporary pool indexes stay outside the current task inventory.
+Task pool intake, observation and admission use the single durable project inventory. Request scratch can be removed after its required inputs are preserved. Old temporary pool indexes stay outside the current task inventory.
+
+The original PM can run `pool recover --root "<project-root>" --pm-id "<host:native-pm-id>"` to recheck registered originals and save changes to verified occupancy in that durable PM slot. A missing slot returns `absent`. For `blocked`, inspect `errors` and retain unresolved reservations. Use `resume-view` for a read-only check.
 
 ## Recover a native host event
 
@@ -70,11 +78,15 @@ Use `pool host-event creation|writer|qa` for one exact `--root`, `--pm-id`, `--r
 creation, stop, continuation and delivery.
 
 - **Creation.** Pass `--claim-sha256` from the original claim receipt's `previous_sha256`.
-  On Codex or Claude, use the returned `dispatch_marker` in the original native creation call as
-  specified by the host adapter. Then supply both `--native-parent-log` and `--native-call-id`
+  On Codex, pass the complete `native_arguments.message` once in `spawn_agent`. The only first-turn
+  response is the exact `startup_acknowledgment`, with zero tools. Keep the claim if an extra
+  `MESSAGE` blocks binding. Only the original PM can [review and confirm terminal withdrawal](../../../../codex/references/pm-integration.md#native-launch-names-and-desktop-titles)
+  with `--settle-terminal-startup` and the current original evidence. The preview retains occupancy.
+  On Claude, use the returned `dispatch_marker` as `description` and request only `READY` with zero tools.
+  Supply both `--native-parent-log` and `--native-call-id`
   for that exact call. The helper derives the child ID and verifies the current claim, role and
-  native parent. Verify the resulting `bound` target and `agent_ref` before delivering the bound
-  pack. An optional `--agent-id` checks the returned ID. Keep the claim when the outcome is
+  native parent. Apply the [binding exit and first delivery checks](dispatch.md#deliver-current-task-pack).
+  An optional `--agent-id` checks the returned ID. Keep the claim when the outcome is
   unknown. A verified pre-launch refusal supports `--definitely-not-created` with all the existing
   limits and current host capacity flags. Other errors leave the claim in place. New packaged
   Codex and Claude claims record the required native host on the original at admission. The
@@ -90,8 +102,8 @@ creation, stop, continuation and delivery.
   An already published result can be recovered from the same settlement using the original
   or current SHA. Supply new native evidence when a genuine conflict needs to be checked.
 
-Use `--known-fingerprint` only when this PM still has the complete response for the same
-decision. The helper verifies current facts and can return a short `unchanged` response.
+For queries use `--known-fingerprint` only when this PM retains the same complete observation.
+Binding submissions always return the current decision. A query may return `unchanged`.
 Run without the fingerprint after context loss. Record SHA values remain required by the
 underlying transitions. Keep the original receipt and evidence references when blocked or
 waiting. Follow `next_action` for the affected decision and reassess independent admission
@@ -130,7 +142,7 @@ The table illustrates individual task operations under `{"tasks":{"<actual-task-
 | User or host event | Operation on the original record |
 | --- | --- |
 | The user changes the same task's delivery contract | `{"revise":{"set":{"goal":"导出增加日期列"},"source":"user:current-change-message"}}`. Check approval under the original gates and retain paths and role. Use the existing independent task procedure for a change outside ownership or across roles. |
-| The active original instance receives this revision's complete pack | Export the complete current pack (add `--pm-id "$pm_id"` to `task` for standalone prototype-only work), [deliver it to the bound instance](dispatch.md#deliver-current-task-pack), verify its explicit acceptance of the version, then record `{"ack_revision":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"delivery_source":"native:actual-delivery","ack_source":"native:same-instance-receipt-for-this-revision"}}`. Take the revision number from the original's `task_revision`. |
+| The original instance receives a revision | On Codex and Claude Code, [refresh and deliver the complete pack](dispatch.md#deliver-current-task-pack). After checking the same instance's explicit native acceptance of this revision, the original PM runs `pool task-ack --request-id REQUEST --task-id TASK --agent-id ID --revision N --ack-source SOURCE` with the current delivery credential on private stdin. Use the original's `task_revision` and actual native receipt. The helper applies `ack_revision` through the existing CAS. Antigravity keeps its original delivery and acknowledgement operation. |
 | The same instance submits a result for this revision | Use the task type's existing Writer build verification, result settlement or QA acceptance operation. Include `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"source":"native:result-for-this-revision"}` alongside it in the same task operation. Check original approval, evidence and revision separately. Keep a late result for an older revision as history. |
 | The user withdraws pending work or asks a running instance to stop | `{"withdraw":{"reason":"用户撤回导出改动"}}`. A pending original becomes `WITHDRAWN`. A claimed task enters `STOP_REQUESTED` and retains the relevant resources. The main session uses a supported stop mechanism for the actual instance and preserves existing changes, unique logs and receipts. |
 | The host explicitly observes that the bound instance stopped | `{"confirm_stop":{"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"observed_state":"stopped","source":"native:stop-receipt-for-this-instance"}}`. If the outcome is unknown, only a stop request was sent, or the instance was logically retired, retain the reservation and continue checking. Independent work continues under existing admission rules. |
@@ -149,7 +161,11 @@ After initial or revised delivery by a Full Writer bound to a native instance, i
 
 Once the original Writer returns to `DECLARED`, the PM resumes it on the original instance according to existing dependencies and resource reservations. The original instance receives and acknowledges the new `task_revision` and submits the repair. For ordinary Full re-review, freeze the actually changed scope again under the original procedure. For Foundation checkpoints and integration worktrees, resume at the corresponding existing stage entry. A revised Reviewer continues on the original instance and acknowledges the new revision before returning results.
 
-For a current packaged Codex or Claude claim, recover uncertain creation through [`host-event creation`](#recover-a-native-host-event). Retain the reservation until the original native call can be verified. If its verified result establishes pre-launch refusal, use that same event entry with `--definitely-not-created` and the current capacity flags. Antigravity uses its existing native release entry. For a historical unmarked claim, use the legacy pool release only after matching the original PM's stored receipt to the same published claim and verifying that the host created no child. In packaged Codex and Claude, `recover --receipt` can compare the receipt with the exact receipt already retained in that PM pool. A missing retained receipt leaves the reservation unresolved. Once every task in the original is terminal, reservations have cleared and evidence has been handed off, the PM may remove the index entry with `pool archive --record "$record" --expect-sha256 "$record_sha"`. Keep the original for handoff and audit.
+For a current packaged Codex or Claude claim, recover uncertain creation through [`host-event creation`](#recover-a-native-host-event). Retain the reservation until the original native call can be verified. If its verified result establishes pre-launch refusal, use that same event entry with `--definitely-not-created` and the current capacity flags. Antigravity uses its existing native release entry.
+
+The current pool requires an exact registration, its conflict footprint and the original claim. Reopen a durable request by its registered locator after scratch cleanup. A retired index field, a retired built-in standards digest or a missing managed host cannot establish authority for a new binding or release. Leave the original untouched and report the specific blocker.
+
+Once every task in the original is terminal, reservations have cleared and evidence has been handed off, the PM may remove the index entry with `pool archive --record "$record" --expect-sha256 "$record_sha"`. Keep the original for handoff and audit.
 
 ## Prefer the existing tool
 
@@ -286,9 +302,10 @@ actual update still uses the original compare-and-swap and current authorization
 
 For the registered, native-bound Reviewer, use `task_pool_cli.py settle-qa-result` from the current
 package with the physical `--root`, original `--pm-id`, `--record`, `--request-id`, `--task-id`,
-and the observed `--expect-sha256`. Supply the current delivered Review pack as
-`--task-pack PATH --task-pack-sha256 SHA` and the formal schema 2 receipt as
-`--handoff PATH --handoff-sha256 SHA`. These are separate original files. When preparing the
+and the observed `--expect-sha256`. Supply the formal schema 2 receipt as
+`--handoff PATH --handoff-sha256 SHA`. For Codex and Claude Code the helper resolves the separate
+accepted Review pack from the verified delivery. Antigravity retains the explicit
+`--task-pack PATH --task-pack-sha256 SHA`. When preparing the
 handoff, ask the bound Reviewer to begin the actual native final response with these two lines:
 
 ```text
@@ -329,21 +346,23 @@ action. It does not start a Reviewer or accept a QA result. For a prototype or r
 its existing handoff. Light uses the original handoff assessment and, when QA is required, its
 same-request registered independent Reviewer single pack.
 
-Supply `--verification PATH --verification-sha256 SHA` for the exact JSON bytes. The receipt contains
-`schema_version: 1`, `project`, `pm_id`, `record`, `request_id`, `task_id`, `agent_ref`,
-`claim_basis_sha256`, `task_revision` (`null` initially), the complete accepted `task_pack` reference,
-`files`, and `checks`. Every `{ "path": "…", "sha256": "…" }` reference points to the original file in
-the request scratch. Use the complete current bound pack. For a revised task the original Writer's
-`revision_ack.delivery_source` is the physical accepted pack path. `files` maps exact delivered paths
-to `[byte_sha256, execute_bits]` or `null` for a removed file. The ordered `checks` contain every
-declared command, the actual `exit_code`, and the complete `output` log reference. A structured
-command includes its exact `expected`, and a declared file-input check includes `inputs` with the
-observed path-to-SHA mapping. The expected exit is zero unless the frozen command explicitly names
-a numeric exit such as `exit 3`, which requires that exact result.
-The PM checks actual logs, including applicable build, run and any expected diagnostic outcome.
-Checks captured by the [verification runner](#verification-runner) can include its
-`run_evidence` reference alongside the exact returned `check` fields. Publication rechecks the
-execution target, declared inputs and delivered files against that capture.
+Supply `--verification PATH --verification-sha256 SHA` for the original receipt. On Codex and
+Claude Code use the [verification runner](#verification-runner) with one `--changed-path PATH`
+per actual delivered file. Save its `writer_verification` object. For multiple commands retain
+one identity, scope and delivery and combine returned checks in declared order. The PM verifies
+the actual logs, build, execution and expected diagnostics. Publication rechecks identity, inputs
+and delivered files. Retain original outputs, including each `run_evidence`.
+
+For implementation, register the actual files in `owned_paths` before edits and report each
+delivered path, including removals and both sides of a rename. A `.patch` cannot stand in for
+source paths. Check the diff against the starting baseline and delivered worktree. Review a
+commissioned patch or document as that artifact only. A structural check alone cannot verify
+an implementation. Inspect the actual build and runnable evidence before recording it.
+
+For inspection, schema 1 binds project, PM, record, request, task, native agent, claim basis,
+revision and accepted pack. `files` maps delivered paths to `[byte_sha256, execute_bits]` or null
+for removal. Each check binds command, exit and complete output, plus declared inputs and expected
+outcome when present. Require exit zero unless the frozen command explicitly expects another code.
 
 The bound Writer's delivered native response starts with `## Build-verify` and a second line
 `Writer verification SHA-256: <receipt SHA>`. Use the current host's authorized native observation.
@@ -370,7 +389,7 @@ evidence follow the original confirmation or refresh procedure before resuming.
 `qa.status: ready` references a prospective pack. `next_action` distinguishes claiming with fresh
 capacity, awaiting capacity or resources, and binding or continuing the original Reviewer. Supply
 all three normal capacity flags together only with current host availability. During actual review,
-continue with the established claim, native creation, durable binding and current full pack export.
+continue with the established claim, native creation, durable binding and current verified delivery.
 
 ### Full QA acceptance
 
@@ -386,8 +405,8 @@ with only the `freeze_qa_scope` operation and reuse the returned graph SHA for s
 
 For a Full topic to be updated after QA, ensure the original has a substantive `## 需求与验收` and retain its approved original for this iteration. If the PM's single-tree document is untracked or its working-copy bytes differ from the reviewed Git commit, pass both `"scope_ref"` and `"projection_paths"` in the same `freeze_qa_scope` object before exporting the Reviewer pack. Use the scope object above for the former and the actual project-relative paths to update for the latter. After QA passes, `record_qa_projection` uses `reviewed` to reference that original and its SHA-256.
 
-Start or resume the original Reviewer and export its current task pack with
-`task --input GRAPH --task-id QA --output PACK --expect-sha256 missing`. Ordinary Full exports
+Start or resume the original Reviewer. Codex and Claude Code use the current
+[verified delivery](dispatch.md#deliver-current-task-pack) after binding. Ordinary Full projects
 `qa_checkpoint.kind: request`, the actual reviewed Writer IDs, the frozen `task.qa_scope_ref`,
 and `qa_checkpoint_fingerprint`. The Reviewer returns the complete frozen scope in
 `review_method.scope_ref`. The fingerprint incorporates the Writer contracts, build evidence, exact
@@ -409,18 +428,23 @@ For independently identified applicable sources, supply `--input <applicable-lea
 the existing `path`, `content_fingerprint` and `rule_ids` fields. Known omissions and changed
 bytes still block dispatch. When providing the selection manually, check the actual Web, design,
 engineering and project authorities before claiming. Send the complete current bound pack after
-native creation and durable binding.
+native creation and durable binding using the current host's verified delivery.
 
 ### Verification runner
 
-From the physical project root, use the existing packaged `lib/delivery/qa_handoff_cli.py` helper
-with the bound Writer or Reviewer. Supply the exact original delivered pack and select one current
-verification command explicitly:
+From the physical project root, the bound Writer or Reviewer uses the existing packaged
+`lib/delivery/qa_handoff_cli.py` helper. After verified `task-read` in Codex or Claude Code, supply
+the current delivery credential on stdin and select one frozen command:
 
 ```text
-run-verification --record ORIGINAL --pm-id HOST:PM --agent-id NATIVE_ID
-  --task-pack PACK --task-pack-sha256 SHA --check-command 'EXACT FROZEN COMMAND' [--timeout SECONDS]
+run-verification --pm-id HOST:PM --agent-id NATIVE_ID --request-id REQUEST --task-id TASK
+  --check-command 'EXACT FROZEN COMMAND' [--changed-path PATH ...] [--timeout SECONDS]
 ```
+
+Repeat `--changed-path` once per delivered file for a Writer. Omit it for review and Antigravity.
+Use the same identity and private input for `check-verification` or `compose`. Supply review decisions
+to `compose` via `--input FILE`. The helper resolves the accepted pack and digest. For Antigravity
+retain `--record ORIGINAL --task-pack PACK --task-pack-sha256 SHA` in place of the request/task pair.
 
 The helper verifies the original claim, binding, approval and current command before starting the
 process at its registered execution workspace. It stores combined stdout/stderr and the observation
@@ -458,14 +482,17 @@ review method, skill evidence, findings and verdict. The helper adds the origina
 to the schema 2 receipt and validates it. The PM handles the separate native result and CAS
 settlement.
 
-For required Light review, run checks with the complete bound QA export from
+For required Light review, the Codex and Claude delivery resolves both the complete QA pack with
+Writer authority for checks and the separate formal QA pack for composition and settlement.
+For explicit export on Antigravity, run checks with the complete bound QA export from
 `task --source <registered-writer-original>`. For formal composition and settlement, use the
 bound QA original's standalone `task` export with its own byte SHA. The receipt references the
 unchanged run captured with the complete export. Both exports must identify the same assigned
 Reviewer and scope, and the complete export must carry the current registered Writer approvals.
 
-After validating the handoff and observing actual native completion, record PASS with the existing
-`update` command and one exclusive operation:
+After validating the handoff and observing actual native completion, use
+[QA result settlement](#qa-result-settlement). For diagnosis, the underlying exclusive PASS
+operation has this shape:
 
 ```json
 {"tasks":{"qa":{"accept_request":{
@@ -609,44 +636,45 @@ relevant inputs are unchanged. Queries remain read-only and never dispatch an Ag
 
 ## Result-task settlement
 
-Apply WORKFLOW's `Result-task settlement` for `task_type: read_only|evidence` only. PM first verifies the
-actual native completion, accepted current-scope result and latest revised-pack acknowledgement. Then use
-the existing `update` CLI with exactly one task's exclusive `settle`; no new CLI, state store or report is
-required. Source example below uses absolute task-owned files. Plugin execution uses the verified
-current source-pack entry for this same logical helper. 3.0 rejects every old runtime_binding in either
-record or accepted pack and never enters an older bridge/content store.
-
-Save this shape as the request scratch patch file.
-
-```json
-{"tasks":{"existing-task-id":{"settle":{
-  "schema_version":1,
-  "agent_ref":{"host":"codex","agent_id":"actual-original-native-id"},
-  "task_pack":{"path":"/absolute/accepted-current-task-pack.json","sha256":"<original-pack-byte-sha>"},
-  "completion":{"state":"completed","agent_ref":{"host":"codex","agent_id":"actual-original-native-id"},
-    "task_pack_sha256":"<same-original-pack-byte-sha>",
-    "evidence":{"path":"/absolute/existing-native-events-or-result.json","sha256":"<evidence-byte-sha>"}},
-  "result":{"task_pack_sha256":"<same-original-pack-byte-sha>",
-    "evidence":[{"path":"/absolute/existing-current-result.log","sha256":"<result-byte-sha>"}]},
-  "verification":[{"command":"<exact-current-verification-command>","exit_code":0,
-    "evidence":{"path":"/absolute/existing-verification.log","sha256":"<log-byte-sha>"}}],
-  "retire":true
-}}}}
-```
+For `task_type: read_only|evidence`, including an audit assigned to `xy-qa`, use the
+[pool helper](dispatch.md#continuous-intake-dispatch) in the physical project and original PM session.
+Use `writer-to-qa` and `settle-qa-result` for the separate implementation and QA operations.
 
 ```bash
-bash lib/python_runtime.sh -B -X utf8 lib/task_graph_cli.py update \
-  --input '<absolute-original-record>' --expect-sha256 '<current-original-record-sha>' \
-  --patch "$patch_file"
+pool settle-result --request-id "$request_id" --task-id "$task_id"
+pool settle-result --request-id "$request_id" --task-id "$task_id" \
+  --completion "$event_file" --result "$result_file"
 ```
 
-Replace all placeholders with actual current identities, accepted pack and evidence; `completion` is PM's
-real tool observation, not a CLI host probe or a worker's unsupported completion assertion. Bind original
-Task Pack bytes with existing `fingerprints` and reuse the complete pack actually delivered/acknowledged.
+The first call is optional and recovers a published result after interruption. Both calls are
+read-only. The pool supplies the current original SHA. Never hash `target.record`, which is a
+logical locator. Re-preview a conflict using the IDs and current evidence.
+
+1. The pool resolves the exact accepted `task-read` delivery. An unread or stale pack blocks
+   submission. Antigravity retains its actual `--export-receipt FILE` or explicit pack and SHA.
+2. Give the real terminal event and each result as absolute paths. Repeat `--result FILE` as needed.
+   A single native export containing both the completion and work result may serve both arguments.
+   For each declared command in order append `--check EXIT LOG` with the observed exit and absolute
+   complete log. Omit checks for observation-only work. Optional `--retire` means logical non-reuse.
+3. `waiting` lists missing inputs. For `preview`, the original PM independently checks the exact
+   child, actual completed work turn, accepted pack SHA, current scope and acknowledgement, findings,
+   command outcomes and original evidence. Only after acceptance run
+   `pool settle-result --request-id "$request_id" --task-id "$task_id" --accept-preview < "$reviewed_preview"`
+   using the exact reviewed preview. Alternatively pass the returned `submit_args` unchanged as
+   separate arguments to the same packaged `lib/task_pool_cli.py` helper.
+   Do not evaluate a shell string, infer completion from the preview or auto-submit it.
+4. The helper rechecks the current original and evidence, assembles the exclusive `settle` update
+   and any required revision result, and uses the original CAS. `settled` returns the new SHA and
+   `active: false`. After a lost response repeat the IDs-only lookup. `replayed` rechecks the published
+   evidence without writing. `blocked` exits 2 with the reason and next action. Resolve the cause and
+   recheck current inputs before any new confirmation. Unknown occupancy stays unknown.
+
+The PM verifies completion in the actual host. A supplied evidence file or a matching SHA alone
+cannot establish native execution. Use the complete pack actually delivered and acknowledged.
 Keep necessary accepted-pack bytes and evidence readable for review. The helper compares the complete
 current implementation contract/authority separately from runtime/closeout `state`, `agent_ref`,
 `agent_retired`, `handoff_assessment` and `acceptance_evidence`, plus omitted empty Light graph fields.
-An accepted first-dispatch pack may omit the not-yet-known native ID; any included `agent_ref` must match
+Only a host with pre-binding full Prompt delivery may omit the not-yet-known native ID. Any included `agent_ref` must match
 the current immutable binding, and `settle.agent_ref` plus `completion.agent_ref` always match it exactly.
 Legitimate metadata updates do not authorize changed task/request/role, ownership, contracts, validation,
 standards or approvals. Changed scope, approvals, standards, resource authority, wrong identity or old result SHA rejects.
@@ -668,13 +696,13 @@ verifies that the observed exit/output actually satisfies that contract. An obse
 declare no shell commands and use `verification: []`; its real result/native evidence remains required.
 Do not manufacture shell success for a native observation or human audit.
 
-`retire` is optional boolean; true only records logical non-reuse. Success publishes RESULT_VERIFIED,
+Success publishes RESULT_VERIFIED,
 the compact settlement/evidence references in existing acceptance_evidence, and optional retirement in
 one original CAS. It releases record execution occupancy and owned locks; actual native close/capacity is
 still unknown until observed separately. A stale original SHA, failed check or busy publication lock leaves
 the original unchanged; inspect conflicts before retry. Plain `set.state=RESULT_VERIFIED`, mixed settle/set,
 multi-task settlement and Writer/QA settlement reject. Existing Writer build and QA handoff gates remain.
-Current 3.0 result records reject legacy Writer success values BUILD_VERIFIED, QA_SCOPE_READY and QA;
+Current result records reject legacy Writer success values BUILD_VERIFIED, QA_SCOPE_READY and QA;
 only evidence-bound RESULT_VERIFIED completes read_only/evidence work. Historical files remain ordinary
 read-only audit material without migration or fabricated settlement evidence. At publication,
 the original locked CAS boundary rechecks this round's new receipt sources and rejects every accepted-pack,
@@ -684,6 +712,10 @@ Old runtime bindings are rejected, not migrated; never mutate old cores or hand-
 failure fixtures to make current settlement pass.
 
 ## Export a complete changed Task Pack
+
+For routine Codex or Claude Code delivery use [task-read](dispatch.md#deliver-current-task-pack)
+after binding, including after a revision. Explicit export is for other transports, preflight or
+authorized inspection. It does not establish a managed child's receipt.
 
 Use `task --input <graph> --task-id <existing-id>` to return the complete current task object.
 If the recipient can read the existing request handoff location, use explicit

@@ -11,7 +11,7 @@ import secrets
 
 from lib.runtime import plugin_resources
 from lib.hosts.dispatch_contract import (
-    AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR, AGY_RELEASE_ERROR, AGY_TASK_PACK_PROMPT,
+    AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR, AGY_RELEASE_ERROR,
     AGY_TASK_PACK_REFERENCE, DispatchPolicy, validate_claim,
     reject_unexpected_marker,
     validate_child_id,
@@ -23,11 +23,7 @@ from lib.harness.task_graph.model import TaskGraphError
 # AGY 回执没有可跨并行工具定位的 call ID。CLI 核对单一调用；App 也接受已核实的界面状态更新与创建顺序。
 # Created/Completed 是宿主附加的时间行；命令输出和聊天的相同文字不能作为回执。
 _MARKER = "XY-WORKFLOW-CLAIM "
-_PACK_MARKER = "XY-WORKFLOW-TASK-PACK-V1"
-_PACK_INSTRUCTION = "Use this complete current Task Pack as your assignment. Limit writes to its owned_paths."
 _REFERENCE_MARKER = "XY-WORKFLOW-TASK-PACK-REF-V2"
-_REFERENCE_INSTRUCTION = ("Verify the file's SHA-256, then read the entire Task Pack as your assignment. "
-                          "Limit writes to its owned_paths. If verification fails, report it before starting.")
 _BOUND_START = "XY-WORKFLOW-BOUND-START"
 _BOUND_INSTRUCTION = "Wait for binding. Then verify the SHA-256, read the full pack and follow owned_paths."
 _RECEIPT_HEADER = re.compile(r"(?:(?:Created|Completed) At: [0-9T:+.Z-]+\n)*Created the following subagent:\n")
@@ -83,16 +79,6 @@ def _task_pack(root: Path, target: dict, payload: dict) -> dict:
     return pack
 
 
-def initial_prompt(root: Path, target: dict, marker: str) -> str:
-    """Reconstruct the inline prompt for existing v1 claims."""
-    from lib.harness.task_graph.records import decode, read_record
-
-    payload = decode(read_record(Path(target["record"]), root=root))
-    # 保留原 V1 的序列化参数，以便核对已交付给旧宿主的精确字节。
-    return (f"{marker}\n{_PACK_MARKER}\n{_PACK_INSTRUCTION}\n"
-            + json.dumps(_task_pack(root, target, payload), ensure_ascii=False, separators=(",", ":"), sort_keys=True))
-
-
 def _reference_path(workspace: Path, target: dict, claim: dict) -> Path:
     from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
     from lib.hosts.handoff import validated_scratch_slot
@@ -104,10 +90,8 @@ def _reference_path(workspace: Path, target: dict, claim: dict) -> Path:
             / f"agy-task-pack-{claim['nonce']}.json")
 
 
-def _reference_prompt(marker: str, path: Path, sha: str, *, project: Path | None = None) -> str:
+def _reference_prompt(marker: str, path: Path, sha: str, *, project: Path) -> str:
     header = f"{marker}\n{_REFERENCE_MARKER}\nPath: {path}\nSHA-256: {sha}\n"
-    if project is None:
-        return header + _REFERENCE_INSTRUCTION
     return header + f"{_BOUND_START} {json.dumps(str(project), ensure_ascii=False)}. {_BOUND_INSTRUCTION}"
 
 
@@ -175,7 +159,7 @@ def publish_reference(root: Path, workspace: Path, target: dict, payload: dict, 
     return _reference_prompt(marker, path, sha, project=Path(".") if root == workspace else root)
 
 
-def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, marker: str) -> tuple[str, str]:
+def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, marker: str) -> str:
     from lib.harness.task_graph.records import decode, read_record
 
     claim = task["antigravity_claim"]
@@ -187,7 +171,7 @@ def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, m
         _live_pack_bytes(root, target, payload, claim["pack_sha256"])
     sha = claim["pack_sha256"]
     project = Path(".") if root == workspace else root
-    return (_reference_prompt(marker, path, sha, project=project), _reference_prompt(marker, path, sha))
+    return _reference_prompt(marker, path, sha, project=project)
 
 
 def _brain_roots() -> tuple[Path, Path]:
@@ -218,20 +202,13 @@ def _matches_prompt(selector: str, role: str, prompt: str, marker: str, expected
         return False
     if selector not in {role, "research"}:
         return False
-    if expected_prompt is not None:
-        expected = expected_prompt()
-        options = (expected,) if isinstance(expected, str) else expected
-        if selector == role:
-            return prompt in options
-        text, body = _role_text(role)
-        return bool(body) and any(prompt.removesuffix("\n") in {option + "\n\n" + text, option + "\n\n" + body}
-                                  for option in options)
-    # 历史领取只包含独立 marker。保留已发出的原生创建回执及已绑定实例的
-    # 续用，通用入口依然必须携带当前包的完整角色正文。
+    if expected_prompt is None:
+        return False
+    expected = expected_prompt()
     if selector == role:
-        return True
-    _, body = _role_text(role)
-    return bool(body) and "\n" + body + "\n" in "\n" + prompt.replace("\r\n", "\n") + "\n"
+        return prompt == expected
+    text, body = _role_text(role)
+    return bool(body) and prompt.removesuffix("\n") in {expected + "\n\n" + text, expected + "\n\n" + body}
 
 
 def _field_complete(event: dict, required: str) -> bool:
@@ -274,30 +251,8 @@ def _focus_update(call, *, full: bool) -> bool:
     return isinstance(focus, str) and 0 < len(focus) <= 512 and bool(focus.strip()) and focus.isprintable()
 
 
-def _historical_focus_prompt(prompt: str, header: str, role: str, expected_task: dict | None) -> str | None:
-    if expected_task is None:
-        return None
-    from lib.harness.task_graph.cli import pack_snapshot
-    from lib.harness.task_graph.records import decode
-
-    body = prompt[len(header):].partition("\n")[0]
-    try:
-        pack = decode(body)
-        if not isinstance(pack, dict):
-            return None
-        pack_snapshot(pack)
-        canonical = json.dumps(pack, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    task = pack["task"]
-    if (body != canonical or task.get("state") not in ("RUNNING", "QA") or task.get("role") != role
-            or task.get("id") != expected_task["task_id"] or task.get("request_id") != expected_task["request_id"]):
-        return None
-    return header + body
-
-
 def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, app: bool,
-                   expected_prompt, expected_task: dict | None,
+                   expected_prompt,
                    verify_overwrite: bool) -> tuple[int, int, str, bool] | None:
     calls = event.get("tool_calls")
     if (event.get("type") != "PLANNER_RESPONSE" or not isinstance(calls, list) or not 1 <= len(calls) <= 3
@@ -338,16 +293,6 @@ def _dispatch_step(event: dict, marker: str, role: str | None, *, full: bool, ap
         return event["step_index"] + 1, updates, selector, True
     if role is None:
         return None
-    if expected_prompt is None and (focus_only or expected_task is not None):
-        header = f"{marker}\n{_PACK_MARKER}\n{_PACK_INSTRUCTION}\n"
-        if not prompt.startswith(header):
-            return None
-        # V1 撤回后原包可能已修订。用原生提示中的规范化任务包与稳定任务身份
-        # 核对历史回执，不以当前任务目标或范围倒推历史派发内容。
-        original = _historical_focus_prompt(prompt, header, role, expected_task)
-        if original is None:
-            return None
-        expected_prompt = lambda: original
     if not _matches_prompt(selector, role, prompt, marker, expected_prompt):
         return None
     return event["step_index"] + 1, updates, selector, False
@@ -420,7 +365,7 @@ def _matches_first_message(child: Path, parent: str, selector: str, role: str, m
 
 def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: Path, workspace: Path, *,
                        marker: str = "", role: str | None = None, expected_prompt=None,
-                       expected_task: dict | None = None, verify_overwrite: bool = False,
+                        verify_overwrite: bool = False,
                        size: int | None = None) -> Iterator[tuple[str, bool, int, int]]:
     # 在打开时固定可读尾部，拒绝无法解析的残行。调用、确认与创建结果必须是相邻的已完成原生步骤。
     if size is None:
@@ -457,7 +402,7 @@ def _creation_receipts(stream, full: bool, app: bool, agent_id: str, child_log: 
                 if (not overwritten or overwrite) and _matches_receipt(content, agent_id, child_log, workspace):
                     yield selector, overwritten, event["step_index"], stream.tell()
         pending = _dispatch_step(event, marker, role, full=full, app=app, expected_prompt=expected_prompt,
-                                 expected_task=expected_task, verify_overwrite=verify_overwrite)
+                                 verify_overwrite=verify_overwrite)
 
 
 def overwritten_creation_selectors(directory: Path, agent_id: str, workspace: Path) -> set[str]:
@@ -477,7 +422,7 @@ def overwritten_creation_selectors(directory: Path, agent_id: str, workspace: Pa
 
 
 def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, role: str, *,
-                    brain: Path | None = None, expected_prompt=None, expected_task: dict | None = None,
+                    brain: Path | None = None, expected_prompt=None,
                     verify_overwrite: bool = False) -> None:
     from lib.skills.role_skills import ROLE_SKILLS
     if role not in ROLE_SKILLS:
@@ -507,7 +452,7 @@ def verify_creation(parent: str, agent_id: str, workspace: Path, marker: str, ro
             child_log = root / agent_id / _LOG
             for selector, overwritten, _, _ in _creation_receipts(
                 stream, full, root == app_root, agent_id, child_log, workspace, marker=marker, role=role,
-                expected_prompt=expected_prompt, expected_task=expected_task, verify_overwrite=verify_overwrite,
+                expected_prompt=expected_prompt, verify_overwrite=verify_overwrite,
             ):
                 if not overwritten or (expected_prompt is not None and _matches_first_message(
                         root / agent_id, parent, selector, role, marker, expected_prompt)):
@@ -533,8 +478,7 @@ def writer_creation_anchor(stream, size: int, root: Path, original: Path, brain:
     if _read_reference(pack, target, task) is None:
         return None
     # 核对原始启动包，不用返工后的任务内容倒推创建。当前 revision 另由结果和构建回执校验。
-    expected = (_reference_prompt(marker, pack, claim["pack_sha256"], project=Path(".") if root == workspace else root),
-                _reference_prompt(marker, pack, claim["pack_sha256"]))
+    expected = _reference_prompt(marker, pack, claim["pack_sha256"], project=Path(".") if root == workspace else root)
     role = task["role"]
     selected = [selector for selector in (role, "research")
                 if _matches_prompt(selector, role, startup, marker, lambda: expected)]
@@ -560,14 +504,13 @@ def delivery_input(project: Path, config: Path, path: Path, pm_id: str, expected
         raise TaskGraphError("AGY delivery requires an explicit input, adapter and SHA-256")
     path = project / path
     config = project / config
-    bases = ANTIGRAVITY_HANDOFF.compatible_bases(project)
+    base = ANTIGRAVITY_HANDOFF.current_base(project)
 
     def project_file(file, request=None):
         if ".." in file.parts or not file.is_absolute():
             return False
-        for base in bases:
-            if file.is_relative_to(base):
-                return request is None or file.is_relative_to(base / validated_scratch_slot(request))
+        if file.is_relative_to(base):
+            return request is None or file.is_relative_to(base / validated_scratch_slot(request))
         return file.is_relative_to(project)
 
     if not project_file(path) or not config.is_relative_to(project):
@@ -674,15 +617,8 @@ class AntigravityDispatch(DispatchPolicy):
         if "agent_ref" not in task:
             # 首次绑定才读创建日志；同一轮已绑定 ID 的重试仍核对 PM、原件和标记，
             # 日志归档后也能幂等返回。最终原件 CAS 仍由外层任务池执行。
-            expected_prompt = None
+            validate_claim(claim)
             workspace = execution_root()
-            prompt_format = claim.get("prompt_format")
-            if prompt_format == AGY_TASK_PACK_REFERENCE:
-                expected = _expected_reference(root, workspace, target, task, marker)
-                expected_prompt = lambda: expected
-            elif prompt_format == AGY_TASK_PACK_PROMPT and task["state"] != "STOP_REQUESTED":
-                expected_prompt = lambda: initial_prompt(root, target, marker)
+            expected = _expected_reference(root, workspace, target, task, marker)
             verify_creation(parent, reference["agent_id"], workspace, marker, task["role"],
-                            expected_prompt=expected_prompt,
-                            expected_task=target if prompt_format == AGY_TASK_PACK_PROMPT else None,
-                            verify_overwrite=prompt_format == AGY_TASK_PACK_REFERENCE)
+                            expected_prompt=lambda: expected, verify_overwrite=True)

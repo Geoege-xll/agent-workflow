@@ -1,3 +1,7 @@
+For a registered Codex or Claude Code task, follow the current `resume-view` row or native receipt
+first. Use only the section for the action that needs clarification. Keep source, permission,
+approval, capacity and independent QA checks.
+
 ## Path resolution and role resources
 
 Use existing paths already established in this context. For an unresolved existing file, follow
@@ -110,7 +114,11 @@ These are command-execution boundaries within existing steps, not additional wor
 
 When the user grants requirements approval through the host's planning tool, verify the actual decision against the current PM session, this request's scope and the exact bytes the user accepted. Use those facts when initializing the authoritative graph or single-task pack with the current requirements fingerprint and applicable gate. Material solution decisions retain their own exact approval references. If a still-pending original already has a matching approval, proceed through normal admission.
 
-When the user discusses B while A runs, asks “上次那项做到哪了”, or requests a change or withdrawal, the main-session PM normally recovers the current commission through the task pool. Use the current physical project root. Obtain `--pm-id` from the actual host main-session identity, such as host name plus stable session ID, or from a recovery ID previously verified for the same PM. The user only needs to describe the work. If the host supplies no reliable ID or system temporary-directory cleanup removed the index, recover the original explicitly referenced in the current trusted handoff. Verify ownership, then register under the confirmed identity. Never guess the most recent session from directory timestamps.
+For progress, amendments or recovery use [resume-view](runtime-records.md#resume-the-current-pm-session)
+in the original PM's physical project, including after scratch cleanup. Resolve identity from the
+native session and trusted handoff, never directory timestamps. Use `pool recover` only to refresh
+occupancy. On `absent`, check ownership before registration. Restore a missing durable index before
+proceeding. Never import a temporary index.
 
 ```bash
 pool() {
@@ -125,7 +133,7 @@ pool() {
 - On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Use `product/WORKFLOW.md#standalone-read-only-audit` for any explicit compatible assignment to the PM personally.
 - When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
 - Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, create its fresh native instance and bind the returned ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
-- When a native result or blocker arrives during dispatch or recovery, verify its attribution and current scope. Handle ordinary receipt checks, acceptance, settlement and safe binding recovery internally without waiting for a user message. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
+- When a native result or blocker arrives, verify its attribution and current scope. For `read_only` and `evidence` use [pool settle-result](runtime-records.md#result-task-settlement) with request and task IDs. The pool resolves the actual accepted delivery. Handle ordinary receipt checks, acceptance, settlement and safe recovery internally. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
 - On main-session recovery, narrow `--query` using the user's description and current context. [Locate the current task state](runtime-records.md#task-pool-observation) and check the full receipt or original before using its title, task, current SHA or other facts. If multiple candidates imply different actions, have the user identify the work by description. Verify a missing, damaged or changed target first. Do not substitute an earlier state or another task with the same name.
 - After adding members to a registered original graph, run `register` again with its latest SHA so the new members participate in recovery and admission. Read ordinary progress and contract updates directly from the original. If returned `errors` identify an invalid original or binding, restore it before computing pool-wide resource availability.
 - When a first Writer and its current SHA are known in Codex or Claude Code, use [one-call Writer preparation](#prepare-the-first-codex-or-claude-writer). For other tasks or existing stepwise flows, use `pool claim` below with project thread and writer limits plus actual native host capacity observed for this round. Use `pool view` with the same capacity only to choose a candidate or explain a wait relevant to the current conversation. All registered pool work participates in admission. `--query` filters display only. While the user asks about or modifies A, independently authorized B may start under its own conditions.
@@ -156,33 +164,19 @@ pool prepare-writer --record "$record" --request-id "$request_id" --task-id "$ta
   --sources-sha256 "$sources_sha" --native-access available "${capacity[@]}" "${observed_native_flags[@]}"
 ```
 
-Add `--register` and optionally `--title` for first registration. Preparation checks authoritative
-admission and retains the original claim. On `status=prepared` with `next_action=invoke_native_once`,
-use `native_arguments` with the native tool. On Codex, deliver only the exact
-`startup_acknowledgment` for the first turn. After durable binding, send the identifiers and
-complete bound pack to the same native ID for source and pack verification. On Claude, supply
-`task_pack.path` and `task_pack.sha256` in its startup-only handoff. Use the returned short `task_name`. Select `fallback_task_name` only for confirmed prior use of the short
-name. [Codex launch instructions](../../../../codex/references/pm-integration.md#native-launch-names-and-desktop-titles)
+For first registration add `--register` and optionally `--title`. Only
+`next_action=invoke_native_once` issues `native_arguments`. Follow the [host sequence](#stepwise-claim-and-marker)
+with `claim_sha256` (original `previous_sha256`), `record_sha256` and `dispatch_marker`.
+Claude preparation also arms launch observation.
 
-In Claude Code, pass the returned `description` and the host's startup prompt. Preparation also arms
-Claude's existing launch observation for that run.
+After a claim failure retain the reservation. Missing or mismatched pinned preparation proof
+blocks reconciliation. Use `--recover` with the original pre-claim SHA and current role and source
+observations. Verify the original call, continue the bound ID or honor the confirmed release.
+Never relaunch on uncertainty or use a pre-bind pack for work.
 
-The helper returns the claim's `claim_sha256` (its original `previous_sha256`), current
-`record_sha256` and the same `dispatch_marker` used by native creation observation. Use the actual
-native response and parent log to bind that claim, then deliver the current bound pack to the bound Writer.
+<a id="stepwise-claim-export-and-marker"></a>
 
-For blocked preparation, inspect the target, phase, reason and next action. A failure after claiming
-retains the reservation. The retained original claim pins the exact preparation proof. If that proof
-is missing or differs from its pinned SHA-256, the same claim stays occupied and native reconciliation
-blocks until the original proof is available. Recover with `--recover`, the original pre-claim `--expect-sha256`,
-and current matching role and source observations. Recovery returns the same current materials with
-`next_action=verify_original_native_call`, the existing bound identity, or the confirmed release.
-Use the original call and result to finish or read back binding. If creation is unknown, preserve the
-reservation and verify the original call before further native invocation. An already bound result
-proceeds to that same native ID and its current bound pack. A changed original, source or role
-requires review of current authority. An old or altered pre-bind pack cannot authorize work.
-
-#### Stepwise claim, export and marker
+#### Stepwise claim and marker
 
 ```bash
 capacity=(--configured-subagents "$subagent_limit" --configured-writers "$writer_limit"
@@ -191,13 +185,26 @@ pool claim --register --title "$title" --record "$record" --request-id "$request
   --expect-sha256 "$record_sha" "${capacity[@]}" > "$claim_receipt"
 ```
 
-Save the claim command's complete JSON output in `$claim_receipt` in the existing request scratch. Follow the host's initial handoff procedure. On the first claim, `--register` explicitly registers and checks occupancy across the pool. If resources are unavailable, keep the registered commission pending. The option may be omitted for an existing registration. For first AGY dispatch, prefer the same package's host-documented `pool agy-dispatch` to claim and obtain the complete Prompt in one operation. After binding the previous actual native ID, claim the next task in the same graph. Pass newly observed capacity and the exact original SHA on every claim. When using separate steps, `pool handoff` still generates the verbatim Prompt. On other hosts, [export and deliver the current pack](#deliver-current-task-pack).
+Keep the full claim receipt. Omit `--register` for an existing registration. If capacity is
+unavailable leave the original pending. For Antigravity use `pool agy-dispatch` or `pool handoff`
+and its verbatim Prompt. Bind each actual ID before claiming another member of the same graph.
 
-For a new Codex or Claude Code claim, get the launch fields from `pool host-event creation` before the native call. Codex supplies the short name, its startup acknowledgment and the collision fallback. Claude Code uses the returned `dispatch_marker` as `description`. Follow the host's launch instructions and locate the exact invocation in the parent log. [Codex](../../../../codex/references/pm-integration.md#native-launch-names-and-desktop-titles) · [Claude Code](../../../../claude/references/pm-integration.md)
+Codex and Claude Code support optional `claim --prepare-only`. A response with `status=prepared`,
+`active=false` and `preparation_id` issues no marker and reserves no slot. The original PM can repeat
+the claim with `--preparation-id ID`, current capacity, authority and CAS, or run
+`pool cancel-preparation --record RECORD --request-id REQUEST --task-id TASK --expect-sha256 SHA --preparation-id ID`
+before issue. After issue or on uncertainty keep occupancy. Time cannot release a claim.
 
-Run `pool host-event creation` again with the original claim's `previous_sha256`, `--native-parent-log`, and `--native-call-id`. Confirm `status: bound` before the child starts substantive work. Pair each parallel result with the original claim and the actual child returned by that call. After a lost response, rerun the same observation. If creation is still unresolved, keep the reservation and verify the original call. Apply `--definitely-not-created` only with verified refusal and all current capacity flags.
+For stepwise launch obtain native fields with `pool host-event creation` and the original claim SHA.
+Use [Codex](../../../../codex/references/pm-integration.md#native-launch-names-and-desktop-titles)
+`native_arguments.message` once in `spawn_agent`. Use `fallback_task_name` only on a verified collision.
+For [Claude](../../../../claude/references/pm-integration.md#background-execution-and-recovery)
+arm observation and use the marker as exact `description`. Both first turns are acknowledgment-only.
 
-Antigravity uses its native binding sequence below. For a pre-protocol Codex or Claude Code claim, the original PM can use `pool bind --receipt "$claim_receipt" --host "$host" --agent-id "$native_id"` or confirmed `pool release` with the exact receipt already stored in that PM pool. Use `pool claim-receipt` to recover the stored receipt. When older evidence is incomplete, follow the host's explicit legacy recovery instructions and preserve unresolved reservations.
+Submit `host-event creation` with the original `previous_sha256` as `--claim-sha256`,
+`--native-parent-log` and `--native-call-id`. Apply the [first delivery checks](#deliver-current-task-pack)
+before contacting the child. Use `--definitely-not-created` only for verified refusal with current
+capacity flags. A manual assertion or child ID cannot bind or release an unmarked claim.
 
 Use the [original-record operations](runtime-records.md#modify-withdraw-or-stop-a-task) for changes and withdrawals. Tell the user which changes have taken effect and which await host receipts. Delivery of a subsequent main-session message or a running Worker's supplement, stop confirmation and wake-up all depend on capabilities actually exposed in that host session. The task pool reads or records state only when a command runs. An undelivered host message cannot establish a revision or stop.
 
@@ -247,7 +254,46 @@ Run the packaged `lib/task_graph_cli.py validate --input "$record"` helper, take
 
 ### Deliver the current Task Pack
 
-Start a fresh instance for independent work as needed. Give it the complete current schema 2 pack, including the task, applicable standards, valid approvals, applicable UI authority and necessary evidence locations. Use `fresh` and `handoff_only` and a transport supported by the host. If the native Prompt already includes the complete pack, use that text directly. If this task already has a handoff location and the recipient can read files, the PM [exports the complete current pack](runtime-records.md#export-a-complete-changed-task-pack) with `task --output` and delivers the exact path and SHA-256. The sender uses the short export receipt and the recipient reads the full pack. Send a fixed host Prompt verbatim when required. If file handoff is unavailable, use the host's supported full-pack transport. Any brief note outside the pack covers only current authorization or approval, affected items, next step and actual blockers. The recipient independently checks originals for current authorization, applicable standards and key evidence, following the [controlled reading contract](runtime-records.md#read-required-long-documents-completely).
+Use `fresh` and `handoff_only` for independent work. Keep Antigravity's complete verbatim native
+Prompt. In Codex and Claude Code, use the following steps only for the original bound instance.
+
+For a `host-event creation` **binding submission**, check the process exit before using stdout.
+Preparation, read-only queries, verified noncreation and terminal settlement keep their own results.
+
+| Exit | PM action |
+| --- | --- |
+| 0 | Require `status=bound`, `next_action=read_bound_task` and a fresh `delivery_credential`. Match the original claim, `target` and `agent_ref` to that exact native call and result. |
+| 3 | Wait. Follow `retryable` and `next_action` on stderr. Recheck only the original invocation when evidence or availability changes. |
+| 2 | Stop delivery. Inspect stderr. Even `bound` with `delivery_status=already_issued` only refers to the original grant. |
+
+An object on either stream alone proves nothing. On uncertainty retain occupancy and check the
+original delivery. Never resend the startup message, relaunch or infer a credential from a query.
+
+1. Send the physical project, original PM ID, request, task and actual child IDs over private
+   same-ID continuation. Route `delivery_credential` directly from the verified receipt
+   into private stdin, one line only. Never ask a model to copy the value. Keep plaintext out of
+   prompts, command arguments, shell history, reports and logs. With a local private channel, an
+   authorized sender can feed a one-use, owner-only FIFO in the private request directory. Give
+   only that instance the redirect `< "$private_fifo"`, with a live sender and bounded wait.
+   Close and remove the FIFO after use. Supply a fresh private stream for each later authorized
+   input. If no protected channel is available, keep the binding and report the gap.
+2. A named Codex child runs its fixed managed bootstrap. For Claude or the native Codex default,
+   provide this command through the verified package, with the actual IDs as separate arguments:
+
+   ```text
+   bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" helper --project "$project_root" lib/task_pool_cli.py task-read --root "$project_root" --pm-id "$pm_id" --agent-id "$agent_id" --request-id "$request_id" --task-id "$task_id"
+   ```
+
+   Omit request and task IDs together only for an unambiguous match. Require `status=verified`,
+   original source, matching native identity, role and revision. Read the entire returned schema 2
+   `task_pack` before work. Check approvals, applicable standards, UI authority and evidence under
+   the [controlled reading contract](runtime-records.md#read-required-long-documents-completely).
+3. A credential permits one delivery. For a changed revision or incomplete read the original PM
+   uses `pool task-refresh --agent-id ID --request-id REQUEST --task-id TASK` with the previous
+   credential on stdin. Only the replacement remains valid. Deliver to the same child and verify
+   [revision acknowledgement](runtime-records.md#modify-withdraw-or-stop-a-task) through `task-ack`.
+   A lost grant, denied or stale credential or ambiguous match blocks work. Report the gap.
+   Never send a pack path, copy a digest or rebuild a pack from the current graph.
 
 Put a short [quiet reporting instruction](implementation-and-qa.md#progress-and-worker-reports) in
 each Worker and QA pack's existing `output_contracts` so it travels in every host's normal handoff,
@@ -268,7 +314,7 @@ On Codex and Claude Code the current packaged entry reserves fresh claims, first
 Apply `product/WORKFLOW.md#continuous-pm-intake` for relationship decisions and authority.
 Use the verified plugin source-pack entry under `workflow-helper-execution` above. The logical calls
 below are source-pack examples; plugin execution uses its verified physical root and helper allowlist.
-3.0 rejects old runtime_binding, central project markers and bridge environments before any older-core
+The current helper rejects old runtime_binding, central project markers and bridge environments before any older-core
 loading; it calls only the current physical same-package record helper.
 
 For existing callers that already supply an explicit inventory for inspection or shared decisions, PM supplies one transient manifest with `schema_version: 1`: `project_root` is the canonical absolute physical project
@@ -286,7 +332,7 @@ bash lib/python_runtime.sh -B -X utf8 lib/dispatch_admission_cli.py bind-solutio
 
 `view` returns candidates, concrete waiting reasons and occupied threads and writers without writing. Use the current PM task pool above for managed claims and confirmed releases. Refresh the transient input when actual records change. For read-only or evidence settlement, keep the accepted pack's original bytes and SHA. For QA handoff, use the current complete QA pack with the actual bound identity.
 
-If several original Light packs or authoritative Full graphs declare the same solution ID for one request in the same project, put the actual file and current SHA of every declaring record in the list above, then run `bind-solutions`. This also applies to existing records. The first joint claim for a shared decision registers it automatically. Read-only `view` does not register it. Before initial registration a single-file entry knows only its own record, so the PM must explicitly list independent legacy files that have not been registered. Multiple tasks within one record may still use the original commands directly.
+If several original Light packs or authoritative Full graphs declare the same solution ID for one request in the same project, put the actual file and current SHA of every declaring record in the list above, then run `bind-solutions`. This also applies to existing records. The first joint claim for a shared decision registers it automatically. Read-only `view` does not register it. Before initial registration a single-file entry knows only its own record, so the PM must explicitly list independent original files that have not been registered. Multiple tasks within one record may still use the original commands directly.
 
 Registration atomically saves one `.xy-solution-members-<digest>.json` in the original records' nearest common directory, containing only the request, decision and member paths. The directory must be owned and writable by the current user and not writable by other users. Each original retains its own text, approvals and execution state. Keep the file and original member paths throughout the request. To add members, supply a new list containing every original member. Each request has its own membership file. Once all members of a request have stopped and been archived under existing recovery and evidence-retention rules, archive or clean the file with its dedicated record directory. In a reused directory, retain each registration with remaining users. The tool accesses only the fixed filename for a known decision and registered members. It does not search other sessions.
 
@@ -395,7 +441,7 @@ When the current user has explicitly commissioned the fix and scope and acceptan
 
 ### Read-only design consultation
 
-For authorized Full implementation, the PM may dispatch a relevant engineering or design role for read-only consultation when technical or interaction facts affect a solution choice. The design example below shows the relevant fields of a complete schema 2 task. Fill the remaining identity, request, reading scope and evidence contracts as specified in this section. In a new graph, record `implementation` under the request ID in top-level `request_scope`. For a legacy graph missing this field, use the traceable original commission.
+For authorized Full implementation, the PM may dispatch a relevant engineering or design role for read-only consultation when technical or interaction facts affect a solution choice. The design example below shows the relevant fields of a complete schema 2 task. Fill the remaining identity, request, reading scope and evidence contracts as specified in this section. In a new graph, record `implementation` under the request ID in top-level `request_scope`. An omitted optional field cannot extend the original commission.
 
 ```yaml
 workflow_level: Full
@@ -409,7 +455,7 @@ goal: Verify whether the current page retains input after submission fails and c
 
 In `input_contracts`, point to known pages, standards or source. In `output_contracts`, request evidence locations, feasible choices, costs and open questions. Use `xy-uiux` with `design_ui` for design consultation. For engineering consultation, use the module's engineering role with `non_ui`, for example to verify a retry API's existing idempotency guarantee. Both must explicitly set `solution_consultation: true`, use `read_only` and empty write paths, and omit `design_mode`, `ui_change`, `standards_exceptions` and Writer-only solution items and gates. Select the reading scope for actual evidence. No prototype Skill, HTML or build is required. For ordinary `read_only` and `evidence` tasks without this flag, existing paths may still serve as resource locks. Neither locks nor consultation results grant production write access.
 
-Use the existing init, ready, task export and native dispatch admission steps. When settlement is needed, verify the consultation result with the existing `settle` and use `RESULT_VERIFIED`. The PM synthesizes the findings and recommends a choice to the user. Release dependent prototype or production Writers only after the user explicitly decides. A consultation result cannot stand in for a formal prototype, user approval or independent QA. Respect the existing scope of discussion-only and prototype-only commissions. Do not use them to dispatch implementation consultation.
+Use the existing init, ready, task export and native dispatch admission steps. When settlement is needed, verify the consultation result with `pool settle-result` and use `RESULT_VERIFIED`. The PM synthesizes the findings and recommends a choice to the user. Release dependent prototype or production Writers only after the user explicitly decides. A consultation result cannot stand in for a formal prototype, user approval or independent QA. Respect the existing scope of discussion-only and prototype-only commissions. Do not use them to dispatch implementation consultation.
 
 ### Full: planning, approval and graph dispatch
 

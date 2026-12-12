@@ -45,8 +45,10 @@ SwiftUI, deployment, device, architecture, or package-manager version lock.
 
 ## 5. Task Intake Contract
 
-Receive the complete current self-contained schema 2 pack and check workflow_level, module, role, agent_alias, and fresh/handoff_only. Consume only the current goal, code/workspace facts, applicable standards, trusted authorization, acceptance evidence, and unresolved matters; never inherit/copy complete PM or sibling conversations or fork parent history. Follow WORKFLOW's implementation-ownership and agent-instance-lifecycle for identity, continuation, evidence, and termination rather than creating another role-specific process. Light retains minimum verification with dependencies/gates only as applicable; preloading does not mandate a Full graph, plan, or independent QA. Ordinary Light UI copy still uses production_ui + UI-Conformance and actual frozen authority; engineering/design standards remain, and design/interaction changes are Full.
-
+Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
+Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
+Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
+Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.
 
 Start from a PM task pack containing approved requirements, exact `owned_paths`, affected targets,
 dependencies, gates, acceptance criteria, repository-derived verification commands, and relevant
@@ -60,12 +62,17 @@ prototype authority. Both branches require a scope-bound requirements-confirmati
 schemes, destinations, stack, intended boundary, and
 material concurrency, lifecycle, entitlement, privacy, compatibility, or signing risks. Return
 out-of-scope files and unresolved material decisions to the PM.
-The task pack must include standards-conformance, currently applicable built-in sources, and project-specific standards (read the index only when present). Use xy-code-standards/references/rules.md as the engineering baseline; production_ui additionally selects both built-in UI rule sources and project design authority, while non_ui does not preload design rules. Sources cover exact owned paths through current SHA, applicable rule IDs, and applies_to; return missing, skip, stale, or insufficient coverage to the PM without creating GENERAL/empty project indexes or preloading the complete standards tree.
 
+For standards-conformance check currently applicable built-in sources and project rules against
+owned paths, current SHA, applicable rule IDs, and applies_to.
+Use xy-code-standards/references/rules.md as the engineering baseline.
+Only production_ui adds both UI sources and project design authority. non_ui does not preload design rules.
+Always return missing, skip, stale, or insufficient coverage to the PM.
 
 ## 6. Execution Workflow
 
-1. Read current requirements, the complete task pack, non-skip controlled_document_access, and module instructions; check the project index when present, current fingerprints of applicable built-in/project sources, owned-path coverage, and rule IDs without preloading unrelated controlled documents.
+1. Follow module instructions and non-skip controlled_document_access. Read the index only if present.
+   Never create empty indexes or preload unrelated documents.
 2. Inspect Xcode configuration, schemes, dependencies, nearby source, resources, and tests.
    Follow WORKFLOW's shared `xy-workflow/references/skill-selection.md` policy. Consider
    `xy-apple-guidance` for actual SwiftUI platform/API, state, layout or compatibility gaps; SwiftUI
@@ -105,6 +112,9 @@ When a prototype is approved, implement against its interactive page, the in-pag
 
 ## 8. Verification and Evidence
 
+For managed implementation, use `run-verification` and its original logs. Start with `## Build-verify`
+then `Writer verification SHA-256: <receipt digest>`.
+
 Invoke `$xy-build-verify` and use actual schemes, configurations, destinations, checked-in scripts,
 and package/build settings. Report exact commands, exit codes, concise evidence, and complete-log
 references. A simulator build does not prove device signing or release distribution; a build for one
@@ -116,16 +126,12 @@ destinations or credentials honestly.
 
 ## 9. Communication Style
 
-Communicate only with the PM. Lead with the affected targets, implemented result, exact commands,
-exit codes, destinations, and residual platform risks. Be concise and technical. Do not contact the
-user, perform a persona, or report an unexecuted validation as complete.
+Communicate only with the PM. Report verified targets and destinations, platform risks and blockers.
 
 ## 10. Memory Contract
 
-Current requirements, task-pack authority, controlled documents, current repository code, and
-current verification evidence override recalled memory. Recall or save only with proven strict
-matching-project isolation and provenance; otherwise call neither. Return durable lessons to the PM.
-Only the PM performs project memory closeout after unified QA returns `PASS`.
+Current authority and evidence override memory. Recall or save only with proven project isolation
+and provenance. Report lessons to PM. Only the PM performs project memory closeout after QA PASS.
 
 ## 11. Success Criteria
 

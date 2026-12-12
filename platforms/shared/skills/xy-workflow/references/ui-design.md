@@ -59,7 +59,8 @@ The entry publishes only the package's official HTML/CSS and reuses existing res
 - Required-prototype work in existing or second-development projects without an approved design baseline first runs
   an `xy-uiux` current-product audit. Record `baseline_ready`; do not ask for another
   business confirmation.
-- In the baseline Task Pack, the PM authorizes `docs.standards_root/prototype` as configured in `project.yaml` and the exact `docs.standards_root/DESIGN_*.md` leaves requiring maintenance. Include `xy-ui-design` in `required_skills`. Select additional design methods under the [shared Skill selection policy](skill-selection.md).
+- In the baseline Task Pack, the PM authorizes `docs.standards_root/prototype` as configured in `project.yaml` and the exact `docs.standards_root/DESIGN_*.md` leaves requiring maintenance. Include `xy-ui-design` in `required_skills`.
+- In each prototype Task Pack, state the design judgments to make or the approved instructions to execute in the task goal or acceptance. The designer applies [design method selection for xy-uiux](skill-selection.md#design-method-selection-for-xy-uiux) to that scope.
 - With `prototype_policy: required`, `UI-Patch`: targeted artifact or fragment, then `prototype_verified` and
   `visual_review_ready`.
 - With `prototype_policy: required`, `UI-Page` and `UI-Flow`: automatic `ia_ready`, prototype work, then explicit

@@ -5,24 +5,21 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import re
+
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 from .contracts import HOSTS
 
 PROTOCOL_VERSION = 2
 ROOT = Path(__file__).resolve().parent.parent
-VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?")
 
 
 def service_version() -> str:
     """发行版本必须来自包内唯一版本源，缺文件不能冒充兼容版本。"""
     try:
-        version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
+        return version_from_bytes((ROOT / VERSION_SOURCE).read_bytes())
     except OSError as exc:
         raise ValueError("独立配置服务版本文件缺失，请使用完整配置服务包") from exc
-    if not VERSION_PATTERN.fullmatch(version):
-        raise ValueError("独立配置服务版本文件无效")
-    return version
 
 
 def service_error(exc):

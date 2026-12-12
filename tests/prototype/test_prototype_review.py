@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 from urllib.parse import unquote, urlsplit
 
-from lib.documents import prototype_feedback as feedback
+from lib.prototype import feedback
 from lib.documents import prototype_review as review
 from tests.prototype.test_prototype_feedback import legacy_fixture, legacy_v3_fixture
 from lib.documents.prototype_targets import inject_source_targets
@@ -41,7 +41,7 @@ class PrototypeReviewTest(unittest.TestCase):
 
     def archive_command(self, context):
         return ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                str(PACK / "lib/documents/prototype_feedback_cli.py"), "archive-inspect",
+                str(PACK / "lib/prototype/feedback_cli.py"), "archive-inspect",
                 "--data-dir", str(self.data), "--project-id", context["project_id"],
                 "--request-id", context["request_id"], "--review-id", context["review_id"]]
 
@@ -213,7 +213,11 @@ class PrototypeReviewTest(unittest.TestCase):
         with mock.patch.object(review, "TOOL_ROOT", fixture):
             old = self.prepare()
             old_source = (Path(old["bundle_path"]) / "index.html").read_bytes()
-            (fixture / "product/PLUGIN_VERSION").write_text("3.0.0-fixture-next\n")
+            for rejected in (b"10.2.1-fixture-next\n", b"10.2.1\r\n", b"10.2.1"):
+                (fixture / "product/PLUGIN_VERSION").write_bytes(rejected)
+                with self.assertRaises(ValueError):
+                    self.prepare()
+            (fixture / "product/PLUGIN_VERSION").write_bytes(b"10.2.1\n")
             with (fixture / "templates/prototype/workspace.js").open("ab") as stream: stream.write(b"\n// next fixture\n")
             new = self.prepare()
             self.assertNotEqual(old["context"]["tool"], new["context"]["tool"])
@@ -265,7 +269,7 @@ class PrototypeReviewTest(unittest.TestCase):
         body.unlink(); body.write_bytes(original)
 
     def test_concurrent_real_process_publication_and_retry_share_one_bundle(self):
-        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/documents/prototype_feedback_cli.py"),
+        command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8", str(PACK / "lib/prototype/feedback_cli.py"),
                    "prepare", "--root", str(self.project), "--adapter", "project.yaml", "--plan", "docs/plans/settings.md",
                    "--request-id", "review-1", "--pages", self.page, "--data-dir", str(self.data)]
         def run(_): return subprocess.run(command, text=True, capture_output=True)
@@ -310,7 +314,7 @@ class PrototypeReviewTest(unittest.TestCase):
         (transaction / "state.json").write_text('{"status":"prepared"}')
         project_before, data_before = tree_snapshot(self.project), tree_snapshot(self.data)
         command = ["bash", str(PACK / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                   str(PACK / "lib/documents/prototype_feedback_cli.py")]
+                   str(PACK / "lib/prototype/feedback_cli.py")]
         for name in ("migration-preview", "migration-apply", "migration-recover"):
             with self.subTest(name=name):
                 result = subprocess.run([*command, name, "--root", str(self.project), "--adapter", "project.yaml",

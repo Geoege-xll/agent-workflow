@@ -1,5 +1,9 @@
 # Claude Code — PM bootstrap
 
+Recover registered work with the SessionStart `resume-view` command under the original PM and
+project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only the relevant section
+for missing rules, failures or maintenance. Keep the same verified package.
+
 For business dispatch follow the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). Use the verified plugin's actual plugin-qualified `subagent_type` as the invocation identity. Query `*` for a generic entry. Only official model aliases are accepted. For inherit, omit the override. Effort requires both an observed client version >= 2.1.292 and support in the current Agent schema. If either is missing, a configured effort explicitly blocks this dispatch. Do not change permissions or start a service.
 
 This entire managed section applies only when the current host is Claude Code.
@@ -8,27 +12,19 @@ Codex and Antigravity use their own integration sections; do not apply their too
 
 ## Entry and authority
 
-The main conversation alone orchestrates. For a clear Small commission, start the authorized bounded
-work and deliver it directly. When Small needs managed dispatch, use the existing Light task pack
-and native binding. Light and Full product changes invoke `/xy-workflow:xy-workflow`.
-Light/Full defaults to the native Agent tool with the discovered plugin-qualified `subagent_type` (such as `xy-workflow:xy-backend`), using only ordinary named roles without forks that copy parent history. See `product/WORKFLOW.md#implementation-ownership` for the PM implementation exception and recovery boundaries, preserving the original level's gates. PM retains classification, planning, dispatch, QA acceptance, memory closeout, and reporting.
-Standalone read-only audits start with the native Skill tool and `xy-workflow:xy-workflow`.
-Follow WORKFLOW's standalone audit branch through its scoped conclusion. Register the audit original
-before asking the qualified read-only Reviewer to inspect files or run checks. Implementation
-acceptance keeps its separate QA contract.
+Only the main PM classifies, plans, dispatches, accepts QA, closes memory and reports.
+Light and Full changes invoke `/xy-workflow:xy-workflow`. Standalone read-only audits begin with
+Skill `xy-workflow:xy-workflow` and a registered, bound read-only Reviewer before substantive work.
+Keep implementation QA separate. Use the same Light pack for managed Small work.
 
-For selected independent functional units, follow `/xy-workflow:xy-workflow`'s `references/worktree-delivery.md`.
-Prefer the native Agent tool's per-call worktree isolation when available. Verify the actual root
-and exact prerequisite-containing base; default branch selection is not proof of the required base.
-Keep role isolation dynamic rather than setting every role permanently to `isolation: worktree`.
-PM-local integration and confirm/auto local main delivery use the shared contract; do not rewrite
-global worktree settings, permissions or user hooks, or create new user-visible sessions as a fallback.
+Before implementation edits use the native Agent with the discovered plugin-qualified `subagent_type`
+(such as `xy-workflow:xy-backend`) without history forks. Apply `product/WORKFLOW.md#implementation-ownership`
+for explicit PM implementation. Keep gates, minimum verification, Light handoff assessment and Full QA.
+The adapter supplies paths and limits. ProjectProfile informs routing. The current pack controls writes.
 
-Before using Edit or Write on implementation files for either level, dispatch the native implementer unless the current user explicitly assigned those files to the PM for this scope. Light first assesses the current goal, risk, scope, and implementer, with mandatory minimum sufficient verification; assess independent QA, documentation, and memory at handoff. Do not mandate Full planning, DAGs, saved plans, or duplicate confirmation; retain Full and actually necessary QA gates.
-
-Read paths and limits from the selected project adapter. ProjectProfile is routing context, never
-write authority. Each task pack fixes current facts, `owned_paths`, reads/Skills, dependencies,
-acceptance, and commands.
+For independent features follow `references/worktree-delivery.md`. Prefer per-call native isolation.
+Verify actual root and prerequisite base. Use shared confirm/auto policy. Never change global settings,
+permissions, user hooks or create user-visible sessions as a fallback.
 
 <a id="核对已安装的可执行来源"></a>
 
@@ -59,7 +55,7 @@ request. Use `claim-receipt` only for the confirmed current record, request and 
 unbound claim is already known. Use the original saved receipt when it is available. The current
 qualified entry, project and request provide the complete starting scope.
 
-When checking installation registration, inspect the enabled entry, `installPath` and `version` from `claude plugin list --json`. Check its marketplace with `claude plugin marketplace list --json`. The official `xy-workflow@xy-workflow` marketplace uses branch `plugins-claude-stable` at `https://github.com/Geoege-xll/agent-workflow.git`. For a local directory installation of `xy-workflow@xy-workflow-local`, verify its directory marketplace. Resolve the actual loaded item first if same-named sources are ambiguous, `--plugin-dir` is mixed with the expected registration, or physical paths or versions disagree. A native denial continues to bind the corresponding operation.
+When checking installation registration, inspect the enabled entry, `installPath` and `version` from `claude plugin list --json`. Check its marketplace with `claude plugin marketplace list --json`. The official `xy-workflow@xy-workflow` marketplace uses branch `xy-workflow-claude-stable` at `https://github.com/Geoege-xll/agent-workflow.git`. For a local directory installation of `xy-workflow@xy-workflow-local`, verify its directory marketplace. Resolve the actual loaded item first if same-named sources are ambiguous, `--plugin-dir` is mixed with the expected registration, or physical paths or versions disagree. A native denial continues to bind the corresponding operation.
 
 ### Continue a native approved plan
 
@@ -179,22 +175,19 @@ Superpowers fallback is its installed `requesting-code-review/code-reviewer.md` 
 
 For a first Writer, use
 [`pool prepare-writer`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-the-first-codex-or-claude-writer)
-with the observed plugin-qualified role. It claims, exports the full current Task Pack, arms the
-same-run observation and returns the Agent arguments. Use those arguments and add a startup-only
-prompt with the exact pack path and digest. For other tasks or the stepwise entry, arm the claim's
-existing observation, export the full pack, and obtain its `dispatch_marker` from
+with the observed plugin-qualified role. After the helper has issued the native arguments and armed
+observation, use those arguments once. For other tasks or the stepwise entry, arm the claim's
+observation and obtain its `dispatch_marker` from
 [`pool host-event creation`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
-with the original claim SHA. Invoke the qualified Agent with the marker as its exact `description`
-and with the exact pack path and digest. The child's first instruction waits for the original PM's
-binding before opening the pack, investigating or editing. Repeat `host-event creation` with the
+with the original claim SHA. Invoke the qualified Agent with the marker as its exact `description`.
+The startup prompt asks for only `READY` with zero tools, no commentary and no task materials.
+Wait for the actual native identity. Repeat `host-event creation` with the
 same claim SHA, `--native-parent-log` pointing to the original PM's transcript under `.claude/projects`,
-and the exact Agent `--native-call-id`. Match the bound child to the actual returned `agentId`.
-After the bind succeeds,
-use the available native `SendMessage` to that exact ID to release the pack for work. If the child
-already paused, the same-ID resume is the supported continuation. An initial waiting response is
-only a startup acknowledgment. If a foreground result exposes the ID only at its first return,
-keep that first turn limited to the acknowledgment and resume the bound Agent. When a required
-native receipt or continuation is unavailable, preserve the claim and report the actual blocker.
+and the exact Agent `--native-call-id`. Require exit 0, `status=bound`, matching `target` and
+`agent_ref` for the actual `agentId`, and a fresh `delivery_credential` for first delivery.
+For `read_bound_task` use native `SendMessage` privately to that exact ID, even after foreground
+return. Follow the [task-read handoff](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+Keep the credential out of messages. If delivery is unavailable, retain the claim and report the gap.
 
 The packaged [PreToolUse hook](https://code.claude.com/docs/en/hooks#pretooluse) checks the native
 child ID and plugin-qualified role against the active original in the same physical project and
@@ -204,13 +197,11 @@ Claude's ordinary permission decision. Verify the child accepted the exact pack 
 substantive work after binding before treating any result as business evidence. Keep launch
 observations and startup acknowledgments as lifecycle evidence only.
 
-After restart or compaction, start with the shared [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session) in the same physical project and original Claude PM session. When continuing from 3.1.3, run `pool recover` while the original handoff remains readable. Read the retained unbound claim with `pool claim-receipt` using `record`, request ID and task ID. If the original PM pool has no retained receipt, keep the reservation and report the missing claim evidence. Verify identity against the actual native Agent response for that invocation and continue to update using the retained receipt's `record`.
-
-For an actually completed `read_only`/`evidence` result, verify its latest scope and revision receipt,
-then use the shared `runtime-records.md#result-task-settlement` exclusive `update`/`settle` operation.
-Bind the original named Agent ID, accepted full pack bytes and actual background terminal/result evidence.
-RESULT_VERIFIED releases record execution occupancy; SendMessage/TaskStop/retirement alone proves neither
-that result nor native closure/open-thread capacity. Keep existing Writer build and validated QA gates.
+Use the [PM resume view](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session)
+with the original PM. Keep uncertain launches occupied.
+For `read_only`/`evidence` [settle-result](../../shared/skills/xy-workflow/references/runtime-records.md#result-task-settlement)
+requires the original named Agent's actual foreground result or linked terminal event.
+SendMessage, TaskStop and retirement prove neither acceptance nor native closure.
 
 Apply WORKFLOW's `continuous-pm-intake` and the shared dispatch checks for relationship,
 authorization, ownership, pin and per-request QA. The

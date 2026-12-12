@@ -1,6 +1,6 @@
-# Agent Workflow 3.0 开发手册
+# xy-workflow 开发手册
 
-源码使用独立的插件和组件版本文件。准备候选时，在本地构建组件 ZIP 并生成 unpublished 描述。正式发行须使用通过 CI 的原始归档，经发布、重下载验证后生成 published 描述。[插件版本](../product/PLUGIN_VERSION) · [组件版本](../native_config/VERSION) · [发行记录](plans/stable-product-release.md)
+插件与 Native Agent Config 只从 [product/PLUGIN_VERSION](../product/PLUGIN_VERSION) 读取版本。文件使用 ASCII 编码，格式为 `X.Y.Z` 或 `X.Y.Z-alpha.N`，以单个 LF 结尾，最长 100 字节。两种 ZIP 都在同一路径保留原文件。独立组件继续单独安装和校验 CLI、服务协议。当前是未发布候选，正式发行须使用通过 CI 的原始归档。[发行记录](plans/stable-product-release.md)
 
 薄启动器向独立组件传入 `--preparation-source`，使用随插件固定的组件版本和摘要。[组件描述](../plugins/maintenance/component.json)
 
@@ -10,7 +10,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `product/WORKFLOW.md` | 工作流唯一产品权威：Light/Full、确认、调度、所有权、QA 与收口 |
+| `product/WORKFLOW.md` | 工作流唯一产品权威，定义 Small、Light、Full 的适用范围，以及确认、调度、所有权、QA 与收口规则 |
 | `product/` | 三端随包交付的流程、数据约定、约束、角色元数据、命令身份与版本 |
 | `roles/xy-*.md` | 角色职责、技术边界与权限 |
 | `platforms/shared/skills/` | 内部公共 Skill、条件适配与按需 references |
@@ -37,23 +37,33 @@
 
 调用偏好的唯一只读合同源是 `native_config/preference_contract.py`，纯标准库且不导入服务。插件构建逐字节投影为 `plugins/dispatch_preferences.py` 并记录来源摘要，`source_pack.py dispatch-preferences` 校验出处后调用；源包开发运行原文件。两边共用固定宿主根、版本化格式与字段解析，不手写第二份验证逻辑，也不恢复只支持固定七角色的旧管理器。目录发现、偏好预览和保存仍由独立核心持有，UI 不直接写文件。
 
-仓库只维护 3.x 插件和独立的 Native Agent Config。旧中央运行时、TUI 和安装器的实现可从 Git 历史查阅。四份早期插件记录在 `docs/archive/`，当前计划保存在 `docs/plans/`。
+仓库维护 xy-workflow 插件和独立的 Native Agent Config。旧中央运行时、TUI 和安装器的实现可从 Git 历史查阅。早期插件记录在 `docs/archive/`，当前计划保存在 `docs/plans/`。
 
-维护任务图时，从 [Harness 图模型](../lib/harness/task_graph/model.py)和[快照校验](../lib/harness/task_graph/snapshot.py)进入。修改持久池先核对[索引事务](../lib/harness/dispatch/pool_index.py)的锁顺序，用现有[任务池回归](../tests/harness/dispatch/test_task_pool.py)验证中断恢复，用[结算回归](../tests/harness/settlement/test_task_settlement.py)验证单槽续派。旧派发导入和命令的使用者可继续经 [lib.dispatch_admission](../lib/dispatch_admission.py) 和[正式 CLI](../lib/dispatch_admission_cli.py)调用。
+维护任务图时，从 [Harness 图模型](../lib/harness/task_graph/model.py)和[快照校验](../lib/harness/task_graph/snapshot.py)进入。修改持久池先核对[索引事务](../lib/harness/dispatch/pool_index.py)的锁顺序，用现有[任务池回归](../tests/harness/dispatch/test_task_pool.py)验证中断恢复，用[结算回归](../tests/harness/settlement/test_task_settlement.py)验证单槽续派。准入规则由 [lib.harness.dispatch.admission](../lib/harness/dispatch/admission.py) 提供，可经其 Python 入口和[正式 CLI](../lib/dispatch_admission_cli.py)调用。
 
 ## 本地构建
 
-普通用户优先使用[远程安装](../plugins/INSTALL.md)；本节仅供源码开发、离线候选和发布维护，不作为普通用户安装前置。源码开发需要 Git、已有 Python 3.11+ 和 Bash。
+本节适用于源码开发、离线候选和发布维护。正式发布后可使用[远程安装](../plugins/INSTALL.md)。源码开发需要 Git、已有 Python 3.11+ 和 Bash。
 
-调整插件版本时，先修改 `product/PLUGIN_VERSION`，再从仓库根运行同步命令，将三份文档的改动与版本文件一起提交。
+调整发行版本时，先修改 `product/PLUGIN_VERSION`，再从仓库根运行同步命令，将三份文档的改动与版本文件一起提交。
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 packaging/build_plugin.py --sync-version-docs
 ```
 
-命令同步仓库 `README.md`、`plugins/INSTALL.md` 和 `plugins/PLUGIN.md` 的当前插件版本声明。历史版本和独立组件版本保留原文。单端打包与整批候选构建都会检查这些声明，遇到遗漏会列出文件、行号、实际版本和期望版本并退出。
+命令同步仓库 `README.md`、`plugins/INSTALL.md` 和 `plugins/PLUGIN.md` 的当前插件版本声明。历史记录保留原文。单端打包与整批候选构建都会检查这些声明，遇到遗漏会列出文件、行号、实际版本和期望版本并退出。
 
-使用已有 Python 3.11+；选择器只发现已安装解释器，不安装软件或修改 PATH。每次输出使用源码树外的新目录：
+更改发行版本或组件载荷时，先构建独立 ZIP，按其真实字节生成 `unpublished` 描述。此步骤会刷新源码中的 `plugins/maintenance/component.json`，不下载或发布资产。以下命令从仓库根执行。
+
+```bash
+build_dir="$(mktemp -d)" &&
+version="$(cat product/PLUGIN_VERSION)" &&
+bash lib/python_runtime.sh -B -X utf8 packaging/build_agent_config.py --output-dir "$build_dir" &&
+bash lib/python_runtime.sh -B -X utf8 packaging/build_config_distribution.py \
+  --artifact "$build_dir/native-agent-config-$version.zip" --output plugins/maintenance/component.json
+```
+
+选择器只发现已安装的 Python 3.11+。单独构建插件或构建整批候选时，分别使用源码树外的新目录。
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 packaging/build_plugin.py \
@@ -62,7 +72,7 @@ bash lib/python_runtime.sh -B -X utf8 packaging/build_candidates.py \
   --output-dir /absolute/another-new-output-directory
 ```
 
-插件 ZIP、完整 local-source ZIP 与本地市场目录用途不同；构建本身不安装到用户客户端。Codex/Claude 开发本地市场名为 `xy-workflow-local`，正式远程市场为 `xy-workflow`，历史 alpha 市场为 `xy-workflow-alpha`；来源变更通过官方客户端明确执行，不能当作自动迁移。候选编排核验两产品版本、同一修订与源码摘要、包种类和包摘要，拒绝混包、源码漂移及覆盖旧输出。
+插件 ZIP、完整 local-source ZIP 与本地市场目录用途不同；构建本身不安装到用户客户端。Codex/Claude 开发本地市场名为 `xy-workflow-local`，正式远程市场为 `xy-workflow`，预发行市场为 `xy-workflow-alpha`；来源变更通过官方客户端明确执行，不能当作自动迁移。候选编排核验统一版本与包内版本文件、同一修订与源码摘要、包种类和包摘要，拒绝混包、源码漂移及覆盖旧输出。
 
 开发候选可按实际宿主本地加载：
 
@@ -82,7 +92,7 @@ agy plugin install /absolute/new-output-directory/local/antigravity/xy-workflow
 
 唯一构建器继续生成三宿主 plugin/local-source 六包及独立配置一包。手动发布工作流只允许 main，固定触发时的 `github.sha`，从成功的 `release.yml` push/main 运行中读取同 SHA 的唯一候选 artifact；不是再从发布分支另行构建。
 
-发布器校验候选来源、摘要、版本与干净输入，向固定仓库 `Geoege-xll/agent-workflow` 的 所选渠道的 `plugins-codex-*`、`plugins-claude-*`、`plugins-antigravity-*` 投影对应宿主完整来源。正式渠道市场名为 `xy-workflow`；历史 alpha 市场为 `xy-workflow-alpha`，开发本地市场为 `xy-workflow-local`，均取自唯一命令身份声明。拒绝未知分支和同版不同载荷；相同输入重发幂等，三个分支通过普通 Git atomic push 一并发布，不 force 覆盖未知历史。
+发布器校验候选来源、摘要、版本与干净输入，向固定仓库 `Geoege-xll/agent-workflow` 的所选渠道分支 `xy-workflow-codex-*`、`xy-workflow-claude-*`、`xy-workflow-antigravity-*` 投影对应宿主完整来源。正式渠道市场名为 `xy-workflow`；预发行市场为 `xy-workflow-alpha`，开发本地市场为 `xy-workflow-local`，均取自唯一命令身份声明。新分支与旧发布线隔离，拒绝未知来源、降级和同版不同载荷；相同输入重发幂等，三个分支通过普通 Git atomic push 一并发布，不 force 覆盖未知历史。
 
 CI 验证作业与发布作业分离，只有专用发布 job 获得写权限。正式 Git 分发与官方公开目录审查分别判断，渠道名不授予额外权限。实际分支与安装发现应在发布后分别核对，并与源码 SHA、artifact 和载荷摘要对应；设计与验收见[远程安装计划](archive/plugin-remote-install.md)。
 
@@ -90,9 +100,9 @@ CI 验证作业与发布作业分离，只有专用发布 job 获得写权限。
 
 独立工具的源码命令、HTTP 生命周期、包结构和恢复资料边界见[原生配置说明](agent-configuration.md)。组件发行描述只登记实际发布且下载校验过的资产，不猜测 URL，不把本地构建成功写成公开稳定发行。
 
-两个产品分别版本化：先消费独立组件同 SHA 成功 CI 的原始包正式发布，实际下载核验后由唯一 `build_config_distribution.py` 生成 `published` 描述，再由最终插件 CI 固定绑定。最终候选的 Native ZIP 必须与已发布正式包同字节，之后才能发布插件及三个 stable 来源；同一版本不得重绑不同字节。Native `0.1.5` 的正式来源确定后，其源码与独立包 README 即保持发行冻结；后者来源于 `packaging/build_agent_config.py` 内的 `README` 常量，不得以同版本修改载荷。既有 `0.1.4` 发行资产保持原样。
+正式发布先取通过 CI 的独立组件原始 ZIP。发布后，通过 `packaging/build_config_distribution.py --artifact <ZIP> --url <已发布资产地址> --output plugins/maintenance/component.json` 实际下载、校验并生成 `published` 描述，再由最终插件 CI 固定绑定。最终候选的 Native ZIP 必须与已发布正式包同字节，之后才能发布插件及三个 stable 来源。任何已发布载荷的改动都要提升统一版本。
 
-Codex 七角色的完整原生定义只由同源角色生成到插件非发现目录`native-agent-templates/codex`；插件安装和更新本身不向用户或项目根自动写入。从完整 Codex 插件显式执行`xy-config open`时，按来源校验和 CAS 自动补齐用户级缺失定义。启动回执单独列出项目同名文件。已有定义、正文、模型与推理字段保持，重复打开及升级不重写。网页不再提供手动准备入口，模型与偏好保存仍须预览确认。启动器的`state/<host>/<组件版本>/source-<插件物理根SHA-256>`按宿主、已校验组件版本和解析后的插件物理来源隔离连接状态，同一身份复用服务；实际宿主配置根仍唯一，不复制或迁移模型、原生定义和调用偏好。旧`state`服务不自动停止或删除。
+Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-templates/codex`。模板保留身份和固定引导，绑定后按原领取核验插件来源，读取同包 `roles/` 中的完整角色正文；插件安装和更新本身不向用户或项目根自动写入。从完整 Codex 插件显式执行`xy-config open`时，按来源校验和 CAS 自动补齐用户级缺失定义。启动回执单独列出项目同名文件。已有定义、正文、模型与推理字段保持，重复打开及升级不重写。网页不再提供手动准备入口，模型与偏好保存仍须预览确认。[控制台状态目录](agent-configuration.md#插件内打开)按宿主、已校验组件版本和解析后的插件物理来源隔离连接状态，同一身份复用服务；实际宿主配置根仍唯一，不复制或迁移模型、原生定义和调用偏好。旧`state`服务不自动停止或删除。
 
 原生文件创建、发现、宿主加载、按名称调用与实际模型分别验收。项目信任不足或会话未暴露 `agent_type` 时，保留实际能力边界；不能将该限制替代功能 QA 的通过或失败证据，也不能改写用户信任或功能开关补造运行结论。
 
@@ -108,30 +118,69 @@ Codex 七角色的完整原生定义只由同源角色生成到插件非发现�
 
 插件资源从同一安装版本精确解析，helper 在明确的实际项目目录执行；项目 adapter 与插件权威分开。inspect 只读，显式 apply 仅创建缺失的最小 `.awf/project.yaml`。不能写全局或项目指令替代官方发现、Hook 信任和权限审阅。
 
-原型工具必须接收任务已选择的同一adapter，沿其`docs.plans`和`docs.standards_root`读取。计划仅维护Markdown；具体 HTML 保存业务设计与必要的开发说明，校验业务资产和视觉依赖指纹。3.0.4交付前先从物理插件解析`templates/prototype/page.html`，再通过白名单helper执行`prepare-delivery --root --adapter --pages`，最后以相同项目／adapter及本轮需求、request-id、明确pages执行`open`。正式入口是项目具体HTML的file URI；文件页提供默认收起的浮动目录、可缩放画布与开发说明弹窗，“进入评审”新开同一页。评审进入即批注，无目录、预览切换和开发说明。缺少准备准确报`preparation_required`；file按钮不负责启动Python，服务由Agent在交付时准备并启动。
+原型工具必须接收任务已选择的同一adapter，沿其`docs.plans`和`docs.standards_root`读取。计划仅维护Markdown；具体 HTML 保存业务设计与必要的开发说明，校验业务资产和视觉依赖指纹。Antigravity 直接交付通过静态验证的具体 HTML。Codex 和 Claude Code 交付前先从物理插件解析`templates/prototype/page.html`，再通过白名单helper执行`prepare-delivery --root --adapter --pages`，最后以相同项目／adapter及本轮需求、request-id、明确pages执行`open`。正式入口是项目具体HTML的file URI；文件页提供默认收起的浮动目录、可缩放画布与开发说明弹窗，“进入评审”新开同一页。评审进入即批注，无目录、预览切换和开发说明。缺少准备准确报`preparation_required`；file按钮不负责启动Python，服务由Agent在交付时准备并启动。
 
 业务HTML只增加固定受管入口，不复制业务稿或通用工具；`.xy-prototype-entry`连接到用户级共享工具，唯一`delivery.html`投影中央shell。目录最多256页，单次open仍只绑定同一已批准需求的最多16页，其他页可有独立请求绑定。已有index及旧壳属于历史资料，不作为新交付入口；只有明确证明纯导航／工具、保留可恢复原件并获得对应项目清理授权后才清理，不按文件名删除业务首页或共享CSS／JS。维护规则见[文档与原型指南](plans/workflow-document-lifecycle.md)。
 
-反馈入口复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。历史`prepare`及feedback2／3／4继续按原协议只读消费，不替代当前`prepare-delivery → open`路线；`validate`严格复核来源后输出精简修订输入，不产生需求或批准。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
+反馈入口 `lib/prototype/feedback_cli.py` 复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。离线 `prepare` 生成不可变包 4。现行 `validate` 只处理离线反馈 4 和活动反馈 5，复核来源后输出精简修订输入，不产生需求或批准。历史离线包 2／3／4 可用 `archive-inspect` 只读核验，旧反馈 2／3 已停止接收。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
 
 ## 任务池持久恢复
 
 三端同一运行账户使用 `~/.xy-workflow/task-pools/`。项目目录按物理路径定位，并核对该路径当前文件系统节点。PM 槽包含宿主和会话身份摘要。验证可以在可信启动环境设置 `AWF_TASK_POOL_STATE_HOME`，指向预先创建的私有绝对目录。它适用于当前进程和继承环境的子进程。
 
-`task_pool_cli.py recover --root <project-root> --pm-id <host:session>` 可在旧临时目录仍完整时检查并迁移该 PM 的 3.1.3 登记。常规只读查询不会迁移。已接受的原索引与原文件仍留在原位。确实在临时交接目录的原件启用新持久权威，其他已登记原件继续由原位置提供。缺失或冲突的登记项保留占用并阻断准入，恢复源后重新运行同一命令。完整旧登记在迁移前已被系统清理时，必须依靠另外留存的真实原件与登记资料核对，不能根据空目录重造历史。
-
-旧项目可能残留没有索引的空 PM 槽。这类槽会阻断全项目登记扫描。此处的空槽预览、隔离和回退仅在 Codex 原生 PM 的受管终端支持。先核对原会话已停止使用该槽，且没有要恢复的登记、原件或活动占用。使用报错给出的精确 SHA-256 槽名，沿同一已安装包的 `source_pack.py helper --project <project-root> lib/task_pool_cli.py` 调用。每次只操作一个槽。
+原 PM 用 `resume-view` 查看当前阶段、证据缺口和下一步。需要排查登记时用 `view`，需要刷新持久槽内已登记原件的占用信息时再运行 `recover`。旧临时索引不参与当前任务池，`recover` 不导入旧登记或外部回执。维护时使用原项目物理路径和原宿主 PM 身份，从同一已安装包的 `source_pack.py helper --project <project-root> lib/task_pool_cli.py` 调用下列子命令。
 
 ```text
-recover --root <project-root> --pm-id codex:<session> --legacy-empty-slot <slot-sha256> --legacy-empty-preview
-recover --root <project-root> --pm-id codex:<session> --legacy-empty-slot <slot-sha256> --legacy-empty-confirm <preview-sha256>
+resume-view --root <project-root> --pm-id <host:session>
+view --root <project-root> --pm-id <host:session>
+recover --root <project-root> --pm-id <host:session>
+claim-receipt --root <project-root> --pm-id <host:session> --record <record> --request-id <request> --task-id <task>
 ```
 
-预览只读。确认时重新核对物理目录、用户归属、槽锁、项目登记锁和预览指纹。任何目录条目、最近五分钟内的修改或同名持久槽都会阻止隔离。命令将空槽整体移到同一系统临时根内、请求清理范围之外的项目专用私有目录。隔离回执保留源路径、目标路径和目录节点。系统可能回收临时目录。隔离仍在时，可在上述两条命令都加 `--restore`，先获取新的回退预览，再用它的指纹将目录移回空缺的原位置。恢复旧槽后会重新触发缺失索引检查。需要恢复登记、原件或在途回执时，使用相应原件和常规 `recover` 入口。
+`recover` 返回 `absent` 表示未找到该 PM 的持久索引，返回 `blocked` 时按 `errors` 核查原件。若领取后回包丢失，用 `claim-receipt` 取回尚未绑定的原领取回执。证据缺失或冲突时保留未核实的占用并报告，不能从空目录重造历史。
 
-派发回执内的 `target.record` 仍是精确任务定位，可直接用于原有 task、update、bind 和收口。对临时原件，查询返回的 `storage_path` 可定位核验用的当前权威字节。直接编辑旧文件或持久文件会绕开协议。现有 update 按原定位和期望 SHA 执行，且后续交接仍需真实宿主创建与绑定证据。领取后若原回包丢失，用 `claim-receipt --record <record> --request-id <request> --task-id <task>` 加当前项目与 PM 参数重取仍在途的原回执。仍在途的 3.1.3 原回执可以显式提供给 `recover --receipt <path>` 核对和保全。
+派发回执的 `target.record` 是 task、update、绑定和收口使用的原始定位。查询返回的 `storage_path` 用于核验当前权威字节。更新须按原定位和期望 SHA 执行，不能直接编辑持久文件。后续交接仍需真实宿主创建与绑定证据。
 
 三端共用的原件及回执写入工具在成功和异常路径自行回收本次写入的临时文件。验收下载与解压副本由创建者用专用临时目录托管，完整验收日志和交付证据存放在目录外。收口只消费本请求已核实的临时观察批次。没有待回收状态时报告 `cleanup.status=skipped` 和零个删除文件。手工快照清理继续复核登记、当前收口和引用；隔离验收使用专用任务池。
+
+### 原生绑定与首次交付
+
+Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使用原领取的 `previous_sha256` 作为 `--claim-sha256`，同时提供宿主父日志原件 `--native-parent-log` 和原调用 ID `--native-call-id`。先检查退出码，再读取对应输出流。以下约定仅适用于绑定提交，准备创建、查询和正式核销各自按原操作的回执处理。
+
+| 退出码 | 结果 | PM 下一步 |
+| --- | --- | --- |
+| 0 | 标准输出为 `bound`，为同一实例首次签发有效的 `delivery_credential` | 只向该实例传递凭据，由它通过 `task-read` 取包。 |
+| 3 | 标准错误返回 `retryable=true`，包括证据未齐的 `waiting` 或任务池暂忙 | 依 `next_action` 等待证据或稍后重试原调用的核验。保留占用，不补发消息或另启实例。 |
+| 2 | 拒绝，或回读已有绑定但未签发新凭据 | 查看标准错误，回到原件核对绑定和取包情况。不得凭历史 `bound` 再次交付。 |
+
+### 实施交付与独立验收
+
+恢复 Full 请求时，按 `resume-view` 中的任务逐项核对。未绑定的先查原调用，已绑定未取包的由原实例继续。对已交付的 Writer，先核对宿主终态、当前任务包和验证原件，再用 `writer-to-qa` 登记。缺少可信终态时保留占用。Stop 提示只指向待办，不会代派、结算或释放实例。
+
+提交源码补丁时，登记实际改动路径，包括重命名前后的路径及删除项。仅登记补丁文件不能代替源码归属。纯文档或仅交付补丁材料按实际交付物核验。对源码实施，`git diff --check` 和 `git apply --check` 只能补充格式与可应用性检查。
+
+Codex 和 Claude Code 的 Writer 通过 [`run-verification`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner) 验证当前改动，每个交付文件单独传一个 `--changed-path`。保留构建、运行及适用测试的完整输出。采集成功后还需核对命令的实际退出码和预期行为，工具不能替代业务判断。
+
+Writer 验证齐备后，核对本请求实际差量并提交 QA 范围，按准入结果派发独立 QA。已派发的回到原 Reviewer 核对收件，失败由原职责实例返工、原 Reviewer 复核。用 `settle-qa-result` 核实本请求的正式回执。PM 自测、其他请求的 PASS 或图上已声明 QA 都不能代替本次验收。
+
+### 只读与取证任务结算
+
+原 PM 通过上述 `lib/task_pool_cli.py` 入口处理 `read_only` 和 `evidence` 任务。先用第一条命令查看 `waiting` 回执列出的缺项。绑定实例通过 `task-read` 读取任务包后，第二条命令会定位实际交付的原件，并预览结算结果。
+
+```text
+settle-result --root ROOT --pm-id PM --request-id REQUEST --task-id TASK
+settle-result --root ROOT --pm-id PM --request-id REQUEST --task-id TASK --completion EVENT --result FILE [--check EXIT LOG ...]
+```
+
+每项检查按声明顺序用一组 `--check` 提供实际退出码和完整日志路径。收到 `preview` 后，PM 核对同一实例的真实完成事件、实际交付的任务包和结果是否满足要求，再把 `submit_args` 按原顺序逐项传回同一入口。成功回执为 `settled`，且 `active=false`。
+
+**提交后回包丢失时，先重复第一条只读查询。** 仅传原项目物理路径、原 PM 身份、请求编号和任务编号。不要重发旧 `submit_args`，其中的原件摘要和确认参数在结算后已经过期。按查询回执处理：
+
+- `replayed` 表示已核验原结算证据。确认 `active=false` 后按 `next_action` 恢复调度，无需再次提交。
+- `waiting` 表示尚未结算。按 `missing` 补齐本次交付材料，重新预览，核对后只提交新预览返回的参数。
+- `blocked`（退出码 2）时，按 `reason` 和 `next_action` 排查并重新查询。占用状态未知时保留占用。
+
+实施交付仍走 `writer-to-qa`，独立 QA 结论使用 `settle-qa-result`。普通只读审查不能替代独立验收。
 
 ## 验证与证据
 
@@ -179,7 +228,7 @@ bash scripts/test_workflow.sh current
 
 按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及已登记的 `harness/` 子目录中的测试。
 
-在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.harness.project.test_profile_context`。后者也可写为旧名 `tests.workflow.project.test_profile_context`、`tests.workflow.test_profile_context` 或 `tests.test_profile_context`。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
+在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.harness.project.test_profile_context`。名称唯一时，后者也可写成 `tests.harness.test_profile_context` 或 `tests.test_profile_context`。旧 `tests.workflow` 路径会被拒绝。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
 
 离线包清单、来源 SHA、静态配置和安装发现只证明各自层次。默认 PM、fresh/handoff_only、新 Agent 模型与推理生效、持续接单、同 ID 追加和独立 QA 收口需要对应真实宿主事件。包内 `runtime_verified:false` 不因构建成功自动改为 true。
 
@@ -193,7 +242,7 @@ bash scripts/test_workflow.sh current
 
 每端指定一个原生主会话做连续接单测试。在服务审计仍运行时，用户在同一主会话追加 Web 审计和实施请求，验证主会话保留已有任务范围、独立派发新增工作、后台结算，并在收口时覆盖全部任务。辅助复测优先按测试方向复用已有会话或工作区。若首次加载、权限或配置恢复需要独立初态，或不同复测条件会相互干扰，可按需追加原生测试会话或工作区。记录各测试会话的验证对象、会话 ID 和实测结果。追加时同时记录原因，新增工作区时一并记录工作区标识。跨候选仅在宿主证据确认该会话实际加载新候选、任务状态及其归属清楚时复用，否则只替换受影响的测试会话。源码回归可独立用于定位。旧日志留作历史对照，本轮验收以该候选上新取得的宿主证据为准。
 
-历史宿主安装、模型运行、失败及未验证范围在[原生验收记录](archive/plugin-v3-native-acceptance.md)和[发行主题](plans/stable-product-release.md)中按实际版本保留。插件与独立组件的版本号分别管理，历史单项成功不能扩大为新版本实际运行通过。Windows 暂停，活动任务跨插件更新自动保留协议尚未实现，更新前先收尾或交接。
+历史宿主安装、模型运行、失败及未验证范围在[原生验收记录](archive/plugin-v3-native-acceptance.md)和[发行主题](plans/stable-product-release.md)中按实际版本保留。插件与独立组件共享版本号，历史单项成功不能扩大为新版本实际运行通过。Windows 暂停，活动任务跨插件更新自动保留协议尚未实现，更新前先收尾或交接。
 
 ## 交付与文档维护
 

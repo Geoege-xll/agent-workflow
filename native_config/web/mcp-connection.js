@@ -24,7 +24,7 @@
       this.view.addEventListener("message", this.receive);
       try {
         const result = await this.request("ui/initialize", {
-          protocolVersion:PROTOCOL_VERSION, appCapabilities:{}, appInfo:{name:"Native Agent Config", version:"1.0.0"}
+          protocolVersion:PROTOCOL_VERSION, appCapabilities:{}, appInfo:{name:"Native Agent Config", version:this.view.document.body.dataset.appVersion}
         }, undefined, Math.min(this.timeout, 8000));
         if (result?.protocolVersion !== PROTOCOL_VERSION || !object(result.hostCapabilities) || !object(result.hostInfo)) {
           throw failure("host_unavailable", "宿主的 MCP Apps 协议响应无效。" + REOPEN);

@@ -2,6 +2,9 @@
 # 唯一 unittest 入口：使用源包物理根和已有解释器选择器，不下载依赖或改变宿主配置。
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# 有些宿主夹具自行构造子进程环境。测试进程不继承外部 Codex 线程身份，
+# 各用例仍按场景显式传入模拟 PM、子线程或不匹配的身份。
+unset CODEX_THREAD_ID
 SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PACK_DIR="$(CDPATH= cd -P -- "${SCRIPT_DIR}/.." && pwd -P)"
 cd -- "${PACK_DIR}"
@@ -27,8 +30,7 @@ sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
 TEST_DIRECTORIES = ("harness", "documents", "prototype", "native_config", "packaging")
 HARNESS_DIRECTORIES = ("task_graph", "dispatch", "settlement", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime")
-TEST_PACKAGES = (*TEST_DIRECTORIES, "workflow",
-                 *(group + "." + name for group in ("harness", "workflow") for name in HARNESS_DIRECTORIES))
+TEST_PACKAGES = (*TEST_DIRECTORIES, *("harness." + name for name in HARNESS_DIRECTORIES))
 TEST_MODULE = r"test_[A-Za-z0-9_]+"
 TEST_TARGET = re.compile(
     rf"(tests\.(?:(?:{'|'.join(map(re.escape, TEST_PACKAGES))})\.)?{TEST_MODULE})"
@@ -40,15 +42,17 @@ def modules(*names):
     return tuple("tests.test_" + name for name in names)
 
 
-# 只登记 3.x 的现行模块。一个模块可同时服务于产品和交付验证；组合选择器时，
+# 只登记现行模块。一个模块可同时服务于产品和交付验证；组合选择器时，
 # 下方统一按模块和真实用例去重，避免重复执行写入临时项目的集成测试。
 GROUPS = {
     "plugin": modules(
         "claude_first_install", "claude_candidate_source", "plugin_delivery", "plugin_resources", "selected_skills", "plugin_workflow_contract",
         "plugin_maintenance_contract", "continuous_intake_capabilities", "conversation_scope", "task_assessment", "feedback_loop", "agent_continuation",
         "dispatch_admission", "task_pool", "task_pool_compact_view", "task_intent", "plugin_task_pool", "host_events",
-        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress", "claude_progress", "native_dispatch_handoff",
-        "writer_qa_handoff", "qa_settlement", "task_settlement", "batch_reporting", "task_graph", "task_graph_init", "task_graph_records",
+        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
+        "claude_authorization", "claude_progress", "native_dispatch_handoff",
+        "writer_qa_handoff", "qa_settlement", "task_settlement", "result_entry", "batch_reporting",
+        "task_graph", "task_graph_init", "task_graph_records",
         "scheduler_boundaries", "workflow_closure", "foundation_qa", "qa_handoff", "qa_evidence_bundle",
         "qa_rule_routing", "review_target", "plugin_worktree_delivery",
         "worktree_delivery", "design_standards_lifecycle", "production_only_revisions", "light_ui_copy",
@@ -80,7 +84,7 @@ GROUPS["current"] = modules("validation_runner") + tuple(target for group in GRO
 
 def make_parser():
     parser = argparse.ArgumentParser(
-        description="运行 3.x 的 unittest 验证，无参数时只显示帮助。",
+        description="运行 xy-workflow 和 Native Agent Config 的 unittest 验证，无参数时只显示帮助。",
         epilog=("产品分组：plugin、native-config、prototype、plans、packaging。\n"
                 "current：运行上述各组与验证入口自测，用于 PR/push 门禁。\n"
                 "full：发现并运行 tests 根部、五个测试目录及 harness 已登记子目录中的 test_*.py 模块。\n"
@@ -132,8 +136,6 @@ def canonical_target(target, available, aliases, parser):
     if not match:
         parser.error("未知测试组或节点：" + target)
     module_name, case_name, method_name = match.groups()
-    # 命令行保留旧目录名；发现和导入始终使用同一物理目录，带模块域的名字保留作用域。
-    module_name = module_name.replace("tests.workflow.", "tests.harness.", 1)
     if module_name not in available:
         candidates = aliases[module_name]
         if len(candidates) > 1:
@@ -233,7 +235,7 @@ def run_selected(args, parser):
             selectors.extend(available)
         else:
             selectors.extend(GROUPS.get(selector, (selector,)))
-    # 同一旧、新节点先归一为真实模块，再按首次出现的顺序去重。
+    # 同一节点的限定名与简称先归一为真实模块，再按首次出现的顺序去重。
     targets = dict.fromkeys(canonical_target(target, available, aliases, parser) for target in selectors)
     # 即使某个子节点会被父模块覆盖，也必须先验证用户显式写入的节点。否则
     # “有效模块 + 拼错方法”会被折叠成成功，违反错误参数必须先拒绝的边界。

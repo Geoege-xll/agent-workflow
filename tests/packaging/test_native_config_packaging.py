@@ -180,7 +180,7 @@ class StandalonePackageTest(unittest.TestCase):
             self.assertEqual(store["RELEASE_PAYLOAD"], set(names))
             self.assertEqual(len(names), len(set(names)))
             shared_assets = {"templates/prototype/tool-theme.css", "templates/prototype/solid-glass-LICENSE.txt"}
-            self.assertTrue(all(name.startswith(("native_config/", "scripts/")) or name in shared_assets | {"README.md", "BUILD.json", "product/command_identity.json", "product/command_identity.py", "product/release_channels.py", "product/__init__.py"} for name in names))
+            self.assertTrue(all(name.startswith(("native_config/", "scripts/")) or name in shared_assets | {"product/PLUGIN_VERSION", "README.md", "BUILD.json", "product/command_identity.json", "product/command_identity.py", "product/release_channels.py", "product/__init__.py"} for name in names))
             # 独立产品只携带相同物理源的主题和完整许可，不借主题把原型工具带入包中。
             self.assertEqual(shared_assets, {name for name in names if name.startswith("templates/")})
             for name in shared_assets:
@@ -189,7 +189,8 @@ class StandalonePackageTest(unittest.TestCase):
             self.assertIn(b"Permission is hereby granted", package.read("templates/prototype/solid-glass-LICENSE.txt"))
             self.assertFalse(any(name.startswith(("lib/", "manager/", "plugin_runtime/", "plugins/")) for name in names))
             self.assertEqual(package.read("scripts/python_runtime.sh"), (ROOT / "lib/python_runtime.sh").read_bytes())
-            self.assertEqual(package.read("native_config/VERSION"), (ROOT / "native_config/VERSION").read_bytes())
+            self.assertNotIn("native_config/VERSION", names)
+            self.assertEqual(package.read("product/PLUGIN_VERSION"), (ROOT / "product/PLUGIN_VERSION").read_bytes())
             self.assertIn("native_config/activation.py", names)
             self.assertIn("native_config/activation_codecs.py", names)
             self.assertIn("native_config/preparation.py", names)
@@ -345,22 +346,25 @@ class StandalonePackageTest(unittest.TestCase):
         source = self.base / "source"
         # 负向边界在版本与导入审查处即应拒绝；仅构造最小输入，避免复制真实源码树。
         (source / "native_config").mkdir(parents=True)
-        version = source / "native_config/VERSION"
-        saved_version = (ROOT / "native_config/VERSION").read_bytes()
+        version = source / "product/PLUGIN_VERSION"
+        saved_version = (ROOT / "product/PLUGIN_VERSION").read_bytes()
 
         def attempt():
             return subprocess.run([sys.executable, "-B", str(ROOT / "packaging/build_agent_config.py"),
                                    "--source", str(source), "--output-dir", str(self.base / "invalid")],
                                   capture_output=True, text=True, timeout=8)
 
-        self.assertNotEqual(attempt().returncode, 0)
-        version.write_bytes(saved_version)
         # 补齐真实必要身份闭包后，拒绝必须来自依赖审查，不能被缺 JSON 提前遮蔽。
         (source / "product").mkdir()
         for name in ("__init__.py", "command_identity.py", "command_identity.json", "release_channels.py"):
             shutil.copyfile(ROOT / "product" / name, source / "product" / name)
+        (source / "native_config/VERSION").write_bytes(saved_version)
+        self.assertNotEqual(attempt().returncode, 0)
         payload = runpy.run_path(str(ROOT / "packaging/build_agent_config.py"))["payload"]
-        for dependency in ("import manager", "from product import command_identity",
+        with self.assertRaisesRegex(FileNotFoundError, "PLUGIN_VERSION"):
+            payload(source)
+        version.write_bytes(saved_version)
+        for dependency in ("import manager", "from product.release_channels import *", "from product import command_identity",
                            "from product.command_identity import *", "from .product.command_identity import load_identity",
                            "from ..product.command_identity import load_identity", "from . import missing_module",
                            "from .missing_module import value", "import native_config.missing_module"):
@@ -372,12 +376,12 @@ class StandalonePackageTest(unittest.TestCase):
         self.assertFalse((self.base / "invalid").exists())
 
     def test_current_abi_rejects_incomplete_or_mixed_layout_with_valid_build(self):
-        """摘要自洽仍不足以执行当前包；历史认证与当前 ABI 拒绝保持两条边界。"""
+        """摘要自洽仍不足以执行当前包；构建核验与读取 ZIP 都要求当前 ABI。"""
         store = runpy.run_path(str(ROOT / "plugins/maintenance/component_store.py"))
         archive = self.build(self.base / "build")
         with zipfile.ZipFile(archive) as package:
             complete = {name: package.read(name) for name in package.namelist()}
-        version = complete["native_config/VERSION"].decode("ascii").strip()
+        version = complete["product/PLUGIN_VERSION"].decode("ascii").strip()
         # 每次移除一个实际运行资源或加入一个旧模块。重算 BUILD 与 ZIP 摘要，
         # 让拒绝来自布局校验。无需启动或修改任何用户组件。
         rejected = self.base / "incomplete.zip"
@@ -398,7 +402,8 @@ class StandalonePackageTest(unittest.TestCase):
                 manifest["files"] = {name: hashlib.sha256(body).hexdigest()
                                      for name, body in bodies.items() if name != "BUILD.json"}
                 bodies["BUILD.json"] = json.dumps(manifest, sort_keys=True).encode()
-                self.assertEqual(store["checked_build"](bodies, version), manifest)
+                with self.assertRaisesRegex(store["ComponentError"], "invalid_build_manifest"):
+                    store["checked_build"](bodies, version)
                 with zipfile.ZipFile(rejected, "w") as package:
                     for name, body in bodies.items():
                         package.writestr(name, body)
@@ -413,7 +418,7 @@ class StandalonePackageTest(unittest.TestCase):
             return {path: (path.stat().st_mode, path.read_bytes() if path.is_file() else None)
                     for root in (self.home, self.project) for path in root.rglob("*")}
 
-        version = (ROOT / "native_config/VERSION").read_text().strip()
+        version = (ROOT / "product/PLUGIN_VERSION").read_text().strip()
         resource = "ui://native-agent-config/model-settings-v1.html"
         mime = "text/html;profile=mcp-app"
         commands = {}
@@ -584,10 +589,10 @@ class StandalonePackageTest(unittest.TestCase):
         installed = self.unpack()
         user_config = self.home / ".codex/config.toml"
         user_config.parent.mkdir(parents=True)
-        user_config.write_text('[marketplaces."agent-workflow-alpha"]\nsource_type="git"\n'
+        user_config.write_text('[marketplaces."xy-workflow-alpha"]\nsource_type="git"\n'
                                'source="https://github.com/Geoege-xll/agent-workflow.git"\n'
-                               'ref="plugins-codex-alpha"\n'
-                               '[plugins."agent-workflow@agent-workflow-alpha"]\nenabled=true\n')
+                               'ref="xy-workflow-codex-alpha"\n'
+                               '[plugins."xy-workflow@xy-workflow-alpha"]\nenabled=true\n')
         target = self.project / ".codex/config.toml"
         original = (b'# Preserve native preferences\nmodel = "existing-model"\n'
                     b'[plugins."unrelated@market"]\nenabled = true\n')
@@ -689,13 +694,13 @@ class StandalonePackageTest(unittest.TestCase):
             plugin_archive = builder.build(ROOT, self.base / "plugin-archives", host)
             plugin_root = self.base / (host + " standalone plugin with spaces")
             plugin_root.mkdir()
-            with zipfile.ZipFile(plugin_archive) as package:
-                package.extractall(plugin_root)
+            # doctor 会核对精选资源的执行位。与本地市场共用解包器，避免 extractall 丢失权限。
+            builder.unpack_archive(plugin_archive, plugin_root)
             thins[host] = plugin_root / "plugins/maintenance"
             # 三个明确物理插件根共享同一真实组件。-I 子进程在包外运行，
             # 完整薄插件仍不包含独立配置核心/网页，也不复制整个源码树。
         with zipfile.ZipFile(archive) as package:
-            version = package.read("native_config/VERSION").decode("ascii").strip()
+            version = package.read("product/PLUGIN_VERSION").decode("ascii").strip()
         from product.release_channels import version_channel
         component = {"schema_version": 1, "product": "native-agent-config", "version": version,
                      "channel": version_channel(version), "cli_protocol": 1, "service_protocol": 2, "release_status": "unpublished",
@@ -774,6 +779,7 @@ class StandalonePackageTest(unittest.TestCase):
                     self.assertNotIn("token=", json.dumps(readonly))
                     if action == "doctor":
                         self.assertEqual(readonly["component"]["integrity"], "verified")
+                        self.assertEqual(readonly["task_recovery"]["blockers"], [])
             # 启动器的隔离不能削弱独立 CLI：手工复用同一 data-dir 却换来源，
             # 仍必须明确拒绝，而非复用旧服务或悄悄重新绑定现有连接记录。
             independent = Path(opened["component"]["root"]) / "scripts/agent_config.sh"

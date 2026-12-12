@@ -34,13 +34,12 @@ def draft_lock(directory_fd):
     finally: os.close(fd)
 
 
-def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, context_version=4, registered_context=None, data_dir=None):
-    """新登记绑定活动来源与当前需求语义；重读按该修订保存的上下文版本捕获。"""
+def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, data_dir=None):
+    """登记与重读均绑定活动来源和当前需求。"""
     if tool is None: tool, _ = review.capture_tool(format_version=5)
     # live目录只来自显式登记页；不可沿用历史离线包对可选index壳的身份绑定。
     return review.capture_review(root, adapter, plan, request_id, pages, tool=tool, format_version=4,
-                                 navigation_source="registered_pages", context_version=context_version,
-                                 registered_context=registered_context, data_dir=data_dir)
+                                 navigation_source="registered_pages", data_dir=data_dir)
 
 
 @contextmanager
@@ -113,7 +112,7 @@ def require_current(root, context, *, data_dir=None):
     try:
         current, metadata, files, navigation = capture_live(root, context["adapter"], context["plan_source"],
             context["request_id"], [page["path"] for page in context["pages"]], tool=context["tool"],
-            context_version=context["schema_version"], registered_context=context, data_dir=data_dir)
+            data_dir=data_dir)
         if current != context: raise FeedbackError("来源修订已改变")
         return metadata, files, navigation
     except (ValueError, OSError, UnicodeError) as exc:

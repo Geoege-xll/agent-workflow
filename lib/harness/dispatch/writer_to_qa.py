@@ -13,7 +13,7 @@ from lib.delivery.worktree_cli import common_dir, git, head, local_objects_only,
 from lib.delivery.worktree_cli import scope as integration_scope
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.continuation import active
-from lib.harness.qa import applicable_standards, foundation
+from lib.harness.qa import applicable_standards, foundation, verification_inputs
 from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
 from lib.harness.settlement.result import _evidence, _implementation_contract, _object
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions, task_intent
@@ -164,6 +164,8 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
                                                    data["task_pack"], observed, data["files"])
         elif records.record_path(output).stat().st_size == 0:
             raise TaskGraphError("Writer verification output must contain the original non-empty log")
+    if not failures:
+        verification_inputs.verify_writer_scope(workspace, task, data["files"], checks)
     return {"verification": reference, "task_pack": data["task_pack"], "files": data["files"], "checks": checks,
             **({"failures": failures} if failures else {})}
 
@@ -192,6 +194,83 @@ def _read_seal(index, identity):
     if seal["identity"] != identity:
         raise TaskGraphError("registered Writer completion differs from the current bound delivery")
     return seal
+
+
+def _publication_binding(root, inventory, target, task):
+    entries = inventory["records"]
+    claim = task_pool._original_claim(entries, target, None, action="Writer completion")
+    if claim["previous_sha256"] != task["claim_basis_sha256"] or claim["prior_state"] != task["claim_prior_state"]:
+        raise TaskGraphError("Writer completion requires the original claim and current bound identity")
+    snap, bound = _read(root, entries, target)
+    if bound != task:
+        raise TaskGraphError("Writer completion differs from the current bound task")
+    return task_pool._project_pool(root) / inventory["pm"] / "index.json", snap
+
+
+def _direct_update_allowed(root, target, task, *, supplement):
+    """无共享回执的源码直绑与 AGY 独立结算，不能替代受管双端的原生交付。"""
+    from lib.harness.dispatch import task_delivery
+
+    if task.get("native_creation_host") or verification_inputs.requires_writer_handoff(task):
+        return False
+    if "antigravity_claim" in task:
+        return supplement is None and task["agent_ref"]["host"] == "antigravity"
+    # 源码模式的原领取没有 PM 标识。只在此分支查找原件，复核领取并排除已签发
+    # 的交付凭据。索引损坏且不能确认原件时，不能据此推断它是未受管任务。
+    issues = []
+    for inventory in task_pool._inventories(root, issues=issues):
+        name = task_pool._registered_name(inventory["records"], target["record"])
+        if name is not None:
+            index, snap = _publication_binding(root, inventory, {**target, "record": name}, task)
+            if task_delivery._read(index, task["agent_ref"]) is not None:
+                return False
+            if supplement is not None:
+                # 独立补充 Writer 只提交原验证文件引用。先复核登记与未签发状态，
+                # 再按原补充协议校验身份、版本、文件和命令，不能只认可引用的形状。
+                files = {path: records.file_digest(root, path) for path in task["owned_paths"]}
+                task_pool._supplement_build_evidence(root, snap, supplement, files, inventory["pm"])
+            return True
+    return supplement is None and not issues
+
+
+def verify_publication(root, original, previous, current, before_sha, after_sha):
+    """受管 Writer 的正式晋级只能消费同一原件 CAS 前准备的私有收据。"""
+    prior = previous["tasks"] if "tasks" in previous else [previous["task"]]
+    updated = {row["id"]: row for row in (current["tasks"] if "tasks" in current else [current["task"]])}
+    completing = [task for task in prior if task["task_type"] == "writer" and task.get("surface_kind") != "design_ui"
+                  and "claim_basis_sha256" in task and task["state"] != updated[task["id"]]["state"]
+                  and updated[task["id"]]["state"] in {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA"}]
+    for task in completing:
+        target = {"record": str(original), "request_id": task["request_id"], "task_id": task["id"]}
+        entries = [item for item in updated[task["id"]]["acceptance_evidence"]
+                   if item.startswith(BUILD_PREFIX) and item not in task["acceptance_evidence"]]
+        entry = records.decode(entries[0][len(BUILD_PREFIX):]) if len(entries) == 1 else None
+        if task.get("agent_ref") and (not entries or isinstance(entry, dict) and set(entry) == {"path", "sha256"}):
+            supplement = updated[task["id"]] if entries else None
+            if _direct_update_allowed(root, target, task, supplement=supplement):
+                continue
+        if not task.get("agent_ref") or len(entries) != 1:
+            raise TaskGraphError("registered Writer completion requires writer-to-qa")
+        if not isinstance(entry, dict) or "verification" not in entry:
+            raise TaskGraphError("writer-to-qa requires the original Writer verification")
+        host = task["agent_ref"]["host"]
+        slot = handoff_policy(host).current_base(root) / validated_scratch_slot(task["request_id"])
+        if relative_under(evidence_path(entry["verification"]), slot) is None:
+            raise TaskGraphError("writer-to-qa requires the original request scratch")
+        receipt = records.decode(_evidence(entry["verification"], records.read_record, "Writer verification"))
+        pm = receipt.get("pm_id") if isinstance(receipt, dict) else None
+        if not isinstance(pm, str) or closeout_host(pm)[0] != host:
+            raise TaskGraphError("Writer verification belongs to another PM")
+        # 验证文件中的 PM 只用于定向读取候选索引。发布锁内不能反向获取池锁；
+        # 仍须核对原登记、原领取和 CAS 前封存的同一实例、修订、证据及前后像。
+        inventory = next(task_pool._inventories(root, pm_key=records.digest(pm.encode())), None)
+        if inventory is None:
+            raise TaskGraphError("writer-to-qa requires the original PM index")
+        index, _ = _publication_binding(root, inventory, target, task)
+        seal = _read_seal(index, _delivery_identity(root, pm, target, task))
+        if (seal["previous_sha256"], seal["writer_sha256"], seal["entry"], seal["verification"]) != (
+                before_sha, after_sha, entries[0], entry["verification"]):
+            raise TaskGraphError("writer-to-qa completion differs from the current registered Writer update")
 
 
 def _failure_path(index, identity):
@@ -310,8 +389,7 @@ def _scope_operation(root, desired, planned, scratch):
             if (records.digest(body) != repo["diff_fingerprint"] or location.resolve(strict=True) != location
                     or repository(location) != location):
                 raise TaskGraphError(f"QA diff bytes or repository differ from the proposed scope: {name}")
-            rows = git(location, "apply", "--numstat", "-z", "-", stdin=body).split(b"\0")
-            paths = [(Path(name) / row.split(b"\t", 2)[-1].decode("utf-8")).as_posix() for row in rows if row]
+            paths = [(Path(name) / item).as_posix() for item in verification_inputs.patch_paths(location, body)]
             if sorted(paths) != sorted(repo["changed_paths"]):
                 raise TaskGraphError(f"QA diff paths differ from the proposed scope: {name}")
             try:
@@ -512,13 +590,12 @@ def _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint
     elif capacity is None:
         action, reasons = "await_claim_conditions", ["host_capacity_unknown"]
     else:
-        snapshots, errors = task_pool._read_pool(root, entries["records"], registered_history=True)
+        snapshots, errors = task_pool._read_pool(root, entries["records"])
         if errors:
             action, reasons = "await_claim_conditions", ["registered_occupancy_unresolved"]
         else:
             try:
-                result = dispatch.admission("view", task_pool._manifest(root, snapshots, capacity),
-                                            historical_records=task_pool._historical_records(snapshots))
+                result = dispatch.admission("view", task_pool._manifest(root, snapshots, capacity))
             except STAGE_ERRORS as exc:
                 action, reasons = "await_claim_conditions", [f"admission: {exc}"]
             else:
@@ -595,6 +672,11 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
             evidence = _verification(root, original, snap, task, identity, verification, handoff, replay=replay,
                                      allow_failure=observe_host_event and not replay)
             if not replay:
+                from lib.harness.dispatch.task_delivery import accepted_pack
+
+                delivered = accepted_pack(root, pm_id, index, data, target, task, installed)
+                if delivered is not None and evidence["task_pack"] != delivered:
+                    raise TaskGraphError("Writer verification requires the exact task-read delivery")
                 execution = Path(snap.descriptor["execution_roots"][task["id"]])
                 same_failure = failure is not None and failure["verification"] == verification
                 if same_failure and codex_rollout is None and agy_inbox is None:

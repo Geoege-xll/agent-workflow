@@ -109,9 +109,23 @@ If an explicit local developer directory is needed, use the same `--developer-di
 for check and read; do not change system Xcode selection or launch/export Xcode to manufacture resources.
 Changed source fingerprints require a fresh check rather than combining bytes from different sources.
 
+## Design method selection for xy-uiux
+
+When the assessed task asks `xy-uiux` to make a design judgment, it must use at least one of the two bundled design resources for that judgment. Choose based on the actual questions in the current Task Pack and follow the approved requirements, project standards and applicable platform rules.
+
+| Question in the current task | Resource to use |
+| --- | --- |
+| Establish or revise visual direction, layout, information hierarchy or interaction | Use [Impeccable](#impeccable-design-guidance) and read the applicable references. |
+| Resolve one specific chart, UX, typography, color or style question within an established direction | Run one [UI UX Pro Max topic query](#design-topic-query). |
+| Set the design direction and resolve a separate topic question | Use both. Use [Impeccable](#impeccable-design-guidance) for the direction and [query one topic](#design-topic-query) for the specific question. |
+
+For execution-only work, such as applying approved copy or redelivering a verified prototype, use the approved instructions directly. When a resource is used, identify it and say which judgment it informed in the existing handoff to the PM. If a needed reference is unavailable or a focused query yields no applicable guidance after refinement, report the affected question and the evidence gap to the PM.
+
 ## Impeccable design guidance
 
-When an authorized design task needs an external design method, `xy-uiux` uses `xy-impeccable` as its primary source and reads it offline as needed. For a local adjustment covered by the existing design system, use the project standards directly. User requirements, adopted project design standards and applicable mobile rules take precedence. Establish the page type and information density first. Follow the product's existing hierarchy, components and density for compact apps, consoles and settings pages.
+`xy-uiux`, `xy-web`, `xy-apple`, `xy-android`, `xy-desktop` and `xy-qa` can use these offline references within an authorized UI design, implementation or review task. For design judgments assigned to `xy-uiux`, apply [its design method selection rule](#design-method-selection-for-xy-uiux). For implementation and independent QA, load a reference only for a specific question left open by the approved design, project standards and applicable platform guidance.
+
+Select `xy-impeccable` when the gap concerns a design method, such as information hierarchy, layout or interaction. Read the entry and only the applicable references. Establish the page type and information density first. Follow the product's existing hierarchy, components and density for compact apps, consoles and settings pages. Writers apply the guidance within the approved design and owned paths. QA may consult it as a read-only reference for a specific review question and bases findings on approved design authority, project requirements and runtime evidence.
 
 The upstream original resides outside discovery at `third_party/selected-skills/impeccable/plugin/skills/impeccable/SKILL.md` under this physical plugin root. Once selected, use the paged read entry from the same root. Each `read` verifies the current managed file and necessary sources. Run the package-wide `selected-skills check` separately when explicitly diagnosing it.
 
@@ -130,11 +144,11 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" selected-skills shared-reference provision
 ```
 
-For prototypes and `standards_only`, use applicable design methods within the existing static prototype checks, screenshot ban and role permissions. Treat engines, downloads, hooks, screenshots, browser, background and delegation steps in the upstream Setup, command tables and references as source context. This entry reads only the packaged Markdown. Use the product context, design standards and authorized tools already available for the task. No launcher or initialization is required.
+This entry reads only the packaged Markdown. Treat engines, downloads, hooks, screenshots, browser, background and delegation steps in the upstream Setup, command tables and references as source context. Use the product context, design standards and authorized tools already available for the task. For prototypes and `standards_only`, preserve the existing static prototype checks, screenshot ban and role permissions.
 
 ## Design topic query
 
-UI UX Pro Max supports offline searches in five topics. Only `xy-uiux` selects it, and only for a specific unresolved question in the current design task. Adopted project standards take precedence, with Impeccable as the primary design method. Do not preload the corpus, search automatically for an ordinary task or use the query as a fallback for a missing or failed design method.
+UI UX Pro Max supports an offline query of one topic for a specific unresolved question in the current UI task. Use the same role and task scope as [Impeccable design guidance](#impeccable-design-guidance). A focused topic query can be used on its own. Do not preload the corpus, search automatically for an ordinary task or use the query as a fallback for a missing or failed design method.
 
 Call from the current physical plugin root. For a Chinese request, distill the question into specific English keywords used by the upstream corpus. For example, to choose a chart for refund rate over time:
 

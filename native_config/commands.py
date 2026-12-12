@@ -6,11 +6,12 @@ import hashlib
 import html
 import importlib.util
 import os
-import re
 from pathlib import Path, PurePosixPath
 import secrets
 import stat
 import sys
+
+from product.release_channels import VERSION_SOURCE
 
 from .console.lifecycle import (configuration_identity, open_console, open_local_browser,
                                 public_console_result, runtime_state)
@@ -18,7 +19,7 @@ from .transport import PROTOCOL_VERSION, ROOT, parse_json, service_version, vali
 
 CLI_PROTOCOL = 1
 PRODUCT = "native-agent-config"
-REQUIRED_FILES = {"native_config/VERSION", "native_config/cli.py", "native_config/commands.py",
+REQUIRED_FILES = {VERSION_SOURCE, "native_config/cli.py", "native_config/commands.py",
                   "native_config/server.py", "native_config/service.py", "native_config/preparation.py",
                   "native_config/transport.py", "native_config/console/__init__.py",
                   "native_config/console/lifecycle.py", "native_config/console/browser_sessions.py",
@@ -161,7 +162,7 @@ def _private_launch_file(data_dir, authenticated_url):
 
 
 def execute(action, data_dir, host="codex", project=None, *, home=None, preparation_source=None,
-            no_browser=False, confirm=None):
+            no_browser=False):
     """返回安全回执及退出码：0 正常，1 服务/组件失败，2 参数错误，3 浏览器失败。"""
     component, diagnostics = _component(action)
     result = {"schema_version": 1, "action": action, "state": "error", "code": "invalid_component",
@@ -191,36 +192,20 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
         if project is not None and not Path(project).is_dir():
             result["diagnostics"].append(_diagnostic("project_unavailable", "指定项目目录当前不可用。", "warning"))
         if action == "rebind":
-            if host != "codex" or preparation_source is None or (confirm is not None and
-                    (not isinstance(confirm, str) or not re.fullmatch(r"[0-9a-f]{64}", confirm))):
-                raise ValueError("重绑需要 Codex 来源及有效预览摘要")
+            if host != "codex" or preparation_source is None:
+                raise ValueError("检查受管定义需要 Codex 来源")
             if not supported:
                 result.update(state="error", code="native_preparation_source_unavailable")
                 return result, 1
-            # 此命令只操作受管原生定义，无需启动控制台、浏览器或创建连接记录。
-            from .contracts import ConflictError
             try:
-                summary = service.rebind_builtins(project, confirm)
-            except (OSError, ValueError) as exc:
-                conflict = isinstance(exc, ConflictError)
-                code = "native_rebind_conflict" if conflict else "native_rebind_failed"
+                inspection = service.inspect_builtin_rebind(prepared, project)
+            except (OSError, ValueError):
+                code = "native_role_inventory_unavailable"
                 result.update(state="error", code=code)
-                result["diagnostics"].append(_diagnostic(code, "重绑未完成，请核对实际定义并重新预览。"))
+                result["diagnostics"].append(_diagnostic(code, "无法安全核对所选范围的完整原生角色清单。"))
                 return result, 1
-            # 旧组件的内部检查使用完整消费闭包摘要绑定角色；对外预检统一
-            # 输出可与正式任务池 retained source 对照的精确 sources.json 摘要。
-            # 只有独立读取的来源闭包与实际角色观察一致时才能转换，不猜测来源。
-            inspection = summary.get("inspection")
-            if inspection is not None:
-                if inspection["package_sha256"] != prepared.provenance_sha256:
-                    prepared = capture(service.preparation_source)
-                if prepared is not None and inspection["package_sha256"] == prepared.provenance_sha256:
-                    inspection["package_sha256"] = prepared.package_sha256
-                else:
-                    summary.pop("inspection")
-                    result["diagnostics"].append(_diagnostic("native_role_inventory_unavailable",
-                        "候选来源在重绑观察期间变化；角色诊断不可用，请重新预览。", "warning"))
-            result.update(state=summary["status"], code="native_rebind_" + summary["status"], native_rebind=summary)
+            result.update(state="checked", code="native_rebind_checked",
+                          native_rebind={"status": "checked", "inspection": inspection})
             return result, 0
         preference_issue = None
         if action == "doctor":
@@ -240,11 +225,7 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 result["diagnostics"].append(preference_issue)
             if host == "codex" and preparation_source is not None and supported:
                 try:
-                    inspection = service.inspect_builtin_rebind(prepared, project)
-                    if inspection["package_sha256"] != prepared.provenance_sha256:
-                        raise ValueError("当前角色来源和检查不一致")
-                    inspection["package_sha256"] = prepared.package_sha256
-                    result["native_role_upgrade"] = inspection
+                    result["native_role_upgrade"] = service.inspect_builtin_rebind(prepared, project)
                 except (OSError, ValueError):
                     result["diagnostics"].append(_diagnostic("native_role_inventory_unavailable",
                         "无法安全核对所选范围的完整原生角色清单。", "warning"))
@@ -254,7 +235,7 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
         return result, 2
     state, connection = runtime_state(data_dir, component["version"], identity, probe=action != "open")
     result.update(state=state, code=state)
-    result["service"]["state"] = "incompatible_service" if state == "older_record" else state
+    result["service"]["state"] = state
     if action != "open":
         if connection is not None:
             result["console_url"] = f"http://127.0.0.1:{connection['port']}/"
@@ -265,7 +246,7 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
             result.update(state="error", code=preference_issue["code"])
             return result, 1
         return result, 0 if state in {"ready", "stopped"} else 1
-    if state not in {"ready", "recorded", "stopped", "unreachable", "older_record"}:
+    if state not in {"ready", "recorded", "stopped", "unreachable"}:
         result["diagnostics"].append(_diagnostic(state, "现有连接记录或服务不兼容；未终止旧服务。"))
         return result, 1
     def prepare_native():
@@ -292,16 +273,10 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
                 "可能已有部分缺失定义被创建，现有定义未被覆盖；本次未启动或复用控制台，也未自动重试。"))
             raise _PreparationFailed() from exc
     try:
-        options = {}
         if host == "codex" and preparation_source is not None:
-            if state == "older_record":
-                # 认领旧记录时先在启动锁和同目录服务锁内核验归属，再允许补齐。
-                # 活动旧实例或校验失败都应在产生原生定义副作用前拒绝。
-                options["before_open"] = prepare_native
-            else:
-                prepare_native()
+            prepare_native()
         opened = open_console(data_dir, host, project, home=home, preparation_source=preparation_source,
-                              open_browser=False, **options)
+                              open_browser=False)
         public = public_console_result(opened)
         result.update(state="ready", code="ready", console_url=public["url"])
         result["service"].update(state="ready", reused=public["reused"],
@@ -313,10 +288,6 @@ def execute(action, data_dir, host="codex", project=None, *, home=None, preparat
         code = getattr(exc, "code", "startup_failed")
         if code not in {"launch_timeout", "startup_failed", "handshake_failed", "service_busy", "incompatible_service", "configuration_conflict"}:
             code = "startup_failed"
-        if state == "older_record" and code == "incompatible_service":
-            result.update(state=code, code=code)
-            result["diagnostics"].append(_diagnostic(code, "现有连接记录或服务不兼容；未终止旧服务。"))
-            return result, 1
         result.update(state="error", code=code)
         result["service"]["state"] = "error"
         result["diagnostics"].append(_diagnostic(code, "控制台启动或复用失败；未终止既有服务。"))

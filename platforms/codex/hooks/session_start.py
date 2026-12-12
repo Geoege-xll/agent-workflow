@@ -74,15 +74,18 @@ def main() -> int:
         session_id, cwd, source = session
         context += (f"Current Codex PM task-pool identity: codex:{session_id}\n"
                     f"Native SessionStart source: {source}. Physical working directory: {json.dumps(str(cwd))}.\n\n")
-    # 这里只准备主会话分支与权限说明，不读取项目内容、账户或历史，也不尝试建立任务。
+    # 只提供分支入口，不从事件拼接 Shell 参数或代替 PM 查池。恢复决策由
+    # 已核验项目、原 PM 的只读视图给出，不能从上下文猜测阶段或重复创建。
     context += (
-        "For a commissioned managed audit or implementation, read "
-        "`platforms/codex/references/pm-integration.md` from that plugin root before intake or native creation. "
+        "On managed resume/compact use verified plugin P, project R and original PM M above.\n"
+        'bash "$P/lib/python_runtime.sh" -B -X utf8 "$P/plugins/source_pack.py" helper --project "$R" '
+        'lib/task_pool_cli.py resume-view --root "$R" --pm-id "$M"\n'
+        "Follow phase, missing and next_action. Keep unknown launches occupied. "
+        'For pending_reporting, use `batch-reports --request-id "$request_id"` with the same R and M.\n'
+        "For role checks or errors use the relevant section of platforms/codex/references/pm-integration.md. "
         "Use the original, current user approval for intake. A native plan handoff prompt alone does not establish approval. "
-        "On resume or compaction, use pool batch-reports for the current request before retrying a user report. "
-        "Managed intake can write request scratch, the task-pool index and receipts in private workflow storage. "
-        "A read-only audit keeps business files read-only. Respect any ban on bookkeeping writes. "
-        "Use normal Codex sandboxing and approval for the exact operation.\n\n"
+        "Intake may write scratch and private workflow storage. Honor bookkeeping restrictions, "
+        "read-only audit scope and normal Codex sandboxing and approval.\n\n"
     )
     context += (root / "main-session-context.md").read_text(encoding="utf-8")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))

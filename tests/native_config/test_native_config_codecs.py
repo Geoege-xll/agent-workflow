@@ -9,8 +9,8 @@ from native_config import activation_codecs, codecs
 
 class NativeCodecsTest(unittest.TestCase):
     def test_activation_toml_preserves_comments_crlf_and_unrelated_plugin_settings(self):
-        plugin = "agent-workflow@agent-workflow-alpha"
-        raw = (b'# retain\r\nmodel="x"\r\n[plugins."agent-workflow@agent-workflow-alpha"]\r\n'
+        plugin = "xy-workflow@xy-workflow-alpha"
+        raw = (b'# retain\r\nmodel="x"\r\n[plugins."xy-workflow@xy-workflow-alpha"]\r\n'
                b'enabled = true # retain explanation\r\nother = "unchanged"\r\n'
                b'[[unrelated]]\r\nname="preserve"\r\n')
         changed = activation_codecs.patch("codex", raw, plugin, "disabled")
@@ -18,13 +18,19 @@ class NativeCodecsTest(unittest.TestCase):
         cleared = activation_codecs.patch("codex", raw, plugin, "inherit")
         self.assertEqual(cleared, raw.replace(b'enabled = true #', b'#'))
         self.assertEqual(activation_codecs.state("codex", cleared, plugin), "inherit")
-        dotted = b'plugins."agent-workflow@agent-workflow-alpha".enabled = true\n'
+        dotted = b'plugins."xy-workflow@xy-workflow-alpha".enabled = true\n'
         self.assertEqual(activation_codecs.patch("codex", dotted, plugin, "disabled"), dotted.replace(b'true', b'false'))
         with self.assertRaises(ValueError):
-            activation_codecs.patch("codex", b'plugins = {"agent-workflow@agent-workflow-alpha"={enabled=true}}\n', plugin, "disabled")
+            activation_codecs.patch("codex", b'plugins = {"xy-workflow@xy-workflow-alpha"={enabled=true}}\n', plugin, "disabled")
+
+    def test_activation_toml_table_header_keeps_brackets_and_hashes_inside_keys_and_comments(self):
+        raw = (b'["other]#key"] # [notes]\r\nvalue = 1\r\n'
+               b'[plugins."xy-workflow@xy-workflow-local"] # [local]\r\nenabled = true\r\n')
+        changed = activation_codecs.patch("codex", raw, "xy-workflow@xy-workflow-local", "disabled")
+        self.assertEqual(changed, raw.replace(b"enabled = true", b"enabled = false"))
 
     def test_activation_json_precise_edit_delete_and_insert_preserve_other_bytes(self):
-        plugin = "agent-workflow@agent-workflow-alpha"
+        plugin = "xy-workflow@xy-workflow-alpha"
         for mapping in ('"other": false, "' + plugin + '": true', '"' + plugin + '": true, "other": false', '"' + plugin + '": true'):
             raw = ('{\r\n "enabledPlugins": {' + mapping + '},\r\n "permissions": {"allow":["Read(a,b)"]}\r\n}\r\n').encode()
             changed = activation_codecs.patch("claude", raw, plugin, "disabled")
@@ -38,7 +44,7 @@ class NativeCodecsTest(unittest.TestCase):
         self.assertIn(b'"extra": {"text": "enabledPlugins:{fake},"}', inserted)
         self.assertEqual(activation_codecs.state("claude", inserted, plugin), "enabled")
         self.assertEqual(activation_codecs.state("claude", None, plugin), "inherit")
-        for raw in (b'{"enabledPlugins": []}', b'{"enabledPlugins":{"agent-workflow@agent-workflow-alpha":"true"}}', b'{"x":1,"x":2}'):
+        for raw in (b'{"enabledPlugins": []}', b'{"enabledPlugins":{"xy-workflow@xy-workflow-alpha":"true"}}', b'{"x":1,"x":2}'):
             with self.assertRaises(ValueError):
                 activation_codecs.patch("claude", raw, plugin, "enabled")
 

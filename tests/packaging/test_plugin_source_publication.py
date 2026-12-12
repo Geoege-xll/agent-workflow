@@ -53,14 +53,17 @@ class PluginSourcePublicationTest(unittest.TestCase):
     def refs(self):
         return self.git("for-each-ref", "--format=%(refname) %(objectname)")
 
-    def make_candidate(self, name, version="3.0.0-alpha.5", payload=b"payload\n", native_version="0.1.0-alpha.2", channel="alpha",
+    def make_candidate(self, name, version="3.0.0-alpha.5", payload=b"payload\n", native_version=None, channel="alpha",
                        component_published=None, native_build_suffix=b"", component_url=None):
         directory = self.root / name
         directory.mkdir()
         identity_body = (ROOT / "product/command_identity.json").read_bytes()
-        native_files = {"BUILD.json": (publisher.json_bytes({"name": "native-agent-config",
-            "version": native_version, "files": {"product/command_identity.json": publisher.digest(identity_body)}})
-            + native_build_suffix, "100644"), "product/command_identity.json": (identity_body, "100644")}
+        native_version = version if native_version is None else native_version
+        native_files = {"product/PLUGIN_VERSION": ((native_version + "\n").encode(), "100644"),
+                        "product/command_identity.json": (identity_body, "100644")}
+        native_files["BUILD.json"] = (publisher.json_bytes({"name": "native-agent-config",
+            "version": native_version, "files": {name: publisher.digest(value[0]) for name, value in native_files.items()}})
+            + native_build_suffix, "100644")
         published = channel == "stable" if component_published is None else component_published
         # 此 URL 仅是临时协议夹具；生产 descriptor 继续由真实下载装配器生成。
         # 夹具先计算真实临时 ZIP 字节，让正式发布门禁核对同一组件摘要。
@@ -84,6 +87,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
 
         for host in publisher.HOSTS:
             files = {"README.md": (payload, "100644"), "lib/python_runtime.sh": (b"#!/bin/sh\n", "100755"),
+                "product/PLUGIN_VERSION": ((version + "\n").encode(), "100644"),
                 "plugins/maintenance/component.json": (descriptor, "100644"),
                 "product/command_identity.json": ((ROOT / "product/command_identity.json").read_bytes(), "100644"),
                 publisher.MANIFEST[host]: (publisher.json_bytes({"name": "xy-workflow", "version": version}), "100644")}
@@ -118,6 +122,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         artifact(native_name, native_files, {"product": "native-config", "kind": "standalone", "version": native_version})
         candidate = {"schema_version": 1, "channel": channel, "status": "BUILD_VERIFIED",
             "source": {"dirty": False, "revision": self.revision, "tree_sha256": "b" * 64},
+            "version_sources": {"workflow": "product/PLUGIN_VERSION", "native-config": "product/PLUGIN_VERSION"},
             "versions": {"workflow": version, "native-config": native_version}, "artifacts": rows,
             "maintenance_component": validate_component_binding(descriptor, directory / native_name, native_version)}
         (directory / "candidate-manifest.json").write_bytes(publisher.json_bytes(candidate))
@@ -192,7 +197,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
 
     def remote_commit(self, host, extra):
         """直接构造测试远端竞争提交，保证发布器实际经历非快进拒绝。"""
-        ref = "refs/heads/plugins-" + host + "-alpha"
+        ref = "refs/heads/xy-workflow-" + host + "-alpha"
         old = self.git("rev-parse", ref)
         files = self.read_fixture_tree(old)
         files.update(extra)
@@ -213,7 +218,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         self.assertEqual(3, len(self.refs().splitlines()))
         self.assertEqual(["create"] * 3, [row["action"] for row in result["branches"]])
         for host in publisher.HOSTS:
-            files = self.read_fixture_tree("plugins-" + host + "-alpha")
+            files = self.read_fixture_tree("xy-workflow-" + host + "-alpha")
             prefix = "" if host == "antigravity" else "plugins/xy-workflow/"
             primary = self.candidate / f"workflow/xy-workflow-{host}-3.0.0-alpha.5.zip"
             for name, value in publisher.archive_files(primary.read_bytes()).items():
@@ -228,14 +233,17 @@ class PluginSourcePublicationTest(unittest.TestCase):
     def test_stable_refs_keep_alpha_history_and_reject_same_version_payload_and_downgrade(self):
         # 真实 bare 远端先保留已发布 alpha，再通过同一发布器产生独立 stable 引用。
         self.publish(apply=True)
+        # 旧分支即使已有不受当前版本合同管理的内容，也不应被读取、更新或删除。
+        old_ref = "refs/heads/plugins-codex-stable"
+        self.git("update-ref", old_ref, self.git("rev-parse", "refs/heads/xy-workflow-codex-alpha"))
         alpha_refs = self.refs()
-        stable = self.make_candidate("stable", "3.0.1", native_version="0.1.1", channel="stable")
+        stable = self.make_candidate("stable", "3.0.1", channel="stable")
         result = self.publish(stable, channel="stable", apply=True)
-        self.assertEqual(6, len(self.refs().splitlines()))
+        self.assertEqual(7, len(self.refs().splitlines()))
         for line in alpha_refs.splitlines():
             self.assertIn(line, self.refs().splitlines())
         for row in result["branches"]:
-            self.assertTrue(row["ref"].endswith("-stable"))
+            self.assertEqual("refs/heads/xy-workflow-" + row["host"] + "-stable", row["ref"])
             files = self.read_fixture_tree(row["ref"])
             record = json.loads(files["distribution.json"][0])
             self.assertEqual(("stable", "3.0.1"), (record["channel"], record["version"]))
@@ -244,10 +252,10 @@ class PluginSourcePublicationTest(unittest.TestCase):
         before = self.refs()
         self.assertEqual(["unchanged"] * 3,
                          [row["action"] for row in self.publish(stable, channel="stable", apply=True)["branches"]])
-        altered = self.make_candidate("stable-altered", "3.0.1", b"changed", "0.1.1", "stable")
+        altered = self.make_candidate("stable-altered", "3.0.1", b"changed", channel="stable")
         with self.assertRaisesRegex(ValueError, "同一版本"):
             self.publish(altered, channel="stable", apply=True)
-        older = self.make_candidate("stable-older", "3.0.0", native_version="0.1.1", channel="stable")
+        older = self.make_candidate("stable-older", "3.0.0", channel="stable")
         with self.assertRaisesRegex(ValueError, "向前递增"):
             self.publish(older, channel="stable", apply=True)
         with self.assertRaises(ValueError):
@@ -257,28 +265,28 @@ class PluginSourcePublicationTest(unittest.TestCase):
         self.assertEqual(before, self.refs())
 
     def test_workflow_upgrade_cannot_downgrade_or_rebind_same_native_version(self):
-        stable = self.make_candidate("stable", "3.0.1", native_version="0.1.1", channel="stable")
+        stable = self.make_candidate("stable", "3.0.1", channel="stable")
         self.publish(stable, channel="stable", apply=True)
         before = self.refs()
         older = self.make_candidate("older-component", "3.0.2", native_version="0.1.0", channel="stable")
-        with self.assertRaisesRegex(ValueError, "组件版本必须向前"):
+        with self.assertRaisesRegex(ValueError, "同一版本"):
             self.publish(older, channel="stable", apply=True)
         # 仅改变合法 BUILD JSON 空白，让内部闭包、descriptor 与 ZIP 摘要都一致；
-        # 失败必须来自跨工作流同版组件改绑，不能只证明普通哈希损坏能被拒绝。
-        altered = self.make_candidate("rebound-component", "3.0.2", native_version="0.1.1", channel="stable",
+        # 失败必须来自同版组件改绑，不能只证明普通哈希损坏能被拒绝。
+        altered = self.make_candidate("rebound-component", "3.0.1", channel="stable",
                                       native_build_suffix=b"\n")
-        with self.assertRaisesRegex(ValueError, "同一组件版本"):
+        with self.assertRaisesRegex(ValueError, "同一版本"):
             self.publish(altered, channel="stable", apply=True)
         self.assertEqual(before, self.refs())
 
     def test_stable_unpublished_candidate_cannot_become_git_install_source(self):
-        unpublished = self.make_candidate("unpublished-stable", "3.0.1", native_version="0.1.1", channel="stable",
+        unpublished = self.make_candidate("unpublished-stable", "3.0.1", channel="stable",
                                           component_published=False)
         with self.assertRaisesRegex(ValueError, "必须先发布并固定验证原生组件"):
             self.publish(unpublished, channel="stable", apply=True)
         self.assertEqual("", self.refs())
-        foreign = self.make_candidate("foreign-published", "3.0.1", native_version="0.1.1", channel="stable",
-                                      component_url="https://example.com/native-agent-config-0.1.1.zip")
+        foreign = self.make_candidate("foreign-published", "3.0.1", channel="stable",
+                                      component_url="https://example.com/native-agent-config-3.0.1.zip")
         with self.assertRaisesRegex(ValueError, "固定发行来源无效"):
             self.publish(foreign, channel="stable", apply=True)
         self.assertEqual("", self.refs())
@@ -287,6 +295,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         path = self.candidate / "candidate-manifest.json"
         original = path.read_bytes()
         for change in (lambda item: item.update(channel="stable"),
+                       lambda item: item["version_sources"].update({"native-config": "native_config/VERSION"}),
                        lambda item: item["versions"].update(workflow="3.0.1"),
                        lambda item: item["versions"].update(**{"native-config": "0.1.0-beta.1"})):
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -324,10 +333,10 @@ class PluginSourcePublicationTest(unittest.TestCase):
         # 先创建缺少受管标记的真实同名远程分支。
         tree = publisher.git(self.remote, "mktree", input=b"").decode().strip()
         commit = self.git("commit-tree", tree, "-m", "User branch")
-        self.git("update-ref", "refs/heads/plugins-codex-alpha", commit)
+        self.git("update-ref", "refs/heads/xy-workflow-codex-alpha", commit)
         with self.assertRaisesRegex(ValueError, "标记"):
             self.publish(apply=True)
-        self.git("update-ref", "-d", "refs/heads/plugins-codex-alpha")
+        self.git("update-ref", "-d", "refs/heads/xy-workflow-codex-alpha")
         self.publish(apply=True)
         self.remote_commit("claude", {"user.txt": (b"user data", "100644")})
         before = self.refs()
@@ -446,7 +455,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/publish-plugins.yml").read_text(encoding="utf-8")
         publish_job = workflow.split("\n  publish:\n", 1)[1]
         script = textwrap.dedent(publish_job.split("\n        run: |\n", 1)[1].split("\n      - ", 1)[0])
-        candidate = self.make_candidate("stable", version="3.0.1", native_version="0.1.1", channel="stable")
+        candidate = self.make_candidate("stable", version="3.0.1", channel="stable")
         artifact = self.root / "candidate.zip"
         with zipfile.ZipFile(artifact, "w") as archive:
             for path in sorted(candidate.rglob("*")):
@@ -477,7 +486,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         runner.mkdir()
         summary = runner / "summary.md"
         summary.write_text("Existing evidence\n", encoding="utf-8")
-        final_zip_name = "native-agent-config-0.1.1.zip"
+        final_zip_name = "native-agent-config-3.0.1.zip"
         final_zip = runner / final_zip_name
         final_zip_bytes = (candidate / "native" / final_zip_name).read_bytes()
         final_zip.write_bytes(final_zip_bytes)
@@ -507,7 +516,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
         ):
             with self.subTest(scenario=scenario):
                 if scenario == "atomic rejection":
-                    hook.write_text('#!/bin/sh\nif [ "$1" = refs/heads/plugins-claude-stable ]; then\n'
+                    hook.write_text('#!/bin/sh\nif [ "$1" = refs/heads/xy-workflow-claude-stable ]; then\n'
                                     '  echo "fixture rejected Claude" >&2\n  exit 1\nfi\n', encoding="utf-8")
                     hook.chmod(0o755)
                 else:
@@ -544,7 +553,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
 
     def test_atomic_server_rejection_leaves_all_three_refs_absent(self):
         hook = self.remote / "hooks/update"
-        hook.write_text('#!/bin/sh\n[ "$1" != "refs/heads/plugins-claude-alpha" ]\n')
+        hook.write_text('#!/bin/sh\n[ "$1" != "refs/heads/xy-workflow-claude-alpha" ]\n')
         hook.chmod(0o755)
         # 本地传输服务端需独立指定 Hook 路径；发布器禁用的是临时客户端 Hook。
         subprocess.run(["git", "-C", str(self.remote), "config", "core.hooksPath", str(self.remote / "hooks")], check=True)

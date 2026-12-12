@@ -547,7 +547,8 @@ class TaskGraphInitTest(unittest.TestCase):
         for field, value in (("state", "BUILD_VERIFIED"), ("state", "DECLARED"), ("request_id", "other"),
                              ("agent_ref", {"host": "codex", "agent_id": "fixture-agent"}),
                              ("qa_scope", "request"), ("controlled_document_access", {}),
-                             ("execution_workspace", {}), ("role", []), ("owned_paths", ["../private"]),
+                             ("execution_workspace", {}), ("role", []), ("owned_paths", None),
+                             ("owned_paths", ["../private"]),
                              ("verification_commands", []), ("gates", ["auto_approved"])):
             source = decisions()
             source["tasks"][0][field] = value

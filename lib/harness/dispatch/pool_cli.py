@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from lib.harness.dispatch import task_pool
+from lib.harness.dispatch import task_delivery, task_pool
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import HOSTS, validate_reference
 from lib.harness.dispatch.admission_cli import _project_directory
@@ -49,6 +49,25 @@ def _result_args(parser, fields, *, capacity=False):
     parser.add_argument("--agy-inbox", help="current native-inbox:<bound-child>/<step>")
     if capacity:
         _capacity_args(parser)
+
+
+def _settlement_args(parser):
+    parser.add_argument("--request-id", required=True)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--record", help="registered locator only, for ambiguous tasks. Never hash this file")
+    parser.add_argument("--agent-id", help="original bound native child ID")
+    parser.add_argument("--expect-sha256", help="pool-resolved current record_sha256 already included in submit_args")
+    parser.add_argument("--export-receipt", help="saved task --output receipt for the accepted delivery")
+    parser.add_argument("--task-pack", help="absolute path of the actually delivered original pack")
+    parser.add_argument("--task-pack-sha256", help="accepted byte SHA from that delivery")
+    parser.add_argument("--completion", help="absolute native terminal event or result file")
+    parser.add_argument("--result", action="append", default=[], help="absolute current result file, repeatable")
+    parser.add_argument("--check", nargs=2, action="append", default=[], metavar=("EXIT", "LOG"),
+                        help="actual exit and absolute log, once per declared command in order")
+    parser.add_argument("--retire", action="store_true", help="also mark logical non-reuse")
+    parser.add_argument("--confirm-sha256", help="original PM accepts this exact preview after native and result review")
+    parser.add_argument("--accept-preview", action="store_true",
+                        help="accept the complete reviewed preview on stdin, rechecking every original and CAS")
 
 
 def _capacity_args(parser, *, required=False):
@@ -146,23 +165,36 @@ def _observe_claude_hook() -> int:
     try:
         if packaged_host(plugin, expected="claude",
                          resources=("hooks/hooks.json", "lib/task_pool_cli.py", "lib/harness/dispatch/pool_cli.py",
+                                    "lib/harness/dispatch/task_pool.py", "lib/harness/dispatch/qa_checkpoint.py",
                                     "lib/harness/settlement/closeout.py")) != "claude":
             return 0
         limit = 4 * 1024 * 1024
         raw = sys.stdin.buffer.read(limit + 1)
         if len(raw) <= limit:
-            pending = task_pool.observe_claude(records.decode(raw), project_dir=os.environ.get("CLAUDE_PROJECT_DIR"))
+            event = records.decode(raw)
+            project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+            pending = task_pool.observe_claude(event, project_dir=project_dir)
+            try:
+                context = task_pool.claude_qa_reminder(event, project_dir=project_dir)
+            except (OSError, ValueError, KeyError, TypeError):
+                # 后台结果已登记本次提醒。独立 QA 视图暂不可读时，仍须交付已去重的结果。
+                if not pending:
+                    raise
+                context = ""
             if pending:
-                context = (
+                # 保留现有后台结果及尾部 JSON，收尾提示只补充在前面，不触发下一轮 Stop。
+                context = (context + "\n" if context else "") + (
                     "Quiet PM follow-up for the current Claude session. Verify and record the results for these exact "
                     "registered background runs using the current native result, original task pack, scope and revision. "
                     "Read claude-observation once for each listed run and retain its narrow evidence references. "
-                    "Use the existing settlement or Writer/QA handoff checks as applicable, under normal permissions. "
+                    "For read_only/evidence use pool settle-result --request-id REQUEST --task-id TASK. "
+                    "Review the actual completion and result before submitting. Keep Writer/QA handoff checks separate. "
                     "If actual result evidence is unavailable, leave the task pending and continue normally. "
                     "Keep this internal; include routine results in your regular final summary and contact the user "
                     "during work only for a real blocker or a finding that needs immediate intervention. "
                     "Current run identities: " + json.dumps(pending, ensure_ascii=True, sort_keys=True)
                 )
+            if context:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": context}}))
     except BlockingIOError:
         # Claude 的非阻断错误保留现场诊断；没有观察凭据时继续延期。
@@ -184,6 +216,16 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--root", required=True, help="当前项目的绝对物理根")
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
+    for action, description in (("task-ack", "原 PM 依据实际原生观察，确认本次修订包已被原实例接受"),
+                                ("task-read", "原绑定实例凭 stdin 中的凭据读取本次任务包"),
+                                ("task-refresh", "原 PM 凭 stdin 中的上次凭据重新交付同一绑定")):
+        delivery = sub.add_parser(action, parents=[common], help=description)
+        delivery.add_argument("--agent-id", required=True)
+        delivery.add_argument("--request-id", required=action != "task-read")
+        delivery.add_argument("--task-id", required=action != "task-read")
+        if action == "task-ack":
+            delivery.add_argument("--revision", required=True, type=int)
+            delivery.add_argument("--ack-source", required=True)
     codex = sub.add_parser("codex-role-preflight", parents=[common], help="领取前比对已观察到的 Codex 角色定义")
     codex.add_argument("--role", choices=sorted(ROLE_SKILLS), required=True)
     codex.add_argument("--definition", type=Path, required=True)
@@ -204,6 +246,13 @@ def main(argv: list[str] | None = None) -> int:
     claim.add_argument("--task-id", required=True)
     claim.add_argument("--register", action="store_true", help="首次派发时先登记该权威原件，再按完整池领取")
     claim.add_argument("--title", help="首次登记或显式扩员时的可读标题，须与 --register 同用")
+    preparation = claim.add_mutually_exclusive_group()
+    preparation.add_argument("--prepare-only", action="store_true", help="仅准备本次领取，尚不发放原生创建参数")
+    preparation.add_argument("--preparation-id", help="按原版本发放指定准备")
+    cancel = sub.add_parser("cancel-preparation", parents=[common], help="取消尚未发放的指定准备")
+    _target_args(cancel)
+    cancel.add_argument("--expect-sha256", required=True)
+    cancel.add_argument("--preparation-id", required=True)
     prepare = sub.add_parser("prepare-writer", parents=[common], help="准备选定的 Codex 或 Claude Writer 首次原生派发")
     _target_args(prepare)
     prepare.add_argument("--expect-sha256", required=True, help="已观察的原件 SHA；恢复时用原领取的 previous_sha256")
@@ -236,10 +285,10 @@ def main(argv: list[str] | None = None) -> int:
     intake.add_argument("--expect-sha256", required=True)
     intake.add_argument("--message", required=True, help="PM 核对的原生消息引用，不以消息正文推断授权")
     intake.add_argument("--disposition", required=True, choices=("register", "revise", "status"))
-    release = sub.add_parser("release", parents=[common], help="保留未知占用，或按原回执核销适用的历史或 AGY 领取")
+    release = sub.add_parser("release", parents=[common], help="保留创建结果未知的占用，或按 AGY 原回执核销未创建的领取。Codex 和 Claude 的未创建核销须走 host-event creation")
     release.add_argument("--receipt", type=Path, required=True)
     release.add_argument("--outcome", choices=["definitely_not_created", "unknown"], required=True)
-    bind = sub.add_parser("bind", parents=[common], help="读回已绑定身份，或按原回执处理适用的历史或 AGY 绑定")
+    bind = sub.add_parser("bind", parents=[common], help="读回已绑定身份，或按 AGY 原回执和创建证据绑定")
     bind.add_argument("--receipt", type=Path, required=True)
     bind.add_argument("--host", choices=HOSTS, required=True)
     bind.add_argument("--agent-id", required=True)
@@ -263,11 +312,19 @@ def main(argv: list[str] | None = None) -> int:
     _result_args(writer_qa, WRITER_EVIDENCE, capacity=True)
     settle_qa = sub.add_parser("settle-qa-result", parents=[common], help="Publish the current native Review result")
     _result_args(settle_qa, ("task-pack", "handoff"))
+    _settlement_args(sub.add_parser(
+        "settle-result", parents=[common], help="Preview or confirm one registered read_only/evidence result",
+        description="Start with the request and task IDs. Read-only until the original PM verifies actual native "
+                    "completion, current accepted pack and result, then passes the preview's submit_args unchanged. "
+                    "Use writer-to-qa or settle-qa-result for implementation and independent QA."))
     event = sub.add_parser("host-event", help="Observe or recover one current native creation, Writer or QA result")
     event_common = argparse.ArgumentParser(add_help=False, parents=[common])
     event_common.add_argument("--known-fingerprint", help="last complete observation of this exact decision")
     event_sub = event.add_subparsers(dest="event", required=True)
-    creation = event_sub.add_parser("creation", parents=[event_common])
+    creation = event_sub.add_parser("creation", parents=[event_common], description=(
+        "Codex/Claude binding with the original native log and call ID: exit 0 only for the current child's "
+        "first delivery credential on stdout. On stderr, exit 3 to recheck the same call or 2 to stop and "
+        "inspect next_action. Preparation, read-only status, release and terminal review remain separate."))
     _target_args(creation)
     creation.add_argument("--claim-sha256", required=True, help="original claim previous_sha256")
     creation.add_argument("--native-parent-log", type=Path, help="original parent rollout or transcript in the native store")
@@ -333,7 +390,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         root = _project_directory(args.root)
-        if args.command == "codex-role-preflight":
+        if args.command in {"task-read", "task-refresh"}:
+            deliver = task_delivery.read_task if args.command == "task-read" else task_delivery.refresh
+            result = deliver(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
+                             sys.stdin.readline(128).strip(), installed=packaged_host())
+        elif args.command == "task-ack":
+            result = task_delivery.acknowledge(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
+                                              sys.stdin.readline(128).strip(), args.revision, args.ack_source,
+                                              installed=packaged_host())
+        elif args.command == "codex-role-preflight":
             from lib.harness.dispatch.host_events import codex_role_preflight
 
             result = codex_role_preflight(root, args.pm_id, args.role, args.definition)
@@ -373,6 +438,8 @@ def main(argv: list[str] | None = None) -> int:
                                         message=args.message, intake_target=_target(args) if args.message is not None else None)
         elif args.command == "archive":
             result = task_pool.archive(root, args.pm_id, args.record, args.expect_sha256)
+        elif args.command == "cancel-preparation":
+            result = task_pool.cancel_preparation(root, args.pm_id, _target(args), args.expect_sha256, args.preparation_id)
         elif args.command == "claim":
             policy = dispatch_policy(args.pm_id)
             target = {"record": args.record, "request_id": args.request_id, "task_id": args.task_id}
@@ -384,20 +451,38 @@ def main(argv: list[str] | None = None) -> int:
                 task_pool.register(root, args.pm_id, args.record, args.expect_sha256, args.title,
                                    dispatch_target=target, policy=policy)
             result = task_pool.operate(root, args.pm_id, "claim", _capacity(args), target=target,
-                                       expected=args.expect_sha256, policy=policy)
+                                       expected=args.expect_sha256, policy=policy, prepare_only=args.prepare_only,
+                                       preparation_id=args.preparation_id)
         elif args.command == "writer-to-qa":
             from lib.harness.dispatch.writer_to_qa import advance
 
             result = advance(root, args.pm_id, _target(args), args.expect_sha256,
                              **_result_evidence(args, WRITER_EVIDENCE), capacity=_capacity(args),
                              installed=packaged_host())
+        elif args.command == "settle-result":
+            from lib.harness.settlement.result_entry import settle, reviewed_arguments
+
+            if args.accept_preview:
+                if (any(value is not None for value in (args.expect_sha256, args.confirm_sha256, args.export_receipt,
+                        args.record, args.agent_id, args.task_pack, args.task_pack_sha256, args.completion))
+                        or args.result or args.check or args.retire):
+                    raise TaskGraphError("--accept-preview takes only project, PM, request and task IDs")
+                reviewed_arguments(args, sys.stdin.read(4 * 1024 * 1024 + 1))
+            result = settle(root, args.pm_id, args.request_id, args.task_id, record=args.record,
+                            agent_id=args.agent_id, expected=args.expect_sha256, receipt=args.export_receipt,
+                            task_pack=args.task_pack, pack_sha=args.task_pack_sha256, completion=args.completion,
+                            results=args.result, checks=args.check, retire=args.retire,
+                            confirm=args.confirm_sha256, installed=packaged_host(), reviewed=getattr(args, "reviewed", None))
+            if result["status"] == "blocked":
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), file=sys.stderr)
+                return 2
         elif args.command == "settle-qa-result":
             from lib.harness.dispatch.qa_settlement import settle
 
             result = settle(root, args.pm_id, _target(args), args.expect_sha256,
                             **_result_evidence(args, QA_EVIDENCE), installed=packaged_host())
         elif args.command == "host-event":
-            from lib.harness.dispatch.host_events import observe
+            from lib.harness.dispatch.host_events import binding_attempt, observe
 
             if args.event == "creation":
                 options = dict(claim_sha256=args.claim_sha256, agent_id=args.agent_id,
@@ -414,8 +499,18 @@ def main(argv: list[str] | None = None) -> int:
                 options = {"expected": args.expect_sha256, **_result_evidence(args, fields)}
                 if args.event == "writer":
                     options["capacity"] = _capacity(args)
+            installed = packaged_host()
             result = observe(root, args.pm_id, _target(args), args.event, **options,
-                             known_fingerprint=args.known_fingerprint, installed=packaged_host())
+                             known_fingerprint=args.known_fingerprint, installed=installed)
+            if binding_attempt(args.pm_id, args.event, options):
+                result = task_delivery.issue_bound(root, args.pm_id, result, installed=installed)
+                # bound 只说明持久绑定存在。首签已发、签发失败或仍待原生证据时，均不能让
+                # shell 成功链继续。已证明未创建需走显式释放，不能作为原调用等待来重试。
+                if result["status"] != "bound" or not result.get("delivery_credential"):
+                    retryable = result["next_action"] in {"verify_original_native_call", "retry_host_event"}
+                    print(json.dumps({**result, "retryable": retryable}, ensure_ascii=False,
+                                     sort_keys=True, separators=(",", ":")), file=sys.stderr)
+                    return 3 if retryable else 2
         elif args.command in {"handoff", "complete-writer", "agy-dispatch"}:
             if packaged_host() != "antigravity":
                 raise TaskGraphError("this operation requires the Antigravity plugin package")
@@ -498,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt = records.decode(records.read_record(args.receipt))
             result = task_pool.bind(root, args.pm_id, receipt, {"host": args.host, "agent_id": args.agent_id},
                                     policy=dispatch_policy(args.pm_id, reference_host=args.host))
+            result = task_delivery.issue_bound(root, args.pm_id, result, installed=packaged_host())
         else:
             receipt = records.decode(records.read_record(args.receipt))
             result = task_pool.operate(root, args.pm_id, "release", _capacity(args), receipt=receipt,
@@ -505,7 +601,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    compact_success = (args.command in ("resume-view", "host-event", "prepare-writer") or
+    compact_success = (args.command in ("resume-view", "host-event", "prepare-writer", "settle-result",
+                                        "task-read", "task-refresh") or
                        (args.command in ("view", "status") and args.display == "concise"
                         and result["status"] in ("observed", "unchanged")))
     separators = (",", ":") if compact_success else None

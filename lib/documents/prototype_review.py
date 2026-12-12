@@ -20,9 +20,10 @@ import stat
 import uuid
 from urllib.parse import unquote, urlsplit
 
+from product.release_channels import VERSION_SOURCE, version_from_bytes
 from lib.documents.safe_documents import digest, normalized_relative, snapshot
 from lib.documents import validate_prototype_workspace as workspace
-from lib.documents.prototype_targets import (check_context, capture_targets,
+from lib.documents.prototype_targets import (check_archive_context, check_context, capture_targets,
     FeedbackError, _identifier, _relative, _requirements, MAX_PAGES,
     json_bytes, review_id)
 # 文件交付入口沿用这里的 validate_docs 导出；评审使用额外要求唯一 docs 节的显式入口。
@@ -68,7 +69,7 @@ def _payload(version: bytes, files: dict[str, bytes], *, format_version: int = 4
 
 def capture_tool(*, format_version: int = 4) -> tuple[dict, dict[str, bytes]]:
     """只读取当前物理代码根中的固定白名单，不接受项目或 CLI 指定工具根。"""
-    version_path = TOOL_ROOT / "product/PLUGIN_VERSION"
+    version_path = TOOL_ROOT / VERSION_SOURCE
     captures = {version_path: snapshot(version_path)}
     assets = {}
     if format_version not in {4, 5}: raise ValueError("工具捕获仅支持格式4或5")
@@ -77,9 +78,7 @@ def capture_tool(*, format_version: int = 4) -> tuple[dict, dict[str, bytes]]:
         captures[path] = snapshot(path)
         assets[name] = captures[path][0]
     version_raw = captures[version_path][0]
-    version = version_raw.decode("utf-8").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}", version):
-        raise ValueError("插件工具版本无效")
+    version = version_from_bytes(version_raw)
     for path, expected in captures.items():
         if snapshot(path) != expected:
             raise ValueError("工具载荷在读取期间变化")
@@ -154,18 +153,12 @@ def navigation_data(index: bytes | None, pages: list[dict], files: dict[str, byt
 
 def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
                     pages: list[str] | None, *, tool: dict, format_version: int = 4,
-                    navigation_source: str = "legacy_index", context_version: int | None = None,
-                    registered_context: dict | None = None, data_dir=None) -> tuple[dict, dict, dict, list]:
+                    navigation_source: str = "offline_index", data_dir=None) -> tuple[dict, dict, dict, list]:
     """无条件确认项目画像与来源，再复用原校验器；导航缺失不能跳过这些边界。"""
     if type(format_version) is not int or format_version != 4:
         raise FeedbackError("来源捕获仅支持当前离线4或活动5")
-    if navigation_source not in ("legacy_index", "registered_pages"):
+    if navigation_source not in ("offline_index", "registered_pages"):
         raise FeedbackError("导航来源须为离线索引或活动源登记页")
-    # 当前离线4和活动5已登记的紧凑上下文3仍按其原版身份重读。
-    if context_version is None:
-        context_version = 4
-    if type(context_version) is not int or context_version not in (3, 4):
-        raise FeedbackError("来源捕获格式与上下文版本不匹配")
     project = Path(root)
     if not project.is_absolute() or ".." in project.parts or "\\" in str(project):
         raise FeedbackError("项目根必须是无父跳转的实际绝对目录")
@@ -235,39 +228,31 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
     # 离线4保留业务索引字节、标签、分组及读取竞态的原合同。
     # live必须显式选择登记页：完全不读取可选旧index，防止已退役工具壳的新增/
     # 改字让业务原稿不变的评审失效，也不能从旧壳重新引入过期目录标签或分组。
-    index_snapshot = snapshot(index_path, required=False) if navigation_source == "legacy_index" else None
+    index_snapshot = snapshot(index_path, required=False) if navigation_source == "offline_index" else None
     index_body = index_snapshot[0] if index_snapshot is not None else None
     registered_navigation = (navigation_data(None, evidence["pages"], evidence["files"])
                              if navigation_source == "registered_pages" else None)
-    navigation_digest = (digest(index_body or b"") if navigation_source == "legacy_index"
+    navigation_digest = (digest(index_body or b"") if navigation_source == "offline_index"
                          else digest(json_bytes(registered_navigation)))
     plan_sha256 = digest(plan_body)
-    # 只有私有目录中已验证的同原稿登记才能识别历史目录。即使仅修改当前段之外的
-    # 文字，完整字节摘要仍变化，旧意见不能凭相同的需求 ID 重绑至编辑后的来源。
-    registered_requirements = (
-        registered_context["requirements"] if context_version == 4 and registered_context is not None
-        and registered_context["plan_sha256"] == plan_sha256 else None
-    )
-    context = {"schema_version": context_version, "request_id": request_id, "adapter": adapter, "prototype_root": prototype,
+    context = {"schema_version": 4, "request_id": request_id, "adapter": adapter, "prototype_root": prototype,
                "plan_source": plan, "plan_sha256": plan_sha256,
-               "requirements": _requirements(plan_body, context_version=context_version,
-                                             registered_requirements=registered_requirements),
+               "requirements": _requirements(plan_body),
                "pages": evidence["pages"], "project_id": project_id(project),
                "adapter_sha256": digest(adapter_body), "navigation_sha256": navigation_digest,
                "tool": copy.deepcopy(tool)}
     source_kind = "live" if navigation_source == "registered_pages" else "offline"
-    if context_version == 4:
-        context["source_kind"] = source_kind
+    context["source_kind"] = source_kind
     context["review_id"] = review_id(context)
     check_context(context, compact_source=source_kind)
     # adapter/Markdown/节点元数据均由 snapshot 末尾复查，防止绑定检查与结果之间被替换。
     for path in tuple(captures):
         capture(path)
-    if navigation_source == "legacy_index" and snapshot(index_path, required=False) != index_snapshot:
+    if navigation_source == "offline_index" and snapshot(index_path, required=False) != index_snapshot:
         raise FeedbackError("旧索引在评审捕获期间发生变化")
     files = dict(evidence["files"])
     files[plan] = plan_body
-    navigation = navigation_data(index_body, evidence["pages"], files) if navigation_source == "legacy_index" else registered_navigation
+    navigation = navigation_data(index_body, evidence["pages"], files) if navigation_source == "offline_index" else registered_navigation
     return context, metadata, files, navigation
 
 
@@ -497,7 +482,10 @@ def _check_bundle(request_fd: int, context: dict, *, expected: dict[str, bytes] 
                 or manifest["context"] != context or not isinstance(manifest["files"], list)
                 or not 1 <= len(manifest["files"]) < MAX_BUNDLE_FILES):
             raise ValueError("评审包清单不匹配")
-        check_context(manifest["context"], compact_source="offline" if manifest["schema_version"] == 4 else None)
+        if archive:
+            check_archive_context(manifest["context"], manifest["schema_version"])
+        else:
+            check_context(manifest["context"], compact_source="offline")
         files = {}
         for entry in manifest["files"]:
             if (not isinstance(entry, dict) or set(entry) != {"path", "size", "sha256"}
@@ -634,7 +622,7 @@ def inspect_archive(*, data_dir, project_id: str, request_id: str, review_id: st
         version = manifest["schema_version"]
         if type(version) is not int or version not in (2, 3, 4):
             raise FeedbackError("归档检查仅支持离线包2、3或4")
-        context = check_context(manifest["context"], compact_source="offline" if version == 4 else None)
+        context = check_archive_context(manifest["context"], version)
         if any(context[key] != value for key, value in identity.items()):
             raise FeedbackError("归档评审与指定项目、请求或修订身份不匹配")
         verified = _check_bundle(request_fd, context, archive=True)

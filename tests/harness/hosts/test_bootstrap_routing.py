@@ -43,7 +43,7 @@ class PluginRoutingTest(unittest.TestCase):
         section = next(body for heading, body in zip(sections[1::2], sections[2::2])
                        if heading.casefold().replace(" ", "-") == link.group(2))
         for field in ("claude plugin marketplace list --json", "https://github.com/Geoege-xll/agent-workflow.git",
-                      "plugins-claude-stable", "claude plugin list --json", "xy-workflow@xy-workflow",
+                      "xy-workflow-claude-stable", "claude plugin list --json", "xy-workflow@xy-workflow",
                       "installPath", "version", "--plugin-dir"):
             self.assertIn(field, section)
 

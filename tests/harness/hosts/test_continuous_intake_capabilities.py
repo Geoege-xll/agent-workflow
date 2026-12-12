@@ -14,6 +14,7 @@ from unittest.mock import patch
 from lib.harness.task_graph.records import digest
 from lib.hosts.capabilities import diagnose
 from tests.harness.dispatch.test_dispatch_admission import plugin_fixture, plugin_helper
+from tests.harness.dispatch.test_host_events import codex_startup_fixture
 from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
 from tests.harness.task_graph.test_task_graph_records import graph
 
@@ -85,7 +86,7 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         self.assertEqual(5, len(selected["continuous_intake"]["runtime_checks"]))
         self.assertEqual([], list(self.home.iterdir()))
 
-    def test_codex_hook_reconciles_current_bound_results_with_trusted_history_present(self):
+    def test_codex_hook_reconciles_current_bound_results_and_rejects_stale_standards(self):
         """从打包后的官方 Hook 命令验证回收入口。事件和子线程编号均为明确的夹具。"""
         installed = plugin_fixture(self.home)
         project = self.home / "current project"
@@ -98,7 +99,7 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         session = "01a22506-2713-7550-bc68-97093b6550ed"
         pm_id = f"codex:{session}"
         capacity = ["--configured-subagents", "2", "--configured-writers", "1", "--host-available-subagents", "2"]
-        tool = plugin_helper(installed, project, "lib/task_pool_cli.py")
+        tool = plugin_helper(installed, project, "lib/task_pool_cli.py", native_home=self.home)
 
         def run(command, payload=None, *, environment=env):
             result = subprocess.run(command, cwd=project, env=environment, text=True, capture_output=True, timeout=30,
@@ -122,9 +123,37 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
             self.assertEqual("registered", pool("register", *record)["status"])
             receipt = pool("claim", *record, "--request-id", request_id, "--task-id", task["id"], *capacity)
             self.assertEqual("claimed", receipt["status"])
-            receipt_path = self.home / f"{request_id}-claim.json"
-            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
-            return path, receipt_path
+            return path, receipt
+
+        def bind(receipt):
+            # 同一 PM 的两个领取使用不同的原生名、调用和子启动回执，保留当前包的身份核验。
+            target = receipt["target"]
+            creation = [*tool, "host-event", "creation", "--root", str(project), "--pm-id", pm_id,
+                        "--record", target["record"], "--request-id", target["request_id"],
+                        "--task-id", target["task_id"], "--claim-sha256", receipt["previous_sha256"]]
+            waiting = run(creation)
+            self.assertEqual("waiting", waiting["status"], waiting)
+            args = {**waiting["native_arguments"], "task_name": waiting["fallback_task_name"]}
+            child = "/root/" + args["task_name"]
+            call_id = "call_" + waiting["dispatch_marker"]
+            folder = self.home / ".codex/sessions/2026/12/05"
+            parent = folder / f"rollout-2026-12-05T13-00-00-{session}.jsonl"
+            _, activity = codex_startup_fixture(folder, owner=session, workspace=project, agent=child,
+                acknowledgment=waiting["startup_acknowledgment"], role=args["agent_type"], call_id=call_id)
+            rows = [{"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                     "name": "spawn_agent", "call_id": call_id, "arguments": json.dumps(args)}}, activity,
+                    {"type": "response_item", "payload": {"type": "function_call_output", "call_id": call_id,
+                     "output": json.dumps({"task_name": child})}}]
+            if not parent.exists():
+                rows.insert(0, {"type": "session_meta", "payload": {"id": session, "cwd": str(project)}})
+            with parent.open("a", encoding="utf-8") as stream:
+                stream.writelines(json.dumps(row) + "\n" for row in rows)
+            binding = run([*creation, "--native-parent-log", str(parent), "--native-call-id", call_id])
+            self.assertEqual("bound", binding["status"], binding)
+            self.assertEqual(target, binding["target"])
+            self.assertEqual({"host": "codex", "agent_id": child}, binding["agent_ref"])
+            self.assertEqual(call_id, binding["native_creation_evidence"]["call_id"])
+            self.assertEqual(digest(Path(target["record"]).read_bytes()), binding["sha256"])
 
         def hook(name, **fields):
             event = {"hook_event_name": name, "session_id": session, "cwd": str(project), **fields}
@@ -133,25 +162,17 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
             return run(["bash", "-c", command], event,
                        environment={**env, "AGENT_WORKFLOW_PLUGIN_ROOT": str(self.home / "other plugin")})
 
-        old, old_receipt = claim("historical-result", "src/historical")
-        self.assertEqual("bound", pool("bind", "--receipt", str(old_receipt), "--host", "codex",
-                                       "--agent-id", "fixture-historical-child")["status"])
-        historical = json.loads(old.read_bytes())
-        freeze_engineering_source(historical, HISTORICAL_ENGINEERING_SHA)
-        old.write_text(json.dumps(historical), encoding="utf-8")
-        historical_bytes = old.read_bytes()
         current, current_receipt = claim("current-result", "src/current")
         stop = {"turn_id": "fixture-turn", "stop_hook_active": False,
                 "last_assistant_message": "Implement the plan. Work and report are complete."}
-        self.assertEqual({}, hook("Stop", **stop))  # 可信旧原件及当前未绑定领取均不触发结算提醒。
+        self.assertEqual({}, hook("Stop", **stop))  # 当前未绑定领取不触发结算提醒。
         admission = pool("view", *capacity)["admission"]
-        self.assertEqual(2, admission["active_subagents"])
+        self.assertEqual(1, admission["active_subagents"])
         self.assertEqual(1, admission["unbound_claims"])
-        binding = pool("bind", "--receipt", str(current_receipt), "--host", "codex", "--agent-id", "fixture-current-child")
+        self.assertEqual({"record": str(current), "request_id": "current-result", "task_id": "api"},
+                         current_receipt["target"])
+        bind(current_receipt)
         bound_bytes = current.read_bytes()
-        self.assertEqual({"status": "bound", "target": {"record": str(current), "request_id": "current-result", "task_id": "api"},
-                          "agent_ref": {"host": "codex", "agent_id": "fixture-current-child"},
-                          "sha256": digest(bound_bytes)}, binding)
         reminder = hook("Stop", **stop)
         self.assertEqual("block", reminder["decision"])
         self.assertNotIn(stop["last_assistant_message"], reminder["reason"])
@@ -161,17 +182,19 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         start = hook("SessionStart", source="compact")["hookSpecificOutput"]["additionalContext"]
         self.assertIn(f"Current Codex PM task-pool identity: {pm_id}", start)
         self.assertIn("batch-reports", start)
-        self.assertEqual(historical_bytes, old.read_bytes())
 
-        freeze_engineering_source(historical, "b" * 64)
+        old, old_receipt = claim("historical-result", "src/historical")
+        bind(old_receipt)
+        historical = json.loads(old.read_bytes())
+        freeze_engineering_source(historical, HISTORICAL_ENGINEERING_SHA)
         old.write_text(json.dumps(historical), encoding="utf-8")
         unknown_bytes = old.read_bytes()
         self.assertEqual({"systemMessage"}, set(hook("Stop", **stop)))
         rejected = pool("view", *capacity)
-        self.assertIsNone(rejected["admission"])
+        self.assertNotIn(str(old), {row["record"] for row in rejected["tasks"]})
         error, = rejected["errors"]
         self.assertEqual(str(old), error["record"])
-        self.assertIn("unrecognized historical builtin standards source", error["error"])
+        self.assertIn("builtin standards fingerprint is stale", error["error"])
         self.assertEqual(unknown_bytes, old.read_bytes())
         self.assertEqual(bound_bytes, current.read_bytes())
 

@@ -14,6 +14,7 @@ import unittest
 from native_config.adapters import invocation
 from native_config.mcp_view import render_model_settings
 from native_config.server import ConsoleServer
+from native_config.transport import service_version
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,7 @@ class ConsoleEntryTest(unittest.TestCase):
         self.assertEqual([item for item in embedded.elements if "id" in item[1]],
                          [item for item in browser.elements if "id" in item[1]])
         self.assertTrue(any(tag == "body" and attrs.get("data-transport") == "mcp"
+                            and attrs.get("data-app-version") == service_version()
                             for tag, attrs in embedded.elements))
         self.assertEqual(sum(tag == "style" for tag, _ in embedded.elements), 2)
         self.assertEqual(sum(tag == "script" for tag, _ in embedded.elements), 4)
@@ -242,6 +244,8 @@ assert.equal(choiceCloses,menus.length);
         self.run_javascript(r"""
 const {Connection, STORAGE_KEY, HISTORY_KEY, sessionContract, navigation, validProject} = require('./native_config/web/connection.js');
 const values = new Map(), origin = 'http://127.0.0.1:43210';
+assert.equal(STORAGE_KEY, "xy-workflow.console.session.v1");
+assert.equal(HISTORY_KEY, "xyWorkflowConsole");
 const storage = {getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
 const history = {state:{unrelated:'preserved'},replaceState(value, _title, url){this.state=value;assert.equal(url,'/');}};
 const env = {origin,history,storage:()=>storage,cleanUrl:'/'};
@@ -553,6 +557,7 @@ assert.equal(published.results[0].status,'saved');
 globalThis.ConsoleConnection = require('./native_config/web/connection.js');
 const {McpConnection} = require('./native_config/web/mcp-connection.js');
 const view = new EventTarget(), sent = [];
+view.document = {body:{dataset:{appVersion:'7.4.2-alpha.9'}}};
 const hostOrigin = 'https://native-settings.test';
 view.parent = {postMessage: (data, origin) => sent.push({data, origin})};
 const dispatch = (message, source = view.parent, origin = hostOrigin) => {
@@ -565,6 +570,7 @@ const bridge = new McpConnection(view, 200);
 const started = bridge.start();
 assert.equal(sent[0].data.method, 'ui/initialize');
 assert.equal(sent[0].data.params.protocolVersion, '2026-01-26');
+assert.equal(sent[0].data.params.appInfo.version, '7.4.2-alpha.9');
 assert.equal(sent[0].origin, '*');
 const initialized = {id:sent[0].data.id, result:{protocolVersion:'2026-01-26',hostCapabilities:{serverTools:{}},hostInfo:{name:'host',version:'1'}}};
 dispatch(initialized, {});
