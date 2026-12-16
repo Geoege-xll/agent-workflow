@@ -366,6 +366,14 @@ def _configuration(root, adapter, pages):
     return prototype
 
 
+def delivery_ignore(previous: bytes | None) -> bytes:
+    """与文档基线共同确定唯一允许的忽略文件后像，原有内容和换行均保留。"""
+    body = previous or b""
+    if IGNORE in body.splitlines():
+        return body
+    return body + (b"\n" if body and not body.endswith(b"\n") else b"") + IGNORE + b"\n"
+
+
 def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
     """显式准备只挂载可信工具和元数据，不创建请求、不启动服务、幂等保留既有绑定。"""
     review.require_external_data_dir(root, data_dir)
@@ -422,8 +430,7 @@ def prepare_delivery(root, adapter, pages, *, data_dir=None, group=None):
                     "binding": previous.get("binding")}
             if len(entries) > MAX_DELIVERY_PAGES: raise ValueError("项目登记页面总数超过256")
             ignore = _read_optional(fd, ".gitignore")
-            ignored = ignore or b""
-            if IGNORE not in ignored.splitlines(): ignored += (b"\n" if ignored and not ignored.endswith(b"\n") else b"") + IGNORE + b"\n"
+            ignored = delivery_ignore(ignore)
             with _delivery(root, delivery_dir, create=True) as (target, published):
                 # 发布目录从不放业务原稿。工具链接只允许本项目的显式受管路径。
                 links = {"entry.js": cache / "file-entry.js", "shell.js": cache / "shell.js", "assets": cache}

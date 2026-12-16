@@ -1,7 +1,8 @@
-"""Run one approved check and retain its original evidence in the request scratch."""
+"""Run one approved check and retain its original evidence in the private request store."""
 
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from datetime import datetime, timezone
 import math
 import os
 from pathlib import Path
@@ -15,9 +16,9 @@ from lib.delivery.worktree_cli import git, local_objects_only
 from lib.harness.dispatch import qa_settlement, task_pool, writer_to_qa
 from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch.pool_storage import node_identity
-from lib.harness.qa import foundation
+from lib.harness.qa import evidence_store, foundation
 from lib.harness.qa.verification_inputs import VerificationCheckError, command_fingerprints
-from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
+from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under
 from lib.harness.settlement.result import _evidence
 from lib.harness.task_graph import cli, records, task_intent
 from lib.harness.task_graph import shared_solution_records as solutions
@@ -250,7 +251,7 @@ def _scope(pack, workspace, snap, task):
 
 def _environment():
     values = dict(os.environ)
-    for key in ("_", "PWD", "OLDPWD", "SHLVL"):
+    for key in ("_", "PWD", "OLDPWD", "SHLVL", evidence_store.ARTIFACT_DIR):
         values.pop(key, None)
     # Writer 与独立 QA 的宿主线程不同，恢复时调用标识也会刷新。仅从检查子进程及其
     # 环境指纹中剔除这些交接信息，保留宿主身份校验所需的原始环境和其他项目变量。
@@ -299,15 +300,20 @@ def _snapshot(root, authority, command, environment_sha256, *, checkpoint=nullco
 
 
 @contextmanager
-def _log(handoff, root, request_id, name):
+def _log(handoff, root, request_id, name, *, artifacts):
     with (records._scratch_base_directory(handoff.current_base(root)) as parent,
           records._scratch_directory(validated_scratch_slot(request_id), parent=parent) as slot):
         info = os.fstat(slot)
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise TaskGraphError("verification log requires the current private request scratch")
+        artifact_node = None
+        if artifacts:
+            os.mkdir(name + ".artifacts", 0o700, dir_fd=slot)
+            with records._scratch_directory(name + ".artifacts", parent=slot) as folder:
+                artifact_node = node_identity(folder)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        with os.fdopen(os.open(name, flags, 0o600, dir_fd=slot), "wb") as stream:
-            yield stream
+        with os.fdopen(os.open(name + ".log", flags, 0o600, dir_fd=slot), "wb") as stream:
+            yield stream, artifact_node
             stream.flush()
             os.fsync(stream.fileno())
 
@@ -347,24 +353,13 @@ def _execute(command, workspace, environment, timeout, stream):
     return "completed", exit_code, None
 
 
-def _seal(root, pm_id, ref, *, prepare=False):
-    name = "verification-run-" + ref["sha256"] + ".json"
-    if not prepare:
-        path = task_pool._project_pool(root) / records.digest(pm_id.encode("utf-8")) / name
-        original = task_pool._private_body(path)
-        if original is None or records.decode(original) != ref:
-            raise TaskGraphError("verification run is missing its original capture receipt")
-        return
-    with task_pool._index(root, pm_id, create=False) as (index, current):
-        if not current["records"]:
-            raise TaskGraphError("verification run requires the registered PM pool")
-        task_pool._save(index.with_name(name), ref)
-
-
-def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
+def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifacts=()):
     if not math.isfinite(timeout) or not 0 < timeout <= 3600:
         raise TaskGraphError("verification timeout must be positive and at most 3600 seconds")
     authority = _authority(root, pm_id, original, agent_id, pack_ref)
+    evidence_store.validate_names(artifacts)
+    if not artifacts and evidence_store.ARTIFACT_DIR in command:
+        raise TaskGraphError("the verification command requires explicit artifact names")
     environment = _environment()
     environment_sha256 = foundation._json_digest(environment)
     before = _snapshot(root, authority, command, environment_sha256)
@@ -372,7 +367,11 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
     handoff, scratch = _scratch(root, pm_id, request)
     name = "verification-run-" + uuid4().hex
     output_path = scratch / (name + ".log")
-    with _log(handoff, root, request, output_path.name) as stream:
+    directory = scratch / (name + ".artifacts")
+    with _log(handoff, root, request, name, artifacts=artifacts) as (stream, artifact_node):
+        if artifacts:
+            # 每次执行独占一个空目录，仅由本次子进程使用。继承环境不能指定产物来源。
+            environment[evidence_store.ARTIFACT_DIR] = str(directory)
         status, exit_code, diagnostic = _execute(command, authority[2], environment, timeout, stream)
     output = {"path": str(output_path), "sha256": records.file_digest(scratch, output_path.name)}
     check = {"command": command, "exit_code": exit_code, "output": output}
@@ -391,8 +390,16 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
     if status == "completed":
         status = "passed" if exit_code == (int(expected[1]) if expected else 0) else "failed"
     result = {"status": status, **check, "check": check}
+    if artifacts:
+        try:
+            result["artifacts"] = evidence_store.capture(root, directory, artifact_node, artifacts)
+        except (OSError, ValueError):
+            # 保留真实退出码与日志，但不能让产物缺失的执行进入 Writer 交付或 QA 复用。
+            result["status"] = "artifact_unavailable"
+            diagnostic = "verification artifacts are incomplete or unsafe"
     receipt = {"schema_version": 1, "task_pack": pack_ref, "snapshot": before, "result": result,
-               "diagnostic": diagnostic, "review": review}
+               "diagnostic": diagnostic, "review": review,
+               "captured_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
     if isinstance(plan, dict) and "probe" in plan:
         from lib.harness.qa.acceptance import matched
         result["probe_matched"] = matched(plan, output_path, output["sha256"])
@@ -402,26 +409,18 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
     task_pool.write_observation_receipt(root, pm_id, request, str(destination), body, handoff=handoff)
     task_pool.preserve_original(root, output_path, output["sha256"])
     task_pool.preserve_original(root, destination, ref["sha256"])
-    _seal(root, pm_id, ref, prepare=True)
+    evidence_store.seal(root, pm_id, request, ref)
     return {**result, "evidence": ref, "review": review, "diagnostic": diagnostic}
 
 
 def _read_run(root, pm_id, request, ref, *, checkpoint=nullcontext):
     with checkpoint("evidence"):
         _, scratch = _scratch(root, pm_id, request)
-        path = _artifact(ref, scratch, prefix="verification-run-")
-        _seal(root, pm_id, ref)
-        data = records.decode(_evidence(ref, records.read_record, "original verification run"))
-        if data["schema_version"] != 1 or data["snapshot"]["identity"]["request_id"] != request:
-            raise TaskGraphError("verification run belongs to another request or schema")
-    with checkpoint("log"):
-        output = data["result"]["output"]
-        if _artifact(output, scratch, prefix="verification-run-") != path.with_suffix(".log"):
-            raise TaskGraphError("verification run log differs from its original capture")
-        try:
-            verify_evidence(output)
-        except (OSError, TaskGraphError) as exc:
-            raise TaskGraphError("verification log fingerprint could not be rechecked") from exc
+        _artifact(ref, scratch, prefix="verification-run-")
+    data = evidence_store.read_capture(root, pm_id, request, ref, checkpoint=checkpoint)
+    if data["result"]["status"] == "artifact_unavailable":
+        with checkpoint("log"):
+            raise TaskGraphError("verification artifact unavailable")
     if data["review"] is not None:
         with checkpoint("scope"):
             raise TaskGraphError("verification run requires fresh evidence: scope or authority changed during run")

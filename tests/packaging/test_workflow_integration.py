@@ -9,9 +9,23 @@ import tempfile
 import unittest
 from uuid import uuid4
 
+from tests.harness.dispatch.test_dispatch_admission import plugin_helper
 from tests.harness.dispatch.test_writer_qa_handoff import CAPACITY, writer_graph
 from tests.harness.task_graph.test_task_graph_init import ADAPTER
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
+
+
+def package_helper(case, root, project, env, script, command, *args, expected=0, native_home=None):
+    """从解包后的真实入口调用 helper，保留失败诊断并核对实际退出码。"""
+    # POSIX 默认原型数据根来自系统账户。准备和领取共享隔离账户及实包角色模板，
+    # 两端均经 source_pack 执行，不改挂载、权限、指纹或任务池的校验逻辑。
+    prefix = (plugin_helper(root, project, script, native_home=native_home) if native_home else
+              ["bash", root / "lib/python_runtime.sh", "-B", "-X", "utf8", root / "plugins/source_pack.py",
+               "helper", "--project", project, script])
+    result = subprocess.run([*prefix, command, *args], cwd=project, env=env, input="",
+                            capture_output=True, text=True, timeout=30)
+    case.assertEqual(expected, result.returncode, result.stderr or result.stdout)
+    return json.loads(result.stderr if expected else result.stdout)
 
 
 class WorkflowIntegrationTest(unittest.TestCase):
@@ -45,12 +59,7 @@ class WorkflowIntegrationTest(unittest.TestCase):
         tasks = "lib/task_pool_cli.py"
 
         def helper(script, command, *args, expected=0):
-            result = subprocess.run(
-                ["bash", root / "lib/python_runtime.sh", "-B", "-X", "utf8", root / "plugins/source_pack.py",
-                 "helper", "--project", project, script, command, *args],
-                cwd=project, env=env, input="", capture_output=True, text=True, timeout=30)
-            self.assertEqual(expected, result.returncode, result.stderr or result.stdout)
-            return json.loads(result.stderr if expected else result.stdout)
+            return package_helper(self, root, project, env, script, command, *args, expected=expected)
 
         empty = helper(tasks, "resume-view", *pool, "--display", "concise")
         self.assertFalse(empty["in_flight"] or empty["blockers"] or empty["pending_reporting"])

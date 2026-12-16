@@ -73,6 +73,9 @@ plan_state: draft
    required production still needs a genuine prototype task. Schedule shared-rule adoption and PM
    fingerprint refresh before affected consumers, preserving unrelated work and existing approvals.
 3. Turn each independent deliverable into a task with its own acceptance criteria. Use the assessment to assign a single writer, exact `owned_paths` and `acceptance_evidence`. If several consumers share one implementation, keep one writing task and verify each consumer separately. Assign supporting configuration, documentation and tests to their respective deliverable.
+   Keep the execution graph, validation commands and attempts in Harness. Name any external project
+   manual explicitly in the authorized scope. Reserve project topics for requirements, decisions,
+   accepted behavior and necessary references. Never plan a report or memory per round.
 4. State exact consumes/produces interfaces so isolated workers do not invent neighboring names,
    types, schemas, or protocol behavior.
 5. Express each prerequisite output identified by the assessment as reciprocal `depends_on` and `blocks` edges with corresponding inputs and outputs. Put independently verifiable deliverables that rely on established contracts in `parallel_lanes`. Assign shared writes to one owner and use `semantic_locks` for semantic conflicts across paths. Handle current capacity limits at claim time. Include each task's required `gates` as usual.

@@ -106,6 +106,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--pm-id", help="original native PM identity")
     parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
     parser.add_argument("--check-command", help="exact command selected from the current verification plan")
+    parser.add_argument("--artifact", action="append", default=[], metavar="FILE",
+                        help="bound Writer or Reviewer: retain a file produced in AWF_VERIFICATION_ARTIFACT_DIR "
+                             "by this run (repeat for each simple filename)")
     parser.add_argument("--evidence-sha256", help="exact byte SHA-256 of the original verification run")
     parser.add_argument("--offset", type=int, help="continue a read-standards page")
     parser.add_argument("--limit", type=int, help="maximum project standards characters per page")
@@ -1082,10 +1085,15 @@ def _writer_evidence(authority, summary):
 
 
 def _run_verification(args, authority, task, pack_ref):
-    from lib.harness.qa import verification_evidence
+    from lib.harness.qa import evidence_store, verification_evidence
     from lib.harness.task_graph.records import scratch_workspace
 
     selection = _writer_options(args, task)
+    if args.artifact:
+        try:
+            evidence_store.validate_names(args.artifact)
+        except TaskGraphError as exc:
+            raise QAHandoffError("invalid verification artifact selection") from exc
     if args.input is not None:
         raise QAHandoffError("run-verification does not accept --input")
     try:
@@ -1100,7 +1108,7 @@ def _run_verification(args, authority, task, pack_ref):
     if args.task_id is not None:
         # 临时目录可被宿主清空。只重建本次日志目录；已接受的原包始终由持久槽提供。
         scratch_workspace(Path.cwd(), args.request_id)
-    result = verification_evidence.run(*authority, args.check_command, args.timeout)
+    result = verification_evidence.run(*authority, args.check_command, args.timeout, artifacts=args.artifact)
     if result["review"] is not None:
         # 已采集的退出码和日志仍可用于定位；变更中的范围不能签发一份成功交付。
         result.update(status="stale", review="verification scope or authority changed",
@@ -1129,6 +1137,8 @@ def _run_verification(args, authority, task, pack_ref):
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
+    if args.artifact and (args.command != "run-verification" or not args.task_id):
+        parser.error("--artifact requires run-verification by task ID")
     if args.command == "read-standards":
         if not args.task_id or args.input or args.check_command or args.evidence_sha256:
             parser.error("read-standards requires the current task ID and no verification input")

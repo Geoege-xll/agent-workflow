@@ -399,7 +399,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Validate and evaluate a PM task graph JSON snapshot.")
     parser.add_argument(
         "command",
-        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope", "pm-takeover", "pm-return"),
+        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope", "pm-takeover", "pm-return", "memory-screen"),
     )
     parser.add_argument("--input", type=Path, help="JSON graph or explicit init decisions; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--source", type=Path, help="scope authority or original PM user message rollout for pm-takeover")
@@ -767,7 +767,16 @@ def main() -> int:
             raise TaskGraphError("--dry-run applies only to cleanup-scratch or an update replan")
         if args.keep and args.command != "cleanup-scratch":
             raise TaskGraphError("--keep applies only to cleanup-scratch")
-        if args.command in {"pm-takeover", "pm-return"}:
+        if args.command == "memory-screen":
+            if not args.root or any((args.output, args.source, args.patch, args.select, args.expect_sha256,
+                                     args.task_id, args.host, args.observed_state, args.request_id, args.all)):
+                raise TaskGraphError("memory-screen requires --root and an optional --input only")
+            from lib.documents.knowledge import screen_memory
+            from lib.harness.task_graph import records
+            validate_task_source({}, root=args.root)
+            selection = records.decode(records.read_record(args.input)) if args.input else {}
+            result = screen_memory(project_root(args.root), selection)
+        elif args.command in {"pm-takeover", "pm-return"}:
             from lib.harness.task_graph.pm_exception import execute
             result = execute(args)
         elif args.command in {"verify-ui-scope", "verify-solution-scope"}:
@@ -914,6 +923,9 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.root is not None:
         # scratch／普通文件指纹同样不能误用另一项目；检查一致性不授予核心读取权。
         validate_task_source({}, root=args.root)
+    if args.command in {"init", "task"} and args.output:
+        from lib.harness.qa.document_policy import check_destination
+        check_destination(project_root(args.root), args.output)
     if args.command in {"scratch", "cleanup-scratch"}:
         # 以当前代码所属实体包识别 AGY，不接受任务参数、角色或环境变量切换宿主。
         host = packaged_host()

@@ -375,6 +375,12 @@ decision record plus concrete page authority.
 The PM updates the accepted version and behavior only after integrated QA PASS for Full, or required verification and any selected acceptance review for Light. The `## 主题目录` in `PROJECT.md` and the STANDARDS index link to original business and rule texts respectively. Listing may precede acceptance. A claim of acceptance must identify the actual version, behavior and original approval and acceptance evidence. Older accepted indexes retain the same proof requirement. Pausing or cancellation preserves the last baseline. After acceptance of a complete removal, mark the original topic `removed`, retain the reason, time and replacement relationship, and remove its current index entry. Retain existing HTML as historical material.
 
 For Full, save one recoverable approved Markdown after approval and before first design or implementation dispatch. Update existing topics in place and create a page only for an independent new topic. Pure execution or conformance fixes may reuse an existing durable request handoff. When binding a prototype, the stable original under the configured `docs.plans` must supply the currently valid REQ. Light saves only for pause, recovery, handoff or explicit request. See the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md). Removing legacy docs.features still requires an explicit one-time migration protecting original materials and references.
+
+Use the registered Harness request for one current handoff. A Task Pack describes expected evidence.
+Each bound verification attempt has its own original run, output and any selected artifacts. Refer to
+it by the original `evidence.sha256` within project, PM, request, task and revision. Do not embed
+the attempt history in packs, project topics or memory. [Request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+does not replace the original task approvals, Writer delivery or independent QA receipt.
 Existing `input_contracts` carry its reference and current applicable scope; changes
 replace affected complete task inputs and QA acceptance, not merely append amendments. Preserve
 unaffected results and verify saved evidence on resumption. Follow the plan-lifecycle reference.

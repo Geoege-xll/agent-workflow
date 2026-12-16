@@ -277,6 +277,11 @@ Run `pool recover` with the original `codex:<native-session>` to refresh registr
 
 ### Codex project write responsibilities
 
+Use [request evidence](../../shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+with the original Codex PM. Resume one current handoff and use `evidence-view` for captured attempts.
+Keep execution history and QA receipts in Harness. After final acceptance, project only changed
+facts and essential references under PM authority and apply the read-only `memory-screen` policy.
+
 Codex manages authorization, sandboxing and approval for file edits, Shell and other native tools. The original plugin task record governs internal workflow ownership and acceptance. The PM claims a task under the user's commission, confirmed scope and current approvals, then uses `pool host-event creation` with the exact native invocation and outcome before the Worker starts. The Writer checks the worktree and `owned_paths` before implementation and preserves actual commands, exit codes and results under the task's verification requirements. Independent QA observes read-only role constraints.
 
 The PM may prepare project plans and handoff files. Never initiate takeover. Only a verified startup

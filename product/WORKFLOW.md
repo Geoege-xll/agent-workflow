@@ -255,6 +255,12 @@ empty record, and its absence alone is not a QA finding.
 
 This section's mandatory post-QA projection order applies to Full. Light updates necessary facts after acceptance of minimum verification, any actually required independent audit, and the documentation assessment; do not label unaudited conclusions as QA passed. Without a fact change, do not project.
 
+Keep one current handoff per registered request in Harness. Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+for historical attempts and original outputs. Keep task records, patches, scripts, exports, logs,
+batch results and QA receipts outside project documents and memory, including appendices and renamed files.
+This leaves requirements, material solution decisions, applicable prototype approvals and the single
+independent Full Reviewer in force. Batch acceptance never authorizes final projection.
+
 - Distinguish the currently approved goal from previously delivered behavior in each business topic. In progress, paused, cancelled or `completed` does not establish delivery for this round. Keep the previous baseline until actual acceptance.
 - The PROJECT topic directory is for navigation. Ordinary entries can link to work in progress with independent value. To claim “已验收”, the PM must give the actual version, observable behavior, approval basis and acceptance evidence in the same topic. Links in a legacy `当前已验收基线` section still receive strict acceptance-claim checks.
 - Only the PM projects acceptance results. Full waits for integrated QA PASS. Light completes required verification and any selected independent review. Update changed facts in place only and keep complete logs and original approvals at their evidence locations.
@@ -264,11 +270,10 @@ This section's mandatory post-QA projection order applies to Full. Light updates
   declared operation sequence, and verified page dependency fingerprints. Do not duplicate approval
   into a companion document. When a plan is persisted, preserve recoverable approval references and
   fingerprints in that same plan; a stored label alone cannot grant or revive approval.
-- After the PM commit assessment, use `memory_save(project=memory.project_id)` only if strict project filtering
-  and matching-provenance gates pass again. Save only reusable, non-obvious observations, with
-  project concepts, relevant files, and the resulting commit revision when one was created; otherwise
-  retain the truthful non-commit reason and current scoped evidence. Do not create empty memories to
-  populate a field.
+- Default to no memory write. After PM commit assessment, follow [memory screening](../platforms/shared/skills/xy-project-memory/SKILL.md#screen-a-reusable-fact)
+  before considering `memory_save(project=memory.project_id)`. Recheck actual acceptance or rule authority,
+  relevance, privacy, source bytes, strict provider filtering and matching provenance. Keep commit
+  decisions, diagnostics and individual attempts in Harness.
 - If agentmemory is unavailable or insufficiently isolated, the PM places necessary conclusions into an existing relevant topic in place, or an existing project-standard section after checking applicability and approval. With no existing home, retain pending evidence in the current handoff; do not create notes, substitute miscellaneous directories, empty indexes, or placeholder topics, or automatically promote every lesson into a mandatory rule. Durable text excludes secrets, credentials, PII, raw user data, complete logs, and user absolute paths; complete logs and original approvals remain in this request's evidence location.
 - Closeout must report a truthful `memory_projection` (`memories_saved`, `project_updated`,
   `plans_updated`, and `prototype_refs`).
@@ -415,7 +420,7 @@ A scope-bound `waived_by_user` choice retains the actual Patch/Page/Flow classif
 - The PM assesses execution level and long-term document ownership separately. Light saves only for actual pause, recovery, handoff or explicit request. For Full, save one recoverable approved original after approval and before the first design or implementation dispatch. Update an existing business topic in place. Create a page only for an independent new capability or a cross-topic decision. Pure execution or conformance fixes may keep the approved original in an existing request handoff recoverable across sessions. Preserve approval and evidence beyond task cleanup without adding business plans. Project-specific rules and concrete interactions belong in existing standards leaves and prototypes respectively.
   When a prototype must bind a requirements source, use the approved stable original matching the scope under the adapter's `docs.plans` with a valid REQ. Prefer an existing topic and retain prototype choice, validation and visual confirmation. Explicit task-level waivers and storage instructions still apply. See the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md).
   In the same requirements topic, the PM maintains goals, rules, technical solutions and approved prototype links as needed. Distinguish confirmed intent, delivery progress and verified implementation. After implementation add actual facts and maintenance entry points from code, tests and acceptance. Light fixes and pure discussion retain existing document ownership without adding a file for this confirmation. See [xy-plan requirements Markdown](../platforms/shared/skills/xy-plan/references/requirements-markdown.md).
-  Replace the current recovery/handoff brief in place with remaining work and next steps, linking existing plans, features, and evidence for necessary completed baselines; do not accumulate completion details batch by batch. Preserve original approvals and unique history/complete logs under that lifecycle before consolidation.
+  Replace the current recovery/handoff brief in place in Harness with remaining work and next steps, linking existing plans, features, and evidence for necessary completed baselines. Preserve original approvals and unique history/complete logs under that lifecycle before consolidation.
   Replaced or withdrawn discussion/proposal material follows that lifecycle's current-input cutover
   and superseded-document handling too; discussion alone does not require a saved document or plan.
 - After Full coverage is complete, pass the assessed deliverables, ownership, necessary inputs and verification to the self-contained `xy-plan` Skill. It creates a

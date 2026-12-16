@@ -6,6 +6,7 @@
 
 ## 当前版本
 
+- **任务证据与项目知识分开保存。** Codex 和 Claude Code 用 Harness 续办当前请求、核对每次验证的原始日志和指定产物。清理临时目录前先核实原件。长期文档只更新变化的主题事实和必要依据，记忆默认不写入。已有材料保留原样，缺少登记时文档基线的旧任务沿原版本核对。[证据查询和恢复](platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
 - **分批验收和追加。** Codex 和 Claude Code 的普通 Full 请求可将已自查且前置条件满足的功能先交给同一位独立 QA。其他功能和已获授权的独立追加可同时推进。沿用需求、方案及适用的原型确认，变更影响的部分需复验。最终仍须覆盖全部当前需求并通过集成验收。[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
 - **Codex 执行名额回收。** 原 PM 恢复或调度时，系统核对已签收任务的最新完成回合后自动归还执行名额，保留原绑定、文件和语义锁。未签收或状态不明时保留占用。[核对与续办](platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
 - **调度与自查。** PM 负责需求、计划、派发、进度、证据核对、文档与交付。专业角色调查、实施和自查，Full 由一名独立只读 QA 验收。仅在插件或宿主异常、正常恢复不可用且用户明确授权本次范围时，才可能[局部接手](product/WORKFLOW.md#implementation-ownership)。当前只支持可验证的 Codex 启动异常。

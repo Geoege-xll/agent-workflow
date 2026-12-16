@@ -79,6 +79,8 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 
 ## 精确资源与项目引导
 
+Codex 和 Claude Code 的 Harness 按项目、原 PM、请求管理任务原件和测试证据。使用 `resume-view --display concise` 续办同一请求，使用 [`evidence-view`](platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence) 按运行摘要核对日志和指定产物。分批结果留在任务内。Full 最终独立验收通过后，PM 按授权更新有变化的主题事实与依据。长期记忆默认不写，`memory-screen` 只读筛选有来源的结论。保留原有确认流程。
+
 Codex 和 Claude Code 的 PM 始终以宿主安装的固定物理根调用下列入口。激活[用户级运行时](INSTALL.md#用户级运行时)后，每次调用核对本端生效实体，恢复及追加时重新取用资源。已绑定任务继续核验原始来源和身份。保留原 helper 和明确的项目边界：
 
 ```text

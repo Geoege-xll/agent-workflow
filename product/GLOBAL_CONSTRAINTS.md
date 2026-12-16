@@ -131,6 +131,10 @@ affected dispatch; unchanged facts and valid installation evidence do not requir
 
 ## 4. Reusable Lessons
 
+- Keep one current request handoff and all execution attempts, outputs and review receipts in Harness.
+  Never publish a round or batch as a project page, appendix or memory. Preserve existing material.
+  Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+  to recover originals. Only the PM may project accepted facts and screen a reusable memory candidate.
 - If you fix a subtle bug or third-party landmine, put a clear lesson summary in the
   report so the PM can route it through `$xy-project-memory`. If agentmemory is unavailable, the PM places only necessary conclusions in an existing relevant topic or an existing project-standard section after checking applicability and approval; without an existing home, retain the current handoff rather than creating notes/substitute miscellaneous directories or automatically promoting every lesson into a mandatory rule. Current controlled documents and explicit
   user approvals win over recalled memory.

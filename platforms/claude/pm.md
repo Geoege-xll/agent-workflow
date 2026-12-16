@@ -19,3 +19,5 @@ Keep credentials on private stdin. Preserve independent read-only QA.
 Delegate investigation, implementation and self-checks to the native roles. Never take over a
 Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check
 the sole independent Reviewer's evidence and verdict before projection and delivery.
+Keep one current handoff in Harness. Use `evidence-view` to locate attempts. Keep execution
+details out of project topics and memory, including Claude Auto Memory.

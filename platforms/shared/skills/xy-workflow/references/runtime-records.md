@@ -695,6 +695,36 @@ reports the gap via the existing FAIL and supplement path. Never dismiss an appl
 source to complete the exclusion list. Check every selected project rule at its original
 severity before PASS. Use the current reading after revision or reassignment.
 
+### Request evidence
+
+For registered Codex and Claude Code work, use the verified package helper from the actual project.
+Read the original PM's current request handoff on pause, recovery and rework. Refresh it after
+changes. Keep pending work, blockers and next action in this request. Do not create another
+summary, project file or memory for each handoff, batch or attempt.
+
+```text
+lib/task_pool_cli.py resume-view --root PROJECT --pm-id HOST:PM --request-id REQUEST --display concise
+lib/task_pool_cli.py evidence-view --root PROJECT --pm-id HOST:PM --request-id REQUEST [--task-id TASK] [--evidence-sha256 RUN_SHA]
+```
+
+`evidence-view` is read-only. It lists sealed attempts including failures. Match task and revision.
+Select the exact `evidence.sha256` returned by the runner to inspect the run, combined output and
+selected artifacts. The `retained` map resolves their logical paths to verified private originals
+even after scratch cleanup. Use the original references for replay. A missing selection, damaged
+file or mismatched identity cannot prove success. Stop the affected handoff, preserve the originals
+and report the gap. Never infer acceptance from listing order, a digest or a successful command.
+Reuse still requires `check-verification`, source and dependency review and the existing QA gates.
+
+The registered document baseline covers the project `docs/` tree, including ignored and untracked
+files. Keep task originals and exports outside it. Use the selected adapter for topic and standards
+locations. Preserve existing material. Keep only approved requirements, standards, authorized
+prototype files and durable facts with necessary references. An external project manual needs
+explicit write scope. A directory grant or a Markdown suffix alone grants no authority to write
+execution records. Registration and delivery checks complement the independent review of actual
+changes. They cannot judge every sentence or prevent external edits. For older active requests
+without a baseline use the original bound version and evidence. Never treat today's files as the
+original registration snapshot or rewrite old records to pass a check.
+
 ### Verification runner
 
 From the physical project root, the bound Writer or Reviewer uses the existing packaged
@@ -704,7 +734,7 @@ requires the current credential on private stdin. Select one frozen command:
 
 ```text
 run-verification --pm-id HOST:PM --agent-id NATIVE_ID --request-id REQUEST --task-id TASK
-  --check-command 'EXACT FROZEN COMMAND' [--timeout SECONDS]
+  --check-command 'EXACT FROZEN COMMAND' [--timeout SECONDS] [--artifact FILE ...]
 ```
 
 For a bound implementation Writer on Codex or Claude Code append one of these argument sets.
@@ -734,12 +764,21 @@ Use the same identity and host-specific input for `check-verification` or `compo
 to `compose` via `--input FILE`. The helper resolves the accepted pack and digest. For Antigravity
 retain `--record ORIGINAL --task-pack PACK --task-pack-sha256 SHA` in place of the request/task pair.
 
+For a bound Writer or Reviewer on Codex or Claude Code, repeat `--artifact FILE` for each required
+verification output. Freeze a command that writes each file directly in
+`"$AWF_VERIFICATION_ARTIFACT_DIR"`, the runner's fresh directory for that attempt. Select up to
+32 distinct simple filenames, each starting with an ASCII letter or digit and containing only
+ASCII letters, digits, periods, underscores or hyphens (128 characters maximum). No paths, links,
+credentials or screenshots. Without a selection, omit this variable. A missing or unsafe selected
+file blocks delivery even at exit 0 (`artifact_unavailable`). Keep the original log for diagnosis.
+
 The helper verifies the original claim, binding, approval and current command before starting the
-process at its registered execution workspace. It stores combined stdout/stderr and the observation
-as separate original files in request scratch. The response provides the actual exit and evidence
+process at its registered execution workspace. Harness preserves the run, combined stdout/stderr
+and selected outputs in the private task pool. Scratch is temporary. Check the durable originals
+via [request evidence](#request-evidence) before cleanup. The response provides the actual exit and evidence
 references even for a collected failure, timeout or interruption. A timeout or interruption has
 no successful exit result. The wrapper exits zero for a collected result and reports an invalid
-authority or failed capture separately. Keep both original files reachable for review and replay.
+authority or failed capture separately. Keep every original reachable for review and replay.
 
 When blocked, inspect stderr and the [delivery diagnostics](dispatch.md#deliver-current-task-pack).
 For selection errors check the frozen command and delivery arguments. For scope errors check

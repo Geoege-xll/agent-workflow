@@ -25,6 +25,13 @@ For `review_required`, trace undeclared dependencies. For `recheck_required`, is
 Reuse valid coverage and obtain missing evidence before PASS. Only the independent Reviewer
 issues the verdict, including after any limited PM execution.
 
+Use [`evidence-view`](../xy-workflow/references/runtime-records.md#request-evidence) to recover
+the original run, log and selected outputs for the same project, PM, request, task and revision.
+Check document additions and edits against the adapter, original baseline and write scope.
+Look for round details embedded in existing pages as well as new reports or scripts. Keep batch
+findings in Harness. Missing or damaged required evidence blocks PASS. Only the final integration
+verdict can authorize Full acceptance projection. Never save execution details to memory.
+
 ## Select the review branch
 
 - PM assesses Light's independent-audit need at handoff by actual risk. Without a real need, do not dispatch

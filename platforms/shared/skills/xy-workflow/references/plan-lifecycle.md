@@ -47,7 +47,7 @@ Reuse the complete applicable text if this instance still has it from the same p
 
 PLAN.md in `templates.assets` retains five ordinary Markdown metadata fields: `主题 ID`, `阶段`, `模块`, `任务等级` and `已验收版本`. Give each one current value. The phase is draft, active, paused, completed, cancelled or removed. The task level is Full or Light. Use `none` for the version when there is no accepted baseline.
 
-Describe the currently observable behavior and its boundaries first. A Full original must include substantive content under `## 需求与验收`. Use other sections as needed. Where accepted behavior exists, retain `## 验收结果与当前已交付行为` and `## 批准依据与必要证据`. In the latter, use `批准依据` and `验收证据` to locate their respective originals. For recovery, record the next safe action under `## 当前进展与恢复入口`. Separate solution or other sections are useful only for an actual tradeoff, scope or interaction needing explanation. Continue reading and editing legacy six-section drafts in their existing order. Keep the same path for the same topic.
+Describe the currently observable behavior and its boundaries first. A Full original must include substantive content under `## 需求与验收`. Use other sections as needed. Where accepted behavior exists, retain `## 验收结果与当前已交付行为` and `## 批准依据与必要证据`. In the latter, use `批准依据` and `验收证据` to locate their respective originals. An existing `## 当前进展与恢复入口` may point to the current Harness request. Separate solution or other sections are useful only for an actual tradeoff, scope or interaction needing explanation. Continue reading and editing legacy six-section drafts in their existing order. Keep the same path for the same topic.
 
 Maintain one authoritative passage per enduring fact. In project Markdown, use clickable links relative to the referring file for specific project documents. For a specific section, link to a real heading anchor or explicit ID. A same-page reference may use just the fragment. Give the link text a meaningful relationship to its target and follow the actual directory layout. The following examples illustrate the writing style. Use existing targets in a project.
 
@@ -70,19 +70,11 @@ change-note or v2/final copy for each revision.
 
 ## Minimal recoverable content
 
-Keep the approved goal, scope/non-goals, chosen solution and essential acceptance; meaningful task
-boundaries/interfaces/dependencies; verified progress with evidence references; implemented but
-unverified work; remaining work/blockers and next safe action. Reference applicable feature/standards
-instead of copying them. Persist only information needed to restore the approved work, not full logs,
-conversation transcripts, every command or another serialized DAG.
-
-Update recovery state in the current plan and existing start/handoff briefs in place. Retain current
-approved scope, necessary completed baselines, unverified content, remaining work, blockers and next steps,
-replacing state superseded by new facts. Do not append completion details for every batch and turn a start
-brief into cumulative history. Briefly describe necessary completed baselines with links to existing plans,
-feature truth and complete evidence, so readers find the next action without traversing old batches. Add
-no brief copies/archive tree or hard line/token threshold. PM remains the sole plan writer; a brief is not
-a second task-state source or feature standard.
+Keep the approved goal, scope, chosen solution and essential acceptance in the topic. Maintain one
+current handoff per request in [Harness](runtime-records.md#request-evidence). Resume from the
+current view, checking verified and unverified work, remaining work, blockers and next safe action.
+Link the relevant topic and necessary originals. Keep commands, individual attempts, task dependencies,
+batch and QA records there. Do not append completion details for every batch or create brief copies.
 
 Before consolidation, confirm complete logs, original approvals and sole history are recoverable from existing
 evidence locations or actual version history, and repair affected references. Summaries cannot replace complete
@@ -95,9 +87,9 @@ Update the same topic in place as stages actually occur. Once scope is clear, re
 Do not expose raw DAG JSON, YAML, hashes or full Task Packs in normal user feedback.
 
 PM is the sole plan writer. Workers and QA return scoped results/evidence; they do not race on the
-plan. Update on meaningful decisions, completed deliverables, blockers, rework or pause/handoff, not
-every tool call. Preserve an accurate checkpoint during long work; do not rely solely on a final save
-that may never run. File persistence does not imply permission to commit, publish, or execute it.
+plan. Update the topic on meaningful decisions and accepted changes. For blockers, rework or
+pause, update the request handoff. Preserve an accurate checkpoint during long work in case the
+session stops before a final save. File persistence does not imply permission to commit, publish, or execute it.
 The design Agent returns coverage from REQ IDs to concrete prototype pages/actual state anchors in the original
 handoff. PM writes it into this Markdown source, without generating HTML, a separate mapping file or
 prototype QA. Progress, link or presentation-only changes do not automatically reopen requirements approval.
@@ -253,10 +245,10 @@ This choice does not authorize PM to replace the production owner or skip the ta
 ## Resume without repeating completed work
 
 For isolated functional units, also follow [worktree delivery](worktree-delivery.md): keep only useful
-root/base/head and pending-merge recovery facts in this same plan. Reopen existing worktrees by verified
+root/base/head and pending-merge recovery facts in the request handoff. Reopen existing worktrees by verified
 identity, not by recreating completed tasks; a waiting merge is not a completed main-branch delivery.
 
-On recovery, reuse material in the same instance that still matches version and scope. If only the next step is missing, locate the current topic's `当前进展与恢复入口` and phase field first. For a question about approved scope, delivered behavior or evidence, open the corresponding original passage and necessary references. If the topic path is unknown, [locate the existing topic](#locate-an-existing-topic) and verify against current files, the original conversation and task state.
+On recovery, reuse material in the same instance that still matches version and scope. For registered work, locate the next step with `resume-view`. For a question about approved scope, delivered behavior or evidence, open the corresponding original passage and necessary references. If the topic path is unknown, [locate the existing topic](#locate-an-existing-topic) and verify against current files, the original conversation and task state.
 
 Treat recorded completion and approval as evidence to verify, not as self-executing authorization.
 Reuse completed work whose scope/artifacts/evidence remain valid; recheck or rework only affected or

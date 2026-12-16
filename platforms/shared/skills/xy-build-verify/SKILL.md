@@ -22,13 +22,18 @@ Implementation roles retain this entry point for Light and Full delivery. Select
 
 ## Evidence contract
 
-Choose where to retain original output before execution. Use project-supported log artifacts or capture all stdout/stderr at the current evidence path for that check. Preserve the original command's exit code even when using `tail` or `tee`. On success, give the current session and next role the verified assertion, exit code and readable original location. On failure, also identify the failure location and necessary context and retain the complete original for independent QA. When a referenceable native record already contains all output, cite it directly.
+Keep execution details and complete output in the request, outside project documents and memory.
+Use the original exit code even with `tail` or `tee`. Return the assertion, exit, failure location
+when applicable and resolvable original references to the PM and independent QA.
 
 For a check selected from the current registered, native-bound task, use the
 [verification runner](../xy-workflow/references/runtime-records.md#verification-runner) to capture
 the command, actual exit and complete output. Keep its returned check and original evidence
 reference together in the Writer verification. Check the actual exit and expected diagnostic
 against the original output. Report timeout, interruption or missing evidence to the PM.
+For a required file from a bound check, use `run-verification --artifact FILE` and write the
+selected output in `$AWF_VERIFICATION_ARTIFACT_DIR`. Use [request evidence](../xy-workflow/references/runtime-records.md#request-evidence)
+to locate originals by run SHA. A missing artifact blocks delivery, including on exit 0.
 
 Register the real source paths before writing. A `.patch` grants no authority over the files it
 describes. Bound implementation Writers on Codex and Claude Code choose one delivery per task.

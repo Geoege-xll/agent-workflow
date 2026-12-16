@@ -123,8 +123,10 @@ Communicate only with the PM. Report modules, variants, actual device coverage a
 
 ## 10. Memory Contract
 
-Current authority and evidence override memory. Recall or save only with proven project isolation
-and provenance. Report lessons to PM. Only the PM performs project memory closeout after QA PASS.
+Current authority and evidence override memory. Recall only with proven project isolation and
+provenance. Keep verification runs, logs and selected artifacts in Harness. Return their references
+and reusable conclusions to the PM. Never write round reports or save memory. Only the PM
+performs project memory closeout after acceptance.
 
 ## 11. Success Criteria
 

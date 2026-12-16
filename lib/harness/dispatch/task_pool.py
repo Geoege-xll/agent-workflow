@@ -17,6 +17,7 @@ import time
 
 from lib.harness.dispatch import admission_cli as dispatch
 from lib.harness.dispatch import execution_slots
+from lib.harness.qa import document_policy
 from lib.harness.task_graph import shared_solution_records as solutions
 from lib.harness.task_graph import records, task_intent
 from lib.harness.dispatch.continuation import active, check_binding as _check_agent_binding, validate_reference
@@ -474,6 +475,7 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
             if records.digest(records.read_record(original, root=root)) != expected:
                 raise TaskGraphError("record fingerprint changed during registration")
             require_registration_source(root, original)
+            document_policy.register(root, data, path, entry, previous, snap)
             durable_directories = set()
             if _temporary_original(root, original):
                 solutions.preserve_memberships(root, original, snap.tasks)
@@ -572,6 +574,8 @@ def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
                     reason = full_qa_blocker(root, item.source, task, record_path=Path(item.descriptor["path"]))
                     if reason:
                         raise TaskGraphError(reason)
+        for request in requests:
+            document_policy.check(root, data, path, snap.tasks, request, snap.source["standards_contract"])
         with solutions._locked_directories(_record_directories(root, (Path(item.descriptor["path"]) for item in checked))):
             for item in checked:
                 original = Path(item.descriptor["path"])
@@ -805,6 +809,10 @@ def _closeout_snapshots(root, data, request_id):
     snapshots, errors = _request_snapshots(root, data["records"], request_id)
     if errors:
         raise TaskGraphError(f"closeout requires the registered originals for this request: {errors}")
+    for snap in snapshots:
+        if any(task["request_id"] == request_id for task in snap.tasks):
+            document_policy.check(root, data, snap.descriptor["path"], snap.tasks, request_id,
+                                  snap.source["standards_contract"])
     return snapshots
 
 
@@ -3621,6 +3629,8 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             if command == "claim":
                 task = _selected_task(selected_snapshot, target)
                 entry = entries[target["record"]]
+                document_policy.check(root, data, target["record"], selected_snapshot.tasks, task["request_id"],
+                                      selected_snapshot.source["standards_contract"])
                 if preparation_id is not None:
                     _require_preparation(entry, task, actual, preparation_id, policy)
                 elif not prepare_only and task["id"] in entry.get("preparations", {}):

@@ -44,7 +44,9 @@ class PMDispatchContractTest(unittest.TestCase):
                            str(root / "plugins/source_pack.py"), "resource"]
                 dispatch = "platforms/shared/skills/xy-workflow/references/dispatch.md"
                 for name, terms in (
-                    ("runtime-records.md", ("--expect-turn-id", "recheck_args", "--writer-evidence")),
+                    ("runtime-records.md", ("--expect-turn-id", "recheck_args", "--writer-evidence",
+                                            "evidence-view", "--evidence-sha256", "--artifact",
+                                            "AWF_VERIFICATION_ARTIFACT_DIR")),
                     ("dispatch.md", ("pm-takeover", "--source", "pm-return")),
                 ):
                     relative = "platforms/shared/skills/xy-workflow/references/" + name

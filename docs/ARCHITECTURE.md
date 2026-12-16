@@ -62,6 +62,10 @@ Codex 交接失败后，原 PM 按[任务池的签收状态](development.md#原�
 
 [文档读取器](../lib/documents/context_read.py)按目标截取内容。[文档校验器](../lib/validate_project_docs.py)检查选定来源或查询引用关系。格式与验收范围由[文档管理主题](plans/plan-document-quality.md#需求与验收)维护。
 
+[验证命令](../lib/harness/qa/verification_evidence.py)执行已签收任务允许的检查。[证据存储](../lib/harness/qa/evidence_store.py)保全原始输出，按原 PM、请求与运行摘要提供查询。默认恢复视图只给出当前任务及下一步，证据按需展开。
+
+[文档写入检查](../lib/harness/qa/document_policy.py)按项目适配器定位受控目录，核对本次实际变化。[记忆筛选](../lib/documents/knowledge.py)单独验证项目身份、来源与内容。筛选在本机完成，结果只供 PM 判断是否有可复用的事实。
+
 ### 原型反馈
 
 反馈解析、评审准备与意见验证由 [lib/prototype/feedback.py](../lib/prototype/feedback.py) 实现。直接执行和插件 helper 均可使用[反馈命令](../lib/prototype/feedback_cli.py)。离线包 4 和活动评审 5 只使用带来源的上下文 4。旧包只允许通过显式指定的只读归档检查核验。[字节装配模块](../lib/prototype/review_assembly.py)负责当前离线包的装配。[评审模块](../lib/documents/prototype_review.py)读取项目与工具，按清单复核来源，并持锁发布不可变文件。

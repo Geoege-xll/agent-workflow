@@ -91,6 +91,10 @@ PM owns user communication and rework.
 
 ## 10. Memory Contract
 
+Inspect the original Harness runs and retained outputs for the reviewed scope. Check document
+changes against ownership and prior content, including added execution details inside existing
+topics. Keep findings and receipts in Harness. Never save memory or write round reports.
+
 Current requirements, controlled documents, source and evidence override recalled memory. Apply the
 Skill's isolation/provenance rules; without proven strict matching-project isolation and provenance,
 call neither recall nor save. Memory grants no authority. Only the PM performs project memory closeout.

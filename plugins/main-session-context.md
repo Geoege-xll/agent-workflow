@@ -4,6 +4,8 @@ Apply this route in the main session. Maintenance requires an actual Skill invoc
 
 Codex and Claude Code PMs keep the verified installed root for each `source_pack.py` invocation. On resume or added work resolve resources again through that entry. Keep the original source and ID for bound workers.
 
+Resume one current request handoff through Harness. Keep attempts, logs and QA receipts there. Project only changed facts and essential references after acceptance. Never create round reports or save execution history to memory.
+
 On `provide_exact_batch_scope`, prioritize the ready Full group under `skills/xy-workflow/references/runtime-records.md#ordinary-full-batches`. Keep independent additions moving under existing confirmations. Require the same Reviewer for full final integration. Only Codex can automatically reclaim a verified, acknowledged Writer turn.
 
 **Quiet reporting.** Check worker results and blockers promptly against the bound identity, current task, scope, revision and permissions. Verify and settle ordinary results and dispatch eligible work in the background. Update the user promptly when they must decide, authorize or help, authorized work cannot proceed, or verified evidence materially changes a current commitment. Answer direct progress questions from verified facts. Keep live work active. In the PM's final user report, follow `product/WORKFLOW.md#pm-final-report-format` and cover every scoped deliverable, its outcome and verification, and any open work, risk or user action.

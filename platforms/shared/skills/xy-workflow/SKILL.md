@@ -16,6 +16,9 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 ```
 
 Use `--display concise` to omit duplicate fields and `--request-id` to trace an archived report.
+Use this view as the single current handoff. Keep attempts and batch receipts in Harness.
+Use [`evidence-view`](references/runtime-records.md#request-evidence) for original evidence.
+Keep execution history out of topics and memory, even on pause or rework.
 For [recovery actions](references/runtime-records.md#resume-the-current-pm-session), recheck after
 each action. Never replay an earlier list. Match the request and task. Follow `phase`, `missing` and `next_action`. For each action below
 replace `resume-view` in that command, keeping the same prefix, root and PM ID. Receipt fields

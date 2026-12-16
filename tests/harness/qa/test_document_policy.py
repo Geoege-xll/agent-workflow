@@ -1,0 +1,272 @@
+"""用真实登记、交付 CAS 和只读记忆入口检查长期项目资料的边界。"""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from lib.harness.qa import document_policy
+from tests.harness.dispatch import test_task_pool
+from tests.harness.qa import test_foundation_qa
+from tests.harness.task_graph.test_task_graph_init import ADAPTER
+
+
+class DocumentPolicyTest(unittest.TestCase):
+    def setUp(self):
+        app = self.app = test_task_pool.TaskPoolTest()
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        self.root = app.root
+        self.adapter = self.root / "project.yaml"
+        self.config = ADAPTER.replace("docs/plans/", "docs/business/topics/") + """
+memory:
+  provider: agentmemory
+  isolation: strict
+  project_id: accounting
+"""
+        self.adapter.write_text(self.config)
+        self.topics = self.root / "docs/business/topics"
+        self.topics.mkdir(parents=True)
+        self.topic = self.topics / "orders.md"
+        self.body = """# 订单归档
+
+- 主题 ID: orders
+- 阶段: completed
+- 模块: .
+- 任务等级: Full
+- 已验收版本: v1
+
+## 需求与验收
+归档后的订单保持可查询。
+
+## 验收结果与当前已交付行为
+已归档订单只能在归档页查询，不能再次付款。
+第 1 轮回归 PASS
+
+## 批准依据与必要证据
+- 批准依据: 既有委托
+- 验收证据: 既有回执
+"""
+        self.topic.write_text(self.body)
+
+    def test_custom_layout_checks_physical_delta_at_claim_and_completion(self):
+        app = self.app
+        old = self.topics / "previous.log"
+        old.write_bytes(b"\xff")
+        with (self.topics / "historical.zip").open("wb") as archive:
+            archive.truncate(5 * 1024 * 1024)
+        record = app.record("orders")
+        output = self.topics / "disguised.md"
+        rejected = app.graph_call("task", "--task-id", "orders", "--input", str(record),
+                                  "--output", str(output), code=2)
+        self.assertIn("Harness", rejected["error"])
+        self.assertFalse(output.exists())
+        app.reg(record)
+        # 已有材料原样保留。另一个合法主题的事实变化不阻断当前请求。
+        self.topic.write_text(self.body.replace("归档页查询", "归档页检索"))
+        added = self.root / "docs/business/topics/deep/more"
+        added.mkdir(parents=True)
+        for leaf in ("random.log", "anything.png", "check.sh", ".hidden", "other.md"):
+            with self.subTest(leaf=leaf):
+                target = added / leaf
+                target.write_text("# output\n")
+                problem = app.claim(record, expect=2)["error"]
+                self.assertIn("other.md" if leaf == "other.md" else leaf, problem)
+                target.unlink()
+        (added / "alias").symlink_to(old)
+        self.assertIn("alias", app.claim(record, expect=2)["error"])
+        (added / "alias").unlink()
+        old.write_bytes(b"new")
+        self.assertIn("previous.log", app.reg(record, expect=2)["error"])
+        old.write_bytes(b"\xff")
+        bound = app.bind_source_writer(app.claim(record), "orders-implementation")
+        # 绕过专用入口，直接在旧主题追加逐轮明细。拒绝发布，原始 SHA 维持不变。
+        self.topic.write_text(self.body + "\n## 第 41 轮回归结果\n- 退出码: 0\n")
+        patch = {"tasks": {"orders": {"set": {"state": "BUILD_VERIFIED"},
+                                      "append": {"acceptance_evidence": ["Build and smoke passed"]}}}}
+        update = ("update", "--input", str(record), "--patch", "-", "--expect-sha256", bound["sha256"])
+        self.assertIn("execution detail", app.graph_call(*update, patch=patch, code=2)["error"])
+        self.assertEqual(bound["sha256"], app.sha(record))
+        self.topic.write_text(self.body)
+        self.assertTrue(app.graph_call(*update, patch=patch)["updated"])
+        (added / "raw.txt").write_text("stdout: 1")
+        self.assertIn("raw.txt", app.call(["closeout", "--request-id", "orders"], expect=2)["error"])
+
+    def test_real_full_qa_pass_cannot_ignore_direct_pm_writes(self):
+        app = self.app
+        fixture = test_foundation_qa.FoundationQATest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        app.root = fixture.root
+        (app.root / "project.yaml").write_text(self.config)
+        candidate = fixture.start(fixture.freeze(fixture.ordinary_source()))
+        record = app.root / "full.json"
+        app.write(record, candidate)
+        app.reg(record)
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(app.work)))
+        _, _, refs = fixture.evidence(candidate, "full")
+        target = app.root / "docs/renamed.md"
+        target.write_text("# QA report\n")
+        patch = {"tasks": {"qa": {"accept_request": refs}}}
+        sha = app.sha(record)
+        args = ("update", "--input", str(record), "--expect-sha256", sha, "--patch", "-")
+        self.assertIn("renamed.md", app.graph_call(*args, patch=patch, code=2)["error"])
+        self.assertEqual(sha, app.sha(record))
+        target.unlink()
+        self.assertTrue(app.graph_call(*args, patch=patch)["updated"])
+
+    def test_baseline_is_required_and_adapter_changes_do_not_reset_it(self):
+        app = self.app
+        record = app.record("policy")
+        app.reg(record)
+        baseline, = app.state.rglob("document-baseline-*.json")
+        original = baseline.read_bytes()
+        self.adapter.unlink()
+        self.assertIn("layout changed", app.claim(record, expect=2)["error"])
+        self.adapter.write_text(ADAPTER)
+        self.assertIn("layout changed", app.reg(record, expect=2)["error"])
+        self.adapter.write_text(self.config)
+        self.assertEqual(original, baseline.read_bytes())
+        baseline.unlink()
+        self.assertIn("restore the original", app.claim(record, expect=2)["error"])
+        self.assertIn("restore the original", app.reg(record, expect=2)["error"])
+        self.assertFalse(baseline.exists())
+        self.adapter.unlink()
+        fresh = app.record("other", path="src/other")
+        app.reg(fresh)
+        (self.root / "docs/disguised.md").write_text("test output")
+        self.assertIn("outside authorized", app.claim(fresh, expect=2)["error"])
+
+    def test_grants_preserve_only_authorized_documents_and_design_prototypes(self):
+        app = self.app
+        self.assertIn("Harness", app.reg(app.record("wrong", path="docs/business/topics/job.py"), expect=2)["error"])
+        legal = app.record("legal", path="docs/business/topics/new.md")
+        app.reg(legal)
+        (self.topics / "new.md").write_text(self.body.replace("orders", "legal").replace("第 1 轮回归 PASS", ""))
+        self.assertEqual("claimed", app.claim(legal)["status"])
+        page = Path("docs/standards/prototype/checkout.html")
+        target = self.root / page
+        target.parent.mkdir(parents=True)
+        target.write_text("<!doctype html><title>结账</title>")
+        design = {"task_type": "writer", "role": "xy-uiux", "surface_kind": "design_ui",
+                  "owned_paths": [page.as_posix()]}
+        docs = {"standards_root": "docs/standards", "plans": "docs/business/topics"}
+        document_policy._changed(self.root, page, {}, docs, [design])
+        with self.assertRaisesRegex(ValueError, "Harness"):
+            document_policy._changed(self.root, page, {}, docs, [{**design, "design_mode": "standards_only"}])
+        css = page.with_name("prototype.css")
+        (self.root / css).write_text(".toolbar { display: flex }")
+        document_policy._changed(self.root, css, {}, docs, [{**design, "owned_paths": [css.as_posix()]}])
+        for name in ("docs/usage.md", "docs/PROJECT.md", "docs/ARCHITECTURE.md"):
+            (self.root / name).write_text("# 订单说明\n\n归档订单可以搜索。")
+            document_policy._changed(self.root, Path(name), {}, docs, [{"task_type": "writer", "owned_paths": [name]}])
+
+    def test_prepared_prototype_is_checked_at_claim_on_both_hosts(self):
+        from lib.documents import prototype_file_entry as delivery
+        from lib.documents.prototype_review import selected_mount_data_dir
+        from lib.harness.dispatch import task_pool
+        from tests.harness.integration.test_plugin_workflow_contract import visual_request
+        from tests.prototype.test_prototype_workspace import bind_requirement_documents, write_valid_project
+
+        app = self.app
+        for host, previous in (("codex", b"personal-folder/"), ("claude", None)):
+            with self.subTest(host=host):
+                base = app.work / host
+                app.root = write_valid_project(base)
+                bind_requirement_documents(app.root)
+                app.pm = host + ":prototype-policy"
+                source, _ = visual_request("UI-Page")
+                task = source["tasks"][0]
+                task.update(workflow_level="Light", state="DECLARED", blocks=[], goal="准备设置页",
+                            input_contracts=["已确认设置页需求"], output_contracts=["可审阅原型"],
+                            verification_commands=["检查设置页"], acceptance_evidence=["静态核验"])
+                pack = {key: source[key] for key in ("schema_version", "standards_contract", "ui_contract")}
+                pack.update(task=task, request_scope="prototype_only", approved_gates=["requirements_approved"])
+                record = app.root / "prototype.json"
+                app.write(record, pack)
+                page = task["owned_paths"][0]
+                folder = (app.root / page).parent
+                ignore = folder / ".gitignore"
+                if previous:
+                    ignore.write_bytes(previous)
+                app.reg(record)
+                data = base / "private"
+                result = delivery.prepare_delivery(app.root, "project.yaml", [page], data_dir=data)
+                self.assertEqual("prepared", result["status"])
+                expected = (previous + b"\n" if previous else b"") + b"/.xy-prototype-entry/\n"
+                self.assertEqual(expected, ignore.read_bytes())
+                target = {"record": str(record), "request_id": task["request_id"], "task_id": task["id"]}
+                capacity = {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}
+
+                def claim():
+                    return task_pool.operate(app.root, app.pm, "claim", capacity, target=target, expected=app.sha(record))
+
+                with selected_mount_data_dir(app.root, data), mock.patch.object(tempfile, "tempdir", str(app.work)):
+                    ignore.write_bytes(expected + b"*.log\n")
+                    with self.assertRaisesRegex(ValueError, "gitignore"):
+                        claim()
+                    ignore.write_bytes(expected)
+                    link = folder / delivery.MOUNT
+                    original = link.readlink()
+                    link.unlink()
+                    link.symlink_to(base / "another-project")
+                    with self.assertRaisesRegex(ValueError, "另一数据目录"):
+                        claim()
+                    link.unlink()
+                    link.symlink_to(original)
+                    self.assertEqual("claimed", claim()["status"])
+
+    def test_real_consumer_requires_refreshed_pm_standards_index(self):
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+
+        app = self.app
+        source, _ = writer_graph(self.root)
+        contract = source["standards_contract"]
+        index = self.root / contract["index_path"]
+        original = index.read_text()
+        record = self.root / "consumer.json"
+        app.write(record, source)
+        app.reg(record)
+
+        def adopt():
+            contract["index_fingerprint"] = app.sha(index)
+            for task in source["tasks"]:
+                for doc in task.get("controlled_document_access", {}).get("documents", []):
+                    if doc["path"] == contract["index_path"]:
+                        doc["content_fingerprint"] = contract["index_fingerprint"]
+            app.write(record, source)
+
+        def claim(code):
+            return app.claim(record, request=source["request_id"], task_id="api", expect=code)
+
+        index.write_text(original + "\n## 第 7 轮回归记录\n退出码: 0\n")
+        adopt()
+        self.assertIn("execution detail", claim(2)["error"])
+        index.write_text(original + "\n工程变更遵守上方通用规范。\n")
+        self.assertIn("refreshed project fingerprint", claim(2)["error"])
+        adopt()
+        # PM 更新合同后，以新的原件 SHA 同步当前登记。重登记仍核对最初的文档基线。
+        self.assertEqual("registered", app.reg(record)["status"])
+        self.assertEqual("claimed", claim(0)["status"])
+
+    def test_memory_screen_extracts_only_proven_project_facts_without_writing(self):
+        app = self.app
+        self.assertEqual({"status": "skipped", "write": False}, app.graph_call("memory-screen"))
+        query = self.root / "select.json"
+        fact = "已归档订单只能在归档页查询，不能再次付款。"
+        source = {"path": self.topic.relative_to(self.root).as_posix(), "sha256": app.sha(self.topic)}
+        selected = {"project_id": "accounting", "source": source, "line": self.body.splitlines().index(fact) + 1}
+        app.write(query, selected)
+        before = list(self.root.rglob("*"))
+        args = ("memory-screen", "--input", str(query))
+        self.assertEqual({"status": "candidate", "write": False, "fact": fact, **selected}, app.graph_call(*args))
+        self.assertEqual(before, list(self.root.rglob("*")))
+        for override in ({"project_id": "another"}, {"source": None}, {"line": selected["line"] + 1},
+                         {"source": {**source, "sha256": "0" * 64}}, {"line": 10},
+                         {"source": {**source, "path": "../cross.md"}}, {"fact": "arbitrary free text"}):
+            with self.subTest(override=override):
+                app.write(query, {**selected, **override})
+                self.assertTrue(app.graph_call(*args, code=2)["error"])
+        app.write(query, selected)
+        self.adapter.write_text(self.config.replace("strict", "shared"))
+        self.assertIn("isolation", app.graph_call(*args, code=2)["error"])

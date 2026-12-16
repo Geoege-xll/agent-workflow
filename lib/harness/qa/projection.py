@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from lib.documents.document_links import ProjectionDocument, projection_link_errors
+from lib.documents.knowledge import execution_lines
 from lib.documents.markdown_headings import atx_section_bounds, iter_visible_lines
 from lib.documents.plan_documents import SECTIONS, parse_plan
 from lib.documents.safe_documents import normalized_relative, snapshot
@@ -332,6 +333,8 @@ def _verify_projection(payload: dict, qa: dict, root: Path, *, delivered: bool =
             if not revision or _git_document(root, revision, name) != previous:
                 raise TaskGraphError("PM-owned document differs from the reviewed Git commit")
         before, after = previous.decode("utf-8"), current.decode("utf-8")
+        if execution_lines(after) - execution_lines(before):
+            raise TaskGraphError("execution detail belongs in Harness, not PM projection")
         if kind == "plan":
             topic, acceptance_lines[target] = _verify_plan(name, before, after, qa, payload)
             if not delivered and topic in topics and not target.samefile(topics[topic]):

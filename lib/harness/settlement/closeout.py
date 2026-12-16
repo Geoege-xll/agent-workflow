@@ -580,7 +580,7 @@ def _references(value):
 def _build_references(value, original):
     """沿用签发时封存的交付，清理时不能用当前工作树重算历史版本的验证结果。"""
     from lib.harness.dispatch import pool_records, task_pool, writer_to_qa
-    from lib.harness.qa import verification_evidence
+    from lib.harness.qa import evidence_store
 
     build = records.decode(value[len(task_pool.BUILD_VERIFICATION_PREFIX):])
     if not isinstance(build, dict) or "verification" not in build:
@@ -620,7 +620,12 @@ def _build_references(value, original):
             if "verification" not in build:
                 raise TaskGraphError("unexpected supplemental Writer run evidence")
             yield verify_evidence(check["run_evidence"])
-            verification_evidence._seal(root, pm_id, check["run_evidence"])
+            # 复核同一交付原件的外部产物。产物已由任务池独立保全，不把临时目录
+            # 加入保留清单，也不因工作树后来变化重新执行或授权历史命令。
+            capture = evidence_store.read_capture(root, pm_id, identity["request_id"], check["run_evidence"])
+            if (capture["snapshot"]["identity"] != identity or capture["result"]["output"] != check["output"]
+                    or capture["review"] is not None or capture["result"]["status"] != "passed"):
+                raise TaskGraphError("Writer verification differs from the sealed capture")
 
 
 def _preserved_references(source, original):

@@ -301,6 +301,11 @@ def main(argv: list[str] | None = None) -> int:
     resume.add_argument("--display", choices=("full", "concise"), default="full",
                         help="concise 省略同原件 QA Writer 与 in_flight 同任务完全相同的字段")
     resume.add_argument("--known-fingerprint", help="同范围上次完整恢复视图的 SHA-256")
+    evidence = sub.add_parser("evidence-view", parents=[common],
+                              help="只读核对请求的历次验证。指定运行摘要可定位持久日志和产物，不代表验收")
+    evidence.add_argument("--request-id", required=True)
+    evidence.add_argument("--task-id", help="只显示该任务的尝试")
+    evidence.add_argument("--evidence-sha256", help="run-verification 返回的 evidence.sha256")
     diagnostics = sub.add_parser("recovery-diagnostics", parents=[common], help="只读诊断各 PM 已登记原件及占用边界")
     diagnostics.add_argument("--all-pms", action="store_true", help="同时读取项目其它 PM 的持久登记")
     intake = sub.add_parser("record-intake", parents=[common], help="登记 PM 已明确处置的原生消息引用")
@@ -457,6 +462,11 @@ def main(argv: list[str] | None = None) -> int:
             result = task_pool.resume_view(root, args.pm_id, request_id=args.request_id,
                                            known_fingerprint=args.known_fingerprint, installed=packaged_host(),
                                            concise=args.display == "concise")
+        elif args.command == "evidence-view":
+            from lib.harness.qa import evidence_store
+
+            result = evidence_store.view(root, args.pm_id, args.request_id, task_id=args.task_id,
+                                         sha=args.evidence_sha256, installed=packaged_host())
         elif args.command == "recovery-diagnostics":
             result = task_pool.recovery_diagnostics(root, None if args.all_pms else args.pm_id)
         elif args.command == "record-intake":
@@ -641,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    compact_success = (args.command in ("resume-view", "host-event", "prepare-writer", "settle-result",
+    compact_success = (args.command in ("resume-view", "evidence-view", "host-event", "prepare-writer", "settle-result",
                                         "task-read", "task-refresh") or
                        (args.command in ("view", "status") and args.display == "concise"
                         and result["status"] in ("observed", "unchanged")))

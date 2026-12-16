@@ -1201,6 +1201,8 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
         previous, current = records.decode(before), records.decode(after)
     except (ValueError, UnicodeError):
         return
+    from lib.harness.qa.document_policy import check_publication
+    check_publication(root, target, previous, current)
     # publish同时服务任意普通bytes/JSON；仅schema2图的新QA收据进入本守卫。
     # 非图数据必须沿用原发布语义，不能因碰巧含tasks键而被新机制误判。
     def graph_tasks(value: Any) -> list[dict] | None:

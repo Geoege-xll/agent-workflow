@@ -23,7 +23,8 @@ independent invocation. Use `resource` for package-relative resources or
 `helper --project <absolute-project> <helper> <args>` for an allowed helper. It selects existing Python 3.11+.
 Use `plugins/project_context.py inspect` to find the actual project adapter. Reuse the verified `project.yaml`
 or explicitly apply `.awf/project.yaml`; pass that same adapter to `init --adapter`.
-Project documents, records and code stay in the actual project. Project files do not activate plugins.
+Project documents and code stay in the actual project. Harness owns request records and verification
+evidence separately. Project files do not activate plugins.
 
 At the relevant stage consult `platforms/<host>/references/pm-integration.md` for native dispatch, permissions
 or completion; a Reviewer consults `Native review method` when a method gap arises. Use the official
