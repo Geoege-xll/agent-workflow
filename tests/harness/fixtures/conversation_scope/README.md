@@ -34,9 +34,9 @@ Antigravity 的原生续接按当前候选的[原生结果说明](../../../../pl
 
 ### 历史取证
 
-R3 的 Antigravity 初轮记录可用来校准取证口径。北京时间 20:52:40 与 20:53:39 是服务和 Web 子会话的最后回复时间，父会话收到原生结果的步骤 82 与 101 分别为 20:52:55 与 20:53:51。两条结果后仍有工具操作，步骤 138 在 20:58:44 才出现面向用户的汇总，距父会话收到第二条结果 4 分 53 秒。Web 回执未绑定。[R3 本机事件摘要](../../../../dist/evidence/3.1.6-five-upgrades/post-rc8-repair/repair-r3/antigravity-preliminary.json) · [R3 父会话原始记录定位](../../../../dist/evidence/3.1.6-five-upgrades/post-rc8-repair/repair-r3/antigravity-prompt-binding.json)
+R3 的 Antigravity 初轮记录可用来校准取证口径。北京时间 20:52:40 与 20:53:39 是服务和 Web 子会话的最后回复时间，父会话收到原生结果的步骤 82 与 101 分别为 20:52:55 与 20:53:51。两条结果后仍有工具操作，步骤 138 在 20:58:44 才出现面向用户的汇总，距父会话收到第二条结果 4 分 53 秒。Web 回执未绑定。
 
-Claude 的历史记录包含服务审计的原生创建、绑定、当时的用户可见派发说明、后续追加 Web 的用户输入、原生完成通知和子会话最终回复。复测须另取当前候选的核验、结算和用户答复证据。[Claude 本机事件摘要](../../../../dist/evidence/3.1.6-five-upgrades/post-rc8-repair/resumed-three-host-checks/claude-native-before-reminder.json)
+Claude 的历史记录包含服务审计的原生创建、绑定、当时的用户可见派发说明、后续追加 Web 的用户输入、原生完成通知和子会话最终回复。复测须另取当前候选的核验、结算和用户答复证据。
 
 本例来自[正式版 3.1.5 的一次漏派记录](../../../../docs/plans/task-assessment.md#315-实例接单中途追加-web-事项后漏派)。
 

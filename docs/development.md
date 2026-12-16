@@ -38,7 +38,7 @@
 
 调用偏好的唯一只读合同源是 `native_config/preference_contract.py`，纯标准库且不导入服务。插件构建逐字节投影为 `plugins/dispatch_preferences.py` 并记录来源摘要，`source_pack.py dispatch-preferences` 校验出处后调用；源包开发运行原文件。两边共用固定宿主根、版本化格式与字段解析，不手写第二份验证逻辑，也不恢复只支持固定七角色的旧管理器。目录发现、偏好预览和保存仍由独立核心持有，UI 不直接写文件。
 
-仓库维护 xy-workflow 插件和独立的 Native Agent Config。旧中央运行时、TUI 和安装器的实现可从 Git 历史查阅。早期插件记录在 `docs/archive/`，当前计划保存在 `docs/plans/`。
+仓库维护 xy-workflow 插件和独立的 Native Agent Config。当前运行时的选择和任务恢复见[任务池持久恢复](#任务池持久恢复)。早期插件记录保存在 `docs/archive/`。查阅已移除的迁移计划及盘点清单时，使用[历史查阅](PROJECT.md#历史查阅)中的 Git 基线。
 
 维护任务图时，从 [Harness 图模型](../lib/harness/task_graph/model.py)和[快照校验](../lib/harness/task_graph/snapshot.py)进入。修改持久池先核对[索引事务](../lib/harness/dispatch/pool_index.py)的锁顺序，用现有[任务池回归](../tests/harness/dispatch/test_task_pool.py)验证中断恢复，用[结算回归](../tests/harness/settlement/test_task_settlement.py)验证单槽续派。准入规则由 [lib.harness.dispatch.admission](../lib/harness/dispatch/admission.py) 提供，可经其 Python 入口和[正式 CLI](../lib/dispatch_admission_cli.py)调用。
 
