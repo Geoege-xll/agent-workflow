@@ -129,7 +129,7 @@ class ExecutionSlotsTest(unittest.TestCase):
     def view(self):
         return self.invoke(["view", *self.pool, *capacity()])
 
-    def verified_turn(self):
+    def verified_turn(self, *, release_first=True):
         case, f = self.case, self.f
         git(f.root, "init", "-b", "main")
         git(f.root, "config", "user.name", "Fixture")
@@ -164,7 +164,7 @@ class ExecutionSlotsTest(unittest.TestCase):
         inventory["output"] = json.dumps(payload)
         case.write(case.child, case.children)
         case.write(case.parent, case.parents)
-        receipt = self.release(case)
+        receipt = self.release(case) if release_first else None
         flags = []
         for name, ref in (("verification", proof), ("standards", standards), ("scope", diff)):
             flags.extend(["--" + name, ref["path"], "--" + name + "-sha256", ref["sha256"]])
@@ -172,7 +172,8 @@ class ExecutionSlotsTest(unittest.TestCase):
                               "--codex-rollout", str(case.child), *flags])
         self.assertEqual("BUILD_VERIFIED", handed["writer"]["state"], handed)
         self.assertEqual("ready", handed["qa"]["status"], handed)
-        self.resume(case, receipt, *capacity(), error=True)
+        if receipt:
+            self.resume(case, receipt, *capacity(), error=True)
         return receipt, result["evidence"]
 
     def failed_review(self, run):
@@ -348,7 +349,16 @@ class ExecutionSlotsTest(unittest.TestCase):
         self.release(case, error=True)
         case.followup(message=True)
         before = self.f.original.read_bytes()
+        reservation = self.invoke(["inspect", *self.pool])["executions"]
+        preview = case.active_task()
+        self.assertEqual("terminal_verified", preview["phase"])
+        self.assertEqual(preview, case.active_task())
+        self.assertEqual(reservation, self.invoke(["inspect", *self.pool])["executions"])
+        self.assertEqual(1, self.view()["admission"]["active_writers"])
+        self.assertFalse(execution_slots._receipt_path(self.index, self.f.target).exists())
+        self.assertEqual(before, self.f.original.read_bytes())
         receipt = self.release(case)
+        self.assertEqual(preview["execution_turn_id"], receipt["execution_turn_id"])
         self.assertEqual(receipt, self.release(case))
         row = case.active_task()
         self.assertEqual(("execution_released", "RUNNING", True, False, "read", "resume-execution"),

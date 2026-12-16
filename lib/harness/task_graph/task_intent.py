@@ -15,8 +15,10 @@ from lib.harness.qa.verification_inputs import validate_command
 PENDING = {"DECLARED", "READY", "BLOCKED"}
 CONTROL_OPS = {"claim", "release_claim", "withdraw", "confirm_stop", "confirm_uncreated", "revise", "ack_revision"}
 REVISION_FIELDS = {"goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
-CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host"}
-RECORD_FIELDS = CLAIM_FIELDS | {"withdrawal", "task_revision", "revision_source", "revision_ack", "revision_result",
+CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host",
+                "writer_projection"}
+RECORD_FIELDS = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256",
+                                "withdrawal", "task_revision", "revision_source", "revision_ack", "revision_result",
                                 "revision_history", "revision_change_sha256",
                                 "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
 STARTUP_RECOVERY_PREFIX = "Codex startup recovery receipt: "
@@ -140,7 +142,14 @@ def validate_intent(task):
                 raise TaskGraphError("a claim can have only one native creation host")
             if "agent_ref" in task and validate_reference(task["agent_ref"])["host"] != host:
                 raise TaskGraphError("agent_ref requires the original native creation host")
+        if "writer_projection" in task and (task["writer_projection"] != "forward_dependencies"
+                or "native_creation_host" not in task or task["task_type"] != "writer"
+                or task.get("workflow_level") != "Full"):
+            raise TaskGraphError("Writer projection requires a managed Full Writer claim")
     history = startup_recovery_history(task)
+    if "pm_exception" in task or "pm_return_sha256" in task:
+        from lib.harness.task_graph.pm_exception import validate_record
+        validate_record(task, history)
     if any(item["claim_sha256"] == task.get("claim_basis_sha256") for item in history) and (
             task["state"] not in PENDING | {"WITHDRAWN"} or task.get("agent_ref") or task.get("agent_retired")):
         raise TaskGraphError("recovered Codex startup claim cannot become active or bound again")
@@ -234,6 +243,8 @@ def validate_intent(task):
 def check_delivery(graph, task):
     """阻断本项及其依赖已撤回后的所有交接，包括原本没有 Writer 门的只读任务。"""
     from lib.harness.qa.foundation import closure
+    if "pm_exception" in task:
+        raise TaskGraphError("return the PM exception before professional dispatch")
     if "task_revision" in task and set(task.get("gates", [])) - set(graph.get("approved_gates", [])):
         raise TaskGraphError("revised task requires its current approvals before delivery")
     if not any(item.get("state") in WITHDRAWAL_STATES for item in graph["tasks"]):
@@ -303,12 +314,17 @@ def apply_control(task, name, value, *, record_sha):
         # 旧轮标记与原领取一起失效。新准入只记录本轮的宿主依据。
         task.pop("antigravity_claim", None)
         task.pop("native_creation_host", None)
+        task.pop("writer_projection", None)
         if "antigravity_claim" in authority:
             validate_claim(value["antigravity_claim"])
             task["antigravity_claim"] = value["antigravity_claim"].copy()
         if "native_creation_host" in authority:
             _validate_creation_host(value["native_creation_host"])
             task["native_creation_host"] = value["native_creation_host"]
+            if task["task_type"] == "writer" and task.get("workflow_level") == "Full":
+                # 自本次领取起固定交接投影。旧签发包仍按原字节复核，不能在验收时
+                # 因读取器升级而删掉旧包中的反向依赖，也不改变 AGY 的原始提示词。
+                task["writer_projection"] = "forward_dependencies"
         return
     if name == "release_claim":
         if isinstance(value, dict) and value.get("outcome") == "bound_undelivered":
@@ -523,7 +539,7 @@ def ordinary_operations(task, operations):
 
 def handoff_task(task):
     """回执属于 PM 记录。交给同一实例的完整实现合同保留修订号/来源，确认前后内容一致。"""
-    omitted = CLAIM_FIELDS | {"qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
+    omitted = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256", "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
     if active(task) or task["state"] in PENDING:
         omitted = omitted | {"revision_ack", "revision_result"}
     result = {key: value for key, value in task.items() if key not in omitted}

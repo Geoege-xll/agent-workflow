@@ -1,6 +1,6 @@
 # Agent Workflow 项目目录
 
-当前版本为 0.3.27。构建版本以 [PLUGIN_VERSION](../product/PLUGIN_VERSION) 为准。
+当前源码候选版本为 0.3.28。构建版本以 [PLUGIN_VERSION](../product/PLUGIN_VERSION) 为准。
 
 [代码架构与模块入口](ARCHITECTURE.md)用于定位实现、调用关系和回归测试。
 [用户级持久存储](ARCHITECTURE.md#用户级持久存储)维护共享资源与工作流状态的路径、归属和恢复边界。

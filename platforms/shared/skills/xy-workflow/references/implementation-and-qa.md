@@ -104,6 +104,11 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
 3. Activate `xy-build-verify` for every implementer (Codex: `$xy-build-verify`; Claude
    Code and Antigravity CLI: `/xy-build-verify`) and return its evidence: exact command,
    exit code, concise relevant output, and a complete-log reference.
+   Each Writer checks its own acceptance criteria, changed paths and applicable rules. Assign
+   cross-module execution to the integration owner. The PM reviews evidence on demand, preserves
+   the original logs and routes gaps to the responsible role. Never run comprehensive tests as PM.
+   After [limited PM execution](dispatch.md#limited-pm-execution), require the native Writer
+   to examine the entire affected result and deliver its own verification before QA.
    Production implementation needs successful affected-target build/compile and runnable evidence.
    First select minimum sufficient scope under its `verification-scope.md`, identifying evidence needing
    new execution or available for reuse. Hand off once mandatory checks pass. For new tests, re-execution
@@ -119,6 +124,8 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
    single integrated read-only `xy-qa` Reviewer under the existing rules.
+   The Reviewer can [locate reusable runs](runtime-records.md#review-writer-evidence) by Writer
+   and check, then independently inspect the current source, original logs and any missing inputs.
    New-project Foundation requests first export the graph-derived Foundation-closure checkpoint on this
    same node. On managed native completion use [shared QA result settlement](runtime-records.md#qa-result-settlement)
    with the current formal receipt. Its `accept_foundation` operation preserves the Reviewer identity

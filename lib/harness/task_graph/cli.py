@@ -167,6 +167,43 @@ def validate_reviewed_solutions(pack: dict) -> None:
         seen.add(identity)
 
 
+def _project_writer_rules(payload: dict, writer: dict, contract: dict) -> None:
+    """只隔离正式 QA 补录新加的规则。旧图无增量依据时保留完整的原叶和原顺序。"""
+    from lib.harness.task_graph import records
+
+    additions: dict[str, set[str]] = {}
+    for task in payload["tasks"]:
+        for item in records.qa_supplement_receipts(task):
+            receipt = records.decode(item[len(records.QA_STANDARDS_SUPPLEMENT_PREFIX):])
+            if not isinstance(receipt, dict) or "added_rules" not in receipt:
+                continue
+            if (set(receipt) != {"task_pack", "handoff", "rule_ids", "added_rules"}
+                    or task.get("workflow_level") != "Full" or not task.get("agent_ref")
+                    or not isinstance(receipt["added_rules"], dict)):
+                raise TaskGraphError("QA additions require the original Full Reviewer")
+            missing = set(string_list(receipt["rule_ids"], "QA rules"))
+            reviewed = {doc["path"]: set(doc["rule_ids"])
+                        for doc in task.get("controlled_document_access", {}).get("documents", [])
+                        if doc["mode"] != "skip"}
+            for path, rules in receipt["added_rules"].items():
+                added = set(string_list(rules, "QA additions"))
+                if not added or not added <= reviewed.get(path, set()) & missing:
+                    raise TaskGraphError("QA additions must match the same reviewed source and rules")
+                additions.setdefault(path, set()).update(added)
+    if not additions:
+        return
+    selected = {doc["path"]: set(doc["rule_ids"])
+                for doc in writer.get("controlled_document_access", {}).get("documents", [])}
+    protected = {policy["rule_id"] for policy in contract["protected_paths"]
+                 if any(paths_overlap(path, policy["path"]) for path in writer["owned_paths"])}
+    for leaf in contract["leaves"]:
+        path = leaf["path"]
+        if path in additions:
+            required = set(contract[f"required_{leaf['domain']}_rule_ids"])
+            omit = additions[path] - required - protected - selected.get(path, set())
+            leaf["rule_ids"] = [rule for rule in leaf["rule_ids"] if rule not in omit]
+
+
 def export_task_pack(payload: dict[str, Any], task_id: str, *, root: Path | None = None,
                      require_current_qa: bool = False, freezing_qa_scope: bool = False,
                      record_path: Path | None = None) -> dict[str, Any]:
@@ -192,6 +229,10 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
     task_intent.check_delivery(payload, task)
     require_writer(payload, task, root)
     result = {"schema_version": 2, "task": copy.deepcopy(task_intent.handoff_task(task))}
+    if task.get("writer_projection") == "forward_dependencies":
+        # 权威图已检查双向一致性。下游新增依赖不改变本 Writer 的前置、权限或
+        # 工作范围，保持签收包稳定；本项 depends_on、语义锁和其他合同照常交接。
+        result["task"]["blocks"] = []
     scopes = request_scopes(payload)
     if task["request_id"] in scopes:
         result["request_scope"] = scopes[task["request_id"]]
@@ -273,6 +314,8 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
             # 不让其他请求增加同一叶的选读条款改变当前包。规则文件的字节仍冻结。
             for leaf in contract["leaves"]:
                 leaf["rule_ids"] = sorted(set(leaf["rule_ids"]) & rules)
+        elif task["task_type"] == "writer" and task["workflow_level"] == "Full":
+            _project_writer_rules(payload, task, contract)
         for domain in ("engineering", "design"):
             available = {rule for leaf in contract["leaves"] if leaf["domain"] == domain for rule in leaf["rule_ids"]}
             contract[f"required_{domain}_rule_ids"] = [rule for rule in contract[f"required_{domain}_rule_ids"] if domain in domains and rule in available]
@@ -354,10 +397,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Validate and evaluate a PM task graph JSON snapshot.")
     parser.add_argument(
         "command",
-        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope"),
+        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope", "pm-takeover", "pm-return"),
     )
     parser.add_argument("--input", type=Path, help="JSON graph or explicit init decisions; omit to read UTF-8 JSON from stdin")
-    parser.add_argument("--source", type=Path, help="authoritative Full graph or Light writer pack for UI QA scope verification")
+    parser.add_argument("--source", type=Path, help="scope authority or original PM user message rollout for pm-takeover")
     parser.add_argument("--patch", help="update patch JSON file, or - for stdin. For a registered read_only/evidence "
                                         "result use task_pool_cli.py settle-result --request-id ID --task-id ID")
     parser.add_argument("--expect-sha256", help="old output fingerprint for writes, or prior metadata snapshot for scratch deletion")
@@ -368,7 +411,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, help="explicit new graph or task-pack output; never created by default")
     parser.add_argument("--root", type=Path, help="explicit root for initialization, selected file fingerprints or scratch workspace")
     parser.add_argument("--select", action="append", default=[], help="select an existing receipt fingerprint-map field")
-    parser.add_argument("--pm-id", help="独立原型 task 导出或请求清理：已登记原件的实际 PM 身份")
+    parser.add_argument("--pm-id", help="独立原型导出、请求清理或局部接手所需的原 PM 身份")
     parser.add_argument("--check-command", help="仅 fingerprints 使用：核对当前单包中这条命令声明的文件输入")
     parser.add_argument("--request-id", help="request identifier for deterministic scratch workspace allocation/cleanup")
     parser.add_argument("--all", action="store_true", help="clean all managed scratch workspaces for the project root")
@@ -712,7 +755,7 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_pat
 def main() -> int:
     args = _parser().parse_args()
     try:
-        if args.pm_id is not None and args.command not in {"task", "cleanup-scratch"}:
+        if args.pm_id is not None and args.command not in {"task", "cleanup-scratch", "pm-takeover", "pm-return"}:
             raise TaskGraphError("--pm-id applies only to standalone prototype task export and request cleanup")
         if args.check_command is not None and (args.command != "fingerprints" or not args.check_command.strip()):
             raise TaskGraphError("--check-command requires fingerprints and an exact nonempty command")
@@ -722,7 +765,10 @@ def main() -> int:
             raise TaskGraphError("--dry-run applies only to cleanup-scratch or an update replan")
         if args.keep and args.command != "cleanup-scratch":
             raise TaskGraphError("--keep applies only to cleanup-scratch")
-        if args.command in {"verify-ui-scope", "verify-solution-scope"}:
+        if args.command in {"pm-takeover", "pm-return"}:
+            from lib.harness.task_graph.pm_exception import execute
+            result = execute(args)
+        elif args.command in {"verify-ui-scope", "verify-solution-scope"}:
             if (not args.input or not args.source or any((args.patch, args.expect_sha256,
                     args.task_id, args.host, args.observed_state, args.output, args.root,
                     args.select, args.request_id, args.all))):

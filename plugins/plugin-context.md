@@ -32,6 +32,10 @@ for current preferences and generic-role fallback. The main session is PM; Worke
 `instance_policy: fresh` and `context_policy: handoff_only` with the complete current pack. Workers never fork PM or
 sibling history.
 
+Use `product/WORKFLOW.md#implementation-ownership` for scope. Workers investigate, implement and
+self-check. The PM coordinates and checks evidence, routing gaps to the owner. A PM execution
+receipt never replaces native verification or the single independent Full QA review.
+
 Use the host's discovered plugin-qualified commands (Codex `xy-workflow:<skill-name>`, Claude
 `/xy-workflow:<skill-name>`) and its actual agent selector. The workflow publishes the
 aliases in `SELECTED_SKILL_ALIASES` in `lib/skills/role_skills.py`. `agent-desktop` uses its upstream name. Read the selected packaged

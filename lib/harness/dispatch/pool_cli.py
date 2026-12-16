@@ -223,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     delivery_recovery.add_arguments(recovery)
     finished = sub.add_parser("release-execution", parents=[common],
                               help="原 PM 在 list_agents 核实已签收 Writer 的最新终态后，仅归还执行名额")
+    finished.add_argument("--expect-turn-id", help="仅归还 resume-view 核实的原回合；续派后须重读视图")
     restart = sub.add_parser("resume-execution", parents=[common],
                              help="原实例续派前按当前容量重新准入，成功后方可 followup_task")
     for action in (finished, restart):
@@ -289,8 +290,16 @@ def main(argv: list[str] | None = None) -> int:
     view.add_argument("--request-id", help="concise 所用回执目录对应的当前 PM 已登记请求")
     view.add_argument("--receipt", help="在现有请求临时目录保存原格式回执的绝对新文件路径")
     view.add_argument("--known-fingerprint", help="当前实例仍完整掌握的同范围上次观察 SHA-256")
-    resume = sub.add_parser("resume-view", parents=[common], help="只读恢复当前 PM 的任务与批次汇报状态")
-    resume.add_argument("--request-id", help="只观察此确切请求 ID")
+    resume = sub.add_parser(
+        "resume-view", parents=[common], help="只读恢复当前 PM 的任务与批次汇报状态",
+        description="默认只读当前 PM 已登记的请求。用 --request-id 定向查询已退出请求的历史报告。"
+                    "短视图 --display concise 可按同原件的 task_id 从 in_flight 补齐重复字段。",
+        epilog="action_args 仅对应本次观察。逐项执行并按 recheck_args 重读后再选下一项，"
+               "不可批量重放旧参数。提交须通过原件 SHA 的 CAS 复核并重新核实终态；"
+               "核销还需补充影响审查、核对预览并明确确认。")
+    resume.add_argument("--request-id", help="按确切 ID 查询，含退出登记后的历史报告；默认只查现行请求")
+    resume.add_argument("--display", choices=("full", "concise"), default="full",
+                        help="concise 省略同原件 QA Writer 与 in_flight 同任务完全相同的字段")
     resume.add_argument("--known-fingerprint", help="同范围上次完整恢复视图的 SHA-256")
     diagnostics = sub.add_parser("recovery-diagnostics", parents=[common], help="只读诊断各 PM 已登记原件及占用边界")
     diagnostics.add_argument("--all-pms", action="store_true", help="同时读取项目其它 PM 的持久登记")
@@ -412,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in {"release-execution", "resume-execution"}:
             result = execution_slots.change(root, args.pm_id, _target(args), args.expect_sha256,
                                             installed=packaged_host(), capacity=_capacity(args),
+                                            expected_turn=getattr(args, "expect_turn_id", None),
                                             execution_sha=getattr(args, "execution_sha256", None))
         elif args.command in {"task-read", "task-refresh"}:
             installed = packaged_host()
@@ -445,7 +455,8 @@ def main(argv: list[str] | None = None) -> int:
             result = _pool_view(root, args)
         elif args.command == "resume-view":
             result = task_pool.resume_view(root, args.pm_id, request_id=args.request_id,
-                                           known_fingerprint=args.known_fingerprint, installed=packaged_host())
+                                           known_fingerprint=args.known_fingerprint, installed=packaged_host(),
+                                           concise=args.display == "concise")
         elif args.command == "recovery-diagnostics":
             result = task_pool.recovery_diagnostics(root, None if args.all_pms else args.pm_id)
         elif args.command == "record-intake":

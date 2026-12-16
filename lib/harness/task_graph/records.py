@@ -46,6 +46,13 @@ COMPLETED_STATES = {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA", "QA_PASSED", "RESU
 QA_STANDARDS_SUPPLEMENT_PREFIX = "QA standards supplement: "
 
 
+def qa_supplement_receipts(task):
+    if task.get("task_type") != "qa":
+        return []
+    return [item for item in task.get("acceptance_evidence", [])
+            if isinstance(item, str) and item.startswith(QA_STANDARDS_SUPPLEMENT_PREFIX)]
+
+
 def digest(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
@@ -132,7 +139,8 @@ def historical_fail_operation(patch: dict | None):
 
 def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
             task_update: dict | None = None, bound_export: dict | None = None,
-            policy: DispatchPolicy = DEFAULT_DISPATCH) -> bool:
+            policy: DispatchPolicy = DEFAULT_DISPATCH,
+            recheck_pm_approval: Callable[[], None] | None = None) -> bool:
     """持协作锁核对旧指纹，再以原子替换发布；读者只见完整旧文件或新文件。
 
     不移走正式文件、不创建硬链接或常驻锁文件。PM 是该记录的单一写入者；
@@ -210,6 +218,8 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                 current = authoritative_tasks(body)
                 for task_id in previous.keys() | current.keys():
                     older, newer = previous.get(task_id, {}), current.get(task_id, {})
+                    if qa_supplement_receipts(older) != qa_supplement_receipts(newer):
+                        raise TaskGraphError("QA supplement receipts require the original FAIL")
                     if older != newer and task_intent.RECORD_FIELDS.intersection(older.keys() | newer.keys()):
                         raise TaskGraphError("existing withdrawal or revision requires authoritative update")
                     if older and newer and older != newer and (not bound_export or newer.get("agent_ref") != bound_export):
@@ -278,6 +288,10 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                 raise TaskGraphError(f"record changed before publication: {path}")
             from lib.harness.dispatch import resource_ledger
             with resource_ledger.publication(root, logical, path, before, body, export=task_update is None):
+                # 验证及等待发布锁期间也可能恢复出新分段。只在即将替换原件时
+                # 核对接手授权依据，变化则保留原件并沿原有账本路径撤销预留。
+                if recheck_pm_approval is not None:
+                    recheck_pm_approval()
                 os.replace(temporary, path)
                 if logical != path:
                     with _scratch_directory(path.parent) as parent:
@@ -475,6 +489,7 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
                 else set(coverage["task_pack_rule_ids"]))
     authenticated_sources = {}
     missing = []
+    added_rules = {}
     for check in coverage["rule_checks"]:
         rule = check["rule_id"]
         if rule in selected or check["disposition"] == "not_applicable":
@@ -513,6 +528,10 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
             continue
         if rule not in leaf["rule_ids"]:
             leaf["rule_ids"].append(rule)
+            # 漏派给 QA 的规则可能早已属于同一规范叶。只记经本次 FAIL 核实、
+            # 确实首次追加到 Full 原图的条款，不能从补录回执的全部 rule_ids 反推。
+            if not light:
+                added_rules.setdefault(leaf["path"], []).append(rule)
         doc["rule_ids"].append(rule)
         if light:
             required = contract[f"required_{leaf['domain']}_rule_ids"]
@@ -527,9 +546,11 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
     if not missing:
         raise TaskGraphError("original FAIL does not identify any remaining omitted applicable standards")
     # 按原证据引用持久保留同轮 FAIL，而不是把补录自身登记成新结论。
+    receipt = {key: value[key] for key in ("task_pack", "handoff")} | {"rule_ids": sorted(missing)}
+    if added_rules:
+        receipt["added_rules"] = added_rules
     qa.setdefault("acceptance_evidence", []).append(QA_STANDARDS_SUPPLEMENT_PREFIX + json.dumps(
-        {key: value[key] for key in ("task_pack", "handoff")} | {"rule_ids": sorted(missing)},
-        ensure_ascii=False, sort_keys=True))
+        receipt, ensure_ascii=False, sort_keys=True))
     return result
 
 
@@ -985,6 +1006,18 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
     if "replan" in patch:
         from lib.harness.feedback.replan import preserve_unbound_handoffs
         preserve_unbound_handoffs(payload, result, root=root, record_path=original_path)
+    # 普通更新、重排和池内首绑均不得改写正在执行的 PM 范围，或自行注入例外。
+    # 专用入口持原 PM 池锁与准入锁，在发布前独立复核授权和原件 CAS。
+    for key in old.keys() | indexed.keys():
+        previous, current = old.get(key, {}), indexed.get(key, {})
+        # 通用更新可追加其他证据，但不能用自由文本注入、替换或抹去正式补录。
+        if qa_supplement_receipts(previous) != qa_supplement_receipts(current):
+            raise TaskGraphError("QA supplement receipts require the original FAIL")
+        if ("pm_exception" in current and "pm_exception" not in previous
+                or previous.get("pm_return_sha256") != current.get("pm_return_sha256")
+                or "pm_exception" in previous and (current != previous or
+                    not set(previous["gates"]) <= set(result.get("approved_gates", [])))):
+            raise TaskGraphError("PM execution requires its own admission or return before changes")
     return result
 
 

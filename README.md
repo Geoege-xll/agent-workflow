@@ -2,10 +2,12 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话作为 PM 持续接收需求，按依赖和文件占用协调原生子代理，并组织原型确认、独立 QA 与交付。
 
-本源码为 **xy-workflow 0.3.27**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 0.3.28**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
 
 ## 当前版本
 
+- **调度与自查。** PM 负责需求、计划、派发、进度、证据核对、文档与交付。专业角色调查、实施和自查，Full 由一名独立只读 QA 验收。仅在插件或宿主异常、正常恢复不可用且用户明确授权本次范围时，才可能[局部接手](product/WORKFLOW.md#implementation-ownership)。当前只支持可验证的 Codex 启动异常。
+- **恢复与补测。** 恢复视图按任务列出下一步，已退出请求的报告可按请求编号追溯。独立 QA 可按检查项核对原始验证，复用仍有效的结果并定位需要补查的输入和日志。
 - **独立 QA 签收。** 修复跨进程生成任务包时因字段顺序不同而拒收同一份审核任务的问题。签收后仍须由独立 QA 复核并通过验收。
 - **Codex 停止提醒。** 已报告的阻断在状态不变时不再反复提醒。请求、阶段或关键证据变化后重新检查待办。
 - **Claude Code 工具授权。** 同一实例的并行工具调用可以同时核验当前任务。每次调用仍须匹配原件中的有效绑定和执行目录。

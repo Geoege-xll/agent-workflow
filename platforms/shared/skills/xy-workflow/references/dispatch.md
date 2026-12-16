@@ -130,7 +130,7 @@ pool() {
 
 - Use the pool entry below for the first dispatch of any native task, including an independent prototype. Fill in the [complete single-pack example](#light-non-ui-pack) for an ordinary non-UI Light fix. The prototype-only original is a schema 2 Light single pack with top-level `request_scope: prototype_only`, task `xy-uiux / design_ui / writer`, `requirements_approved`, any settled solution and exact prototype paths under the adapter. Keep separate packs for independent prototypes. An existing Full graph that must track real dependencies remains authoritative.
 - Discuss B directly when discussion is all the user requests. Use read-only `view` for existing work. Only after the user commissions delivery and an original Light pack or Full graph exists, register that original with `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'`. Register existing active requests individually using the originals at hand. Keep the original paths through archival. Neither first registration nor a query grants implementation approval.
-- On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Use `product/WORKFLOW.md#standalone-read-only-audit` for any explicit compatible assignment to the PM personally.
+- On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Keep audit responsibility with that Reviewer.
 - When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
 - Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, create its fresh native instance and bind the returned ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
 - On Codex, when a pending handoff blocks capacity, first run unfiltered `list_agents`. For a Writer whose current pack is `read` and latest turn is complete, [release execution only](runtime-records.md#codex-writer-execution). Recheck admission with fresh host availability. Keep path and semantic locks through handoff.
@@ -324,6 +324,41 @@ When the same bound instance continues an unchanged task contract, send only new
 
 Before reserving a slot for native creation, verify the selected role and its current package source against the actual host selector and effective preferences. Keep one diagnostic for a definitive blocker on the same target, source and settings. Resume the affected action when the missing authority, native evidence, capacity or effective configuration changes. Reuse the same verified pack or receipt by reference while its inputs and recipient remain current. Inspect any material change before continuing.
 
+### Limited PM execution
+
+Never initiate takeover. First try normal recovery and report the verified blocker. The exception in
+`product/WORKFLOW.md#implementation-ownership` needs both an actual plugin or host failure preventing
+normal recovery and explicit user authorization for this task, revision and exact files. It is distinct
+from [transferring an unstarted request](runtime-records.md#project-resource-maintenance).
+
+Only the original Codex PM can proceed. Require a named Writer with a verified startup release,
+no active binding or reservation, and a continuing `codex_role_definition_mismatch` on that role.
+An undelivered bound task, missing capacity, slow progress, ordinary implementation failure or
+unsupported host cannot qualify. Keep all original gates, scope, dependencies, locks and permissions.
+
+1. Use the [verified helper](#workflow-helper-execution) for `lib/task_graph_cli.py`. Save a JSON
+   object in request scratch with `paths` (distinct exact files from this Writer's `owned_paths`)
+   and `capacity` (current `configured_subagents`, `configured_writers` and `host_available_subagents`).
+   Preview with the current original and SHA.
+
+   ```text
+   pm-takeover --root ROOT --input ORIGINAL --pm-id codex:THREAD --request-id REQUEST
+     --task-id TASK --expect-sha256 SHA --patch FILE
+   ```
+
+2. `approval_required` grants no authority. The latest user message after the verified recovery
+   must match the returned `user_message` exactly in the original PM rollout. Never substitute
+   a summary, another session or an earlier approval. Repeat the preview arguments with
+   `--source ORIGINAL_PM_ROLLOUT`. Require `status=pm_active`, `authorized=true` and matching
+   scope before editing only the returned `paths` under `execution_root`.
+3. Stop on recovery, withdrawal, scope change or completion of the authorized portion. Call
+   `pm-return` with the same project, original, PM, request and task, the **current** SHA and
+   neither `--patch` nor `--source`. Require `returned` before ordinary redispatch or revision.
+   On refusal preserve the original and report the blocker. Never carry authorization forward.
+4. Hand off all changes and open checks to the native Writer. Require actual Writer self-review,
+   build and runnable verification and, for Full, the single independent read-only QA verdict.
+   PM execution supplies no native binding, verification or acceptance.
+
 ### Existing entry for an explicit list of original records
 
 New Antigravity dispatches use the pool above. On first claim use `--pm-id antigravity:<current-native-parent-session-UUID>` and place the receipt's verbatim `dispatch_marker` on its own line in the complete current task's `invoke_subagent.Prompt`. Make only one creation tool call in a tool response. Multiple tasks may be created separately and then run concurrently. Use the returned child `conversationId` and the original claim receipt saved by the pool with `pool agy-dispatch --bind-task-id`, or explicitly pass the original receipt to `pool bind`. This entry checks the local parent session's native invocation, task role and immediately following creation receipt. Named dispatch uses the task's matching `TypeName`. A generic `research` initial Prompt must also contain the complete corresponding role text from the same package. If non-creation is confirmed, clear the claim using the original PM's `pool release`. Keep the reservation and report when version, access or task ownership cannot be verified. Actual host permissions still apply.
@@ -370,8 +405,8 @@ See [record tools](runtime-records.md#task-identity-same-task-continuation-and-r
 intent/capability continuation query; use only actual authorized native tools to execute advice.
 
 Before dispatch, judge current risk and actual consumers under WORKFLOW's Light／Full definitions. Both
-levels default to the corresponding native implementer; only explicit authority for PM itself to implement
-creates an exception. A document suffix cannot expand ownership. Both levels use original Validation,
+levels use the corresponding native implementer. Follow [limited PM execution](#limited-pm-execution)
+only on verified failure. A document suffix cannot expand ownership. Both levels use original Validation,
 input/output contracts and acceptance_evidence to explain real test gaps, re-execution grounds and failed-
 rework progress under the three judgments in `xy-build-verify/references/verification-scope.md`, without
 new fields, fixed tables or approvals. Concisely hand off verified, still-applicable project commands,

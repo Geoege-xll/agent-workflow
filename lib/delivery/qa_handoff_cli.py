@@ -112,8 +112,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--reading-version", help="page continuation for read-standards")
     parser.add_argument("--known-reading", help="prior complete reading still held by this same instance")
     parser.add_argument("--timeout", type=float, default=300, help="verification process deadline in seconds")
+    parser.add_argument("--writer-evidence", action="store_true",
+                        help="check-verification: review the current checkpoint's original Writer runs")
     parser.add_argument("--summary", action="store_true",
-                        help="validate a saved handoff and return its outcome and file reference")
+                        help="return the validated handoff outcome or compact Writer check references")
     return parser
 
 
@@ -1061,6 +1063,24 @@ def _execution_result(result):
     return result
 
 
+def _writer_evidence(authority, summary):
+    from lib.harness.qa import verification_evidence
+
+    result = verification_evidence.writer_evidence(*authority)
+    for writer in result["writers"]:
+        for row in writer["checks"]:
+            if row["reuse"] == "recheck_required":
+                row["next_action"] = ("inspect_verification_log" if row["reason"] == "verification_failed"
+                                      else _CHECK_ERRORS[row["reason"]][2])
+            elif row["reuse"] == "review_required":
+                row["next_action"] = "review_undeclared_dependencies"
+            if summary:
+                # 只裁剪展示。原验证和运行引用可直接定位完整检查、命令输入、环境与日志。
+                for key in ("command", "expected", "inputs", "output"):
+                    row.pop(key, None)
+    return result
+
+
 def _run_verification(args, authority, task, pack_ref):
     from lib.harness.qa import verification_evidence
     from lib.harness.task_graph.records import scratch_workspace
@@ -1117,8 +1137,11 @@ def main() -> int:
     if (args.changed_path or args.outcome is not None or args.reason is not None) and (
             not args.task_id or args.command != "run-verification"):
         parser.error("--changed-path, --outcome and --reason require run-verification by task ID")
-    if args.summary and (args.command != "validate" or args.input is None):
-        parser.error("--summary requires validate with an original --input file")
+    if args.writer_evidence and (args.command != "check-verification" or args.input is not None
+                                 or args.evidence_sha256 is not None or args.check_command is not None):
+        parser.error("--writer-evidence requires check-verification without a manual command or evidence")
+    if args.summary and not args.writer_evidence and (args.command != "validate" or args.input is None):
+        parser.error("--summary requires validate with an original --input file or check-verification --writer-evidence")
     if args.command == "schema":
         if args.input is not None or args.host is not None:
             parser.error("schema does not accept --input or --host")
@@ -1219,6 +1242,8 @@ def main() -> int:
                 return 0
             if args.command == "run-verification":
                 result = _run_verification(args, authority, task, pack_ref)
+            elif args.writer_evidence:
+                result = _writer_evidence(authority, args.summary)
             else:
                 if args.input is None or not SHA256_RE.fullmatch(args.evidence_sha256 or ""):
                     raise VerificationCheckError("verification_evidence_unavailable")
@@ -1226,7 +1251,7 @@ def main() -> int:
                                                                   "sha256": args.evidence_sha256})
                 _execution_result(result)
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-            return 0
+            return 1 if args.writer_evidence and result["status"] == "recheck_required" else 0
         if args.command == "preflight-standards":
             from lib.harness.qa import applicable_standards
 

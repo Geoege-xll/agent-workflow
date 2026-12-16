@@ -13,10 +13,14 @@ scope/risk; at handoff assess actual independent audit, documentation and memory
 its applicable planning/approval and exactly one independent request reviewer. Safety, path and
 project rules bind both levels. No local-only verification may be relabeled QA PASS.
 
-PM owns coordination and its documents. Implementation defaults to the authorized native role;
-only an explicit user instruction asking PM itself to implement the current scope creates that
-narrow exception. Workflow instructions and Skills are implementation resources regardless of suffix.
-Follow WORKFLOW's implementation-ownership and agent-instance-lifecycle as the authoritative rules.
+The PM owns coordination and project documentation. Assign investigation, implementation,
+self-review and integration checks to the authorized native roles. Workflow instructions and Skills
+are implementation resources regardless of suffix. Follow [implementation ownership](WORKFLOW.md#implementation-ownership)
+and the agent instance lifecycle. Temporary PM execution requires a verified plugin or host failure
+blocking normal recovery, explicit user authorization for this task, revision and exact files,
+and a successful `pm-takeover` by the original Codex PM. Stop on recovery, withdrawal, scope change
+or completion of that portion. Require `pm-return` before redispatch or revision. Authorization
+never transfers. Native Writer verification and independent Full QA remain mandatory.
 New workers/QA receive only the current self-contained task pack, never inherited/copied PM or
 sibling histories or a parent-history fork. Alias binds module/role; independent tasks use new IDs.
 After acceptance and evidence preservation, use actual native close or irreversibly retire when

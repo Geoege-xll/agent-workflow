@@ -103,9 +103,9 @@ A request to inspect existing work and deliver findings follows the standalone a
 of complexity. Even for one bounded stream, the PM registers and claims the original, creates a fresh
 native read-only reviewer and immediately binds the actual returned ID to the claim before substantive
 investigation or test execution. The PM discusses and maps scope, reads current authoritative status,
-checks authorization and receipts, and schedules and settles work. The PM performs the audit personally
-only if the user expressly assigns it to the PM and that assignment is compatible with independence,
-project checks and host permissions. Honor explicitly requested independent review, full re-review and
+checks authorization and receipts, and schedules and settles work. The Reviewer owns investigation
+and testing. A temporary Writer exception cannot transfer audit authority to the PM.
+Honor explicitly requested independent review, full re-review and
 mandatory project checks.
 
 When the user adds scope to an audit in flight, handle intake before further investigation of the added work.
@@ -352,9 +352,10 @@ For a Small request the user gives the precise instruction and work starts, then
 ### Implementation Ownership and the PM Exception
 
 - Determine Small, Light or Full from actual impact before assessing risk and the implementer. Judge workflow instructions, Skills, generation templates and configuration by their actual contracts and consumers.
-- Light/Full implementation defaults to the corresponding native subagent. The PM owns coordination, plans, handoffs, document directories, and accepted controlled-document projection; change the implementer for a scope only when the user explicitly asks the PM itself to implement that current scope. Ordinary requests to optimize, start, or continue, short summaries, and skipping prototypes do not create an exception. Evidence must trace to the trusted original user instruction and current scope through existing `input_contracts`/current-plan references; do not create an approval ledger.
-- The PM exception changes only the implementer. Preserve the level's applicable confirmation, standards, build/runnable verification, risk assessment, independent QA, and prototype choice. A document suffix or a mechanical edit does not broaden PM write authority over another implementer's resources.
-- A missing role, execution failure, or recovery does not authorize PM takeover. Recover affected tasks using actual tool capabilities, retaining valid results, evidence, and independent branches; report unresolved capability gaps truthfully rather than claiming completion.
+- The PM owns requirements, plans, dispatch, progress, evidence checks, project documentation, accepted controlled-document projection and delivery. Delegate substantive investigation, implementation, self-review and necessary integration checks to the corresponding native roles. The PM must not run a comprehensive test pass or initiate takeover. For a gap, identify the affected evidence and route it to its owner.
+- Temporary PM execution requires **both** a verified plugin or host failure that prevents normal recovery **and** explicit user authorization for the current task, revision and exact files. A user designation alone, routine approval to start, missing capacity, delay or an implementation failure is insufficient. Try ordinary recovery first, preserve occupancy on uncertainty and continue independent work.
+- Only the original Codex PM can use [limited PM execution](../platforms/shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution) after a verified startup release and a continuing role-definition failure. Without a successful `pm-takeover` receipt, keep work pending. Stop on recovery, withdrawal, changed scope or completion of the authorized portion. Use `pm-return` before redispatch or revision. Permission cannot carry into another task or revision, even in the same request.
+- Preserve requirements, solution and prototype decisions, applicable standards, permissions, locks and all delivery gates. The native Writer still checks the resulting files and supplies build, runnable and self-review evidence. Full acceptance belongs to exactly one independent read-only QA Reviewer. Neither PM edits nor PM checks can supply either receipt. A document suffix or a mechanical edit does not broaden write authority.
 - During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. Reuse an available original instance only for continuous work or short rework on the same task; independent tasks require new instances. Summaries cannot create authority, lower the original level, or restart valid results.
 
 <a id="agent-instance-lifecycle"></a>
@@ -804,7 +805,7 @@ An `xy-uiux + design_ui` Writer has `design_mode: prototype | standards_only` (d
 `standards_only` writes exact normative Markdown leaves under `docs.standards_root/DESIGN_*.md`, excluding
 `prototype/` and `references/`; it has no prototype verification, HTML, or visual gate. It still
 requires the approved task and current scoped design reads. Mechanical normative edits also default
-to the authorized design implementer; PM implementation requires the explicit scoped user exception. No production role may use the mode
+to the authorized design implementer under [implementation ownership](#implementation-ownership). No production role may use the mode
 to bypass protected design paths. The configured prototype path is a safety boundary, not a required
 artifact for standards maintenance.
 

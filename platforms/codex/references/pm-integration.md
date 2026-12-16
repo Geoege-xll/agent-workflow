@@ -20,7 +20,9 @@ Business dispatch follows the shared [read-only preference contract](../../share
 - Plan revision/recovery: `$xy-workflow:xy-workflow`'s `references/plan-lifecycle.md`.
 - For Full, the main-session PM dispatches independent READY tasks in parallel through Codex-native
   custom Agents and keeps nested delegation disabled.
-  Light/Full defaults to the corresponding native role subagent; see `product/WORKFLOW.md#implementation-ownership` for the PM implementation exception and recovery boundaries, preserving the original level's gates.
+  Delegate investigation, implementation, self-review and integration checks to the corresponding
+  native roles under `product/WORKFLOW.md#implementation-ownership`. Never run comprehensive tests
+  as PM. Check the original evidence and return gaps to their owners.
 - Superpowers planning, execution, TDD, branch-finishing, and Subagent orchestration remain
   disabled by default.
 - Testing and delivery follow installed `xy-build-verify/references/verification-scope.md`: choose the minimum sufficient scope at dispatch and do not repeat valid accepted evidence as PM. Full suites or additional checks need concrete justification; production delivery still requires successful affected-target build/compile and runnable evidence. Preserve Full/necessary Light independent QA, mandatory verification, and worktree integration requirements; proceed to existing closeout when stop conditions are met.
@@ -38,7 +40,7 @@ Business dispatch follows the shared [read-only preference contract](../../share
 
 ## Managed intake and Codex permissions
 
-For a commissioned standalone audit or implementation, use the physical package and current `codex:<session_id>` from SessionStart, or equivalent evidence from the current native session. Verify the current physical project and use the existing workflow entry for that request. Begin standalone audit intake through the [existing audit original and pool claim](../../shared/skills/xy-workflow/references/dispatch.md#standalone-read-only-audit-original). The PM handles intake, status and dispatch. Reserve business reads and tests for the actual bound Reviewer, subject to the existing explicit PM-personal exception.
+For a commissioned standalone audit or implementation, use the physical package and current `codex:<session_id>` from SessionStart, or equivalent evidence from the current native session. Verify the current physical project and use the existing workflow entry for that request. Begin standalone audit intake through the [existing audit original and pool claim](../../shared/skills/xy-workflow/references/dispatch.md#standalone-read-only-audit-original). The PM handles intake, status and dispatch. Reserve business reads and tests for the actual bound Reviewer.
 
 A read-only audit keeps business files read-only. Normal managed intake writes an original and receipts in the request scratch and may write the task-pool index, locks and preserved original in user-private workflow state outside the project. Scope any necessary native approval to those actual effects for the same request, project and PM. Include the concrete helper, physical project, current PM identity, original and receipts involved and the exact write purpose. For explicit small or approved work, apply the same distinction to metadata and the implementation's owned files. Use Codex's current sandbox and approval reviewer. When the user explicitly excludes bookkeeping writes or the host denies the exact operation, retain the undispatched or pending state and report the actual blocker. Keep the actual permissions, state locations and current original. Business approval supplies no sandbox exception.
 
@@ -271,7 +273,12 @@ Run `pool recover` with the original `codex:<native-session>` to refresh registr
 
 Codex manages authorization, sandboxing and approval for file edits, Shell and other native tools. The original plugin task record governs internal workflow ownership and acceptance. The PM claims a task under the user's commission, confirmed scope and current approvals, then uses `pool host-event creation` with the exact native invocation and outcome before the Worker starts. The Writer checks the worktree and `owned_paths` before implementation and preserves actual commands, exit codes and results under the task's verification requirements. Independent QA observes read-only role constraints.
 
-The PM may prepare project plans and handoff files. When the user explicitly designates the PM to implement this request, apply the shared implementer exception and preserve applicable approvals, build and independent QA. For explicit `xy-config` maintenance, use the fixed packaged launcher and corresponding preview confirmation.
+The PM may prepare project plans and handoff files. Never initiate takeover. Only a verified startup
+failure with normal recovery unavailable and explicit user authorization for this task can permit
+[limited PM execution](../../shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution).
+Require a successful `pm-takeover` receipt before editing and `pm-return` before redispatch.
+Preserve applicable approvals, Writer build and self-review, and independent QA. For explicit
+`xy-config` maintenance, use the fixed packaged launcher and corresponding preview confirmation.
 
 <a id="codex-原生结果收尾"></a>
 

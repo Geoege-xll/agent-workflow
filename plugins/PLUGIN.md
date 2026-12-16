@@ -1,8 +1,10 @@
-# xy-workflow 0.3.27
+# xy-workflow 0.3.28
 
-本包为 `xy-workflow 0.3.27`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.3.28`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
+
+主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读 QA。Claude Code 遇到异常保留原件并按原流程恢复。
 
 插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。正式来源发布后，普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
 

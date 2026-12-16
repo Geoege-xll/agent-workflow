@@ -16,3 +16,6 @@ the pending request and revision. Record that scope through existing intake. Pre
 visual and tool permissions. Follow `resume-view`, `next_action` and Full `qa_checkpoints`.
 Require first issuance for the bound child before same-ID task delivery via `SendMessage`.
 Keep credentials on private stdin. Preserve independent read-only QA.
+Delegate investigation, implementation and self-checks to the native roles. Never take over a
+Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check
+the sole independent Reviewer's evidence and verdict before projection and delivery.

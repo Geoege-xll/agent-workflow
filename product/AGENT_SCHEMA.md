@@ -113,7 +113,16 @@ invent SLOs, coverage targets, architecture migrations, or technology upgrades.
 
 ## 4. Relationship to Orchestration (Already Provided by This Pack)
 
-The current workflow accepts only Light/Full and schema_version:2. Both levels default to native implementers; a PM exception must cover the current scope explicitly named by the user. Light hands off the current self-contained single-task pack and minimum verification, without mandatory DAGs, Full planning, or QA; assess independent audit and documentation by actual risk. Full retains approved planning, request scheduling, and exactly one independent QA. No current pack carries complete PM or sibling conversation history.
+The current workflow accepts only Light/Full and schema_version:2. Both levels use native implementers under [implementation ownership](WORKFLOW.md#implementation-ownership). Light hands off the current self-contained single-task pack and minimum verification, without mandatory DAGs, Full planning, or QA. Assess independent audit and documentation by actual risk. Full retains approved planning, request scheduling, and exactly one independent QA. No current pack carries complete PM or sibling conversation history.
+
+Only the original Codex PM can use [limited PM execution](../platforms/shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution).
+Require a verified startup release, a persistent role-definition failure blocking normal recovery
+and explicit user authorization for the current request, task, revision and exact files.
+Only a successful `pm-takeover` with `pm_active` and `authorized=true` permits those edits.
+The original records `pm_exception` on a RUNNING Writer without an `agent_ref`. Neither a preview
+nor a copied record grants permission. Use `pm-return` before redispatch or revision.
+The return digest prevents replay. Added tasks and later revisions inherit no permission.
+The native Writer still verifies the work and Full still requires independent QA.
 
 ### Scheduling Fields (Machine-Readable Task-Pack Contract)
 

@@ -18,8 +18,11 @@ Skill `xy-workflow:xy-workflow` and a registered, bound read-only Reviewer befor
 Keep implementation QA separate. Use the same Light pack for managed Small work.
 
 Before implementation edits use the native Agent with the discovered plugin-qualified `subagent_type`
-(such as `xy-workflow:xy-backend`) without history forks. Apply `product/WORKFLOW.md#implementation-ownership`
-for explicit PM implementation. Keep gates, minimum verification, Light handoff assessment and Full QA.
+(such as `xy-workflow:xy-backend`) without history forks. Follow `product/WORKFLOW.md#implementation-ownership`.
+The PM checks evidence and coordinates recovery. Delegate investigation, implementation, self-review
+and integration checks. Never run comprehensive tests as PM. Claude Code cannot issue `pm-takeover`,
+even with user permission. Keep blocked originals, gates, minimum verification, Light handoff
+assessment and Full QA.
 The adapter supplies paths and limits. ProjectProfile informs routing. The current pack controls writes.
 
 For independent features follow `references/worktree-delivery.md`. Prefer per-call native isolation.

@@ -129,6 +129,10 @@ Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-te
 
 ## 任务池持久恢复
 
+默认恢复视图只列当前登记。查已退出请求的历史交付时加 `--request-id`。需要减少重复字段时用 `--display concise`，结合相同任务的执行行读取检查点。同一查询保留了完整结果时，才可带上一次的 `--known-fingerprint`。
+
+原 PM 看到 Writer 已结束时，先区分是否已签收。已核实终态且已签收的回合可以按返回的 `action_args` 复核并归还执行名额，原任务的文件保护仍按交付状态保留。没有签收的实例要先审查原始启动和实际影响，再预览核销。每次执行后都用返回的查询参数刷新。只凭列表中看不到实例、工具退出码或上轮成功记录均不得释放。
+
 三端同一运行账户使用 `~/.xy-workflow/task-pools/`。项目目录按物理路径定位，并核对该路径当前文件系统节点。PM 槽包含宿主和会话身份摘要。验证可以在可信启动环境设置 `AWF_TASK_POOL_STATE_HOME`，指向预先创建的私有绝对目录。它适用于当前进程和继承环境的子进程。
 
 原 PM 用 `resume-view` 查看当前阶段、证据缺口和下一步。需要排查登记时用 `view`，需要刷新持久槽内已登记原件的占用信息时再运行 `recover`。旧临时索引不参与当前任务池，`recover` 不导入旧登记或外部回执。维护时使用原项目物理路径和原宿主 PM 身份，从同一已安装包的 `source_pack.py helper --project <project-root> lib/task_pool_cli.py` 调用下列子命令。
@@ -188,6 +192,16 @@ Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使�
 对仍待交付的 Writer，普通修订或续派前先重新准入。若原 PM 直接验收后 Full QA 给出正式 FAIL，先在 `BUILD_VERIFIED` 提交 [`rework_from_qa`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#writer-qa-rework)。返工修订进入 `DECLARED` 后，按原依赖、批准和资源约束让原实例回到 `RUNNING`，再重新准入。
 
 `resume-execution` 使用当前 `--expect-sha256`、最新未消费的 `--execution-sha256` 和三项容量 `--configured-subagents`、`--configured-writers`、`--host-available-subagents`。收到 `execution_resumed` 后按 `next_action` 执行。普通续派用 `followup_task`。遇到 `refresh_bound_task` 先用 `task-refresh` 换发，再通过 `followup_task` 将新命令原样交给同一实例，核实签收后登记 `task-ack`。宿主启动下一回合前，`pending_resumes` 持续预留名额。准入失败则等待，回包丢失先核查原实例和预留状态。
+
+### 谁能临时接手
+
+主会话按[职责分工](usage.md#pm-持续接单与调度)继续处理需求、派发和交付。受管执行遇到异常时，先核实原任务、签收与宿主终态。原实例可恢复、还有正常的专业派发路径或只是名额暂满时，继续原流程。
+
+当前 [PM 例外入口](../lib/harness/task_graph/pm_exception.py)只处理能由原 PM 证明已核销启动异常、同一具名角色的正式预检仍失败的 Codex 任务。先用 `pm-takeover` 预览并展示本次路径、任务及授权原文。只有原用户在原会话明确同意这一次范围，才提交原生日志复查。缺少证据或已有冲突时不得接手。完成局部工作后用 `pm-return` 归还，再由专业角色复核实施并交独立 QA。该例外不赋予直接签发验收的权限，不适用于 Claude Code。
+
+### 怎样避免重复验证
+
+独立 QA 可用 [证据检查入口](../lib/delivery/qa_handoff_cli.py) 的 `check-verification --writer-evidence --summary` 取得各项原始验证引用与复用判断。核实实际命令、日志及覆盖面。没有声明的依赖必须另行核实。输入或环境改变、日志缺失时，查清影响并只安排相关补测。此前成功的记录不能代替当前范围的独立判断。
 
 ### 实施交付与独立验收
 

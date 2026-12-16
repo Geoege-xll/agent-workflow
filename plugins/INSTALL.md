@@ -1,6 +1,6 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.3.27`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.3.28`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
@@ -108,6 +108,10 @@ bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source
 ```
 
 resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapter，不创建文件、不改配置、不启动模型或配置服务。资源可读、安装成功和状态列表均不代表新会话实际进入 PM，默认 PM 与原生子代理运行需要独立的真实宿主证据。
+
+## 0.3.28 的恢复与验收
+
+原 PM 使用 `resume-view --display concise` 查看现行任务。按 `--request-id` 可追溯已退出请求的报告。恢复建议不会释放占用，执行前仍要核对原件、身份和宿主状态。安装、重载或恢复均不授权 PM 接手。只有 Codex 支持核销特定启动异常后按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。独立 QA 可用 `check-verification --writer-evidence --summary` 定位本轮缺口，仍须复核原始日志。
 
 ## 0.3.27 的项目任务池
 

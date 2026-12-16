@@ -24,6 +24,8 @@ Codex、Claude 和 Antigravity 共享工作流规则和 Python 工具。各平�
 
 ### PM 与任务交接
 
+正常情况下，专业 Agent 执行修改和自查，独立 QA 作出验收判断。PM 通过[任务图](../lib/harness/task_graph/pm_exception.py)核实临时接手的前提、授权范围及归还条件。[执行名额管理](../lib/harness/dispatch/execution_slots.py)单独核对宿主回合和签收，归还名额不解除文件保护。独立 QA 通过[验证证据检查](../lib/harness/qa/verification_evidence.py)区分可复用的原始验证与需要补测的项目。
+
 [工作流定义](../product/WORKFLOW.md)说明谁负责需求确认、实现与验收。[任务图命令](../lib/task_graph_cli.py)导出单任务所需的上下文。[图模型](../lib/harness/task_graph/model.py)计算依赖、容量和 QA 就绪，[快照读取](../lib/harness/task_graph/snapshot.py)将经过规范及页面约束校验的输入转为任务对象，独立 QA 通过[验收交接命令](../lib/delivery/qa_handoff_cli.py)校验正式回执。
 
 PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#business-confirmation-policy)定义何时要问，团队在这里维护产品行为。[方案确认模块](../lib/harness/task_graph/solution_confirmation.py)绑定请求和具体决定，并校验受影响任务的批准；批准记录、就绪查询和派发继续使用原任务图。

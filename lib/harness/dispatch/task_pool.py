@@ -204,12 +204,10 @@ def _pool_recovery_rows(root, data, *, loaded=None):
         if snap is not None:
             if scopes := request_scopes(snap.source):
                 row["declared_requests"] = sorted(scopes)
-            known_paths = {p for task in snap.tasks if active(task) for p in task.get("owned_paths", [])}
-            known_locks = {p for task in snap.tasks if active(task) for p in task.get("semantic_locks", [])}
+            current = occupancy_footprint(snap)
             row.update(status="readable", sha256=snap.descriptor["sha256"],
                        occupancy_scope="bounded",
-                       external_paths=sorted(set(snap.source.get("active_paths", ())) - known_paths),
-                       external_locks=sorted(set(snap.source.get("active_semantic_locks", ())) - known_locks))
+                       external_paths=current["external_paths"], external_locks=current["external_locks"])
             row["standards"] = {"status": "verified",
                                 "leaves": [{"path": leaf["path"], "sha256": leaf["content_fingerprint"]}
                                            for leaf in (snap.source.get("standards_contract") or {}).get("leaves", [])]}
@@ -1094,6 +1092,11 @@ def _resume_active(root, pm_id, index_file, entry, task, row):
 
     if task["state"] == "STOP_REQUESTED":
         return {"phase": "stopping", "next_action": "verify_native_stop", "missing": ["native_stop"]}
+    if task["state"] == "RUNNING" and "pm_exception" in task and "agent_ref" not in task:
+        # 只定位原 PM 已获准的临时接手，不能按尚未首绑的领取引导创建新实例。
+        if task["pm_exception"]["pm_id"] == pm_id:
+            return {"phase": "pm_execution", "next_action": "pm_return", "missing": ["pm_return"]}
+        return {"phase": "unresolved", "next_action": "verify_registered_scope", "missing": ["original_pm"]}
     target = {key: row[key] for key in ("record", "request_id", "task_id")}
     claim = entry.get("claims", {}).get(task["id"])
     unknown = {"phase": "unresolved", "next_action": "verify_native_binding", "missing": ["original_claim"]}
@@ -1142,9 +1145,14 @@ def _resume_tasks(result, root, pm_id, index_file, request_id, entries, snapshot
     from lib.harness.settlement.batch_reporting import recorded_outcome
 
     for snap in snapshots:
-        if snap.external_occupancy:
+        # 图的 active_* 同时包含池内活动任务本身的锁。仅剩余的外部占用需要另查，
+        # 已归还执行名额的 Writer 仍持有原路径和语义锁。
+        footprint = occupancy_footprint(snap)
+        if footprint["external_paths"] or footprint["external_locks"]:
             result["blockers"].append({"request_id": request_id, "record": snap.descriptor["path"],
                                        "sha256": snap.descriptor["sha256"], "reason": "record_occupancy_unresolved",
+                                       "external_paths": footprint["external_paths"],
+                                       "external_locks": footprint["external_locks"],
                                        "next_action": "verify_native_occupancy"})
 
     observed = {}
@@ -1209,12 +1217,15 @@ def _resume_tasks(result, root, pm_id, index_file, request_id, entries, snapshot
 
     checkpoint = qa_checkpoint.project(root, request_id, rows, observation, uncertain=uncertain_scope)
     if checkpoint:
+        reviewer = observed.get((checkpoint["record"], checkpoint["task_id"]))
+        if reviewer and reviewer["phase"] in {"pending", "admission"}:
+            # 未派发的 Reviewer 要先过当前 Writer 和验收范围屏障，不能只给通用准入提示。
+            reviewer.update({key: checkpoint[key] for key in ("phase", "next_action", "missing")})
         result["qa_checkpoints"].append(checkpoint)
     return checkpoint
 
 
-def _resume_reports(result, request_id, entries, scope, reports, file, candidates, snapshots, errors, *,
-                    include_confirmed):
+def _resume_reports(result, request_id, entries, scope, reports, file, candidates, errors):
     from lib.harness.settlement.batch_reporting import CONFIRMED, recorded_outcome
 
     versions = {key: recorded_outcome(outcome) for key, (_, outcome) in candidates.items()}
@@ -1225,9 +1236,8 @@ def _resume_reports(result, request_id, entries, scope, reports, file, candidate
         reference = _batch_report_reference(report, saved["sources"], entries, available, errors)
         row = {"request_id": request_id, **reference}
         if report.state == CONFIRMED:
-            if include_confirmed:
-                result["confirmed_reports"].append({**row, "phase": "reported", "next_action": "report_complete",
-                                                    "missing": []})
+            result["confirmed_reports"].append({**row, "phase": "reported", "next_action": "report_complete",
+                                                "missing": []})
         else:
             _, attempt = _batch_publication_version(file, report)
             if attempt is not None:
@@ -1276,37 +1286,6 @@ def _resume_originals(root, entries, *, recovery=None):
         return snapshots, [*errors, *too_deep]
 
 
-def _orphan_report_hints(index_file, registered_requests, blockers):
-    """Look up candidate report scopes within the already locked durable PM slot."""
-    if not index_file.parent.is_dir():
-        return {}
-    registered_keys = {records.digest(name.encode("utf-8")) for name in registered_requests}
-    hints = {}
-    with _state_directory(index_file.parent, create=False) as slot:
-        for filename in sorted(os.listdir(slot)):
-            match = re.fullmatch(r"batch-reports-([0-9a-f]{64})\.json", filename)
-            if match is None or match[1] in registered_keys:
-                continue
-            path = index_file.with_name(filename)
-            try:
-                body = _private_body(path)
-                saved = records.decode(body) if body is not None else None
-                # 文件名只证明请求 ID 与摘要可对应。条目归属与每个汇报版本由正式读取器复核。
-                for value in saved.values() if isinstance(saved, dict) else ():
-                    try:
-                        name = checked_text(value["report"]["scope"]["request_id"], "request-id", 256)
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                    if records.digest(name.encode("utf-8")) == match[1]:
-                        hints[name] = path
-                        break
-                else:
-                    raise TaskGraphError("no request ID matches the private batch report locator")
-            except (ValueError, OSError, RecursionError) as exc:
-                _resume_report_blocker(blockers, {"request_id": None, "report_record": str(path)}, exc)
-    return hints
-
-
 @contextmanager
 def _resume_report_snapshot(root, pm_id, request_id, *, lock_deadline=None):
     with ExitStack() as stack:
@@ -1325,7 +1304,7 @@ def _resume_report_snapshot(root, pm_id, request_id, *, lock_deadline=None):
 
 
 def _resume_request(result, root, pm_id, index_file, request_id, entries, snapshots, errors, *,
-                    executions, stop_answer, orphan=None):
+                    executions, stop_answer):
     from lib.harness.dispatch import qa_checkpoint
     from lib.harness.qa import acceptance_snapshot
     from lib.harness.settlement.closeout import request_tasks
@@ -1344,7 +1323,7 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
         blockers.append({"request_id": request_id, "record": error["record"],
                          "reason": "unreadable_original", "next_action": "inspect_original",
                          "diagnostic": error["error"].split("\n", 1)[0][:240]})
-    locator = {"request_id": request_id} if orphan is None else {"request_id": None, "report_record": str(orphan)}
+    locator = {"request_id": request_id}
     reason = "unreadable_pool_index"
     try:
         # 汇报读取沿用所属 PM 锁。原件能经单独的更新入口换版，即使登记身份未变，
@@ -1378,9 +1357,7 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
                         blockers.append({**locator, "record": error["record"], "reason": "request_scope_unknown",
                                          "next_action": "inspect_original", "diagnostic": error["error"][:240]})
                 if absent:
-                    if orphan is not None:
-                        _resume_report_blocker(blockers, locator, "private batch report changed during observation")
-                    elif not unknown:
+                    if not unknown:
                         blockers.append({**locator, "reason": "request_not_registered",
                                          "next_action": "verify_registered_scope"})
                     return
@@ -1404,9 +1381,7 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
                     _resume_report_blocker(blockers, locator, report_error)
                 else:
                     file, scope, reports = report_snapshot
-                    locator = {**locator, "request_id": request_id}
-                    _resume_reports(result, request_id, entries, scope, reports, file, candidates, snapshots, errors,
-                                    include_confirmed=orphan is None)
+                    _resume_reports(result, request_id, entries, scope, reports, file, candidates, errors)
     except BlockingIOError:
         blockers.append({**locator, "reason": "pool_scope_busy", "next_action": "retry_resume_view"})
     except (ValueError, OSError, RecursionError) as exc:
@@ -1420,12 +1395,46 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
 
 
 def resume_view(root: Path, pm_id: str, *, request_id: str | None = None,
-                known_fingerprint: str | None = None, installed=None) -> dict:
+                known_fingerprint: str | None = None, installed=None, concise=False) -> dict:
     """Read recovery facts for the owning PM without publishing a receipt or changing the pool."""
-    return _resume_view(root, pm_id, request_id=request_id, known_fingerprint=known_fingerprint, installed=installed)
+    return _resume_view(root, pm_id, request_id=request_id, known_fingerprint=known_fingerprint, installed=installed,
+                        concise=concise)
 
 
-def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, installed=None, stop_answer=None):
+def _resume_steps(result, root, pm_id, executions, *, native, concise):
+    # 原生终态检查在池锁和原件锁外执行。Stop 只核验检查点，不触发额外的日志遍历。
+    flights = {}
+    for row in result["in_flight"]:
+        key = row["record"], row["task_id"]
+        flights[key] = row
+        if not row.get("active"):
+            continue
+        row["execution_active"] = True
+        row.update(executions.get(key, {}))
+        if not row["execution_active"]:
+            row.pop("release_entry", None)
+            # 正式返工只有旧版验收封存，尚不能换发或签收新版。
+            action = "verify_original_writer_result" if row.get("delivery_status") == "read" else "resume_execution"
+            row.update(phase="execution_released", next_action=action)
+        elif native:
+            row.update(execution_slots.recovery_step(root, pm_id, row))
+
+    for checkpoint in result["qa_checkpoints"]:
+        for writer in checkpoint["writers"]:
+            row = flights.get((writer["record"], writer["task_id"]))
+            if not row or writer["request_id"] != row["request_id"]:
+                continue
+            # 已终结未签收时，检查点也不能继续提示原实例读包。跨请求前置项仍保留独立定位。
+            if row["phase"] in {"terminal_verified", "terminal_undelivered", "execution_released"}:
+                writer.update({k: row[k] for k in ("phase", "next_action", "missing")})
+            if concise and (writer["record"], writer["request_id"]) == (checkpoint["record"], checkpoint["request_id"]):
+                for field in ("record", "request_id", "state", "agent_ref", "phase", "next_action", "missing"):
+                    if writer.get(field) == row.get(field):
+                        writer.pop(field, None)
+
+
+def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, installed=None, stop_answer=None,
+                 concise=False):
     from lib.harness.settlement.closeout import closeout_host
 
     closeout_host(pm_id, installed)
@@ -1435,6 +1444,8 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
         dispatch._sha(known_fingerprint)
 
     header = {"schema_version": 1, "request_id": request_id}
+    if concise:
+        header["display"] = "concise"
     result = {"in_flight": [], "accepted": [], "pending_reporting": [], "confirmed_reports": [], "blockers": [],
               "intake": [], "qa_checkpoints": []}
     pm_key = records.digest(pm_id.encode("utf-8"))
@@ -1454,15 +1465,15 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
             snapshots, errors = _resume_originals(root, selected, recovery=(pm_id, index_file))
             executions = execution_slots.project(index_file, index, snapshots, observations)
             requests = {request_id: selected} if request_id is not None else {}
-            orphans = {}
             if request_id is None:
+                # 默认只遍历现行登记。已经退出的请求连同损坏的旧报告都仅按确切 ID 读取，
+                # 避免历史文件污染当前阻断和观察摘要，也不改动任何审计原件。
                 names = {member["request"] for entry in entries.values() for member in entry["members"].values()}
                 names.update(entry["request"] for entry in entries.values() if entry.get("request"))
                 for snap in snapshots:
                     names.update(request_scopes(snap.source))
-                orphans = _orphan_report_hints(index_file, names, result["blockers"])
                 requests = {name: _request_entries(entries, name, include_declarations=True)
-                            for name in names.union(orphans)}
+                            for name in names}
     except BlockingIOError:
         result["blockers"].append({"request_id": request_id, "reason": "pool_scope_busy",
                                    "next_action": "retry_resume_view"})
@@ -1476,16 +1487,17 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
             _resume_request(result, root, pm_id, index_file, name, entries,
                             [by_record[path] for path in entries if path in by_record],
                             [unreadable[path] for path in entries if path in unreadable],
-                            executions=executions, stop_answer=stop_answer, orphan=orphans.get(name))
-        for row in result["in_flight"]:
-            if row.get("active"):
-                row["execution_active"] = True
-                row.update(executions.get((row["record"], row["task_id"]), {}))
-                if not row["execution_active"]:
-                    row.pop("release_entry", None)
-                    # 正式返工只有旧版验收封存，尚不能换发或签收新版。
-                    action = "verify_original_writer_result" if row.get("delivery_status") == "read" else "resume_execution"
-                    row.update(phase="execution_released", next_action=action)
+                            executions=executions, stop_answer=stop_answer)
+        _resume_steps(result, root, pm_id, executions, native=not stopping and installed == "codex", concise=concise)
+        # 核销会改变同图其它任务的 CAS 基线。逐项操作后按本次范围重读，
+        # 不沿用旧指纹，确保即使是幂等重试也能看到下一项的完整参数。
+        if any("action_args" in row for row in result["in_flight"]):
+            refresh = ["resume-view", "--root", str(root), "--pm-id", pm_id]
+            if request_id is not None:
+                refresh.extend(["--request-id", request_id])
+            if concise:
+                refresh.extend(["--display", "concise"])
+            result.update(after_each_action="refresh_resume_view", recheck_args=refresh)
 
     for blocker in result["blockers"]:
         blocker.setdefault("phase", "blocked")

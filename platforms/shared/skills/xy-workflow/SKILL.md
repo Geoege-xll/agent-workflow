@@ -15,7 +15,9 @@ Use the verified physical plugin root, project and original SessionStart PM ID. 
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" helper --project "$project" lib/task_pool_cli.py resume-view --root "$project" --pm-id "$pm_id"
 ```
 
-Match the request and task. Follow `phase`, `missing` and `next_action`. For each action below
+Use `--display concise` to omit duplicate fields and `--request-id` to trace an archived report.
+For [recovery actions](references/runtime-records.md#resume-the-current-pm-session), recheck after
+each action. Never replay an earlier list. Match the request and task. Follow `phase`, `missing` and `next_action`. For each action below
 replace `resume-view` in that command, keeping the same prefix, root and PM ID. Receipt fields
 `target.record` and `task_pack.path` are logical locators. Verify by ID through the Harness only.
 Never probe, read or hash temporary copies. Skip manuals, source searches and hand-built internal
@@ -70,7 +72,7 @@ Restore missing host instructions before using package resources.
 
 The PM manages scope, dispatch, status and settlement. Even for one stream, register and claim the
 original, then create and bind a fresh native reviewer before work. Substantive investigation and tests stay with the reviewer.
-Use `product/WORKFLOW.md#standalone-read-only-audit` for explicit compatible PM-personal assignments.
+Keep audit responsibility with that Reviewer under `product/WORKFLOW.md#standalone-read-only-audit`.
 
 When the user adds scope, recover any registered original and map evidence to independent deliverables before further investigation.
 Continue the same stream under existing rules and register a separate original for each independent stream.
@@ -115,7 +117,10 @@ Restrict `standards_only` to authorized standards leaves.
 
 **Dispatch.** Verify package, adapter, permissions, selector, preferences, gates and live capacity.
 Use [dispatch](references/dispatch.md) for the applicable operation.
-Use the corresponding native implementer unless the user explicitly assigns that scope to the PM.
+Native roles investigate, implement and self-check. PM owns plans, project documentation, evidence
+checks and delivery. Never run comprehensive tests as PM or initiate takeover. Only a verified
+plugin or host failure blocking recovery plus explicit user authorization for the current task
+can permit [limited PM execution](references/dispatch.md#limited-pm-execution) on Codex.
 Register and claim each ready original before creation. Use `instance_policy: fresh` and
 `context_policy: handoff_only`. Send the single supplied Codex message or request only `READY` on
 Claude. Keep the first turn tool-free. Bind the actual returned ID before substantive work.

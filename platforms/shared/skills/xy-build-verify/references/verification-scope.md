@@ -204,6 +204,13 @@ Hand off in the existing Validation section with resolvable complete logs for QA
 
 ## Independent QA review and PM delivery
 
+- Each Writer self-checks the assigned result, including any affected files handed back after temporary
+  PM execution. The integration owner verifies the composed target. The PM checks the current scope,
+  receipts and relevant original evidence on demand. Never run comprehensive tests as PM.
+- The bound Reviewer may [check Writer evidence](../../xy-workflow/references/runtime-records.md#review-writer-evidence)
+  with `check-verification --writer-evidence --summary`. Trace missing dependencies and inspect the
+  underlying logs before reuse. Short and full output reference the same evidence. Preserve mandatory
+  checks and independent judgment even when all declared inputs match.
 - For selected-byte evidence generation/recheck, reuse existing `task_graph_cli.py fingerprints` from
   `xy-workflow/references/runtime-records.md`, selecting existing receipt fields directly instead of writing
   another temporary verifier or recomputing whole-repository fingerprints. It proves only selected-file matches.

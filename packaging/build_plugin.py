@@ -131,7 +131,7 @@ LIB_FILES = (
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
     "harness/task_graph/cli.py", "harness/task_graph/initialize.py", "harness/task_graph/records.py",
-    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py",
+    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py", "harness/task_graph/pm_exception.py",
     "harness/task_graph/shared_solution_records.py", "harness/task_graph/solution_confirmation.py",
     "harness/task_graph/writer_prerequisites.py",
     "harness/feedback/__init__.py", "harness/feedback/replan.py",

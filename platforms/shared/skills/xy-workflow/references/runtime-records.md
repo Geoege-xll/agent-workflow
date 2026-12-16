@@ -28,9 +28,9 @@ grant execution or independent QA acceptance. Preserve evidence and report unres
 ## Resume the current PM session
 
 After a pause, compaction or reopen, start with one `resume-view` using the actual physical project
-and original native PM identity. It reads that PM's registered scope and finds saved reports still
-awaiting delivery evidence after the last original was archived. Add `--request-id` for an exact
-request, including its confirmed report history after archive.
+and original native PM identity. By default it reads only currently registered requests. Use
+`--request-id REQUEST` for one exact request, including pending and confirmed reports after archive.
+Omission from the default view proves nothing about an archived report's delivery.
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<project-root>" lib/task_pool_cli.py resume-view --root "<project-root>" --pm-id "<host:native-pm-id>"
@@ -38,6 +38,16 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 
 On `status: observed` match the request and task IDs. Use `phase`, `missing` and `next_action`
 from the current `in_flight` row. Check native state, current approvals and capacity before acting.
+With `--display concise`, recover omitted duplicate QA Writer fields from the same record, request
+and task in `in_flight`. Request full output if any fact is unclear. Use a known fingerprint
+only for the same display and request while the complete prior observation remains available.
+
+For Codex, pass a selected row's `action_args` as separate arguments to the verified
+`lib/task_pool_cli.py` helper. The view never releases occupancy. Check the current SHA and
+native evidence through the original operation. When `after_each_action=refresh_resume_view`,
+use `recheck_args` after **each** action before selecting another. Never replay a batch of old
+arguments or remove a stale check. If evidence is missing, retain occupancy and inspect the
+bound instance. A waiting dependency still needs its predecessor's actual result.
 
 | Phase | Evidence and action |
 | --- | --- |
@@ -45,6 +55,9 @@ from the current `in_flight` row. Check native state, current approvals and capa
 | `issued` | Recover the unbound `claim-receipt`. Verify the same native call. Keep unknown outcomes occupied. |
 | `bound` | Follow `delivery_status`. On `read_bound_task` use [private delivery](dispatch.md#deliver-current-task-pack). |
 | `working` | Inspect the same child. If capacity blocks other work, check the [Codex Writer's latest turn](#codex-writer-execution). |
+| `terminal_verified` | For `release_execution` keep `--expect-turn-id` in the returned `release-execution` arguments. Release only the execution slot, retaining files and semantic locks. |
+| `terminal_undelivered` | For `review_undelivered` the `settle-undelivered` arguments only start a preview. Complete the impact review and supply both `required_flags` (`--impact-review` and `--impact-sha256`). Review the actual preview and confirm separately under the original rules. |
+| `pm_execution` | Follow `pm_return` under [limited PM execution](dispatch.md#limited-pm-execution). Never bind a child, revise or accept the task during this temporary assignment. |
 | `execution_released` | Follow `verify_original_writer_result` for pending delivery or `resume_execution` for [Codex Writer rework](#codex-writer-execution). |
 | `settlement` | Check the indicated result evidence or request QA barrier. |
 | `accepted` | Use verified outcomes under `accepted`. Check reporting separately. |
@@ -704,6 +717,30 @@ file bytes, declared inputs, standards and execution environment. A matching dec
 only the named inputs. When inputs are incomplete, the Reviewer checks remaining dependencies and
 actual diagnostics before citing the output. A Reviewer can reuse a Writer run in the current
 checkpoint after the same log was accepted in that Writer's native verified delivery.
+
+#### Review Writer evidence
+
+The bound independent Reviewer can check the current checkpoint through the same physical
+`lib/delivery/qa_handoff_cli.py` helper and native transport. Use the Reviewer's identity.
+
+```text
+check-verification --writer-evidence --summary --pm-id HOST:PM --agent-id REVIEWER_ID
+  --request-id REQUEST --task-id REVIEW_TASK
+```
+
+Omit `--summary` for full check details. Both views verify the same original evidence. Do not
+combine this mode with `--input`, `--evidence-sha256` or `--check-command`. Use the Writer ID,
+revision, check position and original references to locate the command and complete log.
+
+| Check result | Reviewer action |
+| --- | --- |
+| `matched` | The declared inputs match. Verify actual coverage, environment and implicit dependencies before reuse. |
+| `review_required` | Inputs were undeclared. Trace actual dependencies from the command and assess the original output. |
+| `recheck_required` | Follow that check's reason and next action. Inspect the gap or failed log, retain unaffected evidence and return necessary Writer verification to the PM for dispatch. |
+
+A recheck exits 1. Exit 0 can still require review. On an invalid identity or unreadable scope,
+recover the binding or evidence before proceeding. This read-only check runs no tests and grants
+no acceptance. Inspect the original logs, record findings and issue the independent verdict.
 
 For `compose`, provide the bound Reviewer flags and include the accepted `verification_runs`
 references as a top-level array in the existing decisions. Still supply the explicit applicability,

@@ -41,6 +41,7 @@ _CHECK_REASONS = {
     "identity": "verification_authority_unavailable",
     "approvals": "verification_authority_unavailable",
     "command_plan": "verification_authority_unavailable",
+    "light_target": "verification_scope_changed",
 }
 
 
@@ -148,12 +149,20 @@ def _sourced_light_pack(root, entries, snap, reviewer):
     return writer_to_qa._qa_pack(root, snap, reviewer, writer_snap)
 
 
-def _native_writer_run(index, owner, writer, data):
+def _native_writer_delivery(index, owner, writer):
     completion = writer_to_qa._read_seal(index, owner)
     if completion["entry"] not in writer["acceptance_evidence"]:
         raise TaskGraphError("verification run requires the current native Writer completion")
     delivery = records.decode(_evidence(completion["verification"], records.read_record, "Writer verification"))
-    if not any({key: value for key, value in check.items() if key != "run_evidence"} == data["result"]["check"]
+    if writer_to_qa.verification_identity(delivery) != owner:
+        raise TaskGraphError("verification differs from the original Writer identity or revision")
+    return completion["verification"], delivery
+
+
+def _native_writer_run(index, owner, writer, data):
+    _, delivery = _native_writer_delivery(index, owner, writer)
+    if not any("run_evidence" in check and
+               {key: value for key, value in check.items() if key != "run_evidence"} == data["result"]["check"]
                for check in delivery["checks"]):
         raise TaskGraphError("verification run was not part of the native Writer's verified delivery")
 
@@ -504,6 +513,77 @@ def check(root, pm_id, original, agent_id, pack_ref, ref):
                     checkpoint=_recheck)
 
 
+def _review_writers(root, entries, authority):
+    pack, identity, _, snap, reviewer = authority
+    if foundation.is_light_reviewer(reviewer):
+        writer_snap, writer = _verified_light_writer(root, entries, reviewer)
+        yield writer_snap.descriptor["path"], writer
+    elif foundation.is_full_reviewer(reviewer):
+        selected = set(pack["qa_checkpoint"]["writer_ids"])
+        for writer in snap.source["tasks"]:
+            if writer["id"] in selected:
+                yield identity["record"], writer
+        for item in pack.get("qa_supplemental_writers", []):
+            record = item["record"]["path"]
+            _, writer = writer_to_qa._read(root, entries, {"record": record, "request_id": reviewer["request_id"],
+                                                          "task_id": item["task_id"]})
+            yield record, writer
+    else:
+        raise TaskGraphError("only the current independent Reviewer can inspect Writer deliveries")
+
+
+def _review_check(root, pm_id, authority, pack_ref, check):
+    ref = check.get("run_evidence")
+    if not ref:
+        return {"reuse": "recheck_required", "reason": "verification_evidence_unavailable"}
+    try:
+        result = _compare(root, pm_id, ref, authority, pack_ref, allow_writer=True, checkpoint=_recheck)
+    except VerificationCheckError as exc:
+        return {"reuse": "recheck_required", "reason": exc.reason, "evidence": ref}
+    # 单条执行结果同时带有交付用 check 和同名顶层字段。只读清单只保留一份。
+    result.pop("check")
+    if result["status"] != "passed" or result.get("probe_matched") is False:
+        result.update(reuse="recheck_required", reason="verification_failed")
+    elif result["reuse"] == "review_required":
+        result["reason"] = "verification_inputs_undeclared"
+    return result
+
+
+def writer_evidence(root, pm_id, original, agent_id, pack_ref):
+    """Recheck only runs in the current checkpoint. No execution, acceptance or state changes."""
+    with _recheck("identity"):
+        authority = _authority(root, pm_id, original, agent_id, pack_ref)
+        reviewer = authority[4]
+        index, entries = _receipt_inventory(root, authority[1])
+        writers = list(_review_writers(root, entries, authority))
+        if not writers or any(writer.get("agent_ref") == reviewer["agent_ref"] for _, writer in writers):
+            raise TaskGraphError("Writer evidence requires independent review")
+    reports = []
+    for record, writer in writers:
+        report = {"writer_id": writer["id"], "task_revision": writer.get("task_revision")}
+        reports.append(report)
+        try:
+            with _recheck("identity"):
+                if (not writer.get("agent_ref") or writer["state"] != "BUILD_VERIFIED"
+                        or writer["task_type"] != "writer" or writer.get("withdrawal")):
+                    raise TaskGraphError("current verified Writer required")
+                target = {"record": record, "request_id": reviewer["request_id"], "task_id": writer["id"]}
+                owner = writer_to_qa._delivery_identity(root, pm_id, target, writer)
+            with _recheck("evidence"):
+                report["verification"], delivery = _native_writer_delivery(index, owner, writer)
+        except VerificationCheckError as exc:
+            report["checks"] = [{"position": i, "reuse": "recheck_required", "reason": exc.reason}
+                                for i in range(1, len(writer["verification_commands"]) + 1)]
+            continue
+        # 按原交付的命令顺序逐条复核。缺少一条日志或输入改变时，保留其它命令的结论。
+        report["checks"] = [{"position": i, **_review_check(root, pm_id, authority, pack_ref, check)}
+                            for i, check in enumerate(delivery["checks"], 1)]
+    states = {row["reuse"] for report in reports for row in report["checks"]}
+    status = "recheck_required" if "recheck_required" in states else (
+        "matched" if states == {"matched"} else "review_required")
+    return {"status": status, "task_pack_sha256": pack_ref["sha256"], "writers": reports}
+
+
 def writer_check(root, ref, authority, pack_ref, check, files):
     _, identity, _, _, _ = authority
     data = _read_run(root, identity["pm_id"], identity["request_id"], ref)
@@ -612,6 +692,17 @@ def _validate_light_own_log(root, owner, pack, expected, receipt):
     _verified_light_writer(root, entries, reviewer)
 
 
+def _validate_current_writer_log(root, owner, data, snap, writer, pack, reviewer_snap, reviewer):
+    # 复用后到正式结算前，声明输入仍可能变更。用原执行环境检查实际工作区，排除 PM 进程变量。
+    writer_pack = records.decode(_evidence(data["task_pack"], records.read_record, "captured Writer pack"))
+    writer_to_qa._accepted_pack(root, Path(owner["record"]), snap, writer, writer_pack, replay=True)
+    execution = Path(snap.descriptor["execution_roots"][writer["id"]])
+    _compare_snapshot(root, (writer_pack, owner, execution, snap, writer), data,
+                      data["snapshot"]["environment"]["environment_sha256"])
+    reviewed_execution = Path(reviewer_snap.descriptor["execution_roots"][reviewer["id"]])
+    _check_writer_review_scope(pack, reviewed_execution, reviewer_snap, reviewer, writer, data)
+
+
 def _validate_light_writer_log(root, owner, data, pack, expected, receipt, reviewer_record):
     index, entries = _receipt_inventory(root, owner)
     task = pack["task"]
@@ -643,13 +734,7 @@ def _validate_light_writer_log(root, owner, data, pack, expected, receipt, revie
         if snap.descriptor["path"] != owner["record"]:
             raise TaskGraphError("verification log differs from the original registered Light Writer")
         if reviewer["state"] in {"RUNNING", "QA"}:
-            writer_pack = records.decode(_evidence(data["task_pack"], records.read_record, "captured Writer pack"))
-            writer_to_qa._accepted_pack(root, Path(owner["record"]), snap, writer, writer_pack, replay=True)
-            execution = Path(snap.descriptor["execution_roots"][writer["id"]])
-            _compare_snapshot(root, (writer_pack, owner, execution, snap, writer), data,
-                              data["snapshot"]["environment"]["environment_sha256"])
-            reviewed_execution = Path(reviewer_snap.descriptor["execution_roots"][reviewer["id"]])
-            _check_writer_review_scope(pack, reviewed_execution, reviewer_snap, reviewer, writer, data)
+            _validate_current_writer_log(root, owner, data, snap, writer, pack, reviewer_snap, reviewer)
     if (writer["id"] != owner["task_id"] or writer["request_id"] != owner["request_id"] or writer["task_type"] != "writer"
             or writer["workflow_level"] != "Light" or not historical and (
                 writer["state"] != "BUILD_VERIFIED"
@@ -708,9 +793,7 @@ def _validate_full_writer_log(root, owner, data, pack, expected, receipt, *, set
                 or set(writer["gates"]) - snap.approved_gates
                 or writer_to_qa._delivery_identity(root, owner["pm_id"], target, writer) != owner):
             raise TaskGraphError("verification log requires the current verified Full Writer")
-        # Direct validate/extract must enforce the same byte and execution-root checks as compose.
-        workspace = Path(review_snap.descriptor["execution_roots"][reviewer["id"]])
-        _check_writer_review_scope(pack, workspace, review_snap, reviewer, writer, data)
+        _validate_current_writer_log(root, owner, data, snap, writer, pack, review_snap, reviewer)
     if (writer is None or writer["task_type"] != "writer" or writer["workflow_level"] != "Full"
             or writer["request_id"] != owner["request_id"]):
         raise TaskGraphError("verification log differs from the original completed Full Writer")

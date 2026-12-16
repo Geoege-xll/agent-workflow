@@ -1225,13 +1225,20 @@ class TaskPoolTest(unittest.TestCase):
         historical = self.call(resume)
         self.assertEqual(("historical", "report_historical", report_id),
                          (historical["report"]["currentness"], historical["reason"], historical["report"]["report_id"]))
-        # PM 重开时可能只知道自己的原槽。最后一个任务归档后，仍须找回尚待证实送达的同版报告。
+        # 最后一个任务归档后，旧报告只在定向查询时恢复，损坏的历史也不能影响当前请求。
         whole_pool = self.call(["resume-view"])
-        self.assertEqual(1, len(whole_pool["pending_reporting"]))
-        orphan, = whole_pool["pending_reporting"]
+        self.assertEqual([], whole_pool["pending_reporting"])
+        ongoing = ["resume-view", "--request-id", next_request.stem]
+        live = self.call(ongoing)
+        active, = live["in_flight"]
+        self.assertEqual((next_request.stem, True), (active["request_id"], active["execution_active"]))
+        self.assertEqual([active], whole_pool["in_flight"])
+        self.assertFalse(live["pending_reporting"] or live["confirmed_reports"] or live["blockers"])
+        archived = self.call(resume_view)
+        self.assertFalse(archived["in_flight"] or archived["blockers"])
+        orphan, = archived["pending_reporting"]
         self.assertEqual((request, report_id, "attempted", "historical", "verify_native_delivery"),
                          tuple(orphan[key] for key in ("request_id", "report_id", "state", "currentness", "next_action")))
-        self.assertEqual(orphan, self.call(resume_view)["pending_reporting"][0])
         other_pm = self.call(["resume-view"], pm="codex:other-parent")
         self.assertEqual([], other_pm["pending_reporting"])
         self.assertEqual([], other_pm["blockers"])
@@ -1240,29 +1247,29 @@ class TaskPoolTest(unittest.TestCase):
         corrupted = b"{ invalid orphan report sidecar"
         same_bytes = sidecar.read_bytes()
         sidecar.write_bytes(corrupted)
-        orphan_error, = self.call(["resume-view"])["blockers"]
-        self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
-                         (orphan_error["request_id"], orphan_error["report_record"], orphan_error["reason"]))
+        self.assertEqual(whole_pool, self.call(["resume-view"]))
+        orphan_error, = self.call(resume_view)["blockers"]
+        self.assertEqual((request, "unreadable_batch_report"), (orphan_error["request_id"], orphan_error["reason"]))
         self.assertEqual(corrupted, sidecar.read_bytes())
         sidecar.write_bytes(DEEPLY_NESTED_JSON)
-        actual = self.call(["resume-view"])
+        self.assertEqual(whole_pool, self.call(["resume-view"]))
+        actual = self.call(resume_view)
         with self._force_decoder_depth_error():
-            depth_error = task_pool.resume_view(self.root, self.pm)
+            depth_error = task_pool.resume_view(self.root, self.pm, request_id=request)
         for observed in (actual, depth_error):
             blocker, = observed["blockers"]
-            self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
-                             tuple(blocker[key] for key in ("request_id", "report_record", "reason")))
-            self.assertEqual(whole_pool["in_flight"], observed["in_flight"])
+            self.assertEqual((request, "unreadable_batch_report"), (blocker["request_id"], blocker["reason"]))
+            self.assertEqual([], observed["in_flight"])
             self.assertEqual([], observed["pending_reporting"])
         self.assertEqual(DEEPLY_NESTED_JSON, sidecar.read_bytes())
         # 文件名摘要只是候选入口，槽、请求和报告版本仍须由正式读回验证。
         foreign = json.loads(same_bytes)
         foreign[report_id]["report"]["scope"]["pm_sha256"] = "a" * 64
         self.write(sidecar, foreign)
-        foreign_view = self.call(["resume-view"])
+        foreign_view = self.call(resume_view)
         self.assertEqual([], foreign_view["pending_reporting"])
-        self.assertEqual((None, str(sidecar), "unreadable_batch_report"),
-                         tuple(foreign_view["blockers"][0][key] for key in ("request_id", "report_record", "reason")))
+        self.assertEqual((request, "unreadable_batch_report"),
+                         tuple(foreign_view["blockers"][0][key] for key in ("request_id", "reason")))
         sidecar.write_bytes(same_bytes)
         unsent_history = task_pool.advance_batch_report(self.root, self.pm, request, report_id=report_id, verify=not_sent)
         self.assertEqual(historical, unsent_history)
@@ -1285,7 +1292,8 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual([], seen["pending_reporting"])
         self.assertEqual((report_id, "confirmed", "historical"),
                          tuple(seen["confirmed_reports"][0][key] for key in ("report_id", "state", "currentness")))
-        self.assertEqual([], self.call(["resume-view"])["pending_reporting"])
+        self.assertEqual(whole_pool, self.call(["resume-view"]))
+        self.assertEqual(live, self.call(ongoing))
 
     def test_resume_view_keeps_bound_and_accepted_tasks_when_their_report_sidecar_is_unreadable(self):
         request = "resume-corrupt-report"

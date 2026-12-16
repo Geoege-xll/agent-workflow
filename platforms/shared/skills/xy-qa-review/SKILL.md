@@ -17,6 +17,14 @@ QA is independent, read-only and request-scoped. It does not edit production cod
 create a Markdown QA report, or declare the project complete to the user.
 QA must not generate screenshots or dispatch another reviewer. Communicate only with the PM.
 
+For implementation acceptance, check each Writer's actual self-review, current revision, delivered
+files, affected consumers and original logs. On Codex and Claude Code, use
+[`check-verification --writer-evidence --summary`](../xy-workflow/references/runtime-records.md#review-writer-evidence)
+to locate current checks. Expand details as needed. `matched` covers only declared inputs.
+For `review_required`, trace undeclared dependencies. For `recheck_required`, isolate the gap.
+Reuse valid coverage and obtain missing evidence before PASS. Only the independent Reviewer
+issues the verdict, including after any limited PM execution.
+
 ## Select the review branch
 
 - PM assesses Light's independent-audit need at handoff by actual risk. Without a real need, do not dispatch
