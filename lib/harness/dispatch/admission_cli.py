@@ -409,6 +409,8 @@ def _load(
                 # 只有临时就绪投影去掉QA专属包元数据；原QA包、正式claim和唯一
                 # Reviewer的完整reviewed_ui_changes仍由原记录helper验证并保留。
                 qa_candidate.pop("reviewed_ui_changes", None)
+                qa_candidate.pop("acceptance_targets", None)
+                qa_candidate.pop("project_reading", None)
                 qa_candidate.pop("reviewed_solution_decisions", None)
                 qa_candidate.pop("reviewed_business_confirmations", None)
                 qa_candidate.pop("qa_document_base", None)

@@ -62,7 +62,7 @@ class ManagedDeliveryTest(unittest.TestCase):
             return task_delivery.read_task(self.root, self.pm, self.ref["agent_id"], "request", "worker",
                                            None, installed="codex", role="xy-backend", delivery_sha256=revision)
 
-    def test_commit_with_lost_response_preserves_read_and_reports_uncertainty(self):
+    def test_commit_with_lost_response_recovers_only_in_current_call(self):
         issued = self.issue()["delivery_command"]
         key = json.loads(self.marker.read_bytes())["key"]
         save = task_pool._save
@@ -71,20 +71,55 @@ class ManagedDeliveryTest(unittest.TestCase):
             save(path, value)
             raise OSError(f"private write to {path} with {key}")
 
-        with patch.object(task_pool, "_save", side_effect=lose_response):
-            with self.assertRaises(task_delivery.DeliveryError) as failure:
-                self.accept(issued)
-        error = failure.exception.diagnostic()
-        self.assertEqual(("acceptance_unknown", "acceptance", "unknown", "recheck_original_bound_delivery"),
-                         (error["reason"], error["stage"], error["retained_state"], error["next_action"]))
-        for private in (str(self.root), issued, key, self.pm, self.ref["agent_id"]):
-            self.assertNotIn(private, json.dumps(error))
+        with patch.object(task_pool, "_save", side_effect=lose_response) as writes:
+            result = self.accept(issued)
+        self.assertEqual(1, writes.call_count)
+        self.assertEqual(("verified", self.pack), (result["status"], result["task_pack"]))
+        self.assertNotIn(key, json.dumps(result))
         self.assertEqual("read", self.status())
         accepted = self.file.read_bytes()
         with self.assertRaises(task_delivery.DeliveryError) as duplicate:
             self.accept(issued)
         self.assertEqual(("already_read", "read"), (duplicate.exception.reason, duplicate.exception.retained_state))
         self.assertEqual(accepted, self.file.read_bytes())
+
+    def test_failed_write_or_persistent_sync_error_never_returns_a_pack(self):
+        issued = self.issue()["delivery_command"]
+        key = json.loads(self.marker.read_bytes())["key"]
+        for owner, operation, state in ((task_pool, "_save", "issued"), (pool_storage, "sync_directory", "read")):
+            with patch.object(owner, operation, side_effect=OSError(key)):
+                with self.assertRaises(task_delivery.DeliveryError) as failure:
+                    self.accept(issued)
+            error = failure.exception.diagnostic()
+            self.assertEqual(("acceptance_unknown", "acceptance", "unknown", "recheck_original_bound_delivery"),
+                             (error["reason"], error["stage"], error["retained_state"], error["next_action"]))
+            self.assertEqual(state, self.status())
+            for private in (str(self.root), issued, key, self.pm, self.ref["agent_id"]):
+                self.assertNotIn(private, json.dumps(error))
+
+    def test_lost_ack_cannot_recover_a_changed_receipt_after_directory_sync(self):
+        issued = self.issue()["delivery_command"]
+        save, sync = task_pool._save, pool_storage.sync_directory
+        calls = []
+
+        def lose_ack(path, value):
+            save(path, value)
+            raise OSError("lost acknowledgement")
+
+        def change_after_sync(path):
+            sync(path)
+            calls.append(path)
+            if len(calls) == 2:
+                changed = json.loads(self.file.read_bytes())
+                changed["accepted"] = "0" * 64
+                self.file.write_text(json.dumps(changed))
+
+        with patch.object(task_pool, "_save", side_effect=lose_ack), \
+                patch.object(pool_storage, "sync_directory", side_effect=change_after_sync):
+            with self.assertRaises(task_delivery.DeliveryError) as failure:
+                self.accept(issued)
+        self.assertEqual([self.file.parent] * 2, calls)
+        self.assertEqual("acceptance_unknown", failure.exception.reason)
 
     def test_interruption_during_first_issue_only_resumes_the_same_original_call(self):
         # 两个中断点分别只留下准备态，或同时留下准备态和待提交的授予内容。

@@ -1002,7 +1002,15 @@ def light_review_evidence(payload: dict, qa: dict, operation: Any, *, verdict: s
     # 单包导出已比对冻结文件，回执校验已对齐 scope_ref。再核对规范和批准，补派规则不改冻结范围。
     authority_qa = {key: value for key, value in qa.items() if key not in FROZEN_SCOPE_FIELDS}
     request_fingerprints(pack_snapshot(source), authority_qa, [], pack, root=root, require_current=True)
+    if verdict == "PASS" and not replay:
+        _check_project_reading(root, pack, handoff)
     return handoff, qa["qa_scope_fingerprint"]
+
+
+def _check_project_reading(root, pack, handoff):
+    from lib.documents.project_reading import verify
+    from lib.runtime.task_sources import project_root
+    verify(project_root(root), pack, handoff.get("review_details", {}), coverage=handoff["standards_policy_coverage"])
 
 
 def record_light_fail(payload: dict, qa: dict, operation: Any, *, root: Path | None,
@@ -1047,6 +1055,7 @@ def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | N
     validate_qa_handoff(handoff, bodies["task_pack"])
     if handoff["audit_result"] != "PASS":
         raise TaskGraphError("QA checkpoint acceptance requires PASS")
+    _check_project_reading(root, pack, handoff)
     if kind == "request":
         isolated = qa["request_id"] in payload.get("worktree_integrations", {})
         receipt = {"scope_fingerprint": current["qa_checkpoint_fingerprint"],

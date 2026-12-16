@@ -311,15 +311,34 @@ def main(*, shared_rule_reader: Callable[[str], tuple[Path, bytes] | None] | Non
     parser.add_argument("--require-shared-rule", action="store_true",
                         help="要求当前固定包的版本化共享文档规则已准备，缺失时拒绝回退")
     parser.add_argument("--task-pack", type=Path, help="校验当前 schema 2 自包含任务包和项目来源")
+    parser.add_argument("--rule-map", action="store_true", help="仅列出指定规范叶的章节和规则 ID")
     parser.add_argument("--root", type=Path, help="指定项目根，默认使用当前工作目录；插件入口已切换到所选项目")
     args = parser.parse_args()
     try:
+        if args.rule_map:
+            from lib.documents.project_reading import outline
+            from lib.harness.task_graph.fields import safe_relative_path
+            if (args.find is not None or args.lines or args.max_matches or args.section or args.heading
+                    or args.outline or args.subtree or args.require_shared_rule or args.task_pack
+                    or args.expect_sha256 or args.offset or args.path.suffix != ".md"):
+                parser.error("--rule-map takes one project Markdown path")
+            root = project_root(args.root)
+            validate_task_source({}, root=root)
+            relative = safe_relative_path(str(args.path), "standards path")
+            data = read_file(root / relative)
+            if data is None:
+                raise ContextReadError("missing project standard")
+            listing = outline(data.decode("utf-8"), relative)
+            if len(listing) > MAX_LIMIT:
+                raise ContextReadError("rule map exceeds limit; use --outline and --heading")
+            print(json.dumps({"sha256": hashlib.sha256(data).hexdigest(), "map": listing}, ensure_ascii=False))
+            return 0
         page = read_page(args.path, offset=args.offset, limit=args.limit,
                          expect_sha256=args.expect_sha256, task_pack=args.task_pack, root=args.root,
                          find=args.find, max_matches=args.max_matches, section=args.section, lines=args.lines,
                          heading=args.heading, outline=args.outline, subtree=args.subtree,
                          require_shared_rule=args.require_shared_rule, shared_rule_reader=shared_rule_reader)
-    except ContextReadError as exc:
+    except (ValueError, OSError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2
     # 单页只输出一个结构化结果，不附带其他长文；JSON 转义保留原始换行字节语义。

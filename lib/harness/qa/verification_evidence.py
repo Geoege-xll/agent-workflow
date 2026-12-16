@@ -273,7 +273,16 @@ def _snapshot(root, authority, command, environment_sha256, *, checkpoint=nullco
     with checkpoint("inputs"):
         inputs = (command_fingerprints(workspace, pack, command, None)["fingerprints"]
                   if isinstance(plan, dict) and plan.get("inputs") else None)
-    return {"identity": identity, "scope": scope, "environment": runtime, "standards": standards,
+    light = {}
+    if task["workflow_level"] == "Light":
+        from lib.harness.qa.acceptance import target
+        if task["task_type"] == "writer":
+            writer = task
+        else:
+            _, entries = _receipt_inventory(root, identity)
+            _, writer = _verified_light_writer(root, entries, task)
+        light["light_target"] = target(writer)
+    return {**light, "identity": identity, "scope": scope, "environment": runtime, "standards": standards,
             "approvals": {key: value for key, value in pack.items() if key in {
                 "approved_gates", "requirements_fingerprint", "solution_approval_sources", "reviewed_solution_decisions",
                 "reviewed_business_confirmations", "reviewed_ui_changes", "ui_contract"}},
@@ -375,6 +384,9 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
     result = {"status": status, **check, "check": check}
     receipt = {"schema_version": 1, "task_pack": pack_ref, "snapshot": before, "result": result,
                "diagnostic": diagnostic, "review": review}
+    if isinstance(plan, dict) and "probe" in plan:
+        from lib.harness.qa.acceptance import matched
+        result["probe_matched"] = matched(plan, output_path, output["sha256"])
     body = writer_to_qa._encoded(receipt)
     destination = scratch / (name + ".json")
     ref = writer_to_qa._reference(destination, body)
@@ -506,6 +518,7 @@ def writer_check(root, ref, authority, pack_ref, check, files):
     current = _compare_snapshot(root, authority, data, data["snapshot"]["environment"]["environment_sha256"])
     if any(current["scope"]["files"].get(name) != content for name, content in files.items()):
         raise TaskGraphError("verification run scope does not cover the Writer's delivered bytes")
+    return data
 
 
 def _receipt_inventory(root, owner):
@@ -689,11 +702,15 @@ def _validate_full_writer_log(root, owner, data, pack, expected, receipt, *, set
         if (not reviewers or not _reviewer_agrees(reviewer, pack)
                 or reviewer["state"] not in {"RUNNING", "QA"} or reviewer.get("agent_retired")):
             raise TaskGraphError("verification log requires an active or originally settled Full Reviewer")
+        review_snap = snap
         snap, writer = writer_to_qa._read(root, entries, target)
         if (writer["state"] != "BUILD_VERIFIED" or writer.get("withdrawal")
                 or set(writer["gates"]) - snap.approved_gates
                 or writer_to_qa._delivery_identity(root, owner["pm_id"], target, writer) != owner):
             raise TaskGraphError("verification log requires the current verified Full Writer")
+        # Direct validate/extract must enforce the same byte and execution-root checks as compose.
+        workspace = Path(review_snap.descriptor["execution_roots"][reviewer["id"]])
+        _check_writer_review_scope(pack, workspace, review_snap, reviewer, writer, data)
     if (writer is None or writer["task_type"] != "writer" or writer["workflow_level"] != "Full"
             or writer["request_id"] != owner["request_id"]):
         raise TaskGraphError("verification log differs from the original completed Full Writer")
@@ -751,6 +768,7 @@ def validate_log_reference(reference, check, pack, expected, receipt, *, settled
     if (data["result"]["command"] != check["command"] or data["result"]["exit_code"] != check["exit_code"]
             or type(check["exit_code"]) is not int):
         raise TaskGraphError("verification log does not match its original execution outcome")
+    return ref["sha256"], data
 
 
 def compose(root, pm_id, original, agent_id, pack_ref, decisions):

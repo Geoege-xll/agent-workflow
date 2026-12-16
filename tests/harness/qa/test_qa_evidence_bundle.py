@@ -26,14 +26,15 @@ from lib.harness.qa import applicable_standards, verification_evidence
 from lib.harness.task_graph import cli, records
 from tests.harness.dispatch import test_writer_qa_handoff as fixtures
 from tests.harness.dispatch import test_qa_settlement as settlement_fixtures
+from tests.harness.qa.acceptance_fixtures import project_check, run_rows
 
 
-GOOD = {"run": "printf 'complete stdout\\n'; printf 'complete stderr\\n' >&2",
+GOOD = {"run": "test -s src/one && printf 'complete stdout\\n'; printf 'complete stderr\\n' >&2",
         "expected": "stdout and stderr", "inputs": ["src/one"]}
 PIPE_FAILURE = "printf 'partial output\\n'; (exit 7) | cat"
 EXPECTED_NONZERO = {"run": "printf 'expected diagnostic\\n'; exit 3", "expected": "exit 3",
                     "inputs": ["src/one"]}
-REVIEW = {"run": 'printf "%s\\n" "${CLAUDE_CODE_MESSAGING_SOCKET+x}${CLAUDE_CODE_MESSAGING_TOKEN+x}'
+REVIEW = {"run": 'test -s src/one && printf "%s\\n" "${CLAUDE_CODE_MESSAGING_SOCKET+x}${CLAUDE_CODE_MESSAGING_TOKEN+x}'
                  '${CLAUDE_PID+x}${CODEX_TOOL_CALL_ID+x}${CODEX_THREAD_ID+x}" "$AWF_FIXTURE_REVIEW_MODE"',
           "expected": "exit 0", "inputs": ["src/one"]}
 
@@ -100,7 +101,7 @@ class QAEvidenceBundleTest(unittest.TestCase):
                 "review_method": {"selected": "host-native-review", "capability_evidence": ["native:review"]},
                 "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],
                                    "uncovered_audit_surfaces": []},
-                "review_details": {"findings": [], "verification": []},
+                "review_details": {**project_check(bound, self.fixture.root), "findings": [], "verification": []},
                 "path_groups": [{"paths": ["src/one"], "rule_ids": [rule for leaf in leaves for rule in leaf["rule_ids"]],
                                  "reason": "Actual modified file"}],
                 "rule_groups": [{"rule_ids": leaf["rule_ids"], "disposition": "pass", "evidence_refs": ["diff:src/one"],
@@ -382,7 +383,9 @@ class QAEvidenceBundleTest(unittest.TestCase):
         code, reuse = self._invoke("check-verification", *args, "--input", writer_run["evidence"]["path"],
                                    "--evidence-sha256", writer_run["evidence"]["sha256"])
         self.assertEqual((0, "matched"), (code, reuse.get("reuse")), reuse)
-        prepared = f.write("light-decisions.json", {**self._decisions(standalone_ref),
+        decisions = self._decisions(standalone_ref)
+        decisions["review_details"]["acceptance"] = run_rows([writer_run["evidence"]])
+        prepared = f.write("light-decisions.json", {**decisions,
                            "verification_runs": [own_run["evidence"], writer_run["evidence"], standalone_run["evidence"]]})
         code, formal = self._invoke("compose", *self._args(standalone_ref, reviewer, original=original),
                                     "--input", prepared["path"])
@@ -409,6 +412,7 @@ class QAEvidenceBundleTest(unittest.TestCase):
         writer_only_proof = {"task_pack": standalone_ref, "handoff": f.write("light-writer-only.json", writer_only)}
         own_only = deepcopy(formal)
         own_only["review_details"]["verification"] = own_only["review_details"]["verification"][2:]
+        own_only["review_details"]["acceptance"][0]["run_sha256"] = standalone_run["evidence"]["sha256"]
         own_only_ref = f.write("light-own-standalone-only.json", own_only)
         validate_args = ["validate", "--task-pack", standalone_ref["path"], "--input", own_only_ref["path"]]
         self.assertEqual(0, self._invoke(*validate_args)[0])
@@ -459,7 +463,10 @@ class QAEvidenceBundleTest(unittest.TestCase):
         args = self._args(standalone, reviewer, original=original)
         code, own_run = self._invoke("run-verification", *args, "--check-command", REVIEW["run"])
         self.assertEqual((0, "passed"), (code, own_run.get("status")), own_run)
-        decisions = f.write("light-archive-active-decisions.json", {**self._decisions(standalone),
+        decisions = self._decisions(standalone)
+        decisions["review_details"]["acceptance"] = run_rows([writer_run["evidence"]])
+        decisions["review_details"]["acceptance"][0]["run_sha256"] = own_run["evidence"]["sha256"]
+        decisions = f.write("light-archive-active-decisions.json", {**decisions,
                             "verification_runs": [own_run["evidence"]]})
         code, formal = self._invoke("compose", *args, "--input", decisions["path"])
         self.assertEqual(0, code, formal)
@@ -493,7 +500,7 @@ class QAEvidenceBundleTest(unittest.TestCase):
         legacy = deepcopy(formal)
         legacy["review_details"]["verification"][0]["log_ref"] = "native:manual-review-log"
         legacy_ref = f.write("light-archive-active-legacy.json", legacy)
-        self.assertEqual(0, self._invoke("validate", "--task-pack", standalone["path"],
+        self.assertEqual(2, self._invoke("validate", "--task-pack", standalone["path"],
                                          "--input", legacy_ref["path"])[0])
 
     def test_qe01_qe02_qe03_explicit_scope_sources_and_missing_candidate(self):
@@ -526,7 +533,21 @@ class QAEvidenceBundleTest(unittest.TestCase):
             web["controlled_document_access"]["documents"].append({
                 **leaf, "applies_to": ["src/two"], "mode": "targeted", "reason": "Production UI rules",
                 "sections_or_queries": leaf["rule_ids"]})
-        matched = applicable_standards.prepare(root, pack, writers=(writer, web), changed_paths=paths[:2])
+        from lib.harness.task_graph import standards
+        with patch.object(standards, "read_file", wraps=standards.read_file) as reads:
+            matched = applicable_standards.prepare(root, pack, writers=(writer, web), changed_paths=paths[:2])
+        index = root / pack["standards_contract"]["index_path"]
+        self.assertEqual(1, sum(call.args[0] == index for call in reads.call_args_list))
+        explicit = [{k: v for k, v in web_leaf.items() if k != "domain"}]
+        with patch.object(standards, "read_file", wraps=standards.read_file) as reads:
+            applicable_standards.prepare(root, pack, writers=(writer, web), changed_paths=paths[:2], explicit=explicit)
+        self.assertEqual(1, sum(call.args[0] == root / web_leaf["path"] for call in reads.call_args_list))
+        verify = standards.qa_standards_verifier(pack, root)
+        verify(explicit)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            verify([dict(explicit[0], content_fingerprint="0" * 64)])
+        with self.assertRaisesRegex(ValueError, "omits applicable"):
+            verify([dict(explicit[0], rule_ids=["missing-rule"])])
         self.assertEqual("matched", matched["status"], matched)
         shared = [candidate for candidate in matched["candidates"]
                   if candidate["affected_paths"] == paths[:2]]
@@ -600,6 +621,8 @@ class QAEvidenceBundleTest(unittest.TestCase):
         self.assertEqual("RUNNING", self.fixture.load()["tasks"][-1]["state"])
         bound = records.decode(Path(pack["path"]).read_bytes())
         rules = [rule for leaf in bound["standards_contract"]["leaves"] for rule in leaf["rule_ids"]]
+        decisions["review_details"]["acceptance"] = run_rows([writer_run["evidence"]])
+        decisions["review_details"].update(project_check(bound, self.fixture.root))
         decisions.update(task_pack_sha256=pack["sha256"],
                          review_method={"selected": "host-native-review", "capability_evidence": ["native:review"]},
                          skill_evidence={"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],

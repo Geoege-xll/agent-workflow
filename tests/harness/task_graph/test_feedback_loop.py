@@ -22,6 +22,8 @@ class FeedbackLoopTest(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.pool.root = self.fixture.root
+        import tempfile
+        self.pool.env["TMPDIR"] = tempfile.gettempdir()
         self.path = self.pool.root / "authority.json"
         self.request = self.fixture.source["request_id"]
 

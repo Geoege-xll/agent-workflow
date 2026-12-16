@@ -75,45 +75,62 @@ def _stable_id_list(value: Any, label: str) -> tuple[str, ...]:
 
 def verify_known_qa_standards(pack: dict, applicable: Any, root: Path) -> None:
     """Check explicitly applicable sources and rule IDs against the exact prospective QA pack."""
+    qa_standards_verifier(pack, root)(applicable)
+
+
+def qa_standards_verifier(pack: dict, root: Path):
+    """Share verified rule sets only within one preflight of this frozen pack."""
     contract = pack["standards_contract"]
-    if not isinstance(applicable, list) or not applicable:
-        raise TaskGraphError("QA standards preflight requires a non-empty list of applicable leaves")
-    index = read_file(root / contract["index_path"])
-    if (hashlib.sha256(index).hexdigest() if index is not None else None) != contract["index_fingerprint"]:
-        raise TaskGraphError("prospective QA standards index is stale: " + contract["index_path"])
+    verified = {}
+    index_checked = False
     leaves = {builtin_source_path(leaf["path"]) or leaf["path"]: leaf for leaf in contract["leaves"]}
-    seen = set()
-    for entry in applicable:
-        if not isinstance(entry, dict) or set(entry) != STANDARD_LEAF_FIELDS - {"domain"}:
-            raise TaskGraphError("each applicable QA leaf requires path, content_fingerprint and rule_ids")
-        relative = safe_relative_path(entry["path"], "applicable QA standards source")
-        if not canonical_standard_source_path(relative, contract["root"]):
-            raise TaskGraphError(f"invalid applicable QA standards source: {relative}")
-        builtin = builtin_source_path(relative)
-        name = builtin or relative
-        if name in seen:
-            raise TaskGraphError(f"duplicate applicable QA standards source: {relative}")
-        seen.add(name)
-        rule_ids = _stable_id_list(entry["rule_ids"], f"applicable QA standards rules: {relative}")
-        if not rule_ids:
-            raise TaskGraphError(f"applicable QA standards source requires an explicit rule: {relative}")
-        frozen = leaves.get(name)
-        if frozen is None:
-            raise TaskGraphError(f"prospective QA pack omits applicable standards source: {relative}")
-        fingerprint = entry["content_fingerprint"]
-        body = (read_builtin_source(builtin) if builtin and PLUGIN_ENV in os.environ
-                else read_file(PACK_ROOT / builtin if builtin else root / relative))
-        if body is None or fingerprint != frozen["content_fingerprint"] or hashlib.sha256(body).hexdigest() != fingerprint:
-            raise TaskGraphError(f"prospective QA standards source is stale: {relative}")
-        source_errors: list[str] = []
-        text = body.decode("utf-8")
-        validate_rule_definitions(text, relative, source_errors)
-        if source_errors:
-            raise TaskGraphError(f"invalid applicable QA standards rules in {relative}: " + "; ".join(source_errors))
-        source_rules = {rule_id for rule_id, _ in STANDARD_RULE_RE.findall(text)}
-        missing = sorted(set(rule_ids) - (set(frozen["rule_ids"]) & source_rules))
-        if missing:
-            raise TaskGraphError(f"prospective QA pack omits applicable standards rules in {relative}: {', '.join(missing)}")
+
+    def verify(applicable):
+        nonlocal index_checked
+        if not isinstance(applicable, list) or not applicable:
+            raise TaskGraphError("QA standards preflight requires a non-empty list of applicable leaves")
+        if not index_checked:
+            index = read_file(root / contract["index_path"])
+            if (hashlib.sha256(index).hexdigest() if index is not None else None) != contract["index_fingerprint"]:
+                raise TaskGraphError("prospective QA standards index is stale: " + contract["index_path"])
+            index_checked = True
+        seen = set()
+        for entry in applicable:
+            if not isinstance(entry, dict) or set(entry) != STANDARD_LEAF_FIELDS - {"domain"}:
+                raise TaskGraphError("each applicable QA leaf requires path, content_fingerprint and rule_ids")
+            relative = safe_relative_path(entry["path"], "applicable QA standards source")
+            if not canonical_standard_source_path(relative, contract["root"]):
+                raise TaskGraphError(f"invalid applicable QA standards source: {relative}")
+            builtin = builtin_source_path(relative)
+            name = builtin or relative
+            if name in seen:
+                raise TaskGraphError(f"duplicate applicable QA standards source: {relative}")
+            seen.add(name)
+            rule_ids = _stable_id_list(entry["rule_ids"], f"applicable QA standards rules: {relative}")
+            if not rule_ids:
+                raise TaskGraphError(f"applicable QA standards source requires an explicit rule: {relative}")
+            frozen = leaves.get(name)
+            if frozen is None:
+                raise TaskGraphError(f"prospective QA pack omits applicable standards source: {relative}")
+            fingerprint = entry["content_fingerprint"]
+            if fingerprint != frozen["content_fingerprint"]:
+                raise TaskGraphError(f"prospective QA standards source is stale: {relative}")
+            if name not in verified:
+                body = (read_builtin_source(builtin) if builtin and PLUGIN_ENV in os.environ
+                        else read_file(PACK_ROOT / builtin if builtin else root / relative))
+                if body is None or hashlib.sha256(body).hexdigest() != fingerprint:
+                    raise TaskGraphError(f"prospective QA standards source is stale: {relative}")
+                source_errors: list[str] = []
+                text = body.decode("utf-8")
+                validate_rule_definitions(text, relative, source_errors)
+                if source_errors:
+                    raise TaskGraphError(f"invalid applicable QA standards rules in {relative}: " + "; ".join(source_errors))
+                verified[name] = {rule_id for rule_id, _ in STANDARD_RULE_RE.findall(text)} & set(frozen["rule_ids"])
+            missing = sorted(set(rule_ids) - verified[name])
+            if missing:
+                raise TaskGraphError(f"prospective QA pack omits applicable standards rules in {relative}: {', '.join(missing)}")
+
+    return verify
 
 
 def historical_builtin_catalog(payload: dict, sources: dict[str, bytes]) -> dict | None:

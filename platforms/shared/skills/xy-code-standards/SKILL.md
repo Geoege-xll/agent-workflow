@@ -17,6 +17,8 @@ approval, QA or record stage.
 
 ## Read-only review and evidence
 
+Before implementation use the [bound project reading](../xy-workflow/references/runtime-records.md#project-standards-reading) for an indexed project. Retain selected original clauses, verify exceptions and report omissions before editing.
+
 Map each acceptance item to actual changed paths and affected callers. Use [engineering rule](references/rules.md) headings, rule IDs and project-specific standards to locate applicable clauses, and independently check for omissions in the pack. Read complete clauses, conditions, exceptions and cross-references. Ground conclusions in current source or verifiable logs. Read sources in full whenever the contract requires it. Select architecture, language and design-pattern examples for the specific question below.
 
 Read-only review does not write code. Findings include a concrete location, trigger, actual impact and supporting

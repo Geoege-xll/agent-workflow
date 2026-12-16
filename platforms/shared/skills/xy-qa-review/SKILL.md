@@ -31,6 +31,8 @@ QA must not generate screenshots or dispatch another reviewer. Communicate only 
   implementation intake or records. Full and Light implementation acceptance that actually requires independent
   QA use the current-task-pack contract below.
 
+Before review of a managed delivery, independently obtain the [project reading](../xy-workflow/references/runtime-records.md#project-standards-reading) with `read-standards`. Check every relevant rule against the current scope, record exclusions and bind `review_details.project_read` for PASS.
+
 Select applicable rules from managed built-in sources and actual project-specific leaves. Read/bind the
 real SHA of a project index only when it exists. With no specific leaves and a missing index, use configured
 paths/null fingerprints; create no GENERAL or empty index. At prototype stage, the design Agent performs

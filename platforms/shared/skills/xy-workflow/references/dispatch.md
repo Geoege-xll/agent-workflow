@@ -299,7 +299,9 @@ UI authority and evidence under the [controlled reading contract](runtime-record
 On a blocked read, check stderr for `reason`, `stage`, `retained_state`, `next_action` and
 `recovery`. Keep credentials private. `unchanged` describes this attempt only. For an unverified
 instance or credential, check the original binding and private delivery channel with the PM.
-On `acceptance_unknown` or lost output, the original PM checks `resume-view`. Preserve
+If an acceptance write reports an I/O error after replacement, the Harness checks the exact
+signed receipt, syncs its directory once and checks again under the original lock. Only
+`status=verified` permits work. On `acceptance_unknown` or lost output, the original PM checks `resume-view`. Preserve
 `already_read` and retry only a confirmed `issued` delivery on that instance. For
 `revision_changed`, verify the current agreement before refresh. On `execution_not_resumed`,
 wait for the original PM to [readmit the Codex Writer](runtime-records.md#codex-writer-execution).

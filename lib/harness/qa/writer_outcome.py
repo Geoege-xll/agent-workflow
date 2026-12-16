@@ -296,7 +296,7 @@ def verify_review(root, qa, writers):
             raise TaskGraphError("Writer outcome differs from its original request or verification")
         index = task_pool._project_pool(root) / records.digest(data["pm_id"].encode()) / "index.json"
         # Light 的 QA 和 Writer 各有独立原件。先核验原生私有封存，再读取其指明的 Writer。
-        identity = {k: v for k, v in data.items() if k not in {"files", "checks", "task_pack", "outcome"}}
+        identity = writer_to_qa.verification_identity(data)
         seal = writer_to_qa._read_seal(index, identity)
         if seal["verification"] != row["verification"]:
             raise TaskGraphError("Writer outcome differs from its registered delivery")

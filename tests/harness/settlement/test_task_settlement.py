@@ -635,10 +635,15 @@ class TaskSettlementTest(unittest.TestCase):
         unchanged()
         fixture.update({"revoke_solutions": [neighbor]})
         unchanged()
+        # 排序扰动只用于只读观察。后续正式 replan 必须使用登记时的精确字节。
+        registered = fixture.original.read_bytes()
         reordered = fixture.load()
         reordered["approved_gates"].reverse()
-        fixture.write(fixture.original, reordered)
-        unchanged()
+        try:
+            fixture.write(fixture.original, reordered)
+            unchanged()
+        finally:
+            fixture.write(fixture.original, registered)
         fixture.update({"replan": {"request_id": "neighbor", "source": "fixture:use-feature",
                                     "change_writers": {"other": {"depends_on": ["feature"]}}}})
         self.assertEqual(["other"], fixture.load()["tasks"][1]["blocks"])
@@ -729,6 +734,7 @@ class TaskSettlementTest(unittest.TestCase):
         capacity = ("--configured-subagents", "1", "--configured-writers", "1", "--host-available-subagents", "1")
         graph_cli = plugin_helper(installed, project, "lib/task_graph_cli.py")
         account = self.root / "native-home"
+        environment.update(HOME=str(account), CODEX_HOME=str(account / ".codex"))
         roles = codex_user_role_fixture(installed, account / ".codex/agents")
         pool_cli = plugin_helper(installed, project, "lib/task_pool_cli.py", codex_roles=roles, native_home=account)
         hook_config = json.loads((installed / "hooks/hooks.json").read_bytes())
@@ -1006,9 +1012,7 @@ class SettlementWorktreeConsumerTest(unittest.TestCase):
         from lib.delivery.worktree_cli import DeliveryError, merge_check
         fixture = GitDeliveryTest()
         try:
-            # 子Python也明确禁止pyc；既有真实Git夹具不得被验证本身制造脏文件。
-            with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "1"}):
-                fixture.setUp()
+            fixture.setUp()
             dependency = v2_task({"id": "result", "request_id": "req", "task_type": "read_only",
                                   "state": "RESULT_VERIFIED", "depends_on": [], "blocks": ["a"],
                                   "gates": [], "owned_paths": [], "semantic_locks": []})

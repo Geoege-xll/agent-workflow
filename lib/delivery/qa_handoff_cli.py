@@ -90,7 +90,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Validate fixed QA scope and standards-policy coverage JSON."
     )
     parser.add_argument("command", choices=("validate", "schema", "extract", "compose", "compare-target",
-                                            "preflight-standards", "run-verification", "check-verification",
+                                            "preflight-standards", "run-verification", "check-verification", "read-standards",
                                             "verify-release"))
     parser.add_argument("--input", type=Path, help="JSON file; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--host", choices=HOSTS, help="Native terminal envelope host; extract only")
@@ -107,6 +107,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
     parser.add_argument("--check-command", help="exact command selected from the current verification plan")
     parser.add_argument("--evidence-sha256", help="exact byte SHA-256 of the original verification run")
+    parser.add_argument("--offset", type=int, help="continue a read-standards page")
+    parser.add_argument("--limit", type=int, help="maximum project standards characters per page")
+    parser.add_argument("--reading-version", help="page continuation for read-standards")
+    parser.add_argument("--known-reading", help="prior complete reading still held by this same instance")
     parser.add_argument("--timeout", type=float, default=300, help="verification process deadline in seconds")
     parser.add_argument("--summary", action="store_true",
                         help="validate a saved handoff and return its outcome and file reference")
@@ -185,7 +189,16 @@ def qa_handoff_schema(*, writer_outcomes: bool = False) -> dict[str, Any]:
         "command": {"type": "string"}, "exit_code": {"type": "integer"},
         "log_ref": {"type": "string"},
     })
-    details = obj(REVIEW_DETAILS_FIELDS, {
+    from lib.harness.qa.acceptance import ROW_FIELDS, UI_FIELDS, SUPPLEMENT_FIELDS
+    variants = [obj(fields, {name: {"type": "string"} for name in sorted(fields)})
+                for fields in (ROW_FIELDS, ROW_FIELDS | {"baseline"}, ROW_FIELDS | UI_FIELDS,
+                               ROW_FIELDS | UI_FIELDS | SUPPLEMENT_FIELDS)]
+    exclusion = obj({"paths", "reason"}, {"paths": strings(), "reason": {"type": "string"}})
+    reading = obj({"sha256", "excluded"}, {"sha256": {"type": "string"},
+                                        "excluded": {"type": "array", "items": exclusion}})
+    details = obj(REVIEW_DETAILS_FIELDS | {"acceptance", "project_read"}, {
+        "project_read": {"anyOf": [reading, {"type": "null"}]},
+        "acceptance": {"type": "array", "items": {"anyOf": variants}},
         "findings": {"type": "array", "items": finding},
         "verification": {"type": "array", "items": verification},
     })
@@ -279,9 +292,11 @@ def _details_record(value: Any, label: str, fields: set[str], *, optional: set[s
 
 
 def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: dict[str, Any],
-                             expected: dict[str, Any], *, settled_review=None) -> None:
+                             expected: dict[str, Any], *, settled_review=None) -> dict:
     """结构化失败须给出补救责任及可复核证据；文件和命令引用只记录，不执行。"""
-    details = _details_record(receipt["review_details"], "review_details", REVIEW_DETAILS_FIELDS)
+    details = _details_record(receipt["review_details"], "review_details", REVIEW_DETAILS_FIELDS,
+                              optional={"acceptance", "project_read"})
+    runs = {}
     has_blocker = False
     for index, raw_finding in enumerate(_array(details["findings"], "review_details.findings")):
         label = f"review_details.findings[{index}]"
@@ -312,8 +327,9 @@ def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: d
             from lib.harness.qa import verification_evidence
 
             try:
-                verification_evidence.validate_log_reference(reference, verification, pack, expected, receipt,
-                                                              settled_review=settled_review)
+                sha, run = verification_evidence.validate_log_reference(
+                    reference, verification, pack, expected, receipt, settled_review=settled_review)
+                runs[sha] = run
             except (OSError, TaskGraphError) as exc:
                 raise QAHandoffError(f"{label}.log_ref: {exc}") from exc
 
@@ -321,6 +337,7 @@ def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: d
         raise QAHandoffError("PASS cannot contain blocking review_details findings")
     if audit_result == "FAIL" and not has_blocker:
         raise QAHandoffError("FAIL requires at least one actionable blocking review_details finding")
+    return runs
 
 
 def _safe_project_path(value: Any, label: str) -> str:
@@ -774,7 +791,7 @@ def validate_historical_qa_fail(payload: dict[str, Any], task_pack_body: bytes, 
 
 
 def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: dict[str, Any], *,
-                      builtin_catalog: dict | None = None, settled_review=None) -> None:
+                      builtin_catalog: dict | None = None, settled_review=None, compose=False) -> None:
     """校验已绑定原始字节的当前包；只有整份回执通过才可向调用方返回。"""
     if type(payload.get("schema_version")) is not int or payload["schema_version"] != 2:
         raise QAHandoffError("QA schema_version must be integer 2")
@@ -788,7 +805,10 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
     # 外部 JSON 可把枚举伪装为数组／对象；先核对类型，避免集合查询泄漏 TypeError。
     if not isinstance(audit_result, str) or audit_result not in {"PASS", "FAIL"}:
         raise QAHandoffError("audit_result must be PASS or FAIL")
-    _validate_skill_evidence(payload, task, audit_result)
+    surfaces = set(task.get("audit_surfaces", []))
+    if pack.get("reviewed_ui_changes") or any(item["ui"] for item in pack.get("acceptance_targets", [])):
+        surfaces.update(("ui", "accessibility"))
+    _validate_skill_evidence(payload, {**task, "audit_surfaces": sorted(surfaces)}, audit_result)
     review_method = _object(payload.get("review_method"), "review_method")
     _validate_review_method(review_method)
     changed_paths = _validate_scope(review_method)
@@ -828,9 +848,19 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
             if not set(contract[key]) <= set(coverage[key]):
                 raise QAHandoffError(f"PASS omits current task pack required {domain} rules")
     if "review_details" in payload:
-        _validate_review_details(payload, audit_result, pack, expected, settled_review=settled_review)
+        runs = _validate_review_details(payload, audit_result, pack, expected, settled_review=settled_review)
     elif audit_result == "FAIL":
         raise QAHandoffError("FAIL requires actionable review_details with a blocking finding")
+    else:
+        runs = {}
+    if audit_result == "PASS":
+        from lib.harness.qa.acceptance import independent_review
+        try:
+            if any(run["snapshot"].get("light_target", {}).get("ui") for run in runs.values()):
+                _validate_skill_evidence(payload, {**task, "audit_surfaces": ["ui", "accessibility"]}, audit_result)
+            independent_review(pack, payload.get("review_details", {}), runs, compose=compose)
+        except (OSError, TaskGraphError) as exc:
+            raise QAHandoffError(str(exc)) from exc
 
 
 def _compose_coverage(decisions: dict[str, Any], contract: dict[str, Any], *,
@@ -1066,6 +1096,8 @@ def _run_verification(args, authority, task, pack_ref):
         if set(args.changed_path) - files.keys():
             raise QAHandoffError("changed paths must belong to the bound Writer's verification scope")
         # 变更文件和核验过但未改变的输入分别记录，不能用空文件表推断非代码交付。
+        from lib.harness.qa.acceptance import target
+        result["self_review_required"] = target(task)
         result["writer_verification"] = {
             **run["snapshot"]["identity"], "task_pack": pack_ref,
             "files": {name: files[name] for name in args.changed_path},
@@ -1077,6 +1109,11 @@ def _run_verification(args, authority, task, pack_ref):
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
+    if args.command == "read-standards":
+        if not args.task_id or args.input or args.check_command or args.evidence_sha256:
+            parser.error("read-standards requires the current task ID and no verification input")
+    elif any(value is not None for value in (args.offset, args.limit, args.reading_version, args.known_reading)):
+        parser.error("reading options require read-standards")
     if (args.changed_path or args.outcome is not None or args.reason is not None) and (
             not args.task_id or args.command != "run-verification"):
         parser.error("--changed-path, --outcome and --reason require run-verification by task ID")
@@ -1126,7 +1163,7 @@ def main() -> int:
     try:
         from lib.hosts.factory import packaged_host
 
-        verification = args.command in {"run-verification", "check-verification"}
+        verification = args.command in {"run-verification", "check-verification", "read-standards"}
         # PM 可以用独立 QA 包组装 Reviewer 的原判定。带登记身份的正式交接和验证则
         # 必须在 Codex 原实例上取回已签收版本，不能改传手工导出文件来跳过线程校验。
         registered_compose = args.command == "compose" and any(
@@ -1169,6 +1206,17 @@ def main() -> int:
                 raise _VerificationBlocked(
                     "verification_role_invalid", "verification requires the current native Writer or independent Reviewer",
                     "role", "check_task_role", "核对已签收任务类型，证据和只读任务按原结果结算流程交付。")
+            if args.command == "read-standards":
+                from lib.documents.project_reading import page
+                contract = pack["standards_contract"]
+                if contract["index_fingerprint"] is None:
+                    result = {"status": "no_project_index"}
+                else:
+                    result = page(Path.cwd(), pack, contract["index_path"], offset=args.offset or 0,
+                                  limit=6000 if args.limit is None else args.limit,
+                                  expected=args.reading_version, known=args.known_reading)
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+                return 0
             if args.command == "run-verification":
                 result = _run_verification(args, authority, task, pack_ref)
             else:
@@ -1234,7 +1282,10 @@ def main() -> int:
                 payload = verification_evidence.compose(Path.cwd(), args.pm_id, args.record, args.agent_id,
                                                         pack_ref, payload)
             payload = _compose_receipt(payload, pack, reference)
-        _validate_receipt(payload, pack, reference)
+        _validate_receipt(payload, pack, reference, compose=args.command == "compose")
+        if args.command == "compose" and payload["audit_result"] == "PASS" and args.task_id:
+            from lib.documents.project_reading import verify
+            verify(Path.cwd(), pack, payload.get("review_details", {}), coverage=payload["standards_policy_coverage"])
         if args.command == "extract" and payload["handoff_ref"]["agent_ref"]["host"] != args.host:
             raise QAHandoffError("native host does not match the current QA task pack")
         # 三个入口共用 schema 2 校验，extract 保留内层附加字段。过深的 JSON 即使

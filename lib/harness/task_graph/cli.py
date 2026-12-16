@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 PACK_FIELDS = {"native_closeout", "solution_approval_sources", "schema_version", "task", "standards_contract", "approved_gates", "request_scope",
                "requirements_fingerprint", "ui_contract", "runtime_binding", "reviewed_ui_changes",
                "qa_checkpoint", "qa_checkpoint_fingerprint", "qa_document_base", "reviewed_solution_decisions",
-               "reviewed_business_confirmations", "qa_supplemental_writers"}
+               "reviewed_business_confirmations", "qa_supplemental_writers", "acceptance_targets", "project_reading"}
 REVIEWED_UI_FIELDS = {"id", "task_type", "role", "surface_kind", "workflow_level",
                       "qa_scope", "ui_change", "owned_paths", "gates", "audit_surfaces"}
 
@@ -105,6 +105,8 @@ def replace_pack_task(payload: dict[str, Any], task: dict[str, Any], *,
         # 不经过本分支，原包/导出/验收和verify-ui-scope的防伪逻辑保持完整。
         _execute("validate", payload)
         result.pop("reviewed_ui_changes", None)
+        result.pop("acceptance_targets", None)
+        result.pop("project_reading", None)
         result.pop("reviewed_business_confirmations", None)
         result.pop("reviewed_solution_decisions", None)
         result.pop("qa_document_base", None)
@@ -229,6 +231,8 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
                 revision = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", allowed=(0, 1)).decode().strip()
                 if revision:
                     result["qa_document_base"] = revision
+        from lib.harness.qa.acceptance import target
+        result["acceptance_targets"] = [target(item) for item in relevant if item["task_type"] == "writer"]
         decisions = reviewed_solutions(relevant, payload)
         if decisions:
             result["reviewed_solution_decisions"] = decisions
@@ -275,6 +279,11 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
         scopes = [path for item in relevant for path in item["owned_paths"]]
         contract["protected_paths"] = [policy for policy in contract["protected_paths"] if any(paths_overlap(path, policy["path"]) for path in scopes)]
         result["standards_contract"] = contract
+        if task["task_type"] == "qa":
+            from lib.documents.project_reading import review_hints
+            reading_tasks = [task, *relevant]
+            if hints := review_hints(reading_tasks, contract):
+                result["project_reading"] = hints
     if (any(item.get("surface_kind") in {"production_ui", "design_ui"} for item in relevant)
             and "ui_contract" in payload):
         result["ui_contract"] = copy.deepcopy(payload["ui_contract"])
@@ -298,6 +307,16 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
                                         historical=historical_supplements) if ordinary_qa else [])
         if supplements:
             result["qa_supplemental_writers"] = supplements
+            from lib.harness.task_graph import records
+            for row in supplements:
+                body = records.read_record(Path(row["record"]["path"]), root=root)
+                if records.digest(body) != row["record"]["sha256"]:
+                    raise TaskGraphError("supplemental Writer changed before acceptance projection")
+                writer = next(item for item in records.decode(body)["tasks"] if item["id"] == row["task_id"])
+                result["acceptance_targets"].append(target(writer))
+                reading_tasks.append(writer)
+            if hints := review_hints(reading_tasks, result["standards_contract"]):
+                result["project_reading"] = hints
         fingerprint, scope_fingerprint = request_fingerprints(
             payload, task, writers, result, root=root, require_current=require_current_qa or freezing_qa_scope,
             supplements=supplements, accepted_files=accepted_files)
@@ -457,6 +476,17 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             if not ordinary or not checkpoint or not payload["qa_supplemental_writers"]:
                 raise TaskGraphError("supplemental Writers require an ordinary Full request QA checkpoint")
             validate_supplements(handoff_task, payload["qa_supplemental_writers"])
+    if is_pack and "project_reading" in payload:
+        hints = payload["project_reading"]
+        leaves = {leaf["path"] for leaf in payload["standards_contract"]["leaves"]
+                  if not builtin_source_path(leaf["path"])}
+        if (payload["task"]["task_type"] != "qa" or not isinstance(hints, dict) or not hints
+                or set(hints) - leaves or any(v is not None and (not isinstance(v, list) or not v
+                or not all(isinstance(q, str) and q.strip() for q in v)) for v in hints.values())):
+            raise TaskGraphError("invalid QA project_reading projection")
+    if is_pack and "acceptance_targets" in payload:
+        from lib.harness.qa.acceptance import validate_targets
+        validate_targets(payload)
     if is_pack and "reviewed_solution_decisions" in payload:
         validate_reviewed_solutions(payload)
     if is_pack and "reviewed_business_confirmations" in payload:
@@ -657,7 +687,9 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_pat
         expected_business = exported.get("reviewed_business_confirmations", [])
         expected_contract = exported.get("ui_contract")
         expected_requirements = exported.get("requirements_fingerprint")
-    if "task" not in source and (pack.get("qa_checkpoint") != exported.get("qa_checkpoint")
+    if "task" not in source and (pack.get("acceptance_targets") != exported.get("acceptance_targets")
+            or pack.get("project_reading") != exported.get("project_reading")
+            or pack.get("qa_checkpoint") != exported.get("qa_checkpoint")
             or pack.get("qa_checkpoint_fingerprint") != exported.get("qa_checkpoint_fingerprint")):
         raise TaskGraphError("QA checkpoint differs from its authoritative source")
     if expected_business != pack.get("reviewed_business_confirmations", []):

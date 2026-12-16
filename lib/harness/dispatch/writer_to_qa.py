@@ -53,6 +53,15 @@ def _delivery_identity(root, pm_id, target, task):
             "task_revision": task.get("task_revision")}
 
 
+def verification_identity(receipt):
+    """Only claim fields locate a delivery. The seal separately pins the complete receipt digest."""
+    keys = ("schema_version", "project", "pm_id", "record", "request_id", "task_id",
+            "agent_ref", "claim_basis_sha256", "task_revision")
+    if not receipt.keys() >= set(keys):
+        raise TaskGraphError("Writer verification lacks its original claim identity")
+    return {key: receipt[key] for key in keys}
+
+
 def _accepted_pack(root, original, snap, task, accepted, *, replay):
     cli._execute("validate", accepted, root=root)
     current = cli.export_current_task_pack(snap.source, task["id"], root=root, record_path=original)
@@ -110,7 +119,7 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
         return _evidence(ref, records.read_record, label)
 
     data = _object(records.decode(read(reference, "Writer verification")),
-                   identity.keys() | {"task_pack", "files", "checks"}, "Writer verification", optional={"outcome"})
+                   identity.keys() | {"task_pack", "files", "checks"}, "Writer verification", optional={"outcome", "self_review"})
     if (any(data[key] != value for key, value in identity.items()) or type(data["schema_version"]) is not int
             or type(data["task_revision"]) is not type(task.get("task_revision"))):
         raise TaskGraphError("Writer verification differs from the original PM, project, claim or revision")
@@ -128,7 +137,7 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
     checks, commands = data["checks"], task["verification_commands"]
     if not isinstance(checks, list) or not checks or len(checks) != len(commands):
         raise TaskGraphError("Writer verification must cover each current command exactly once")
-    failures = []
+    failures, runs = [], {}
     for plan, observed in zip(commands, checks):
         structured = isinstance(plan, dict)
         fields = {"command", "exit_code", "output"}
@@ -150,24 +159,28 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
                 raise TaskGraphError("Writer verification command or exit outcome differs from the current plan")
             failures.append({"command": observed["command"], "exit_code": observed["exit_code"],
                              "expected_exit_code": expected_exit, "output": observed["output"]})
-        if "inputs" in observed and (not isinstance(observed["inputs"], dict)
-                or set(observed["inputs"]) != set(plan["inputs"])
-                or not records.fingerprints(workspace, observed["inputs"], [])["matched"]):
-            raise TaskGraphError("Writer verification command inputs changed")
         output = independent_path(observed["output"], "Writer verification output")
-        verify_evidence(observed["output"])
         if "run_evidence" in observed:
             from lib.harness.qa import verification_evidence
 
+            # _read_run checks the sealed log. Both result paths compare the exact
+            # check and re-snapshot the live inputs, so do not read either twice.
             independent_path(observed["run_evidence"], "Writer verification run")
             authority = pack, identity, workspace, snap, task
             if failed:
                 _failed_run(root, authority, data["task_pack"], observed, data["files"])
             else:
-                verification_evidence.writer_check(root, observed["run_evidence"], authority,
-                                                   data["task_pack"], observed, data["files"])
-        elif records.record_path(output).stat().st_size == 0:
-            raise TaskGraphError("Writer verification output must contain the original non-empty log")
+                ref = observed["run_evidence"]
+                runs[ref["sha256"]] = verification_evidence.writer_check(
+                    root, ref, authority, data["task_pack"], observed, data["files"])
+        else:
+            if "inputs" in observed and (not isinstance(observed["inputs"], dict)
+                    or set(observed["inputs"]) != set(plan["inputs"])
+                    or not records.fingerprints(workspace, observed["inputs"], [])["matched"]):
+                raise TaskGraphError("Writer verification command inputs changed")
+            verify_evidence(observed["output"])
+            if records.record_path(output).stat().st_size == 0:
+                raise TaskGraphError("Writer verification output must contain the original non-empty log")
     if not failures:
         index = task_pool._project_pool(root) / records.digest(identity["pm_id"].encode()) / "index.json"
         if "outcome" in data:
@@ -175,6 +188,11 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
         else:
             verification_inputs.verify_writer_scope(workspace, task, data["files"], checks)
             writer_outcome.verify_changes(index, workspace, task, identity, data)
+        from lib.harness.qa.acceptance import writer_review
+        writer_review(pack, data, runs)
+        if not replay:
+            from lib.documents.project_reading import verify
+            verify(root, pack, data["self_review"])
     return {"verification": reference, "task_pack": data["task_pack"], "files": data["files"], "checks": checks,
             **({"outcome": data["outcome"]} if "outcome" in data else {}),
             **({"failures": failures} if failures else {})}

@@ -688,6 +688,7 @@ class TaskPoolTest(unittest.TestCase):
         registered = self.reg(original)
         shutil.rmtree(scratch)
 
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
         _, _, references = fixture.evidence(source, "recover-qa")
         receipt_slot = Path(self.graph_call("scratch", "--request-id", "recover-qa")["scratch_dir"])
         # 父项目登记的 QA 证据可以有同形的 AGY 子目录。清除父请求后，
@@ -726,6 +727,7 @@ class TaskPoolTest(unittest.TestCase):
         source["approved_gates"].append(gate)
         source["solution_approval_sources"] = {gate: "user:fixture-current-decision"}
         source = fixture.start(fixture.freeze(source))
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
         _, _, refs = fixture.evidence(source, "before-closeout")
         source = fixture.update(source, "qa", {"accept_request": refs})
         self.assertTrue(current_request_receipt(source, source["tasks"][2], root=self.root))
@@ -826,6 +828,7 @@ class TaskPoolTest(unittest.TestCase):
         graph = fixture.freeze(fixture.ordinary_source())
         active = fixture.start(fixture.update(graph, "qa", {"freeze_qa_scope": {
             "scope_ref": graph["tasks"][2]["qa_scope_ref"], "projection_paths": [name]}}))
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
         _, _, refs = fixture.evidence(active, "current")
         accepted = fixture.update(active, "qa", {"accept_request": refs})
         record = self.root / "registered.json"
@@ -1824,11 +1827,23 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(supplied_reason, project["reason"])
         self.assertEqual(source["tasks"][0]["goal"], pack["task"]["goal"])
 
+    def light_writer(self, request):
+        writer = self.record(request + "-writer", request=request, path="src/known")
+        source = json.loads(writer.read_bytes())
+        source["task"]["handoff_assessment"] = {"independent_qa": "required", "documentation": "not_required",
+                                                  "reason": "verify independent review"}
+        self.write(writer, source)
+        self.reg(writer)
+        self.bind_source_writer(self.claim(writer, request=request), "completed-" + writer.stem)
+        self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
+        return writer
+
     def light_reviewer(self, request):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
         record = self.record(request, path="src/known")
         source = json.loads(record.read_bytes())
         task = source["task"]
-        task.update(task_type="qa", role="xy-qa", owned_paths=[])
+        task.update(task_type="qa", role="xy-qa", owned_paths=[], verification_commands=["test -s src/known"])
         contract = source["standards_contract"]
         leaf = next(item for item in contract["leaves"] if item["path"] == BUILTIN_ENGINEERING)
         task["controlled_document_access"]["documents"] = [item for item in
@@ -1865,6 +1880,18 @@ class TaskPoolTest(unittest.TestCase):
             result.update(audit_result="FAIL", review_details={"findings": [{"severity": "P1", "blocking": True,
                 "owner_role": "pm", "detail": "原单包漏派适用工程条款", "evidence_refs": ["diff:current"],
                 "next_step": "补录同一 Reviewer 的原审查条款"}], "verification": []})
+        else:
+            from lib.harness.qa import verification_evidence
+            from tests.harness.qa.acceptance_fixtures import rows
+            task = json.loads(body)["task"]
+            run = verification_evidence.run(self.root, self.pm, record, task["agent_ref"]["agent_id"],
+                {"path": str(pack_path), "sha256": digest(body)}, "test -s src/known", 30)
+            self.assertEqual("passed", run["status"], run)
+            ref = run["evidence"]
+            target = json.loads(Path(ref["path"]).read_bytes())["snapshot"]["light_target"]
+            result["review_details"] = {"findings": [], "acceptance": rows(target, ref), "verification": [
+                {"command": run["command"], "exit_code": run["exit_code"],
+                 "log_ref": "verification-run:" + ref["path"] + "@" + ref["sha256"]}]}
         self.write(report, result)
         return {key: {"path": str(path), "sha256": self.sha(path)}
                 for key, path in (("task_pack", pack_path), ("handoff", report))}
@@ -1878,6 +1905,8 @@ class TaskPoolTest(unittest.TestCase):
                                               ("pass", "accept_request", "QA_PASSED")):
             with self.subTest(verdict=verdict):
                 request = f"light-first-{verdict}"
+                if verdict == "pass":
+                    self.light_writer(request)
                 record, scratch, scope = self.light_reviewer(request)
                 omitted = "eng-common-009" if verdict == "fail" else None
                 old = self.light_evidence(record, scratch, scope, "first", omit=omitted)
@@ -1890,8 +1919,9 @@ class TaskPoolTest(unittest.TestCase):
 
                 scope["repositories"][0]["diff_fingerprint"] = self.sha(content)
                 self.update_light_reviewer(record, {"freeze_qa_scope": scope})
-                self.assertIn("current Reviewer contract",
-                              self.update_light_reviewer(record, {operation: old}, code=2)["error"])
+                # PASS 在进入合同复核前先校验原运行日志所属的 Reviewer 版本。
+                rejection = "original registered Light Reviewer" if verdict == "pass" else "current Reviewer contract"
+                self.assertIn(rejection, self.update_light_reviewer(record, {operation: old}, code=2)["error"])
                 fresh = self.light_evidence(record, scratch, scope, "fresh", omit=omitted)
                 self.update_light_reviewer(record, {operation: fresh})
                 current = json.loads(record.read_bytes())["task"]
@@ -1901,6 +1931,7 @@ class TaskPoolTest(unittest.TestCase):
 
     def test_light_qa_original_fail_allows_only_same_pm_scope_and_current_reviewer_pass(self):
         request = "light-review"
+        writer = self.light_writer(request)
         record, scratch, scope = self.light_reviewer(request)
         rule = "eng-common-009"
         stale = self.light_evidence(record, scratch, scope, "stale", omit=rule)
@@ -1955,7 +1986,7 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual(fail, json.loads(record.read_bytes())["task"]["qa_failure_receipt"])
         self.call([*supplement, self.sha(record)], expect=2)
         self.update_light_reviewer(record, {"set": {"state": "RUNNING"}})
-        self.assertIn("current Reviewer contract", self.update_light_reviewer(
+        self.assertIn("original registered Light Reviewer", self.update_light_reviewer(
             record, {"accept_request": old_pass}, code=2)["error"])
         other_scope = copy.deepcopy(scope)
         other_scope["repositories"][0]["diff_fingerprint"] = "b" * 64
@@ -1982,7 +2013,8 @@ class TaskPoolTest(unittest.TestCase):
         for reference in passed.values():
             Path(reference["path"]).unlink()
         report = self.call(["batch-reports", "--request-id", request])
-        self.assertEqual([(request, "accepted")], [(item["task_id"], item["kind"]) for item in report["candidates"]])
+        self.assertCountEqual([(writer.stem, "accepted"), (request, "accepted")],
+                              [(item["task_id"], item["kind"]) for item in report["candidates"]])
         members = self.work / "light-batch-members.json"
         self.write(members, [{key: row[key] for key in ("record", "task_id", "sha256")} for row in report["candidates"]])
         prepared = self.call(["prepare-batch-report", "--request-id", request, "--members", str(members)])
@@ -1993,10 +2025,7 @@ class TaskPoolTest(unittest.TestCase):
         from lib.harness.settlement.batch_reporting import VerifiedDelivery
 
         request = "light-no-supplement"
-        writer = self.record("same-request-writer", request=request, path="src/known")
-        self.reg(writer)
-        self.bind_source_writer(self.claim(writer, request=request), "completed-light-writer")
-        self.update_light_reviewer(writer, {"set": {"state": "BUILD_VERIFIED"}})
+        writer = self.light_writer(request)
         record, scratch, scope = self.light_reviewer(request)
         before = record.read_bytes()
         self.assertIn("accept_request", self.update_light_reviewer(

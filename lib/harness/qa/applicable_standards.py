@@ -5,7 +5,7 @@ from lib.documents.validate_project_docs import parse_docs
 from lib.harness.qa.foundation import _frozen_scope_paths
 from lib.harness.task_graph.fields import is_within
 from lib.harness.task_graph.model import TaskGraphError
-from lib.harness.task_graph.standards import verify_known_qa_standards
+from lib.harness.task_graph.standards import qa_standards_verifier
 from lib.runtime.safe_text import read_file
 
 
@@ -89,8 +89,9 @@ def prepare(root, pack, *, writers=(), changed_paths=None, explicit=None):
                 or docs.get("standards_root", "docs/standards").rstrip("/") != contract["root"]):
             issues.append({"kind": "changed_adapter", "path": name})
 
+    verify = qa_standards_verifier(pack, root)
     if explicit is not None:
-        verify_known_qa_standards(pack, explicit, root)
+        verify(explicit)
         for leaf in explicit:
             for rule in leaf["rule_ids"]:
                 add(leaf["path"], leaf["content_fingerprint"], rule, (), "explicit_applicability")
@@ -111,7 +112,7 @@ def prepare(root, pack, *, writers=(), changed_paths=None, explicit=None):
     for leaf in leaves.values():
         frozen = sources.get(builtin_source_path(leaf["path"]) or leaf["path"])
         try:
-            verify_known_qa_standards(pack, [leaf], root)
+            verify([leaf])
         except TaskGraphError as exc:
             if frozen is None:
                 kind = "omitted_source"

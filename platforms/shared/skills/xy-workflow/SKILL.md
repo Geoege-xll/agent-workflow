@@ -139,11 +139,14 @@ for local integration and confirm/auto policy. No remote push authority follows.
 
 ## Reading and reporting
 
+For project standards, select rules from the configured index and [read them on each bound implementation and review instance](references/runtime-records.md#project-standards-reading).
+
 Use applicable `product/WORKFLOW.md` sections. Independently read the full current Task Pack, selected
 Skill entries and explicitly required full sources. For targeted `controlled_document_access` cover
 applicable clauses, exceptions and dependencies. Reuse intact same-instance text from the same source
 and version. [Restore missing or changed text](references/runtime-records.md#read-required-long-documents-completely)
 and honor required rereads. Hooks and memory confer no authority.
+Current controlled documents and explicit user approvals win over recalled memory.
 
 Internal orchestration records are not user-facing output. Never paste raw workflow YAML or DAG JSON into user messages.
 Expose packs, fingerprints, gates, scheduling and `commit_decision` only on explicit inspection or export.

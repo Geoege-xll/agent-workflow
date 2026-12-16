@@ -123,6 +123,12 @@ Optional top-level `request_scope` reflects the delivery explicitly commissioned
 
 Task `verification_commands` accept command strings or `{run, expected}` objects. An object may include optional `inputs` (an array of project-relative file paths) when the files relevant to a project-native check can be enumerated exactly. This list supports per-command byte comparisons. Judge native execution results, environment, real resource loading, user- or project-required reruns and independent QA under the original verification contract.
 
+On indexed projects each managed Writer and independent Reviewer uses [bound project reading](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-standards-reading). The Full QA pack preserves extra section queries and mandatory full reads under `project_reading`. The per-instance `project_read` records the final digest and reasoned exclusions for unselected links. The Harness rechecks current bytes on fresh delivery. It does not use an earlier agent’s exclusions to decide applicability.
+
+For a managed implementation, each Writer completes `self_review.rule_checks` and `self_review.acceptance` before signing. Each Full QA checkpoint projects `acceptance_targets` from its Writers. Independent QA supplies `review_details.acceptance` for every output and platform, tied to sealed verification runs. Writer checks and QA composition infer only uniquely determined routing fields. The formal QA receipt retains complete identifiers and observations.
+
+Production UI verification command objects include a `probe` with platform, tool and separate interaction, visual and accessibility assertions. For eligible single-platform Light copy without a planned probe, the runner freezes `light_copy` from the original Writer. Preserve the resolved baseline and verify actual resource loading or runnable smoke evidence. Follow the [platform and evidence contract](../platforms/shared/skills/xy-workflow/references/runtime-records.md#cross-platform-acceptance).
+
 Every schema 2 task carries the identity/context fields below. Dependency and graph-scheduling fields apply to Full; Light retains current task.state without creating a DAG for dispatch:
 
 ```yaml

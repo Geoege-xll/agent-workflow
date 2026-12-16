@@ -8,7 +8,7 @@ import re
 import secrets
 import subprocess
 
-from lib.harness.dispatch import admission_cli as dispatch, managed_delivery, task_pool
+from lib.harness.dispatch import admission_cli as dispatch, managed_delivery, pool_storage, task_pool
 from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.settlement.closeout import closeout_host, evidence_path
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions
@@ -55,7 +55,7 @@ _RECOVERY = {
     "acceptance_unknown": ("acceptance", "unknown", "recheck_original_bound_delivery",
                            "请原 PM 用 resume-view 核实签收结果，保留 read，仅在确认 issued 时由原实例重试。"),
     "invalid_verification": ("verification", "unchanged", "check_verification_command",
-                             "请核对验证入口，仅使用 run-verification、check-verification 或 compose。"),
+                             "请核对验证入口，仅使用 read-standards、run-verification、check-verification 或 compose。"),
 }
 
 
@@ -508,7 +508,7 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
               verification=None, delivery_sha256=None):
     """签收一次完整任务，验证仅复用原实例已签收的同版引用。失败抛出 DeliveryError。"""
     managed = installed == "codex"
-    if verification is not None and verification not in ("compose", "run-verification", "check-verification"):
+    if verification is not None and verification not in ("compose", "run-verification", "check-verification", "read-standards"):
         raise DeliveryError("invalid_verification")
     if not managed and not credential:
         raise DeliveryError("credential_missing")
@@ -554,9 +554,17 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
                                                     "accepted": _proof(key, facts)}, key)
             else:
                 accepted = {**grant, "accepted": _proof(credential, facts)}
-            # 原子替换已完成也可能丢失响应；失败时不得回滚、自动重试或推断尚未签收。
+            # 只在本次持锁调用中恢复已提交的签收。绝不重放命令、换发或重写领取。
             reason = "acceptance_unknown"
-            task_pool._save(_file(index, ref), accepted)
+            path = _file(index, ref)
+            try:
+                task_pool._save(path, accepted)
+            except OSError:
+                # replace 之后目录同步可能失败。先核对完整授权、原版本和签收证明，
+                # 再补一次目录同步。同步或最终回读失败仍保留未知状态。
+                if _read(index, ref, credential) != accepted:
+                    raise TaskGraphError(DENIED)
+                pool_storage.sync_directory(path.parent)
             if _read(index, ref, credential) != accepted:
                 raise TaskGraphError(DENIED)
             return {"status": "verified", "agent_ref": ref, "role": identity["role"], **identity["source"],

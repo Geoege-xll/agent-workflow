@@ -6,6 +6,14 @@ project acceptance constraints and do not start another complete generic code re
 
 ## Scope, source and verification
 
+Start with the requested outcomes. Check every Writer, platform and state in the
+[cross-platform acceptance contract](../../xy-workflow/references/runtime-records.md#cross-platform-acceptance).
+Independently compare delivered behavior and rendered results to each applicable requirement and
+approved UI baseline. Verify accessibility and cross-client consistency in the actual runtimes.
+Record your own observations in `review_details.acceptance`. A Writer's self-review alone cannot
+establish PASS. Reuse valid original runs, supplement gaps and return an actionable finding for
+unavailable evidence. A non-UI Reviewer label cannot remove UI obligations.
+
 First read the complete current schema 2 QA task pack and verify identity/SHA needed by handoff_ref. Consume only
 current request authority, selected standards, actual source/diff and necessary complete logs, without
 inheriting/copying PM or sibling conversations.

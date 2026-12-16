@@ -233,7 +233,10 @@ The example submits one rule for an already frozen scope. Replace the example pa
   "audit_result": "PASS",
   "review_method": {"selected": "host-native-review", "capability_evidence": ["<actual read-only review execution record>"]},
   "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [], "uncovered_audit_surfaces": []},
-  "review_details": {"findings": [], "verification": [{"command": "<actual command verified>", "exit_code": 0, "log_ref": "<complete log reference>"}]},
+  "verification_runs": [{"path":"<original run path>","sha256":"<run SHA-256>"}],
+  "review_details": {"findings": [], "verification": [], "acceptance": [
+    {"writer_id":"api","platform":"backend","requirement":"<exact output contract>","state":"anonymous request","observed":"HTTP 401, no data returned","run_sha256":"<run SHA-256>"}
+  ]},
   "path_groups": [{"paths": ["services/api.py"], "rule_ids": ["eng-source-boundary"], "reason": "External requests enter the service here."}],
   "rule_groups": [{"rule_ids": ["eng-source-boundary"], "severity": "hard", "disposition": "pass", "evidence_refs": ["<pinned services/api.py line range and relevant test location>"]}]
 }
@@ -303,7 +306,7 @@ review_details:
       log_ref: <readable complete log reference>
 ```
 
-Use `P0` through `P3` for finding priority and mark blocking status explicitly with `blocking`. Every finding requires at least one evidence reference. FAIL requires at least one blocking finding with the original Writer role or `pm` and a concrete next step. PASS may include nonblocking suggestions. Set `owner_role` and `next_step` to `null` when no assignment is needed. Use empty arrays where there are no findings or no commands were run or checked. Interpret exit codes against command purpose. An expected negative control may exit nonzero. After field validation, the PM still verifies that references identify the current run and complete logs.
+Use `P0` through `P3` for finding priority and mark blocking status explicitly with `blocking`. Every finding requires at least one evidence reference. FAIL requires at least one blocking finding with the original Writer role or `pm` and a concrete next step. PASS may include nonblocking suggestions. Set `owner_role` and `next_step` to `null` when no assignment is needed. Use an empty findings array for a clean review. Implementation PASS requires [verified execution and acceptance rows](../../xy-workflow/references/runtime-records.md#cross-platform-acceptance). Interpret exit codes against command purpose. An expected negative control may exit nonzero. After field validation, the PM still verifies that references identify the current run and complete logs.
 
 For [pathless findings](#pathless-findings), include the unique frozen reference even when logs
 are available. The strict generation schema always emits `review_details`. Every schema 2 FAIL must include a blocking finding in `review_details.findings`, including failures caused by a hard rule, an omitted applicable rule or a mandatory Skill or audit-surface gap. `extract` preserves the inner object and its extension metadata.

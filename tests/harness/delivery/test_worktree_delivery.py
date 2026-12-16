@@ -110,7 +110,7 @@ class GitDeliveryTest(unittest.TestCase):
                            "command": "python -c 'assert a == b == 1'", "exit_code": 0,
                            "log_ref": "fixture:integration-check", "head_revision": self.tip}]}
         # 真正执行组合行为检查，而不是仅在 JSON 中填入成功退出码。
-        checked = subprocess.run([sys.executable, "-c", "from src.a import a; from src.b import b; assert a == b == 1"],
+        checked = subprocess.run([sys.executable, "-B", "-c", "from src.a import a; from src.b import b; assert a == b == 1"],
                                  cwd=self.integration, capture_output=True, check=False)
         self.assertEqual(0, checked.returncode, checked.stderr)
         self.qa_task = v2_task({"id": "qa", "request_id": "req", "task_type": "qa", "state": "QA",
@@ -158,6 +158,11 @@ class GitDeliveryTest(unittest.TestCase):
         body = json.dumps(current_pack).encode("utf-8")
         qa = self.payload["qa_handoff"]
         qa["handoff_ref"] = qa_fixtures.handoff_ref(current_pack, body)
+        from tests.harness.qa.acceptance_fixtures import project_check, stage_details
+        from tests.harness.qa.test_foundation_qa import working_root
+        with working_root(self.repo):
+            qa.update(stage_details(current_pack, body))
+            qa["review_details"].update(project_check(current_pack))
         result_file = self.root / "current-qa-handoff.json"
         result = json.dumps(qa).encode("utf-8")
         self.qa_pack_file.write_bytes(body)

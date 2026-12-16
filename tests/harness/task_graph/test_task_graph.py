@@ -237,6 +237,7 @@ class RequestUiQaContractTest(unittest.TestCase):
         light_qa = copy.deepcopy(pack)
         light_qa["task"].update(workflow_level="Light", depends_on=[], blocks=[])
         light_qa.pop("qa_checkpoint")
+        light_qa.pop("acceptance_targets")
         light_qa.pop("qa_checkpoint_fingerprint")
         light_qa["reviewed_ui_changes"] = [{key: copy.deepcopy(light_writer[key])
                                             for key in REVIEWED_UI_FIELDS if key in light_writer}]

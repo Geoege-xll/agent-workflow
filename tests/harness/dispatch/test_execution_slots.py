@@ -150,7 +150,10 @@ class ExecutionSlotsTest(unittest.TestCase):
               patch("lib.hosts.factory.packaged_host", return_value="codex")):
             result = f.delivery_cli("api", case.delivery, "run-verification", "--check-command", self.command,
                                     "--changed-path", "src/one")
-        proof = f.write("verification.json", result["writer_verification"])
+        receipt = result["writer_verification"]
+        pack = records.decode(records.read_record(Path(receipt["task_pack"]["path"]), root=f.root))
+        receipt["self_review"] = test_writer_qa_handoff.self_check(pack, receipt)
+        proof = f.write("verification.json", receipt)
         case.followup()
         answer = "## Build-verify\nWriter verification SHA-256: " + proof["sha256"]
         case.children[-2]["payload"]["content"][0]["text"] = answer

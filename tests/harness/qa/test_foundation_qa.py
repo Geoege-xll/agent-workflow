@@ -108,7 +108,7 @@ def required_prototype_graph(root: Path, requirement_sha: str) -> tuple[dict, di
     return source, page
 
 
-def handoff(pack, body, *, scope_ref=None):
+def handoff(pack, body, *, scope_ref=None, include_runs=True):
     """构造完整规则覆盖结果，复用生产校验器验证，而非mock掉QA语义检查。"""
     task = pack["task"]
     coverage = {key: copy.deepcopy(pack["standards_contract"][key]) for key in
@@ -132,7 +132,8 @@ def handoff(pack, body, *, scope_ref=None):
                  "source_fingerprint": leaf["content_fingerprint"], "source_anchor": rule,
                  "domain": leaf["domain"], "severity": definition, "disposition": "pass",
                  "affected_paths": paths, "evidence_refs": ["diff:current"], "not_applicable_reason": "", "exception_ref": ""})
-    return {"schema_version": 2, "audit_result": "PASS", "handoff_ref": {
+    from tests.harness.qa.acceptance_fixtures import stage_details
+    return {**(stage_details(pack, body) if include_runs else {}), "schema_version": 2, "audit_result": "PASS", "handoff_ref": {
         "request_id": task["request_id"], "task_id": task["id"], "agent_alias": task["agent_alias"],
         "agent_ref": task["agent_ref"], "task_pack_sha256": records.digest(body)},
         "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [], "uncovered_audit_surfaces": []},
@@ -1054,7 +1055,8 @@ class FoundationQATest(unittest.TestCase):
             records.publish(logical, json.dumps(accepted).encode(), expected, root=self.root)
         self.assertEqual(before, records.read_record(logical))
         handoff_path.write_bytes(handoff_bytes)
-        records.publish(logical, json.dumps(accepted).encode(), expected, root=self.root)
+        records.publish(logical, json.dumps(accepted).encode(), expected, root=self.root,
+                        task_update={"tasks": {"qa": {"accept_foundation": sources}}})
         saved = records.decode(records.read_record(logical))
         self.assertEqual(receipt, saved["tasks"][2]["foundation_receipt"])
         self.assertTrue(foundation_qa.valid_receipt(saved, saved["tasks"][2], root=self.root))

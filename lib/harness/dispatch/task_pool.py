@@ -1053,7 +1053,8 @@ def _batch_member_facts(report, sources, task_facts):
             reason = task.get("withdrawal", {}).get("reason")
             if row.kind == "withdrawn" and isinstance(reason, str):
                 member["reason"] = reason[:240]
-            member.update(state=task["state"], goal=task["goal"][:240])
+            # Full Reviewer 可直接继承请求范围。缺少单独目标时仍要能读取已冻结的报告。
+            member.update(state=task["state"], goal=task.get("goal", "")[:240])
         result.append(member)
     return result
 
@@ -1500,24 +1501,33 @@ def qa_reminder(root: Path, pm_id: str, *, codex_stop=None) -> str:
     """返回本 PM 的 Full 核对指引。仅 Codex 主会话 Stop 可记录当前阻断已说明。"""
     from lib.harness.dispatch import qa_checkpoint
 
-    if codex_stop is None:
-        view = resume_view(root, pm_id)
-    else:
+    if codex_stop is not None:
         message = codex_stop.get("last_assistant_message")
         answer = "\n" + message.replace("\r\n", "\n") + "\n" if isinstance(message, str) else ""
-        view = _resume_view(root, pm_id, installed="codex", stop_answer=answer)
-        if any(row["reason"] == "pool_scope_busy" for row in view["blockers"]):
+    # 读取原件与投影检查点分两次取锁。中途换版会跳过该请求的检查点，
+    # 不能把不完整视图当作已无待办。只重取一次完整视图，绝不合并两版结果。
+    for _ in range(2):
+        view = (resume_view(root, pm_id) if codex_stop is None else
+                _resume_view(root, pm_id, installed="codex", stop_answer=answer))
+        reasons = {row["reason"] for row in view["blockers"]}
+        if codex_stop is not None and "pool_scope_busy" in reasons:
             raise BlockingIOError("Codex Stop observation busy")
-        if codex_stop["stop_hook_active"]:
-            return ""
+        incomplete = reasons & {"registration_changed", "originals_changed", "unreadable_pool_index",
+                                "unreadable_original", "request_scope_unknown", "pool_scope_busy"}
+        if not incomplete:
+            break
+    if codex_stop is not None and codex_stop["stop_hook_active"]:
+        return ""
     pending = qa_checkpoint.codex_pending if pm_id.startswith("codex:") else qa_checkpoint.needs_reminder
     requests = [item["request_id"] for item in view["qa_checkpoints"] if pending(item)]
     if not requests:
+        if incomplete:
+            raise OSError("Stop could not verify the current QA scope")
         return ""
     if pm_id.startswith("codex:"):
         # 沿用 SessionStart 已核验的包、项目和 PM。任意请求名不直接拼进 Hook 指令。
         command = "resume-view"
-        if len(requests) == 1 and qa_checkpoint.request_name(requests[0]):
+        if not incomplete and len(requests) == 1 and qa_checkpoint.request_name(requests[0]):
             command += " --request-id " + requests[0]
         return (f"Use SessionStart’s `{command}`. Follow qa_checkpoints.next_action within approval. "
                 "Respect pauses and withdrawals. If blocked, include the current blocker_report or "
@@ -1526,7 +1536,7 @@ def qa_reminder(root: Path, pm_id: str, *, codex_stop=None) -> str:
     command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
                str(plugin / "plugins/source_pack.py"), "helper", "--project", str(root),
                "lib/task_pool_cli.py", "resume-view", "--root", str(root), "--pm-id", pm_id]
-    if len(requests) == 1:
+    if not incomplete and len(requests) == 1:
         command.extend(["--request-id", requests[0]])
     return (f"Check pending Full work with `{shlex.join(command)}`. Read qa_checkpoints and the exact original "
             "Writer and Reviewer identities. Verify native results before recording any handoff. Only the current "
@@ -2160,10 +2170,10 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
                 state["completion"] = _claude_projected_event(state, projection)
                 state["inventory"] = None
         elif not matched and (markers := _claude_result_markers(projection)):
-            foreground = [state for state, bound in candidates if bound in (None, agent) and state["launch"] is None
+            foreground = [(state, bound) for state, bound in candidates if bound in (None, agent) and state["launch"] is None
                           and (state["completion"] is None or _claude_completion_agent(state["completion"]) == agent)]
             if len(foreground) == 1:
-                state = foreground[0]
+                state, bound = foreground[0]
                 previous = state["completion"] or state.get("writer_stop")
                 if previous and previous.get("agent_id", agent) == agent and any(
                         key in previous and previous[key] != value for key, value in markers.items()):
@@ -2171,6 +2181,12 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
                     return
                 if state["completion"] is None:
                     state["writer_stop"] = {"agent_id": agent, **markers}
+                elif bound == agent and not _claude_result_markers(previous):
+                    # 前台 Agent 首轮只返回 READY。绑定后 SendMessage 续办没有第二次
+                    # Agent 返回，结果来自同批次、同一已绑定实例的 SubagentStop。
+                    # 保留原调用身份，重新排序完成事件，首轮父 Stop 不能证明续办已结束。
+                    state["completion"] = _claude_projected_event(state, {**previous, **markers})
+                    state["inventory"] = None
     else:
         for state, agent in candidates:
             previous = state["completion"]

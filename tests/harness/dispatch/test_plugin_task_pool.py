@@ -265,7 +265,7 @@ raise SystemExit(pool_cli.main(args))
         thread = None
         if host == "codex":
             thread = (creation["native_creation_evidence"]["startup"]["thread_id"]
-                      if action in {"task-read", "run-verification"} else pm.partition(":")[2])
+                      if action in {"task-read", "run-verification", "read-standards"} else pm.partition(":")[2])
             if action == "task-read":
                 command = credential or creation["delivery_command"]
                 result = subprocess.run(shlex.split(command), cwd=self.workspace, text=True,
@@ -274,21 +274,28 @@ raise SystemExit(pool_cli.main(args))
                 self.assertEqual(0, result.returncode, result.stderr)
                 return json.loads(result.stdout)
             credential = None
-        helper = "lib/delivery/qa_handoff_cli.py" if action == "run-verification" else POOL
-        root = () if action == "run-verification" else ("--root", self.project)
+        helper = "lib/delivery/qa_handoff_cli.py" if action in {"run-verification", "read-standards"} else POOL
+        root = () if helper != POOL else ("--root", self.project)
         return self.invoke(host, helper, action, *root, "--pm-id", pm, "--agent-id", creation["agent_ref"]["agent_id"],
                            "--request-id", target["request_id"], "--task-id", target["task_id"], *options,
                            credential=credential, thread=thread)
 
     def verify_writer(self, creation, credential, accepted):
         task = accepted["task_pack"]["task"]
+        reading = self.writer_call(creation, credential, "read-standards")
+        if accepted["task_pack"]["standards_contract"]["index_fingerprint"] is None:
+            self.assertEqual({"status": "no_project_index"}, reading)
+        else:
+            self.assertIn("sha256", reading)
         owned, = task["owned_paths"]
         command, = task["verification_commands"]
         (self.project / owned).write_text("printf 'delivered fixture\\n'\n", encoding="utf-8")
         run = self.writer_call(creation, credential, "run-verification", "--check-command", command,
                                "--changed-path", owned)
         self.assertEqual(("passed", 0), (run["status"], run["exit_code"]), run)
+        from tests.harness.qa.acceptance_fixtures import self_check
         verification = run["writer_verification"]
+        verification["self_review"] = self_check(accepted["task_pack"], verification)
         self.assertEqual(accepted["pack_sha256"], verification["task_pack"]["sha256"])
         self.assertEqual(run["evidence"], verification["checks"][0]["run_evidence"])
         proof = Path(run["evidence"]["path"]).with_name("writer-verification.json")

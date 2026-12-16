@@ -89,7 +89,7 @@ def _selected_leaf_documents(value: Any, leaves: dict[str, dict[str, Any]], labe
             reason = "Use the selected rule IDs to read the applicable clauses, their exceptions and direct references."
             sections = []
         else:
-            _object(item, item_label, {"path", "mode", "reason", "sections_or_queries"}, {"path", "mode", "reason"})
+            _object(item, item_label, {"path", "mode", "reason", "sections_or_queries", "rule_ids"}, {"path", "mode", "reason"})
             path = _text(item["path"], f"{item_label}.path")
             mode = _text(item["mode"], f"{item_label}.mode")
             if mode not in ("targeted", "full"):
@@ -103,6 +103,10 @@ def _selected_leaf_documents(value: Any, leaves: dict[str, dict[str, Any]], labe
             raise TaskGraphError(f"{item_label} selects a leaf absent from standards: {path}")
         leaf = leaves[path]
         rule_ids = leaf["rule_ids"]
+        if isinstance(item, dict) and "rule_ids" in item:
+            rule_ids = _strings(item["rule_ids"], f"{item_label}.rule_ids", nonempty=True)
+            if set(rule_ids) - set(leaf["rule_ids"]):
+                raise TaskGraphError(f"{item_label} requires distinct rule IDs selected from {path}")
         # 旧路径写法已经采用此叶登记的全部 ID。附加章节仅补充定位信息，不能
         # 替换已选条款；显式全文决定则直接保留 PM 的理由及其提供的关注点。
         if mode == "targeted":
@@ -305,6 +309,8 @@ def initialize(decisions: Any, root: Path, output: Path,
             for field in ("input_contracts", "output_contracts", "acceptance_evidence"):
                 _strings(task.get(field), f"{label}.{field}", nonempty=True)
             _verification(task.get("verification_commands"), f"{label}.verification_commands")
+            from lib.harness.qa.acceptance import check_plan
+            check_plan(task)
         task.update(request_id=request_id, state="DECLARED")
         bind_decisions(task)
         for field in ("depends_on", "blocks", "semantic_locks"):

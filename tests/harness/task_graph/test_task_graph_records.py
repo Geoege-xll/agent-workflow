@@ -926,6 +926,11 @@ class RecordCliTest(unittest.TestCase):
                 ("agent_ref", {"host": "codex", "agent_id": "wrong-native-writer"}, "differs from the original frozen Reviewer contract")):
             with self.subTest(mismatched=field):
                 wrong_pack = {**pack, "qa_supplemental_writers": [{**supplement, field: value}]}
+                if field == "task_id":
+                    # Keep the forged projection internally consistent to exercise original-record checks.
+                    wrong_pack["acceptance_targets"] = [
+                        {**item, "writer_id": value} if item["writer_id"] == supplement["task_id"] else item
+                        for item in pack["acceptance_targets"]]
                 pack_ref = self.write_historical_source(f"wrong-supplemental-{field}-pack", wrong_pack)
                 failure = records.decode(Path(proof["handoff"]["path"]).read_bytes())
                 failure["handoff_ref"]["task_pack_sha256"] = pack_ref["sha256"]

@@ -320,7 +320,7 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   left to the tool.
 - Use the selected real project adapter. Source development can explicitly supply paired index/root paths. Read only the selected built-in or project-specific standards leaves. An absent index has a null fingerprint. An existing index uses its real SHA. Built-in rules come from the verified plugin, project rules from the project root.
 - Each Writer retains its actual `id`, `task_type`, `role`, `surface_kind`, `goal`, `gates`, `owned_paths`,
-  input/output contracts, acceptance evidence and `verification_commands`. List the leaves selected for the current task in `selected_standards`. A path string defaults to targeted reading by the leaf's `rule_ids`. To include related sections, use `{"path":"…","mode":"targeted","reason":"…","sections_or_queries":["applicable scope"]}` and retain every selected rule ID. When the whole leaf governs the task, explain why with `{"path":"…","mode":"full","reason":"…"}`. Check an existing project standards index in full to discover other applicable leaves and exceptions. PM still provides dependencies, locks and other applicable
+  input/output contracts, acceptance evidence and `verification_commands`. List the leaves selected for the current task in `selected_standards`. A path string defaults to targeted reading by the leaf's `rule_ids`. When several Writers share a file, each object may specify its own nonempty `rule_ids` subset. Keep required and protected rules. Select by actual paths, behavior and approved design authority. Inspect the complete configured index and use `lib/documents/context_read.py <relative-leaf.md> --rule-map` for headings and stable IDs without preloading that leaf. Confirm scope, exceptions and cross-file dependencies in the originals. A map alone cannot establish applicability. To include related sections, use `{"path":"…","mode":"targeted","reason":"…","sections_or_queries":["applicable scope"]}` and retain every selected rule ID. When the whole leaf governs the task, explain why with `{"path":"…","mode":"full","reason":"…"}`. Check an existing project standards index in full to discover other applicable leaves and exceptions. PM still provides dependencies, locks and other applicable
   business fields; UI, protected-path exceptions and confirmations remain subject to the original validator.
 - Optional top-level `requirements_fingerprint`, `approved_gates`, `active_paths` and `active_semantic_locks`
   accept only PM-established facts. The last three default empty, without inferred approval. The tool
@@ -429,6 +429,69 @@ for any subsequent activity. On `review_writer_rework`, check authorization and 
 
 Run `lib/delivery/qa_handoff_cli.py verify-release --record <absolute-original-graph> --request-id <exact-release-request>` through the installed source-pack `helper --project <physical-review-root>`. Provide the frozen `{"repositories":[...]}` scope on stdin. The command checks the current final QA receipt and exact repository scope and returns `status`, `handoff_sha256` on success or `status`, `reason` on rejection. Rejection exits with code 2. The caller retains its own release authority and Git provenance checks.
 
+### Cross-platform acceptance
+
+Before dispatch, put each observable outcome in the Writer's `output_contracts`. Include page or API,
+important states and any shared journey across clients. Split work by platform when controls differ.
+Record the applicable engineering and design rules, actual paths and approved design authority.
+A Full checkpoint projects these obligations as `acceptance_targets`, including supplementary Writers.
+A Light review uses the original same-request Writer captured by the verification runner.
+
+For existing Light copy eligibility, keep the resolved design baseline and engineering and design
+checks. A single platform with zero design delta and no planned probe can use a real resource
+loading or runnable smoke check. Record `state`, `observed` and `baseline`, verify keys, placeholders
+and display risks, and run the affected build when required. A diff alone is insufficient.
+Retain every planned probe. Escalate behavior or design changes to Full.
+
+For other production UI, freeze an authorized project check with a `probe` in `verification_commands`.
+Use the exact, distinct success lines from its interaction, visual and accessibility assertions.
+For example, a project test that checks the rendered control against its approved baseline can report
+
+```json
+{"run":"npm run test:checkout","expected":"exit 0","probe":{"platform":"web","tool":"project-e2e","interaction":"PASS order submitted","visual":"PASS checkout matches approved mobile layout","accessibility":"PASS focus returns to cart"}}
+```
+
+Separate tools can contribute different assertions. Give each probe only its own assertion fields.
+Supply `visual_run_sha256` and `accessibility_run_sha256` for separate captures, using the interaction
+run digest again for any assertion covered by that run. Include every cited run in the same delivery.
+The runner matches complete lines in the original combined log. An exit code, DOM dump or printed
+claim cannot establish visual conformance. Inspect the real assertions, actual rendering, baseline
+and state. Never manufacture output to satisfy a marker. Preserve existing screenshot, device,
+account and read-only restrictions. If required access or evidence is missing, report the blocker,
+retain the other results and get a revised authorized check before claiming success.
+
+| Platform | Eligible tools | Check in the affected runtime |
+| --- | --- | --- |
+| web | `project-e2e`, then `playwright`, then `browser-fallback` | Flow, viewports, layout and keyboard focus. A fallback requires `alternative` and `fallback_reason` with the actual tool, capability or permission constraint and equivalent coverage. |
+| wechat | `wechat-devtools`, `wechat-device` | Page stack, permissions, native controls, safe areas and recovery. Use a device for device-only behavior. |
+| apple | `xcuitest`, `apple-device`, `apple-simulator` | Navigation, text scaling, assistive technology and system controls. |
+| android | `espresso`, `compose-ui`, `android-device`, `android-emulator` | Back navigation, permissions, font scale and screen sizes. |
+| desktop | `electron`, `tauri`, `desktop-native` | Real shell, window, focus, shortcuts, scaling and native integration. |
+| design | `prototype-review` | Compare rendered prototype states with the applicable design rules during implementation review. |
+| backend | Project verification without a UI probe | API and business behavior, authorization boundaries, errors and regression. |
+
+For each Writer, platform and exact output contract supply one acceptance row. Use a real
+`run-verification` evidence SHA, never the output file SHA. Reuse the same run when it genuinely
+covers several outcomes. For UI supply a `baseline` matching the approved authority ID, or the
+design rule when no authority is declared. Include distinct `visual` and `accessibility`
+observations except for the single-platform Light copy smoke check described above.
+
+```json
+{"writer_id":"checkout","platform":"web","requirement":"Submit order","state":"mobile, valid cart","observed":"One confirmation shown","run_sha256":"<original run SHA-256>","baseline":"checkout-v1","visual":"Approved cart layout matched at 390 px","accessibility":"Keyboard focus returned to cart"}
+```
+
+The Writer adds `self_review` to the returned `writer_verification` before hashing the final file.
+Use `self_review_required` for exact targets. Supply `acceptance` rows and `rule_checks` groups.
+Writer self-review and QA `compose` can omit routing fields when the remaining fields identify
+exactly one Writer, platform and requirement. Omit `run_sha256` only for a single verified run.
+Supply each observation yourself. QA composition expands the rows before returning the formal
+receipt. Direct receipt validation requires the full identifiers.
+Each group lists `rule_ids`, actual `paths` and an `observation` from inspecting the source.
+Cover every delivered path and required rule. Use empty paths only for a pathless operation.
+The independent Reviewer supplies their own `review_details.acceptance` and `verification_runs`
+with the original run references for compose. Verify each cross-client journey across the affected
+targets. The PM cannot fill in either judgment. A FAIL still needs an actionable blocking finding.
+
 ### Writer to QA readiness
 
 For a native-bound implementation Writer on a registered Full graph or Light single pack, run the
@@ -441,7 +504,7 @@ same-request registered independent Reviewer single pack.
 
 Supply `--verification PATH --verification-sha256 SHA` for the original receipt. On Codex and
 Claude Code select the [Writer outcome](#verification-runner) and save the returned
-`writer_verification` object. For multiple commands retain
+`writer_verification` object with [completed self-review](#cross-platform-acceptance). For multiple commands retain
 one identity, scope and delivery and combine returned checks in declared order. The PM verifies
 the actual logs, build, execution and expected diagnostics. Publication rechecks identity, inputs
 and delivered files. Retain original outputs, including each `run_evidence`.
@@ -528,6 +591,45 @@ the existing `path`, `content_fingerprint` and `rule_ids` fields. Known omission
 bytes still block dispatch. When providing the selection manually, check the actual Web, design,
 engineering and project authorities before claiming. Send the complete current bound pack after
 native creation and durable binding using the current host's verified delivery.
+
+### Project standards reading
+
+After `task-read`, before implementing or reviewing, use the same bound instance and the
+[verification runner](#verification-runner) transport. Each managed Writer and independent
+Reviewer calls the existing helper `lib/delivery/qa_handoff_cli.py` with these arguments.
+
+```text
+read-standards --pm-id HOST:PM --agent-id NATIVE_ID --request-id REQUEST --task-id TASK
+  [--limit 6000] [--offset NEXT_OFFSET --reading-version VERSION]
+```
+
+Read the returned `text` in order. For each non-final page pass its own `next_offset` and
+`version` together. Restore truncated pages and never combine versions. The final page
+supplies the instance-specific `sha256` and `unselected` paths. Only when this same instance
+retains every page may it pass `--known-reading SHA` on a fresh check. `unchanged` saves a
+second copy. After context loss restore the missing originals. A different task or Reviewer
+must obtain its own reading. For `no_project_index`, omit `project_read` or use null.
+
+The text includes the full configured index, explicit full reads, selected project clauses,
+their enclosing introductions and matching local rule references. Keep the returned source
+lines. Check applicability against actual changed paths, callers, exceptions and approved UI
+authority. Inspect referenced sources and dependencies outside the excerpt as needed. Keep
+built-in rules and required prototype reads separate. Light QA uses its registered review
+plan. Include applicable Writer selectors and full reads when preparing that plan.
+Do not infer a standard from a file name or use the digest as a substitute for reading.
+
+Record the following object at `self_review.project_read` for a Writer and
+`review_details.project_read` for a Reviewer. Group only unrelated paths with the same
+concrete reason. Cover each unselected path exactly once. Use an empty array when none remain.
+
+```json
+{"sha256":"<own final reading SHA>","excluded":[{"paths":["docs/standards/DATABASE.md"],"reason":"Only keyboard focus changes. No data model or query changes."}]}
+```
+
+If a relevant source or rule is missing, return it to the PM for correction. A Reviewer
+reports the gap via the existing FAIL and supplement path. Never dismiss an applicable
+source to complete the exclusion list. Check every selected project rule at its original
+severity before PASS. Use the current reading after revision or reassignment.
 
 ### Verification runner
 

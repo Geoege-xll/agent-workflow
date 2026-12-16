@@ -169,9 +169,9 @@ def verify_writer_scope(workspace, task, files, checks):
                 raise TaskGraphError(f"Writer patch requires the actual delivered path: {target!r}")
         applied |= bool(targets)
     if source:
-        substantive = [check for check in checks if not _structural_only(check["command"])]
+        substantive = [check for check in checks if not _structural_only(check["command"], include_trivial=True)]
         if not substantive:
-            raise TaskGraphError("Git diff/apply checks alone cannot verify an implementation; provide build/run evidence")
+            raise TaskGraphError("Git diff/apply or printed claims alone cannot verify an implementation; provide build/run evidence")
         if ((applied or task.get("native_creation_host") in {"codex", "claude"})
                 and not any("run_evidence" in check for check in substantive)):
             raise TaskGraphError("source delivery requires original run-verification evidence")
@@ -183,9 +183,12 @@ def validate_command(command, label):
     """
     if isinstance(command, str) and command.strip():
         return
-    if (not isinstance(command, dict) or not {"run", "expected"} <= command.keys() <= {"run", "expected", "inputs"}
+    if (not isinstance(command, dict) or not {"run", "expected"} <= command.keys() <= {"run", "expected", "inputs", "probe"}
             or not all(isinstance(command[key], str) and command[key].strip() for key in ("run", "expected"))):
         raise TaskGraphError(f"{label} requires a command string or run and expected")
+    if "probe" in command:
+        from lib.harness.qa.acceptance import validate_probe
+        validate_probe(command["probe"], label)
     if "inputs" in command:
         inputs = command["inputs"]
         if not isinstance(inputs, list) or not inputs:

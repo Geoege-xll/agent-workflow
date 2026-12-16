@@ -17,13 +17,16 @@ from lib.harness.dispatch import pool_cli, qa_settlement, task_delivery, task_po
 from lib.harness.qa.foundation import _scoped_content
 from lib.harness.task_graph import cli, records
 from lib.harness.task_graph.model import TaskGraphError
+from tests.harness.qa.acceptance_fixtures import rows, self_check
 from tests.harness.qa.test_foundation_qa import graph as foundation_graph, working_root
 from tests.harness.task_graph.test_scheduler_boundaries import v2_task
 from tests.harness.task_graph.test_task_graph_records import graph
 
 
 CAPACITY = {"configured_subagents": 4, "configured_writers": 2, "host_available_subagents": 2}
-CHECKS = ["fixture-build", {"run": "fixture-negative", "expected": "exit 3", "inputs": ["src/one"]}]
+
+BUILD = {"run": "test -s src/one && python3 -c 'print(123);print(456);print(789)'", "expected": "exit 0"}
+CHECKS = [BUILD, {"run": "fixture-negative", "expected": "exit 3", "inputs": ["src/one"]}]
 
 
 def writer_graph(root, *, second=False, light=False, web=False):
@@ -114,6 +117,8 @@ class WriterQAHandoffTest(unittest.TestCase):
             self.scratch = Path(records.scratch_workspace(self.root, self.request)["scratch_dir"])
             base, feature, reviewer = source["tasks"]
             base.update(id="api", owned_paths=["src/one"], state="DECLARED", verification_commands=deepcopy(CHECKS))
+            base["verification_commands"][0]["probe"] = {"platform": "web", "tool": "project-e2e",
+                "interaction": "123", "visual": "456", "accessibility": "789"}
             for document in base["controlled_document_access"]["documents"]:
                 document["applies_to"] = base["owned_paths"]
             feature["depends_on"] = ["api"]
@@ -202,7 +207,18 @@ class WriterQAHandoffTest(unittest.TestCase):
                        {"command": "fixture-negative", "expected": "exit 3", "exit_code": 3,
                         "inputs": {"src/one": records.file_digest(self.execution, "src/one")},
                         "output": self.write("negative.log", b"fixture intentional exit 3\n")}]}
-        return self.write(name, {**receipt, **override})
+        receipt.update(override)
+        plan = task["verification_commands"][0]
+        if ("checks" not in override and (not task.get("task_revision") or task.get("revision_ack"))
+                and isinstance(plan, dict)
+                and plan["run"] == BUILD["run"]):
+            from lib.harness.qa import verification_evidence
+            run = verification_evidence.run(self.root, self.pm, self.original, self.agent, receipt["task_pack"],
+                                            BUILD["run"], 10)
+            receipt["checks"][0] = {**run["check"], "run_evidence": run["evidence"]}
+        if receipt["checks"] and "run_evidence" in receipt["checks"][0]:
+            receipt["self_review"] = self_check(pack, receipt)
+        return self.write(name, receipt)
 
     def rollout(self, *, completed=True, final=True, child=None, owner=None, verification=None, new_turn=False,
                 segment=None):
@@ -265,12 +281,17 @@ class WriterQAHandoffTest(unittest.TestCase):
             git(self.root, "commit", "-m", "signed fixture delivery")
             self.scope = self.write("scope.json", {"repositories": [scope(self.root, base, head(self.root))]})
         token, writer = delivery
+        reading = self.delivery_cli("api", token, "read-standards")
+        repeated = self.delivery_cli("api", token, "read-standards", "--known-reading", reading["sha256"])
+        self.assertEqual({"status": "unchanged", "sha256": reading["sha256"]}, repeated)
         options = ["--check-command", command]
         for name in paths:
             options.extend(("--changed-path", name))
         verification = self.delivery_cli("api", token, "run-verification", *options)["writer_verification"]
         self.assertEqual(writer["pack_sha256"], verification["task_pack"]["sha256"])
         self.assertEqual(0, verification["checks"][0]["exit_code"])
+        verification["self_review"] = self_check(writer["task_pack"], verification)
+        self.assertEqual(reading["sha256"], verification["self_review"]["project_read"]["sha256"])
         self.verification = self.write("result.json", verification)
         return verification
 
@@ -411,7 +432,10 @@ class WriterQAHandoffTest(unittest.TestCase):
             with self.subTest(state=state), self.assertRaisesRegex(TaskGraphError, "writer-to-qa"):
                 self.update({"tasks": {"api": {"set": {"state": state}}}})
         self.assertEqual(before, self.sha)
-        result = self.advance(codex_rollout=self.rollout())
+        with patch.object(writer_to_qa, "verify_evidence", wraps=writer_to_qa.verify_evidence) as raw_log:
+            result = self.advance(codex_rollout=self.rollout())
+        # The signed runner validates its own log. Do not hash it again in the raw-check path.
+        raw_log.assert_not_called()
         self.assertEqual("ready", result.get("qa", {}).get("status"), result)
         qa = {**self.target, "task_id": "qa"}
         claim = task_pool.operate(self.root, self.pm, "claim", CAPACITY, target=qa, expected=self.sha)
@@ -419,6 +443,9 @@ class WriterQAHandoffTest(unittest.TestCase):
         task_pool.bind(self.root, self.pm, claim, {"host": self.host, "agent_id": self.agent})
         with patch.dict(os.environ, CODEX_THREAD_ID=self.child):
             token, receipt = self.read_delivery(qa, self.agent)
+            reading = self.delivery_cli("qa", token, "read-standards")
+            self.assertIn("Verify fixture.", reading["text"])
+            self.assertEqual([], reading["unselected"])
             checked = self.delivery_cli("qa", token, "check-verification", "--input", run["path"],
                                         "--evidence-sha256", run["sha256"])
         self.assertEqual(("matched", run), (checked["reuse"], checked["evidence"]))
@@ -430,13 +457,17 @@ class WriterQAHandoffTest(unittest.TestCase):
             "review_method": {"selected": "host-native-review", "capability_evidence": ["fixture:review"]},
             "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],
                                "uncovered_audit_surfaces": []},
-            "review_details": {"findings": [], "verification": []},
+            "review_details": {"project_read": {"sha256": reading["sha256"], "excluded": []},
+                               "findings": [], "verification": [],
+                               "acceptance": [{"state": "fixture scenario", "observed": "verified expected fixture result"}]},
             "path_groups": [{"paths": ["src/one"], "rule_ids": rules, "reason": "actual modified file"}],
             "rule_groups": [{"rule_ids": rules, "severity": "hard", "disposition": "pass",
                              "evidence_refs": ["diff:src/one"]}]})
         with patch.dict(os.environ, CODEX_THREAD_ID=self.child):
             formal = self.delivery_cli("qa", token, "compose", "--input", decisions["path"])
         self.assertEqual(receipt["settlement_pack_sha256"], formal["handoff_ref"]["task_pack_sha256"])
+        self.assertEqual(rows(receipt["task_pack"]["acceptance_targets"][0], run),
+                         formal["review_details"]["acceptance"])
         self.assertEqual(command, formal["review_details"]["verification"][0]["command"])
         review = self.write("review.json", formal)
         path = self.rollout(verification=review)
@@ -444,6 +475,15 @@ class WriterQAHandoffTest(unittest.TestCase):
                                                  "[Audit result] PASS\\nQA handoff SHA-256: "))
         settled = qa_settlement.settle(self.root, self.pm, qa, self.sha, handoff=review, codex_rollout=path)
         self.assertEqual("QA_PASSED", settled["state"], settled)
+        # Full 评审可直接继承请求范围，不要求重复登记 Writer 的 goal。
+        report = task_pool.advance_batch_report(self.root, self.pm, self.request, selection="settled",
+                                               settlement=settled)
+        self.assertEqual("ready", report["status"])
+        goals = {member["task_id"]: member["goal"] for member in report["members"]}
+        self.assertEqual({"api": self.writer()["goal"], "qa": ""}, goals)
+        recovered = task_pool.advance_batch_report(self.root, self.pm, self.request,
+                                                  report_id=report["report"]["report_id"])
+        self.assertEqual(report["members"], recovered["members"])
 
     def test_codex_authorized_cli_replay_capacity_and_changed_scope(self):
         self.start()
@@ -632,7 +672,8 @@ class WriterQAHandoffTest(unittest.TestCase):
         ref = self.write("bad.json", wrong)
         self.assertIn("exit outcome", self.advance(verification=ref)["writer"]["reason"])
         Path(receipt["checks"][0]["output"]["path"]).write_text("tampered bytes")
-        self.assertIn("fingerprint changed", self.advance()["writer"]["reason"])
+        self.assertIn("conflicts with the durable authority", self.advance()["writer"]["reason"])
+        Path(receipt["checks"][0]["output"]["path"]).unlink()
         self.verification = self.make_verification()
         self.assertIn("record fingerprint", self.advance(expected="0" * 64)["writer"]["reason"])
         source = self.load()
@@ -712,6 +753,7 @@ class WriterQAHandoffTest(unittest.TestCase):
         self.verification = self.make_verification()
         self.update({"tasks": {"api": {"ack_revision": {"revision": 1, "agent_ref": self.identity,
             "delivery_source": str(self.scratch / "writer-pack.json"), "ack_source": "fixture:current binding"}}}})
+        self.verification = self.make_verification()
         self.assertEqual("ready", self.advance(codex_rollout=self.rollout())["qa"]["status"])
 
     def test_scoped_writer_barrier_and_standards_wait_are_recoverable(self):
@@ -830,6 +872,25 @@ class WriterQAHandoffTest(unittest.TestCase):
         self.assertEqual("RUNNING", self.advance()["writer"]["state"])
         task_pool.observe_claude({**event, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "tool3",
                                   "tool_response": {"agentId": self.agent, "status": "completed"}}, project_dir=str(self.root))
+        self.assertEqual("ready", self.advance()["qa"]["status"])
+
+    def test_claude_foreground_ready_then_bound_writer_invalidates_old_inventory(self):
+        event = self.start_claude()
+
+        def observe(**fields):
+            task_pool.observe_claude({**event, **fields}, project_dir=str(self.root))
+
+        observe(hook_event_name="PostToolUse", tool_name="Agent", tool_use_id="startup",
+                tool_response={"agentId": self.agent, "status": "completed", "content": "READY"})
+        observe(hook_event_name="Stop", background_tasks=[], session_crons=[], stop_hook_active=False)
+        parent = self.root / (self.owner + ".jsonl")
+        text = "## Build-verify\nWriter verification SHA-256: " + self.verification["sha256"]
+        for agent in ("another-writer", self.agent):
+            self.assertEqual("RUNNING", self.advance()["writer"]["state"])
+            child = parent.parent / self.owner / "subagents" / f"agent-{agent}.jsonl"
+            observe(hook_event_name="SubagentStop", agent_id=agent, transcript_path=str(parent),
+                    agent_transcript_path=str(child), last_assistant_message=text)
+        self.assertEqual("deferred", task_pool.claude_observation(self.root, self.pm, self.target)["status"])
         self.assertEqual("ready", self.advance()["qa"]["status"])
 
     def test_claude_background_only_current_exact_completion_settles_writer(self):

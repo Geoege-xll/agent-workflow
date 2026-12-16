@@ -82,6 +82,7 @@ class QASettlementTest(unittest.TestCase):
             source = {"schema_version": 2, "task": source["tasks"][-1], "standards_contract": authority,
                       "approved_gates": []}
             task = source["task"]
+            task["verification_commands"] = ["cat src/foundation.py"]
             task.update(workflow_level="Light", audit_surfaces=["standards-conformance"],
                         controlled_document_access=_builtin_standards_payload()["tasks"][0]["controlled_document_access"])
             document = task["controlled_document_access"]["documents"][0]
@@ -105,6 +106,18 @@ class QASettlementTest(unittest.TestCase):
         task_pool.bind(self.root, self.pm, claim, {"host": self.host, "agent_id": self.agent})
         if light:
             self.update({"tasks": {"qa": {"freeze_qa_scope": self.scope}}})
+            writer = _builtin_standards_payload()["tasks"][0]
+            writer.update(id="light-writer", workflow_level="Light", state="BUILD_VERIFIED", request_id=request,
+                          agent_ref={"host": "codex", "agent_id": "fixture-writer"}, owned_paths=["src/foundation.py"],
+                          goal="check module", input_contracts=["input"], output_contracts=["checked module"],
+                          acceptance_evidence=["checked"], verification_commands=["cat src/foundation.py"],
+                          handoff_assessment={"independent_qa": "required", "documentation": "not_required",
+                                              "reason": "fixture review"})
+            for document in writer["controlled_document_access"]["documents"]:
+                document["applies_to"] = writer["owned_paths"]
+            ref = self.write(self.root / "light-writer.json", {"schema_version": 2, "task": writer,
+                             "standards_contract": authority, "approved_gates": writer["gates"]})
+            task_pool.register(self.root, self.pm, ref["path"], ref["sha256"], None)
 
     def isolated_candidate(self, source):
         git(self.root, "init", "-b", "main")
@@ -136,6 +149,16 @@ class QASettlementTest(unittest.TestCase):
         pack = cli.export_current_task_pack(graph, "qa", root=self.root, record_path=self.original)
         packed = self.write(self.scratch / f"{name}-pack.json", pack)
         receipt = fixtures.handoff(pack, Path(packed["path"]).read_bytes(), scope_ref=getattr(self, "scope", None))
+        if "task" in graph and not fail:
+            from lib.harness.qa import verification_evidence
+            from tests.harness.qa.acceptance_fixtures import rows
+            command = pack["task"]["verification_commands"][0]
+            run = verification_evidence.run(self.root, self.pm, self.original, self.agent, packed, command, 10)
+            ref = run["evidence"]
+            target = records.decode(records.read_record(Path(ref["path"])))["snapshot"]["light_target"]
+            receipt["review_details"] = {"findings": [], "acceptance": rows(target, ref),
+                "verification": [{"command": command, "exit_code": 0,
+                                  "log_ref": "verification-run:" + ref["path"] + "@" + ref["sha256"]}]}
         if fail:
             paths = [row["path"] for row in receipt["standards_policy_coverage"]["path_checks"]]
             path = next((name for name in paths if name == "src/foundation.py"), paths[0])
@@ -425,7 +448,7 @@ class QASettlementTest(unittest.TestCase):
         task_pool.supplement_qa_standards(self.root, self.pm, self.target, self.sha, Path(supplement["path"]))
         self.update({"tasks": {"qa": {"set": {"state": "RUNNING"}}}})
         stale = self.settle(old_pass, codex_rollout=self.rollout(self.text(old_pass)))
-        self.assertIn("current bound Reviewer", stale["reason"])
+        self.assertIn("original registered Light Reviewer", stale["reason"])
         latest = self.proof("new-pass")
         result = self.settle(latest, codex_rollout=self.rollout(self.text(latest)))
         self.assertEqual(("settled", "QA_PASSED"), (result["status"], result["state"]), result)
@@ -539,6 +562,37 @@ class QASettlementTest(unittest.TestCase):
         settled = self.settle(proof, codex_rollout=self.rollout(self.text(proof)))
         self.assertEqual(("settled", "QA_PASSED"), (settled["status"], settled["state"]), settled)
         self.assertIn("writer_contract_fingerprint", self.reviewer()["request_receipt"])
+
+    def _claude_foreground_review(self):
+        self.start(claude=True)
+        proof = self.proof("continued")
+        event = {"cwd": str(self.root), "session_id": self.owner}
+        task_pool.observe_claude({**event, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+                                  "tool_use_id": "startup", "tool_response": {"agentId": self.agent,
+                                  "status": "completed", "content": "READY"}}, project_dir=str(self.root))
+        self.assertEqual("waiting", self.settle(proof)["status"])
+        parent = self.root / (self.owner + ".jsonl")
+        child = parent.parent / self.owner / "subagents" / f"agent-{self.agent}.jsonl"
+        stop = {**event, "hook_event_name": "SubagentStop", "agent_id": self.agent,
+                "transcript_path": str(parent), "agent_transcript_path": str(child),
+                "last_assistant_message": self.text(proof)}
+        task_pool.observe_claude(stop, project_dir=str(self.root))
+        return proof, stop
+
+    def test_claude_foreground_ready_then_same_reviewer_handoff(self):
+        proof, stop = self._claude_foreground_review()
+        task_pool.observe_claude(stop, project_dir=str(self.root))
+        self.assertEqual("QA_PASSED", self.settle(proof)["state"])
+
+    def test_claude_foreground_ready_then_conflicting_reviewer_handoff(self):
+        proof, stop = self._claude_foreground_review()
+        before = self.sha
+        failed = self.proof("contradiction", fail=True)
+        task_pool.observe_claude({**stop, "last_assistant_message": self.text(failed, verdict="FAIL")},
+                                 project_dir=str(self.root))
+        result = self.settle(proof)
+        self.assertIn("conflicting native completion", result["reason"])
+        self.assertEqual(("RUNNING", before), (result["state"], self.sha))
 
     def test_claude_current_foreground_batch_settles_without_native_closeout(self):
         self.start(claude=True)

@@ -598,7 +598,7 @@ def _build_references(value, original):
         # 非文件结果属于封存的交付内容，不参与身份摘要。任一侧有该字段，两侧就必须同时保留原值。
         if "outcome" in build or "outcome" in data:
             fields.add("outcome")
-        identity = {key: item for key, item in data.items() if key not in fields}
+        identity = writer_to_qa.verification_identity(data)
         root, pm_id = Path(identity["project"]), identity["pm_id"]
         index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
         seal = writer_to_qa._read_seal(index, identity)

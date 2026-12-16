@@ -36,6 +36,9 @@ class WriterOutcomeTest(unittest.TestCase):
 
     def submit(self, name, receipt, *, diff=None):
         f = self.f
+        from tests.harness.qa.acceptance_fixtures import self_check
+        if receipt.get("checks") and "run_evidence" in receipt["checks"][0]:
+            receipt["self_review"] = self_check(records.decode(records.read_record(Path(receipt["task_pack"]["path"]))), receipt)
         proof = f.write(f"{name}-outcome-{receipt.get('task_revision') or 0}.json", receipt)
         args = ["writer-to-qa", "--root", str(f.root), "--pm-id", f.pm, "--record", str(f.original),
                 "--request-id", f.request, "--task-id", name, "--expect-sha256", f.sha,
@@ -58,12 +61,13 @@ class WriterOutcomeTest(unittest.TestCase):
             schema = qa_handoff_cli.qa_handoff_schema(writer_outcomes=True)
             self.assertIn("writer_outcomes", schema["properties"]["review_method"]["properties"]["scope_ref"]["required"])
         rules = [rule for leaf in pack["standards_contract"]["leaves"] for rule in leaf["rule_ids"]]
+        from tests.harness.qa.acceptance_fixtures import project_check, run_rows
         decisions = f.write("review-decisions.json", {
             "audit_result": verdict, "verification_runs": runs,
             "review_method": {"selected": "host-native-review", "capability_evidence": ["fixture:review"]},
             "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],
                                "uncovered_audit_surfaces": []},
-            "review_details": {"findings": [finding] if finding else [], "verification": []},
+            "review_details": {**project_check(pack, f.root), "findings": [finding] if finding else [], "verification": [], "acceptance": run_rows(runs)},
             "path_groups": [{"paths": paths, "rule_ids": rules, "reason": "reviewed inputs and changes"}] if paths else [],
             "rule_groups": [{"rule_ids": rules, "severity": "hard", "disposition": "pass",
                              "evidence_refs": [item["path"] for item in runs]}]})

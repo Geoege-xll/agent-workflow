@@ -7,6 +7,8 @@ description: "Verify the build, runnable results and relevant tests for the curr
 
 # xy-build-verify
 
+For an indexed project include the Writer’s own [project reading](../xy-workflow/references/runtime-records.md#project-standards-reading) in `self_review.project_read`. Reuse the current reading when its text is still available.
+
 Implementation roles retain this entry point for Light and Full delivery. Select the applicable [verification scope](references/verification-scope.md) sections when choosing actual verification work. Combine applicable sections and read their complete clauses, prerequisites, exceptions and dependencies. Use headings or snippets to locate text. Resume truncated reads from the same version and read sources designated in full to completion. Resolve relative links from this Skill and use canonical paths starting with `platforms/shared/skills/xy-build-verify/` for package helpers.
 
 - When selecting commands, read [scope and command selection](references/verification-scope.md#determine-minimum-sufficient-verification-first) and [change types](references/verification-scope.md#verification-by-change-type). Check each mandatory task/project check's conditions, dependencies and existing evidence. Run checks required for this version and record each actual exit code. For a single resource change, [compare inputs for each command](references/verification-scope.md#check-evidence-reuse-for-one-command) and also build and load the affected target. For ordinary copy, follow `Light UI copy` in the packaged `product/WORKFLOW.md` to check consumers, actual loading and packaging. Use [xy-prototype-verify](../xy-prototype-verify/SKILL.md) for static prototypes.
@@ -41,6 +43,10 @@ describes. Bound implementation Writers on Codex and Claude Code choose one deli
 Follow the [runner contract](../xy-workflow/references/runtime-records.md#verification-runner).
 Inspect the returned status, exit and full output even on wrapper success. Retain the original
 `writer_verification` for [native handoff](../xy-workflow/references/runtime-records.md#writer-to-qa-readiness).
+Before signing, inspect each applicable rule against the changed paths. Complete
+[`self_review`](../xy-workflow/references/runtime-records.md#cross-platform-acceptance)
+with actual observations and sealed run digests for every target. Missing runtime or design
+evidence blocks delivery. Do not infer approval from an exit code.
 Start a managed delivery with `## Build-verify` followed immediately by
 `Writer verification SHA-256: <receipt digest>` on the next line.
 `git diff --check` checks formatting and `git apply --check` checks applicability. Neither proves

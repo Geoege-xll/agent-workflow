@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from lib.delivery import qa_handoff_cli
+from tests.harness.qa.acceptance_fixtures import project_check
 from lib.delivery.worktree_cli import diff_bytes, git, head, scope
 from lib.harness.dispatch import pool_records, qa_settlement, task_pool
 from lib.harness.qa import foundation, verification_evidence
@@ -26,7 +27,7 @@ class AcceptanceSnapshotTest(unittest.TestCase):
             f.start(checks=[command], reviewer_checks=["test -s src/one"])
             self.writer_check = f.run_delivery(command, "src/one")["checks"][0]
         else:
-            f.start()
+            f.start(reviewer_checks=["test -s src/one"])
         self.assertEqual("ready", f.advance(codex_rollout=f.rollout())["qa"]["status"])
         self.qa = {**f.target, "task_id": "qa"}
         claim = task_pool.operate(f.root, f.pm, "claim", fixtures.CAPACITY, target=self.qa, expected=f.sha)
@@ -46,6 +47,14 @@ class AcceptanceSnapshotTest(unittest.TestCase):
                 "verification_runs": [self.writer_check["run_evidence"], self.review_run["evidence"]]})
             details = decisions["review_details"]
             self.assertEqual([command, "test -s src/one"], [v["command"] for v in details["verification"]])
+        else:
+            self.review_run = verification_evidence.run(f.root, f.pm, f.original, f.agent, proof, "test -s src/one", 30)
+            details = verification_evidence.compose(f.root, f.pm, f.original, f.agent, proof, {
+                "audit_result": "PASS", "review_details": details,
+                "verification_runs": [self.review_run["evidence"]]})["review_details"]
+        details.update(project_check(pack, f.root))
+        details["acceptance"] = [row for item in pack["acceptance_targets"]
+                                 for row in fixtures.rows(item, self.review_run["evidence"])]
         receipt = qa_handoff_cli._compose_receipt({
             "task_pack_sha256": proof["sha256"], "audit_result": "PASS",
             "review_method": {"selected": "host-native-review", "capability_evidence": ["fixture:review"]},
@@ -76,8 +85,8 @@ class AcceptanceSnapshotTest(unittest.TestCase):
         first, second, _, qa = source["tasks"]
         source["tasks"] = [first, second, qa]
         first["blocks"] = ["second"]
-        second.update(request_id="consumer", depends_on=["api"], verification_commands=["fixture-build"])
-        qa.update(request_id="consumer")
+        second.update(request_id="consumer", depends_on=["api"], verification_commands=["cat src/two"])
+        qa.update(request_id="consumer", verification_commands=["test -s src/one"])
         with patch.object(fixtures, "writer_graph", return_value=(source, None)):
             f.start()
         upstream = f.advance(codex_rollout=f.rollout(), scope=None)
@@ -95,12 +104,16 @@ class AcceptanceSnapshotTest(unittest.TestCase):
         git(f.root, "commit", "-m", "consumer")
         base = git(f.root, "rev-parse", "HEAD~2").decode().strip()
         f.scope = f.write("scope.json", {"repositories": [scope(f.root, base, head(f.root))]})
-        f.verification = f.write("consumer-verification.json", {
+        delivered = f.write("consumer-pack.json", pack)
+        run = verification_evidence.run(f.root, f.pm, f.original, f.agent, delivered, "cat src/two", 30)
+        receipt = {
             "schema_version": 1, "project": str(f.root), "pm_id": f.pm, **f.target,
             "agent_ref": identity, "claim_basis_sha256": claim["previous_sha256"], "task_revision": None,
-            "task_pack": f.write("consumer-pack.json", pack),
+            "task_pack": delivered,
             "files": {"src/two": foundation._scoped_content(f.root, "src/two")},
-            "checks": [{"command": "fixture-build", "exit_code": 0, "output": f.write("consumer.log", b"ok")}]})
+            "checks": [{**run["check"], "run_evidence": run["evidence"]}]}
+        receipt["self_review"] = fixtures.self_check(pack, receipt)
+        f.verification = f.write("consumer-verification.json", receipt)
 
     def retire(self, target):
         f = self.fixture
@@ -120,6 +133,58 @@ class AcceptanceSnapshotTest(unittest.TestCase):
     def stop(self):
         f = self.fixture
         return task_pool.qa_reminder(f.root, f.pm, codex_stop={"stop_hook_active": False})
+
+    def test_stop_rechecks_real_retirement_between_snapshot_and_projection(self):
+        self.start()
+        f = self.fixture
+        self.assertEqual("qa_passed", self.checkpoint()["phase"])
+        read = task_pool._resume_report_snapshot
+        revisions = []
+
+        def retire_before_report(*args, **kwargs):
+            revisions.append(f.sha)
+            if len(revisions) == 1:
+                self.retire(f.target)
+                (f.root / "src/one").write_text("premature change")
+            return read(*args, **kwargs)
+
+        with patch.object(task_pool, "_resume_report_snapshot", retire_before_report):
+            self.assertIn("resume-view --request-id request-1", self.stop())
+        self.assertEqual(2, len(revisions))
+        self.assertNotEqual(*revisions)
+        self.assertEqual("qa_receipt_invalid", self.checkpoint()["phase"])
+        self.assertEqual(revisions[-1], f.sha)
+
+    def test_stop_rechecks_once_and_never_merges_partial_views(self):
+        pending = {"request_id": "work", "state": "QA", "phase": "qa_receipt_pending", "writers": []}
+        empty = {"qa_checkpoints": [], "blockers": []}
+        for host, method, event in [("claude", "resume_view", None),
+                                    ("codex", "_resume_view", {"stop_hook_active": False})]:
+            def stop():
+                return task_pool.qa_reminder(Path.cwd(), host + ":pm", codex_stop=event)
+
+            for reason in ("originals_changed", "registration_changed", "unreadable_pool_index",
+                           "unreadable_original", "request_scope_unknown"):
+                partial = {"qa_checkpoints": [], "blockers": [{"reason": reason}]}
+                work = {"qa_checkpoints": [pending], "blockers": []}
+                with self.subTest(host=host, reason=reason):
+                    with patch.object(task_pool, method, side_effect=[partial, work]) as read:
+                        self.assertIn("--request-id work", stop())
+                        self.assertEqual(2, read.call_count)
+                    mixed = {**partial, "qa_checkpoints": [pending]}
+                    with patch.object(task_pool, method, side_effect=[mixed, empty]):
+                        self.assertEqual("", stop())
+                    with patch.object(task_pool, method, return_value=partial) as read:
+                        with self.assertRaisesRegex(OSError, "QA scope"):
+                            stop()
+                        self.assertEqual(2, read.call_count)
+                    with patch.object(task_pool, method, return_value=mixed):
+                        result = stop()
+                        self.assertIn("resume-view", result)
+                        self.assertNotIn("--request-id", result)
+            with patch.object(task_pool, method, return_value=empty) as read:
+                self.assertEqual("", stop())
+                self.assertEqual(1, read.call_count)
 
     def test_shared_writer_keeps_its_original_request(self):
         self.start(shared=True)
