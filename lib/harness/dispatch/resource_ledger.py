@@ -474,6 +474,15 @@ def for_admission(root, data, target):
     return {p: e for p, e in entries.items() if p not in closed or p == target["record"]}
 
 
+def bound_writers(root, owner):
+    """仅缩小观察范围。执行名额的变更仍须在发布锁内复核原领取、原件和签名回执。"""
+    with connect(root) as conn:
+        return {(row["path"], row["task"]) for row in conn.execute("""
+            SELECT path, task FROM executions JOIN registrations USING(path)
+            WHERE owner=? AND disposition='registered' AND kind='writer'
+              AND slot IN ('bound','resumed','released')""", (owner,))}
+
+
 def execution_state(conn, owner, target, basis, instance, digest, *, sha=None):
     path, task = target["record"], target["task_id"]
     key = _execution_key(path, task, basis, instance)

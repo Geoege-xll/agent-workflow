@@ -220,6 +220,7 @@ class _Observation:
     record_sha: str
     parents: native_evidence.ParentRollouts
     proof: dict
+    verification_sha: str | None
 
     def recheck(self):
         from lib.harness.dispatch import host_events
@@ -235,7 +236,7 @@ class _Observation:
 
 
 def _observe_release(root, pm_id, index, claim, snap, task, grant, prior):
-    parents, proof = observe(root, pm_id, index, claim, snap, prior[0] if prior else task, grant)
+    parents, proof, marker = observe(root, pm_id, index, claim, snap, prior[0] if prior else task, grant)
     if prior and any(proof["child"][field] != prior[1][field] for field in ("source", "turn_id", "event_sha256")):
         raise TaskGraphError("the original accepted Writer terminal evidence changed")
     events = proof["terminal"]["child_events_sha256"]
@@ -244,26 +245,30 @@ def _observe_release(root, pm_id, index, claim, snap, task, grant, prior):
                "delivery": grant["commitment"], "turn_id": proof["child"]["turn_id"],
                "events": len(events), "events_sha256": native_evidence._fingerprint(events),
                "execution_sha256": native_evidence._fingerprint([grant["commitment"], proof]), "resumed": False}
-    return _Observation(receipt, snap.descriptor["sha256"], parents, proof)
+    return _Observation(receipt, snap.descriptor["sha256"], parents, proof, marker)
 
 
-def inspect_releases(root, pm_id):
+def inspect_releases(root, pm_id, *, include_active=False):
     """先取私有回执指向的已签收版本，再锁外核对原生日志。任何缺口都不减占用。"""
     from lib.harness.dispatch import task_pool
 
-    if not pm_id.startswith("codex:") or os.environ.get("CODEX_THREAD_ID") != pm_id.partition(":")[2]:
+    if not can_reclaim(pm_id, "codex"):
         return {}
     pending = []
     with task_pool._index(root, pm_id, create=False, shared=True) as (index, data):
+        # 仅自动回收入口需要观察尚无归还回执的实例。索引里的历史领取不触发宿主扫描。
+        writers = resource_ledger.bound_writers(root, data["pm"]) if data["records"] else set()
         for entry in data["records"].values():
             for claim in entry.get("claims", {}).values():
                 target = claim["target"]
                 try:
-                    if not _receipt_path(index, target).is_file():
+                    if (target["record"], target["task_id"]) not in writers:
+                        continue
+                    if not include_active and not _receipt_path(index, target).is_file():
                         continue
                     current = _current(root, pm_id, index, data, target, for_resume=True)
                     receipt = _receipt(index, target, current[2]["agent_ref"])
-                    if receipt and not receipt["resumed"]:
+                    if include_active or receipt and not receipt["resumed"]:
                         pending.append((current, receipt))
                 except task_delivery.ERRORS:
                     continue
@@ -271,8 +276,8 @@ def inspect_releases(root, pm_id):
     for current, receipt in pending:
         try:
             observation = _observe_release(root, pm_id, index, *current)
-            if observation.receipt == receipt:
-                target = receipt["target"]
+            if observation.receipt == receipt or include_active and (not receipt or receipt["resumed"]):
+                target = observation.receipt["target"]
                 observations[target["record"], target["task_id"]] = observation
         except task_delivery.ERRORS:
             continue
@@ -333,6 +338,8 @@ def project(index, data, snapshots, observations):
                         and grant["accepted"] and grant["commitment"] == receipt["delivery"]):
                     observation.recheck()
                     result[key] = _released_fields(receipt)
+                    if observation.verification_sha:
+                        result[key]["writer_verification_sha256"] = observation.verification_sha
             except task_delivery.ERRORS:
                 # 观察失败不是终态。实际归还/恢复入口会返回精确错误；视图继续保留资源。
                 result[key] = {"execution_active": True, "execution_pending": True}
@@ -352,7 +359,7 @@ def recheck(executions, observations):
             observations[key].recheck()
 
 
-def _save(index, grant, receipt, expected):
+def _save(index, grant, receipt, expected, observed):
     from lib.harness.dispatch import task_pool
 
     target, ref = receipt["target"], receipt["agent_ref"]
@@ -362,10 +369,57 @@ def _save(index, grant, receipt, expected):
     with records._publication_lock(task_pool.record_storage(original, root=root)):
         if records.digest(records.read_record(original, root=root)) != expected:
             raise TaskGraphError("Writer changed before execution publication")
+        observed.recheck()
         resource_ledger.execution(root, _receipt_path(index, target), target, receipt, expected,
                                   _seal(index, ref, grant, receipt))
         if _receipt(index, target, ref) != receipt:
             raise TaskGraphError("check the retained execution receipt in resume-view")
+
+
+def _release_grant(root, pm_id, index, data, observed):
+    """原 PM 持锁复核锁外观察。已经归还返回 None，否则返回本轮仍有效的签收证明。"""
+    receipt = observed.receipt
+    target = receipt["target"]
+    claim, _, task, grant, _ = _current(root, pm_id, index, data, target, observed.record_sha)
+    if (claim != receipt["claim"] or grant["commitment"] != receipt["delivery"]
+            or task["agent_ref"] != receipt["agent_ref"]):
+        raise TaskGraphError("Codex binding or delivery changed during terminal observation")
+    prior = _receipt(index, target, task["agent_ref"])
+    if prior == receipt:
+        return None
+    if prior:
+        # 已消费的回合不能靠再次查询 list_agents 或重放更旧的日志再次归还。
+        # 新终态须严格延长前次经过验证的子线程事件序列，不能跳过重新准入。
+        events = observed.proof["terminal"]["child_events_sha256"]
+        if (not prior["resumed"] or prior["turn_id"] == receipt["turn_id"]
+                or len(events) <= prior["events"]
+                or native_evidence._fingerprint(events[:prior["events"]]) != prior["events_sha256"]):
+            raise TaskGraphError("require a new completed turn after resume-execution")
+    return grant
+
+
+def can_reclaim(pm_id, installed):
+    return (installed == "codex" and pm_id.startswith("codex:")
+            and os.environ.get("CODEX_THREAD_ID") == pm_id.partition(":")[2])
+
+
+def reclaim(root, pm_id, index, data, observations, *, installed, exclude=None):
+    """仅在原 PM 的写入入口持排他池锁调用。观察不完整时保留占用，发布故障必须上报。"""
+    if not can_reclaim(pm_id, installed):
+        return
+    for observed in observations.values():
+        receipt = observed.receipt
+        if receipt["target"] == exclude:
+            continue
+        try:
+            grant = _release_grant(root, pm_id, index, data, observed)
+            if grant is None:
+                continue
+            observed.recheck()
+        except task_delivery.ERRORS:
+            # 旧原件、续派或更新后的交付不能借用先前回合。其余独立任务仍可继续。
+            continue
+        _save(index, grant, receipt, observed.record_sha, observed)
 
 
 def _release(root, pm_id, target, expected, *, preview=False, expected_turn=None):
@@ -381,42 +435,44 @@ def _release(root, pm_id, target, expected, *, preview=False, expected_turn=None
         raise TaskGraphError("Writer turn changed; refresh resume-view before release-execution")
     deadline = time.monotonic() + host_events.LOCK_SECONDS
     with task_pool._index(root, pm_id, create=False, shared=preview, lock_deadline=deadline) as (index, data):
-        claim, _, task, grant, _ = _current(root, pm_id, index, data, target, expected)
-        if claim != receipt["claim"] or grant != current[3]:
-            raise TaskGraphError("Codex binding or delivery changed during terminal observation")
-        prior = _receipt(index, target, task["agent_ref"])
+        grant = _release_grant(root, pm_id, index, data, observed)
         observed.recheck()
-        if prior != receipt:
-            if prior:
-                # 已消费的回合不能靠重新查询 list_agents、改用新版本或重放更旧的日志再次归还。
-                # 新终态须严格延长前次经过验证的子线程事件序列，不能跳过重新准入。
-                events = observed.proof["terminal"]["child_events_sha256"]
-                if (not prior["resumed"] or prior["turn_id"] == receipt["turn_id"]
-                        or len(events) <= prior["events"]
-                        or native_evidence._fingerprint(events[:prior["events"]]) != prior["events_sha256"]):
-                    raise TaskGraphError("require a new completed turn after resume-execution")
+        if grant is not None:
             if preview:
                 return receipt["turn_id"]
-            _save(index, grant, receipt, expected)
+            _save(index, grant, receipt, expected, observed)
         elif preview:
             raise TaskGraphError("execution already released; refresh resume-view")
-    return {"status": "execution_released", "next_action": "verify_original_writer_result",
+    return {"status": "execution_released",
+            "next_action": "verify_original_writer_result" if observed.verification_sha else "resume_execution",
             **_released_fields(receipt)}
 
 
-def recovery_step(root, pm_id, row):
-    """仅供原 PM 的只读恢复视图调用。返回参数而非命令文本，执行时仍走各自的完整复验。"""
+def recovery_step(root, pm_id, row, *, after_reclaim=False):
+    """原 PM 恢复和只读视图共用动作。返回参数而非命令文本，执行时仍走完整复验。"""
     from lib.harness.dispatch import delivery_recovery, task_pool
 
-    if (not pm_id.startswith("codex:") or os.environ.get("CODEX_THREAD_ID") != pm_id.partition(":")[2]
-            or row.get("host_event") != "writer" or not row.get("execution_active") or row.get("execution_pending")):
+    if (not can_reclaim(pm_id, "codex") or row.get("host_event") != "writer" or row.get("execution_pending")):
         return {}
     target = {key: row[key] for key in ("record", "request_id", "task_id")}
     expected = row["sha256"]
     args = ["--root", str(root), "--pm-id", pm_id, "--record", row["record"],
             "--request-id", row["request_id"], "--task-id", row["task_id"], "--expect-sha256", expected]
+    if not row["execution_active"]:
+        # 正常答复仍须走独立的 Writer 验收。没有验收标记或已进入正式返工时，
+        # 仅发放原实例的恢复参数，不能沿用上次容量，更不能替 PM 发起续派。
+        if row["next_action"] == "verify_original_writer_result":
+            return {"result_entry": "writer-to-qa"}
+        return {"resume_args": ["resume-execution", *args, "--execution-sha256", row["execution_sha256"]],
+                "required_flags": ["--configured-subagents", "--configured-writers", "--host-available-subagents"],
+                "missing": ["fresh_capacity"]}
+    unknown = {"next_action": "inspect_bound_agent", "missing": ["latest_completed_turn", "list_agents"],
+               "recheck_args": ["recover", "--root", str(root), "--pm-id", pm_id]}
     try:
         if row.get("release_entry") == "release-execution":
+            # 本次恢复已查过签收和日志。不得再扫一遍把另一个回合的证据拼接到旧观察上。
+            if after_reclaim:
+                return unknown
             turn = _release(root, pm_id, target, expected, preview=True)
             return {"phase": "terminal_verified", "next_action": "release_execution", "execution_turn_id": turn,
                     "action_args": ["release-execution", *args, "--expect-turn-id", turn]}
@@ -427,7 +483,7 @@ def recovery_step(root, pm_id, row):
             ref = task["agent_ref"]
             delivery, _ = delivery_recovery._unread(root, pm_id, index, data, claim, task, ref)
         # 首轮 ACK 不证明续派已结束。核销入口另需 PM 的影响审查，且必须先预览再确认。
-        _, proof = _bound_turn(root, pm_id, index, claim, snap, task, delivery["thread_id"])
+        _, proof, _ = _bound_turn(root, pm_id, index, claim, snap, task, delivery["thread_id"])
         with task_pool._index(root, pm_id, create=False, shared=True) as (index, data):
             current, _, writer = _running_writer(root, data, target, expected)
             if current != claim or delivery_recovery._unread(root, pm_id, index, data, current, writer, ref)[0] != delivery:
@@ -443,7 +499,7 @@ def recovery_step(root, pm_id, row):
                 "required_flags": ["--impact-review", "--impact-sha256"]}
     except task_delivery.ERRORS:
         # 宿主列表未列出、活动不完整、修订已变或交付证明损坏都不能推断实例已退出。
-        return {"next_action": "inspect_bound_agent", "missing": ["latest_completed_turn", "list_agents"]}
+        return unknown
 
 
 def _resume(root, pm_id, target, expected, execution_sha, capacity):
@@ -451,13 +507,14 @@ def _resume(root, pm_id, target, expected, execution_sha, capacity):
 
     admission.validate_capacity(capacity)
     dispatch._sha(execution_sha)
-    observations = inspect_releases(root, pm_id)
+    observations = inspect_releases(root, pm_id, include_active=True)
     deadline = time.monotonic() + host_events.LOCK_SECONDS
     # 与 claim 完全相同的池锁 -> 项目准入锁顺序。先核原领取及已归还轮次，再查整个池，
     # 同批未领取候选只是建议，不抢占原实例这次真正的准入。
     with (task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data),
           dispatch._project_lock(root)):
         _, snap, task, grant, prior = _current(root, pm_id, index, data, target, expected, for_resume=True)
+        reclaim(root, pm_id, index, data, observations, installed="codex", exclude=target)
         snapshots, errors = task_pool._read_pool(root, data["records"])
         executions = project(index, data, snapshots, observations)
         key = target["record"], target["task_id"]
@@ -470,7 +527,7 @@ def _resume(root, pm_id, target, expected, execution_sha, capacity):
             raise TaskGraphError("no execution capacity; keep the Writer paused and recheck admission")
         task_pool._foreign_conflicts(root, data["pm"], task, snap)
         recheck(executions, observations)
-        _save(index, grant, {**observations[key].receipt, "resumed": True}, expected)
+        _save(index, grant, {**observations[key].receipt, "resumed": True}, expected, observations[key])
     return {"status": "execution_resumed", "execution_active": True, "execution_pending": True,
             "next_action": "refresh_bound_task" if prior else "followup_task", "agent_ref": task["agent_ref"]}
 

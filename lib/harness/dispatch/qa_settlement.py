@@ -12,7 +12,7 @@ from lib.delivery.qa_handoff_cli import validate_qa_handoff
 from lib.delivery.writer_native_receipts import NativeResultPending
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.continuation import active
-from lib.harness.qa import foundation
+from lib.harness.qa import batches, foundation
 from lib.harness.settlement.closeout import closeout_host, evidence_path
 from lib.harness.task_graph import cli, records, task_intent
 from lib.harness.task_graph.fields import is_within
@@ -122,6 +122,9 @@ def _check_delivery(root, original, source, task, pack, handoff, proof, *, accep
     current, scope = _current_pack(root, original, source, task, accepted_files=accepted_files)
     if current != pack:
         raise TaskGraphError("QA task pack differs from the current bound Reviewer, review revision, approvals or scope")
+    if task.get("qa_batch") or task.get("qa_batch_receipts"):
+        if handoff["review_method"]["scope_ref"] != task["qa_scope_ref"]:
+            raise TaskGraphError("batch review differs from the complete PM-frozen scope")
     if task.get("task_revision") is not None and task.get("revision_ack", {}).get("delivery_source") != proof["task_pack"]["path"]:
         raise TaskGraphError("current QA revision requires acknowledgment of the exact delivered task pack")
     payload = _payload(source)
@@ -137,6 +140,39 @@ def _check_delivery(root, original, source, task, pack, handoff, proof, *, accep
     return scope
 
 
+def verify_batch_publication(root, original, previous, prior, task, after_sha):
+    """持原件锁复核新批次，阻止复制报告、直接写 PASS 或把前批范围替换成新一轮。"""
+    from lib.harness.dispatch.writer_to_qa import verify_batch_writers
+
+    before = prior.get("qa_batch_receipts", [])
+    after = task.get("qa_batch_receipts", [])
+    if before == after:
+        if before and task.get("request_receipt") and not prior.get("request_receipt"):
+            pm = before[-1]["identity"]["pm_id"]
+            verify_batch_writers(root, original, pm, prior, prior["qa_scope_ref"],
+                                 foundation.request_writers(previous, prior))
+        return
+    if not after or after[:-1] != before or not prior.get("qa_batch") or task["state"] != "DECLARED":
+        raise TaskGraphError("batch receipts must append one current independent result")
+    receipt = after[-1]
+    identity = receipt["identity"]
+    pm_id = identity["pm_id"]
+    target = {"request_id": prior["request_id"], "task_id": prior["id"], "record": str(original)}
+    if identity != _identity(root, pm_id, target, prior, "batch") or prior["qa_batch"] != receipt["checkpoint"]:
+        raise TaskGraphError("batch requires the original Reviewer and checkpoint")
+    seal = _read_seal(task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json", identity)
+    proof = {key: receipt[key] for key in foundation.SHA_FIELDS}
+    if (seal["verdict"] != "PASS" or seal["proof"] != proof or seal["published_sha256"] != after_sha
+            or seal["previous_sha256"] != records.digest(records.read_record(original, root=root))):
+        raise TaskGraphError("batch PASS requires this registered native QA settlement")
+    pack, handoff = _evidence(proof, root, original)
+    scope = _check_delivery(root, original, previous, prior, pack, handoff, proof)
+    if handoff["audit_result"] != "PASS" or scope != receipt["scope_fingerprint"] or scope != seal["scope_fingerprint"]:
+        raise TaskGraphError("batch evidence changed during acceptance")
+    foundation._check_project_reading(root, pack, handoff)
+    verify_batch_writers(root, original, pm_id, prior, prior["qa_scope_ref"], batches.reviewed_writers(previous, prior))
+
+
 def _read_native(root, pm_id, index, data, target, snap, task, host, handoff, proof, codex_rollout, agy_inbox):
     expected = {"verdict": handoff["audit_result"], "sha256": proof["handoff"]["sha256"]}
     if host == "codex":
@@ -150,6 +186,9 @@ def _read_native(root, pm_id, index, data, target, snap, task, host, handoff, pr
 
 
 def _review_stage(task):
+    if task.get("qa_batch") or (task["state"] == "DECLARED" and task.get("qa_batch_receipts")
+                                and "qa_scope_ref" not in task):
+        return "batch"
     if task["state"] == "DECLARED" and task.get("foundation_receipt"):
         return "foundation"
     return "foundation" if task.get("foundation_task_id") and not task.get("foundation_receipt") else "request"
@@ -157,7 +196,7 @@ def _review_stage(task):
 
 def _operation(task, stage, verdict, proof):
     if verdict == "PASS":
-        operation = {"accept_foundation" if stage == "foundation" else "accept_request": proof}
+        operation = {"accept_" + stage: proof}
     elif foundation.is_light_reviewer(task):
         operation = {"record_qa_fail": proof}
     else:
@@ -171,6 +210,10 @@ def _operation(task, stage, verdict, proof):
 def _current_receipt(root, original, source, task, seal, pack):
     proof, stage, verdict = seal["proof"], seal["identity"]["stage"], seal["verdict"]
     if verdict == "PASS":
+        if stage == "batch":
+            receipt = task["qa_batch_receipts"][-1]
+            return (task["state"] == "DECLARED" and receipt["identity"] == seal["identity"]
+                    and batches.current(source, task, receipt, root=root, record_path=original))
         if stage == "foundation":
             receipt = task.get("foundation_receipt")
             valid = task["state"] == "DECLARED" and foundation.valid_receipt(source, task, root=root)
@@ -342,8 +385,13 @@ def _persist_result(root, original, snap, task, index, identity, proof, pack, ha
         full_failure = {"identity": identity, "proof": proof, "native": native_proof,
                         "scope_fingerprint": scope, "previous_sha256": expected}
     operation = _operation(task, stage, verdict, proof)
+    if stage == "batch" and verdict == "PASS":
+        operation["accept_batch"] = {**proof, "identity": identity, "checkpoint": task["qa_batch"],
+                                     "scope_fingerprint": scope}
     seal = {"identity": identity, "proof": proof, "native": native_proof, "verdict": verdict,
             "scope_fingerprint": scope, "previous_sha256": expected, "full_fail_receipt": full_failure}
+    if verdict == "PASS" and stage == "batch":
+        seal["native_sha256"] = foundation._json_digest(native_proof)
     if (verdict == "PASS" and stage == "request" and foundation.is_full_reviewer(task)
             and task["request_id"] not in snap.source.get("worktree_integrations", {})):
         from lib.harness.qa.acceptance_snapshot import frozen_standards
@@ -419,6 +467,9 @@ def preserve_full_failures(root, original, before, after):
     proof = entry["proof"]
     pack, handoff = _evidence(proof, root, original)
     scope = _check_delivery(root, original, before, old, pack, handoff, proof)
+    if old.get("qa_batch") or old.get("qa_batch_receipts"):
+        from lib.harness.dispatch.writer_to_qa import verify_batch_writers
+        verify_batch_writers(root, original, pm_id, old, old["qa_scope_ref"], batches.reviewed_writers(before, old))
     pack_fingerprint = foundation._json_digest(pack)
     if (handoff["audit_result"] != "FAIL" or new["state"] != "FAILED" or new.get("qa_result_scope") != scope
             or new.get("qa_review_revision") != entry["review_revision_after"]
@@ -566,6 +617,8 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                 except DeliveryError as exc:
                     # 原 PM 在签收后遇到相同输入或原件问题时，沿用签收的脱敏恢复建议。
                     return {**result, **exc.diagnostic()}
+                if delivered is None and host in {"codex", "claude"} and (stage == "batch" or task.get("qa_batch_receipts")):
+                    raise TaskGraphError("batch review requires the original Reviewer's signed delivery")
                 if delivered is not None:
                     if task_pack is not None and task_pack != delivered:
                         raise TaskGraphError("QA requires the exact task-read delivery")
@@ -576,7 +629,8 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                 accepted_files = {}
                 scope = _check_delivery(root, original, snap.source, task, pack, receipt, supplied,
                                         accepted_files=accepted_files)
-                if pack.get("qa_checkpoint", {}).get("kind", "request") != stage:
+                delivered_stage = task["qa_batch"]["kind"] if "qa_batch" in task else stage
+                if pack.get("qa_checkpoint", {}).get("kind", "request") != delivered_stage:
                     raise TaskGraphError("the current QA checkpoint changed; recheck the bound Reviewer task pack")
                 native_proof = _read_native(root, pm_id, index, data, target, snap, task, host, receipt, supplied,
                                            codex_rollout, agy_inbox)
@@ -602,6 +656,9 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                     result["next_action"] = "review_qa_failure"
             elif stage == "foundation":
                 return {**result, "next_action": "continue_foundation"}
+            elif stage == "batch":
+                return {**result, "writer_ids": pack["qa_checkpoint"]["writer_ids"],
+                        "next_action": "continue_request_review"}
         except NativeResultPending as exc:
             return {**result, "status": "waiting", "reason": str(exc), "next_action": "await_current_qa_evidence"}
         except SETTLEMENT_ERRORS as exc:

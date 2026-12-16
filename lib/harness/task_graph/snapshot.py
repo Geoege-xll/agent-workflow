@@ -52,6 +52,7 @@ PLAN_ONLY_FIELDS = task_intent.RECORD_FIELDS | {
     "controlled_document_access",
     "standards_exceptions", "additional_business_confirmation", "visual_approval",
     "foundation_task_id", "foundation_receipt", "request_receipt", "qa_review_revision", "qa_projection",
+    "qa_batch", "qa_batch_receipts",
     "qa_scope_ref", "qa_scope_fingerprint", "qa_projection_baselines", "solution_decisions", "solution_consultation",
 }
 

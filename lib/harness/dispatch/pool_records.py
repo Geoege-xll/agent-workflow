@@ -400,6 +400,7 @@ def _record_receipt_sources(payload: dict):
     yields = [receipt for receipt in payload.get("native_closeout", {}).values()]
     for task in [payload["task"]] if "task" in payload else payload.get("tasks", []):
         yields.extend(task[field] for field in ("request_receipt", "foundation_receipt", "qa_failure_receipt") if field in task)
+        yields.extend(task.get("qa_batch_receipts", ()))
         for item in task.get("acceptance_evidence", []):
             if (task.get("task_type") == "writer" and task.get("state") == "BUILD_VERIFIED"
                     and isinstance(item, str) and item.startswith(BUILD_VERIFICATION_PREFIX)):

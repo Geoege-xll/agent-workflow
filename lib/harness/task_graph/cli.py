@@ -245,11 +245,13 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
     request_qa = False
     if task["task_type"] == "qa":
         from lib.harness.qa.foundation import (checkpoint, fingerprint, is_ordinary_reviewer, request_fingerprints,
-                                       request_writers, review_supplements, verify_frozen_scope)
+                                       review_supplements, verify_frozen_scope)
         ordinary_qa = is_ordinary_reviewer(task)
         if ordinary_qa:
-            relevant = request_writers(payload, task, builtin_catalog=builtin_catalog)
-            result["qa_checkpoint"] = {"kind": "request", "writer_ids": [item["id"] for item in relevant]}
+            from lib.harness.qa.batches import reviewed_writers
+            relevant = reviewed_writers(payload, task, builtin_catalog=builtin_catalog)
+            result["qa_checkpoint"] = {"kind": task.get("qa_batch", {}).get("kind", "request"),
+                                       "writer_ids": [item["id"] for item in relevant]}
             # 反向依赖和运行锁只服务权威图调度；其他请求新增下游不应使同一审查失效。
             result["task"]["blocks"] = []
             result["task"]["semantic_locks"] = []
@@ -261,7 +263,7 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
                 scope_fingerprint = fingerprint(payload, task, root=root)
                 result["qa_checkpoint_fingerprint"] = scope_fingerprint
             relevant = [item for item in payload["tasks"] if item["id"] in selected["writer_ids"]]
-        request_qa = result["qa_checkpoint"]["kind"] == "request"
+        request_qa = result["qa_checkpoint"]["kind"] in {"request", "batch"}
         if request_qa and not ordinary_qa and "qa_scope_ref" not in task and task["request_id"] not in payload.get("worktree_integrations", {}):
             # 分阶段请求可没有普通 QA 的冻结差异。只在实际单仓存在提交时把该
             # Git 对象写入最终独立包，以便后来核对 Writer 范围外的 PM 文档前像。
@@ -504,7 +506,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             raise TaskGraphError("qa_document_base requires a final Foundation QA pack and Git commit")
         if foundation or ordinary and ("qa_checkpoint" in payload or "qa_checkpoint_fingerprint" in payload):
             if (not isinstance(checkpoint, dict) or set(checkpoint) != {"kind", "writer_ids"}
-                    or checkpoint.get("kind") not in (("foundation", "request") if foundation else ("request",))
+                    or checkpoint.get("kind") not in (("foundation", "request") if foundation else ("request", "batch"))
                     or not isinstance(checkpoint.get("writer_ids"), list)
                     or any(not isinstance(item, str) or not item for item in checkpoint["writer_ids"])
                     or checkpoint["writer_ids"] != sorted(set(checkpoint["writer_ids"]))
@@ -637,7 +639,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
     # 分支各自验证成功不等于组合正确；只有 worktree 分支额外检查集成证据。
     from lib.harness.qa.foundation import checkpoint
     qa = next((task for task in snapshot["tasks"] if task["task_type"] == "qa"
-               and task["request_id"] == request_id and task.get("foundation_task_id")), None)
+               and task["request_id"] == request_id and (task.get("foundation_task_id") or task.get("qa_batch"))), None)
     if qa:
         ids = set(checkpoint(snapshot, qa, root=root)["writer_ids"])
         ready = qa_ready(tasks, request_id, writer_ids=ids)
@@ -849,6 +851,11 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         for task in ([payload["task"]] if "task" in payload else payload["tasks"]):
             operation = patch["tasks"].get(task["id"])
             if isinstance(operation, dict):
+                if "accept_batch" in operation or (task.get("qa_batch_receipts") and "accept_request" in operation):
+                    raise TaskGraphError("batch review requires the original native QA settlement")
+                freeze = operation.get("freeze_qa_scope")
+                if isinstance(freeze, dict) and ("batch_writer_ids" in freeze or task.get("qa_batch_receipts")):
+                    raise TaskGraphError("batch scope requires writer-to-qa and the exact current diff")
                 policy.guard_public_update(task, operation)
     if "task" in payload:
         if payload["task"].get("workflow_level") != "Light":

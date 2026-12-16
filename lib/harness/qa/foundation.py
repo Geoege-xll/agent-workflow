@@ -33,7 +33,7 @@ def project_qa_read_only(task: dict) -> None:
     # 投影，防止失效后保留的原 QA 证据在兄弟候选检查时被看成错误的只读输入。
     for field in ("foundation_task_id", "foundation_receipt", "request_receipt", "qa_projection",
                   "qa_projection_baselines", "qa_review_revision", "qa_scope_ref", "qa_scope_fingerprint",
-                  "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"):
+                  "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt", "qa_batch", "qa_batch_receipts"):
         task.pop(field, None)
 
 
@@ -55,6 +55,9 @@ def validate_contract(payload: dict, *, handoff: bool = False) -> None:
     indexed = {task["id"]: task for task in payload["tasks"]}
     for qa in indexed.values():
         light = is_light_reviewer(qa)
+        if "qa_batch" in qa or "qa_batch_receipts" in qa:
+            from lib.harness.qa import batches
+            batches.validate(payload, qa, handoff)
         if "qa_failure_receipt" in qa:
             failure = qa["qa_failure_receipt"]
             if not light or not isinstance(failure, dict) or set(failure) != SHA_FIELDS:
@@ -200,9 +203,15 @@ def request_inputs(payload: dict, qa: dict, writers: list[dict]) -> dict:
     # 保留 task_revision、revision_source、实际合同和方案/批准，避免接受旧范围。
     reviewer_metadata = CLAIM_FIELDS | {
         "state", "agent_ref", "agent_retired", "blocks", "semantic_locks", "handoff_assessment",
-        "request_receipt", "qa_review_revision", "qa_scope_fingerprint", "qa_projection",
+        "request_receipt", "qa_review_revision", "qa_scope_fingerprint", "qa_projection", "qa_batch", "qa_batch_receipts",
         "revision_ack", "revision_result", "qa_result_scope", "qa_failed_pack_fingerprint"}
     reviewer = {key: value for key, value in qa.items() if key not in reviewer_metadata}
+    if qa.get("qa_batch", {}).get("kind") == "batch":
+        # 只将真实上游的只读交付和证据合同加入批次，不让同请求无关任务改变签收包。
+        dependencies = set().union(*(closure(payload, item["id"]) for item in writers))
+        reviewer["batch_dependencies"] = [
+            {k: v for k, v in item.items() if k not in CLAIM_FIELDS | {"blocks", "agent_retired"}}
+            for item in payload["tasks"] if item["id"] in dependencies and item["task_type"] != "writer"]
     return {"writers": contracts, "reviewer": reviewer,
             "integration": payload.get("worktree_integrations", {}).get(qa["request_id"])}
 
@@ -658,9 +667,11 @@ def valid_receipt(payload: dict, qa: dict, *, root: Path | None = None) -> bool:
 
 
 def checkpoint(payload: dict, qa: dict, *, root: Path | None = None) -> dict:
-    """只从当前权威图推导两种固定审查范围，调用者不能自报或缩小 writer IDs。"""
+    """从权威图取本轮检查点。追加前已送达的完整包在调度层也只能作为中间批次。"""
     from lib.harness.task_graph.model import request_closure
     from lib.harness.task_graph.snapshot import decode_tasks
+    if "qa_batch" in qa:
+        return {"kind": "batch", "writer_ids": qa["qa_batch"]["writer_ids"]}
     foundation = qa.get("foundation_task_id")
     stage = bool(foundation and not valid_receipt(payload, qa, root=root))
     ids = closure(payload, foundation) if stage else request_closure(decode_tasks(payload), qa["request_id"])
@@ -907,6 +918,10 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     if qa["request_id"] in payload.get("worktree_integrations", {}):
         _validate_integration(payload, qa, handoff, root=root)
     changed_paths = _frozen_scope_paths(handoff["review_method"]["scope_ref"])
+    if (qa.get("qa_batch") or qa.get("qa_batch_receipts")) and "affected_outcome" not in value:
+        # 原文件归属仍需下方核对；先排除拿同包自造的 FAIL 改派其他作者。
+        from lib.harness.dispatch.qa_settlement import verify_outcome_failure
+        verify_outcome_failure(payload, qa, value, root, record_path)
     if "affected_outcome" in value:
         from lib.harness.dispatch import qa_settlement
 
@@ -1035,6 +1050,7 @@ def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | N
                 "scope_fingerprint": scope, "agent_ref": copy.deepcopy(qa["agent_ref"])}}
     ordinary = is_ordinary_reviewer(qa)
     if (qa.get("task_type") != "qa" or qa.get("workflow_level") != "Full"
+            or "qa_batch" in qa
             or kind == "foundation" and ordinary or not qa.get("agent_ref")
             or qa.get("state") not in {"QA", "RUNNING"} or qa.get("agent_retired")):
         raise TaskGraphError("checkpoint acceptance requires the active original Full Reviewer")
@@ -1204,6 +1220,9 @@ def validate_publication(target: Path, before: bytes | None, after: bytes, *, ro
     for task in current_tasks:
         request = task.get("request_receipt")
         previous_task = old.get(task["id"], {})
+        if "qa_batch_receipts" in task or "qa_batch_receipts" in previous_task:
+            from lib.harness.dispatch.qa_settlement import verify_batch_publication
+            verify_batch_publication(root, target, previous, previous_task, task, records.digest(after))
         light = is_light_reviewer(task)
         if light and task.get("qa_scope_ref") and any(task.get(field) != previous_task.get(field)
                                                     for field in FROZEN_SCOPE_FIELDS):

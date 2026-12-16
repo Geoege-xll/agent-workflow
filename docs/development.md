@@ -185,6 +185,8 @@ Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使�
 
 ### Codex Writer 执行名额
 
+Codex 原 PM 调用 `recover`、`prepare-writer`、`claim` 等入口时，Harness 会复核原签收和最新宿主回合。只读查询不修改占用。Claude Code 目前保留原有恢复流程。原 PM 调用未过滤的 `list_agents` 取得完整观察后再执行恢复。读取 `recover` 的 `execution_recovery` 时，先区分有验证回执的交付、需要原实例续办的异常和未签收的终态，再按返回的动作与必要参数处理。已归还名额的任务仍持有文件和语义锁。正常交付继续核实回执。发生工具错误时，应核对原实例及权限，重新准入后续办。未签收的终态需要影响审查和正式核销。单独的中断事件或列表中未列出实例都不能证明执行已经结束。
+
 `active` 表示任务仍持有资源，`execution_active` 表示准入时仍计入执行名额。两者都不能证明宿主正在运行。若名额已满，原 PM 先在最新回合结束后调用不带筛选的 `list_agents`，核对原实例及其最终回复。对 `RUNNING`、`delivery_status=read` 且尚待验收的 Writer，按原领取的定位和当前原件 SHA 调用 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)。启动不明、未签收或终态证据过期时保留占用。
 
 `execution_released` 保持 `active=true`、`execution_active=false`。原 PM 可直接验收已有交付。若六个名额中四个已归还，按最新宿主余量重新查询 `view` 后，最多可派四个无冲突任务。原任务的路径和语义锁继续有效。
@@ -203,6 +205,14 @@ Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使�
 
 独立 QA 可用 [证据检查入口](../lib/delivery/qa_handoff_cli.py) 的 `check-verification --writer-evidence --summary` 取得各项原始验证引用与复用判断。核实实际命令、日志及覆盖面。没有声明的依赖必须另行核实。输入或环境改变、日志缺失时，查清影响并只安排相关补测。此前成功的记录不能代替当前范围的独立判断。
 
+### 普通 Full 请求的分批独立验收
+
+在 `host-event writer` 或 `resume-view` 的检查点看到 `provide_exact_batch_scope` 时，核对 `batch_candidates` 中的 Writer、依赖和已有批次。选取已经交付且可以单独核验的功能组，按该组实际修改提供范围证据。对 `writer-to-qa` 使用原有的 `--scope` 和 `--scope-sha256`，在范围文件中加入 `batch_writer_ids`。例如先审商品模块时，可将它设为 `["catalog"]`。范围还要覆盖依赖闭包中实际参与交付的 Writer，保留原 `scope_ref.repositories` 和适用的 `diffs`。不得混入其他请求的任务、未验证的交付或与本批无关的文件。
+
+普通 Full 的分批入口适用于没有 Foundation 阶段和隔离集成工作树的任务图。第一批按现有流程领取并绑定唯一独立 QA。QA 核实当前任务包和范围，完成正式交接后由原 PM 用 `settle-qa-result` 核验。批次通过后，QA 回到 `DECLARED`，保留同一实例。下一批或最终审查重新冻结范围后，核准原 Reviewer 继续并刷新交接。查看 `qa_checkpoints` 的 `batch_reviews`，仅使用仍然有效的结果。若返回 `recheck_required`，先确认具体变化及需复验的范围。失败沿用原开发者返工、原 Reviewer 复验的处理方式。
+
+在审期间追加工作仍经 `replan` 预检、提交并以新摘要登记，独立追加不扩大原来的签收范围。若原包按完整请求冻结，新增独立工作后原包仍可显示 `kind: request`，该次回执按 `stage: batch` 结算。最终验收使用全量范围，省略 `batch_writer_ids`，检查全部有效交付、跨模块影响和集成证据。只有本请求当前正式验收通过才能结算交付。
+
 ### 实施交付与独立验收
 
 恢复 Full 请求时，按 `resume-view` 中的任务逐项核对。未绑定的先查原调用，已绑定未签收的按[首次交付](#原生绑定与首次交付)处理。对已交付的 Writer，先核对宿主终态、当前任务包和验证原件，再用 `writer-to-qa` 登记。缺少可信终态时保留占用。Stop 提示只指向待办，不会代派、结算或释放实例。
@@ -217,7 +227,7 @@ Codex 的 Full 请求确实无法继续时，原 PM 将当前 `qa_checkpoints` �
 - 无文件改动时，`--outcome no_change --reason '具体理由'` 需要实测现有行为。已授权的配置或数据操作使用 `--outcome operation`，最后一条成功检查的合并输出须为单个脱敏 JSON 对象，`before`、`after` 和 `result` 都是非空字符串，前后状态须不同。两类结果都须保持签发时的文件基线并提交真实验证原件，不能用空清单交付代码。
 - 区分工具退出码和检查的 `status`、`exit_code`。命令不匹配时核对签收包的原文，范围过期时核对授权和输入。失败或超时保留原日志，不能凭工具退出 0 或存在回执判定通过。若操作结果不明，先核对实际状态，避免重复写入。
 
-Full 请求的 Writer 验证齐备后，核对本请求实际差量并提交 QA 范围。混合交付由同一位独立 QA 核对代码差量与 `writer_outcomes` 中的原始证据。已派发的回到原 Reviewer 核对收件，失败由原职责实例返工、原 Reviewer 复核。用 `settle-qa-result` 核实本请求的正式回执。PM 自测、其他请求的 PASS 或图上已声明 QA 都不能代替本次验收。
+普通 Full 请求进入最终验收时，先确认所有有效 Writer 的验证已齐备，再核对本请求实际差量并提交 QA 范围。混合交付由同一位独立 QA 核对代码差量与 `writer_outcomes` 中的原始证据。已派发的回到原 Reviewer 核对收件，失败由原职责实例返工、原 Reviewer 复核。用 `settle-qa-result` 核实本请求的正式回执。PM 自测、其他请求的 PASS 或图上已声明 QA 都不能代替本次验收。
 
 若受审操作的 `reviewed_paths` 为空，QA 单列阻断发现，用 `evidence_refs` 唯一指向本轮冻结的 `verification` 或 `runs` 原件，例如 `verification-run:<run.path>@<run.sha256>`。文件缺陷另列。原 PM 核实正式 FAIL 后用从 0 起算的 `finding_index` 和该项的 `affected_outcome`（原 `task_id` 与完整 `verification` 引用）返工，不填 `affected_path` 或 `rule_id`，也不重复执行操作。
 

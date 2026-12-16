@@ -1401,6 +1401,18 @@ def resume_view(root: Path, pm_id: str, *, request_id: str | None = None,
                         concise=concise)
 
 
+def _execution_step(row, root, pm_id, executions, *, native, after_reclaim=False):
+    row["execution_active"] = True
+    row.update(executions.get((row["record"], row["task_id"]), {}))
+    if not row["execution_active"]:
+        row.pop("release_entry", None)
+        # 正式返工只有旧版验收封存，尚不能换发或签收新版。
+        marked = row.get("delivery_status") == "read" and row.get("writer_verification_sha256")
+        row.update(phase="execution_released", next_action="verify_original_writer_result" if marked else "resume_execution")
+    if native:
+        row.update(execution_slots.recovery_step(root, pm_id, row, after_reclaim=after_reclaim))
+
+
 def _resume_steps(result, root, pm_id, executions, *, native, concise):
     # 原生终态检查在池锁和原件锁外执行。Stop 只核验检查点，不触发额外的日志遍历。
     flights = {}
@@ -1409,15 +1421,7 @@ def _resume_steps(result, root, pm_id, executions, *, native, concise):
         flights[key] = row
         if not row.get("active"):
             continue
-        row["execution_active"] = True
-        row.update(executions.get(key, {}))
-        if not row["execution_active"]:
-            row.pop("release_entry", None)
-            # 正式返工只有旧版验收封存，尚不能换发或签收新版。
-            action = "verify_original_writer_result" if row.get("delivery_status") == "read" else "resume_execution"
-            row.update(phase="execution_released", next_action=action)
-        elif native:
-            row.update(execution_slots.recovery_step(root, pm_id, row))
+        _execution_step(row, root, pm_id, executions, native=native)
 
     for checkpoint in result["qa_checkpoints"]:
         for writer in checkpoint["writers"]:
@@ -3058,7 +3062,7 @@ def _selected_task(snapshot: Snapshot, target: dict) -> dict:
 
 def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacity: dict | None) -> dict:
     observations = execution_slots.inspect_releases(root, pm_id)
-    with _index(root, pm_id, create=False) as (index, data):
+    with _index(root, pm_id, create=False, shared=True) as (index, data):
         entries = data["records"]
         if path:
             path = _required_name(entries, path)
@@ -3121,11 +3125,17 @@ def _matches_claim(root: Path, pm_id: str, task: dict, receipt: dict) -> bool:
     return True
 
 
-def recover(root: Path, pm_id: str) -> dict:
+def recover(root: Path, pm_id: str, *, installed=None) -> dict:
     """Refresh the observations of originals registered in the durable PM slot."""
     resource_ledger.reconcile(root)
+    native = execution_slots.can_reclaim(pm_id, installed)
+    observations = execution_slots.inspect_releases(root, pm_id, include_active=True) if native else {}
+    writers = []
     with _index(root, pm_id, create=False) as (file, data):
         snapshots, errors = _read_pool(root, data["records"])
+        if native:
+            execution_slots.reclaim(root, pm_id, file, data, observations, installed=installed)
+            executions = execution_slots.project(file, data, snapshots, observations)
         # 仅原 PM 显式恢复时更新已核验原件的观察。查询历史绝不写入，
         # 未知条目维持原登记边界。
         changed = False
@@ -3137,10 +3147,24 @@ def recover(root: Path, pm_id: str) -> dict:
             if entry.get("footprint") != footprint:
                 entry["footprint"] = footprint
                 changed = True
+            if native:
+                for task in snap.tasks:
+                    if task["task_type"] == "writer" and task["state"] == "RUNNING" and task.get("agent_ref"):
+                        row = {"record": snap.descriptor["path"], "request_id": task["request_id"],
+                               "task_id": task["id"], "sha256": snap.descriptor["sha256"], "active": True,
+                               "state": task["state"], "agent_ref": task["agent_ref"]}
+                        row.update(_resume_active(root, pm_id, file, entry, task, row))
+                        writers.append(row)
         if changed:
             _save(file, data)
         status = "blocked" if errors else "recovered" if file.is_file() else "absent"
-        return {"status": status, "registered_records": len(data["records"]), "errors": errors}
+        result = {"status": status, "registered_records": len(data["records"]), "errors": errors}
+    if native:
+        # 复用只读视图的动作判定，未签收的原生终态也在池锁外核对，绝不自动核销。
+        for row in writers:
+            _execution_step(row, root, pm_id, executions, native=True, after_reclaim=True)
+        result["execution_recovery"] = writers
+    return result
 
 
 def _host_release_path(index, target):
@@ -3502,7 +3526,8 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
         policy.check_pool_claim()
         resource_ledger.reconcile(root)
     codex_source = _codex_worker_source(pm_id) if command == "claim" else None
-    observations = execution_slots.inspect_releases(root, pm_id) if command == "claim" else {}
+    automatic = command == "claim" and execution_slots.can_reclaim(pm_id, policy.native_creation_host)
+    observations = execution_slots.inspect_releases(root, pm_id, include_active=automatic) if command == "claim" else {}
     with _index(root, pm_id, create=False, lock_deadline=lock_deadline) as (file, data):
         entries = data["records"]
         if not entries:
@@ -3519,6 +3544,14 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
         if command == "claim":
             entries = resource_ledger.for_admission(root, data, target)
         snapshots, errors = _read_pool(root, entries)
+        if automatic:
+            # 领取与 prepare-writer 共用准入路径。先核对调用者给出的目标及容量，
+            # 再从本池的有效占用中归还已结束的名额。新领取仍须通过完整仲裁和 CAS。
+            select_candidates((), capacity)
+            selected = next((snap for snap in snapshots if target and snap.descriptor["path"] == target["record"]), None)
+            if selected and selected.descriptor["sha256"] == dispatch._sha(expected):
+                _selected_task(selected, target)
+                execution_slots.reclaim(root, pm_id, file, data, observations, installed=policy.native_creation_host)
         executions = execution_slots.project(file, data, snapshots, observations) if command == "claim" else {}
         if errors or prepare_only:
             if command == "release":

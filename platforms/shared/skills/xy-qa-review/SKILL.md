@@ -153,7 +153,8 @@ findings within PASS or blockers within FAIL, never a third outcome. Return FAIL
 Before accepting PASS, PM validates the internal `review_method.scope_ref` and
 `standards_policy_coverage` using
 `bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/qa_handoff_cli.py validate --input <qa-handoff.json> --task-pack <current-qa-task-pack.json>`.
-Only valid PASS lets Full enter `QA PASS -> controlled-document projection -> PM commit assessment -> memory closeout -> final report`. Light performs its actually selected audit and closeout assessment.
+Review the [frozen checkpoint](references/inputs.md#ordinary-full-batches) in each delivery.
+Only final request PASS with a current receipt lets Full enter `QA PASS -> controlled-document projection -> PM commit assessment -> memory closeout -> final report`. Light performs its actually selected audit and closeout assessment.
 Keep raw records internal and stop after valid acceptance; ordinary closeout does not trigger another audit.
 
 Results use schema_version:2 and handoff_ref to bind the current QA pack's request_id, task_id, agent_alias,

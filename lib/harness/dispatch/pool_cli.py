@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     codex = sub.add_parser("codex-role-preflight", parents=[common], help="领取前比对已观察到的 Codex 角色定义")
     codex.add_argument("--role", choices=sorted(ROLE_SKILLS), required=True)
     codex.add_argument("--definition", type=Path, required=True)
-    sub.add_parser("recover", parents=[common], help="重新核对当前持久池的登记，不领取任务")
+    sub.add_parser("recover", parents=[common], help="核对当前池登记，原 Codex PM 自动归还已签收且终态确证的执行名额")
     replay = sub.add_parser("claim-receipt", parents=[common], help="取回尚未绑定的原领取回执")
     _target_args(replay)
     reg = sub.add_parser("register", parents=[common], help="登记一份原图或 Light 单包；可用最新 SHA 显式扩员")
@@ -463,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
             result = task_pool.record_intake(root, args.pm_id, _target(args), args.expect_sha256,
                                              message=args.message, disposition=args.disposition)
         elif args.command == "recover":
-            result = task_pool.recover(root, args.pm_id)
+            result = task_pool.recover(root, args.pm_id, installed=packaged_host())
         elif args.command == "claim-receipt":
             result = task_pool.claim_receipt(root, args.pm_id, _target(args))
         elif args.command == "register":

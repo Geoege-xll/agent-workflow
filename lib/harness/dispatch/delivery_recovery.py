@@ -241,7 +241,9 @@ def _observe(root, owner, args, index, claim, snap, task, delivery, launch, *, p
                                            fields["startup_acknowledgment"])
             terminal = _terminal(parents, owner, agent, creation, final, events)
             parents.check_complete(host_events._codex_parent_rollouts(owner, path))
-            return parents, {"creation": creation, "child": child, "terminal": terminal}
+            # 标记仅供恢复时选择核验成果或续办，不改变既有证明摘要，也不代表验收通过。
+            proof = {"creation": creation, "child": child, "terminal": terminal}
+            return parents, proof, native.verification_marker(final)
         except ParentAdvanced:
             if attempt == 2:
                 raise
@@ -307,7 +309,7 @@ def _settle(root, args, installed):
         if replay is not None:
             return replay
         claim, snap, task, delivery, launch = original
-    parents, proof = _observe(root, owner, args, index, claim, snap, task, delivery, launch)
+    parents, proof, _ = _observe(root, owner, args, index, claim, snap, task, delivery, launch)
     review = _impact(args, claim, proof["child"])
     evidence = {"schema_version": 1, "pm_id": args.pm_id, "original_record_sha256": expected,
                 "claim": claim, "agent_ref": ref, "delivery": delivery, **proof, "impact_review": review}
@@ -326,7 +328,7 @@ def _settle(root, args, installed):
             parents.check_complete(host_events._codex_parent_rollouts(owner, args.native_parent_log))
         except ParentAdvanced:
             # PM 本身的工具回执可能刚刚追加。复核绑定前缀和新增事件，仅接受同一组证据。
-            _, refreshed = _observe(root, owner, args, index, claim, snap, task, delivery, launch, parents=parents)
+            _, refreshed, _ = _observe(root, owner, args, index, claim, snap, task, delivery, launch, parents=parents)
             if refreshed != proof:
                 raise TaskGraphError("Codex terminal evidence changed during publication")
 

@@ -61,8 +61,9 @@ Choose role recommendations under the shared policy according to the risks and g
   `project.yaml` -> `docs.standards_root/prototype` and, when a task pack explicitly
   authorizes a durable project-level design-rule change, exact leaves under
   `docs.standards_root/DESIGN_*.md`; it never modifies production source code.
-- **`xy-qa`**: for Full implementation and Light work that actually requires independent QA, performs an independent review after every writer in the current request's
-  dependency closure reaches `BUILD_VERIFIED`; unrelated writers may continue running. QA
+- **`xy-qa`**: for Full implementation and Light work that actually requires independent QA, reviews
+  each checkpoint after its Writer closure reaches `BUILD_VERIFIED`. Independent work continues.
+  The same Reviewer checks the complete request for final acceptance. QA
   must not modify production business code or bypass the PM to direct implementers.
 
 The seven worker roles are `xy-web`, `xy-desktop`, `xy-backend`, `xy-apple`, `xy-android`,
@@ -967,8 +968,10 @@ unchanged unbound claim only for `definitely_not_created`; `unknown` retains it 
 original creation result. Never automatically retry an uncertain creation or infer native idempotence.
 
 On Codex, distinguish unsettled ownership (`active`) from execution occupancy (`execution_active`).
-When capacity blocks work, the original PM checks unfiltered `list_agents` after the latest completed
-turn. For a bound Writer whose current pack is `read` and result awaits acceptance, use
+The original Codex PM checks unfiltered `list_agents` after the latest completed turn. On
+`recover` or admission through `prepare-writer` or `claim`, Harness automatically returns the
+execution slot only after verifying that turn, binding and accepted current Writer delivery.
+Views remain read-only. For an explicit release of a verified turn use
 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution).
 It preserves `RUNNING`, the binding, paths, semantic locks and all delivery checks. The PM may
 accept existing evidence directly. Before further execution on that instance, `resume-execution`
@@ -1217,8 +1220,8 @@ This is a capacity delay, not a semantic block, and it does not change the depen
 implementation files under `owned_paths`. A `.patch` alone cannot cover those files, and structural
 checks alone cannot prove a successful build and run. On Codex and Claude Code the original PM
 uses `resume-view` and `qa_checkpoints` to locate outstanding Full handoffs. Neither a PM test nor
-a recovery observation establishes independent acceptance. `QA` means unified QA is running on the current request's
-dependency closure. When a semantic dependency is unsatisfied, a gate is unapproved, or an upstream
+a recovery observation establishes independent acceptance. `QA` means the Reviewer is checking the
+current checkpoint. When a semantic dependency is unsatisfied, a gate is unapproved, or an upstream
 task fails, the task remains blocked. An upstream failure blocks only its downstream dependents;
 independent branches continue running.
 
@@ -1243,11 +1246,20 @@ fresh host availability without subtracting those reservations twice.
 
 Every implementer in this Full loop must complete `$xy-build-verify` before delivery.
 The PM, implementers, and QA share scope and stop rules from installed `xy-build-verify/references/verification-scope.md`: choose minimum sufficient verification, justify full/repeated runs with actual evidence, and reuse valid results. Fill gaps by actual test nodes/subscenarios; negative controls or repaired failing branches do not automatically invalidate other valid coverage. Check minimum entries for mixed commands, concrete indivisibility reasons, and expected-red boundaries under that policy without adding a fixed test checklist. Use the original Task Pack's Validation, input/output contracts, and acceptance_evidence to explain three judgments: the real coverage gap filled by a new test; added coverage, concrete risk, or invalidated evidence addressed by another execution; and new localization, a testable hypothesis, or effective repair progress plus expected evidence for continued failing rework. Without progress, stop the current repeated failing path early and return it to the PM; this is not a pass and does not reset or stack existing limits. Where repository dependencies can be enumerated, the PM may include exact file inputs in the existing verification command object and compare them with the original run. Distinguish checks mandatory on every revision from acceptance coverage that can reuse a valid run. Detailed applicability remains in that policy. Production delivery retains real successful affected-target build/compile and minimum runnable evidence. After mandatory checks pass, proceed to existing QA/closeout below rather than starting another test round at each role handoff or commit.
-The PM runs `qa-ready` and
-dispatches one unified `xy-qa` only after every relevant `task_type: writer` in this request's
-`qa_scope: request` reaches `BUILD_VERIFIED`. Evidence, read-only, and QA tasks do not create a
-circular writer barrier. The sole exception is the fixed Foundation checkpoint in section 6, whose first
-barrier and exported scope cover only the Foundation dependency closure; final QA still covers all writers.
+The PM checks `qa-ready` for the current checkpoint. Only `task_type: writer` participates in
+the Writer barrier. Section 6 retains the fixed Foundation checkpoint. For ordinary Full in one
+tree, prioritize [batch review](../platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
+on `provide_exact_batch_scope`. Freeze the exact changes for the selected Writers and all their
+Writer prerequisites. Dispatch the sole independent `xy-qa` as soon as this group is eligible.
+Keep unrelated development and approved additions moving while review runs.
+
+Use the same original for independent additions. Preserve applicable requirements, solution and
+page confirmations. Resolve changed decisions before dependent work. Preserve the active review
+scope and recheck affected results when evidence, authority or dependencies change. A PASS for
+a subset, including a full scope overtaken by an addition, covers only that checkpoint. Resume
+the original Reviewer for final integration after every Writer in the current request closure
+reaches `BUILD_VERIFIED`. Require a current `request_receipt` before closeout, even if every
+group passed separately.
 QA reviews only the **current request dependency closure**, not all project work.
 For worktree requests, `qa-ready` additionally requires successful evidence on the composed candidate.
 Final local delivery separately checks all non-QA work in this request closure is complete and each

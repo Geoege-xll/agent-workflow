@@ -138,7 +138,7 @@ LIB_FILES = (
     "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/result_entry.py",
     "harness/settlement/closeout.py", "harness/settlement/batch_reporting.py",
     "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
-    "harness/qa/acceptance_snapshot.py",
+    "harness/qa/acceptance_snapshot.py", "harness/qa/batches.py",
     "harness/qa/verification_inputs.py", "harness/qa/applicable_standards.py",
     "harness/qa/acceptance.py", "harness/qa/verification_evidence.py", "harness/qa/writer_outcome.py",
     "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",

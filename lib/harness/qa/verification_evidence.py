@@ -621,6 +621,7 @@ def _matches_saved_qa_receipt(source, reviewer, expected, receipt):
     """Only an original, committed receipt can authorize historical lookups."""
     proofs = [reviewer[key] for key in ("request_receipt", "foundation_receipt", "qa_failure_receipt")
               if key in reviewer]
+    proofs.extend(reviewer.get("qa_batch_receipts", ()))
     if receipt["audit_result"] == "FAIL" and foundation.is_full_reviewer(reviewer):
         for item in qa_settlement._failure_receipts(source).values():
             identity = item["identity"]

@@ -35,11 +35,14 @@ JSON on the normal path. For a blocker or maintenance consult only the relevant 
   For [private task-read](references/dispatch.md#deliver-current-task-pack), Codex runs the returned
   `delivery_command` on that same child. Claude Code uses its fresh `delivery_credential` via private
   stdin. Keep plaintext credentials and manual pack references out of messages.
-- **Codex Writer capacity.** If slots are scarce, use `list_agents` and [check the completed turn](references/runtime-records.md#codex-writer-execution).
-  For an accepted pack awaiting delivery, `release-execution` keeps the claim and locks. Require
+- **Codex Writer capacity.** After an abnormal turn, use unfiltered `list_agents` then `recover`.
+  The original PM's recovery and admission automatically reclaim only [verified completed turns](references/runtime-records.md#codex-writer-execution)
+  with accepted delivery. Like `release-execution`, this keeps the claim and locks. Require
   `resume-execution` with current capacity before waking that Writer again.
 - **Full recovery.** In [`qa_checkpoints`](references/runtime-records.md#resume-the-current-pm-session)
-  check the current request's pending Writers and original Reviewer. Verify each native result
+  prioritize [ready groups](references/runtime-records.md#ordinary-full-batches) on `provide_exact_batch_scope`.
+  Dispatch the sole independent Reviewer promptly while unrelated work and approved additions
+  proceed. Require final integration review of the complete current request. Verify each native result
   before handoff. PM tests cannot establish independent QA PASS.
   When Codex cannot proceed, include the current `blocker_report` or `blocker_report_en` verbatim
   on its own line in the final answer. Explain the cause and next step separately. Skip an unchanged

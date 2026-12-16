@@ -19,6 +19,7 @@ If a Writer finds that another target can deliver independently through its exis
   ```
 
 - **Resume dispatch.** When adding members, use the graph SHA returned by the update to run `pool register` again in the same PM slot. Run `ready` and `qa-ready` against the same original and continue under the [claim rules](dispatch.md#continuous-intake-dispatch). Existing claims retain their reservations. If replanning would alter the original pack for an AGY task already claimed but awaiting instance binding, bind the native creation receipt first, then retry using the latest graph SHA. Independent member corrections can still proceed. For a contract change within the same instance, use `revise`, a complete new pack and `ack_revision`. Dispatch new independent responsibilities to fresh instances. If Light work materially expands, reassess its impact and move to the applicable level. Valid results and evidence from the original pack may still be cited.
+- **Add work during review.** Apply the same confirmation policy to changed scope, solution or pages. Dispatch authorized independent additions immediately under the usual gates. Preserve the frozen review. Follow [ordinary Full batches](runtime-records.md#ordinary-full-batches) when a pending request review becomes a partial result.
 - **Address a QA defect.** Identify the original Writer from the blocking items in the formal FAIL. Address every blocker within the same frozen scope before changing the task scope covered by that evidence. Submit `rework_from_qa` under the [original Writer rework rules](runtime-records.md#writer-qa-rework). The original record reopens only deliverables supported by the corresponding evidence. After the Writer re-verifies, the original Reviewer examines the new scope and reuses valid evidence for unaffected deliverables.
 
 ### Progress and worker reports
@@ -123,7 +124,9 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    result promptly. PM checks cannot replace Writer evidence or independent QA. `qa-ready` is the Full
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
-   single integrated read-only `xy-qa` Reviewer under the existing rules.
+   single integrated read-only `xy-qa` Reviewer under the existing rules. On `provide_exact_batch_scope`,
+   [send the ready group first](runtime-records.md#ordinary-full-batches). Keep the complete
+   request checkpoint mandatory for final integration.
    The Reviewer can [locate reusable runs](runtime-records.md#review-writer-evidence) by Writer
    and check, then independently inspect the current source, original logs and any missing inputs.
    New-project Foundation requests first export the graph-derived Foundation-closure checkpoint on this

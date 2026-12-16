@@ -68,7 +68,7 @@ here. They grant no authority to resume paused work, dispatch, accept or release
 
 | Checkpoint or Writer phase | Authorized next check |
 | --- | --- |
-| `writers_pending` | Inspect the listed Writers individually. Keep verified results while other work is pending. |
+| `writers_pending` | On `provide_exact_batch_scope`, [send a ready group to QA](#ordinary-full-batches) first. Otherwise inspect the listed Writers individually. |
 | `binding_pending` / `task_read_pending` | Check the original call or outstanding private delivery to the bound ID. Never launch again on uncertainty. |
 | `writer_verification_pending` | Check that Writer's actual terminal result, revision, original verification and logs before [Writer handoff](#writer-to-qa-readiness). Wait if unproven. |
 | `qa_scope_required` / `qa_dispatch_pending` | Supply the exact review scope when missing. Check `qa-ready`, admission and capacity before claiming or continuing the sole Reviewer. |
@@ -118,6 +118,17 @@ The original PM can run `pool recover --root "<project-root>" --pm-id "<host:nat
 
 In `view` and `resume-view`, `active` tracks an outstanding claim and locks. `execution_active`
 tracks execution occupancy. Neither establishes native liveness.
+
+Only the original native PM in the Codex package automatically reclaims verified execution slots
+on `recover` or admission via `prepare-writer` or `claim`. After a failed Writer turn, obtain a
+fresh unfiltered `list_agents` and run `recover` with the physical root and original PM ID.
+Inspect `execution_recovery` and refresh `resume-view` before another action. Keep unknown,
+interrupted and newer turns reserved. For an unread terminal delivery follow `review_undelivered`
+and the separate impact review. Never infer success, withdrawal or PM takeover.
+
+On `verify_original_writer_result`, check the original receipt and logs through `writer-to-qa`.
+The response digest alone cannot grant delivery. On `resume_execution`, use the returned
+`resume_args` with fresh capacity as described below. Never wake a released Writer directly.
 
 If capacity blocks independent work, the original Codex PM first runs unfiltered `list_agents`
 after the latest turn. Match the bound child's completed answer. For a `RUNNING` Writer with
@@ -430,7 +441,7 @@ and compared SHA after a lost response. A published result can be read back usin
 comparison SHA or the current original SHA, without supplying the evidence again. Completion
 alone leaves the task unchanged until the original QA operation accepts the exact receipt.
 
-The entry reuses final `accept_request`, intermediate `accept_foundation`, Light `record_qa_fail`,
+The entry reuses final `accept_request`, intermediate `accept_foundation` and `accept_batch`, Light `record_qa_fail`,
 and the Full failed-review scope and rework contract. Full records retain the exact native FAIL
 receipt alongside the task graph. A Foundation PASS restores feature eligibility and does not
 appear as a final accepted batch candidate. A final PASS discovers current accepted candidates
@@ -566,6 +577,46 @@ capacity, awaiting capacity or resources, and binding or continuing the original
 all three normal capacity flags together only with current host availability. During actual review,
 continue with the established claim, native creation, durable binding and current verified delivery.
 
+### Ordinary Full batches
+
+On Codex or Claude Code, when `writer-to-qa` or a `resume-view` checkpoint returns
+`provide_exact_batch_scope`, prioritize a ready group even while other Writers are pending.
+Choose a `batch_candidates` row. Use its `batch_writer_ids` as selectors and check the entire
+`writer_ids` closure, including transitive prerequisites. Verify current approvals, original
+Writer receipts, actual changed files and inputs. Candidates confer no authority.
+
+For an ordinary Full graph without Foundation or isolated integration, repeat
+[`writer-to-qa`](#writer-to-qa-readiness) for a verified Writer in that group with the latest
+graph SHA. Supply `--scope PATH --scope-sha256 SHA` for an operand like this, using real values:
+
+```json
+{"batch_writer_ids":["api"],"scope_ref":{"repositories":[{
+  "path":".","base_revision":"BASE","head_revision":"HEAD",
+  "diff_fingerprint":"<actual-diff-sha256>","changed_paths":["src/api.py"]
+}]}}
+```
+
+Include the same top-level `diffs` evidence for dirty baselines when needed. Reserve
+`projection_paths` for final review. Check the returned checkpoint, standards and `qa-ready`.
+On `claim_reviewer`, claim, create, bind and deliver to the sole independent Reviewer now.
+On `continue_original_reviewer`, check the existing assignment first. If a new checkpoint
+is ready, readmit the same ID with current capacity and refresh the complete delivery.
+Never replace an active scope or start a second review. Continue independent development.
+
+For authorized independent additions, [preflight and submit the replan](#preflight-a-replan-patch)
+on the original, register the new SHA and dispatch eligible Writers without waiting for QA.
+On `qa_batch_in_review`, finish that review unchanged. On a stale CAS, reread the original
+and recheck the scope before settlement. A full review frozen before an addition may still
+say `kind: request` in the signed pack. Its PASS settles only at `stage: batch`.
+
+Use [native settlement](#qa-result-settlement) for each checkpoint. A batch PASS returns QA
+to `DECLARED` and preserves its ID. Check `batch_reviews`, reuse only current `passed` evidence
+and revisit affected `recheck_required` groups. Follow bounded rework for a FAIL.
+On `batch_already_reviewed` or `continue_request_review`, refresh outstanding work. Once all
+Writers are verified, use the **complete** current scope without `batch_writer_ids` and resume
+the same Reviewer for integration. Require final `QA_PASSED` with a current `request_receipt`
+before closeout. Intermediate results never authorize final reporting through `batch-reports`.
+
 ### Full QA acceptance
 
 For ordinary Full, once Writers meet handoff conditions, the PM determines scope from each repository's actual commits, the Writer's starting baseline and the delivered diff. For a file with pre-existing uncommitted changes, distinguish this request's changes and retain readable diff evidence. Ask the original Writer for evidence first if ownership is unclear. Hashing the whole workspace or a file list cannot establish ownership. Freeze the actual repository, base/head, SHA-256 of the diff bytes and complete project-relative paths. Use `update --input GRAPH --expect-sha256 GRAPH_SHA --patch -`
@@ -581,7 +632,7 @@ with only the `freeze_qa_scope` operation and reuse the returned graph SHA for s
 For a Full topic to be updated after QA, ensure the original has a substantive `## 需求与验收` and retain its approved original for this iteration. If the PM's single-tree document is untracked or its working-copy bytes differ from the reviewed Git commit, pass both `"scope_ref"` and `"projection_paths"` in the same `freeze_qa_scope` object before exporting the Reviewer pack. Use the scope object above for the former and the actual project-relative paths to update for the latter. After QA passes, `record_qa_projection` uses `reviewed` to reference that original and its SHA-256.
 
 Start or resume the original Reviewer. Codex and Claude Code use the current
-[verified delivery](dispatch.md#deliver-current-task-pack) after binding. Ordinary Full projects
+[verified delivery](dispatch.md#deliver-current-task-pack) after binding. Final Full review projects
 `qa_checkpoint.kind: request`, the actual reviewed Writer IDs, the frozen `task.qa_scope_ref`,
 and `qa_checkpoint_fingerprint`. The Reviewer returns the complete frozen scope in
 `review_method.scope_ref`. The fingerprint incorporates the Writer contracts, build evidence, exact

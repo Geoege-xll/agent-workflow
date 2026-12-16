@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from lib.harness.dispatch import pool_storage
-from lib.harness.qa import foundation
+from lib.harness.qa import batches, foundation
 from lib.harness.task_graph import cli, records
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.request_scope import request_scopes
@@ -61,6 +61,23 @@ def _writer(snap, task, observation):
     return {**row, **_pending(task, observation(snap, task))}
 
 
+def batch_progress(root, snap, qa, *, pending):
+    """Writer 交接与恢复视图共享建议；既有验收必须按当前原件重验后才去重。"""
+    progress = {}
+    if qa.get("qa_batch_receipts") and qa["state"] != "QA_PASSED":
+        progress["batch_reviews"] = [
+            {"writer_ids": receipt["checkpoint"]["writer_ids"], "handoff": receipt["handoff"],
+             "status": "passed" if batches.current(snap.source, qa, receipt, root=root,
+                                                   record_path=Path(snap.descriptor["path"])) else "recheck_required"}
+            for receipt in qa["qa_batch_receipts"]]
+    if pending and qa.get("state") in {"DECLARED", "READY"} and not qa.get("agent_retired"):
+        choices = batches.candidates(snap.source, qa, progress.get("batch_reviews", []), root=root)
+        if choices:
+            progress["batch_candidates"] = choices
+            progress["next_action"] = "provide_exact_batch_scope"
+    return progress
+
+
 def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) -> dict | None:
     """按同一请求及其依赖闭包返回一个只读检查点，非实施请求返回 None。
 
@@ -103,6 +120,7 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
         return {**result, **_step("unresolved", "verify_registered_scope", "registered_scope")}
     if not selected:
         return {**result, **_step("reviewer_required", "verify_registered_scope", "unique_request_qa")}
+    result.update(batch_progress(root, snap, qa, pending=bool(pending)))
     row = observation(snap, qa)
     if qa["state"] == "QA_PASSED":
         # accepted 只来自批次读取器重验当前请求的独立回执。历史状态、PM 测试、
@@ -117,6 +135,8 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
     if row.get("active"):
         return {**result, **_pending(qa, row)}
     if pending:
+        if result.get("batch_candidates"):
+            return {**result, **_step("writers_pending", result["next_action"], "qa_scope_ref", "writer_verification")}
         return {**result, **_step("writers_pending", "inspect_pending_writers", "writer_verification")}
     ready = cli._execute("qa-ready", {**snap.source, "request_id": request_id}, root=root,
                          record_path=Path(snap.descriptor["path"]))
@@ -166,7 +186,7 @@ def _digest(value):
 
 def codex_pending(checkpoint):
     """保留未验收占用，只有暂停或撤回的前置任务未完成时不要求 PM 续行。"""
-    if checkpoint["phase"] == "writers_pending" and all(
+    if checkpoint["phase"] == "writers_pending" and not checkpoint.get("batch_candidates") and all(
             item["phase"] == "build_verified" or item["state"] in {"BLOCKED", "STOP_REQUESTED", "WITHDRAWN"}
             for item in checkpoint["writers"]):
         return False

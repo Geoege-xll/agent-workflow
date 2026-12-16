@@ -6,6 +6,8 @@
 
 ## 当前版本
 
+- **分批验收和追加。** Codex 和 Claude Code 的普通 Full 请求可将已自查且前置条件满足的功能先交给同一位独立 QA。其他功能和已获授权的独立追加可同时推进。沿用需求、方案及适用的原型确认，变更影响的部分需复验。最终仍须覆盖全部当前需求并通过集成验收。[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
+- **Codex 执行名额回收。** 原 PM 恢复或调度时，系统核对已签收任务的最新完成回合后自动归还执行名额，保留原绑定、文件和语义锁。未签收或状态不明时保留占用。[核对与续办](platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
 - **调度与自查。** PM 负责需求、计划、派发、进度、证据核对、文档与交付。专业角色调查、实施和自查，Full 由一名独立只读 QA 验收。仅在插件或宿主异常、正常恢复不可用且用户明确授权本次范围时，才可能[局部接手](product/WORKFLOW.md#implementation-ownership)。当前只支持可验证的 Codex 启动异常。
 - **恢复与补测。** 恢复视图按任务列出下一步，已退出请求的报告可按请求编号追溯。独立 QA 可按检查项核对原始验证，复用仍有效的结果并定位需要补查的输入和日志。
 - **独立 QA 签收。** 修复跨进程生成任务包时因字段顺序不同而拒收同一份审核任务的问题。签收后仍须由独立 QA 复核并通过验收。

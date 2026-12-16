@@ -4,6 +4,8 @@
 
 ## 载荷与职责
 
+在 Codex 和 Claude Code 的普通 Full 请求中，已完成自查且依赖就绪的功能可先交给同一位独立 QA。已获授权的独立追加可同时推进。变更影响的结果须复验，最终仍由原 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
+
 主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读 QA。Claude Code 遇到异常保留原件并按原流程恢复。
 
 插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。正式来源发布后，普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。

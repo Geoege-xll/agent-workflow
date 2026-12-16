@@ -459,7 +459,7 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
         ref = handoff["handoff_ref"]
         if (handoff["audit_result"] != "FAIL" or ref["agent_ref"] != qa["agent_ref"]
                 or ref["agent_alias"] != qa["agent_alias"] or ref["request_id"] != qa["request_id"]
-                or ref["task_id"] != qa["id"] or pack.get("qa_checkpoint", {}).get("kind") != "request"
+                or ref["task_id"] != qa["id"] or pack.get("qa_checkpoint", {}).get("kind") not in ("request", "batch")
                 or ("qa_scope_ref" in qa and handoff["review_method"]["scope_ref"] != qa["qa_scope_ref"])):
             raise TaskGraphError("standards supplement requires the same Reviewer's original request FAIL")
     contract = result["standards_contract"]
@@ -729,8 +729,18 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             if failed_pack:
                 task["qa_failed_pack_fingerprint"] = _json_digest(pack)
         if set(operations) - {"set", "append", "documents", "checkpoint", "settle", "accept_foundation", "record_qa_fail",
-                              "accept_request", "freeze_qa_scope", "record_qa_projection"}:
+                              "accept_request", "accept_batch", "freeze_qa_scope", "record_qa_projection"}:
             raise TaskGraphError(f"unsupported task update operation: {task_id}")
+        if "accept_batch" in operations:
+            if (set(operations) != {"accept_batch"} or set(patch) != {"tasks"} or len(changes) != 1
+                    or not task.get("qa_batch") or not _running(task) or not task.get("agent_ref")
+                    or task.get("agent_retired")):
+                raise TaskGraphError("batch acceptance requires the active original independent Reviewer")
+            # 仅原生结算入口提供带权限的回执。后续发布锁还须复核私有封存和原包证据。
+            task.setdefault("qa_batch_receipts", []).append(copy.deepcopy(operations["accept_batch"]))
+            for field in ("qa_batch", "qa_scope_ref", "qa_scope_fingerprint", "qa_projection_baselines"):
+                task.pop(field, None)
+            task["state"] = "DECLARED"
         acceptance = set(operations) & {"accept_foundation", "accept_request"}
         if acceptance:
             if len(acceptance) != 1 or set(operations) != acceptance or set(patch) != {"tasks"} or len(changes) != 1:
@@ -779,6 +789,19 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 task["qa_scope_fingerprint"] = fingerprint
                 continue
             task.pop("qa_projection_baselines", None)
+            if isinstance(scope_input, dict) and "batch_writer_ids" in scope_input:
+                from lib.harness.qa.batches import selection
+                if set(scope_input) != {"batch_writer_ids", "scope_ref"} or task.get("agent_retired"):
+                    raise TaskGraphError("invalid batch scope or retired Reviewer")
+                selected = selection(result, task, scope_input["batch_writer_ids"])
+                if _running(task) and selected != task.get("qa_batch"):
+                    raise TaskGraphError("cannot replace an active QA batch")
+                task["qa_batch"] = selected
+                scope_input = scope_input["scope_ref"]
+            elif "qa_batch" in task:
+                if _running(task):
+                    raise TaskGraphError("cannot replace an active QA batch")
+                task.pop("qa_batch")
             if isinstance(scope_input, dict) and set(scope_input) == {"scope_ref", "projection_paths"}:
                 from lib.harness.qa.projection import capture_baselines
                 task["qa_projection_baselines"] = capture_baselines(result, task, project_root(root),
@@ -894,8 +917,9 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
             raise TaskGraphError("capacity must be an integer >= 0")
         result["capacity"] = capacity
+    from lib.harness.qa.batches import reviewed_writers
     from lib.harness.qa.foundation import (current_request_receipt, is_full_reviewer, is_light_reviewer, request_inputs,
-                                   request_writers, valid_receipt)
+                                          valid_receipt)
     for qa in result["tasks"]:
         if is_light_reviewer(qa):
             previous = old[qa["id"]]
@@ -928,8 +952,11 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         if not is_full_reviewer(qa):
             continue
         previous_qa = old[qa["id"]]
-        before = request_inputs(payload, previous_qa, request_writers(payload, previous_qa))
-        after = request_inputs(result, qa, request_writers(result, qa))
+        if "accept_batch" in changes.get(qa["id"], {}):
+            # 保持已签收轮次直到再次冻结，便于签回后丢失响应时原样重放。
+            continue
+        before = request_inputs(payload, previous_qa, reviewed_writers(payload, previous_qa))
+        after = request_inputs(result, qa, reviewed_writers(result, qa))
         # 上一轮已通过、失败或中止后再审，即使 Writer 未改动，也拒绝迟到的上一轮结论。
         reopened = (previous_qa["state"] == "QA_PASSED" and qa["state"] != "QA_PASSED"
                     or _running(previous_qa) and not _running(qa) and qa["state"] != "QA_PASSED")

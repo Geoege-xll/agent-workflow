@@ -32,6 +32,10 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 ### 持续接单与任务池
 
+普通 Full 请求可在全部开发完成前，由同一个独立 QA 对已经就绪的功能组先行验收。[批次选择与复核](../lib/harness/qa/batches.py)按原任务依赖计算验收范围，[追加入口](../lib/harness/feedback/replan.py)保留在审范围，[验收结算](../lib/harness/dispatch/qa_settlement.py)分别处理批次和最终结果。[恢复视图](../lib/harness/dispatch/qa_checkpoint.py)标明可先验及待复验范围。跨模块集成仍需本请求的最终独立验收。
+
+[执行名额管理](../lib/harness/dispatch/execution_slots.py)在 Codex 派发和恢复时核实当前回合。已有证据能证明结束的执行可归还名额。未签收、仍在执行或终态不明时保留占用。只读查询不会修改名额或验收状态。
+
 对可能包含独立交付或共享依赖的实施请求，主会话用[任务评估 Skill](../platforms/shared/skills/xy-task-assessment/SKILL.md)核对实际消费者、写入归属及可验证结果。Full 规划将这份判断写入[任务与依赖](../platforms/shared/skills/xy-plan/SKILL.md)。[派发准入算法](../lib/harness/dispatch/admission.py)只计算已登记候选、资源冲突与等待原因；[CLI](../lib/dispatch_admission_cli.py)读取原件、投影实际文件系统身份并展示结果，领取、原生绑定和结算沿用现有任务池。宿主空位影响本次可领取的数量，工作间的依赖由交付契约决定。
 
 [任务池入口](../lib/task_pool_cli.py)按物理项目与 PM 身份定位持久登记。[登记索引](../lib/harness/dispatch/pool_index.py)管理每个 PM 槽的初始化、加锁和身份校验。[任务原件](../lib/harness/dispatch/pool_records.py)核对物理身份、摘要与快照；[持久存储](../lib/harness/dispatch/pool_storage.py)负责目录、锁与原子写入。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/harness/task_graph/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。

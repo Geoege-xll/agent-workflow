@@ -12,6 +12,10 @@ force Full planning, DAG, saved plans, duplicate approval or independent QA. Bef
 scope/risk; at handoff assess actual independent audit, documentation and memory needs. Full keeps
 its applicable planning/approval and exactly one independent request reviewer. Safety, path and
 project rules bind both levels. No local-only verification may be relabeled QA PASS.
+Ordinary Full can send ready groups to its one independent Reviewer while unrelated work continues.
+Preserve valid approvals across additions and apply the same confirmation rules to changed scope.
+Only final integrated acceptance of the current request permits closeout. Recovering a verified
+Codex execution slot preserves ownership, locks and all verification duties.
 
 The PM owns coordination and project documentation. Assign investigation, implementation,
 self-review and integration checks to the authorized native roles. Workflow instructions and Skills

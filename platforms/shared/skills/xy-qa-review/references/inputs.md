@@ -6,6 +6,16 @@ workflow_level, module, role, agent_alias, instance_policy:fresh, context_policy
 agent_ref. A new Reviewer must not inherit/copy full PM or sibling history. Full retains request-closure
 audit. Light requires no Full graph, but selected independent QA still needs current identity/evidence binding.
 
+### Ordinary Full batches
+
+Check all `qa_checkpoint.writer_ids` in the delivered scope, including prerequisites. For
+`kind: batch`, review the exact frozen diff, authority, self-reviews and original evidence.
+Keep independent additions outside this signed delivery. Return the formal result to the PM.
+When scope grows during a frozen request review even its PASS can settle only as a batch.
+Remain available for refreshed packs on the same ID. At final review verify the complete current
+closure, interactions and integration, reusing still-valid evidence and rechecking affected inputs.
+Never combine partial verdicts into final acceptance.
+
 ### New-project Foundation checkpoint
 
 A new-project Foundation request uses the same QA node and original native Reviewer twice:

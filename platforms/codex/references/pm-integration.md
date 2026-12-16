@@ -4,6 +4,10 @@ Use the current supplied instruction first. Recover registered work with `resume
 the original PM and project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only
 the relevant section for a missing rule, failure or maintenance.
 
+On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
+Send the exact eligible group to the sole independent Reviewer as soon as admission allows.
+Keep approved independent additions moving. Resume that ID for complete final integration.
+
 Business dispatch follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For an internal role, use its verified native selector to resolve preferences. Map model and reasoning_effort only when the actual schema exposes those fields. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence. The explicit maintenance branch skips business preference lookup.
 
 - Light and Full implementation activate `$xy-workflow:xy-workflow`; Light does not require Full planning or a DAG.
@@ -209,9 +213,11 @@ not report delivery acceptance or authorize another launch.
 
 ### Writer execution capacity
 
-When admission stalls, call `list_agents` without filters after the latest completion. Check
-`delivery_status=read`, original binding and the exact final answer. If the Writer is awaiting
-handoff, use [release-execution](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
+After an abnormal turn call `list_agents` without filters after the latest completion. Run
+`recover` and inspect `execution_recovery`. Original PM recovery and `prepare-writer` or `claim`
+admission automatically reclaim only a verified latest completed turn with `delivery_status=read`,
+the original binding and a matching answer. Preserve uncertain and unread reservations.
+For an explicit release use [release-execution](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
 on its original claim. `active=true` keeps ownership and semantic locks. `execution_active=false`
 allows other nonconflicting admissions within observed host limits. Accept existing evidence
 normally. Never infer thread closure or task success.

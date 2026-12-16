@@ -149,6 +149,9 @@ def correct_plan(graph, correction):
     from lib.harness.task_graph.initialize import TASK_FIELDS
 
     request, source, original, additions, changes = _correction_inputs(graph, correction)
+    if additions:
+        from lib.harness.qa.batches import preserve_review
+        preserve_review(graph, request)
 
     indexed = original.copy()
     allowed = (TASK_FIELDS - {"selected_standards"}) | {

@@ -252,7 +252,10 @@ def check_delivery(graph, task):
     # Full 交接包不带兄弟任务；实际导出及准入始终从权威图调用。
     selected = closure(graph, task["id"]) if task.get("depends_on") else {task["id"]}
     if task["task_type"] == "qa" and task.get("workflow_level") == "Full":
-        if task.get("foundation_task_id") and not task.get("foundation_receipt"):
+        if task.get("qa_batch"):
+            for key in task["qa_batch"]["writer_ids"]:
+                selected.update(closure(graph, key))
+        elif task.get("foundation_task_id") and not task.get("foundation_receipt"):
             selected.update(closure(graph, task["foundation_task_id"]))
         else:
             # 最终 QA 涵盖该请求及其跨请求前置交付。一个已撤回的证据项即便
@@ -513,7 +516,7 @@ def ordinary_operations(task, operations):
     # 否则仍在运行的实例可在同一补丁里放掉写锁。
     outcome = (state == "FAILED" or delivery_complete(task["task_type"], state)
                or state == "QA" and task["task_type"] == "writer")
-    result_operations = {"settle", "accept_foundation", "accept_request", "record_qa_fail"}
+    result_operations = {"settle", "accept_foundation", "accept_request", "accept_batch", "record_qa_fail"}
     returns_result = outcome or bool(changes.keys() & result_operations)
     # 第一次领取及确定未创建的释放仍由既有协议完成；已经绑定的实例不得借
     # RUNNING→READY 或 FAILED→RUNNING 绕过新版结果回执再进入另一轮。
@@ -539,7 +542,8 @@ def ordinary_operations(task, operations):
 
 def handoff_task(task):
     """回执属于 PM 记录。交给同一实例的完整实现合同保留修订号/来源，确认前后内容一致。"""
-    omitted = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256", "qa_result_scope", "qa_failed_pack_fingerprint", "qa_failure_receipt"}
+    omitted = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256", "qa_result_scope", "qa_failed_pack_fingerprint",
+                              "qa_failure_receipt", "qa_batch", "qa_batch_receipts"}
     if active(task) or task["state"] in PENDING:
         omitted = omitted | {"revision_ack", "revision_result"}
     result = {key: value for key, value in task.items() if key not in omitted}

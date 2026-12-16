@@ -24,6 +24,11 @@ Choose the route from what the user asked to receive in this request. Ordinary d
 
 For an `xy-uiux` assignment, state in the current task goal or acceptance which design judgments the Agent needs to make or which approved instructions it needs to execute. The task guides [design method selection for xy-uiux](../xy-workflow/references/skill-selection.md#design-method-selection-for-xy-uiux).
 
+For additions to an active Full request, identify changed decisions, affected consumers and any
+independently verifiable work. Preserve unaffected confirmations and the frozen review. Route
+approved independent additions through the [existing graph](../xy-workflow/references/implementation-and-qa.md#correct-task-splits-and-dependencies)
+while eligible groups go to the same independent Reviewer. Retain final integrated acceptance.
+
 For multiple clients or build targets, open each target's **current** build command. Trace it to the scripts that read configuration and write artifacts, and to the application entry points that consume those artifacts. Determine whether a change confined to each target can be verified independently. Assign one writer to any new shared configuration or tooling. Make it a prerequisite for a target only when the current code or agreed delivery contract requires that target to consume its output first. If two commands actually call the same producer, assign one writer to that producer and verify both consumers.
 
 ## Hand off the assessment

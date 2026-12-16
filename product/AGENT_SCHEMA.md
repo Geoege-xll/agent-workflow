@@ -166,6 +166,16 @@ qa_scope: request    # Current request dependency closure, not the entire projec
 # agent_ref: {host: codex, agent_id: <actual-native-id>}
 ```
 
+For ordinary Full without worktree integration, the optional `batch_writer_ids` in a
+`freeze_qa_scope` operand selects distinct same-request Writers. Supply `scope_ref` covering their
+complete Writer dependency closure. Harness derives `qa_batch` and exports the checkpoint as
+`qa_checkpoint: {kind: batch, writer_ids: [...]}`. The graph retains `qa_scope: request`.
+An independent addition during a frozen request review preserves that checkpoint's `kind: request`
+and original pack. Its settlement stage becomes `batch`. Only native QA settlement can append a
+verified PASS to `qa_batch_receipts` via `accept_batch`. QA returns to `DECLARED` with the same
+identity. Recheck the original proofs before reuse. Only final `accept_request` for the complete
+current closure grants `QA_PASSED`.
+
 For new-project Foundation work, the same QA node and original native Reviewer perform Foundation
 and final request checkpoints. Feature writers depend on Foundation and require its protected PASS
 receipt; they must not depend on the QA node. Exported QA packs derive top-level
@@ -485,7 +495,7 @@ the bound native agent. See the [record operations](../platforms/shared/skills/x
   handoff, [execution release](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
   keeps `active=true` and locks while `execution_active=false`. These are pool observations.
 - `BUILD_VERIFIED` records verified Writer delivery with the evidence required for its outcome.
-- `QA`: unified QA is running on the current request dependency closure. The QA barrier includes
+- `QA`: unified QA is running on the current checkpoint's dependency closure. The QA barrier includes
   only `task_type: writer`; read-only, evidence, and QA tasks cannot make it wait on itself.
 - `QA_PASSED`: only an explicit `task_type: qa` node may use it, after its current PASS handoff validates.
   Re-review/failure resets its state; stale PASS cannot override a running or failed review at delivery.
@@ -596,8 +606,8 @@ classification/clarification with on-demand auxiliary retrieval -> task graph RE
   Real-project baseline analysis, IA, and prototype verification produce automatic evidence; only
   the user may grant `visual_approved` for the exact concrete changed pages and their verified
   dependency fingerprints.
-- `xy-qa` independently audits after all relevant writers in the `qa_scope: request` current-request
-  dependency closure reach `BUILD_VERIFIED`; unrelated writers may continue. QA neither dispatches
+- `xy-qa` independently audits each checkpoint after its Writers reach `BUILD_VERIFIED`.
+  Final review covers the current request closure. Unrelated Writers may continue. QA neither dispatches
   implementers nor modifies production business code.
 - Codex enforces `max_depth: 1` and a read-only QA sandbox. Claude Code disables the `Agent` tool for
   non-dispatch roles. Antigravity static roles receive no nested-dispatch tool, and QA receives no

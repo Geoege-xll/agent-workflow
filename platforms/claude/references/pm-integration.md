@@ -4,6 +4,11 @@ Recover registered work with the SessionStart `resume-view` command under the or
 project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only the relevant section
 for missing rules, failures or maintenance. Keep the same verified package.
 
+On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
+Send the exact eligible group to the sole independent Reviewer while approved additions proceed.
+Use current armed Claude completion evidence for each settlement. Resume that ID for complete
+final integration. Automatic Codex execution release does not apply to Claude Code.
+
 For business dispatch follow the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). Use the verified plugin's actual plugin-qualified `subagent_type` as the invocation identity. Query `*` for a generic entry. Only official model aliases are accepted. For inherit, omit the override. Effort requires both an observed client version >= 2.1.292 and support in the current Agent schema. If either is missing, a configured effort explicitly blocks this dispatch. Do not change permissions or start a service.
 
 This entire managed section applies only when the current host is Claude Code.

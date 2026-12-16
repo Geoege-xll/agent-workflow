@@ -13,7 +13,7 @@ from lib.delivery.worktree_cli import common_dir, git, head, local_objects_only,
 from lib.delivery.worktree_cli import scope as integration_scope
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.continuation import active
-from lib.harness.qa import applicable_standards, foundation, verification_inputs, writer_outcome
+from lib.harness.qa import applicable_standards, batches, foundation, verification_inputs, writer_outcome
 from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
 from lib.harness.settlement.result import _evidence, _implementation_contract, _object
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions, task_intent
@@ -400,6 +400,36 @@ def _verify_scope_files(scope, writer, files):
         raise TaskGraphError("exact QA scope differs from the affected paths in this Writer's verified delivery")
 
 
+def verify_batch_writers(root, original, pm_id, qa, scope, writers):
+    """复用原 Writer 私有交付。批次及其最终验收不能只核对触发 writer-to-qa 的作者。"""
+    inventory = next(task_pool._inventories(root, pm_key=records.digest(pm_id.encode())), None)
+    if inventory is None:
+        raise TaskGraphError("batch requires the original registered PM")
+    snap = task_pool._snapshot(root, str(original), validate_ready=False)
+    if str(original) not in inventory["records"]:
+        raise TaskGraphError("batch requires the original registered record")
+    task_pool._check_binding(inventory["records"][str(original)], snap)
+    index = task_pool._project_pool(root) / inventory["pm"] / "index.json"
+    for writer in writers:
+        target = {"record": str(original), "request_id": writer["request_id"], "task_id": writer["id"]}
+        claim = task_pool._original_claim(inventory["records"], target, None, action="batch review")
+        if (writer["state"] != "BUILD_VERIFIED" or not writer.get("agent_ref")
+                or writer["agent_ref"] == qa.get("agent_ref")
+                or writer.get("claim_basis_sha256") != claim["previous_sha256"]
+                or writer.get("claim_prior_state") != claim["prior_state"]
+                or task_pool._selected_task(snap, target) != writer):
+            raise TaskGraphError("batch requires the original verified Writer and independent Reviewer")
+        if writer.get("solution_decisions") and not solutions.filter_ready(original, [writer], [writer["id"]]):
+            raise TaskGraphError("batch requires current shared solution approval")
+        identity = _delivery_identity(root, pm_id, target, writer)
+        seal = _read_seal(index, identity)
+        if seal["entry"] not in writer["acceptance_evidence"]:
+            raise TaskGraphError("batch lacks the registered Writer completion")
+        evidence = _verification(root, original, snap, writer, identity, seal["verification"],
+                                 handoff_policy(writer["agent_ref"]["host"]), replay=True)
+        _verify_scope_files(scope, writer, evidence["files"])
+
+
 def _verify_patch_baseline(location, repo, body, scratch):
     try:
         base = object_id(location, repo["base_revision"])
@@ -424,7 +454,7 @@ def _scope_operation(root, desired, planned, scratch):
     """Verify each proposed patch before passing the original freeze its unchanged operand."""
     diffs = planned.get("diffs", {})
     if (not isinstance(diffs, dict) or set(diffs) - {repo["path"] for repo in desired["repositories"]}
-            or "scope_ref" in planned and set(planned) - {"scope_ref", "diffs", "projection_paths"}):
+            or "scope_ref" in planned and set(planned) - {"scope_ref", "diffs", "projection_paths", "batch_writer_ids"}):
         raise TaskGraphError("QA scope diff evidence must identify its exact repository")
     for repo in desired["repositories"]:
         name = repo["path"]
@@ -450,6 +480,10 @@ def _scope_operation(root, desired, planned, scratch):
             compared = compare_target(candidate, {}, target, root)
             if compared["status"] != "match":
                 raise TaskGraphError(f"exact QA diff evidence is required for {name}: {compared['reason']}")
+    if "batch_writer_ids" in planned:
+        if "projection_paths" in planned:
+            raise TaskGraphError("document projection requires the final request review")
+        return {"scope_ref": desired, "batch_writer_ids": planned["batch_writer_ids"]}
     return {"scope_ref": desired, "projection_paths": planned["projection_paths"]} if "projection_paths" in planned else desired
 
 
@@ -535,7 +569,7 @@ def preflight_standards(root, pm_id, original, pack, explicit):
                                             changed_paths=_standards_paths(snap, pack, checkpoint), explicit=explicit)
 
 
-def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, handoff, ceiling, files,
+def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capacity, handoff, ceiling, files,
               observe_host_event=False):
     snap, qa, wait = _qa_task(root, entries["records"], writer_snap, writer)
     if wait:
@@ -556,10 +590,30 @@ def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, ha
         return observed({"status": "waiting", "reason": "reviewer_unavailable", "next_action": "inspect_original_reviewer"})
     if qa["state"] == "QA_PASSED" and foundation.current_request_receipt(snap.source, qa, root=root, record_path=original):
         return observed({"status": "accepted", "target": target, "next_action": "continue_existing_closeout"})
-    if not light:
+    planned, desired = None, None
+    if scope is not None:
+        planned = records.decode(_evidence(scope, records.read_record, "exact QA scope"))
+        desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
+    if isinstance(planned, dict) and "batch_writer_ids" in planned:
+        checkpoint = batches.selection(snap.source, qa, planned["batch_writer_ids"])
+        if writer["id"] not in checkpoint["writer_ids"] or original != Path(writer_snap.descriptor["path"]):
+            raise TaskGraphError("batch requires the triggering Writer in this original graph")
+        if active(qa) and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired):
+            raise TaskGraphError("cannot replace an active QA batch")
+        if not qa.get("qa_batch") and any(
+                set(checkpoint["writer_ids"]) <= set(receipt["checkpoint"]["writer_ids"])
+                and batches.current(snap.source, qa, receipt, root=root, record_path=original)
+                for receipt in reversed(qa.get("qa_batch_receipts", []))):
+            return observed({"status": "waiting", "reason": "batch_already_reviewed",
+                             "next_action": "continue_request_review"})
+    elif not light:
+        if qa.get("qa_batch") and writer["id"] not in qa["qa_batch"]["writer_ids"]:
+            return observed({"status": "waiting", "reason": "qa_batch_in_review", "next_action": "continue_original_reviewer"})
         if not cli._execute("qa-ready", {**snap.source, "request_id": qa["request_id"]}, root=root,
                             record_path=original)["qa_ready"]:
-            return observed({"status": "waiting", "reason": "writer_or_integration_barrier", "next_action": "await_current_checkpoint"})
+            from lib.harness.dispatch.qa_checkpoint import batch_progress
+            return observed({"status": "waiting", "reason": "writer_or_integration_barrier",
+                             "next_action": "await_current_checkpoint", **batch_progress(root, snap, qa, pending=True)})
         checkpoint = foundation.checkpoint(snap.source, qa, root=root)
     else:
         checkpoint = {"kind": "light", "writer_ids": [writer["id"]]}
@@ -567,10 +621,7 @@ def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, ha
                             and qa["request_id"] not in snap.source.get("worktree_integrations", {}))
     writers = [writer] if light else [item for item in snap.tasks if item["id"] in checkpoint["writer_ids"]]
     outcomes = writer_outcome.review_rows(writers)
-    planned, desired = None, None
     if scope is not None:
-        planned = records.decode(_evidence(scope, records.read_record, "exact QA scope"))
-        desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
         if checkpoint["kind"] == "foundation" or qa["request_id"] in snap.source.get("worktree_integrations", {}):
             raise TaskGraphError("current Foundation or isolated checkpoint supplies its own QA scope")
     elif outcomes and len(outcomes) == len(writers) and needs_scope and not qa.get("qa_scope_ref"):
@@ -584,7 +635,11 @@ def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, ha
         if outcomes:
             desired = {**desired, "writer_outcomes": outcomes}
         _verify_scope_files(desired, writer, files)
-        if not qa.get("qa_scope_ref"):
+        if checkpoint["kind"] == "batch" or qa.get("qa_batch_receipts"):
+            verify_batch_writers(root, original, pm_id, qa, desired, writers)
+        replacing = (isinstance(planned, dict) and "batch_writer_ids" in planned
+                     and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired))
+        if not qa.get("qa_scope_ref") or replacing:
             snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
         if qa.get("qa_scope_ref") != desired:
             raise TaskGraphError("supplied QA scope differs from the existing freeze; verify the changed scope first")
@@ -777,7 +832,7 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
                 response["writer"].update(registered=True, state=task["state"], active=active(task),
                                           sha256=snap.descriptor["sha256"], evidence=verification)
                 phase = "qa"
-            response["qa"] = _qa_phase(root, data, snap, task, scope=scope, wanted=standards,
+            response["qa"] = _qa_phase(root, pm_id, data, snap, task, scope=scope, wanted=standards,
                                        capacity=capacity, handoff=handoff, ceiling=ceiling, files=evidence["files"],
                                        observe_host_event=observe_host_event)
         except STAGE_ERRORS as exc:
