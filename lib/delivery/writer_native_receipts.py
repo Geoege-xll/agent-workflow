@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import stat
 
-from lib.harness.task_graph import records
+from lib.delivery.codex_rollout import MAX_CHILD, read_record
 from lib.harness.task_graph.model import TaskGraphError
 from lib.runtime.safe_text import open_file
 
@@ -112,18 +112,15 @@ def codex_completed_turn(path, owner, agent, workspace):
         if stream is None:
             raise NativeResultPending("Codex child rollout is unavailable")
         before = os.fstat(stream.fileno())
-        if before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) & 0o022 or before.st_size > MAX_ROLLOUT:
+        if before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) & 0o022 or before.st_size > MAX_CHILD:
             raise TaskGraphError("Codex child rollout is writable by other accounts or exceeds its read limit")
         turn, final, completion = None, None, None
-        for index, line in enumerate(iter(lambda: stream.readline(MAX_LINE + 1), b"")):
-            if len(line) > MAX_LINE:
-                raise TaskGraphError("Codex child rollout has an oversized record")
-            if not line.endswith(b"\n") or stream.tell() > before.st_size:
+        while (offset := stream.tell()) < before.st_size:
+            record = read_record(stream, before.st_size - offset, source="child")
+            if record is None:
                 raise NativeResultPending("Codex child rollout is still being written")
-            data = records.decode(line)
-            if not isinstance(data, dict):
-                raise TaskGraphError("invalid Codex child rollout record")
-            if index == 0 and not _codex_child_metadata(data, thread, owner, agent, workspace):
+            data = record.row
+            if offset == 0 and not _codex_child_metadata(data, thread, owner, agent, workspace):
                 raise TaskGraphError("Codex rollout does not match the bound child, parent and execution root")
             event = data.get("payload")
             if not isinstance(event, dict):
@@ -136,7 +133,7 @@ def codex_completed_turn(path, owner, agent, workspace):
                 elif kind == "turn_aborted":
                     turn, final, completion = None, None, None
                 elif kind == "task_complete" and isinstance(turn, str) and turn and event.get("turn_id") == turn:
-                    completion = records.digest(line) if final == event.get("last_agent_message") else None
+                    completion = record.sha256 if final == event.get("last_agent_message") else None
             elif (data.get("type") == "response_item" and kind == "message" and event.get("role") == "assistant"
                   and event.get("phase") == "final_answer"):
                 final, completion = _final_text(event), None

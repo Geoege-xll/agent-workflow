@@ -32,11 +32,13 @@ _SPEC.loader.exec_module(builder)
 
 
 def isolated_environment(root: Path) -> dict[str, str]:
-    """隔离测试配置与启动测试的真实会话，保留 HOME、CODEX_HOME 等宿主根变量。"""
+    """隔离真实用户的中央运行时，避免候选命令被路由到本机活动包。"""
     # 夹具按场景指定自己的 PM 或子线程。继承调用方的会话 ID 会使模拟领取与首签身份冲突。
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("AGENT_WORKFLOW_") and key not in {"PYTHONPATH", "CODEX_THREAD_ID"}}
-    environment.update(CLAUDE_CONFIG_DIR=str(root / "claude-config"), PYTHONDONTWRITEBYTECODE="1")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    environment.update(HOME=str(root.resolve()), CLAUDE_CONFIG_DIR=str(root / "claude-config"),
+                       PYTHONDONTWRITEBYTECODE="1")
     return environment
 
 
@@ -381,8 +383,12 @@ class PluginDeliveryTest(unittest.TestCase):
                         self.assertEqual(expected, originals[canonical])
                     projection = metadata["projections"][item["path"]]
                     self.assertEqual("codex-managed-role-bootstrap-v1", projection["transform"])
-                    self.assertEqual((root / builder.CODEX_NATIVE_CONTEXT).read_text().replace(
-                        builder.CODEX_NATIVE_ROLE_PLACEHOLDER, item["name"]), instructions)
+                    expected = (root / builder.CODEX_NATIVE_CONTEXT).read_text()
+                    for token, resource in (("__XY_RUNTIME_SHA256__", "lib/python_runtime.sh"),
+                                            ("__XY_ENTRY_SHA256__", "plugins/codex_worker.py")):
+                        expected = expected.replace(token, hashlib.sha256((root / resource).read_bytes()).hexdigest())
+                    self.assertEqual(expected.replace(builder.CODEX_NATIVE_ROLE_PLACEHOLDER, item["name"]), instructions)
+                    self.assertNotIn("```python", instructions)
                     self.assertEqual("roles/" + item["name"] + ".md", projection["source"])
                     self.assertEqual(item["sha256"], projection["projection_sha256"])
                     self.assertEqual(item["sha256"], metadata["payload_sha256"][item["path"]])
@@ -414,15 +420,14 @@ class PluginDeliveryTest(unittest.TestCase):
             return group
 
         runner = 'bash "${PLUGIN_ROOT}/lib/python_runtime.sh"'
-        observer = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -B -X utf8 '
-                    '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude')
         claude_entry = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -I -B -X utf8 '
                         '"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py"')
+        observer = claude_entry + " observe-claude"
         hooks = {
             "codex": {
                 "SessionStart": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"',
                                                matcher="^(startup|resume|clear|compact)$",
-                                               statusMessage="Loading Agent Workflow entry", additionalContextLimit=1300)],
+                                               statusMessage="Loading Agent Workflow entry", additionalContextLimit=1800)],
                 "Stop": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"',
                                        statusMessage="Checking registered result tasks", timeout=10)],
             },
@@ -663,7 +668,8 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
                 # 共享任务记录在三个包中均须可结算和复核，AGY 取证代码只随其宿主交付。
                 for relative in ("lib/harness/settlement/result.py", "lib/harness/settlement/closeout.py",
-                                 "lib/harness/dispatch/qa_checkpoint.py",
+                                 "lib/harness/dispatch/qa_checkpoint.py", "lib/harness/dispatch/execution_slots.py",
+                                 "lib/harness/qa/writer_outcome.py",
                                  "lib/harness/qa/projection.py", "lib/harness/feedback/replan.py",
                                  "lib/prototype/review_assembly.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
@@ -877,6 +883,17 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertEqual({"schema_version", "files"}, set(sources))
                 self.assertEqual(1, sources["schema_version"])
                 metadata = json.loads((root / "sources.json").read_bytes())
+                # Stop 按需导入验收快照。仅遍历清单无法发现漏装，隔离导入还要排除开发仓兜底。
+                snapshot = "lib/harness/qa/acceptance_snapshot.py"
+                self.assertEqual(metadata["source_files"][snapshot], sources["files"][snapshot])
+                probe = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                         "from lib.harness.qa import acceptance_snapshot; "
+                         "print(acceptance_snapshot.__file__)")
+                imported = subprocess.run(
+                    ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8", "-c", probe, str(root)],
+                    cwd=self.root, env=isolated_environment(self.root), capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, imported.returncode, imported.stderr)
+                self.assertEqual(root / snapshot, Path(imported.stdout.strip()))
                 for relative, expected in sources["files"].items():
                     physical = self.repository_source(relative, metadata)
                     packaged = (root / relative).read_bytes()

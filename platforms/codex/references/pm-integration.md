@@ -54,9 +54,12 @@ The generated `Codex managed role bootstrap v1` definition binds a role name to 
 claim's verified source. Use the returned `native_arguments.message` once in the creation call.
 It already requests the exact two-line reply. After first issuance, follow
 [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
-Supply the credential only on private stdin. The fixed bootstrap checks the unique original claim and package anchor
-before calling `codex-worker` for `task-read`. The named role uses its bootstrap for every delivery.
-For the native default role, supply the verified same-package helper command instead.
+Send the returned `delivery_command` unchanged on that same ID for both named roles and default.
+The installed role pins the runtime selector and entry digests. The command checks both before
+execution, selects an isolated interpreter and checks the private original claim's physical package
+and manifest before importing the packaged Harness. Keep the original host-supplied thread ID and
+pool environment. An explicitly isolated `AWF_TASK_POOL_STATE_HOME` must refer to the same private
+directory on both sides. Never construct an inline bootstrap, relay secrets or create a pipe.
 Require the complete verified pack before business work. Preserve the original package, binding
 and permissions for all revisions. Another package at the same version cannot replace that source.
 
@@ -114,7 +117,8 @@ the current run or queue the next run. Do not write an invented universal TOML k
 The [subagent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents) describes steering,
 stopping and closing; actual tool exposure still controls what PM can do. When exposed and authorized,
 `collaboration.send_message` sends to a running original ID without interrupting; native wait can yield to
-new input/results. `followup_task` may resume an idle original ID. Query `agent_continuation_cli.py` with
+new input/results. For an idle Writer check [execution admission](#writer-execution-capacity)
+before `followup_task` on its original ID. Query `agent_continuation_cli.py` with
 the appropriate intent and only capabilities verified on that current surface. `interrupt_agent` stops
 execution and must not substitute for non-interrupting steer. For direct app-server integrations,
 [`turn/steer`](https://learn.chatgpt.com/docs/app-server) requires the matching `expectedTurnId` and appends
@@ -160,8 +164,8 @@ accessing business files, running business commands or testing.
 After the creation response, repeat `host-event creation` with the same claim SHA,
 `--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and
 `--native-call-id` for that exact creation. Keep the original file and segment identity intact.
-For first delivery require exit 0, `status=bound`, matching `target` and `agent_ref`, and a fresh
-`delivery_credential`. Follow the [binding checks](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+For first delivery require exit 0, `status=bound`, matching `target` and `agent_ref`, and the complete
+`delivery_command`. Follow the [binding checks](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
 For `read_bound_task` privately resume the literal `agent_ref.agent_id`. The thread UUID identifies
 the rollout. Require current revision acknowledgement. An unmarked claim cannot be bound or released.
 
@@ -201,6 +205,64 @@ facts with `--confirm-terminal-sha256 <confirm_sha256>` to mark the original att
 The receipt identifies the real child and preserves the claim’s history. A withdrawn attempt does
 not report delivery acceptance or authorize another launch.
 
+### Writer execution capacity
+
+When admission stalls, call `list_agents` without filters after the latest completion. Check
+`delivery_status=read`, original binding and the exact final answer. If the Writer is awaiting
+handoff, use [release-execution](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
+on its original claim. `active=true` keeps ownership and semantic locks. `execution_active=false`
+allows other nonconflicting admissions within observed host limits. Accept existing evidence
+normally. Never infer thread closure or task success.
+
+For an unsettled Writer, readmit before revising or continuing. If the PM accepted the released
+Writer directly and Full QA then failed, first submit [`rework_from_qa`](../../shared/skills/xy-workflow/references/runtime-records.md#writer-qa-rework)
+at `BUILD_VERIFIED`. Recheck prerequisites and return that instance from `DECLARED` to `RUNNING`.
+
+Run `resume-execution` with the current record SHA, latest unconsumed `--execution-sha256` and
+all three fresh capacity inputs. On `execution_resumed`, `followup_task` permits ordinary
+continuation on the returned ID. For `refresh_bound_task`, run `task-refresh` first, then use
+`followup_task` to deliver the new command unchanged to that ID. Verify acceptance and record
+`task-ack` for the revision. Keep the reservation until the host starts the turn. On refusal wait.
+On lost output verify the original turn and reservation before sending anything.
+
+### Resolve an undelivered bound child
+
+Check `pool resume-view --request-id REQUEST` for the actual delivery state after a failed
+continuation. For a recoverable pre-acceptance failure with `delivery_status=issued`, retain the
+original binding. Resolve the specific runtime or access issue and retry the exact same command on
+the same instance. If the first command was lost, the original PM can retrieve it through
+`pool task-refresh --request-id REQUEST --task-id TASK --agent-id ID`. If publication itself was
+interrupted before the grant committed, recheck the original creation with its original native call.
+An unknown state keeps the reservation. A committed `read` persists even when the child loses stdout.
+Keep that delivery and verify the actual result and evidence before proceeding. Never reset it.
+
+On `qa_checkpoint_unavailable`, recheck the frozen scope, Writer evidence and approvals. On
+`delivery_projection_changed`, identify the changed inputs since issuance and follow the authorized
+revision procedure. On `original_pack_unavailable`, restore only the trusted original verified
+against its issuance digest. Never reconstruct it from the current graph. Unverified identity
+or authority still requires checking the original binding before any retry.
+
+For an abandoned first delivery still marked `issued`, review the original bound child's completed
+continuation, the actual commands and their effects. Preserve its original rollout, the parent's
+original call and subsequent native inventory. After confirming no work remains active, the original PM
+can preview withdrawal through the same packaged pool helper:
+
+```text
+settle-undelivered --root ROOT --pm-id codex:PM --record RECORD --request-id REQUEST --task-id TASK
+  --expect-sha256 CURRENT --claim-sha256 ORIGINAL --agent-id ID
+  --native-parent-log PARENT --native-call-id SPAWN --codex-rollout CHILD
+  --impact-review REVIEW --impact-sha256 SHA
+```
+
+Use the current record SHA and the original claim's `previous_sha256`. The review JSON contains
+`schema_version: 1`, `pm_id`, the exact `target` (`record`, `request_id`, `task_id`), `claim_sha256`,
+`child_sha256` covering the entire child rollout, and the PM's `impact` finding (1–2500 characters).
+The `review_ready` preview retains occupancy. Check the returned facts, then repeat the exact
+arguments with `--confirm-sha256` set to the reviewed `confirm_sha256`. Only a verified withdrawal
+(`status=withdrawn`, `outcome=bound_undelivered`, `active=false`) releases occupancy. Any intervening
+read, replacement grant, changed evidence or unresolved activity prevents this withdrawal.
+It conveys no task success or automatic redispatch authority.
+
 Run `pool recover` with the original `codex:<native-session>` to refresh registrations in its durable PM slot. Use `pool claim-receipt` with the original `record`, request ID and task ID to read its retained claim. If the current slot is missing the receipt, retain the reservation and report the missing claim evidence. Verify the actual spawn response before binding. Query `storage_path` is for byte verification. Updates and handoffs use `record` from the original receipt.
 
 <a id="codex-项目写入分工"></a>
@@ -221,7 +283,9 @@ For an implementation Writer or Reviewer, use the [shared host result entry](../
 
 For an implementation Reviewer, call [shared QA result settlement](../../shared/skills/xy-workflow/references/runtime-records.md#qa-result-settlement) with the corresponding original Review rollout as `--codex-rollout`. The verified final answer must identify the actual formal QA handoff SHA and verdict. Preserve the bound Reviewer and task occupancy while the current turn remains incomplete.
 
-On receiving a bound Worker's native completion result, the PM goes directly to the result acceptance above. Before the main-session turn ends, a trusted [Codex Stop Hook](https://learn.chatgpt.com/docs/hooks#stop) reads registrations for the same project and session. It prompts the PM to continue the turn for a current bound Codex `read_only` or `evidence` task that still occupies a slot. Trusted historical originals remain verifiable with their existing occupancy. If Stop has already continued this turn, `stop_hook_active` skips the Hook. An unreadable or untrusted original produces a diagnostic and preserves occupancy. The PM follows current user pause, withdrawal and authorization scope.
+On receiving a bound Worker's native completion result, the PM goes directly to the result acceptance above. Before the main-session turn ends, a trusted [Codex Stop Hook](https://learn.chatgpt.com/docs/hooks#stop) reads registrations for the same project and session. It prompts the PM to check pending Full work and bound `read_only` or `evidence` results separately. Use the SessionStart `resume-view` command and follow [the current checkpoint](../../shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session). Respect pauses, withdrawal and authorization. Trusted historical originals retain their existing occupancy. An unreadable or untrusted original produces a diagnostic and preserves occupancy.
+
+If blocked, include the matching `blocker_report` or `blocker_report_en` as a complete line in the final answer. Stop checks only the current PM answer for that exact line. An unchanged reported blocker stays quiet across turns and recovery. A nested Stop may observe the report but never continues the turn. The independent QA receipt and user-visible batch confirmation remain separate.
 
 When Stop is unavailable, verify completion through the same native ID and pool. Wait when permitted.
 Preserve occupancy without evidence. After settlement recheck actual capacity including open threads

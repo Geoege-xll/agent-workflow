@@ -1,6 +1,6 @@
-# xy-workflow 0.3.21
+# xy-workflow 0.3.27
 
-本包为 `xy-workflow 0.3.21`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.3.27`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
@@ -75,7 +75,7 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 
 ## 精确资源与项目引导
 
-在同一个安装版本中解析实际物理资源，保留原 helper 和明确的项目边界：
+Codex 和 Claude Code 的 PM 始终以宿主安装的固定物理根调用下列入口。激活[用户级运行时](INSTALL.md#用户级运行时)后，每次调用核对本端生效实体，恢复及追加时重新取用资源。已绑定任务继续核验原始来源和身份。保留原 helper 和明确的项目边界：
 
 ```text
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py resource product/WORKFLOW.md
@@ -107,7 +107,7 @@ Codex 包只生成 `.codex-plugin/plugin.json`。客户端官方 Hook 审阅和�
 
 宿主入口、发现、安装、真实模型响应与完整工作流收口按各自证据分层判定。历史运行范围、失败及安装记录见[原生验收记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/archive/plugin-v3-native-acceptance.md)、[远程安装记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/archive/plugin-remote-install.md)及[发行主题](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md)。每个新包从 `runtime_verified:false` 开始，不能因构建、静态验证或安装回执宣称完整原生运行通过。
 
-活动任务跨插件更新的自动资源保留协议尚未实现，更新前先收尾或交接。组件发行、插件 Git 分发与官方公开目录分别判定；本机安装不代表全局替换所有用户或业务项目。
+运行时切换保留历史实体。宿主自行替换或回收插件缓存时，仍须保护在用的原始物理包，先收尾或交接。组件发行、插件 Git 分发与官方公开目录分别判定；本机安装不代表全局替换所有用户或业务项目。
 
 ## 已采用的官方格式依据
 

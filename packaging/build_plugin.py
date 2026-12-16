@@ -29,6 +29,7 @@ from lib.skills.business_confirmation_policy import (
 from lib.skills.qa_review_policy import validate_pack_qa_review_policy
 from lib.skills.role_skills import CORE_SKILLS, IMPLEMENTER_ROLES, ROLE_SKILLS, SELECTED_SKILLS
 from lib.hosts.factory import ENTRY as HOST_ADAPTER_ENTRY, MANIFESTS
+from lib.harness.dispatch.managed_delivery import pinned_context
 from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS
 from lib.prototype.review_assembly import V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
 from product.command_identity import load_identity
@@ -120,9 +121,12 @@ LIB_FILES = (
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
     "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/continuation_cli.py",
     "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
+    "harness/dispatch/managed_delivery.py", "harness/dispatch/delivery_recovery.py",
+    "harness/dispatch/execution_slots.py",
     "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
     "harness/dispatch/qa_checkpoint.py", "harness/dispatch/qa_settlement.py",
-    "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py",
+    "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
+    "harness/dispatch/resource_ledger.py", "harness/dispatch/pool_control.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
@@ -134,8 +138,9 @@ LIB_FILES = (
     "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/result_entry.py",
     "harness/settlement/closeout.py", "harness/settlement/batch_reporting.py",
     "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
+    "harness/qa/acceptance_snapshot.py",
     "harness/qa/verification_inputs.py", "harness/qa/applicable_standards.py",
-    "harness/qa/verification_evidence.py",
+    "harness/qa/verification_evidence.py", "harness/qa/writer_outcome.py",
     "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
     "prototype/visual_authority.py",
 )
@@ -599,6 +604,10 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         copy("lib/hosts/" + name)
     for name in ("plugins/__init__.py", "plugins/source_pack.py", "plugins/project_context.py", "plugins/plugin-context.md"):
         copy(name, single_link=name == "plugins/plugin-context.md")
+    if host in ("codex", "claude"):
+        copy("plugins/runtime_store.py", single_link=True)
+    if host == "codex":
+        copy("plugins/codex_worker.py", single_link=True)
     # 第三方依赖在非发现vendor区原样装配；统一锁先拒绝缺失/额外/篡改/链接。
     # 构建消费同一批已验证字节，不执行上游脚本、不联网，也不套内部Skill envelope。
     selected_lock, selected_files = selected_snapshot(source)
@@ -730,11 +739,14 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         entries = []
         dependencies = {name: digest(result[name]) for name in
                         ("product/ROLES.yaml", "platforms/codex/WORKER_CONSTRAINTS.md", CODEX_NATIVE_CONTEXT)}
+        # 只固化启动所需的两个代码摘要，不把构建机或安装路径写进用户角色。实际来源仍由
+        # 该领取自己的私有封印决定；同版本不同物理包不可互换。
+        context = pinned_context(result[CODEX_NATIVE_CONTEXT].decode("utf-8"), source_files).encode("utf-8")
         for role in sorted(ROLE_SKILLS):
             relative = "roles/" + role + ".md"
             target = "native-agent-templates/codex/" + role + ".toml"
             description, result[target] = render_codex_native_template(
-                role, result[relative], result[CODEX_NATIVE_CONTEXT])
+                role, result[relative], context)
             entries.append({"name": role, "description": description,
                             "path": target, "sha256": digest(result[target])})
             projections[target] = {"source": relative, "transform": "codex-managed-role-bootstrap-v1",

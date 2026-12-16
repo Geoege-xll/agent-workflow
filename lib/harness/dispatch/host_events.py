@@ -12,6 +12,7 @@ import time
 import tomllib
 
 from lib.delivery import writer_native_receipts as native
+from lib.delivery.codex_rollout import MAX_CHILD, MAX_RECORD, read_record
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.admission import select_candidates
 from lib.harness.dispatch.continuation import active, validate_reference
@@ -65,7 +66,11 @@ class _ExtraStartupMessage(TaskGraphError):
                          "--settle-terminal-startup after verified completion.")
 
 
-def _native_events(path, project, *, source="parent", limit=2, stop_after=None, max_bytes=native.MAX_ROLLOUT):
+def _native_events(path, project, *, source="parent", limit=2, stop_after=None, max_bytes=None):
+    # 此入口的父日志来自 Claude，沿用原有单行和总量限制。
+    child = source == "child"
+    if max_bytes is None:
+        max_bytes = MAX_CHILD if child else native.MAX_ROLLOUT
     with open_file(path) as stream:
         if stream is None:
             raise native.NativeResultPending(f"await the original native {source} log")
@@ -81,21 +86,17 @@ def _native_events(path, project, *, source="parent", limit=2, stop_after=None, 
             remaining = max_bytes - offset
             if remaining <= 0:
                 raise TaskGraphError(f"native {source} log exceeds its read limit before completion")
-            line = stream.readline(min(native.MAX_LINE + 1, before.st_size - offset, remaining))
-            if len(line) > native.MAX_LINE:
-                raise TaskGraphError(f"native {source} log has an oversized record")
-            if not line.endswith(b"\n"):
+            record = read_record(stream, min(before.st_size - offset, remaining), source=source,
+                                 prefix=prefix, limit=MAX_RECORD if child else native.MAX_LINE, compact=child)
+            if record is None:
+                if before.st_size > max_bytes:
+                    raise TaskGraphError(f"native {source} log exceeds its read limit before completion")
                 # 父会话会继续写自己的日志；文件尾尚未完整时，只采用此前已经成对的证据。
                 if source == "child":
                     raise native.NativeResultPending("Codex startup rollout is still being written")
                 break
-            if prefix is not None:
-                prefix.update(line)
-            row = records.decode(line)
-            if not isinstance(row, dict):
-                raise TaskGraphError(f"invalid native {source} log record")
-            if (event := project(number, row)) is not None:
-                matches.append((offset, len(line), records.digest(line), event))
+            if (event := project(number, record.row)) is not None:
+                matches.append((offset, record.size, record.sha256, event))
                 if len(matches) > limit:
                     raise TaskGraphError("native creation evidence is ambiguous for this claim and call")
                 if stop_after is not None and stop_after(event):
@@ -110,24 +111,26 @@ def _native_events(path, project, *, source="parent", limit=2, stop_after=None, 
         if (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
                 before.st_size, before.st_mtime_ns, before.st_ctime_ns):
             if completed_prefix:
-                length = stream.tell()
-                reread = hashlib.sha256()
-                offset = 0
-                while length:
-                    block = os.pread(stream.fileno(), min(length, 65536), offset)
-                    if not block:
-                        raise native.NativeResultPending("Codex startup prefix changed during observation")
-                    offset += len(block)
-                    length -= len(block)
-                    reread.update(block)
-                if reread.digest() != prefix.digest():
+                if _range_digest(stream, 0, stream.tell()) != prefix.hexdigest():
                     raise native.NativeResultPending("Codex startup prefix changed during observation")
             elif source == "child":
                 raise native.NativeResultPending("Codex startup rollout changed during observation")
             for offset, length, sha, _ in matches:
-                if records.digest(os.pread(stream.fileno(), length, offset)) != sha:
+                if _range_digest(stream, offset, length) != sha:
                     raise native.NativeResultPending("native creation evidence changed during observation")
     return [(event, sha) for _, _, sha, event in matches]
+
+
+def _range_digest(stream, offset, length):
+    digest = hashlib.sha256()
+    while length:
+        block = os.pread(stream.fileno(), min(length, 65536), offset)
+        if not block:
+            return None
+        offset += len(block)
+        length -= len(block)
+        digest.update(block)
+    return digest.hexdigest()
 
 
 def _codex_event(root, owner, marker, call_id, primary, fallback, number, row):
@@ -254,6 +257,25 @@ def _record_startup_final(row, finals):
     finals[source] = identifier
 
 
+def _codex_delivery(item, path, *, followup=False):
+    suffix = f"\nTask name: {path}\nSender: /root\nPayload:\n"
+    content = item.get("content")
+    if (item.get("author") != "/root" or item.get("recipient") != path
+            or not isinstance(content, list) or len(content) < 2):
+        raise TaskGraphError("Codex startup delivery does not match the original PM and child")
+    message = content[0] == {"type": "input_text", "text": "Message Type: MESSAGE" + suffix}
+    if not message and content[0] != {"type": "input_text", "text": "Message Type: NEW_TASK" + suffix}:
+        raise TaskGraphError("Codex startup delivery does not match the original PM and child")
+    if message or followup:
+        # 续派正文不可解密比较。另在原父日志核对实际调用、接收实例、活动与空结果。
+        body = content[1]
+        if (len(content) != 2 or not isinstance(body, dict) or set(body) != {"type", "encrypted_content"}
+                or body["type"] != "encrypted_content" or not isinstance(body["encrypted_content"], str)
+                or not body["encrypted_content"].strip()):
+            raise TaskGraphError("Codex startup MESSAGE lacks its original native payload")
+    return "message" if message else "delivery"
+
+
 def _codex_startup_event(root, owner, role, path, thread, expected, number, row, *, require_ack=False, recovering=False, reviewed_terminal=False):
     if number == 0:
         if not native._codex_child_metadata(row, thread, owner, path, root):
@@ -289,22 +311,7 @@ def _codex_startup_event(root, owner, role, path, thread, expected, number, row,
                 raise TaskGraphError("Codex startup configuration must contain only a native reasoning effort")
             return ("configuration", reasoning["effort"])
         if kind == "agent_message":
-            suffix = f"\nTask name: {path}\nSender: /root\nPayload:\n"
-            content = item.get("content")
-            if (item.get("author") != "/root" or item.get("recipient") != path
-                    or not isinstance(content, list) or len(content) < 2):
-                raise TaskGraphError("Codex startup delivery does not match the original PM and child")
-            if content[0] == {"type": "input_text", "text": "Message Type: MESSAGE" + suffix}:
-                # 密文不可与父调用明文比较。核销另核对父调用、实际子线程、活动和空结果。
-                body = content[1]
-                if (len(content) != 2 or not isinstance(body, dict) or set(body) != {"type", "encrypted_content"}
-                        or body["type"] != "encrypted_content" or not isinstance(body["encrypted_content"], str)
-                        or not body["encrypted_content"].strip()):
-                    raise TaskGraphError("Codex startup MESSAGE lacks its original native payload")
-                return ("message", None)
-            if content[0] != {"type": "input_text", "text": "Message Type: NEW_TASK" + suffix}:
-                raise TaskGraphError("Codex startup delivery does not match the original PM and child")
-            return ("delivery", None)
+            return (_codex_delivery(item, path), None)
         if not reviewed_terminal and isinstance(kind, str) and kind.endswith(("_call", "_call_output")):
             raise TaskGraphError("Codex startup used a tool before binding")
         if kind == "message" and item.get("role") == "assistant":
@@ -470,7 +477,9 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
     return {**evidence, "delivery_sha256": delivery_sha, "final_sha256": final_sha, "event_sha256": completion_sha}
 
 
-_BOOTSTRAP_RESOURCES = {"workflow-sources.json", "plugins/source_pack.py", "lib/python_runtime.sh"}
+_BOOTSTRAP_RESOURCES = {
+    "workflow-sources.json", "plugins/source_pack.py", "plugins/codex_worker.py", "lib/python_runtime.sh",
+}
 
 
 def _original_named_writer_source(index, receipt, role, *, retained_anchor=None):
@@ -568,7 +577,7 @@ def _rollout_digest(path):
         if stream is None:
             raise native.NativeResultPending("Codex child segment changed during observation")
         before = os.fstat(stream.fileno())
-        if (before.st_uid != os.getuid() or before.st_mode & 0o022 or before.st_size > native.MAX_ROLLOUT):
+        if (before.st_uid != os.getuid() or before.st_mode & 0o022 or before.st_size > MAX_CHILD):
             raise TaskGraphError("Codex child segment requires a bounded original file")
         fingerprint = hashlib.sha256()
         remaining = before.st_size
@@ -994,6 +1003,10 @@ def _creation_state(root, pm_id, receipt, snap, task, reference, not_created, in
             return {**facts, "record_sha256": sha, "status": "blocked",
                              "observed_agent_ref": reference, "reason": "native_creation_conflicts_with_binding",
                              "next_action": "recheck_original_native_call"}
+        confirmation = task.get("withdrawal", {}).get("confirmation", {})
+        if task["state"] == "WITHDRAWN" and confirmation.get("outcome") == "bound_undelivered":
+            return {**facts, "record_sha256": sha, "status": "withdrawn", "outcome": "bound_undelivered",
+                    "evidence_sha256": confirmation["evidence_sha256"], "next_action": "inspect_original"}
         return {**facts, "record_sha256": sha, "status": "bound", "sha256": sha,
                          "next_action": "read_bound_task"}
     if not task_pool._matches_claim(root, pm_id, task, receipt):
@@ -1221,6 +1234,12 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         marker = _dispatch_marker(root, pm_id, receipt, task)
         role = task["role"]
         preparation = task_pool.read_writer_preparation(index, receipt)
+        original_package = PACKAGE
+        if host in {"codex", "claude"} and packaged_host() is not None:
+            from lib.harness.dispatch.task_delivery import claim_source
+
+            # 发布绑定前按本次领取留存的原包复查角色。不可先写入绑定再发现无法签发。
+            original_package = Path(claim_source(index, target, receipt, task, host)["source_root"])
         codex_fields = {}
         if host == "codex":
             arguments = (preparation["launch"].get("native_arguments") if preparation is not None
@@ -1241,8 +1260,8 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         if preparation is not None:
             # prepare-writer 的首绑还核对该原领取冻结的 selector 与参数。
             launch = preparation["launch"]
-            manifest = read_file(PACKAGE / "sources.json")
-            if (launch.get("package") != str(PACKAGE) or manifest is None
+            manifest = read_file(original_package / "sources.json")
+            if (launch.get("package") != str(original_package) or manifest is None
                     or launch.get("sources_sha256") != records.digest(manifest)
                     or launch.get("host") != host or launch.get("role") != role
                     or not isinstance(launch.get("native_arguments"), dict)):
@@ -1287,7 +1306,8 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
                 parents.binding(evidence)
         if policy.native_creation_host == "codex" and reference is not None and current.get("agent_ref") is None:
             execution = dispatch.execution_root(snap.source, current, root)
-            current_role = require_codex_dispatch_role(root, pm_id, current["role"], execution=execution)
+            current_role = require_codex_dispatch_role(root, pm_id, current["role"], execution=execution,
+                                                       package=original_package)
             if preparation is not None and current_role["definition_sha256"] != preparation["launch"].get(
                     "role_definition_sha256"):
                 raise TaskGraphError("Codex user role changed after Writer preparation")
@@ -1405,9 +1425,8 @@ def check_codex_project_role(project: Path, role: str) -> None:
         _check_codex_role_scope(scope / ".codex/agents", role, kind="project")
 
 
-def codex_role_preflight(project: Path, pm_id: str, role: str, definition: Path) -> dict:
+def codex_role_preflight(project: Path, pm_id: str, role: str, definition: Path, *, root=PACKAGE) -> dict:
     """Validate the observed user role before reserving or starting a Codex agent."""
-    root = PACKAGE
     manifest_body = read_file(root / "sources.json")
     manifest = records.decode(manifest_body) if manifest_body is not None else None
     if not isinstance(manifest, dict) or manifest.get("plugin_name") != "xy-workflow":
@@ -1464,9 +1483,9 @@ def codex_role_preflight(project: Path, pm_id: str, role: str, definition: Path)
                                    "recovery": "Observe the matching user-level definition from the current package."})}
 
 
-def require_codex_user_role(project, pm_id, role, definition=None, *, execution=None):
+def require_codex_user_role(project, pm_id, role, definition=None, *, execution=None, package=PACKAGE):
     observed = definition if definition is not None else _codex_user_role_directory() / f"{role}.toml"
-    result = codex_role_preflight(project, pm_id, role, observed)
+    result = codex_role_preflight(project, pm_id, role, observed, root=package)
     if result["status"] != "matched":
         raise TaskGraphError(result["reason"])
     if execution is not None and execution != project:
@@ -1474,9 +1493,9 @@ def require_codex_user_role(project, pm_id, role, definition=None, *, execution=
     return result
 
 
-def require_codex_dispatch_role(project, pm_id, role, *, execution=None):
+def require_codex_dispatch_role(project, pm_id, role, *, execution=None, package=PACKAGE):
     if role != "default":
-        return require_codex_user_role(project, pm_id, role, execution=execution)
+        return require_codex_user_role(project, pm_id, role, execution=execution, package=package)
     check_codex_project_role(project, role)
     _check_codex_role_scope(_codex_user_role_directory(), role, kind="user")
     if execution is not None and execution != project:
@@ -1484,21 +1503,22 @@ def require_codex_dispatch_role(project, pm_id, role, *, execution=None):
     return {"definition_sha256": None}
 
 
-def _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields, claude_version):
+def _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields, claude_version,
+                   *, package=PACKAGE):
     host, _ = closeout_host(pm_id)
     if host not in {"codex", "claude"} or os.environ.get("AGENT_WORKFLOW_PLUGIN_ROOT") != str(PACKAGE):
         raise TaskGraphError("Writer preparation requires the verified Codex or Claude package helper")
     if access != "available":
         raise TaskGraphError(f"observed native creation access: {access}")
 
-    body = read_file(PACKAGE / "sources.json")
+    body = read_file(package / "sources.json")
     if body is None or records.digest(body) != dispatch._sha(source_sha):
         raise TaskGraphError("loaded native package source SHA-256 differs from this helper")
     metadata = records.decode(body)
     role_source = f"roles/{role}.md"
     native_source = (f"agents/{role}.md" if host == "claude"
                      else f"native-agent-templates/codex/{role}.toml")
-    packaged_host(PACKAGE, provenance=metadata, expected=host,
+    packaged_host(package, provenance=metadata, expected=host,
                   resources=(role_source, native_source, PREFERENCE_SOURCE))
     projection = metadata.get("projections", {}).get(native_source, {})
     if projection.get("source") != role_source:
@@ -1513,7 +1533,7 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
     else:
         if selector != role or definition is None:
             raise TaskGraphError("Codex preparation requires the observed named definition from the user role directory")
-        role_check = require_codex_user_role(root, pm_id, role, definition)
+        role_check = require_codex_user_role(root, pm_id, role, definition, package=package)
         if role_check["sources_sha256"] != source_sha:
             raise TaskGraphError("Codex loaded source changed during role preflight")
         if claude_version is not None:
@@ -1543,7 +1563,7 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
                     or tuple(map(int, claude_version.split("."))) < (2, 1, 292)):
                 raise TaskGraphError("Claude Agent effort requires an observed client version of at least 2.1.292")
         arguments[field] = preferences[key]
-    return {"host": host, "role": role, "package": str(PACKAGE), "sources_sha256": source_sha,
+    return {"host": host, "role": role, "package": str(package), "sources_sha256": source_sha,
             "role_definition_sha256": role_check.get("definition_sha256") if host == "codex" else None,
             "native_arguments": arguments}
 
@@ -1600,8 +1620,16 @@ def prepare_writer(root, pm_id, target, expected, capacity, *, role, selector, d
         claim_sha = dispatch._sha(expected)
         target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
         result["target"] = target
+        package = PACKAGE
+        if recover:
+            from lib.harness.dispatch.task_delivery import claim_source
+
+            with task_pool._index(root, pm_id, create=False) as (index, data):
+                target["record"] = task_pool._required_name(data["records"], target["record"])
+                claim, _, task = _creation_task(root, target, claim_sha, data)
+                package = Path(claim_source(index, target, claim, task, packaged_host())["source_root"])
         launch = _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields,
-                                claude_version)
+                                claude_version, package=package)
         policy = dispatch_policy(pm_id)
         if not recover:
             snap = task_pool._snapshot(root, target["record"], claim_sha, validate_ready=False)

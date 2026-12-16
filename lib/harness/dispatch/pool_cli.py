@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from lib.harness.dispatch import task_delivery, task_pool
+from lib.harness.dispatch import delivery_recovery, execution_slots, pool_control, task_delivery, task_pool
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import HOSTS, validate_reference
 from lib.harness.dispatch.admission_cli import _project_directory
@@ -92,10 +92,12 @@ QA_EVIDENCE = ("task_pack", "handoff")
 
 _OBSERVED_TASK_FIELDS = (
     "record", "request_id", "task_id", "agent_alias", "sha256", "state", "active",
+    "execution_active", "execution_pending", "execution_sha256", "execution_turn_id", "resume_entry",
     "agent_ref", "agent_retired", "task_revision", "revision_acknowledged", "revision_result_recorded",
 )
 _ADMISSION_SLOT_FIELDS = (
-    "active_subagents", "active_writers", "unbound_claims", "remaining_subagent_slots", "remaining_writer_slots",
+    "active_subagents", "active_writers", "unbound_claims", "pending_resumes",
+    "remaining_subagent_slots", "remaining_writer_slots",
 )
 
 
@@ -127,10 +129,9 @@ def _pool_view(root: Path, args) -> dict:
     raw_digest = records.digest(body)
     scope = {"host": host, "project": str(root), "pm_id": args.pm_id, "request_id": args.request_id,
              "record": args.record, "query": args.query, "capacity": capacity}
-    project_identity = root.stat()
     fingerprint = records.digest(json.dumps(
         {"schema_version": 1, "scope": scope, "receipt_sha256": raw_digest,
-         "project_node": [project_identity.st_dev, project_identity.st_ino],
+         "project_node": task_pool._node(root),
          "plugin_root": str(plugin_root),
          "plugin_version": source["plugin_version"], "sources_sha256": records.digest(source_body)},
         ensure_ascii=False, sort_keys=True,
@@ -216,9 +217,22 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--root", required=True, help="当前项目的绝对物理根")
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
+    pool_control.arguments(sub, common)
+    recovery = sub.add_parser("settle-undelivered", parents=[common],
+                              help="原 PM 复核首次交付未签收的 Codex 终态实例，预览并确认核销")
+    delivery_recovery.add_arguments(recovery)
+    finished = sub.add_parser("release-execution", parents=[common],
+                              help="原 PM 在 list_agents 核实已签收 Writer 的最新终态后，仅归还执行名额")
+    restart = sub.add_parser("resume-execution", parents=[common],
+                             help="原实例续派前按当前容量重新准入，成功后方可 followup_task")
+    for action in (finished, restart):
+        _target_args(action)
+        action.add_argument("--expect-sha256", required=True, help="原池当前记录 SHA-256")
+    restart.add_argument("--execution-sha256", required=True, help="归还回执或 resume-view 的 execution_sha256")
+    _capacity_args(restart, required=True)
     for action, description in (("task-ack", "原 PM 依据实际原生观察，确认本次修订包已被原实例接受"),
-                                ("task-read", "原绑定实例凭 stdin 中的凭据读取本次任务包"),
-                                ("task-refresh", "原 PM 凭 stdin 中的上次凭据重新交付同一绑定")):
+                                ("task-read", "非 Codex 宿主通过私有输入读取本次任务包"),
+                                ("task-refresh", "原 PM 重新交付同一绑定，Codex 返回该实例的完整命令")):
         delivery = sub.add_parser(action, parents=[common], help=description)
         delivery.add_argument("--agent-id", required=True)
         delivery.add_argument("--request-id", required=action != "task-read")
@@ -323,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     event_sub = event.add_subparsers(dest="event", required=True)
     creation = event_sub.add_parser("creation", parents=[event_common], description=(
         "Codex/Claude binding with the original native log and call ID: exit 0 only for the current child's "
-        "first delivery credential on stdout. On stderr, exit 3 to recheck the same call or 2 to stop and "
+        "first Codex delivery command or Claude grant on stdout. On stderr, exit 3 to recheck the same call or 2 to stop and "
         "inspect next_action. Preparation, read-only status, release and terminal review remain separate."))
     _target_args(creation)
     creation.add_argument("--claim-sha256", required=True, help="original claim previous_sha256")
@@ -390,14 +404,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         root = _project_directory(args.root)
-        if args.command in {"task-read", "task-refresh"}:
+        if args.command in {"inspect", "takeover", "abandon"}:
+            result = pool_control.maintain(root, args, installed=packaged_host())
+        elif args.command == "settle-undelivered":
+            installed = packaged_host()
+            result = delivery_recovery.settle(root, args, installed=installed)
+        elif args.command in {"release-execution", "resume-execution"}:
+            result = execution_slots.change(root, args.pm_id, _target(args), args.expect_sha256,
+                                            installed=packaged_host(), capacity=_capacity(args),
+                                            execution_sha=getattr(args, "execution_sha256", None))
+        elif args.command in {"task-read", "task-refresh"}:
+            installed = packaged_host()
             deliver = task_delivery.read_task if args.command == "task-read" else task_delivery.refresh
             result = deliver(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
-                             sys.stdin.readline(128).strip(), installed=packaged_host())
+                             None if installed == "codex" else sys.stdin.readline(128).strip(), installed=installed)
         elif args.command == "task-ack":
+            installed = packaged_host()
             result = task_delivery.acknowledge(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
-                                              sys.stdin.readline(128).strip(), args.revision, args.ack_source,
-                                              installed=packaged_host())
+                                              None if installed == "codex" else sys.stdin.readline(128).strip(),
+                                              args.revision, args.ack_source, installed=installed)
         elif args.command == "codex-role-preflight":
             from lib.harness.dispatch.host_events import codex_role_preflight
 
@@ -506,7 +531,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = task_delivery.issue_bound(root, args.pm_id, result, installed=installed)
                 # bound 只说明持久绑定存在。首签已发、签发失败或仍待原生证据时，均不能让
                 # shell 成功链继续。已证明未创建需走显式释放，不能作为原调用等待来重试。
-                if result["status"] != "bound" or not result.get("delivery_credential"):
+                grant = "delivery_command" if installed == "codex" else "delivery_credential"
+                if result["status"] != "bound" or not result.get(grant):
                     retryable = result["next_action"] in {"verify_original_native_call", "retry_host_event"}
                     print(json.dumps({**result, "retryable": retryable}, ensure_ascii=False,
                                      sort_keys=True, separators=(",", ":")), file=sys.stderr)
@@ -598,6 +624,9 @@ def main(argv: list[str] | None = None) -> int:
             receipt = records.decode(records.read_record(args.receipt))
             result = task_pool.operate(root, args.pm_id, "release", _capacity(args), receipt=receipt,
                                        outcome=args.outcome, policy=dispatch_policy(args.pm_id))
+    except task_delivery.DeliveryError as exc:
+        print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
+        return 2
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

@@ -7,6 +7,8 @@ Only the main PM orchestrates. If invoked as a Worker, report the mismatch to th
 For commissioned work or standalone audits invoke Skill `xy-workflow:xy-workflow` first.
 Verify the physical project, SessionStart `claude:<session_id>` and installed executable source
 before helpers. Resolve missing root evidence from the loaded qualified Skill or PM definition.
+Keep that installed root as the fixed PM entry for every source_pack.py invocation. Use resource
+to refresh workflow text when resuming or adding work. Keep original task bindings intact.
 Block an unresolved or denied step.
 
 Match a successful `ExitPlanMode` tool-use ID, session, project and exact approved Markdown to

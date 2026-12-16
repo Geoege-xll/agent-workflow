@@ -1,6 +1,6 @@
 """Run one approved check and retain its original evidence in the request scratch."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import math
 import os
@@ -11,11 +11,12 @@ import subprocess
 from threading import current_thread, main_thread
 from uuid import uuid4
 
-from lib.delivery.worktree_cli import git
+from lib.delivery.worktree_cli import git, local_objects_only
 from lib.harness.dispatch import qa_settlement, task_pool, writer_to_qa
 from lib.harness.dispatch.continuation import active
+from lib.harness.dispatch.pool_storage import node_identity
 from lib.harness.qa import foundation
-from lib.harness.qa.verification_inputs import command_fingerprints
+from lib.harness.qa.verification_inputs import VerificationCheckError, command_fingerprints
 from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
 from lib.harness.settlement.result import _evidence
 from lib.harness.task_graph import cli, records, task_intent
@@ -30,6 +31,29 @@ from lib.hosts.handoff import validated_scratch_slot
 RUN_REFERENCE_PREFIX = "verification-run:"
 LIGHT_WRITER_APPROVAL_FIELDS = {"approved_gates", "solution_approval_sources", "reviewed_solution_decisions",
                                 "reviewed_business_confirmations"}
+_CHECK_REASONS = {
+    "evidence": "verification_evidence_unavailable",
+    "log": "verification_log_invalid",
+    "scope": "verification_scope_changed",
+    "inputs": "verification_scope_changed",
+    "environment": "verification_environment_changed",
+    "standards": "verification_standards_changed",
+    "identity": "verification_authority_unavailable",
+    "approvals": "verification_authority_unavailable",
+    "command_plan": "verification_authority_unavailable",
+}
+
+
+@contextmanager
+def _recheck(field):
+    # 仅 check-verification 按实际检查点转换异常。写入、组装与结算复用相同校验，
+    # 默认保留原异常合同；复核只给 CLI 固定原因，不解析或回显路径、命令及底层错误。
+    try:
+        yield
+    except VerificationCheckError:
+        raise
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        raise VerificationCheckError(_CHECK_REASONS[field]) from exc
 
 
 def _command(task, selected):
@@ -134,13 +158,68 @@ def _native_writer_run(index, owner, writer, data):
         raise TaskGraphError("verification run was not part of the native Writer's verified delivery")
 
 
+def _scope_path(root, name):
+    # 列举目录前先逐段拒绝链接，不能等到对叶文件取摘要时才发现越界。
+    path = root
+    for part in Path(safe_relative_path(name, "verification scope")).parts:
+        if part.casefold() == ".git":
+            raise TaskGraphError("verification scope must not include Git metadata")
+        path /= part
+        if path.is_symlink():
+            raise TaskGraphError("verification scope must not use symlinks")
+    return path
+
+
+def _git_entries(repository, selected):
+    # 保留索引中已删除和暂存删除的文件。尚未提交的仓库无 HEAD，仍可读索引与未跟踪文件。
+    with local_objects_only():
+        head = git(repository, "rev-parse", "--verify", "--quiet", "HEAD", allowed=(0, 1))
+        tree = ["--with-tree=" + head.decode().strip()] if head else []
+        listing = git(repository, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                      *tree, "--", selected.relative_to(repository).as_posix())
+    for raw in listing.split(b"\0"):
+        if not raw:
+            continue
+        entry = _scope_path(repository, os.fsdecode(raw))
+        if not entry.is_relative_to(selected):
+            raise TaskGraphError("Git returned a path outside the selected verification scope")
+        yield entry
+
+
 def _owned_scope(workspace, owned):
-    directories = [name for name in owned if (workspace / name).is_dir()]
-    paths = set(owned) - set(directories)
-    if directories:
-        listing = git(workspace, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *directories)
-        paths.update(safe_relative_path(os.fsdecode(name), "verification scope") for name in listing.split(b"\0") if name)
-    return sorted(paths)
+    from lib.harness.qa import writer_outcome
+
+    # 精确文件不依赖 Git。目录只从授权路径向上找仓库，所有结果统一还原为工作区相对路径。
+    pending = {_scope_path(workspace, name) for name in owned}
+    visited, paths = set(), set()
+    while pending:
+        selected = pending.pop()
+        if selected in visited:
+            continue
+        visited.add(selected)
+        directory = selected.is_dir()
+        if not directory and selected.exists():
+            paths.add(selected)
+            continue
+        repository = writer_outcome.repository_root(workspace, selected if directory else selected.parent)
+        if repository is None:
+            if directory:
+                # 非 Git 目录内也可能有子仓库。逐层检查，绝不展开 .git 或跟随链接。
+                pending.update(_scope_path(selected, child.name) for child in selected.iterdir())
+            else:
+                paths.add(selected)
+            continue
+        # 整个目录删除后仍可从所在仓库取回删除路径；明确指定的缺失文件则保留删除标识。
+        entries = set(_git_entries(repository, selected))
+        if not entries and not directory:
+            paths.add(selected)
+        for entry in entries:
+            # Git 将内嵌仓库报告为一个目录或 gitlink，内容必须由该子仓自己列举。
+            if entry != selected and entry.is_dir() and os.path.lexists(entry / ".git"):
+                pending.add(entry)
+            else:
+                paths.add(entry)
+    return sorted(path.relative_to(workspace).as_posix() for path in paths)
 
 
 def _scope(pack, workspace, snap, task):
@@ -154,8 +233,7 @@ def _scope(pack, workspace, snap, task):
                                         for path in row["owned_paths"]])
     else:
         raise TaskGraphError("verification requires the current exact review scope")
-    info = workspace.stat()
-    return {"workspace": str(workspace), "workspace_node": [info.st_dev, info.st_ino],
+    return {"workspace": str(workspace), "workspace_node": node_identity(workspace),
             "checkpoint": pack.get("qa_checkpoint_fingerprint"),
             "review_scope": pack["task"].get("qa_scope_ref"),
             "files": {path: foundation._scoped_content(workspace, path) for path in paths}}
@@ -165,9 +243,10 @@ def _environment():
     values = dict(os.environ)
     for key in ("_", "PWD", "OLDPWD", "SHLVL"):
         values.pop(key, None)
-    # Native calls refresh these transport values when a bound agent resumes.
-    # Exclude them from both the check subprocess and its environment fingerprint.
-    for key in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CODEX_TOOL_CALL_ID"):
+    # Writer 与独立 QA 的宿主线程不同，恢复时调用标识也会刷新。仅从检查子进程及其
+    # 环境指纹中剔除这些交接信息，保留宿主身份校验所需的原始环境和其他项目变量。
+    for key in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID",
+                "CODEX_TOOL_CALL_ID", "CODEX_THREAD_ID"):
         values.pop(key, None)
     # Bash startup scripts must not execute before the approved command.
     values.pop("BASH_ENV", None)
@@ -176,23 +255,29 @@ def _environment():
     return values
 
 
-def _snapshot(root, authority, command, environment_sha256):
+def _snapshot(root, authority, command, environment_sha256, *, checkpoint=nullcontext):
     pack, identity, workspace, snap, task = authority
-    plan = _command(task, command)
-    contract = pack["standards_contract"]
-    leaves = [{key: leaf[key] for key in ("path", "content_fingerprint", "rule_ids")} for leaf in contract["leaves"]]
-    verify_known_qa_standards(pack, leaves, root)
-    runtime = {"os": platform.system(), "release": platform.release(), "machine": platform.machine(),
-               "shell_sha256": records.digest(Path("/bin/bash").read_bytes()),
-               "environment_sha256": environment_sha256}
-    return {"identity": identity, "scope": _scope(pack, workspace, snap, task),
-            "environment": runtime, "standards": foundation._json_digest(contract),
+    with checkpoint("command_plan"):
+        plan = _command(task, command)
+    with checkpoint("standards"):
+        contract = pack["standards_contract"]
+        leaves = [{key: leaf[key] for key in ("path", "content_fingerprint", "rule_ids")} for leaf in contract["leaves"]]
+        verify_known_qa_standards(pack, leaves, root)
+        standards = foundation._json_digest(contract)
+    with checkpoint("environment"):
+        runtime = {"os": platform.system(), "release": platform.release(), "machine": platform.machine(),
+                   "shell_sha256": records.digest(Path("/bin/bash").read_bytes()),
+                   "environment_sha256": environment_sha256}
+    with checkpoint("scope"):
+        scope = _scope(pack, workspace, snap, task)
+    with checkpoint("inputs"):
+        inputs = (command_fingerprints(workspace, pack, command, None)["fingerprints"]
+                  if isinstance(plan, dict) and plan.get("inputs") else None)
+    return {"identity": identity, "scope": scope, "environment": runtime, "standards": standards,
             "approvals": {key: value for key, value in pack.items() if key in {
                 "approved_gates", "requirements_fingerprint", "solution_approval_sources", "reviewed_solution_decisions",
                 "reviewed_business_confirmations", "reviewed_ui_changes", "ui_contract"}},
-            "command_plan": plan,
-            "inputs": command_fingerprints(workspace, pack, command, None)["fingerprints"]
-            if isinstance(plan, dict) and plan.get("inputs") else None}
+            "command_plan": plan, "inputs": inputs}
 
 
 @contextmanager
@@ -300,39 +385,45 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout):
     return {**result, "evidence": ref, "review": review, "diagnostic": diagnostic}
 
 
-def _read_run(root, pm_id, request, ref):
-    _, scratch = _scratch(root, pm_id, request)
-    path = _artifact(ref, scratch, prefix="verification-run-")
-    _seal(root, pm_id, ref)
-    data = records.decode(_evidence(ref, records.read_record, "original verification run"))
-    if data["schema_version"] != 1 or data["snapshot"]["identity"]["request_id"] != request:
-        raise TaskGraphError("verification run belongs to another request or schema")
-    output = data["result"]["output"]
-    if _artifact(output, scratch, prefix="verification-run-") != path.with_suffix(".log"):
-        raise TaskGraphError("verification run log differs from its original capture")
-    try:
-        verify_evidence(output)
-    except (OSError, TaskGraphError) as exc:
-        raise TaskGraphError(f"verification log fingerprint could not be rechecked: {exc}") from exc
+def _read_run(root, pm_id, request, ref, *, checkpoint=nullcontext):
+    with checkpoint("evidence"):
+        _, scratch = _scratch(root, pm_id, request)
+        path = _artifact(ref, scratch, prefix="verification-run-")
+        _seal(root, pm_id, ref)
+        data = records.decode(_evidence(ref, records.read_record, "original verification run"))
+        if data["schema_version"] != 1 or data["snapshot"]["identity"]["request_id"] != request:
+            raise TaskGraphError("verification run belongs to another request or schema")
+    with checkpoint("log"):
+        output = data["result"]["output"]
+        if _artifact(output, scratch, prefix="verification-run-") != path.with_suffix(".log"):
+            raise TaskGraphError("verification run log differs from its original capture")
+        try:
+            verify_evidence(output)
+        except (OSError, TaskGraphError) as exc:
+            raise TaskGraphError("verification log fingerprint could not be rechecked") from exc
     if data["review"] is not None:
-        raise TaskGraphError("verification run requires fresh evidence: " + data["review"])
+        with checkpoint("scope"):
+            raise TaskGraphError("verification run requires fresh evidence: scope or authority changed during run")
     return data
 
 
-def _compare_snapshot(root, authority, data, environment_sha256):
-    current = _snapshot(root, authority, data["result"]["command"], environment_sha256)
+def _compare_snapshot(root, authority, data, environment_sha256, *, checkpoint=nullcontext):
+    current = _snapshot(root, authority, data["result"]["command"], environment_sha256, checkpoint=checkpoint)
     changed = [key for key, value in data["snapshot"].items() if current[key] != value]
     if changed:
-        raise TaskGraphError(f"verification run is stale: {', '.join(changed)} changed")
+        with checkpoint(changed[0]):
+            raise TaskGraphError(f"verification run is stale: {', '.join(changed)} changed")
     return current
 
 
 def _check_writer_review_scope(pack, workspace, snap, reviewer, writer, data):
+    from lib.harness.qa import writer_outcome
+
     reviewed = _scope(pack, workspace, snap, reviewer)
     actual = data["snapshot"]["scope"]
     owned = {path for path in reviewed["files"] if any(is_within(path, owner) for owner in writer["owned_paths"])}
-    if not owned or any(path not in actual["files"] or reviewed["files"][path] != actual["files"][path]
-                        for path in owned):
+    if (not owned and not writer_outcome.covers_empty_scope(pack, writer, data)) or any(
+            path not in actual["files"] or reviewed["files"][path] != actual["files"][path] for path in owned):
         raise TaskGraphError("verification run Writer bytes differ from the current reviewed target")
     if reviewed["workspace"] != actual["workspace"]:
         raise TaskGraphError("verification run belongs to a different execution target")
@@ -346,9 +437,8 @@ def _in_full_checkpoint(pack, owner, reviewer_record):
                for row in pack.get("qa_supplemental_writers", []))))
 
 
-def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False):
-    reviewer_pack, identity, reviewer_workspace, reviewer_snap, task = authority
-    data = _read_run(root, pm_id, identity["request_id"], ref)
+def _run_authority(root, pm_id, data, authority, pack_ref, *, allow_writer):
+    reviewer_pack, identity, _, _, task = authority
     source = data["snapshot"]["identity"]
     original_authority = authority
     if source != identity:
@@ -368,7 +458,6 @@ def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False):
                 if (light_snap.descriptor["path"], light_writer["id"]) != (source["record"], source["task_id"]):
                     raise TaskGraphError("verification run Writer is outside the current Light review")
             _native_writer_run(index, source, writer, data)
-        _check_writer_review_scope(reviewer_pack, reviewer_workspace, reviewer_snap, task, writer, data)
     elif data["task_pack"]["sha256"] != pack_ref["sha256"]:
         if not foundation.is_light_reviewer(task):
             raise TaskGraphError("verification run differs from the current bound task pack")
@@ -378,14 +467,29 @@ def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False):
                                         data["task_pack"])
         if pack != standalone or original_authority[0] == standalone:
             raise TaskGraphError("verification run requires the exact bound pack or its canonical Light receipt")
-    current = _compare_snapshot(root, original_authority, data, foundation._json_digest(_environment()))
+    return original_authority
+
+
+def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False, checkpoint=nullcontext):
+    reviewer_pack, identity, workspace, snap, task = authority
+    data = _read_run(root, pm_id, identity["request_id"], ref, checkpoint=checkpoint)
+    with checkpoint("identity"):
+        original_authority = _run_authority(root, pm_id, data, authority, pack_ref, allow_writer=allow_writer)
+    if data["snapshot"]["identity"] != identity:
+        with checkpoint("scope"):
+            _check_writer_review_scope(reviewer_pack, workspace, snap, task, original_authority[4], data)
+    with checkpoint("environment"):
+        environment_sha256 = foundation._json_digest(_environment())
+    current = _compare_snapshot(root, original_authority, data, environment_sha256, checkpoint=checkpoint)
     result = data["result"]
     return {**result, "evidence": ref, "reuse": "matched" if current["inputs"] is not None else "review_required"}
 
 
 def check(root, pm_id, original, agent_id, pack_ref, ref):
-    authority = _authority(root, pm_id, original, agent_id, pack_ref, replay_writer=True)
-    return _compare(root, pm_id, ref, authority, pack_ref, allow_writer=authority[4]["task_type"] == "qa")
+    with _recheck("identity"):
+        authority = _authority(root, pm_id, original, agent_id, pack_ref, replay_writer=True)
+    return _compare(root, pm_id, ref, authority, pack_ref, allow_writer=authority[4]["task_type"] == "qa",
+                    checkpoint=_recheck)
 
 
 def writer_check(root, ref, authority, pack_ref, check, files):
@@ -541,7 +645,7 @@ def _validate_light_writer_log(root, owner, data, pack, expected, receipt, revie
     _native_writer_run(index, owner, writer, data)
 
 
-def _validate_full_writer_log(root, owner, data, pack, expected, receipt):
+def _validate_full_writer_log(root, owner, data, pack, expected, receipt, *, settled_snapshot=None):
     index, entries = _receipt_inventory(root, owner)
     task = pack["task"]
     reviewers = [name for name, entry in entries.items()
@@ -552,7 +656,19 @@ def _validate_full_writer_log(root, owner, data, pack, expected, receipt):
     reviewer_record = reviewers[0] if reviewers else owner["record"]
     if not _in_full_checkpoint(pack, owner, reviewer_record):
         raise TaskGraphError("verification log comes from outside the current Writer checkpoint")
-    if reviewers:
+    if settled_snapshot is not None:
+        # 已在原 PM 锁内按封存规则验证过这份图。再次走实时 _read 会误用新安装
+        # 的规则；仍须核对唯一登记、持久绑定、原件字节及下方的原始回执与交付。
+        snap = settled_snapshot
+        if reviewers != [snap.descriptor["path"]]:
+            raise TaskGraphError("verification log differs from the registered settled Reviewer")
+        task_pool._verify_persisted_entry(root, reviewer_record, entries[reviewer_record])
+        task_pool._check_binding(entries[reviewer_record], snap)
+        if records.digest(records.read_record(Path(reviewer_record), root=root)) != snap.descriptor["sha256"]:
+            raise TaskGraphError("settled Reviewer record changed during verification")
+        source = snap.source
+        reviewer = task_pool._selected_task(snap, {"request_id": task["request_id"], "task_id": task["id"]})
+    elif reviewers:
         snap, reviewer = writer_to_qa._read(root, entries, {"record": reviewer_record,
                                             "request_id": task["request_id"], "task_id": task["id"]})
         source = snap.source
@@ -562,6 +678,8 @@ def _validate_full_writer_log(root, owner, data, pack, expected, receipt):
     if reviewer is None or not _reviewer_agrees(reviewer, pack, historical=True):
         raise TaskGraphError("verification log differs from the original Full Reviewer")
     historical = _matches_saved_qa_receipt(source, reviewer, expected, receipt)
+    if settled_snapshot is not None and not historical:
+        raise TaskGraphError("verification log requires the original settled QA receipt")
     target = {key: owner[key] for key in ("record", "request_id", "task_id")}
     if historical:
         if owner["record"] != reviewer_record:
@@ -579,10 +697,12 @@ def _validate_full_writer_log(root, owner, data, pack, expected, receipt):
     if (writer is None or writer["task_type"] != "writer" or writer["workflow_level"] != "Full"
             or writer["request_id"] != owner["request_id"]):
         raise TaskGraphError("verification log differs from the original completed Full Writer")
+    if settled_snapshot is not None and writer_to_qa._delivery_identity(root, owner["pm_id"], target, writer) != owner:
+        raise TaskGraphError("verification log differs from the settled Writer binding")
     _native_writer_run(index, owner, writer, data)
 
 
-def validate_log_reference(reference, check, pack, expected, receipt):
+def validate_log_reference(reference, check, pack, expected, receipt, *, settled_review=None):
     """Validate composed original bytes during regular receipt validation and settlement."""
     serialized = reference.removeprefix(RUN_REFERENCE_PREFIX)
     reviewer_record = None
@@ -602,6 +722,16 @@ def validate_log_reference(reference, check, pack, expected, receipt):
     if (not isinstance(owner, dict) or owner.get("request_id") != pack["task"]["request_id"]
             or not isinstance(owner.get("project"), str) or not isinstance(owner.get("pm_id"), str)):
         raise TaskGraphError("verification log requires the current handoff request")
+    settled_snapshot = None
+    if settled_review is not None:
+        identity, settled_snapshot = settled_review
+        if (not foundation.is_full_reviewer(pack["task"]) or receipt["audit_result"] != "PASS"
+                or any(owner.get(key) != identity[key] for key in ("project", "pm_id", "request_id"))
+                or settled_snapshot.descriptor["path"] != identity["record"]
+                or pack["task"]["id"] != identity["task_id"]
+                or pack["task"]["agent_ref"] != identity["agent_ref"]
+                or owner["task_id"] == identity["task_id"] and owner["record"] != identity["record"]):
+            raise TaskGraphError("verification log differs from the settled Review identity")
     data = _read_run(Path(owner["project"]), owner["pm_id"], owner["request_id"], ref)
     if owner["task_id"] == pack["task"]["id"]:
         if (owner["agent_ref"] != pack["task"]["agent_ref"]
@@ -614,7 +744,8 @@ def validate_log_reference(reference, check, pack, expected, receipt):
     elif foundation.is_light_reviewer(pack["task"]):
         _validate_light_writer_log(Path(owner["project"]), owner, data, pack, expected, receipt, reviewer_record)
     else:
-        _validate_full_writer_log(Path(owner["project"]), owner, data, pack, expected, receipt)
+        _validate_full_writer_log(Path(owner["project"]), owner, data, pack, expected, receipt,
+                                  settled_snapshot=settled_snapshot)
     if receipt["audit_result"] == "PASS" and data["result"]["status"] != "passed":
         raise TaskGraphError("PASS requires the expected completed verification outcome")
     if (data["result"]["command"] != check["command"] or data["result"]["exit_code"] != check["exit_code"]

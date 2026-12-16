@@ -6,6 +6,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
@@ -14,7 +16,7 @@ from uuid import uuid4
 
 from lib.delivery import writer_native_receipts
 from lib.delivery.worktree_cli import create, git, head, scope
-from lib.harness.dispatch import pool_cli, qa_settlement, task_pool
+from lib.harness.dispatch import pool_cli, qa_settlement, task_delivery, task_pool
 from lib.harness.qa import foundation
 from lib.harness.task_graph import cli, records
 from tests.harness.qa import test_foundation_qa as fixtures
@@ -30,9 +32,11 @@ class QASettlementTest(unittest.TestCase):
         state = work / "state"
         state.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(state)}))
+        # 夹具导入本仓源码，外层验证器的实体插件根不属于夹具。退出后由 patch.dict 恢复。
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.fixture = fixtures.FoundationQATest()
-        self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
         self.root = self.fixture.root
         self.work = work
         self.execution = self.root
@@ -171,6 +175,88 @@ class QASettlementTest(unittest.TestCase):
         expected = extra.pop("expected", self.sha)
         return qa_settlement.settle(self.root, self.pm, self.target, expected, **(proof or {}), **extra)
 
+    def test_full_ui_delivery_survives_new_process_and_exact_settlement(self):
+        # 两个生产界面 Writer 共用真实冻结范围。源码演练通过私有 stdin 签收，
+        # 分别以不同哈希种子启动新进程，覆盖首次重投影和已读后的独立复核。
+        self.start()
+        ref = self.reviewer()["agent_ref"]
+        issued = task_delivery.issue_bound(self.root, self.pm, {
+            "status": "bound", "target": self.target, "agent_ref": ref}, installed=None)
+        credential = issued["delivery_credential"]
+        command = [sys.executable, "-B", str(fixtures.REPO / "lib/task_pool_cli.py"), "task-read",
+                   "--root", str(self.root), "--pm-id", self.pm, "--agent-id", self.agent,
+                   "--request-id", self.target["request_id"], "--task-id", "qa"]
+
+        def read(seed):
+            return subprocess.run(command, input=credential + "\n", text=True, capture_output=True,
+                                  env={**os.environ, "PYTHONHASHSEED": seed}, timeout=30)
+
+        first = read("1")
+        self.assertEqual(0, first.returncode, first.stderr)
+        result = json.loads(first.stdout)
+        self.assertEqual("verified", result["status"])
+        self.assertEqual(["feature", "foundation"], [row["id"] for row in result["task_pack"]["reviewed_ui_changes"]])
+        duplicate = read("2")
+        self.assertEqual((2, ""), (duplicate.returncode, duplicate.stdout))
+        self.assertEqual("already_read", json.loads(duplicate.stderr)["reason"])
+        _, reference = task_delivery.read_task(self.root, self.pm, self.agent, self.target["request_id"], "qa",
+                                                credential, installed=None, verification="compose")
+        original = records.read_record(Path(reference["path"]), root=self.root)
+        self.assertEqual(reference["sha256"], records.digest(original))
+        self.assertEqual(reference["sha256"], result["pack_sha256"])
+        self.assertEqual(records.decode(original), result["task_pack"])
+        handoff = fixtures.handoff(result["task_pack"], original)
+        proof = {"task_pack": reference, "handoff": self.write(self.scratch / "review.json", handoff)}
+        settled = self.settle(proof, codex_rollout=self.rollout(self.text(proof)))
+        self.assertEqual(("settled", "QA_PASSED"), (settled["status"], settled["state"]), settled)
+        self.assertEqual(reference, settled["evidence"]["task_pack"])
+
+    def test_qa_inputs_still_gate_authenticated_read_and_settlement(self):
+        self.start(claude=True)
+        # 只隔离宿主包来源，原领取、私有凭据、审查范围、验证和正式留存包均走实际入口。
+        source = {"source_root": str(self.work), "source_sha256": "a" * 64, "plugin_version": "fixture"}
+        self.enterContext(patch.object(task_delivery, "claim_source", autospec=True, return_value=source))
+        ref = self.reviewer()["agent_ref"]
+        issued = task_delivery.issue_bound(self.root, self.pm, {
+            "status": "bound", "target": self.target, "agent_ref": ref,
+            "native_creation_evidence": {"host": self.host}}, installed=self.host)
+        credential = issued["delivery_credential"]
+        with task_pool._index(self.root, self.pm, create=False) as (index, _):
+            grant = task_delivery._file(index, ref)
+        unread = grant.read_bytes()
+
+        def read(token=credential):
+            return task_delivery.read_task(self.root, self.pm, self.agent, self.target["request_id"], "qa",
+                                           token, installed=self.host)
+
+        def denied(reason, token=credential):
+            with self.assertRaises(task_delivery.DeliveryError) as failure:
+                read(token)
+            detail = failure.exception.diagnostic()
+            self.assertEqual((reason, "unchanged"), (detail["reason"], detail["retained_state"]))
+            self.assertTrue(unread == grant.read_bytes())
+            for private in (credential, str(self.root), str(self.work), self.agent, self.pm):
+                self.assertNotIn(private, json.dumps(detail))
+            return detail
+
+        graph = self.original.read_bytes()
+        self.write(self.original, {**self.load(), "approved_gates": []})
+        denied("credential_unverified", "x" * 43)
+        denied("qa_checkpoint_unavailable")
+        self.original.write_bytes(graph)
+        reviewed = self.root / "src/feature.py"
+        content = reviewed.read_bytes()
+        reviewed.write_bytes(content + b"changed")
+        detail = denied("qa_checkpoint_unavailable")
+        reviewed.write_bytes(content)
+        self.assertEqual("verified", read()["status"])
+        accepted = grant.read_bytes()
+        reviewed.write_bytes(content + b"changed")
+        blocked = self.settle(installed=self.host)
+        self.assertEqual(detail, {key: blocked[key] for key in detail})
+        self.assertEqual(graph, self.original.read_bytes())
+        self.assertTrue(accepted == grant.read_bytes())
+
     def test_codex_wait_recovers_once_via_cli_and_the_existing_batch_candidate(self):
         self.start()
         before = self.sha
@@ -181,6 +267,9 @@ class QASettlementTest(unittest.TestCase):
         self.assertEqual(("waiting", "RUNNING", True, before),
                          (pending["status"], pending["state"], pending["active"], self.sha))
         self.rollout(self.text(proof))
+        metadata, events = path.read_bytes().split(b"\n", 1)
+        large = b'{"type":"event_msg","payload":{"text":"' + b"a" * (4 * 1024 * 1024) + b'"}}\n'
+        path.write_bytes(metadata + b"\n" + large + events)
         args = ["settle-qa-result", "--root", str(self.root), "--pm-id", self.pm, "--record", str(self.original),
                 "--request-id", self.target["request_id"], "--task-id", "qa", "--expect-sha256", before,
                 "--codex-rollout", str(path)]

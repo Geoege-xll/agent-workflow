@@ -1,0 +1,428 @@
+"""只归还已签收 Codex Writer 的本轮执行名额，任务原件仍独占交付及资源状态。"""
+
+from dataclasses import dataclass
+import hmac
+import os
+from pathlib import Path
+import re
+import time
+from types import SimpleNamespace
+
+from lib.delivery import writer_native_receipts as native
+from lib.harness.dispatch import admission, admission_cli as dispatch, managed_delivery, native_evidence
+from lib.harness.dispatch import pool_storage, resource_ledger, task_delivery
+from lib.harness.settlement.closeout import closeout_host
+from lib.harness.task_graph import records
+from lib.harness.task_graph.model import TaskGraphError
+
+
+def _receipt_path(index, target):
+    # 位置由原任务唯一确定，回执正文另核验领取和实例。旧池没有回执，继续保守计数。
+    return index.with_name("execution-" + native_evidence._fingerprint(target) + ".json")
+
+
+def _seal(index, ref, grant, receipt):
+    # 复用同一实例的私有签发依据。与签收正文分开，禁止把执行回执当成签收或交付。
+    key = managed_delivery.issuer(task_delivery._file(index, ref).with_suffix(".issued"), grant)
+    return managed_delivery.seal(receipt, key)
+
+
+def _receipt(index, target, ref):
+    raw = pool_storage.read_private_bytes(_receipt_path(index, target))
+    grant = task_delivery._read(index, ref)
+    if grant and "authorization" in grant:
+        identity = grant["facts"]["identity"]
+        with resource_ledger.connect(Path(identity["project"])) as conn:
+            resource_ledger.execution_state(conn, index.parent.name, target,
+                identity["claim"]["previous_sha256"], ref, records.digest(raw) if raw is not None else "absent")
+    if raw is None:
+        return None
+    receipt = records.decode(raw)
+    if not isinstance(receipt, dict) or not grant:
+        raise TaskGraphError("invalid execution receipt")
+    signature = receipt.pop("authorization", None)
+    if (not isinstance(signature, str)
+            or not hmac.compare_digest(_seal(index, ref, grant, receipt)["authorization"], signature)
+            or receipt.get("target") != target or receipt.get("agent_ref") != ref
+            or receipt.get("claim") != grant["facts"]["identity"]["claim"]
+            or type(receipt.get("resumed")) is not bool):
+        raise TaskGraphError("execution receipt differs from the original bound claim")
+    return receipt
+
+
+def require_resumed(index: Path, target: dict, ref: dict) -> None:
+    """持原 PM 池锁，在换发或实例开始新工作前检查；PM 收取既有成果无需恢复执行。"""
+    if ref["host"] != "codex":
+        return
+    try:
+        receipt = _receipt(index, target, ref)
+    except task_delivery.ERRORS as exc:
+        raise TaskGraphError("verify the original execution receipt before resume-execution") from exc
+    if receipt is not None and not receipt["resumed"]:
+        raise TaskGraphError("the original PM must run resume-execution before further work")
+
+
+def _binding(root, pm_id, index, claim, task):
+    from lib.harness.dispatch import host_events, task_pool
+
+    preparation = task_pool.read_writer_preparation(index, claim)
+    # 创建标记绑定派发时的修订号。后续修订仍须沿用首次绑定，不按日志日期或任务名选取。
+    if preparation:
+        revisions = [preparation["task_revision"]]
+    else:
+        revisions = {None, task.get("task_revision"), *(v["revision"] for v in task.get("revision_history", []))}
+    matches = []
+    for revision in revisions:
+        original = {**task, "task_revision": revision}
+        marker = host_events._dispatch_marker(root, pm_id, claim, original)
+        parent = native_evidence.bound_parent(index, marker)
+        if parent is not None:
+            matches.append((original, marker, Path(parent)))
+    if len(matches) != 1:
+        raise TaskGraphError("expected exactly one original Codex creation binding")
+    original, marker, parent = matches[0]
+    launch = preparation["launch"].get("native_arguments") if preparation else None
+    return original, marker, parent, launch
+
+
+def observe(root, pm_id, index, claim, snap, task, grant):
+    """原 PM 在锁外只读核对已签收实例的最新回合；返回原父段观察及不含正文的证明。"""
+    from lib.harness.dispatch import delivery_recovery, host_events
+
+    host, owner = closeout_host(pm_id)
+    ref = task["agent_ref"]
+    facts = grant["facts"]
+    thread = facts["thread"]
+    if (host != "codex" or ref["host"] != host or not grant["accepted"] or "authorization" not in grant
+            or facts["identity"]["claim"] != claim or facts["identity"]["agent_ref"] != ref
+            or facts["revision"] != [task.get("task_revision"), task.get("qa_review_revision")]
+            or not isinstance(thread, str) or not re.fullmatch(native.CODEX_THREAD_ID, thread)):
+        raise TaskGraphError("require the current accepted Codex delivery and original binding")
+    original, marker, parent, launch = _binding(root, pm_id, index, claim, task)
+    if not parent.is_absolute() or ".." in parent.parts or native.codex_rollout_thread(parent) != owner:
+        raise TaskGraphError("Codex parent does not match the original PM")
+    parents = native_evidence.ParentRollouts(root, owner, parent, host_events._codex_parent_rollouts(owner, parent),
+                                            index=index, marker=marker, bound=True, read_only=True)
+
+    def start(number, row):
+        payload = row.get("payload")
+        activity = payload.get("item") if isinstance(payload, dict) else None
+        if (isinstance(activity, dict) and activity.get("type") == "SubAgentActivity"
+                and activity.get("kind") == "started" and activity.get("agent_thread_id") == thread):
+            return activity.get("id")
+
+    events = parents.events(parent, start, limit=1)
+    children = host_events._child_rollouts(thread)
+    if len(events) != 1 or len(children) != 1:
+        raise TaskGraphError("require one bound Codex start and unique original child rollout")
+    args = SimpleNamespace(pm_id=pm_id, agent_id=ref["agent_id"], native_parent_log=parent,
+                           native_call_id=events[0][0], codex_rollout=children[0])
+    return delivery_recovery._observe(root, owner, args, index, claim, snap, original,
+                                      {"thread_id": thread}, launch, parents=parents)
+
+
+def _failed_review(root, pm_id, index, target, snap, task):
+    """返工会使 Reviewer 轮次变化。用保留的失败范围、原包和实例定位这次已发布的 FAIL。"""
+    from lib.harness.dispatch import qa_settlement as qa
+    from lib.harness.qa import foundation
+
+    matches = []
+    for reviewer in snap.tasks:
+        if (reviewer["state"] != "FAILED" or not foundation.is_full_reviewer(reviewer)
+                or reviewer["request_id"] != task["request_id"] or reviewer.get("agent_retired")
+                or not reviewer.get("agent_ref") or reviewer["agent_ref"] == task["agent_ref"]):
+            continue
+        identity = qa._identity(root, pm_id, {**target, "task_id": reviewer["id"]}, reviewer, qa._review_stage(reviewer))
+        for failure in qa._failure_deliveries(snap.source, identity, reviewer.get("qa_result_scope")):
+            ref = failure["proof"]["handoff"]
+            if (failure["identity"][qa.FAIL_PACK_FINGERPRINT] == reviewer.get("qa_failed_pack_fingerprint")
+                    and task["revision_source"].startswith(f"QA rework evidence: {ref['path']}@{ref['sha256']} ")):
+                matches.append(failure)
+    if len(matches) != 1:
+        raise TaskGraphError("resume requires the current independent QA failure for this rework")
+    failure, = matches
+    body = pool_storage.read_private_bytes(qa._seal_path(index, failure["identity"]))
+    seal = records.decode(body) if body else None
+    if (not isinstance(seal, dict) or seal.get("full_fail_receipt") != failure or seal.get("verdict") != "FAIL"):
+        raise TaskGraphError("resume requires the registered QA failure seal")
+    pack, handoff = qa._evidence(failure["proof"], root, Path(target["record"]))
+    if handoff["audit_result"] != "FAIL" or task["id"] not in pack["qa_checkpoint"]["writer_ids"]:
+        raise TaskGraphError("the failed QA did not review this Writer")
+
+
+def _rework(root, pm_id, index, data, target, snap, task, grant):
+    """只衔接已验收的上一轮与正式 QA 返工。新版仍须重新准入后换发、签收。"""
+    from lib.harness.dispatch import writer_to_qa as writer
+
+    facts = grant["facts"]
+    revision, review = facts["revision"]
+    receipt = _receipt(index, target, task["agent_ref"])
+    if (not receipt or receipt["resumed"] or receipt["delivery"] != grant["commitment"]
+            or not grant["accepted"] or task["workflow_level"] != "Full" or review is not None
+            or task.get("task_revision") != (revision or 0) + 1
+            or {"revision_ack", "revision_result", "revision_change_sha256"} & task.keys()):
+        raise TaskGraphError("resume requires an unconsumed execution receipt for the prior verified revision")
+    identity, _, _ = task_delivery._project(root, pm_id, index, data, target, task["agent_ref"], "codex")
+    if identity != facts["identity"] or facts["complete"] != facts["formal"]:
+        raise TaskGraphError("rework requires the original approved Writer binding")
+    pack = records.decode(records.read_record(Path(facts["formal"]["path"]), root=root))
+    task_delivery._pack_ref(root, identity, pack, expected=facts["complete"])
+    previous = writer._delivery_identity(root, pm_id, target, {**task, "task_revision": revision})
+    seal = writer._read_seal(index, previous)
+    evidence = task["acceptance_evidence"]
+    if (not isinstance(seal["entry"], str) or not seal["entry"].startswith(writer.BUILD_PREFIX)
+            or seal["entry"] not in evidence
+            or task["revision_source"] not in evidence[evidence.index(seal["entry"]) + 1:]):
+        raise TaskGraphError("resume requires the published Writer completion followed by QA rework")
+    entry = records.decode(seal["entry"][len(writer.BUILD_PREFIX):])
+    if (entry["task_pack"] != facts["formal"] or entry["verification"] != seal["verification"]
+            or entry["native_result"]["turn_id"] != receipt["turn_id"]):
+        raise TaskGraphError("rework differs from the released Writer delivery or terminal turn")
+    _failed_review(root, pm_id, index, target, snap, task)
+    return pack["task"], entry["native_result"]
+
+
+def _current(root, pm_id, index, data, target, expected=None, *, for_resume=False):
+    from lib.harness.dispatch import host_events, task_pool
+
+    claim = task_pool._original_claim(data["records"], target, None, action="Writer execution")
+    _, snap, task = host_events._creation_task(root, target, claim["previous_sha256"], data)
+    if expected is not None and snap.descriptor["sha256"] != dispatch._sha(expected):
+        raise TaskGraphError("original changed; inspect the current Writer before changing its execution slot")
+    if (task["task_type"] != "writer" or task["state"] != "RUNNING" or task.get("agent_retired")
+            or task.get("native_creation_host") != "codex" or not task_pool.codex_ack_required(claim)
+            or task.get("agent_ref", {}).get("host") != "codex"):
+        raise TaskGraphError("execution requires a running Writer with its original Codex binding")
+    # 与交付复核同一路径，门禁、来源、当前版本和实际留存包缺一不可，不采信任务自报状态。
+    grant = task_delivery._read(index, task["agent_ref"])
+    prior = None
+    if for_resume and grant and grant["facts"]["revision"][0] != task.get("task_revision"):
+        prior = _rework(root, pm_id, index, data, target, snap, task, grant)
+    else:
+        task_delivery.accepted_pack(root, pm_id, index, data, target, task, "codex")
+    return claim, snap, task, grant, prior
+
+
+@dataclass(frozen=True)
+class _Observation:
+    receipt: dict
+    record_sha: str
+    parents: native_evidence.ParentRollouts
+    proof: dict
+
+    def recheck(self):
+        from lib.harness.dispatch import host_events
+
+        child = self.proof["child"]
+        path = Path(child["source"])
+        host_events._unique_codex_rollout(path, child["thread_id"])
+        if host_events._rollout_digest(path).hex() != child["source_sha256"]:
+            raise TaskGraphError("bound child changed after its completed turn")
+        self.parents.binding(self.proof["creation"])
+        self.parents.check_complete(host_events._codex_parent_rollouts(
+            self.receipt["owner"], Path(self.proof["creation"]["path"])))
+
+
+def _observe_release(root, pm_id, index, claim, snap, task, grant, prior):
+    parents, proof = observe(root, pm_id, index, claim, snap, prior[0] if prior else task, grant)
+    if prior and any(proof["child"][field] != prior[1][field] for field in ("source", "turn_id", "event_sha256")):
+        raise TaskGraphError("the original accepted Writer terminal evidence changed")
+    events = proof["terminal"]["child_events_sha256"]
+    receipt = {"schema_version": 1, "owner": pm_id.partition(":")[2], "claim": claim, "target": claim["target"],
+               "agent_ref": task["agent_ref"], "revision": grant["facts"]["revision"],
+               "delivery": grant["commitment"], "turn_id": proof["child"]["turn_id"],
+               "events": len(events), "events_sha256": native_evidence._fingerprint(events),
+               "execution_sha256": native_evidence._fingerprint([grant["commitment"], proof]), "resumed": False}
+    return _Observation(receipt, snap.descriptor["sha256"], parents, proof)
+
+
+def inspect_releases(root, pm_id):
+    """先取私有回执指向的已签收版本，再锁外核对原生日志。任何缺口都不减占用。"""
+    from lib.harness.dispatch import task_pool
+
+    if not pm_id.startswith("codex:") or os.environ.get("CODEX_THREAD_ID") != pm_id.partition(":")[2]:
+        return {}
+    pending = []
+    with task_pool._index(root, pm_id, create=False, shared=True) as (index, data):
+        for entry in data["records"].values():
+            for claim in entry.get("claims", {}).values():
+                target = claim["target"]
+                try:
+                    if not _receipt_path(index, target).is_file():
+                        continue
+                    current = _current(root, pm_id, index, data, target, for_resume=True)
+                    receipt = _receipt(index, target, current[2]["agent_ref"])
+                    if receipt and not receipt["resumed"]:
+                        pending.append((current, receipt))
+                except task_delivery.ERRORS:
+                    continue
+    observations = {}
+    for current, receipt in pending:
+        try:
+            observation = _observe_release(root, pm_id, index, *current)
+            if observation.receipt == receipt:
+                target = receipt["target"]
+                observations[target["record"], target["task_id"]] = observation
+        except task_delivery.ERRORS:
+            continue
+    return observations
+
+
+def _pending(receipt, grant, execution):
+    """准入到实际派发之间先预留宿主名额。新轮启动后由宿主剩余量体现，不重复扣减。"""
+    from lib.harness.dispatch import host_events
+
+    thread = grant["facts"]["thread"]
+    children = host_events._child_rollouts(thread)
+    if len(children) != 1:
+        return True
+    previous = False
+
+    def project(number, row):
+        nonlocal previous
+        if not number and not native._codex_child_metadata(row, thread, receipt["owner"],
+                                                          receipt["agent_ref"]["agent_id"], execution):
+            raise TaskGraphError("resumed child metadata changed")
+        item = row.get("payload")
+        if row.get("type") == "event_msg" and isinstance(item, dict):
+            if item.get("type") == "task_complete" and item.get("turn_id") == receipt["turn_id"]:
+                previous = True
+            if (previous and item.get("type") == "task_started" and item.get("turn_id") != receipt["turn_id"]
+                    and isinstance(item.get("turn_id"), str) and re.fullmatch(native.CODEX_THREAD_ID, item["turn_id"])):
+                return True
+
+    return not host_events._native_events(children[0], project, source="child", stop_after=bool)
+
+
+def project(index, data, snapshots, observations):
+    """持池锁以当前原件和私有回执复核锁外观察，仅将有效的执行例外交给准入。"""
+    result = {}
+    for snap in snapshots:
+        path = snap.descriptor["path"]
+        for task in snap.tasks:
+            if (task["state"] != "RUNNING" or task["task_type"] != "writer"
+                    or task.get("native_creation_host") != "codex" or not task.get("agent_ref")):
+                continue
+            key = path, task["id"]
+            target = {"record": path, "request_id": task["request_id"], "task_id": task["id"]}
+            try:
+                receipt = _receipt(index, target, task["agent_ref"])
+                if not receipt:
+                    continue
+                grant = task_delivery._read(index, task["agent_ref"])
+                if receipt["resumed"]:
+                    result[key] = {"execution_active": True, "execution_pending": True}
+                    execution = Path(snap.descriptor["execution_roots"][task["id"]])
+                    if not _pending(receipt, grant, execution):
+                        result.pop(key)
+                    continue
+                observation = observations.get(key)
+                if (observation and observation.receipt == receipt and observation.record_sha == snap.descriptor["sha256"]
+                        and receipt["claim"] == data["records"][path].get("claims", {}).get(task["id"])
+                        and grant["accepted"] and grant["commitment"] == receipt["delivery"]):
+                    observation.recheck()
+                    result[key] = _released_fields(receipt)
+            except task_delivery.ERRORS:
+                # 观察失败不是终态。实际归还/恢复入口会返回精确错误；视图继续保留资源。
+                result[key] = {"execution_active": True, "execution_pending": True}
+                continue
+    return result
+
+
+def _released_fields(receipt):
+    return {"execution_active": False, "execution_sha256": receipt["execution_sha256"],
+            "execution_turn_id": receipt["turn_id"], "resume_entry": "resume-execution"}
+
+
+def recheck(executions, observations):
+    """在领取/恢复发布前排除锁外观察后的原生日志追加。"""
+    for key, fields in executions.items():
+        if not fields["execution_active"]:
+            observations[key].recheck()
+
+
+def _save(index, grant, receipt, expected):
+    from lib.harness.dispatch import task_pool
+
+    target, ref = receipt["target"], receipt["agent_ref"]
+    original = Path(target["record"])
+    root = Path(grant["facts"]["identity"]["project"])
+    # 一次原子替换既发布恢复占用，也消费旧轮次；没有“已给续派许可、尚未扣名额”的窗口。
+    with records._publication_lock(task_pool.record_storage(original, root=root)):
+        if records.digest(records.read_record(original, root=root)) != expected:
+            raise TaskGraphError("Writer changed before execution publication")
+        resource_ledger.execution(root, _receipt_path(index, target), target, receipt, expected,
+                                  _seal(index, ref, grant, receipt))
+        if _receipt(index, target, ref) != receipt:
+            raise TaskGraphError("check the retained execution receipt in resume-view")
+
+
+def _release(root, pm_id, target, expected):
+    from lib.harness.dispatch import host_events, task_pool
+
+    with task_pool._index(root, pm_id, create=False) as (index, data):
+        current = _current(root, pm_id, index, data, target, expected)
+    observed = _observe_release(root, pm_id, index, *current)
+    receipt = observed.receipt
+    deadline = time.monotonic() + host_events.LOCK_SECONDS
+    with task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data):
+        claim, _, task, grant, _ = _current(root, pm_id, index, data, target, expected)
+        if claim != receipt["claim"] or grant != current[3]:
+            raise TaskGraphError("Codex binding or delivery changed during terminal observation")
+        prior = _receipt(index, target, task["agent_ref"])
+        observed.recheck()
+        if prior != receipt:
+            if prior:
+                # 已消费的回合不能靠重新查询 list_agents、改用新版本或重放更旧的日志再次归还。
+                # 新终态须严格延长前次经过验证的子线程事件序列，不能跳过重新准入。
+                events = observed.proof["terminal"]["child_events_sha256"]
+                if (not prior["resumed"] or prior["turn_id"] == receipt["turn_id"]
+                        or len(events) <= prior["events"]
+                        or native_evidence._fingerprint(events[:prior["events"]]) != prior["events_sha256"]):
+                    raise TaskGraphError("require a new completed turn after resume-execution")
+            _save(index, grant, receipt, expected)
+    return {"status": "execution_released", "next_action": "verify_original_writer_result",
+            **_released_fields(receipt)}
+
+
+def _resume(root, pm_id, target, expected, execution_sha, capacity):
+    from lib.harness.dispatch import host_events, task_pool
+
+    admission.validate_capacity(capacity)
+    dispatch._sha(execution_sha)
+    observations = inspect_releases(root, pm_id)
+    deadline = time.monotonic() + host_events.LOCK_SECONDS
+    # 与 claim 完全相同的池锁 -> 项目准入锁顺序。先核原领取及已归还轮次，再查整个池，
+    # 同批未领取候选只是建议，不抢占原实例这次真正的准入。
+    with (task_pool._index(root, pm_id, create=False, lock_deadline=deadline) as (index, data),
+          dispatch._project_lock(root)):
+        _, snap, task, grant, prior = _current(root, pm_id, index, data, target, expected, for_resume=True)
+        snapshots, errors = task_pool._read_pool(root, data["records"])
+        executions = project(index, data, snapshots, observations)
+        key = target["record"], target["task_id"]
+        if executions.get(key, {}).get("execution_sha256") != execution_sha:
+            raise TaskGraphError("resume requires the latest unconsumed execution receipt in resume-view")
+        projection = task_pool._bounded_projection(root, data, snapshots, errors, capacity, executions=executions)
+        if projection is None or not all(admission.available_slots(
+                capacity, projection["active_subagents"], projection["active_writers"],
+                projection["unbound_claims"], projection["pending_resumes"])):
+            raise TaskGraphError("no execution capacity; keep the Writer paused and recheck admission")
+        task_pool._foreign_conflicts(root, data["pm"], task, snap)
+        recheck(executions, observations)
+        _save(index, grant, {**observations[key].receipt, "resumed": True}, expected)
+    return {"status": "execution_resumed", "execution_active": True, "execution_pending": True,
+            "next_action": "refresh_bound_task" if prior else "followup_task", "agent_ref": task["agent_ref"]}
+
+
+def change(root, pm_id, target, expected, *, installed, execution_sha=None, capacity=None):
+    """原 PM 归还名额或持上一轮回执重新准入。原任务、路径锁及验收状态均不变。"""
+    host, owner = closeout_host(pm_id, installed)
+    if installed != "codex" or host != "codex" or os.environ.get("CODEX_THREAD_ID") != owner:
+        raise TaskGraphError("execution changes require the original native Codex PM")
+    target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
+    try:
+        result = (_release(root, pm_id, target, expected) if execution_sha is None and capacity is None else
+                  _resume(root, pm_id, target, expected, execution_sha, capacity))
+    except (TypeError, KeyError, RecursionError) as exc:
+        raise TaskGraphError("check the original claim, delivery and Codex terminal evidence") from exc
+    return {"target": target, "record_sha256": expected, "state": "RUNNING", "active": True, **result}

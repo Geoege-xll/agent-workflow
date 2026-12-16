@@ -75,7 +75,15 @@ def validate_capacity(capacity: dict[str, int]) -> None:
             raise TaskGraphError(f"{name} must be integer >= {minimum}")
 
 
-def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int]) -> dict[str, Any]:
+def available_slots(capacity, threads, writers, unbound_claims, pending_resumes):
+    """新领取及原实例恢复共用一次宿主观察；未绑定和已准入待续派都要先预留宿主名额。"""
+    return (max(0, min(capacity["configured_subagents"] - threads,
+                       capacity["host_available_subagents"] - unbound_claims - pending_resumes)),
+            max(0, capacity["configured_writers"] - writers))
+
+
+def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int], *,
+                      executions=None) -> dict[str, Any]:
     """投影共享线程、Writer、真实执行路径与项目级语义锁，逐项解释等待。
 
     本轮输入的 host_available_subagents 是 PM 的原生宿主观察，不能由记录证明。
@@ -85,7 +93,7 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int])
     validate_capacity(capacity)
     paths: list[ResourceIdentity] = []
     locks: set[tuple[str, str]] = set()
-    threads = writers = unbound_claims = 0
+    threads = writers = unbound_claims = pending_resumes = 0
     references: set[tuple[str, str]] = set()
     reviewers: dict[tuple[str, str], dict[str, str]] = {}
     delivery_scopes: dict[tuple[str, str], str | None] = {}
@@ -128,17 +136,20 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int])
                     raise TaskGraphError("agent_ref is shared across authoritative records, including history")
                 references.add(identity)
             if active(task):
-                threads += 1
-                writers += task["task_type"] == "writer"
-                unbound_claims += "agent_ref" not in task
+                # 只有池内核过原件的已签收 Writer 可归还计算名额。原件仍 RUNNING，
+                # 所有路径、语义锁、唯一实例及交付约束继续生效，包括其他请求的互斥。
+                slot = (executions or {}).get((record.path, task["id"]), {})
+                if slot.get("execution_active", True):
+                    threads += 1
+                    writers += task["task_type"] == "writer"
+                    unbound_claims += "agent_ref" not in task
+                    pending_resumes += slot.get("execution_pending", False)
                 paths.extend(record.owned_resources(task))
                 locks.update((scope, item) for item in task.get("semantic_locks", ()))
     # 宿主“剩余”已经扣除了已创建实例，却还看不见未绑定的领取。将领取再次
     # 视作项目槽位之外的宿主预留，防止同一原生空槽被连续 claim 重复使用。
     # 宿主创建成功但绑定失败时仍保留这份预留，直到 PM 核实并补绑定/明确释放。
-    thread_slots = max(0, min(capacity["configured_subagents"] - threads,
-                              capacity["host_available_subagents"] - unbound_claims))
-    writer_slots = max(0, capacity["configured_writers"] - writers)
+    thread_slots, writer_slots = available_slots(capacity, threads, writers, unbound_claims, pending_resumes)
     conflicting = {key for key, gates in versions.items() if len(gates) > 1}
     candidates, waiting = [], []
     for record in sorted(records, key=lambda value: value.path):
@@ -181,6 +192,6 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int])
                 writer_slots -= 1
     return {"schema_version": 1, "candidates": candidates, "waiting": waiting,
             "active_subagents": threads, "active_writers": writers,
-            "unbound_claims": unbound_claims,
+            "unbound_claims": unbound_claims, "pending_resumes": pending_resumes,
             "remaining_subagent_slots": thread_slots, "remaining_writer_slots": writer_slots,
             "limitations": "One PM must provide the complete explicit active-record inventory and fresh native capacity. Shared locks cannot discover omitted records or guarantee independent-PM scheduling. RUNNING means claimed, not proof of a started native agent."}

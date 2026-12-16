@@ -74,7 +74,8 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "CODEX_HOME": str(self.home / ".codex"),
                "CLAUDE_CONFIG_DIR": str(self.home / ".claude"), "GEMINI_CLI_HOME": str(self.home / ".gemini"),
                "AGENT_WORKFLOW_STATE_DIR": str(self.home / "state")}
-        # 在独立目录构建并解包正式插件，以实际白名单入口验证诊断与配置隔离。
+        # 验证器可能来自另一个安装包。让独立构建的白名单入口从自身位置识别物理包。
+        env.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         with tempfile.TemporaryDirectory() as raw:
             installed = plugin_fixture(Path(raw))
             command = plugin_helper(installed, self.home, "lib/hosts/capabilities.py")
@@ -148,8 +149,10 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
                 rows.insert(0, {"type": "session_meta", "payload": {"id": session, "cwd": str(project)}})
             with parent.open("a", encoding="utf-8") as stream:
                 stream.writelines(json.dumps(row) + "\n" for row in rows)
-            binding = run([*creation, "--native-parent-log", str(parent), "--native-call-id", call_id])
-            self.assertEqual("bound", binding["status"], binding)
+            # 签发时会核对原 PM 线程。仅让绑定子进程使用夹具父事件的会话，避免依赖外层宿主环境。
+            binding = run([*creation, "--native-parent-log", str(parent), "--native-call-id", call_id],
+                          environment={**env, "CODEX_THREAD_ID": session})
+            self.assertEqual(("bound", "issued"), (binding["status"], binding["delivery_status"]))
             self.assertEqual(target, binding["target"])
             self.assertEqual({"host": "codex", "agent_id": child}, binding["agent_ref"])
             self.assertEqual(call_id, binding["native_creation_evidence"]["call_id"])

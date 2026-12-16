@@ -258,7 +258,7 @@ raise SystemExit(pool_cli.main(args))
                            value={"tasks": {row["task_id"]: operation}})
 
     def writer_call(self, creation, credential, action, *options):
-        # 原 PM 换发、确认，绑定的子线程取包、验证。调用共用同一物理包，凭据仅走标准输入。
+        # 原 PM 换发、确认，绑定的子线程取包、验证。Codex 使用原命令，Claude 保持私有输入。
         host = creation["agent_ref"]["host"]
         target = creation["target"]
         pm = self.pm_ids[host]
@@ -266,6 +266,14 @@ raise SystemExit(pool_cli.main(args))
         if host == "codex":
             thread = (creation["native_creation_evidence"]["startup"]["thread_id"]
                       if action in {"task-read", "run-verification"} else pm.partition(":")[2])
+            if action == "task-read":
+                command = credential or creation["delivery_command"]
+                result = subprocess.run(shlex.split(command), cwd=self.workspace, text=True,
+                                        env={**self.env, "CODEX_THREAD_ID": thread}, stdin=subprocess.DEVNULL,
+                                        capture_output=True, timeout=45)
+                self.assertEqual(0, result.returncode, result.stderr)
+                return json.loads(result.stdout)
+            credential = None
         helper = "lib/delivery/qa_handoff_cli.py" if action == "run-verification" else POOL
         root = () if action == "run-verification" else ("--root", self.project)
         return self.invoke(host, helper, action, *root, "--pm-id", pm, "--agent-id", creation["agent_ref"]["agent_id"],
@@ -733,6 +741,10 @@ raise SystemExit(pool_cli.main(args))
                 self.assertEqual("bound", bound["status"])
                 reference = bound["agent_ref"]
                 self.assertEqual(reference, task_in(original)["agent_ref"])
+                self.assertNotIn("delivery_credential", bound.keys())
+                received = self.writer_call(bound, None, "task-read")
+                self.assertEqual(("verified", "default", reference),
+                                 (received["status"], received["role"], received["agent_ref"]))
 
                 accepted = self.workspace / f"accepted-{request}.json"
                 selector = () if light else ("--task-id", row["task_id"])
@@ -856,15 +868,27 @@ raise SystemExit(pool_cli.main(args))
                                  (replay["status"], replay["retryable"], replay["delivery_status"], replay["next_action"]))
                 self.assertEqual("unchanged", run(*creation, "--known-fingerprint", bound["fingerprint"])["status"])
 
-                # 凭据只经 stdin。错误实例、错误凭据均不得消费首签，正确取包后不可再次使用。
+                if host == "codex":
+                    # 即使子线程正确，原跨宿主入口也不能拿公开参数替代受管命令。
+                    self.assertNotIn("delivery_credential", bound.keys())
+                    run("task-read", *scope, "--agent-id", child_id, thread=thread, code=2)
+                    self.assertEqual("verified", self.writer_call(bound, None, "task-read")["status"])
+                    continue
+                # Claude 凭据只经 stdin。错误实例、错误凭据均不得消费首签，正确取包后不可再次使用。
                 credential = bound["delivery_credential"]
                 read = ("task-read", *scope, "--agent-id")
-                run(*read, child_id + "_wrong", code=2, credential=credential, thread=thread)
-                run(*read, child_id, code=2, credential="x" * 43, thread=thread)
+                denied = run(*read, child_id + "_wrong", code=2, credential=credential, thread=thread)
+                self.assertEqual(denied, run(*read, child_id, code=2, credential="x" * 43, thread=thread))
+                self.assertEqual(("credential_unverified", "credential", "unchanged"),
+                                 (denied["reason"], denied["stage"], denied["retained_state"]))
+                for private in (credential, "x" * 43, child_id, pm, str(self.project)):
+                    self.assertNotIn(private, json.dumps(denied))
                 accepted = run(*read, child_id, credential=credential, thread=thread)
                 self.assertEqual(("verified", ref, request), (accepted["status"], accepted["task_pack"]["task"]["agent_ref"],
                                                                accepted["request_id"]))
-                run(*read, child_id, code=2, credential=credential, thread=thread)
+                self.assertEqual(denied, run(*read, child_id, code=2, credential="x" * 43, thread=thread))
+                duplicate = run(*read, child_id, code=2, credential=credential, thread=thread)
+                self.assertEqual(("already_read", "read"), (duplicate["reason"], duplicate["retained_state"]))
 
     def test_current_codex_and_claude_creations_require_original_pool_and_native_proof(self):
         for host in ("codex", "claude"):
@@ -929,6 +953,11 @@ raise SystemExit(pool_cli.main(args))
                 self.assertEqual(("bound", bound["agent_ref"], digest(original)),
                                  (bound["status"], pack["task"]["agent_ref"], bound["record_sha256"]))
                 self.assertNotIn("native_creation_host", pack["task"])
+                if host == "codex":
+                    self.assertNotIn("delivery_credential", bound.keys())
+                    self.assertEqual(pack, self.writer_call(bound, None, "task-read")["task_pack"])
+                else:
+                    self.assertIn("delivery_credential", bound.keys())
 
     def test_writer_to_qa_is_available_from_each_physical_host_package(self):
         for host in self.plugins:
@@ -1252,102 +1281,110 @@ raise SystemExit(pool_cli.main(args))
         role = "xy-backend"
         template = installed / f"native-agent-templates/codex/{role}.toml"
         instructions = tomllib.loads(template.read_text())["developer_instructions"]
-        script = instructions.split("```python\n", 1)[1].split("\n```", 1)[0]
+        self.project = self.project.rename(self.workspace / "project 'literal' $(echo unquoted)")
         record = self.register("codex", "managed-role", "managed role", light=True)
         row = self.locate("codex", "managed role")
         claim = self.claim("codex", row)
         pm = self.pm_ids["codex"]
-        self.env["CODEX_THREAD_ID"] = pm.split(":", 1)[1]
-        identifiers = (str(self.project), pm, row["request_id"], row["task_id"])
+        owner = pm.split(":", 1)[1]
         manifest = installed / "sources.json"
-        manifest_body = manifest.read_bytes()
-        source_sha = hashlib.sha256(manifest_body).hexdigest()
-        child_id = "unbound"
-        credential = "x" * 43
-
-        def bootstrap(*, agent=None, token=None, thread=None, name=None):
-            # 与受管 TOML 一样，代码放在 -c，标准输入只交付一次凭据。直调分支单独检查
-            # 锚定入口仍核对角色及来源，不能完全依赖外层引导的预检。
-            if name is None:
-                entry = ["-c", script, *identifiers, agent or child_id]
-            else:
-                entry = [str(installed / "plugins/source_pack.py"), "codex-worker", "--project", str(self.project),
-                         "--pm-id", pm, "--request-id", row["request_id"], "--task-id", row["task_id"],
-                         "--role", name, "--agent-id", child_id, "--sources-sha256", source_sha]
-            env = {**self.env, "CODEX_THREAD_ID": thread or self.env["CODEX_THREAD_ID"]}
-            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", *entry],
-                                    env=env, input=(credential if token is None else token) + "\n",
-                                    cwd=self.workspace, text=True, capture_output=True, timeout=45)
-            self.assertFalse(credential in result.stdout + result.stderr, "worker echoed a delivery credential")
-            return result
-
-        def denied(**options):
-            result = bootstrap(**options)
-            self.assertEqual(2, result.returncode, result.stderr)
-            self.assertEqual("", result.stdout)
-            self.assertIn("bound delivery unavailable", result.stderr)
-
-        denied()
+        source_sha = digest(manifest)
         retention = self.pool("codex", "view")["codex_source_retention"]
         self.assertEqual("blocked", retention["status"])
         self.assertEqual(source_sha, retention["active_claims"][0]["source"]["manifest_sha256"])
         bound = self.creation("codex", claim, role)
-        self.assertEqual("bound", bound["status"])
-        child_id = bound["agent_ref"]["agent_id"]
-        self.env["CODEX_THREAD_ID"] = bound["native_creation_evidence"]["startup"]["thread_id"]
-        credential = bound["delivery_credential"]
-        pack = self.invoke("codex", GRAPH, "task", "--input", record)
-        denied(agent="wrong-child")
-        denied(name="xy-qa")
-        denied(thread=pm.split(":", 1)[1])
-        denied(token="")
-        denied(token="x" * 43)
-        # 所有拒绝先于领取，避免一次凭据已用尽掩盖原件或权限检查失效。
-        seal, = self.state.rglob("codex-worker-*.json")
-        sealed = seal.read_bytes()
-        changed = json.loads(sealed)
-        changed["claim"]["previous_sha256"] = "0" * 64
-        try:
-            seal.write_text(json.dumps(changed))
-            self.assertIn("original claim", bootstrap().stderr)
-        finally:
-            seal.write_bytes(sealed)
+        self.assertEqual(("bound", "issued"), (bound["status"], bound["delivery_status"]))
+        self.assertNotIn("delivery_credential", bound.keys())
+        child = bound["agent_ref"]["agent_id"]
+        thread = bound["native_creation_evidence"]["startup"]["thread_id"]
+        command = bound["delivery_command"]
+        self.assertTrue(command.startswith(instructions.split("```text\n")[1].split("\n```")[0] + " "))
+        expected = self.invoke("codex", GRAPH, "task", "--input", record)
         grant, = self.state.rglob("task-delivery-*.json")
-        reference = json.loads(grant.read_bytes())["facts"]["complete"]
+        marker = grant.with_suffix(".issued")
+        key = json.loads(marker.read_bytes())["key"]
+        self.assertFalse(key in json.dumps(bound))
+        for file in (grant, marker):
+            self.assertFalse(file.stat().st_mode & 0o077)
+        original = grant.read_bytes()
+
+        def run(cmd=command, *, current=thread, **overrides):
+            env = {**self.env, **overrides}
+            if current is not None:
+                env["CODEX_THREAD_ID"] = current
+            result = subprocess.run(["/bin/bash", "-c", cmd], cwd=self.workspace, env=env, text=True,
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
+            self.assertFalse(key in result.stdout + result.stderr)
+            return result
+
+        def denied(*args, **options):
+            result = run(*args, **options)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertTrue(original == grant.read_bytes())
+            return result.stderr
+
+        # 首签前任何拒绝都保留同一授权，包括命令找不到解释器或未带实际线程环境。
+        self.assertIn("Python >= 3.11", denied(AGENT_WORKFLOW_PYTHON=str(self.workspace / "missing")))
+        unknown = denied(current=None)
+        self.assertEqual("instance_unverified", json.loads(unknown)["reason"])
+        self.assertEqual(unknown, denied(current=owner))
+        self.assertEqual(unknown, denied(command.replace(child, child + "_wrong")))
+        self.assertEqual(unknown, denied(command.replace("--role xy-backend", "--role xy-qa")))
+        self.assertEqual(unknown, denied(command.replace("--request-id managed-role", "--request-id wrong")))
+        mismatch = denied(command[:-1] + ("1" if command[-1] != "1" else "0"))
+        self.assertEqual("delivery_mismatch", json.loads(mismatch)["reason"])
+        repeated = denied(command + " --task-id private-invalid-argument")
+        malformed = denied(command + " --extra private-invalid-argument")
+        self.assertEqual(malformed, repeated)
+        self.assertEqual("delivery_command_required", json.loads(malformed)["reason"])
+        for private in (child, pm, thread, str(self.project), command[-64:], "private-invalid-argument"):
+            self.assertNotIn(private, unknown + mismatch + malformed)
+        self.assertEqual(command, self.writer_call(bound, None, "task-refresh")["delivery_command"])
+
+        # 锚点和代码被替换时不得执行任何未校验的字节，即使版本标签没有变化。
+        seal, = self.state.rglob("codex-worker-*.json")
+        changed = json.loads(seal.read_bytes())
+        changed["claim"]["previous_sha256"] = "0" * 64
+        reference = json.loads(original)["facts"]["complete"]
         durable = record_path(Path(reference["path"]), root=self.project)
-        original_pack = durable.read_bytes()
-        self.assertEqual(pack, json.loads(original_pack))
-        try:
-            mutated = copy.deepcopy(pack)
-            mutated["task"]["goal"] = "mutated after binding"
-            durable.write_text(json.dumps(mutated))
-            denied()
-        finally:
-            durable.write_bytes(original_pack)
-        imported = installed / "lib/harness/dispatch/task_delivery.py"
-        original = imported.read_bytes()
-        try:
-            imported.write_bytes(original + b'\nraise RuntimeError("unverified import executed")\n')
-            failed = bootstrap()
-            self.assertNotEqual(0, failed.returncode)
-            self.assertIn("digest mismatch", failed.stderr)
-            self.assertNotIn("unverified import executed", failed.stderr)
-        finally:
-            imported.write_bytes(original)
-        try:
-            manifest.write_bytes(manifest_body + b"\n")  # Valid metadata under the same physical path and version.
-            self.assertNotEqual(0, bootstrap().returncode)
-            self.assertIn("original claim source", bootstrap(name=role).stderr)
-        finally:
-            manifest.write_bytes(manifest_body)
-        native_handoff = bootstrap()
-        self.assertEqual(0, native_handoff.returncode, native_handoff.stderr)
-        result = json.loads(native_handoff.stdout)
-        self.assertEqual(("verified", role, bound["agent_ref"], pack),
+        self.assertEqual(expected, json.loads(durable.read_bytes()))
+        touched = self.workspace / "unverified"
+        for path, replacement in (
+                (seal, json.dumps(changed).encode()),
+                (durable, b"{}"),
+                (manifest, manifest.read_bytes() + b"\n"),
+                (installed / "lib/python_runtime.sh", f'touch "{touched}"\n'.encode()),
+                (installed / "plugins/source_pack.py", f'open("{touched}", "w").close()\n'.encode()),
+                (installed / "plugins/codex_worker.py", f'open("{touched}", "w").close()\n'.encode()),
+                (installed / "lib/harness/dispatch/task_delivery.py", f'open("{touched}", "w").close()\n'.encode())):
+            before = path.read_bytes()
+            try:
+                path.write_bytes(replacement)
+                denied()
+                self.assertFalse(touched.exists())
+            finally:
+                path.write_bytes(before)
+
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(run, [command, command]))
+        ok, = [item for item in results if item.returncode == 0]
+        self.assertFalse(next(item for item in results if item.returncode != 0).stdout)
+        result = json.loads(ok.stdout)
+        self.assertEqual(("verified", role, bound["agent_ref"], expected),
                          (result["status"], result["role"], result["agent_ref"], result["task_pack"]))
         self.assertEqual((str(installed), source_sha), (result["source_root"], result["source_sha256"]))
-        self.assertEqual(hashlib.sha256(original_pack).hexdigest(), result["pack_sha256"])
-        denied()
+        self.assertEqual(digest(durable), result["pack_sha256"])
+        # 即使收件方丢失 stdout，后续恢复仍依原池 read，不能由 PM 再签同一版本。
+        status, = self.pool("codex", "resume-view", "--request-id", row["request_id"])["in_flight"]
+        self.assertEqual("read", status["delivery_status"])
+        replay = run()
+        self.assertEqual((2, ""), (replay.returncode, replay.stdout))
+        self.assertEqual(("already_read", "read"), (json.loads(replay.stderr)["reason"],
+                                                   json.loads(replay.stderr)["retained_state"]))
+        self.invoke("codex", POOL, "task-refresh", "--root", self.project, "--pm-id", pm,
+                    "--request-id", row["request_id"], "--task-id", row["task_id"], "--agent-id", child,
+                    code=2, thread=owner)
 
     def test_packaged_closeout_keeps_evidence_and_retries_same_request(self):
         for host in ("codex", "claude"):
@@ -1370,7 +1407,7 @@ raise SystemExit(pool_cli.main(args))
         rejected = self.update(host, row, {"set": {"state": "BUILD_VERIFIED"}}, code=2)
         self.assertIn("writer-to-qa", rejected["error"])
         self.assertEqual(before, record_path(original).read_bytes())
-        credential = creation["delivery_credential"]
+        credential = creation.get("delivery_credential")
         accepted = self.writer_call(creation, credential, "task-read")
         verification, message = self.verify_writer(creation, credential, accepted)
         if host == "claude":
@@ -1458,10 +1495,21 @@ raise SystemExit(pool_cli.main(args))
         overlap.write_text(json.dumps(other))
         self.invoke(host, POOL, "register", "--root", self.project, "--pm-id", host + ":other",
                     "--record", overlap, "--expect-sha256", digest(overlap))
+        # 同名请求仍在使用时不得清缓存。以首绑锚确认游标对应的原始父日志。
+        anchor, = self.state.glob("**/codex-parent/binding-*.json")
+        cursor, = anchor.parent.glob("cursor-*.json")
+        parent = Path(json.loads(anchor.read_bytes())["binding"]["parent"])
+        cursor_bytes = cursor.read_bytes()
+        self.assertEqual(str(parent), json.loads(cursor_bytes)["scope"]["path"])
+        retained = {path: path.read_bytes() for path in
+                    (anchor, parent, Path(startup["source"]), metadata, log, proof, evidence, verification)}
         out = self.pool(host, "finish-closeout", *args)
         self.assertEqual(("closed", True, "skipped", 0), (out["status"], out["agent_retired"],
                                                           out["cleanup"]["status"], out["cleanup"]["removed_files"]))
+        self.assertEqual("shared_request_scratch", out["cleanup"]["reason"])
+        self.assertEqual(cursor_bytes, cursor.read_bytes())
         self.assertTrue(unused.is_file())
+        retained[record_path(original)] = record_path(original).read_bytes()
 
         self.invoke(host, POOL, "archive", "--root", self.project, "--pm-id", host + ":other",
                     "--record", overlap, "--expect-sha256", digest(overlap))
@@ -1471,13 +1519,21 @@ raise SystemExit(pool_cli.main(args))
         check, = json.loads(record_path(verification).read_bytes())["checks"]
         for artifact in (verification, Path(check["run_evidence"]["path"]), Path(check["output"]["path"])):
             self.assertIn(artifact.relative_to(scratch).as_posix(), scan["kept_files"])
+            retained.setdefault(artifact, artifact.read_bytes())
         self.assertNotIn(unused.name, scan["kept_files"])
         unused.write_text("changed since scan")
         self.invoke(host, GRAPH, *command, "--expect-sha256", scan["snapshot_sha256"], code=2)
 
-        result = self.pool(host, "finish-closeout", *args)
-        self.assertEqual((False, out["sha256"], "skipped"),
-                         (result["updated"], result["sha256"], result["cleanup"]["status"]))
+        # 解除占用后首次重试仅回收游标，后续重放不再删除文件或更新原件。
+        self.assertEqual(cursor_bytes, cursor.read_bytes())
+        for expected in ({"status": "applied", "removed_files": 1, "removed_observation_batches": 0},
+                         {"status": "skipped", "reason": "no_owned_temporary_state", "removed_files": 0}):
+            result = self.pool(host, "finish-closeout", *args)
+            self.assertEqual((False, out["sha256"]), (result["updated"], result["sha256"]))
+            self.assertEqual(expected, result["cleanup"])
+            self.assertFalse(os.path.lexists(cursor))
+            for path, before_bytes in retained.items():
+                self.assertEqual(before_bytes, path.read_bytes(), path)
         self.assertTrue(original.is_file() and log.is_file() and proof.is_file() and evidence.is_file())
         self.assertEqual(bytes((255, 254)) * 100, deliverable.read_bytes())
         self.assertEqual("changed since scan", unused.read_text())
@@ -1692,7 +1748,7 @@ raise SystemExit(pool_cli.main(args))
         created = self.creation("codex", json.loads(receipts[0].read_bytes()), "xy-uiux")
         native_one = created["agent_ref"]["agent_id"]
         self.assertEqual("read_bound_task", created["next_action"])
-        self.assertTrue(created.get("delivery_credential"))
+        self.assertTrue(created.get("delivery_command"))
         first = bind(0, native_one)
         self.assertFalse("delivery_credential" in first)
         self.assertEqual(first, bind(0, native_one))
@@ -1763,7 +1819,7 @@ raise SystemExit(pool_cli.main(args))
                                                   "source": "user:fixture-add-date"}})
         older_version = task_in(a)["task_revision"]
         self.assertEqual(first["sha256"], digest(a))
-        previous = self.writer_call(bound, bound["delivery_credential"], "task-refresh")["delivery_credential"]
+        previous = self.writer_call(bound, None, "task-refresh")["delivery_command"]
         accepted = self.writer_call(bound, previous, "task-read")
         self.assertEqual(older_version, accepted["task_pack"]["task"]["task_revision"])
         first_ack = self.writer_call(bound, previous, "task-ack", "--revision", older_version,
@@ -1782,7 +1838,7 @@ raise SystemExit(pool_cli.main(args))
         current = {"revision": version, "agent_ref": ref, "source": "native:fixture-current-build"}
         self.update(host, row, {**completion, "revision_result": current}, expected=revised["sha256"], code=2)
         self.assertEqual(revised["sha256"], digest(a))
-        credential = self.writer_call(bound, previous, "task-refresh")["delivery_credential"]
+        credential = self.writer_call(bound, None, "task-refresh")["delivery_command"]
         accepted = self.writer_call(bound, credential, "task-read")
         self.assertEqual(received, accepted["task_pack"])
         ack = self.writer_call(bound, credential, "task-ack", "--revision", version, "--ack-source", "native:fixture-ack")
@@ -2078,7 +2134,8 @@ raise SystemExit(pool_cli.main(args))
         sibling.rmdir()
         settled = observe("writer-settled.json")
         self.assertEqual([], settled["errors"])
-        self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED", "active": False}],
+        self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED",
+                           "active": False, "execution_active": False}],
                          settled["tasks"])
         self.assertEqual([*task["acceptance_evidence"], f"{summary} | Native result: {source}"],
                          task_in(path)["acceptance_evidence"])
@@ -2457,7 +2514,8 @@ raise SystemExit(pool_cli.main(args))
                                      "--task-id", row["task_id"], "--expect-sha256", row["sha256"],
                                      "--agent-id", row["agent_ref"]["agent_id"], "--verification-exit-code", "0",
                                      "--source", source, "--evidence", receipt)
-        self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED", "active": False}],
+        self.assertEqual([{**row, "sha256": updated["sha256"], "state": "BUILD_VERIFIED",
+                           "active": False, "execution_active": False}],
                          self.host_delivery(host, POOL, *view)["tasks"])
         self.assertEqual([*task["acceptance_evidence"], f"{summary} | Native result: {source}"],
                          task_in(record)["acceptance_evidence"])

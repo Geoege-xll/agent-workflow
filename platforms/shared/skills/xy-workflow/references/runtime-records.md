@@ -4,6 +4,27 @@ Use the verified [helper](dispatch.md#workflow-helper-execution), original proje
 task identity. Follow `next_action` first. Consult the relevant section for gaps or maintenance.
 Schema 2 Light needs no second ledger or Full graph.
 
+## Project resource maintenance
+
+Use the same verified helper, project and native PM arguments as for `resume-view`.
+`inspect [--request-id REQUEST]` reads executions, path and semantic leases, and pending
+publications. A released execution can still hold files. A review deadline calls for checking
+the native result. It never proves termination. For an interrupted publication use `recover`
+with the original PM. Unknown originals retain both possible sets of resources.
+
+Only the current Codex PM can preview and confirm these whole-request operations.
+
+- `takeover --from-pm-id ORIGINAL --request-id REQUEST --reason REASON` transfers
+  unstarted work. It does not transfer native grants or pending preparations.
+- `abandon [--from-pm-id ORIGINAL] --request-id REQUEST --reason REASON` retires
+  eligible work. For a running Writer, only its original PM with a verified terminal
+  execution release can proceed. Resolve unbound starts through the startup protocol.
+
+Review the returned originals, tasks, resources and reason with the user. Only after explicit
+approval, repeat the command with `--confirm-sha256` and that exact preview digest.
+If anything changed, obtain a fresh preview and approval. The maintenance receipt does not
+grant execution or independent QA acceptance. Preserve evidence and report unresolved cases.
+
 ## Resume the current PM session
 
 After a pause, compaction or reopen, start with one `resume-view` using the actual physical project
@@ -23,7 +44,8 @@ from the current `in_flight` row. Check native state, current approvals and capa
 | `prepared` | No occupancy. Only the original PM may [issue or cancel](dispatch.md#stepwise-claim-and-marker). For `preparation_stale` prepare again. |
 | `issued` | Recover the unbound `claim-receipt`. Verify the same native call. Keep unknown outcomes occupied. |
 | `bound` | Follow `delivery_status`. On `read_bound_task` use [private delivery](dispatch.md#deliver-current-task-pack). |
-| `working` | Inspect that same child. Wait for the actual result or missing evidence. |
+| `working` | Inspect the same child. If capacity blocks other work, check the [Codex Writer's latest turn](#codex-writer-execution). |
+| `execution_released` | Follow `verify_original_writer_result` for pending delivery or `resume_execution` for [Codex Writer rework](#codex-writer-execution). |
 | `settlement` | Check the indicated result evidence or request QA barrier. |
 | `accepted` | Use verified outcomes under `accepted`. Check reporting separately. |
 
@@ -39,6 +61,15 @@ here. They grant no authority to resume paused work, dispatch, accept or release
 | `qa_scope_required` / `qa_dispatch_pending` | Supply the exact review scope when missing. Check `qa-ready`, admission and capacity before claiming or continuing the sole Reviewer. |
 | `qa_receipt_pending` / `qa_failed` | Verify the original Reviewer's [formal result](#qa-result-settlement) or follow [bounded rework](#writer-qa-rework) with that Reviewer. |
 | `qa_passed` | Check the current request receipt. A Foundation PASS, PM check or another request's PASS cannot close this request. |
+
+For a **blocked Codex Full request**, first check whether the next action is authorized and feasible.
+If progress must stop, use that request's current `blocker_report` (Chinese) or `blocker_report_en`
+(English) verbatim on a separate line of the final answer, without a bullet. Explain the cause and
+recovery separately. Only a complete matching line in the main PM's Stop event sets
+`blocker_reported` for this checkpoint. Reading the view or receiving a reminder leaves it unchanged.
+On recovery, skip repeat reporting of that same obstacle unless requested. Reassess changed evidence,
+remaining requests and new user instructions. This flag affects reminders only. It cannot establish
+message delivery, accept a result, release occupancy or change any approval.
 
 Follow `host_event` for implementation and [settle-result](#result-task-settlement) for result tasks.
 Inspect `blockers` via their original locators. Preserve unresolved occupancy and block an unknown scope.
@@ -69,6 +100,55 @@ For an unregistered request, uncertain ownership or no dedicated evidence locati
 Task pool intake, observation and admission use the single durable project inventory. Request scratch can be removed after its required inputs are preserved. Old temporary pool indexes stay outside the current task inventory.
 
 The original PM can run `pool recover --root "<project-root>" --pm-id "<host:native-pm-id>"` to recheck registered originals and save changes to verified occupancy in that durable PM slot. A missing slot returns `absent`. For `blocked`, inspect `errors` and retain unresolved reservations. Use `resume-view` for a read-only check.
+
+### Codex Writer execution
+
+In `view` and `resume-view`, `active` tracks an outstanding claim and locks. `execution_active`
+tracks execution occupancy. Neither establishes native liveness.
+
+If capacity blocks independent work, the original Codex PM first runs unfiltered `list_agents`
+after the latest turn. Match the bound child's completed answer. For a `RUNNING` Writer with
+`delivery_status=read` awaiting handoff, use the original target and current row's `sha256`.
+Harness checks the claim, binding, accepted revision and latest parent and child events.
+Missing, stale or uncertain evidence keeps the reservation.
+
+```text
+release-execution --root ROOT --pm-id codex:PM --record RECORD --request-id REQUEST --task-id TASK
+  --expect-sha256 CURRENT
+```
+
+On `status=execution_released` the task stays `RUNNING` with `active=true`, `execution_active=false`.
+Only subagent and Writer counts drop. Keep the binding, path and semantic locks and QA requirements.
+Recheck host capacity and admission before claiming independent work. The PM may still
+[accept existing evidence](#writer-to-qa-readiness) without waking the Writer.
+
+Readmit only the original `RUNNING` Writer. The order depends on whether the PM accepted delivery.
+
+- **Still awaiting delivery.** Run `resume-execution` before an ordinary revision or followup.
+- **Accepted directly, then Full QA failed.** At `BUILD_VERIFIED`, first submit
+  [`rework_from_qa`](#writer-qa-rework) against the formal FAIL. Once the revision moves to
+  `DECLARED`, recheck approvals, dependencies and resources. Return the same bound Writer to
+  `RUNNING` before `resume-execution`. An ordinary revision cannot use this route.
+
+Use the current record SHA after any transition, the latest unconsumed `execution_sha256` from
+the release or `resume-view`, project limits and fresh host availability.
+
+```text
+resume-execution --root ROOT --pm-id codex:PM --record RECORD --request-id REQUEST --task-id TASK
+  --expect-sha256 CURRENT --execution-sha256 EXECUTION
+  --configured-subagents THREADS --configured-writers WRITERS --host-available-subagents AVAILABLE
+```
+
+Require `status=execution_resumed` and the original `agent_ref`. Follow the returned `next_action`.
+
+- `followup_task` allows same-ID continuation under the [current contract](dispatch.md#deliver-current-task-pack).
+- `refresh_bound_task` requires `task-refresh` first. Send the new `delivery_command` unchanged
+  via `followup_task` to that ID. Verify acceptance of the new revision and [record `task-ack`](#modify-withdraw-or-stop-a-task)
+  before repair. Never continue rework on the prior pack.
+
+Keep the Writer paused on refusal. Until the new turn starts, admission counts
+`execution_pending=true` in `pending_resumes` and reserves host capacity. On lost output check
+the reservation and native activity. Only a new completed turn can be released again.
 
 ## Recover a native host event
 
@@ -129,7 +209,7 @@ After an actual publication attempt, call `pool record-batch-attempt --request-i
 
 If a Full request omitted a separately deliverable task or its dependencies change, use a [`replan` update](implementation-and-qa.md#correct-task-splits-and-dependencies) on the same original.
 
-When the main session receives “改一下刚才那项” or “撤回导出”, use [continuous intake and recovery](dispatch.md#continuous-intake-dispatch) to locate the original in the current project's pool for this PM. Follow [task pool observation](#task-pool-observation) for progress. For a change, verify the title, goal and current authorization the user means. Check `record`, `task_id` and `sha256` against the complete current receipt or original. Call the existing update entry only for that version:
+For user changes or withdrawal, [locate the original](dispatch.md#continuous-intake-dispatch) in this PM's project pool. Check the title, goal and authorization. For a released Codex Writer, [distinguish ordinary changes from QA rework](#codex-writer-execution). Match `record`, `task_id` and `sha256` to the [current observation](#task-pool-observation) or original. Update only that version.
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
@@ -142,7 +222,7 @@ The table illustrates individual task operations under `{"tasks":{"<actual-task-
 | User or host event | Operation on the original record |
 | --- | --- |
 | The user changes the same task's delivery contract | `{"revise":{"set":{"goal":"导出增加日期列"},"source":"user:current-change-message"}}`. Check approval under the original gates and retain paths and role. Use the existing independent task procedure for a change outside ownership or across roles. |
-| The original instance receives a revision | On Codex and Claude Code, [refresh and deliver the complete pack](dispatch.md#deliver-current-task-pack). After checking the same instance's explicit native acceptance of this revision, the original PM runs `pool task-ack --request-id REQUEST --task-id TASK --agent-id ID --revision N --ack-source SOURCE` with the current delivery credential on private stdin. Use the original's `task_revision` and actual native receipt. The helper applies `ack_revision` through the existing CAS. Antigravity keeps its original delivery and acknowledgement operation. |
+| The original instance receives a revision | On Codex and Claude Code, [refresh and deliver the complete pack](dispatch.md#deliver-current-task-pack). After checking the same instance's explicit native acceptance of this revision, the original PM runs `pool task-ack --request-id REQUEST --task-id TASK --agent-id ID --revision N --ack-source SOURCE`. Codex verifies the original PM and private grant automatically. Only Claude Code takes the current delivery credential on private stdin. Use the original's `task_revision` and actual native receipt. The helper applies `ack_revision` through the existing CAS. Antigravity keeps its original delivery and acknowledgement operation. |
 | The same instance submits a result for this revision | Use the task type's existing Writer build verification, result settlement or QA acceptance operation. Include `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"source":"native:result-for-this-revision"}` alongside it in the same task operation. Check original approval, evidence and revision separately. Keep a late result for an older revision as history. |
 | The user withdraws pending work or asks a running instance to stop | `{"withdraw":{"reason":"用户撤回导出改动"}}`. A pending original becomes `WITHDRAWN`. A claimed task enters `STOP_REQUESTED` and retains the relevant resources. The main session uses a supported stop mechanism for the actual instance and preserves existing changes, unique logs and receipts. |
 | The host explicitly observes that the bound instance stopped | `{"confirm_stop":{"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"observed_state":"stopped","source":"native:stop-receipt-for-this-instance"}}`. If the outcome is unknown, only a stop request was sent, or the instance was logically retired, retain the reservation and continue checking. Independent work continues under existing admission rules. |
@@ -157,9 +237,22 @@ For an independent supplementary original registered under the same physical pro
 
 <a id="writer-qa-rework"></a>
 
-After initial or revised delivery by a Full Writer bound to a native instance, if this request's independent QA returns `FAIL`, identify the blockers belonging to that Writer from the receipt. Submit `rework_from_qa` as a separate operation on that Writer. Supply `reviewer_id` (the QA task ID), `task_pack` and `handoff` (each with `path` and `sha256`), zero-based `finding_index`, and `affected_path` (a project-relative path that the finding affects and the Writer owns). If the existing receipt records failure against a hard rule, its `rule_id` can replace the index. For multiple affected Writers in one round, list each Writer's own evidence in the same update.
+Verify this request's [settled Full FAIL](#qa-result-settlement) and each affected Writer's blocking
+finding. Submit `rework_from_qa` on the original Writer with `reviewer_id` (QA task ID), original
+`task_pack` and `handoff` references (each with `path` and `sha256`) and one of these targets.
 
-Once the original Writer returns to `DECLARED`, the PM resumes it on the original instance according to existing dependencies and resource reservations. The original instance receives and acknowledges the new `task_revision` and submits the repair. For ordinary Full re-review, freeze the actually changed scope again under the original procedure. For Foundation checkpoints and integration worktrees, resume at the corresponding existing stage entry. A revised Reviewer continues on the original instance and acknowledges the new revision before returning results.
+- **Reviewed file.** Use the Writer's project-relative `affected_path` and zero-based
+  `finding_index`. A failed hard rule covering that path may supply `rule_id` instead of the index.
+- **No reviewed paths.** Match the [finding's unique reference](../../xy-qa-review/references/inputs.md#pathless-findings)
+  to one frozen `writer_outcomes` row. Use its blocking `finding_index` (zero-based) and
+  `affected_outcome` with exactly that row's `task_id` and `verification` object (`path`, `sha256`),
+  even when the finding cites a run. Omit `affected_path` and `rule_id`. Never replay the operation.
+
+For multiple Writers, supply each one's own evidence in the same update. Recheck prerequisites
+and reservations after `DECLARED`. Return the original instance to `RUNNING`. For a released
+Codex Writer, [readmit before refresh](#codex-writer-execution). Verify the new revision's
+acknowledgement and repair. Freeze the current scope for the same Reviewer, who acknowledges any
+revision before returning results. Foundation and integrated worktrees retain their stage entries.
 
 For a current packaged Codex or Claude claim, recover uncertain creation through [`host-event creation`](#recover-a-native-host-event). Retain the reservation until the original native call can be verified. If its verified result establishes pre-launch refusal, use that same event entry with `--definitely-not-created` and the current capacity flags. Antigravity uses its existing native release entry.
 
@@ -329,8 +422,8 @@ and the Full failed-review scope and rework contract. Full records retain the ex
 receipt alongside the task graph. A Foundation PASS restores feature eligibility and does not
 appear as a final accepted batch candidate. A final PASS discovers current accepted candidates
 through `batch-reports`. Use the separate reporting, rework, dispatch and native closeout operations
-for any subsequent activity. A reported Writer rework operation uses the original reviewed Writer
-and affected path. The PM checks current authorization before proceeding.
+for any subsequent activity. On `review_writer_rework`, check authorization and match each proposed
+[`rework_from_qa`](#writer-qa-rework) to the original Writer and affected path or outcome.
 
 ### Read-only release QA verification
 
@@ -347,8 +440,8 @@ its existing handoff. Light uses the original handoff assessment and, when QA is
 same-request registered independent Reviewer single pack.
 
 Supply `--verification PATH --verification-sha256 SHA` for the original receipt. On Codex and
-Claude Code use the [verification runner](#verification-runner) with one `--changed-path PATH`
-per actual delivered file. Save its `writer_verification` object. For multiple commands retain
+Claude Code select the [Writer outcome](#verification-runner) and save the returned
+`writer_verification` object. For multiple commands retain
 one identity, scope and delivery and combine returned checks in declared order. The PM verifies
 the actual logs, build, execution and expected diagnostics. Publication rechecks identity, inputs
 and delivered files. Retain original outputs, including each `run_evidence`.
@@ -363,6 +456,12 @@ For inspection, schema 1 binds project, PM, record, request, task, native agent,
 revision and accepted pack. `files` maps delivered paths to `[byte_sha256, execute_bits]` or null
 for removal. Each check binds command, exit and complete output, plus declared inputs and expected
 outcome when present. Require exit zero unless the frozen command explicitly expects another code.
+
+For verified non-file outcomes the helper derives `qa_scope_ref.writer_outcomes` from the original
+Writer receipts. If these are the only results in an ordinary review, omit the diff operand.
+For mixed requests supply the exact code diff as usual. The same Reviewer checks both the diff
+and the [separate outcome evidence](../../xy-qa-review/references/inputs.md#current-pack-and-scope).
+Keep applicable projection paths, Foundation and integrated candidate checks.
 
 The bound Writer's delivered native response starts with `## Build-verify` and a second line
 `Writer verification SHA-256: <receipt SHA>`. Use the current host's authorized native observation.
@@ -433,16 +532,39 @@ native creation and durable binding using the current host's verified delivery.
 ### Verification runner
 
 From the physical project root, the bound Writer or Reviewer uses the existing packaged
-`lib/delivery/qa_handoff_cli.py` helper. After verified `task-read` in Codex or Claude Code, supply
-the current delivery credential on stdin and select one frozen command:
+`lib/delivery/qa_handoff_cli.py` helper. After verified `task-read`, stay on the same native instance.
+Codex verifies the actual child thread and the accepted private grant without stdin. Claude Code
+requires the current credential on private stdin. Select one frozen command:
 
 ```text
 run-verification --pm-id HOST:PM --agent-id NATIVE_ID --request-id REQUEST --task-id TASK
-  --check-command 'EXACT FROZEN COMMAND' [--changed-path PATH ...] [--timeout SECONDS]
+  --check-command 'EXACT FROZEN COMMAND' [--timeout SECONDS]
 ```
 
-Repeat `--changed-path` once per delivered file for a Writer. Omit it for review and Antigravity.
-Use the same identity and private input for `check-verification` or `compose`. Supply review decisions
+For a bound implementation Writer on Codex or Claude Code append one of these argument sets.
+Keep the same selection across all declared checks. A run without delivery arguments collects
+evidence only. Omit delivery arguments for review and Antigravity.
+
+| Writer arguments | Evidence required |
+| --- | --- |
+| `--changed-path api/src/main.py --changed-path web/src/main.ts` | File delivery (default `--outcome code`). List every delivered path once, including deletions and both rename paths. An empty list cannot deliver code. |
+| `--outcome no_change --reason 'The parser already rejects duplicate keys'` | Give the actual reason and demonstrate the requested behavior. |
+| `--outcome operation` | For an authorized configuration or data operation, verify actual state before and after. The final successful check's entire combined output must be one sanitized JSON object with nonempty string fields `before`, `after` and `result`. The states must differ. |
+
+Use paths relative to the registered physical execution workspace, including each repository prefix.
+The runner resolves Git directories within that workspace, including nested repositories, and
+checks non-Git files directly. No Git repository is needed at a shared parent. Keep commands
+rooted in the assigned workspace. Symlinks, Git metadata and escaping paths are invalid.
+On replay, check for additions, edits and removals throughout the selected scope.
+
+Both non-file outcomes require an unchanged baseline from issuance, no `--changed-path`, the
+original run evidence for every check and a substantive check with exit 0. Use exact owned files
+for non-Git or dirty directories. Keep the full returned `outcome.reviewed_paths` separate from
+the empty `files` map. If the baseline is missing or changed, return to the PM and account for
+actual file changes. Never manufacture a baseline or replay a side effect to recreate a log.
+Standalone audits stay on [result settlement](#result-task-settlement).
+
+Use the same identity and host-specific input for `check-verification` or `compose`. Supply review decisions
 to `compose` via `--input FILE`. The helper resolves the accepted pack and digest. For Antigravity
 retain `--record ORIGINAL --task-pack PACK --task-pack-sha256 SHA` in place of the request/task pair.
 
@@ -452,6 +574,11 @@ as separate original files in request scratch. The response provides the actual 
 references even for a collected failure, timeout or interruption. A timeout or interruption has
 no successful exit result. The wrapper exits zero for a collected result and reports an invalid
 authority or failed capture separately. Keep both original files reachable for review and replay.
+
+When blocked, inspect stderr and the [delivery diagnostics](dispatch.md#deliver-current-task-pack).
+For selection errors check the frozen command and delivery arguments. For scope errors check
+workspace, authority and inputs. Even with `writer_verification`, inspect `status`, `exit_code`
+and the log. Recheck scope on `stale`. Only a current `passed` result can support acceptance.
 
 Freeze critical verification commands as individual checks. The runner starts non-interactive Bash
 with `pipefail`. In a check that has ordered prerequisites, use `&&` or explicit error handling so
@@ -828,7 +955,8 @@ verified on the current exposed authorized native tools: `non_interrupting_messa
 Do not copy the example capability merely because a product's documentation mentions messaging. Unknown
 or duplicate capability names reject. `observe` + running recommends `wait`; `progress`/`append` + running
 recommends `message` only with `non_interrupting_message`, otherwise `wait`. Idle needs `idle_followup`
-for `followup`, otherwise it blocks. Independent work recommends `new_task`, never reuses the old ID.
+for `followup`, otherwise it blocks. A recommendation still requires [readmission for a released Codex Writer](#codex-writer-execution).
+Independent work recommends `new_task`, never reuses the old ID.
 All identity, retirement, cancelled/unknown and active-task checks run before these decisions. The old
 `task_graph_cli.py continuation` still supports its original observation-only wait/followup contract.
 
@@ -977,7 +1105,13 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
   --root "${project_root:?set actual project root}" --request-id "${request_id:?set request id}"
 ```
 
-The final `finish-closeout` records the native outcome and leaves the request directory intact.
+The final `finish-closeout` records the native outcome before attempting cleanup. The Writer preparation
+producer pins each new pre-bind file's identity and digest privately under its original claim marker.
+Once the entire request is accepted and inactive, the helper checks preservation and references under
+the PM, inventory and original-record locks. It removes only unchanged, unreferenced pre-bind copies and
+their pins. Old files without producer pins stay in place. A Codex parent scan cursor needs its matching
+binding anchor and no remaining unsettled PM work. The anchor, claims, grants, task packs issued at binding,
+receipts, original logs and unrecognized scratch entries remain available.
 A current, verified Claude completion consumes the request’s one-shot observer state under the PM lock.
 The cleanup result reports the consumed batches and any file actually removed. Without owned temporary
 state it returns `skipped` and zero removals. An unresolved native observation returns `deferred`.

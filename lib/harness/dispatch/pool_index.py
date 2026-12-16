@@ -33,6 +33,10 @@ class MissingPoolIndex(TaskGraphError):
     """A known PM slot is present, but its registered inventory is unavailable."""
 
 
+class SharedRequestScratch(TaskGraphError):
+    """多个 PM 登记了同名请求，任何一方都不能独占该暂存目录。"""
+
+
 def checked_text(value, label: str, limit: int) -> str:
     if (not isinstance(value, str) or not value.strip() or len(value) > limit
             or any(unicodedata.category(ch).startswith("C") for ch in value)):
@@ -54,6 +58,11 @@ def _decode_index(body: bytes, scope: dict) -> dict:
         for key, row in data["intake"].items():
             _validate_intake(key, row)
     dispatch._object(data, fields, "task pool index")
+    node = data["project_node"]
+    if (scope["project_node"][0] >= 1 << 128 and isinstance(node, list) and len(node) == 2
+            and type(node[0]) is int and 0 <= node[0] < 1 << 64
+            and all(data[k] == scope[k] for k in ("project", "pm"))):
+        raise TaskGraphError("task pool has no verified volume UUID; original records and occupancy retained")
     if (type(data["schema_version"]) is not int or any(data[k] != v for k, v in scope.items())
             or not isinstance(data["records"], dict) or len(data["records"]) > MAX_RECORDS):
         raise TaskGraphError("task pool scope, project identity or index format changed")
@@ -148,6 +157,8 @@ def _initialize_index(root: Path, file: Path, pools: int, data: dict) -> bool:
     pool_dir = file.parent.parent
     with (directory_lock(root, "project-task-pool-inventory"),
           directory_lock(pool_dir, "pm-task-pool-init", blocking=True)):
+        from lib.harness.dispatch import resource_ledger
+        resource_ledger.initialize(root)
         try:
             os.stat(file.parent.name, dir_fd=pools, follow_symlinks=False)
         except FileNotFoundError:
@@ -165,7 +176,10 @@ def _required_index(file: Path, scope: dict) -> dict:
     body = read_private_bytes(file)
     if body is None:
         raise MissingPoolIndex(f"missing task pool index in existing PM slot; restore {file}")
-    return _decode_index(body, scope)
+    from lib.harness.dispatch import resource_ledger
+    data = _decode_index(body, scope)
+    resource_ledger.assignments(Path(scope["project"]), data)
+    return data
 
 
 def execution_directory_registered(data: dict, cwd: Path) -> bool:
@@ -211,16 +225,18 @@ def locked_index(root: Path, pm_id: str, *, create: bool, lock_deadline: float |
         else:
             new_slot = False
         stack.enter_context(pm_pool_lock(file.parent, blocking=new_slot, deadline=lock_deadline, shared=shared))
+        from lib.harness.dispatch import resource_ledger
+        resource_ledger.recover_slot(root, file.parent, shared=shared)
         yield file, _required_index(file, scope)
 
 
 @contextmanager
-def batch_report_storage(root: Path, pm_id: str, request_id: str):
+def batch_report_storage(root: Path, pm_id: str, request_id: str, *, lock_deadline: float | None = None):
     """Read the request's private report sidecar under the existing PM lock."""
     from lib.harness.settlement.batch_reporting import BatchReport, ReportScope
 
     checked_text(request_id, "request-id", 256)
-    with locked_index(root, pm_id, create=False) as (index_file, index):
+    with locked_index(root, pm_id, create=False, lock_deadline=lock_deadline) as (index_file, index):
         identity = records.digest(json.dumps([index["project"], index["project_node"]]).encode("utf-8"))
         scope = ReportScope(identity, index["pm"], request_id)
         key = records.digest(request_id.encode("utf-8"))
@@ -289,7 +305,7 @@ def registered_inventory(root: Path, *, exclusive_request: tuple[str, str] | Non
             if exclusive_request is not None:
                 request, owner = exclusive_request
                 if request in requests and data["pm"] != owner:
-                    raise TaskGraphError("scratch request ownership overlaps another PM pool")
+                    raise SharedRequestScratch("scratch request ownership overlaps another PM pool")
             found.setdefault(Path(path), set()).update(requests)
     return found
 

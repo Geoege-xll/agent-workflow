@@ -357,6 +357,6 @@ def initialize(decisions: Any, root: Path, output: Path,
     if input_path is not None and records.read_record(input_path) != input_body:
         raise TaskGraphError("init decision record changed before publication")
     body = (json.dumps(graph, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-    records.publish(output, body, "missing")
+    records.publish(output, body, "missing", root=root)
     return {"initialized": True, "path": str(output.absolute()), "sha256": records.digest(body),
             "task_count": len(tasks)}

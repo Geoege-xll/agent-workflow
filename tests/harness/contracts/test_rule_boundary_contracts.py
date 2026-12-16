@@ -79,7 +79,7 @@ class RuleBoundaryContractTest(unittest.TestCase):
         workflow = read_contract(PACK / "platforms/shared/skills/xy-workflow/SKILL.md")
         delivery = workflow.split('<a id="deliver-current-task-pack"></a>', 1)[1].lstrip().split("\n### ", 1)[0]
         rows = dict(re.findall(r"^\| (\d+) \| (.+) \|$", delivery, re.MULTILINE))
-        for required in ("status=bound", "read_bound_task", "agent_ref", "target", "delivery_credential"):
+        for required in ("status=bound", "read_bound_task", "agent_ref", "target", "delivery_command", "delivery_credential"):
             self.assertIn(required, rows["0"])
         self.assertIn("retryable", rows["3"])
         self.assertIn("already_issued", rows["2"])
@@ -89,7 +89,8 @@ class RuleBoundaryContractTest(unittest.TestCase):
             with self.subTest(host=host):
                 pm = (PACK / "platforms" / host / "references/pm-integration.md").read_text()
                 submission = pm.split("`--native-call-id`", 1)[1].split("\n\n", 1)[0]
-                for token in ("status=bound", "agent_ref", "delivery_credential", "#deliver-current-task-pack"):
+                grant = "delivery_command" if host == "codex" else "delivery_credential"
+                for token in ("status=bound", "agent_ref", grant, "#deliver-current-task-pack"):
                     self.assertIn(token, submission)
 
     def test_role_standards_paths_are_shallow_and_design_is_surface_scoped(self) -> None:

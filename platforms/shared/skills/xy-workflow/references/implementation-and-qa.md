@@ -82,8 +82,12 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    approvals, current plugin/source execution authority and QA. Unbound claims occupy resources but prove
    no native start. On Codex and Claude Code the first turn is acknowledgment-only with zero tools.
    Verify binding and first issuance for the actual ID, then resume that instance through
-   [private task-read](dispatch.md#deliver-current-task-pack). Release only definite non-creation and
-   retain/verify unknown outcomes before redispatch. Resource delay adds no semantic dependency and does
+   [the Codex Harness command or Claude Code private task-read](dispatch.md#deliver-current-task-pack).
+   Confirm `read` in the pool before relying on a Codex handoff. After acceptance, use the same
+   [bound IDs](runtime-records.md#verification-runner) for verification, rechecks and formal QA
+   composition. Codex uses no stdin. Claude Code still requires the current credential on private stdin.
+   Release an unbound claim only for definite non-creation. Verify unknown outcomes before
+   redispatch. Resource delay adds no semantic dependency and does
    not resume paused work. Establish successful snapshot validation, then run `task_graph_cli.py ready`. Reuse a successful
    `update` result for the same bytes; otherwise run `validate` first. Dispatch every returned task
    within the effective host/thread/writer capacity. Do not wait for unrelated tasks or a global
@@ -107,8 +111,10 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    every implementer to whole-repository tests. Return to PM early without progress; original self-repair
    limits do not reset or stack. Reuse configuration, environments, data and caches, and govern ownership/
    closeout of actual new resources under that policy and built-in `eng-common-030`, without new resource rules here.
-4. Verify the bound Writer's original native result, current revision, actual paths and engineering
-   evidence before [Writer-to-QA handoff](runtime-records.md#writer-to-qa-readiness). Record each eligible
+4. Verify the bound Writer's original native result, current revision, delivered files or explicit
+   [non-file outcome](runtime-records.md#verification-runner) and engineering evidence before
+   [Writer-to-QA handoff](runtime-records.md#writer-to-qa-readiness). Include every verified outcome
+   alongside any code diff in the same request review. Record each eligible
    result promptly. PM checks cannot replace Writer evidence or independent QA. `qa-ready` is the Full
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
@@ -129,7 +135,7 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    Before reserving a new Reviewer slot, [check known applicable standards](runtime-records.md#qa-standards-preflight)
    in the prospective pack. Use the actual reviewed surface and project index, including applicable Web clauses
    for reviewed Web behavior. Reviewers still independently identify applicable rules and report omissions.
-   QA receives the approved contract, applicable concrete page links/fingerprints, diff, current self-contained
+   QA receives the approved contract, applicable concrete page links/fingerprints, frozen scope, current self-contained
    schema 2 QA pack and necessary approval/standards authority, without full sibling tasks or conversations.
    The same project/request may declare only one QA task, including failed, passed and retired history;
    original-Reviewer rework reuses that task and immutable identity. An unavailable Reviewer returns to PM

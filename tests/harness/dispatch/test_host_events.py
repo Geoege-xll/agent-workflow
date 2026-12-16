@@ -3,7 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import unittest
@@ -20,6 +22,16 @@ from tests.harness.dispatch import test_writer_qa_handoff as writer_fixture
 CAPACITY = writer_fixture.CAPACITY
 SLOT_FLAGS = tuple(value for key, number in CAPACITY.items()
                    for value in ("--" + key.replace("_", "-"), str(number)))
+
+
+def image_output(size=6_353_461):
+    image = {"type": "input_image", "image_url": "data:image/png;base64,"}
+    row = {"type": "response_item", "payload": {"type": "custom_tool_call_output",
+           "output": [image, image.copy()], "call_id": "call_images"}}
+    remaining = size - len(json.dumps(row)) - 1
+    for item in row["payload"]["output"]:
+        item["image_url"] += "A" * (remaining // 2)
+    return (json.dumps(row) + " " * (remaining % 2) + "\n").encode()
 
 
 def codex_startup_fixture(directory, *, owner, workspace, agent, acknowledgment, role, call_id="call_fixture"):
@@ -332,7 +344,12 @@ class HostEventsTest(unittest.TestCase):
         current_conflict = self.call(fixture, ["host-event", "creation"], *new_flags, *refused_new, *release)
         self.assertEqual("native_creation_conflicts_with_binding", current_conflict["reason"])
 
-    def invalid_startup_fixture(self, *, stepwise=False):
+    def invalid_startup_fixture(self, *, stepwise=False, managed=False):
+        # run-verification 可从另一个已安装包启动。隔离夹具的项目、原角色和线程，
+        # 避免把执行测试的外层插件当成样本里的原生来源。
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
+        os.environ.pop("CODEX_THREAD_ID", None)
         fixture = self.unbound()
         old = fixture.root.parent / "old-codex-package"
         script = 'import sys\nsys.exit("Codex managed role source is unavailable or does not match the original claim.")'
@@ -340,6 +357,7 @@ class HostEventsTest(unittest.TestCase):
         instructions = f"Codex managed role bootstrap v1: xy-backend\n\n```python\n{script}\n```\n"
         resources = {
             "workflow-sources.json": "{}", "plugins/source_pack.py": "# old helper",
+            "plugins/codex_worker.py": "# worker",
             "lib/python_runtime.sh": "# old selector", "roles/xy-backend.md": "# original role",
             "PLUGIN.md": "# original package instructions",
             "platforms/codex/WORKER_CONSTRAINTS.md": "# original Worker constraints",
@@ -348,6 +366,15 @@ class HostEventsTest(unittest.TestCase):
                 "manifest_target": ".codex-plugin/plugin.json"}),
             ".codex-plugin/plugin.json": json.dumps({"name": "xy-workflow", "version": "3.1.6"}),
         }
+        if managed:
+            from lib.harness.dispatch import managed_delivery
+
+            context = Path(__file__).resolve().parents[3] / "platforms/codex/native-agent-context.md"
+            resources[managed_delivery.CONTEXT] = context.read_text()
+            pins = {name: records.digest(resources[name].encode()) for name in managed_delivery.PINS.values()}
+            fixed = managed_delivery.pinned_context(resources[managed_delivery.CONTEXT], pins)
+            instructions = fixed.replace("__XY_WORKFLOW_CODEX_ROLE__", "xy-backend")
+            resources[template] = 'name = "xy-backend"\ndeveloper_instructions = ' + json.dumps(instructions)
         digests = {}
         for relative, content in resources.items():
             path = old / relative
@@ -406,6 +433,72 @@ class HostEventsTest(unittest.TestCase):
         parent_rows = parent_rows[:2] + [activity, parent_rows[2], completion, inventory_call, inventory]
         write_rows(parent, parent_rows)
         return fixture, claim, old, parent, parent_rows, child, child_rows, parent_flags, flags, write_rows
+
+    def test_large_image_output_before_resumed_creation(self):
+        fixture, _, _, parent, rows, child, handshake, native_flags, flags, write = self.invalid_startup_fixture(stepwise=True)
+        write(child, handshake[:3] + handshake[-2:])
+        images = image_output()
+        self.assertEqual(6_353_461, len(images))
+        meta, body = parent.read_bytes().split(b"\n", 1)
+        parent.write_bytes(meta + b"\n" + images + body)
+
+        def observe():
+            return self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
+
+        segment = parent.with_name(parent.stem + f"_{uuid4()}.jsonl")
+        conflict = images.replace(b"call_images", native_flags[3].encode()).replace(b"call_id", br"\u0063all_id")
+        segment.write_bytes(meta + b"\n" + conflict)
+        self.assertIn("ambiguous", observe()["reason"])
+        segment.write_bytes(meta + b"\n")
+        original = child.read_bytes()
+        first, rest = original.split(b"\n", 1)
+        child.write_bytes(first + b"\n" + images + rest)
+        self.assertIn("tool before binding", observe()["reason"])
+        child.write_bytes(original)
+        result = observe()
+        self.assertEqual("bound", result["status"], result.get("reason"))
+        self.assertEqual(result, observe())
+        with parent.open("r+b") as stream:
+            stream.seek(len(meta) + 400_000)
+            stream.write(b"B")
+        self.assertIn("conflicts_with_binding", observe()["reason"])
+
+    def test_child_record_and_file_budgets_are_independent(self):
+        log = self.unbound().root / "large.jsonl"
+        start = b'{"type":"response_item","payload":{"type":"custom_tool_call_output","image_url":"data:image/png;base64,'
+        end = b'","call_id":"after"}}' + b"\n"
+        digest = hashlib.sha256()
+        with log.open("wb") as stream:
+            stream.write(b'{}\n')
+            digest.update(start)
+            stream.write(start)
+            remaining = 64 * 1024 * 1024 - len(start) - len(end)
+            while remaining:
+                block = b"A" * min(65536, remaining)
+                digest.update(block)
+                stream.write(block)
+                remaining -= len(block)
+            digest.update(end)
+            stream.write(end)
+
+        def read():
+            return host_events._native_events(log, lambda i, row: row["payload"]["call_id"] if i else None,
+                                              source="child")
+
+        self.assertEqual([("after", digest.hexdigest())], read())
+        with log.open("r+b") as stream:
+            stream.seek(-1, os.SEEK_END)
+            stream.write(b" ")
+        with self.assertRaisesRegex(host_events.native.NativeResultPending, "still being written"):
+            read()
+        with log.open("ab") as stream:
+            stream.write(b"\n")
+        with self.assertRaisesRegex(host_events.TaskGraphError, "oversized record"):
+            read()
+        with log.open("ab") as stream:
+            stream.truncate(128 * 1024 * 1024 + 1)
+        with self.assertRaisesRegex(host_events.TaskGraphError, "read limit"):
+            read()
 
     def test_bound_replay_checks_only_unchanged_acknowledged_prefix(self):
         fixture = self.unbound()

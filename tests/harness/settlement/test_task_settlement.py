@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,10 @@ from tests.harness.task_graph.test_task_graph_records import graph
 
 class TaskSettlementTest(unittest.TestCase):
     def setUp(self):
+        # 受管验证器来自已安装包，源码夹具应从本工作树解析模块和规范。
+        # 实际插件用例另行加载刚构建的包，退出用例时恢复调用方环境。
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.temporary = tempfile.TemporaryDirectory(prefix="settlement-", dir=os.environ.get("AWF_TEST_SCRATCH"))
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -506,6 +511,150 @@ class TaskSettlementTest(unittest.TestCase):
         self.assertEqual([], after["accepted"])
         self.assertIn("resume-view", task_pool.qa_reminder(fixture.root, fixture.pm))
 
+    def test_pending_qa_read_report_survives_recovery_but_does_not_accept_or_unlock(self):
+        from lib.harness.dispatch import task_delivery
+        from tests.harness.dispatch.test_qa_settlement import QASettlementTest
+
+        fixture = QASettlementTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start()
+        binding = {"status": "bound", "target": fixture.target, "agent_ref": fixture.reviewer()["agent_ref"]}
+        grant = task_delivery.issue_bound(fixture.root, fixture.pm, binding, installed=None)
+
+        def view():
+            data = task_pool.resume_view(fixture.root, fixture.pm, request_id=fixture.target["request_id"])
+            self.assertFalse(data["accepted"] or data["confirmed_reports"])
+            row, = (item for item in data["in_flight"] if item["task_id"] == "qa")
+            self.assertTrue(row["active"])
+            return data["qa_checkpoints"][0]
+
+        def stop(text):
+            return task_pool.qa_reminder(fixture.root, fixture.pm, codex_stop={
+                "last_assistant_message": text, "stop_hook_active": False})
+
+        before = fixture.sha
+        issued = view()
+        self.assertEqual("task_read_pending", issued["phase"])
+        self.assertFalse(issued["blocker_reported"])
+        line = issued["blocker_report"]
+        self.assertNotIn(str(fixture.root), line)
+        self.assertNotIn(before, line)
+        # 主会话直接给出当前完整报告，不应先强制它继续一轮才允许去重。
+        self.assertEqual("", stop("实施验证已完成。\n" + line))
+        self.assertTrue(view()["blocker_reported"])
+        self.assertEqual("", stop("unrelated follow-up"))
+        self.assertEqual(before, fixture.sha)
+
+        # 私有签收改变了阶段，但不改写任务原件。复读前一行不能消除新的待办。
+        task_delivery.read_task(fixture.root, fixture.pm, fixture.agent, fixture.target["request_id"], "qa",
+                                grant["delivery_credential"], installed=None)
+        self.assertEqual(before, fixture.sha)
+        self.assertIn("resume-view", stop(line))
+        current = view()
+        self.assertEqual("qa_receipt_pending", current["phase"])
+        self.assertFalse(current["blocker_reported"])
+        self.assertNotEqual(line, current["blocker_report"])
+        fixture.update({"tasks": {"qa": {"withdraw": {"reason": "fixture user request"}}}})
+        self.assertEqual("", stop("status"))
+        self.assertEqual("qa_unavailable", view()["phase"])
+
+    def test_codex_stop_scopes_approvals_and_sources_to_the_pending_review(self):
+        from lib.harness.dispatch import task_delivery
+        from lib.harness.task_graph.solution_confirmation import bind_decisions, record_approvals
+        from tests.harness.dispatch.test_qa_settlement import QASettlementTest
+
+        fixture = QASettlementTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        source = fixture.fixture.ordinary_source()
+        _, writer, qa = source["tasks"]
+        other, reviewer = copy.deepcopy(writer), copy.deepcopy(qa)
+        other.update(id="other", request_id="neighbor", agent_alias="other-writer", state="DECLARED",
+                     depends_on=[], owned_paths=["src/other.py"])
+        for document in other["controlled_document_access"]["documents"]:
+            document["applies_to"] = other["owned_paths"]
+        reviewer.update(id="other-qa", request_id="neighbor", agent_alias="other-reviewer", state="BLOCKED")
+        source["tasks"][-1:-1] = [other, reviewer]
+        qa["gates"].append("platform_security_prompt")
+        source["approved_gates"].append("platform_security_prompt")
+
+        def decision(task):
+            task["solution_decisions"] = [{"id": "rule", "content": "Fixture choice"}]
+            bind_decisions(task)
+            return {"task_id": task["id"], "request_id": task["request_id"], **task["solution_decisions"][0]}
+
+        current, neighbor = decision(writer), decision(other)
+        record_approvals(source, [current], operation="approve_solutions")
+        with patch.object(fixture.fixture, "ordinary_source", return_value=source):
+            fixture.start()
+        binding = {"status": "bound", "target": fixture.target, "agent_ref": fixture.reviewer()["agent_ref"]}
+        task_delivery.issue_bound(fixture.root, fixture.pm, binding, installed=None)
+
+        def view():
+            result = task_pool.resume_view(fixture.root, fixture.pm, request_id=qa["request_id"])
+            self.assertFalse(result["accepted"] or result["confirmed_reports"])
+            row, = (item for item in result["in_flight"] if item["task_id"] == "qa")
+            self.assertTrue(row["active"])
+            self.assertEqual(binding["agent_ref"], row["agent_ref"])
+            checkpoint, = result["qa_checkpoints"]
+            self.assertEqual("task_read_pending", checkpoint["phase"])
+            return checkpoint
+
+        def stop(answer):
+            before = fixture.sha
+            notice = task_pool.qa_reminder(fixture.root, fixture.pm, codex_stop={
+                "last_assistant_message": answer, "stop_hook_active": False})
+            self.assertEqual(before, fixture.sha)
+            return notice
+
+        def review():
+            return export_task_pack(fixture.load(), "qa", root=fixture.root,
+                                    record_path=fixture.original)["qa_checkpoint_fingerprint"]
+
+        def unchanged():
+            self.assertEqual(initial, review())
+            self.assertTrue(view()["blocker_reported"])
+            self.assertEqual("", stop("unrelated question"))
+
+        def changed(previous):
+            self.assertIn("resume-view", stop(previous))
+            checkpoint = view()
+            self.assertFalse(checkpoint["blocker_reported"])
+            line = checkpoint["blocker_report"]
+            self.assertNotEqual(previous, line)
+            self.assertEqual("", stop(line))
+            self.assertTrue(view()["blocker_reported"])
+            self.assertEqual("", stop("unrelated question"))
+            return line
+
+        initial = review()
+        line = view()["blocker_report"]
+        self.assertEqual("", stop(line))
+        fixture.update({"approve_solutions": [{**neighbor, "source_ref": "fixture:neighbor"}]})
+        unchanged()
+        fixture.update({"revoke_solutions": [neighbor]})
+        unchanged()
+        reordered = fixture.load()
+        reordered["approved_gates"].reverse()
+        fixture.write(fixture.original, reordered)
+        unchanged()
+        fixture.update({"replan": {"request_id": "neighbor", "source": "fixture:use-feature",
+                                    "change_writers": {"other": {"depends_on": ["feature"]}}}})
+        self.assertEqual(["other"], fixture.load()["tasks"][1]["blocks"])
+        unchanged()
+
+        # 审核人仍待签收，补入本项已有批准的来源，或改变审核人实际需要的门，都应重新报告。
+        fixture.update({"approve_solutions": [{**current, "source_ref": "fixture:current"}]})
+        updated = review()
+        self.assertNotEqual(initial, updated)
+        line = changed(line)
+        without_gate = fixture.load()
+        without_gate["approved_gates"].remove("platform_security_prompt")
+        fixture.write(fixture.original, without_gate)
+        self.assertNotEqual(updated, review())
+        changed(line)
+
     def test_full_resume_uses_the_matching_independent_receipt_and_original_reviewer(self):
         from tests.harness.dispatch.test_qa_settlement import QASettlementTest
 
@@ -565,9 +714,11 @@ class TaskSettlementTest(unittest.TestCase):
         unrelated = self.root / "other project"
         unrelated.mkdir()
         installed = plugin_fixture(self.root)
+        (self.root / "pool").mkdir(mode=0o700)
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
-        environment.update(TMPDIR=str(self.root), PLUGIN_ROOT=str(installed))
+        environment.update(TMPDIR=str(self.root), PLUGIN_ROOT=str(installed),
+                           AWF_TASK_POOL_STATE_HOME=str(self.root / "pool"))
         from uuid import uuid4
         from tests.harness.dispatch.test_dispatch_admission import codex_user_role_fixture
         from tests.harness.dispatch.test_host_events import codex_startup_fixture
@@ -583,11 +734,13 @@ class TaskSettlementTest(unittest.TestCase):
         hook_config = json.loads((installed / "hooks/hooks.json").read_bytes())
         closeout = hook_config["hooks"]["Stop"][0]["hooks"][0]["command"]
 
-        def run(command, *args, payload=None, code=0, cwd=project):
+        def run(command, *args, payload=None, code=0, cwd=project, stdin=None):
             if payload is not None and not isinstance(payload, str):
                 payload = json.dumps(payload)
             observed = subprocess.run([*command, *map(str, args)], cwd=cwd, env=environment,
-                                      input=payload, text=True, capture_output=True, timeout=60)
+                                      input=payload, stdin=stdin, text=True, capture_output=True, timeout=60)
+            if code:
+                self.assertFalse(observed.stdout, "rejected command emitted a result")
             self.assertEqual(code, observed.returncode, observed.stdout + observed.stderr)
             return observed.stdout if code == 0 else observed.stderr
 
@@ -639,7 +792,10 @@ class TaskSettlementTest(unittest.TestCase):
         parent.write_text("".join(json.dumps(row) + "\n" for row in rows))
         bound = pool(("host-event", "creation"), *creation, "--native-parent-log", parent, "--native-call-id", "call_fixture")
         self.assertEqual(("bound", reference), (bound["status"], bound.get("agent_ref")))
-        self.assertIn("delivery_credential", bound.keys())
+        self.assertNotIn("delivery_credential", bound)
+        self.assertNotIn("task_pack", bound)
+        self.assertEqual("issued", bound["delivery_status"])
+        delivery = shlex.split(bound["delivery_command"])
         waiting = pool("view", *capacity)["admission"]
         self.assertEqual(1, waiting["active_subagents"])
         self.assertEqual([], waiting["candidates"])
@@ -672,17 +828,32 @@ class TaskSettlementTest(unittest.TestCase):
         self.assertFalse(self.source.exists())
         displaced.rename(self.source)
 
-        # 绑定只签发凭据。PM 无权代领，即使已有完成证据，原实例取包前仍须保持占用。
+        # 绑定只下发命令。PM 无权代领，即使已有完成证据，原实例取包前仍须保持占用。
         ids = ("--request-id", initial["request_id"], "--task-id", initial["id"])
         evidence = ("--completion", self.evidence, "--result", self.evidence, "--check", "0", self.evidence)
-        read = ("task-read", *ids, "--agent-id", reference["agent_id"])
-        credential = bound["delivery_credential"] + "\n"
-        pool(*read, payload=credential, code=2)
+        self.assertNotIn("task_pack", run(delivery, code=2))
         blocked = pool("settle-result", *ids, *evidence, code=2)
         self.assertEqual(("blocked", True, "RUNNING"), (blocked["status"], blocked["active"], blocked["state"]))
         self.assertEqual(before, self.source.read_bytes())
+        qa_cli = plugin_helper(installed, project, "lib/delivery/qa_handoff_cli.py")
+        identity = ("--pm-id", pm_id, "--agent-id", reference["agent_id"], *ids)
         with patch.dict(environment, CODEX_THREAD_ID=activity["payload"]["item"]["agent_thread_id"]):
-            delivered = pool(*read, payload=credential)
+            unread = run(qa_cli, "run-verification", *identity, "--check-command", "false", code=2)
+            self.assertIn("bound delivery unavailable", unread)
+            delivered = json.loads(run(delivery))
+            # 已签收的证据任务可以被识别，但不能当 Writer 或 Reviewer 使用。
+            # 以可定位的文件充当 stdin，确保各入口不会偷读一行后再继续。
+            for action, options, expected in (
+                    ("run-verification", ("--check-command", "false"), "Writer or independent Reviewer"),
+                    ("check-verification", ("--input", self.evidence, "--evidence-sha256", "0" * 64),
+                     "Writer or independent Reviewer"),
+                    ("compose", ("--input", self.source), "requires task_type qa")):
+                with self.subTest(action=action), self.evidence.open("rb") as probe:
+                    rejected = run(qa_cli, action, *identity, *options, stdin=probe, code=2)
+                    self.assertEqual(0, probe.tell())
+                    self.assertIn(expected, json.loads(rejected)["error"])
+        self.assertIn("bound delivery unavailable",
+                      run(qa_cli, "run-verification", *identity, "--check-command", "false", code=2))
         self.assertEqual("verified", delivered["status"])
         accepted = delivered["task_pack"]
         self.assertEqual(reference, accepted["task"]["agent_ref"])
@@ -690,6 +861,13 @@ class TaskSettlementTest(unittest.TestCase):
         # 只在独立副本中注入失效字段，验证旧补丁入口不能绕过校验。正式验收使用池内交付原件。
         self.accepted.write_text(json.dumps(accepted), encoding="utf-8")
         accepted_bytes = self.accepted.read_bytes()
+        # 原 PM 不能借旧式文件参数冒用子实例，也不能将离线组装当作已登记的正式验证。
+        for action in ("run-verification", "check-verification", "compose"):
+            with self.subTest(manual=action):
+                denied = run(qa_cli, action, "--record", self.source, "--pm-id", pm_id,
+                             "--agent-id", reference["agent_id"], "--task-pack", self.accepted,
+                             "--task-pack-sha256", records.digest(accepted_bytes), code=2)
+                self.assertIn("--task-id", denied)
         change = self.settlement_patch(accepted["task"])
         accepted["runtime_binding"] = {"unexpected": "old central record"}
         self.accepted.write_text(json.dumps(accepted), encoding="utf-8")
@@ -764,6 +942,10 @@ class TaskSettlementTest(unittest.TestCase):
 
 
 class SettlementWorktreeConsumerTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
+
     def test_native_registered_worktree_roots_use_physical_identity(self):
         """实际Git登记解析覆盖Unicode/空格、独立HEAD/index与登记物理身份。"""
         from lib.delivery.worktree_cli import DeliveryError, common_dir, create, git, head, linked, private_dir

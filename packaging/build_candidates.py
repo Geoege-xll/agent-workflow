@@ -133,6 +133,7 @@ def build(source, output):
     if source_state(source) != before:
         raise ValueError("构建期间源码发生变化；本目录不构成同源码候选，请冻结来源后换新目录")
     artifacts = []
+    runtime_sources = {}
     component_descriptor = None
     identity_body = (source / "product/command_identity.json").read_bytes()
     for host in ("codex", "claude", "antigravity"):
@@ -143,6 +144,9 @@ def build(source, output):
             if archive.read("product/command_identity.json") != identity_body:
                 raise ValueError("插件包命令身份与唯一源不一致")
             provenance = archive.read("sources.json")
+            # 激活时校验整个 ZIP，后续调用通过同一可信清单复核已展开的逐文件索引。
+            if host in ("codex", "claude"):
+                runtime_sources[host] = digest(provenance)
             record = json.loads(provenance)
             if record["plugin_version"] != version or record["host"] != host:
                 raise ValueError("工作流包身份与候选版本源不一致")
@@ -187,6 +191,7 @@ def build(source, output):
                 "versions": {"workflow": version, "native-config": version},
                 "version_sources": {"workflow": VERSION_SOURCE, "native-config": VERSION_SOURCE},
                 "builders_sha256": builders, "artifacts": artifacts,
+                "runtime_sources_sha256": runtime_sources,
                 "maintenance_component": component_binding,
                 "pending_acceptance": ["official host loading, dispatch, model and effort behavior",
                                        "in-flight task resource retention across plugin updates"],

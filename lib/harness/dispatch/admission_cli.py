@@ -492,7 +492,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
               receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
               prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH,
               pool_operation: bool = False, check_observation=None,
-              startup_recovery_sha=None, prepare_release=None, terminal_withdrawal=False) -> dict:
+              startup_recovery_sha=None, prepare_release=None, terminal_withdrawal=False,
+              executions=None) -> dict:
     """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
 
     claim 成功返回的 receipt 只关联原字节和原任务，不是宿主启动凭据。release 要求
@@ -508,7 +509,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         if target is not None or receipt is not None or outcome is not None:
             raise TaskGraphError("view accepts only manifest")
         _, views, _ = _load(manifest)
-        result = admission_rules.select_candidates(views, manifest["capacity"])
+        result = admission_rules.select_candidates(views, manifest["capacity"], executions=executions)
         _recheck(views)
         return result
     root = _project_directory(manifest.get("project_root"))
@@ -541,7 +542,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
-            projection = admission_rules.select_candidates(views, manifest["capacity"])
+            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions)
             if task.get("role") == "default" and policy.native_creation_host != "codex":
                 raise TaskGraphError("default dispatch requires the verified Codex package")
             if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:

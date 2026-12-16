@@ -47,15 +47,15 @@ HELPERS = frozenset({
 PROTOTYPE_TEMPLATE_SOURCES = ("templates/prototype/page.html", "templates/prototype/prototype.css")
 
 
-def _file(relative: str) -> Path:
+def _file(relative: str, root: Path = ROOT) -> Path:
     """只接受规范的包内路径；禁止软链、父目录跳转和跨源包读取。"""
     path = PurePosixPath(relative)
     if (not path.parts or path.is_absolute() or path.as_posix() != relative
             or ".." in path.parts or "\\" in relative):
         raise ValueError("resource must be a canonical plugin-relative path")
-    candidate = ROOT / relative
+    candidate = root / relative
     for parent in (candidate, *candidate.parents):
-        if parent == ROOT:
+        if parent == root:
             break
         if parent.is_symlink():
             raise ValueError("plugin resources must not use symlinks")
@@ -79,13 +79,13 @@ def _canonical_manifest_files(source: dict) -> dict:
     return source["files"]
 
 
-def _package_bootstrap_bytes(relative: str) -> bytes:
+def _package_bootstrap_bytes(relative: str, root: Path = ROOT) -> bytes:
     """读固定发行清单或代码与资源，返回可直接核验摘要的同一次打开的字节。"""
     # 此处不能依赖尚未校验的 selected_skills.read_regular。沿用包路径边界，
     # 在同一打开文件上拒绝软硬链接、特殊节点和超额内容，避免预检触发挂起或外部读取。
     budget = 16 * 1024 * 1024
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(_file(relative), flags), "rb") as stream:
+    with os.fdopen(os.open(_file(relative, root), flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("package bootstrap source must be a single-link regular file: " + relative)
@@ -162,19 +162,19 @@ def verify(*, anchored_metadata: dict | None = None) -> dict:
     return metadata
 
 
-def codex_worker_source() -> dict | None:
+def codex_worker_source(root: Path = ROOT) -> dict | None:
     """Freeze the exact verified physical source, independently of the public version label."""
-    manifest = _package_bootstrap_bytes("sources.json")
+    manifest = _package_bootstrap_bytes("sources.json", root)
     metadata = json.loads(manifest)
     if metadata.get("host") != "codex":
         return None
     helper = "plugins/source_pack.py"
     runtime = "lib/python_runtime.sh"
-    checks = {relative: hashlib.sha256(_package_bootstrap_bytes(relative)).hexdigest()
-              for relative in ("workflow-sources.json", helper, runtime)}
+    checks = {relative: hashlib.sha256(_package_bootstrap_bytes(relative, root)).hexdigest()
+              for relative in ("workflow-sources.json", helper, "plugins/codex_worker.py", runtime)}
     if any(metadata.get("payload_sha256", {}).get(relative) != expected for relative, expected in checks.items()):
         raise ValueError("Codex worker source does not match the package manifest")
-    return {"root": str(ROOT), "version": metadata["plugin_version"],
+    return {"root": str(root), "version": metadata["plugin_version"],
             "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "resources": checks}
 
 
@@ -213,28 +213,53 @@ class _AnchoredWorkerImports:
         exec(compile(body, module.__file__, "exec", dont_inherit=True), module.__dict__)
 
 
-def _codex_worker(args) -> int:
-    if not sys.flags.isolated or not sys.flags.no_site or _AnchoredWorkerImports.namespaces.intersection(sys.modules):
-        raise ValueError("Codex managed worker requires a fresh isolated Python interpreter")
-    manifest = _package_bootstrap_bytes("sources.json")
-    if hashlib.sha256(manifest).hexdigest() != args.sources_sha256:
-        raise ValueError("Codex worker package differs from the original claim source")
-    metadata = json.loads(manifest)
-    if metadata.get("host") != "codex":
-        raise ValueError("Codex managed worker requires a verified Codex source")
-    sys.meta_path.insert(0, _AnchoredWorkerImports(metadata))
-    verify(anchored_metadata=metadata)
-    project = _execution_context(args.project)
-    os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
-    sys.dont_write_bytecode = True
-    os.chdir(project)
-    from lib.harness.dispatch.task_delivery import read_task
+def _worker_source_anchor(source):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate key")
+        return result
 
-    # 固定入口先锚定原包和角色，再从标准输入接收一次凭据。原领取、当前版本和
-    # 原生实例由同一交付入口在池锁内复核，不接受调用方另选的任务包或摘要。
-    result = read_task(project, args.pm_id, args.agent_id, args.request_id, args.task_id,
-                       sys.stdin.readline(128).strip(), installed="codex", role=args.role)
-    print(json.dumps(result))
+    body = _package_bootstrap_bytes("sources.json")
+    if source["root"] != str(ROOT) or hashlib.sha256(body).hexdigest() != source["manifest_sha256"]:
+        raise ValueError("invalid original source")
+    metadata = json.loads(body, object_pairs_hook=unique)
+    if (metadata["schema_version"] != 1 or metadata["product"] != "workflow-core"
+            or metadata["plugin_name"] != "xy-workflow" or metadata["host"] != "codex"
+            or metadata["plugin_version"] != source["version"] or codex_worker_source() != source):
+        raise ValueError("invalid original package")
+    return metadata
+
+
+def _codex_worker(args, source, project_node, reject) -> int:
+    """仅由固定引导调用，校验整个原包后才能加载原池读取器。"""
+    if _AnchoredWorkerImports.namespaces.intersection(sys.modules):
+        return reject(command=True)
+    try:
+        project = _execution_context(args.project)
+        metadata = _worker_source_anchor(source)
+        sys.meta_path.insert(0, _AnchoredWorkerImports(metadata))
+        verify(anchored_metadata=metadata)
+        from lib.harness.dispatch.pool_storage import node_identity
+        if node_identity(project) != project_node:
+            return reject()
+        os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
+        sys.dont_write_bytecode = True
+        os.chdir(project)
+        from lib.harness.dispatch.task_delivery import DeliveryError, read_task
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, ImportError, SyntaxError):
+        return reject()
+
+    # 引导只证明源包。领取、当前版本、子线程和私有授权必须在原池锁内再次核对。
+    try:
+        result = read_task(project, args.pm_id, args.agent_id, args.request_id, args.task_id,
+                           None, installed="codex", role=args.role, delivery_sha256=args.delivery_sha256)
+    except DeliveryError as exc:
+        if exc.reason == "instance_unverified":
+            return reject()
+        print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
@@ -369,10 +394,61 @@ def _shared_resources(command: str, *, provision: bool, group: str | None = None
     return 0
 
 
+def _runtime_store(manifest: dict) -> dict:
+    relative = "plugins/runtime_store.py"
+    body = _package_bootstrap_bytes(relative)
+    if hashlib.sha256(body).hexdigest() != manifest["payload_sha256"].get(relative):
+        raise ValueError("runtime resolver digest mismatch")
+    # 在核对过的同一份字节上求值，避免先导入宿主缓存的 plugins 包或旁路 pyc。
+    filename = str(ROOT / relative)
+    namespace = {"__name__": "runtime_store", "__file__": filename}
+    exec(compile(body, filename, "exec"), namespace)
+    return namespace
+
+
+def run_hook(script: str) -> None:
+    """由固定宿主 Hook 调用，入口名称与目标运行时都由已核验的模块检查。"""
+    manifest = json.loads(_package_bootstrap_bytes("sources.json"))
+    _runtime_store(manifest)["run_hook"](ROOT, script)
+
+
+def _resolve_runtime() -> Path:
+    """固定入口只加载清单内的路由器。源码和未接入的 AGY 保留自身入口。"""
+    if not (ROOT / "sources.json").exists() and not (ROOT / "sources.json").is_symlink():
+        return ROOT
+    manifest = json.loads(_package_bootstrap_bytes("sources.json"))
+    if manifest["host"] == "antigravity":
+        return ROOT
+    return _runtime_store(manifest)["resolve_runtime"](ROOT)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] != ["codex-worker"]:
-        sys.path.insert(0, str(ROOT))
+    if argv[:1] == ["codex-worker"]:
+        # 拒绝从普通入口自选来源，也不能回显私有参数。
+        return 2
+    try:
+        current = _resolve_runtime()
+        if current != ROOT:
+            _execution_context(None)
+            os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
+            # 每条命令只选一次。清空旧解释器模块缓存，原样保留私有 stdin 和退出码。
+            bootstrap = (
+                "import sys; sys.path.insert(0,sys.argv[1]); "
+                "from plugins import source_pack as entry; "
+                "raise SystemExit(entry._dispatch(sys.argv[2:]))"
+            )
+            os.execv(sys.executable, [sys.executable, "-ISB", "-X", "utf8", "-X",
+                                     "pycache_prefix=/dev/null", "-c", bootstrap,
+                                     str(current), *argv])
+    except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError) as exc:
+        print("[ERROR] " + str(exc), file=sys.stderr)
+        return 2
+    return _dispatch(argv)
+
+
+def _dispatch(argv: list[str]) -> int:
+    sys.path.insert(0, str(ROOT))
     try:
         if argv and argv[0] in ("prototype-templates", "document-resources"):
             command, *arguments = argv
@@ -419,10 +495,6 @@ def main(argv: list[str] | None = None) -> int:
     preferences.add_argument("--agent", required=True)
     preferences.add_argument("--project", type=Path)
     preferences.add_argument("--home", type=Path)
-    worker = commands.add_parser("codex-worker", help="read the bound Codex task with a one-time credential on stdin")
-    worker.add_argument("--project", required=True, type=Path)
-    for flag in ("pm-id", "request-id", "task-id", "role", "agent-id", "sources-sha256"):
-        worker.add_argument("--" + flag, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "dispatch-preferences":
@@ -431,8 +503,6 @@ def main(argv: list[str] | None = None) -> int:
             verify()
             from lib.skills.selected_skills import main as selected_main
             return selected_main(args.arguments, root=ROOT)
-        if args.command == "codex-worker":
-            return _codex_worker(args)
         metadata = verify()
         if args.command == "xy-web-guidance":
             from lib.skills.modern_web_runtime import run as web_run

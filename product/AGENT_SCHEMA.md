@@ -422,7 +422,14 @@ evidence explaining preceding methods' unavailability. Unpinned output is `malfo
 findings or FAIL never justify fallback. PM/QA still verify referenced actual capabilities,
 effective permissions/model/effort, fixed scope and execution: schema validity is not runtime proof.
 
-When the same authorized native QA invocation supports structured output, obtain the current JSON Schema using `qa_handoff_cli.py schema`, then unpack successful terminal output with `extract --host H --input native-result.json` and apply existing handoff semantic validation; the original `validate` contract remains available. Successful transport structure is not QA PASS and does not replace real execution, fixed scope, or standards evidence. Codex exec uses `--output-schema` (review has no such flag), Claude uses `-p --json-schema`, and AGY uses `--json-schema`; still check the current version and permissions. Detailed terminal shapes and invocation paths live only in `xy-qa-review/references/inputs.md`. Task Packs are still mechanically exported through task-graph `task`; do not call another model or add a Reviewer to convert JSON.
+When the frozen `task.qa_scope_ref` includes `writer_outcomes`, preserve that array in
+`review_method.scope_ref`. Each entry binds `task_id`, `outcome`, `verification` and `runs`.
+The outcome contains `kind` (`no_change` or `operation`), the full `reviewed_paths` and, for
+`no_change`, a nonempty `reason`. The verification and run references each contain `path` and
+`sha256`. Count reviewed inputs in rule coverage separately from repository `changed_paths`.
+Only verified non-file outcomes permit an empty repository list. Mixed reviews retain the full diff.
+
+When the same authorized native QA invocation supports structured output, obtain the current JSON Schema using `qa_handoff_cli.py schema --task-pack PACK`, then unpack successful terminal output with `extract --host H --input native-result.json` and apply existing handoff semantic validation; the original `validate` contract remains available. Successful transport structure is not QA PASS and does not replace real execution, fixed scope, or standards evidence. Codex exec uses `--output-schema` (review has no such flag), Claude uses `-p --json-schema`, and AGY uses `--json-schema`; still check the current version and permissions. Detailed terminal shapes and invocation paths live only in `xy-qa-review/references/inputs.md`. Task Packs are still mechanically exported through task-graph `task`; do not call another model or add a Reviewer to convert JSON.
 
 If an ordinary background Reviewer cannot return structured output, the original Reviewer supplies verified grouped decisions and direct evidence. The PM reconstructs the same schema 2 receipt using the [fixed receipt construction procedure](../platforms/shared/skills/xy-qa-review/references/inputs.md#fixed-receipt-construction).
 
@@ -459,8 +466,10 @@ the bound native agent. See the [record operations](../platforms/shared/skills/x
   the task may be dispatched when capacity is available. Unmet, failed, or pending prerequisites
   keep the task out of READY instead of creating another task-state enum value. If no slot is
   available, record `capacity_delay`; never disguise it as a new semantic dependency.
-- `RUNNING`: allocated for execution; an unbound claim is not proof a native worker started.
-- `BUILD_VERIFIED`: the writer has completed and returned real build/test evidence.
+- `RUNNING` records a claim. A native start requires separate evidence. For a Codex Writer awaiting
+  handoff, [execution release](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
+  keeps `active=true` and locks while `execution_active=false`. These are pool observations.
+- `BUILD_VERIFIED` records verified Writer delivery with the evidence required for its outcome.
 - `QA`: unified QA is running on the current request dependency closure. The QA barrier includes
   only `task_type: writer`; read-only, evidence, and QA tasks cannot make it wait on itself.
 - `QA_PASSED`: only an explicit `task_type: qa` node may use it, after its current PASS handoff validates.

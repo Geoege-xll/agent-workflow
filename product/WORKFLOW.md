@@ -945,7 +945,8 @@ Choose the applicable relationship:
 
 During continuous intake the PM uses the current project's task pool for the current main session. Keep ideas under discussion in the conversation. After the user commissions execution and applicable authorization is obtained, the PM registers and claims tasks from the original Light pack or Full graph through the current pool, then binds the actual host-returned ID with that same claim receipt. Standalone prototype-only design uses a Light single pack with explicit prototype_only scope. Each designer has a separate original record and host identity. Give each commission a short name the user recognizes. The user can say “撤回价格统计” or “登录那项改一下”. When two tasks match, list the candidates for the user to select. To resume the same PM, locate the original via registration, then read the current version, actual Agent and work occupancy. Tasks from other sessions require an explicit handoff.
 
-The task pool maintains only locators for registered work. Original task records retain execution state, approvals, revisions and stop evidence. The PM distinguishes three situations using current evidence:
+The task pool retains registered locators, bindings and admission evidence. Original task records retain
+task state, approvals, revisions and stop evidence. The PM distinguishes three situations using current evidence:
 
 - When the user withdraws pending work, stop dispatching that task and continue eligible independent tasks.
 - For running work, record the withdrawal intent first and notify the original instance through the host. Report “已停止” only after receiving matching stop evidence. Explain resulting file changes and outstanding results to the user. Retain the original task's occupancy while waiting. Reverting existing changes requires a separate basis.
@@ -964,6 +965,15 @@ not evidence that a native worker started. Bind `agent_ref` only after confirmed
 unchanged unbound claim only for `definitely_not_created`; `unknown` retains it while PM checks the
 original creation result. Never automatically retry an uncertain creation or infer native idempotence.
 
+On Codex, distinguish unsettled ownership (`active`) from execution occupancy (`execution_active`).
+When capacity blocks work, the original PM checks unfiltered `list_agents` after the latest completed
+turn. For a bound Writer whose current pack is `read` and result awaits acceptance, use
+[`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution).
+It preserves `RUNNING`, the binding, paths, semantic locks and all delivery checks. The PM may
+accept existing evidence directly. Before further execution on that instance, `resume-execution`
+must admit it with the latest execution receipt and current capacity. Preserve the reservation
+until the host starts the new turn. Unknown or stale evidence keeps capacity occupied.
+
 Each request retains its own approvals, complete pack, execution-resource authority and QA. The current
 helper accepts only the current verified plugin/source pack and rejects every old `runtime_binding`,
 central project marker or bridge context; it never invokes an older core or falls back to latest. Existing
@@ -976,7 +986,7 @@ configuration before normal workflow entry.
 Same-instance continuation uses the current action intent and actual exposed capabilities. `observe`
 with a running worker recommends `wait`. `progress`/`append` may recommend `message` to the same ID only
 when a verified non-interrupting message tool is available; otherwise wait for its report/completion.
-For idle workers, use an actually available native followup tool. Never substitute interrupt/stop for steer,
+For idle workers, check admission before using an available native followup tool. Never substitute interrupt/stop for steer,
 restart A, duplicate its dispatch, inspect histories for progress, or silently make independent B part of A.
 Cancelled, missing, unknown, retired, cross-host, unbound or inactive instances block automatic reuse.
 Also stop automatically continuing the original ID when the current native invocation confirms context exhaustion. QA preserves the current build evidence and waits for a valid bound receipt. See [runtime records](../platforms/shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) for observation sources, terminal events and recovery boundaries for both entries.
@@ -1018,12 +1028,21 @@ no helper source inspection, private storage search or hand-built internal JSON.
 may be cancelled by its original PM. An issued or uncertain launch retains occupancy until verified.
 
 On first dispatch keep Codex's exact two-line startup acknowledgement and Claude's `READY` tool-free.
-For Codex and Claude Code, first delivery requires a successful `host-event creation` submission,
-the current claim's bound native ID and a fresh `delivery_credential`. A binding lookup alone
-cannot start work. Continue on that same ID with
-[private task-read](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+For Codex and Claude Code, first delivery requires a successful `host-event creation` submission
+and the current claim's bound native ID. A binding lookup alone cannot start work. Continue on
+that same instance using [the current delivery](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
+On Codex, both named and default roles run the returned `delivery_command` unchanged. Harness
+selects Python, verifies the original package and bound thread, and records acceptance atomically.
+The pool's `read` status confirms acceptance even if the response is lost. For an abandoned first
+delivery still marked `issued`, only the original PM can review and confirm `settle-undelivered`
+after verifying the bound child's terminal evidence and actual effects. A preview retains occupancy.
+On Claude Code, supply the fresh
+`delivery_credential` to `task-read` on private stdin.
 The pool checks the original claim, source, task version, authorization and native identity and retains
 the exact accepted pack bytes and SHA. Never relay a temporary pack location or manually copy its digest.
+For [registered verification](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner)
+and formal QA composition, Codex reuses that accepted delivery on the same thread without stdin.
+Claude Code continues to require private stdin. Revisions require the current delivery and acknowledgment.
 Preserve the actual evidence, explicit PM acceptance, original CAS and separate Writer and QA gates.
 Where another host delivers the first pack before binding, it may omit `agent_ref`. Binding the real ID afterward does
 not require resending a pack solely to add the ID. Settlement and completion still name the exact current
@@ -1217,9 +1236,9 @@ approval nor completion. Diagnostics distinguish documented/source_observed/runt
 native cumulative usage per record, replace unknown with zero, or calculate cost/savings rates. Human diff/Artifact review is
 not independent AI QA. This adds no gates to ordinary read-only/Light work or automatic native/boost/teamwork.
 
-Effective dispatch capacity is the minimum of configured remaining subagent slots, configured
-remaining writer slots, and the host's currently available subagent slots. The PM never assumes the
-configured maximum is currently available.
+Admission limits dispatch by remaining project subagent slots, remaining Writer slots for Writers,
+and observed host availability after reserving unbound claims and pending resumes. The PM supplies
+fresh host availability without subtracting those reservations twice.
 
 Every implementer in this Full loop must complete `$xy-build-verify` before delivery.
 The PM, implementers, and QA share scope and stop rules from installed `xy-build-verify/references/verification-scope.md`: choose minimum sufficient verification, justify full/repeated runs with actual evidence, and reuse valid results. Fill gaps by actual test nodes/subscenarios; negative controls or repaired failing branches do not automatically invalidate other valid coverage. Check minimum entries for mixed commands, concrete indivisibility reasons, and expected-red boundaries under that policy without adding a fixed test checklist. Use the original Task Pack's Validation, input/output contracts, and acceptance_evidence to explain three judgments: the real coverage gap filled by a new test; added coverage, concrete risk, or invalidated evidence addressed by another execution; and new localization, a testable hypothesis, or effective repair progress plus expected evidence for continued failing rework. Without progress, stop the current repeated failing path early and return it to the PM; this is not a pass and does not reset or stack existing limits. Where repository dependencies can be enumerated, the PM may include exact file inputs in the existing verification command object and compare them with the original run. Distinguish checks mandatory on every revision from acceptance coverage that can reuse a valid run. Detailed applicability remains in that policy. Production delivery retains real successful affected-target build/compile and minimum runnable evidence. After mandatory checks pass, proceed to existing QA/closeout below rather than starting another test round at each role handoff or commit.
@@ -1469,7 +1488,15 @@ An "entire sandbox" without exact declared paths is a high-risk write scope.
 
 Production implementers deliver affected targets that build/compile successfully and run in the declared environment. Select targets, incremental builds, and minimum runnable checks under installed `xy-build-verify/references/verification-scope.md`, reusing valid evidence; reducing unrelated tests does not waive compile/run evidence. Verify interpreted projects, documents, and static prototypes according to their delivery type; do not claim completion with missing mandatory evidence.
 
-Implementers deliver:
+Bound implementation Writers on Codex and Claude Code follow the
+[verification runner](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner).
+Deliver every actual file change by its workspace-relative path. If no files changed, prove the
+existing behavior and explain `no_change`, or show the actual before and after states and result
+of an authorized `operation`. Both require unchanged owned files and original substantive checks.
+Keep standalone audits on the read-only route.
+
+For managed Writer handoff put `Writer verification SHA-256: <receipt digest>` immediately after
+the heading below.
 
 ```text
 ## Build-verify
@@ -1581,10 +1608,12 @@ skill_evidence:
 reported as used. For PASS, `unavailable_required_skills` must be empty. Suggestions and nits remain
 findings within PASS; they do not create a third QA outcome.
 
-Before accepting QA PASS, the PM freezes every repository in the request scope independently,
+Before accepting QA PASS, the PM freezes every changed repository in the request scope independently,
 including nested repositories and submodules, with its repository-relative path, base revision,
 head revision, complete changed-path list, and SHA-256 diff fingerprint. A current worktree diff is
 not a substitute for an explicit base/head range when implementation commits already exist.
+Include all verified `writer_outcomes` in the same review. The sole Reviewer checks their original
+command evidence and conclusions alongside any diff, covering reviewed inputs separately from changes.
 
 Every implementation QA result uses `schema_version: 2` and carries `handoff_ref` with the current
 QA task pack's `request_id`, `task_id`, `agent_alias`, exact `{host, agent_id}` `agent_ref`, and

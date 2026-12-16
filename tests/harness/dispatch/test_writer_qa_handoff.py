@@ -17,7 +17,6 @@ from lib.harness.dispatch import pool_cli, qa_settlement, task_delivery, task_po
 from lib.harness.qa.foundation import _scoped_content
 from lib.harness.task_graph import cli, records
 from lib.harness.task_graph.model import TaskGraphError
-from tests.harness.qa import test_foundation_qa as qa_fixtures
 from tests.harness.qa.test_foundation_qa import graph as foundation_graph, working_root
 from tests.harness.task_graph.test_scheduler_boundaries import v2_task
 from tests.harness.task_graph.test_task_graph_records import graph
@@ -81,6 +80,8 @@ class WriterQAHandoffTest(unittest.TestCase):
         work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AWF_TEST_SCRATCH")))).resolve()
         (work / "state").mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(work / "state")}))
+        # 这些夹具通过源码入口交付；外层验证器的实体插件不能充当其受管来源。
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.root = work / "project"
         self.root.mkdir()
         self.execution = self.root
@@ -241,17 +242,33 @@ class WriterQAHandoffTest(unittest.TestCase):
         return token, task_delivery.read_task(self.root, self.pm, agent, self.request, target["task_id"],
                                               token, installed=None)
 
-    def run_delivery(self, command, *paths):
-        token, writer = self.read_delivery(self.target, self.agent)
-        argv = ["qa_handoff_cli.py", "run-verification", "--pm-id", self.pm, "--agent-id", self.agent,
-                "--request-id", self.request, "--task-id", "api", "--check-command", command]
-        for name in paths:
-            argv.extend(("--changed-path", name))
+    def delivery_cli(self, task_id, token, action, *options):
+        # 源码入口即使使用 Codex 形状的 PM，也必须按原合同通过私有 stdin 授权。
+        argv = ["qa_handoff_cli.py", action, "--pm-id", self.pm, "--agent-id", self.agent,
+                "--request-id", self.request, "--task-id", task_id, *options]
         output, err = StringIO(), StringIO()
         with (patch("sys.argv", argv), patch("sys.stdin", StringIO(token + "\n")),
               redirect_stdout(output), redirect_stderr(err)):
-            self.assertEqual(0, qa_handoff_cli.main(), err.getvalue())
-        verification = json.loads(output.getvalue())["writer_verification"]
+            code = qa_handoff_cli.main()
+        self.assertFalse(token in output.getvalue() + err.getvalue(), "delivery credential echoed")
+        self.assertEqual(0, code, err.getvalue())
+        return json.loads(output.getvalue())
+
+    def run_delivery(self, command, *paths, delivery=None):
+        if delivery is None:
+            # 单文件夹具在正式签收后实际改写并提交，审查范围使用这次提交的真实差异。
+            self.assertEqual(("src/one",), paths)
+            delivery = self.read_delivery(self.target, self.agent)
+            base = head(self.root)
+            (self.root / "src/one").write_text("verified delivery\n")
+            git(self.root, "add", "--", "src/one")
+            git(self.root, "commit", "-m", "signed fixture delivery")
+            self.scope = self.write("scope.json", {"repositories": [scope(self.root, base, head(self.root))]})
+        token, writer = delivery
+        options = ["--check-command", command]
+        for name in paths:
+            options.extend(("--changed-path", name))
+        verification = self.delivery_cli("api", token, "run-verification", *options)["writer_verification"]
         self.assertEqual(writer["pack_sha256"], verification["task_pack"]["sha256"])
         self.assertEqual(0, verification["checks"][0]["exit_code"])
         self.verification = self.write("result.json", verification)
@@ -260,8 +277,9 @@ class WriterQAHandoffTest(unittest.TestCase):
     def test_committed_patch_target_cannot_hide_behind_clean_worktree_or_material_name(self):
         command = "test -s src/one"
         self.start(owned=["report.patch"], checks=[command])
+        delivery = self.read_delivery(self.target, self.agent)
         (self.root / "report.patch").write_bytes(diff_bytes(self.root, "HEAD~", "HEAD"))
-        self.run_delivery(command, "report.patch")
+        self.run_delivery(command, "report.patch", delivery=delivery)
         before = self.sha
         result = self.advance(codex_rollout=self.rollout(), scope=None)
         self.assertIn("outside its ownership", result["writer"]["reason"])
@@ -275,12 +293,13 @@ class WriterQAHandoffTest(unittest.TestCase):
         (self.root / gone).write_text("removed\n")
         git(self.root, "add", "--", gone)
         git(self.root, "commit", "-m", "deletion baseline")
+        delivery = self.read_delivery(self.target, self.agent)
         (self.root / "src/one").rename(self.root / new)
         (self.root / gone).unlink()
         git(self.root, "add", "-A", "--", "src")
         (self.root / "change.diff").write_bytes(git(self.root, "diff", "--cached", "-M"))
         index = (self.root / ".git/index").read_bytes()
-        verification = self.run_delivery(command, *owned)
+        verification = self.run_delivery(command, *owned, delivery=delivery)
         before = self.sha
         for missing in ("src/one", gone, new):
             with self.subTest(missing=missing):
@@ -297,9 +316,10 @@ class WriterQAHandoffTest(unittest.TestCase):
 
     def assert_structural_check_rejected(self, command):
         self.start(owned=["src/one", "change.patch"], checks=[{"run": command, "expected": "exit 0"}])
+        delivery = self.read_delivery(self.target, self.agent)
         (self.root / "src/one").write_text("updated\n")
         (self.root / "change.patch").write_bytes(diff_bytes(self.root, "HEAD"))
-        self.run_delivery(command, "src/one", "change.patch")
+        self.run_delivery(command, "src/one", "change.patch", delivery=delivery)
         before = self.sha
         result = self.advance(codex_rollout=self.rollout(), scope=None)
         self.assertIn("build/run evidence", result["writer"]["reason"])
@@ -327,7 +347,7 @@ class WriterQAHandoffTest(unittest.TestCase):
 
     def test_project_command_after_redirected_check_still_verifies_source(self):
         command = ("git diff --check 2>&1 && "
-                   "python3 -c 'assert open(\"src/one\").read().strip() == \"delivered fixture\"' 2>&1")
+                   "python3 -c 'assert open(\"src/one\").read().strip() == \"verified delivery\"' 2>&1")
         self.start(checks=[command])
         self.run_delivery(command, "src/one")
         result = self.advance(codex_rollout=self.rollout())
@@ -336,12 +356,13 @@ class WriterQAHandoffTest(unittest.TestCase):
     def test_unapplied_material_and_document_keep_scoped_structural_checks(self):
         command = "git diff --check && git apply --check proposal.patch"
         self.start(owned=["proposal.patch", "README.md"], checks=[command])
+        delivery = self.read_delivery(self.target, self.agent)
         (self.root / "README.md").write_text("Planned change\n")
         (self.root / "src/one").write_text("proposal\n")
         (self.root / "proposal.patch").write_bytes(diff_bytes(self.root, "HEAD"))
         (self.root / "src/one").write_text("delivered fixture\n")
         (self.root / "src/unrelated").write_text("another writer\n")
-        self.run_delivery(command, "proposal.patch", "README.md")
+        self.run_delivery(command, "proposal.patch", "README.md", delivery=delivery)
         result = self.advance(codex_rollout=self.rollout(), scope=None)
         self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
         self.assertEqual("delivered fixture\n", (self.root / "src/one").read_text())
@@ -380,8 +401,11 @@ class WriterQAHandoffTest(unittest.TestCase):
 
     def test_task_read_writer_verification_and_independent_qa_use_original_deliveries(self):
         command = "test -s src/one"
-        self.start(checks=[command])
-        self.run_delivery(command, "src/one")
+        self.start(checks=[{"run": command, "inputs": ["src/one"], "expected": "exit 0"}])
+        # 仅在隔离夹具中模拟两个不同的原生子线程。签收和检查各用自己的身份，
+        # Reviewer 复查同一份构建证据时不能要求它继承 Writer 的宿主线程号。
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.child):
+            run = self.run_delivery(command, "src/one")["checks"][0]["run_evidence"]
         before = self.sha
         for state in ("BUILD_VERIFIED", "QA_SCOPE_READY", "QA"):
             with self.subTest(state=state), self.assertRaisesRegex(TaskGraphError, "writer-to-qa"):
@@ -393,15 +417,28 @@ class WriterQAHandoffTest(unittest.TestCase):
         claim = task_pool.operate(self.root, self.pm, "claim", CAPACITY, target=qa, expected=self.sha)
         self.agent, self.child = "/root/qa", str(uuid4())
         task_pool.bind(self.root, self.pm, claim, {"host": self.host, "agent_id": self.agent})
-        _, receipt = self.read_delivery(qa, self.agent)
-        pack = receipt["task_pack"]
-        body = (json.dumps(pack, ensure_ascii=False, indent=2) + "\n").encode()
-        # 此 Writer 的夹具既有内置规则也有项目规则。仅为回执生成器补项目叶，
-        # 正式提交仍由真实原件、规范、冻结范围和宿主回执共同核验。
-        catalog = qa_fixtures.builtin_standard_rule_catalog(qa_fixtures.REPO)
-        catalog["docs/standards/GENERAL.md"] = {"rules": {"eng-common-001": "hard"}}
-        with patch.object(qa_fixtures, "builtin_standard_rule_catalog", return_value=catalog):
-            review = self.write("review.json", qa_fixtures.handoff(pack, body))
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.child):
+            token, receipt = self.read_delivery(qa, self.agent)
+            checked = self.delivery_cli("qa", token, "check-verification", "--input", run["path"],
+                                        "--evidence-sha256", run["sha256"])
+        self.assertEqual(("matched", run), (checked["reuse"], checked["evidence"]))
+        # 复查只引用刚通过原生交接的运行证据；身份、原包摘要和审查范围由正式入口填充。
+        leaves = receipt["task_pack"]["standards_contract"]["leaves"]
+        rules = [rule for leaf in leaves for rule in leaf["rule_ids"]]
+        decisions = self.write("decisions.json", {
+            "audit_result": "PASS", "verification_runs": [run],
+            "review_method": {"selected": "host-native-review", "capability_evidence": ["fixture:review"]},
+            "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [],
+                               "uncovered_audit_surfaces": []},
+            "review_details": {"findings": [], "verification": []},
+            "path_groups": [{"paths": ["src/one"], "rule_ids": rules, "reason": "actual modified file"}],
+            "rule_groups": [{"rule_ids": rules, "severity": "hard", "disposition": "pass",
+                             "evidence_refs": ["diff:src/one"]}]})
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.child):
+            formal = self.delivery_cli("qa", token, "compose", "--input", decisions["path"])
+        self.assertEqual(receipt["settlement_pack_sha256"], formal["handoff_ref"]["task_pack_sha256"])
+        self.assertEqual(command, formal["review_details"]["verification"][0]["command"])
+        review = self.write("review.json", formal)
         path = self.rollout(verification=review)
         path.write_text(path.read_text().replace("## Build-verify\\nWriter verification SHA-256: ",
                                                  "[Audit result] PASS\\nQA handoff SHA-256: "))
@@ -457,6 +494,8 @@ class WriterQAHandoffTest(unittest.TestCase):
         path = self.rollout(segment=segment)
         body = path.read_bytes()
         metadata, events = body.split(b"\n", 1)
+        large = b'{"type":"event_msg","payload":{"text":"' + b"a" * (4 * 1024 * 1024) + b'"}}\n'
+        body = metadata + b"\n" + large + events
         for field, value in (("id", segment), ("cwd", str(self.execution.parent)), ("agent_path", "/root/other")):
             with self.subTest(field=field):
                 row = json.loads(metadata)

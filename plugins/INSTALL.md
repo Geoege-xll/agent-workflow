@@ -1,6 +1,6 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.3.21`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.3.27`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
@@ -108,6 +108,39 @@ bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source
 ```
 
 resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapter，不创建文件、不改配置、不启动模型或配置服务。资源可读、安装成功和状态列表均不代表新会话实际进入 PM，默认 PM 与原生子代理运行需要独立的真实宿主证据。
+
+## 0.3.27 的项目任务池
+
+同一物理项目的 Codex 和 Claude Code 共用一份活动账本，位置为用户私有的 `task-pools/projects/<项目摘要>/.admission/active.sqlite3`。账本记录请求归属、执行名额、文件及语义锁、未完成的发布和维护回执。原任务、原生证明及独立 QA 验收快照仍由原协议保管。备份和恢复必须以完整项目池为单位，不要单独删除数据库、日志或某个 PM 的索引。
+
+新项目首次登记时创建账本。已有 PM 目录却缺少账本时，系统拒绝把它当空池使用。此版本不迁移旧池，不支持同一项目由无账本的旧版与新版交替写入。切换前先用原运行时完成在办事项，保留原池。测试请用独立项目和独立状态目录。下文的运行时指针切换不改变任务池格式。
+
+用当前项目的 `lib/task_pool_cli.py inspect` 查看执行名额、租约和未完成发布。一个实例归还名额后，仍可能保留文件占用。超出复核时间、会话离线、日志缺失均不能证明已经停止。中断后用原 PM 的 `recover` 核对原件与回执，不要手工修改账本。接管与放弃的条件见[任务池维护](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-resource-maintenance)。
+
+## 用户级运行时
+
+从 0.3.26 起，Codex 和 Claude Code 可共用同一用户目录下的运行时。未激活时仍使用各自的安装包。0.3.25 及更早的入口不会读取新指针。旧会话须先通过宿主加载新版入口，并在恢复时核对实际 SessionStart、项目和原 PM 身份。若宿主继续缓存旧 Hook、角色或 Skill，按宿主流程重载并恢复原会话。无法验证时保留原任务和旧包，暂停相关操作。不要改写旧缓存、信任记录、项目配置或任务池。
+
+**首次切换到 0.3.27 前**，请核对以下两处变化。
+
+- macOS 新登记的项目、原件目录和验证证据使用卷 UUID 与 inode。系统重新分配设备号不会使同一卷上的原件失效。缺少卷 UUID 的旧登记不能自动证明归属，切换前应在原运行时收尾。遇到 `no verified volume UUID` 时保留原池、占用及原包，禁止按同名路径改写登记。无法读取卷 UUID 时也会停止操作。
+- Codex 用户角色改为固定 Python 启动脚本和 `plugins/codex_worker.py` 的摘要。首次切换需单独核对七份用户定义，保留模型、推理与只读设置。仅更新 `source_pack.py` 时无需再刷新角色。若固定引导或角色正文改变，仍须核对并显式更新。启动后按原领取验证实际包和签收实例。
+
+1. 从两端安装回执取得固定物理根 `P`，保留这些目录及其宿主权限。核对 Codex Hook 信任和 Claude 安装来源。另备同一可信构建的 `candidate-manifest.json` 绝对路径 `M` 及其同目录的 `workflow/` 双端 ZIP。从独立可信的构建或发行回执取得清单 SHA-256 `S`，不要用待验证目录自己提供的值建立信任。
+2. 在相同的用户环境下执行下列命令。首次接入时，若两端安装包都有旧领取需要保留，分别用两个固定根对同一候选各执行一次激活，登记两份原始来源后再续办。之后任选一端激活即可同时切换两端。
+
+```bash
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" activate --manifest "$M" --sha256 "$S"
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" status
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/source_pack.py" resource product/WORKFLOW.md
+```
+
+3. 核对 `active` 与 `S` 一致，并在两端分别核对返回的资源路径和摘要。已加载新版入口的 PM 每次仍调用固定 `P`，不保存输出目录作为下一次的入口。运行中的命令继续完成。新调用、恢复和追加使用生效实体，已领取任务保留原来源、绑定和授权。切换无需清空任务池，也不会替宿主重载原生角色或授予权限。
+4. 如需退回已验证的上一版，在 `status` 有 `previous` 时执行下列命令并再次核对状态和资源。校验失败时保留原件与占用，检查可信安装及候选。不要删除指针或绕开来源检查。
+
+```bash
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" rollback
+```
 
 ## 更新、旧来源与卸载
 

@@ -11,7 +11,32 @@ from uuid import RFC_4122, UUID
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PLUGIN))
+MAX_EVENT_BYTES = 4 * 1024 * 1024
+PM_AGENT = "xy-workflow:pm"
+
+
+if __name__ == "__main__":
+    ENTRY = PLUGIN
+    sys.path.insert(0, str(ENTRY))
+    try:
+        from plugins.source_pack import run_hook
+        run_hook("session_start.py")
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        # 来源损坏时不能让未完成绑定的子代理因 Hook 异常而获得工具权限。
+        # 只限制本插件的 Worker，保留 PM 修复入口及其他插件的原生权限。
+        try:
+            event = json.loads(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1))
+        except (ValueError, RecursionError, OSError):
+            event = {}
+        role = event.get("agent_type") if isinstance(event, dict) else None
+        if (isinstance(role, str) and role.startswith("xy-workflow:") and role != PM_AGENT
+                and event.get("hook_event_name") == "PreToolUse"):
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "[invalid_record] Ask the PM to verify the workflow runtime.",
+            }}))
+            raise SystemExit(0)
+        raise SystemExit("xy-workflow runtime unavailable. Check the trusted installation.")
 
 from lib.harness.dispatch import task_pool
 from lib.harness.dispatch.admission_cli import physical_name
@@ -20,8 +45,6 @@ from lib.harness.task_graph.records import decode, digest
 from lib.hosts.factory import packaged_host
 
 
-MAX_EVENT_BYTES = 4 * 1024 * 1024
-PM_AGENT = "xy-workflow:pm"
 WORKFLOW_SKILL = "xy-workflow:xy-workflow"
 SOURCES = ("startup", "resume", "clear", "compact", "fork")
 
@@ -52,31 +75,33 @@ def directory(value: object) -> Path:
 
 
 def package_identity() -> tuple[str, str]:
-    packaged_host(PLUGIN, expected="claude", resources=(
+    packaged_host(ENTRY, expected="claude", resources=(
         "hooks/hooks.json", "hooks/session_start.py", "agents/pm.md", "skills/xy-workflow/SKILL.md",
         "lib/python_runtime.sh", "plugins/source_pack.py", "platforms/claude/references/pm-integration.md",
     ))
-    manifest = decode((PLUGIN / ".claude-plugin/plugin.json").read_bytes())
+    manifest = decode((ENTRY / ".claude-plugin/plugin.json").read_bytes())
     return manifest["name"], manifest["version"]
 
 
 def start_context(event: dict, project: Path, pm_id: str, name: str, version: str) -> str:
     facts = {
-        "pm_id": pm_id, "project_root": str(project), "plugin_root": str(PLUGIN),
+        "pm_id": pm_id, "project_root": str(project), "plugin_root": str(ENTRY),
+        "runtime_version": (PLUGIN / "product/PLUGIN_VERSION").read_text().strip(),
         "plugin_name": name, "plugin_version": version, "source": event["source"],
     }
     context = (
         "Current native Claude PM session and verified plugin source: " + json.dumps(facts) + ". "
         f"For an explicit standalone audit or delegated work, invoke Skill {WORKFLOW_SKILL} first. "
-        "Use this root, project and PM. Verify the installed executable source before using its helpers. "
+        "Keep plugin_root as the fixed PM source_pack.py entry for every request in this session. "
+        "Verify the installed executable source before using its helpers. "
         "Keep discussion and status separate. Respect Claude permissions."
     )
     if event["source"] in ("resume", "compact"):
         # 恢复只给出当前 PM 的只读入口。路径逐项引用，避免空格或 shell 元字符
         # 改变命令。由任务池核对真实阶段，Hook 不猜测任务、读取原件或执行结算。
         observe = shlex.join([
-            "bash", str(PLUGIN / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-            str(PLUGIN / "plugins/source_pack.py"), "helper", "--project", str(project),
+            "bash", str(ENTRY / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+            str(ENTRY / "plugins/source_pack.py"), "helper", "--project", str(project),
             "lib/task_pool_cli.py", "resume-view", "--root", str(project), "--pm-id", pm_id,
         ])
         context += (
@@ -209,5 +234,8 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
+if __name__ in ("__main__", "__runtime_hook__"):
+    if sys.argv[1:] == ["observe-claude"]:
+        from lib.harness.dispatch.pool_cli import main as observe
+        raise SystemExit(observe(["observe-claude"]))
     raise SystemExit(main())

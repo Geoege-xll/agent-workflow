@@ -38,6 +38,9 @@ class CompactPoolViewTest(unittest.TestCase):
             cls.packages[host] = installed
 
     def setUp(self):
+        # 同一验证进程内的源码登记与子进程中的候选插件各自解析实际来源。
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         temporary = tempfile.TemporaryDirectory(dir=self.base)
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
@@ -127,6 +130,16 @@ class CompactPoolViewTest(unittest.TestCase):
     def test_claude_creation_parameters_require_issued_claim(self):
         self._check_claim_preparation("claude")
 
+    def codex_stop(self, **overrides):
+        plugin = self.packages["codex"]
+        command = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
+        event = {"hook_event_name": "Stop", "session_id": str(self.uuids["codex"]), "cwd": str(self.project),
+                 "turn_id": "checkpoint-turn", "stop_hook_active": False, **overrides}
+        observed = subprocess.run(["bash", "-c", command], cwd=self.project,
+                                  env={**self.env, "PLUGIN_ROOT": str(plugin)}, input=json.dumps(event),
+                                  capture_output=True, text=True, timeout=30, check=True)
+        return json.loads(observed.stdout)
+
     def test_full_checkpoint_keeps_uncollected_writers_and_unbound_claim_separate(self):
         from copy import deepcopy
         from lib.harness.dispatch import task_delivery
@@ -152,16 +165,7 @@ class CompactPoolViewTest(unittest.TestCase):
             # 不存在的共同父目录会保守锁定整棵子树。让准入看到三个独立的物理节点。
             (self.project / writer["owned_paths"][0]).mkdir(parents=True)
         original.write_text(json.dumps(source))
-        plugin = self.packages[host]
-        command = json.loads((plugin / "hooks/hooks.json").read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
-
-        def stop(**overrides):
-            event = {"hook_event_name": "Stop", "session_id": owner, "cwd": str(self.project),
-                     "turn_id": "checkpoint-turn", "stop_hook_active": False, **overrides}
-            observed = subprocess.run(["bash", "-c", command], cwd=self.project,
-                                      env={**self.env, "PLUGIN_ROOT": str(plugin)}, input=json.dumps(event),
-                                      capture_output=True, text=True, timeout=30, check=True)
-            return json.loads(observed.stdout)
+        stop = self.codex_stop
 
         def sha():
             return hashlib.sha256(original.read_bytes()).hexdigest()
@@ -211,12 +215,81 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual("block", reminder["decision"])
         self.assertIn("resume-view", reminder["reason"])
         self.assertIn("--request-id " + request, reminder["reason"])
+        self.assertNotIn(str(self.project), reminder["reason"])
+        self.assertNotIn(str(self.packages[host]), reminder["reason"])
+        line = checkpoint["blocker_report"]
+        self.assertEqual("block", stop(last_assistant_message="QA 未通过，仍需复查。")["decision"])
+        self.assertEqual("block", stop(last_assistant_message="Quoted: " + line)["decision"])
         self.assertEqual({}, stop(stop_hook_active=True))
-        self.assertEqual({}, stop(session_id=str(uuid4())))
-        self.assertEqual({}, stop(agent_id="/root/api"))
+        self.assertEqual({}, stop(session_id=str(uuid4()), last_assistant_message=line))
+        self.assertEqual({}, stop(agent_id="/root/api", last_assistant_message=line))
         self.assertTrue(all(token not in json.dumps([current, reminder]) for token in credentials))
         self.assertEqual(original_sha, sha())
         self.assertEqual(state, {file: file.read_bytes() for file in self.state.rglob("*") if file.is_file()})
+
+        # 本轮首次提示后的 PM 完整答复仍会经过 nested Stop，下一轮从另一个进程恢复。
+        self.assertEqual({}, stop(stop_hook_active=True, last_assistant_message=line))
+        self.assertEqual({}, stop(turn_id="later-turn", last_assistant_message="unrelated"))
+        seen = view("--known-fingerprint", current["observation_sha256"])
+        self.assertTrue(seen["qa_checkpoints"][0]["blocker_reported"])
+        self.assertEqual(current["in_flight"], seen["in_flight"])
+        self.assertEqual([], seen["accepted"])
+        self.assertEqual(original_sha, sha())
+        extra, = [file for file in self.state.rglob("*") if file.is_file() and file not in state]
+        self.assertNotIn(line, extra.read_text())
+        self.assertEqual(state, {file: file.read_bytes() for file in state})
+
+        # 父阶段仍为 writers_pending，只有一名 Writer 的绑定改变。旧句不能覆盖新状态。
+        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.state)}), working_root(self.project):
+            task_pool.bind(self.project, pm, claimed, {"host": host, "agent_id": "/root/third"})
+        changed = view()["qa_checkpoints"][0]
+        self.assertEqual(checkpoint["phase"], changed["phase"])
+        self.assertNotEqual(line, changed["blocker_report"])
+        self.assertEqual("block", stop(last_assistant_message=line)["decision"])
+        self.assertEqual({}, stop(last_assistant_message=changed["blocker_report_en"]))
+        self.assertEqual({}, stop(turn_id="resumed"))
+
+    def test_codex_stop_distinguishes_parallel_requests_in_one_original(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import deepcopy
+        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+
+        source, _ = writer_graph(self.project)
+        writer, qa = source["tasks"]
+        writer.update(state="BUILD_VERIFIED", agent_ref={"host": "codex", "agent_id": "/root/first"})
+        other, reviewer = deepcopy(writer), deepcopy(qa)
+        other.update(id="other", request_id="request-2", agent_alias="other-writer", owned_paths=["src/other"],
+                     semantic_locks=["other"], agent_ref={"host": "codex", "agent_id": "/root/second"})
+        for document in other["controlled_document_access"]["documents"]:
+            document["applies_to"] = other["owned_paths"]
+        reviewer.update(id="review", request_id="request-2", agent_alias="other-reviewer")
+        source["tasks"].extend([other, reviewer])
+        original = self.project / "parallel.json"
+        original.write_text(json.dumps(source))
+        self.pool("codex", "register", "--record", original, "--expect-sha256",
+                  hashlib.sha256(original.read_bytes()).hexdigest())
+
+        def checkpoints():
+            return json.loads(self.pool("codex", "resume-view"))["qa_checkpoints"]
+
+        one, two = checkpoints()
+        self.assertNotEqual(one["blocker_report"], two["blocker_report"])
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            calls = [workers.submit(self.codex_stop, last_assistant_message=one["blocker_report"]) for _ in range(2)]
+            for call in calls:
+                notice = call.result()
+                self.assertEqual("block", notice.get("decision"), notice)
+                self.assertIn("--request-id request-2", notice["reason"])
+        self.assertEqual([True, False], [row["blocker_reported"] for row in checkpoints()])
+        reviewer.update(state="BLOCKED")
+        original.write_text(json.dumps(source))
+        self.assertEqual({}, self.codex_stop())
+        one, two = checkpoints()
+        self.assertTrue(one["blocker_reported"])
+        self.assertEqual("qa_unavailable", two["phase"])
+        reviewer.update(state="READY")
+        original.write_text(json.dumps(source))
+        self.assertIn("--request-id request-2", self.codex_stop()["reason"])
 
     def test_scoped_checkpoint_retains_a_transitive_writer_under_its_original_request(self):
         from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
@@ -449,15 +522,16 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertIn("PM identity of the packaged host", json.loads(failure)["error"])
         self.assertFalse(cross_host.exists())
 
-        # The exact same authoritative file can be registered in another PM pool.
-        # Its request scratch no longer has an unambiguous owner.
-        self.pool(host, "register", "--record", original_a,
-                  "--expect-sha256", hashlib.sha256(original_a.read_bytes()).hexdigest(), pm_id=other_pm)
+        # Reject a competing registration before it can make the original receipt ambiguous.
+        denied = self.pool(host, "register", "--record", original_a, "--expect-sha256",
+                           hashlib.sha256(original_a.read_bytes()).hexdigest(), pm_id=other_pm, code=2)
+        self.assertIn("ownership overlaps", json.loads(denied)["error"])
         ambiguous = scratch_a / "ambiguous.json"
         failure = self.pool(host, "view", "--display", "concise", "--request-id", request_a,
-                            "--receipt", ambiguous, code=2)
-        self.assertIn("ownership", json.loads(failure)["error"])
+                            "--receipt", ambiguous, pm_id=other_pm, code=2)
+        self.assertIn("registered", json.loads(failure)["error"])
         self.assertFalse(ambiguous.exists())
+        self._assert_receipt(self.compact(host, request_a, ambiguous), ambiguous, self.pool(host, "view"))
 
     def test_missing_durable_original_cannot_be_replaced_by_a_receipt(self):
         host = "codex"

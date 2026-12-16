@@ -276,10 +276,12 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                 os.fsync(output.fileno())
             if read_file(path) != before or (identity is not None and _identity(path) != identity):
                 raise TaskGraphError(f"record changed before publication: {path}")
-            os.replace(temporary, path)
-            if logical != path:
-                with _scratch_directory(path.parent) as parent:
-                    os.fsync(parent)
+            from lib.harness.dispatch import resource_ledger
+            with resource_ledger.publication(root, logical, path, before, body, export=task_update is None):
+                os.replace(temporary, path)
+                if logical != path:
+                    with _scratch_directory(path.parent) as parent:
+                        os.fsync(parent)
         finally:
             temporary.unlink(missing_ok=True)
     return True
@@ -1074,8 +1076,8 @@ def scratch_workspace(root: Path, request_id: str | None = None, *, handoff: Han
 def write_scratch_receipt(
     root: Path, request_id: str, destination: str, body: bytes, *, handoff: HandoffPolicy = SYSTEM_HANDOFF,
     registered_paths=None,
-) -> None:
-    """Atomically create a new JSON receipt in this request's existing physical scratch slot."""
+) -> tuple[int, ...]:
+    """Publish a new receipt and return its physical metadata for an optional producer pin."""
     import secrets
     from lib.harness.dispatch.task_pool import published_record_path
 
@@ -1114,10 +1116,15 @@ def write_scratch_receipt(
                 stream.write(body)
                 stream.flush()
                 os.fsync(stream.fileno())
+                created = os.fstat(stream.fileno())
             # Exclusive publication keeps an existing receipt or other request file untouched.
             os.link(temporary, path.name, src_dir_fd=slot, dst_dir_fd=slot, follow_symlinks=False)
         finally:
             os.unlink(temporary, dir_fd=slot)
+        published = os.stat(path.name, dir_fd=slot, follow_symlinks=False)
+        if not os.path.samestat(created, published):
+            raise TaskGraphError("receipt changed during publication")
+        return _scratch_metadata(published)
 
 
 SCRATCH_SAMPLE_LIMIT = 20

@@ -28,10 +28,21 @@ the command, actual exit and complete output. Keep its returned check and origin
 reference together in the Writer verification. Check the actual exit and expected diagnostic
 against the original output. Report timeout, interruption or missing evidence to the PM.
 
-For implementation, register the real source paths before writing. A `.patch` grants no authority
-over the files it describes. On Codex and Claude Code give `run-verification` one `--changed-path`
-per delivered file, including removals and both rename paths. Save the returned `writer_verification`
-for [native handoff](../xy-workflow/references/runtime-records.md#writer-to-qa-readiness).
+Register the real source paths before writing. A `.patch` grants no authority over the files it
+describes. Bound implementation Writers on Codex and Claude Code choose one delivery per task.
+
+- For files, give `run-verification` one `--changed-path` per delivered file, including removals
+  and both rename paths. Use workspace-relative names across repositories and non-Git directories.
+- With no file changes, use `--outcome no_change --reason 'specific reason'` and demonstrate the
+  existing behavior, or `--outcome operation` and verify the authorized state change. The final
+  operation check emits only sanitized JSON with distinct `before` and `after` states and the actual
+  `result`. Both outcomes require an unchanged file baseline and substantive verification.
+
+Follow the [runner contract](../xy-workflow/references/runtime-records.md#verification-runner).
+Inspect the returned status, exit and full output even on wrapper success. Retain the original
+`writer_verification` for [native handoff](../xy-workflow/references/runtime-records.md#writer-to-qa-readiness).
+Start a managed delivery with `## Build-verify` followed immediately by
+`Writer verification SHA-256: <receipt digest>` on the next line.
 `git diff --check` checks formatting and `git apply --check` checks applicability. Neither proves
 an implementation builds or runs. Verify an explicitly requested document or patch by its own scope.
 

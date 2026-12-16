@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py\" observe-claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
           }
         ]
       }
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py\" observe-claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
           }
         ]
       }
@@ -56,7 +56,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py\" observe-claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
           }
         ]
       }

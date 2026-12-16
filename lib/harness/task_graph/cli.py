@@ -48,6 +48,12 @@ REVIEWED_UI_FIELDS = {"id", "task_type", "role", "surface_kind", "workflow_level
                       "qa_scope", "ui_change", "owned_paths", "gates", "audit_surfaces"}
 
 
+def _reviewed_ui_change(writer: dict) -> dict:
+    # 首签、独立签收和 PM 复核通常位于不同进程。字段白名单是集合，不能将其
+    # 随机迭代顺序写进受摘要保护的包。只固定新投影的键序，保留原合同和列表顺序。
+    return {key: copy.deepcopy(writer[key]) for key in sorted(REVIEWED_UI_FIELDS) if key in writer}
+
+
 def pack_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     """将单包归一为仅供现有校验/更新核心使用的快照，不发布第二份图。
 
@@ -172,6 +178,7 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
                                 require_current_qa: bool = False, freezing_qa_scope: bool = False,
                                 record_path: Path | None = None, builtin_catalog: dict | None = None,
                                 historical_supplements: HistoricalSupplementAuthority | None = None,
+                                accepted_files: dict | None = None,
                                 ) -> tuple[dict, str | None]:
     """从同一次权威读取返回交接包与实际审查范围，不把 Reviewer 轮次当作返工。"""
     scope_fingerprint = None
@@ -231,10 +238,8 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
         if exceptions:
             result["reviewed_business_confirmations"] = exceptions
         # 只投影请求闭包中生产 Writer 的审查合同，不给 QA 写权限或复制其他任务。
-        result["reviewed_ui_changes"] = [
-            {key: copy.deepcopy(item[key]) for key in REVIEWED_UI_FIELDS if key in item}
-            for item in relevant if item.get("surface_kind") == "production_ui"
-        ]
+        result["reviewed_ui_changes"] = [_reviewed_ui_change(item) for item in relevant
+                                         if item.get("surface_kind") == "production_ui"]
     domains = {domain for item in relevant for domain in (
         ("design",) if item.get("surface_kind") == "design_ui" else
         ("engineering", "design") if item.get("surface_kind") == "production_ui" else ("engineering",))}
@@ -295,7 +300,7 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
             result["qa_supplemental_writers"] = supplements
         fingerprint, scope_fingerprint = request_fingerprints(
             payload, task, writers, result, root=root, require_current=require_current_qa or freezing_qa_scope,
-            supplements=supplements)
+            supplements=supplements, accepted_files=accepted_files)
         result["qa_checkpoint_fingerprint"] = fingerprint
         if ((ordinary_qa or "qa_scope_ref" in task) and task["request_id"] not in payload.get("worktree_integrations", {})
                 and (require_current_qa or freezing_qa_scope)):
@@ -635,7 +640,7 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_pat
                 or writer.get("task_type") != "writer" or writer.get("surface_kind") != "production_ui"
                 or writer.get("request_id") != qa.get("request_id")):
             raise TaskGraphError("Light UI scope requires the same request's production writer pack")
-        expected = [{key: copy.deepcopy(writer[key]) for key in REVIEWED_UI_FIELDS if key in writer}]
+        expected = [_reviewed_ui_change(writer)]
         expected_decisions = reviewed_solutions([writer], source)
         expected_business = reviewed_business_confirmations([writer])
         expected_contract = source.get("ui_contract")
@@ -983,7 +988,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
                 previous_record = None
             if isinstance(previous_record, dict) and "native_closeout" in previous_record:
                 raise TaskGraphError("task export cannot overwrite an original containing native closeout metadata")
-    changed = records.publish(args.output, new_body, args.expect_sha256,
+    changed = records.publish(args.output, new_body, args.expect_sha256, root=root,
                               bound_export=bound_export_reference(original), policy=dispatch_policy())
     receipt = {"exported": changed, "sha256": records.digest(new_body), "graph_sha256": records.digest(body)}
     if original["task_type"] in {"read_only", "evidence"} and original["state"] == "RUNNING":

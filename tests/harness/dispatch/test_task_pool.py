@@ -10,12 +10,13 @@ import subprocess
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 from time import monotonic
 import unittest
 from unittest import mock
 from uuid import uuid4
 
-from lib.harness.dispatch import pool_index, task_delivery, task_pool
+from lib.harness.dispatch import pool_index, pool_records, pool_storage, task_delivery, task_pool
 from lib.harness.task_graph import records as task_graph_records
 from lib.hosts import antigravity_dispatch
 from lib.harness.settlement.closeout import claude_hook_projection
@@ -585,6 +586,9 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("applied", outcome["status"])
         self.assertEqual(untouched, peer.read_bytes())
         self.assertFalse(artifact.exists())
+        # 清理暂存不转移请求归属。先归档当前 PM 的终态原件，再允许另一 PM 同名登记。
+        self.assertIn("ownership overlaps", self.call(competing_registration, pm="codex:newcomer", expect=2)["error"])
+        self.call(["archive", "--record", str(in_root), "--expect-sha256", self.sha(in_root)])
         self.assertEqual("registered", self.call(competing_registration, pm="codex:newcomer")["status"])
 
     def test_cleanup_recognizes_embedded_reference_only_in_its_physical_slot(self):
@@ -963,8 +967,9 @@ class TaskPoolTest(unittest.TestCase):
         before = selected.read_bytes()
         self.assertIn("verified independent scope", self.claim(selected, expect=2)["error"])
         self.pm = "codex:another-pm"
-        self.reg(selected)
-        self.assertIn("cross-PM occupancy scope unresolved", self.claim(selected, expect=2)["error"])
+        self.assertIn("request ownership overlaps", self.reg(selected, expect=2)["error"])
+        other = self.record("different-original", request="selected")
+        self.assertIn("request ownership overlaps", self.reg(other, expect=2)["error"])
         self.assertEqual(before, selected.read_bytes())
 
     def test_claim_register_checks_all_full_graph_requests(self):
@@ -1388,6 +1393,52 @@ class TaskPoolTest(unittest.TestCase):
         self.assertEqual("selection_required", ambiguous["status"])
         self.assertEqual({"superseded", "current"}, {item["currentness"] for item in ambiguous["reports"]})
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin volume identity")
+    def test_durable_claim_survives_device_renumbering_but_not_volume_or_directory_replacement(self):
+        request = "remount"
+        scratch = self.graph_call("scratch", "--request-id", request)
+        original = Path(scratch["scratch_dir"]) / (request + ".json")
+        self.record(request).rename(original)
+        durable = Path(self.reg(original)["storage_path"])
+        claim = self.claim(original)
+        shutil.rmtree(scratch["project_scratch_root"])
+        index, = self.state.rglob("index.json")
+        before = index.read_bytes(), durable.read_bytes()
+        volume, inode = pool_storage.node_identity(self.root)
+        self.assertGreaterEqual(volume, 1 << 128)
+        # 仅改描述符报告的设备号，UUID 仍由真正的 fgetattrlist 读取。
+        observed = SimpleNamespace(**vars(os))
+
+        def remounted(fd):
+            info = os.fstat(fd)
+            return SimpleNamespace(st_dev=info.st_dev + 2, st_ino=info.st_ino,
+                                   st_uid=info.st_uid, st_mode=info.st_mode)
+
+        observed.fstat = remounted
+        with mock.patch.object(pool_storage, "os", observed), mock.patch.object(tempfile, "tempdir", str(self.work)):
+            with pool_index.locked_index(self.root, self.pm, create=False, shared=True) as (_, data):
+                self.assertEqual(data["project_node"], [volume, inode])
+                self.assertEqual(data["records"][str(original)]["claims"][request], claim)
+                self.assertEqual(pool_records.record_storage(original, root=self.root), durable)
+                self.assertEqual(pool_records.snapshot(self.root, str(original)).descriptor["sha256"], claim["claimed_sha256"])
+        with mock.patch.object(pool_storage, "_volume_uuid", return_value=volume ^ 1):
+            with self.assertRaisesRegex(ValueError, "project identity"), pool_index.locked_index(
+                    self.root, self.pm, create=False):
+                self.fail("different volume")
+        with mock.patch.object(pool_storage, "_volume_uuid", side_effect=ValueError("UUID unavailable")):
+            with self.assertRaisesRegex(ValueError, "UUID unavailable"):
+                pool_storage.node_identity(self.root)
+        scope = pool_index.index_scope(self.root, json.loads(before[0])["pm"])
+        old = {**json.loads(before[0]), "project_node": [self.root.stat().st_dev, inode]}
+        with self.assertRaisesRegex(ValueError, "no verified volume UUID"):
+            pool_index._decode_index(json.dumps(old).encode(), scope)
+        self.root.rename(self.work / "previous")
+        self.root.mkdir()
+        with self.assertRaisesRegex(ValueError, "project identity"), pool_index.locked_index(
+                self.root, self.pm, create=False):
+            self.fail("different directory")
+        self.assertEqual(before, (index.read_bytes(), durable.read_bytes()))
+
     def test_cleared_scratch_restores_pending_receipt_binding_current_cas_and_capacity(self):
         request = "durable-running"
         scratch = self.graph_call("scratch", "--request-id", request)
@@ -1659,8 +1710,8 @@ class TaskPoolTest(unittest.TestCase):
         try:
             registered = self.reg(counterpart)
             stored = Path(registered["storage_path"])
-            facts = second.stat()
-            self.assertEqual(self.state / "originals/antigravity" / f"{facts.st_dev:x}-{facts.st_ino:x}" / request_slot,
+            volume, inode = task_pool._node(second)
+            self.assertEqual(self.state / "originals/antigravity" / f"{volume:x}-{inode:x}" / request_slot,
                              stored.parent.parent)
             self.assertEqual([], self.call(["view"])["errors"])
         finally:
@@ -1679,8 +1730,7 @@ class TaskPoolTest(unittest.TestCase):
         shutil.copytree(slot, historical)
         duplicate = historical / "binding.json"
         metadata = json.loads(duplicate.read_bytes())
-        facts = historical.stat()
-        metadata["slot_node"] = [facts.st_dev, facts.st_ino]
+        metadata["slot_node"] = task_pool._node(historical)
         self.write(duplicate, metadata)
         with self.assertRaisesRegex(ValueError, "multiple durable authorities"):
             self.sha(original)
@@ -1881,9 +1931,11 @@ class TaskPoolTest(unittest.TestCase):
                                  patch={"supplement_qa_standards": {**fail, "reviewer_id": request}}, code=2)
         self.assertIn("registered task pool", public["error"])
         self.assertIn("registered", self.call([*supplement, current], pm="codex:other-pm", expect=2)["error"])
-        self.call(["register", "--record", str(record), "--expect-sha256", current], pm="codex:other-pm")
+        denied = self.call(["register", "--record", str(record), "--expect-sha256", current],
+                           pm="codex:other-pm", expect=2)
+        self.assertIn("request ownership overlaps", denied["error"])
         competing = self.call([*supplement, current], pm="codex:other-pm", expect=2)
-        self.assertIn("original claim receipt", competing["error"])
+        self.assertIn("registered", competing["error"])
         self.assertIn("fingerprint", self.call([*supplement, "0" * 64], expect=2)["error"])
         mutated = scratch / "equivalent-fail.json"
         self.write(mutated, json.loads(Path(fail["handoff"]["path"]).read_bytes()))
@@ -2560,7 +2612,11 @@ class TaskPoolTest(unittest.TestCase):
             task_pool.observe_claude(parent_stop)
             self.assertEqual("deferred", observe()["status"])
             source["task"].update(agent_ref=reference, agent_retired=True, state="BUILD_VERIFIED")
-            self.write(original, source)
+            # 模拟已签发的构建终态时，经生产发布事务同步活动账本。
+            from lib.harness.dispatch import resource_ledger
+            body = json.dumps(source, ensure_ascii=False).encode()
+            with resource_ledger.publication(self.root, original, original, original.read_bytes(), body):
+                original.write_bytes(body)
             self.assertEqual("observed", observe()["status"])
             preservation = task_pool.closeout(self.root, self.pm, request, proof)["preservation"]
             prior = folder / "retired.json"
@@ -2748,6 +2804,168 @@ class TaskPoolTest(unittest.TestCase):
         self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id="codex:another-parent"))
         identity.write_text("changed evidence")
         self.assertFalse(codex_terminal_observed(terminal, root_agent, pm_id=self.pm))
+
+    def test_retired_cleanup_needs_latest_exact_accepted_child_event(self):
+        from lib.delivery import writer_native_receipts as native
+
+        original = self.record("retiring")
+        self.reg(original)
+        claim = self.claim(original)
+        thread = str(uuid4())
+        self.bind_source_writer(claim, thread)
+        snap = task_pool._snapshot(self.root, str(original))
+        task, = snap.tasks
+        task["agent_retired"] = True
+        owner = self.pm.partition(":")[2]
+        path = self.work / "2026/12/15" / f"rollout-2026-12-15-{thread}.jsonl"
+        path.parent.mkdir(parents=True)
+        events = [
+            {"type": "session_meta", "payload": {"cwd": str(self.root), "id": thread,
+             "source": {"subagent": {"thread_spawn": {"depth": 1, "parent_thread_id": owner}}}}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "finished"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final_answer",
+             "content": [{"type": "output_text", "text": "completed"}]}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "finished",
+                                              "last_agent_message": "completed"}},
+        ]
+        lines = [(json.dumps(row) + "\n").encode() for row in events]
+        path.write_bytes(b"".join(lines))
+        with (task_pool._index(self.root, self.pm, create=False) as (index, data),
+              mock.patch.object(native, "_codex_sessions", return_value=self.work)):
+            grant = {"authorization": True, "accepted": True, "facts": {
+                "thread": thread, "revision": [None, None], "identity": {
+                    **task_pool._index_scope(self.root, data["pm"]), "claim": claim, "target": claim["target"]}}}
+
+            def observed(line):
+                receipt = {"native_evidence": {"sha256": digest(line)}}
+                return task_pool._completed_child(index, data, owner, snap, task, receipt, {})
+
+            self.assertFalse(observed(lines[-1]))
+            # 签收校验由独立交付测试覆盖；这里实际读取隔离的宿主日志，验证末轮、摘要与追加。
+            with mock.patch.object(task_delivery, "_read", return_value=grant):
+                self.assertFalse(observed(lines[-1].rstrip()))
+                self.assertTrue(observed(lines[-1]))
+                with path.open("ab") as stream:
+                    stream.write(lines[1])
+                with self.assertRaises(native.NativeResultPending):
+                    observed(lines[-1])
+
+    def test_closeout_retries_only_pinned_prebind_and_unshared_parent_cursor(self):
+        from lib.harness.dispatch import host_events, native_evidence
+
+        self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
+        request = "reclaim"
+        original = self.record(request)
+        self.reg(original)
+        claim = self.claim(original)
+        snap = task_pool._snapshot(self.root, str(original))
+        task, = snap.tasks
+        marker = host_events._dispatch_marker(self.root, self.pm, claim, task)
+        pack = Path(host_events._pack(self.root, self.pm, claim, snap, task, marker, "codex")["path"])
+        folder = pack.parent
+        unknown = folder / ("xyh_" + "f" * 32 + "-pre-bind.json")
+        unknown.write_bytes(pack.read_bytes())
+        # 领取标识仍相同但投影字节不同，不得用新摘要抢占丢失文件的位置。
+        pack.unlink()
+        with self.assertRaisesRegex(task_pool.TaskGraphError, "projection differs"):
+            task_pool.write_observation_receipt(self.root, self.pm, request, str(pack), unknown.read_bytes() + b" ",
+                                                handoff=task_pool.SYSTEM_HANDOFF)
+        self.assertFalse(pack.exists())
+        host_events._pack(self.root, self.pm, claim, snap, task, marker, "codex")
+        self.assertEqual(unknown.read_bytes(), pack.read_bytes())
+        owner = self.pm.split(":")[1]
+        parent = self.work / "parent.jsonl"
+        parent.write_text(json.dumps({"type": "session_meta", "payload": {"id": owner, "cwd": str(self.root)}}) + "\n")
+        with task_pool._index(self.root, self.pm, create=False) as (index, _):
+            result = native_evidence.ParentRollouts(self.root, owner, parent, [parent], index=index, marker=marker)
+            result.binding({"example": True}, publish=True)
+            cache = index.parent / "codex-parent"
+            anchor = native_evidence._binding_anchor(index, marker)
+            cursor, = cache.glob("cursor-*.json")
+        bound = self.bind_source_writer(claim, "reclaim-child")
+        self.graph_call("update", "--input", str(original), "--expect-sha256", bound["sha256"], "--patch", "-",
+                        patch={"tasks": {request: {"set": {"state": "BUILD_VERIFIED"}}}})
+        other = self.record("other", path="src/other")
+        self.reg(other)
+        native, proof, observation = (folder / name for name in ("native.json", "proof.json", "observation.json"))
+        self.write(native, {"method": "thread/closed", "params": {"threadId": "reclaim-child"}})
+        self.write(proof, [{"path": str(unknown), "sha256": self.sha(unknown)}])
+        planned = self.call(["closeout", "--request-id", request, "--preservation", str(proof)])
+        target, = planned["targets"]
+        self.write(observation, {"schema_version": 1, "agent_ref": target["agent_ref"], "outcome": "closed",
+                                 "native_evidence": {"path": str(native), "sha256": self.sha(native)},
+                                 "preservation": planned["preservation"]})
+
+        def finish():
+            return task_pool.finish_closeout(self.root, self.pm, claim["target"], target["sha256"], observation)
+
+        unlink = os.unlink
+
+        def busy(name, **kwargs):
+            if name == pack.name:
+                raise PermissionError("busy")
+            return unlink(name, **kwargs)
+
+        with mock.patch.object(os, "unlink", side_effect=busy):
+            failed = finish()
+        self.assertTrue(failed["updated"])
+        self.assertEqual("deferred", failed["cleanup"]["status"])
+        self.assertTrue(pack.exists() and cursor.exists())
+        original_bytes = original.read_bytes()
+        # 跨 PM 共享期间，即使已知本方有临时包，也不能消费定位或文件。
+        overlap = self.record("overlap", request=request, state="BUILD_VERIFIED", path="src/overlap")
+        peer = "codex:other-pm"
+        options = ["--record", str(overlap), "--expect-sha256", self.sha(overlap)]
+        self.call(["register", *options], pm=peer)
+        self.assertEqual({"status": "skipped", "reason": "shared_request_scratch", "removed_files": 0},
+                         finish()["cleanup"])
+        self.assertTrue(pack.exists() and cursor.exists())
+        self.call(["archive", *options], pm=peer)
+        # 另一请求的文字引用也需保护。清空引用后仍须防止同名替换。
+        source = json.loads(other.read_bytes())
+        source["task"]["acceptance_evidence"] = [f"review {pack}"]
+        self.write(other, source)
+        self.assertEqual("temporary_state_referenced", finish()["cleanup"]["reason"])
+        self.record("other", path="src/other")
+        self.assertTrue(pack.exists())
+        result = finish()
+        self.assertFalse(result["updated"])
+        self.assertEqual(2, result["cleanup"]["removed_files"], result)
+        self.assertFalse(pack.exists())
+        self.assertTrue(cursor.exists())
+        self.assertEqual("skipped", finish()["cleanup"]["status"])
+        self.assertTrue(all(path.exists() for path in (anchor, native, unknown, proof, observation)))
+        self.assertEqual(original_bytes, original.read_bytes())
+
+        # 另一个请求以 retired 结算，索引仍保守计数。必须重验最新回合，不能依赖 settled 位。
+        self.record("other", state="BUILD_VERIFIED", path="src/other")
+        source = json.loads(other.read_bytes())
+        ref = {"host": "codex", "agent_id": "other-child"}
+        source["task"]["agent_ref"] = ref
+        self.write(other, source)
+        self.reg(other)
+        other_plan = self.call(["closeout", "--request-id", "other", "--preservation", str(proof)])
+        other_observation = folder / "other-retired.json"
+        self.write(other_observation, {"schema_version": 1, "agent_ref": ref, "outcome": "retired",
+                                       "native_evidence": {"path": str(native), "sha256": self.sha(native)},
+                                       "preservation": other_plan["preservation"]})
+        self.call(["finish-closeout", "--request-id", "other", "--task-id", "other",
+                   "--record", str(other), "--expect-sha256", self.sha(other), "--evidence", str(other_observation)])
+        self.assertEqual("skipped", finish()["cleanup"]["status"])
+        self.assertTrue(cursor.exists())
+        saved = cursor.with_suffix(".saved")
+        cursor.rename(saved)
+        cursor.symlink_to(unknown)
+        # 签收和 task_complete 的正反例见独立回合测试。此处只隔离另一实例的最新观察。
+        with mock.patch.object(task_pool, "_completed_child", return_value=True):
+            self.assertEqual("deferred", finish()["cleanup"]["status"])
+            self.assertTrue(cursor.is_symlink() and unknown.exists())
+            cursor.unlink()
+            saved.rename(cursor)
+            self.assertEqual(1, finish()["cleanup"]["removed_files"])
+        self.assertFalse(cursor.exists())
+        self.assertTrue(anchor.exists() and parent.exists())
+        self.assertEqual("skipped", finish()["cleanup"]["status"])
 
     def test_closeout_skips_unknown_and_open_files_and_replay_does_not_claim_manual_cleanup(self):
         request = "closeout-retry"

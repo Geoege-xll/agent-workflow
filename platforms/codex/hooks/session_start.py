@@ -9,6 +9,18 @@ from pathlib import Path
 from uuid import RFC_4122, UUID
 
 
+if __name__ == "__main__":
+    # 先固定本次事件的代码与资源，再读取 stdin。恢复命令始终使用宿主加载的入口。
+    ENTRY = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(ENTRY))
+    from plugins.source_pack import run_hook
+    try:
+        run_hook("session_start.py")
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        print(json.dumps({"systemMessage": "xy-workflow runtime unavailable. Check the trusted installation."}))
+        raise SystemExit(1)
+
+
 MAX_EVENT_BYTES = 16 * 1024
 SESSION_SOURCES = ("startup", "resume", "clear", "compact")
 
@@ -68,7 +80,8 @@ def main() -> int:
     不写trust、不访问账户/历史、不启动服务，未受宿主信任时由官方客户端跳过。
     """
     root = Path(__file__).resolve().parents[1]
-    context = f"Physical plugin root: {root}. Business workflow: {root / 'skills/xy-workflow/SKILL.md'}.\n\n"
+    context = (f"Physical plugin root: {ENTRY}. Keep this fixed P for each PM source_pack.py call, "
+               f"including new work in this session. Current business workflow: {root / 'skills/xy-workflow/SKILL.md'}.\n\n")
     session = current_session()
     if session:
         session_id, cwd, source = session
@@ -92,5 +105,5 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
+if __name__ in ("__main__", "__runtime_hook__"):
     raise SystemExit(main())

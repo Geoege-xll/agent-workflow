@@ -185,7 +185,7 @@ def retired(snapshot, task, *, pm_id):
     return True
 
 
-def cleanup_blocker(root, rows, identity, *, automatic):
+def cleanup_blocker(root, rows, identity, *, automatic, completed_turn=None):
     blocked = accepted(root, rows)
     if blocked:
         return blocked
@@ -203,8 +203,11 @@ def cleanup_blocker(root, rows, identity, *, automatic):
         if receipt is None:
             return "native_terminal_unconfirmed"
         terminal_receipt = observations(receipt)[-1]
-        if terminal_receipt["outcome"] == "retired" or not codex_terminal_observed(
-                terminal_receipt, task["agent_ref"], pm_id=":".join(identity)):
+        if terminal_receipt["outcome"] == "retired":
+            # 完成回合仅允许收回已退役实例的临时数据，不等同于宿主关闭或容量释放。
+            if identity[0] != "codex" or not completed_turn or not completed_turn(snap, task, terminal_receipt):
+                return "native_terminal_unconfirmed"
+        elif not codex_terminal_observed(terminal_receipt, task["agent_ref"], pm_id=":".join(identity)):
             return "native_terminal_unconfirmed"
         if terminal_receipt["outcome"] == "completed" and "batch_id" not in terminal_receipt[CLAUDE_COMPLETION]:
             return "claude_native_observation_unavailable"
@@ -582,21 +585,26 @@ def _build_references(value, original):
     build = records.decode(value[len(task_pool.BUILD_VERIFICATION_PREFIX):])
     if not isinstance(build, dict) or "verification" not in build:
         data = records.decode(_evidence(build, records.read_record, "supplemental Writer build receipt"))
+        if isinstance(data, dict) and "outcome" in data:
+            raise TaskGraphError("unexpected supplemental Writer outcome")
         yield evidence_path(build)
     else:
         fields = {"task_pack", "files", "checks"}
-        _object(build, fields | {"verification", "native_result"}, "Writer build receipt")
+        _object(build, fields | {"verification", "native_result"}, "Writer build receipt", optional={"outcome"})
         proof = build["verification"]
         data = records.decode(_evidence(proof, records.read_record, "Writer verification"))
         if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("project", "pm_id", "record")):
             raise TaskGraphError("Writer verification lacks its registered identity")
+        # 非文件结果属于封存的交付内容，不参与身份摘要。任一侧有该字段，两侧就必须同时保留原值。
+        if "outcome" in build or "outcome" in data:
+            fields.add("outcome")
         identity = {key: item for key, item in data.items() if key not in fields}
         root, pm_id = Path(identity["project"]), identity["pm_id"]
         index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
         seal = writer_to_qa._read_seal(index, identity)
         if (seal["entry"] != value or seal["verification"] != proof
                 or not records.same_record(Path(identity["record"]), original)
-                or any(build[key] != data.get(key) for key in fields)):
+                or any(key not in build or key not in data or build[key] != data[key] for key in fields)):
             raise TaskGraphError("Writer build receipt differs from its registered delivery")
         yield evidence_path(proof)
         yield verify_evidence(build["task_pack"])

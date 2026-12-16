@@ -137,6 +137,14 @@ def load(root: Path) -> Source:
         if sources.get(relative) != digests[relative] or source_files.get(relative) != digests[relative]:
             raise ConfigError("准备来源版本或身份双摘要不一致")
     dependencies = ("product/ROLES.yaml", "platforms/codex/WORKER_CONSTRAINTS.md", "plugins/codex/native-agent-context.md")
+    # 配置组件只做静态检查。启动器使用的两份原件也纳入准备事务，不能执行包内代码生成预期值。
+    context = read(dependencies[2]).decode("utf-8")
+    for placeholder, relative in (("__XY_RUNTIME_SHA256__", "lib/python_runtime.sh"),
+                                  ("__XY_ENTRY_SHA256__", "plugins/codex_worker.py")):
+        actual = _hash(read(relative))
+        if context.count(placeholder) != 1 or sources.get(relative) != actual or source_files.get(relative) != actual:
+            raise ConfigError("准备候选引导资源与摘要不匹配")
+        context = context.replace(placeholder, actual)
     for entry in index["templates"]:
         if (not isinstance(entry, dict) or set(entry) != {"name", "description", "path", "sha256"}
                 or entry["name"] not in IDENTITY["managed_roles"]
@@ -168,7 +176,7 @@ def load(root: Path) -> Source:
                 or not isinstance(document["developer_instructions"], str)):
             raise ConfigError("准备模板只能声明原生身份与正文，不允许模型或权限默认")
         instructions = document["developer_instructions"]
-        expected = read(dependencies[2]).decode("utf-8").replace(_MANAGED_ROLE_PLACEHOLDER, entry["name"])
+        expected = context.replace(_MANAGED_ROLE_PLACEHOLDER, entry["name"])
         if (not instructions.startswith(_MANAGED_HEADER + entry["name"] + "\n")
                 or "__XY_WORKFLOW_PLUGIN_ROOT__" in instructions or instructions != expected):
             raise ConfigError("准备模板引导身份无效")

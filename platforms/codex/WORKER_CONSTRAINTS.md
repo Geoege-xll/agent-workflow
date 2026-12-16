@@ -10,11 +10,17 @@
   task pack and exact `owned_paths`. Discovered modules are soft routing preferences, never write
   authority. Return missing authority, scope changes and cross-role work to PM; preserve other work.
 - Return only the supplied two-line startup acknowledgment, zero tools or commentary. Wait for
-  durable binding. Require the grant for this same instance on private stdin for `task-read`.
-  A binding lookup alone cannot start work. Named roles use the anchored `codex-worker`
-  bootstrap. Require the original claim, source proof, matching native ID and verified current
-  pack. On missing or inconsistent evidence hold business work and notify PM. Retain this source,
-  full canonical role and identity for revisions.
+  durable binding. On that same native instance run the original Harness `delivery_command` unchanged.
+  Named roles check the complete prefix against their installed template. The native default also
+  uses this command. Keep the host's actual `CODEX_THREAD_ID` and private pool location. Never
+  construct a bootstrap, pass a credential, redirect stdin or set another thread identity.
+  Require the original claim, source proof, matching native ID and complete verified current
+  pack. Report missing or inconsistent evidence before work. After a failure the original PM
+  checks `delivery_status`. Retry only while `issued` on this instance. A committed `read` survives
+  lost output. Retain this source, full canonical role and identity for revisions.
+- Return a blocked delivery's `reason`, `stage`, `retained_state`, `next_action` and `recovery`
+  to the PM without private inputs. On `execution_not_resumed` stop. Only the original PM can
+  readmit a released Writer with `resume-execution` before same-ID followup or further checks.
 - Check schema_version: 2, module, role, agent_alias, instance_policy: fresh and context_policy:
   handoff_only. Independent work needs a fresh ID. Never inherit PM or sibling history or inspect
   private transcripts for context. Read the entire current pack, selected Skill entries and explicit
@@ -46,7 +52,8 @@
   two failed repair attempts, escalate to PM. On PM stop/kill, stop editing immediately.
   Production delivery requires successful affected-target build/compile and runnable evidence; narrowing tests cannot waive this. Default to minimum sufficient verification; do not run repository-wide test discovery or all test files merely because implementation is complete. Full/repeated runs require concrete coverage needs or mandatory requirements; hand off and stop adding tests once selected mandatory checks pass with valid evidence.
 - When independent QA is required, QA is exactly one read-only reviewer. Implementation owners provide
-  actual changed paths and original verification. PM checks cannot replace QA. QA independently
+  actual changed paths or an explicit non-file outcome under `xy-build-verify`, always with original
+  verification. PM checks cannot replace QA. QA independently
   audits source, rules and evidence without automatically repeating successful tests. QA cannot
   write tests, dispatch fixes or close the request. Only PM assesses document projection, local
   commits and memory closeout; no worker infers push, merge, tag, release or external-write authority.

@@ -36,24 +36,27 @@ LIMIT = 128 * 1024 * 1024
 # 独立组件只核对固定的原生 Hook 合同。实际声明由打包测试与宿主归档核对。
 _CLAUDE_START_SCRIPT = "hooks/session_start.py"
 _CLAUDE_LAUNCHER = 'bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh"'
-_CLAUDE_OBSERVE = {"type": "command", "command": _CLAUDE_LAUNCHER + ' -B -X utf8 '
-                   '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude'}
 _CLAUDE_ENTRY = {"type": "command", "command": _CLAUDE_LAUNCHER + ' -I -B -X utf8 '
                  '"${CLAUDE_PLUGIN_ROOT}/' + _CLAUDE_START_SCRIPT + '"'}
-_CLAUDE_OBSERVER_EVENTS = {
-    "PostToolUse": [{"matcher": "^(Agent|Task)$", "hooks": [_CLAUDE_OBSERVE]}],
-    "SubagentStop": [{"hooks": [_CLAUDE_OBSERVE]}],
-    "Stop": [{"hooks": [_CLAUDE_OBSERVE]}],
-}
+_CLAUDE_OBSERVE = {"type": "command", "command": _CLAUDE_ENTRY["command"] + " observe-claude"}
 _CLAUDE_CURRENT_HOOKS = {"hooks": {
     "SessionStart": [{"matcher": "^(startup|resume|clear|compact|fork)$", "hooks": [_CLAUDE_ENTRY]}],
     "PreToolUse": [{"hooks": [_CLAUDE_ENTRY]}],
-    **_CLAUDE_OBSERVER_EVENTS,
     "PostToolUse": [
         {"matcher": "^ExitPlanMode$", "hooks": [_CLAUDE_ENTRY]},
-        *_CLAUDE_OBSERVER_EVENTS["PostToolUse"],
+        {"matcher": "^(Agent|Task)$", "hooks": [_CLAUDE_OBSERVE]},
     ],
+    "SubagentStop": [{"hooks": [_CLAUDE_OBSERVE]}],
+    "Stop": [{"hooks": [_CLAUDE_OBSERVE]}],
 }}
+# 旧归档只允许独立观察命令，不能与当前入口混用或免除当前脚本的冻结校验。
+_ARCHIVED_OBSERVE = {"type": "command", "command": _CLAUDE_LAUNCHER + ' -B -X utf8 '
+                     '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude'}
+_CLAUDE_OBSERVER_EVENTS = {
+    "PostToolUse": [{"matcher": "^(Agent|Task)$", "hooks": [_ARCHIVED_OBSERVE]}],
+    "SubagentStop": [{"hooks": [_ARCHIVED_OBSERVE]}],
+    "Stop": [{"hooks": [_ARCHIVED_OBSERVE]}],
+}
 _CLAUDE_ARCHIVED_HOOKS = (
     {"hooks": _CLAUDE_OBSERVER_EVENTS},
     {"hooks": {event: groups for event, groups in _CLAUDE_OBSERVER_EVENTS.items() if event != "SubagentStop"}},

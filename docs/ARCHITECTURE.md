@@ -10,7 +10,7 @@ Codex、Claude 和 Antigravity 共享工作流规则和 Python 工具。各平�
 
 插件的 [helper 清单](../plugins/source_pack.py)使用五条根层命令路径。任务图、派发准入、Agent 续用与持久池分别进入 [任务图](../lib/harness/task_graph/)和[派发](../lib/harness/dispatch/)；项目文档检查进入[文档模块](../lib/documents/validate_project_docs.py)。直接脚本与插件调用共用对应实现。
 
-根层另有 Python 包标记和[解释器脚本](../lib/python_runtime.sh)。任务图和派发类型分别定义于 [task_graph](../lib/harness/task_graph/model.py) 与 [dispatch](../lib/harness/dispatch/admission.py)。跨模块文件访问和插件来源检查位于 [runtime](../lib/runtime/)，视觉批准位于[原型模块](../lib/prototype/visual_authority.py)，基础验收位于 [Harness QA](../lib/harness/qa/)，工作树交付约束位于[交付模块](../lib/delivery/worktree_policy.py)。
+插件和独立配置包共用同一份[解释器选择逻辑](../lib/python_runtime.sh)。它先校验显式指定的 Python，未指定时在 PATH 和可发现的 Homebrew 安装中按实测版本选择可用解释器，探测过程不读取调用方的标准输入。任务图和派发类型分别定义于 [task_graph](../lib/harness/task_graph/model.py) 与 [dispatch](../lib/harness/dispatch/admission.py)。跨模块文件访问和插件来源检查位于 [runtime](../lib/runtime/)，视觉批准位于[原型模块](../lib/prototype/visual_authority.py)，基础验收位于 [Harness QA](../lib/harness/qa/)，工作树交付约束位于[交付模块](../lib/delivery/worktree_policy.py)。
 
 ### 平台插件与构建
 
@@ -34,9 +34,15 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 [任务池入口](../lib/task_pool_cli.py)按物理项目与 PM 身份定位持久登记。[登记索引](../lib/harness/dispatch/pool_index.py)管理每个 PM 槽的初始化、加锁和身份校验。[任务原件](../lib/harness/dispatch/pool_records.py)核对物理身份、摘要与快照；[持久存储](../lib/harness/dispatch/pool_storage.py)负责目录、锁与原子写入。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/harness/task_graph/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。
 
-Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_events.py)以原领取和宿主原始调用为依据。[交付模块](../lib/harness/dispatch/task_delivery.py)核对绑定实例并控制凭据首签。[任务池 CLI](../lib/harness/dispatch/pool_cli.py)把本次绑定提交的结果转换为[退出码和后续操作](development.md#原生绑定与首次交付)。查询已有绑定不会重新签发凭据。
+Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_events.py)以原领取和宿主原始调用为依据。[交付模块](../lib/harness/dispatch/task_delivery.py)核对绑定实例和签收状态。Codex 的[受管交接](../lib/harness/dispatch/managed_delivery.py)将签收授权留在私有存储，绑定后只下发固定命令。原线程执行该命令，经 [codex-worker](../plugins/source_pack.py) 核对来源和任务包后签收。Claude Code 沿用私有标准输入。
+
+Codex 交接失败后，原 PM 按[任务池的签收状态](development.md#原生绑定与首次交付)处理。未签收时可在原实例重试。若实例已结束，原 PM 可通过[未签收核销入口](../lib/harness/dispatch/delivery_recovery.py)核对原领取、原生绑定、最新终态和影响，凭预览摘要提交撤回。签收和核销共用任务池锁，先提交的一方生效。
+
+已签收的 Codex Writer 由[执行名额模块](../lib/harness/dispatch/execution_slots.py)依据原绑定、签收版本和最新原生回合核实终态。归还名额只改变准入计数，原任务仍持有路径和语义锁。续派与新领取共用容量检查，宿主开始下一回合前持续预留名额。见[六项领取与并发续派回归](../tests/harness/dispatch/test_execution_slots.py)。
 
 [恢复视图](../lib/harness/dispatch/task_pool.py)汇总任务进度，[Full 验收检查点](../lib/harness/dispatch/qa_checkpoint.py)从原请求和依赖关系定位缺项。写入仍由[实施交接](../lib/harness/dispatch/writer_to_qa.py)登记当前 Writer 的验证证据，由[独立 QA 结算](../lib/harness/dispatch/qa_settlement.py)核验原 Reviewer 对本次范围的正式回执。
+
+[验证快照](../lib/harness/qa/verification_evidence.py)从物理执行工作区解析授权文件、各级 Git 仓库与非 Git 目录，重放时复核范围和文件内容。[非文件交付](../lib/harness/qa/writer_outcome.py)核对签发时的文件基线和原始验证记录，将无需修改的理由或实际操作结果与源码差量一起交给独立 QA。见[工作区回归](../tests/harness/qa/test_workspace_scope.py)与[混合交付回归](../tests/harness/dispatch/test_writer_outcomes.py)。
 
 当 QA 发现漏拆的交付或失效的前置关系，PM 通过[任务图命令](../lib/task_graph_cli.py)更新原图。[任务拆分修订](../lib/harness/feedback/replan.py)校验新 Writer 和待派 Writer 的修改范围。[AGY 交接](../lib/hosts/antigravity_pool.py)按原件核对领取、真实绑定和下一项交接，随 Antigravity 包交付。
 
@@ -64,6 +70,7 @@ Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_event
 
 | 根内位置 | 保存内容与权威 | 读写入口与隔离边界 |
 | --- | --- | --- |
+| `runtime/` | Codex 和 Claude Code 共享的生效指针、候选清单和按清单摘要保留的两端实体。 | [运行时存储](../plugins/runtime_store.py)核验并原子切换。宿主固定入口每次调用选择一次本端实体。任务领取来源与生效版本分开核验。 |
 | `task-pools/` | 恢复登记、任务权威原件或经验证的恢复信息、活动占用和必要回执。 | [PM 任务池](../lib/task_pool_cli.py)负责登记、恢复和结算。按物理项目和带宿主的 PM 会话身份隔离；读取原件时复核身份、摘要、批准、锁和当前状态。 |
 | `templates/prototype/` | 正式包的配对 `page.html` 与基础 `prototype.css`。 | [受管资源入口](../plugins/source_pack.py)从实际包核验并发布。共用设计入口按版本、成对字节摘要及当前来源定位，已有项目 CSS 优先。 |
 | `prototype-reviews/` | 用户级不可变原型评审包及支持已发链接和回执的资料。 | [评审保存与核验](../lib/documents/prototype_review.py)按物理项目、请求、评审身份及来源字节定位。旧绝对链接和短引用仍依原项目与原包验证。 |
@@ -74,6 +81,8 @@ Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_event
 | `skills/` | 核验来源、版本、字节、许可证与通知后的可共享只读参考资源。 | 由固定 Skill 查询入口验证、分页和消费。原生发现、调用名、完整 Skill 正文、角色预载、Adapter 与脚本保持物理插件来源。共享目录不参与技能自动发现、执行或用户覆盖。 |
 
 任务池只使用持久登记，忽略旧临时目录中的任务池索引。原 PM 可用 `resume-view` 只读查看当前状态，或用 [`recover`](../lib/harness/dispatch/task_pool.py) 重新核对槽内已登记的原件，按需更新已核实的占用信息。槽不存在时返回 `absent`。原件缺失、身份不符或内容冲突时，保留无法核实的占用并报告原因。领取、绑定和结算仍须遵守各自的 CAS、目录锁及原生回执要求。
+
+Codex Stop 与恢复视图共用 [Full 检查点](../lib/harness/dispatch/qa_checkpoint.py)。只有主会话最终答复含当前阻断的完整报告行时，才在原 PM 私有槽中按请求保存检查点摘要和更新序号。摘要按当前阶段审核人和前置 Writer 实际采用的批准及来源核对变化，忽略无关请求的批准、批准顺序和下游反向边。该记录只用于提醒去重，不保存消息正文，不参与任务原件、正式汇报、占用或验收。实际用法见[实施交付与独立验收](development.md#实施交付与独立验收)。
 
 同一物理原件用不同路径拼写访问时，只有源节点能核对为同一个文件才复用登记。回收请求临时目录前，先保全仍需引用的原件、链接以及退役回执所需的原生证据和摘要。临时目录清除后，继续用登记时的原路径定位持久原件。
 
@@ -100,6 +109,14 @@ Windows 插件发行当前暂停。未来用户目录下相同命名对应 `%USE
 ### 验收后怎样回写项目文档
 
 [请求验收](../lib/harness/qa/foundation.py)把独立 QA 的回执绑定到当时的开发产物、方案和实际采用的依据。PM 需要在受审文档上补记验收事实时，[文档投影校验](../lib/harness/qa/projection.py)核对原稿、当前字节和可以修改的部分。[隔离交付检查](../lib/delivery/worktree_cli.py)使用同一请求的验收依据核对最终提交。核查返工后旧回执是否仍有效，可从[阶段与请求验收回归](../tests/harness/qa/test_foundation_qa.py)进入。核查本次要审什么、适用哪些规则、回执怎样交接，分别查看[评审目标](../tests/harness/qa/test_review_target.py)、[规则路由](../tests/harness/qa/test_qa_rule_routing.py)和 [QA 交接](../tests/harness/qa/test_qa_handoff.py)的回归用例。
+
+单树 Full 的请求级原生 PASS 在私有结算回执中一并封存受审文件摘要、执行位和删除标记。所有成员正式退役后，恢复视图和 Stop 可用[验收快照](../lib/harness/qa/acceptance_snapshot.py)解释同一请求的历史交付。普通旧回执缺少文件表时，只从原 Writer 的已核验交付还原，先后交接按依赖关系确定最终内容。原生退役、保全清单、独立 QA 包与结论、文档投影原稿、冻结范围和审查轮次须能互相印证。分阶段交付还须保留原 Foundation 回执，跨图补充 Writer 的原件扣除退役记录后必须精确匹配被审 SHA。恢复结果中的 `acceptance_basis=settled_snapshot` 仅证明当时验收通过。历史复核不改原件，也不使用今天的源码或文档补造旧版本。
+
+共享前置 Writer 按受审依赖闭包纳入验收，各自保留原请求身份。新版私有回执保全采用的内置规则原文及原生终态证明的摘要。内置规则升级后，历史读取器核对已冻结的来源和规则摘要。旧版未保全原文时，只读取原领取绑定、清单摘要一致的实体包。旧 Codex 回执优先核对退役时保全的完成事件，Claude 复核原批次和完成记录。证据损坏或缺失不能靠新版本补齐。
+
+若原 QA 回执引用了 `verification-run`，历史复核沿用同一份已验证的任务图，按封存的项目、PM、请求和审查身份核对运行记录。引用 Writer 的运行时还须匹配原审查范围和原生交付。运行记录和输出日志均须保留原始字节及摘要，规则升级不会放宽这些检查。
+
+在办请求、Foundation 前置条件和隔离工作树继续使用各自原有校验。派发、修订、结算重放、发布和清理仍检查当前授权与适用证据。退役不证明原生实例已关闭，不能凭历史快照回收资源。混合请求与证据失效见[回归用例](../tests/harness/dispatch/test_acceptance_snapshot.py)。
 
 ### 从插件读取一个项目文档章节
 

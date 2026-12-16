@@ -218,10 +218,23 @@ def _authority_digest(root: Path, relative: str) -> str:
     return records.document_digest(root, relative)
 
 
+def request_authorities(qa, writers, contract):
+    """返回本轮实际采用的规范与文档摘要集合。冲突值保留给验收方拒绝。"""
+    authorities = {contract["index_path"]: {contract["index_fingerprint"]}}
+    documents = [doc for task in [qa, *writers]
+                 for doc in task.get("controlled_document_access", {}).get("documents", []) if doc["mode"] != "skip"]
+    design_refs = [ref for task in writers for ref in task.get("ui_change", {}).get("design_authority_refs", [])]
+    for source in [*contract["leaves"], *documents, *(ref for ref in design_refs if ref["kind"] != "prototype_contract")]:
+        authorities.setdefault(source["path"], set()).add(source["content_fingerprint"])
+    return authorities
+
+
 def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dict, *,
-                         root: Path | None = None, require_current: bool = False, supplements=()) -> tuple[str, str]:
+                         root: Path | None = None, require_current: bool = False, supplements=(),
+                         accepted_files: dict | None = None) -> tuple[str, str]:
     """绑定图中可归因的证据、实际文件与权威，只在正式接收时要求全部权威仍有效。"""
     from lib.runtime.task_sources import project_root
+    from lib.harness.qa import writer_outcome
 
     selected_root = project_root(root)
     projection = request_inputs(payload, qa, writers)
@@ -251,7 +264,17 @@ def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dic
         if require_current and projection["candidate_head"] != integration["head_revision"]:
             raise TaskGraphError("integration HEAD changed after verification")
         if integration["head_revision"]:
-            changed_paths = scope(selected_root, integration["target_base"], integration["head_revision"])["changed_paths"]
+            reviewed = scope(selected_root, integration["target_base"], integration["head_revision"])
+            changed_paths = reviewed["changed_paths"]
+            # 隔离图没有手工 freeze 操作。仅给导出包投影真实集成差异及已核验的操作，
+            # 保留图上原有的集成门和单一权威，不能把原 Writer 的工作树当集成候选。
+            outcomes = writer_outcome.review_rows(writers)
+            if outcomes:
+                represented = {"repositories": [reviewed], "writer_outcomes": outcomes}
+                changed_paths = _frozen_scope_paths(represented)
+                pack["task"]["qa_scope_ref"] = represented
+    if require_current and writers:
+        writer_outcome.verify_review(selected_root, pack.get("task", qa), writers)
     # owned_paths 是保护及授权边界，经常包含整目录。仅对冻结范围列出的文件取样，
     # 不读同目录的缓存、被忽略文件或与本候选无关的其他写入。
     if not integration and "foundation_task_id" in qa:
@@ -287,12 +310,7 @@ def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dic
                     raise TaskGraphError(f"supplemental Writer file differs from its accepted build evidence: {path}")
         projection["qa_supplemental_writers"] = supplements
     contract = pack["standards_contract"]
-    authorities = {contract["index_path"]: {contract["index_fingerprint"]}}
-    documents = [doc for task in [qa, *writers]
-                 for doc in task.get("controlled_document_access", {}).get("documents", []) if doc["mode"] != "skip"]
-    design_refs = [ref for task in writers for ref in task.get("ui_change", {}).get("design_authority_refs", [])]
-    for source in [*contract["leaves"], *documents, *(ref for ref in design_refs if ref["kind"] != "prototype_contract")]:
-        authorities.setdefault(source["path"], set()).add(source["content_fingerprint"])
+    authorities = request_authorities(qa, writers, contract)
     actual_authorities = {}
     for relative, expected in sorted(authorities.items()):
         try:
@@ -309,16 +327,24 @@ def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dic
         if require_current and expected != {actual}:
             raise TaskGraphError(f"request QA authority is stale: {relative}")
         actual_authorities[relative] = actual
-    if pack.get("solution_approval_sources"):
-        projection["solution_approval_sources"] = pack["solution_approval_sources"]
     if integration and require_current:
         projection["prototype_authority"] = _isolated_prototypes(payload, qa, writers, selected_root)
     else:
         projection["prototype_authority"] = _prototype_authority(candidate_root, writers, pack, require_current)
+    # 结算只接收这次真实取样的输出，外部提供的旧摘要绝不作为当前验收的输入。
+    if accepted_files is not None and require_current and not integration:
+        accepted_files.update(content)
+    return request_digests(qa, projection, pack, content, actual_authorities)
+
+
+def request_digests(qa, projection, pack, content, authorities):
+    """向本次临时投影补齐验收事实并计算双摘要。这里不采集文件，也不授予准入。"""
+    if pack.get("solution_approval_sources"):
+        projection["solution_approval_sources"] = pack["solution_approval_sources"]
     # 宿主状态、退役及反向边独立于已审事实。Revision 则让一次明确返工即使
     # 恰好产出完全相同的文件和证据也必须重新交接，不能接收上一轮旧包。
-    projection.update(content=content, authorities=actual_authorities,
-                      standards=contract, requirements=pack.get("requirements_fingerprint"),
+    projection.update(content=content, authorities=authorities,
+                      standards=pack["standards_contract"], requirements=pack.get("requirements_fingerprint"),
                       approved_gates=pack["approved_gates"], ui_contract=pack.get("ui_contract"))
     # Scope证书不使用Reviewer轮次。只因Reviewer中止而续审时，同一实际候选范围
     # 仍可信；任务包摘要另含轮次，保证之前已发出的包不能重放。
@@ -334,8 +360,9 @@ def _json_digest(value: dict) -> str:
 def _frozen_scope_paths(scope_ref: Any) -> tuple[str, ...]:
     # 冻结图和 Reviewer 回执使用相同仓库/路径合同；只有图内 PM 冻结入口能写权威。
     from lib.delivery.qa_handoff_cli import _validate_scope
-    if not isinstance(scope_ref, dict) or set(scope_ref) != {"repositories"}:
-        raise TaskGraphError("qa_scope_ref requires only its repositories array")
+    if (not isinstance(scope_ref, dict) or "repositories" not in scope_ref
+            or set(scope_ref) - {"repositories", "writer_outcomes"}):
+        raise TaskGraphError("qa_scope_ref requires repositories and optional verified Writer outcomes")
     return _validate_scope({"scope_ref": scope_ref})
 
 
@@ -490,6 +517,11 @@ def light_scope_fingerprint(scope_ref: dict, *, root: Path | None) -> str:
 
 
 def verify_light_scope(qa: dict, *, root: Path | None) -> None:
+    if "writer_outcomes" in qa["qa_scope_ref"]:
+        from lib.harness.qa.writer_outcome import verify_review
+        from lib.runtime.task_sources import project_root
+
+        verify_review(project_root(root), qa, [])
     if light_scope_fingerprint(qa["qa_scope_ref"], root=root) != qa.get("qa_scope_fingerprint"):
         raise TaskGraphError("PM-frozen Light QA scope is stale; freeze the current scope for re-review")
 
@@ -802,7 +834,14 @@ def recover_historical_fail(payload: dict, qa: dict, value: dict, bodies: dict, 
     return {"state": "FAILED", "acceptance_evidence": [*qa.get("acceptance_evidence", []), receipt]}
 
 
-def _finding_matches_writer(payload: dict, pack: dict, finding: dict, writer: dict, path: str, changed: tuple) -> bool:
+def _pathless_outcomes(pack: dict) -> dict:
+    """只从冻结包提取无路径目标。任务 ID 和本轮验证引用共同标识同角色下的唯一作者。"""
+    rows = pack["task"].get("qa_scope_ref", {}).get("writer_outcomes", [])
+    return {row["task_id"]: row for row in rows if not row["outcome"]["reviewed_paths"]}
+
+
+def _finding_matches_writer(payload: dict, pack: dict, finding: dict, writer: dict, path: str | None,
+                            changed: tuple) -> bool:
     if not finding["blocking"] or finding["owner_role"] != writer["role"]:
         return False
     # 现有回执允许源码、Git diff 或日志定位。兼容常见文件名、行列和 GitHub 行锚点；
@@ -813,8 +852,18 @@ def _finding_matches_writer(payload: dict, pack: dict, finding: dict, writer: di
                    + r"(?::[0-9]+(?::[0-9]+|-[0-9]+)?|#L[0-9]+(?:-L[0-9]+)?)?")
         return any(re.fullmatch(pattern, ref) for ref in finding["evidence_refs"])
     located = {entry for entry in changed if refers_to(entry)}
+    outcomes = _pathless_outcomes(pack)
+    linked = {task_id for task_id, row in outcomes.items()
+              for ref in [row["verification"], *row["runs"]]
+              if any(item in finding["evidence_refs"] for item in
+                     (ref["path"], f"{ref['path']}@{ref['sha256']}", f"verification-run:{ref['path']}@{ref['sha256']}"))}
+    if path is None or linked:
+        # 文件与无路径证据互相冲突或指向多个结果时，保留给 PM 核查。
+        return path is None and not located and linked == {writer["id"]}
     if located:
         return path in located
+    if outcomes:
+        return False
     owners = [task["id"] for task in payload["tasks"] if task["id"] in pack["qa_checkpoint"]["writer_ids"]
               and task["role"] == writer["role"]]
     return owners == [writer["id"]]
@@ -828,8 +877,10 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     from lib.harness.task_graph.fields import safe_relative_path, is_within
     from lib.delivery.qa_handoff_cli import validate_qa_handoff
     from lib.delivery.native_handoff import decode_handoff_json
-    base = SHA_FIELDS | {"reviewer_id", "affected_path"}
-    if (not isinstance(value, dict) or set(value) not in (base | {"finding_index"}, base | {"rule_id"})
+    base = SHA_FIELDS | {"reviewer_id"}
+    if (not isinstance(value, dict) or set(value) not in (
+            base | {"affected_path", "finding_index"}, base | {"affected_path", "rule_id"},
+            base | {"affected_outcome", "finding_index"})
             or writer.get("workflow_level") != "Full" or writer.get("task_type") != "writer"
             or writer["state"] != "BUILD_VERIFIED"
             or not writer.get("agent_ref") or writer.get("agent_retired")):
@@ -855,10 +906,21 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
         raise TaskGraphError("writer rework requires the original independent FAIL evidence")
     if qa["request_id"] in payload.get("worktree_integrations", {}):
         _validate_integration(payload, qa, handoff, root=root)
-    path = safe_relative_path(value["affected_path"], "rework affected_path")
     changed_paths = _frozen_scope_paths(handoff["review_method"]["scope_ref"])
-    if path not in changed_paths or not any(is_within(path, owned) for owned in writer["owned_paths"]):
-        raise TaskGraphError("writer rework path must belong to the actual reviewed scope and original Writer")
+    if "affected_outcome" in value:
+        from lib.harness.dispatch import qa_settlement
+
+        row = _pathless_outcomes(pack).get(writer["id"])
+        if not row or value["affected_outcome"] != {"task_id": writer["id"], "verification": row["verification"]}:
+            raise TaskGraphError("writer rework requires the exact reviewed outcome and original Writer")
+        qa_settlement.verify_outcome_failure(payload, qa, value, root, record_path)
+        path = None
+        target = f"outcome {writer['id']}@{row['verification']['sha256']}"
+    else:
+        path = safe_relative_path(value["affected_path"], "rework affected_path")
+        if path not in changed_paths or not any(is_within(path, owned) for owned in writer["owned_paths"]):
+            raise TaskGraphError("writer rework path must belong to the actual reviewed scope and original Writer")
+        target = path
     if "finding_index" in value:
         findings = handoff.get("review_details", {}).get("findings", [])
         index = value["finding_index"]
@@ -881,7 +943,7 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     previous = writer.get("revision_result")
     if previous:
         writer["acceptance_evidence"].append(f"Build evidence for revision {previous['revision']}: {previous['source']}")
-    source = f"QA rework evidence: {value['handoff']['path']}@{value['handoff']['sha256']} {issue} ({path})"
+    source = f"QA rework evidence: {value['handoff']['path']}@{value['handoff']['sha256']} {issue} ({target})"
     writer["acceptance_evidence"].append(source)
     record_revision(writer, source)
     writer["state"] = "DECLARED"
@@ -916,7 +978,8 @@ def light_review_evidence(payload: dict, qa: dict, operation: Any, *, verdict: s
 
     source = payload
     if "task" not in source:
-        source = {key: payload[key] for key in PACK_FIELDS & payload.keys()}
+        # 从 Light 快照恢复时按原件的字段顺序筛选，集合只用来判断成员资格。
+        source = {key: value for key, value in payload.items() if key in PACK_FIELDS}
         source["task"] = qa
         if "request_scope" in source:
             source["request_scope"] = source["request_scope"][qa["request_id"]]

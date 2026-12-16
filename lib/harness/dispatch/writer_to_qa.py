@@ -13,7 +13,7 @@ from lib.delivery.worktree_cli import common_dir, git, head, local_objects_only,
 from lib.delivery.worktree_cli import scope as integration_scope
 from lib.harness.dispatch import admission_cli as dispatch, task_pool
 from lib.harness.dispatch.continuation import active
-from lib.harness.qa import applicable_standards, foundation, verification_inputs
+from lib.harness.qa import applicable_standards, foundation, verification_inputs, writer_outcome
 from lib.harness.settlement.closeout import closeout_host, evidence_path, relative_under, verify_evidence
 from lib.harness.settlement.result import _evidence, _implementation_contract, _object
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions, task_intent
@@ -110,7 +110,7 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
         return _evidence(ref, records.read_record, label)
 
     data = _object(records.decode(read(reference, "Writer verification")),
-                   identity.keys() | {"task_pack", "files", "checks"}, "Writer verification")
+                   identity.keys() | {"task_pack", "files", "checks"}, "Writer verification", optional={"outcome"})
     if (any(data[key] != value for key, value in identity.items()) or type(data["schema_version"]) is not int
             or type(data["task_revision"]) is not type(task.get("task_revision"))):
         raise TaskGraphError("Writer verification differs from the original PM, project, claim or revision")
@@ -121,6 +121,10 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
     pack = records.decode(read(data["task_pack"], "accepted Writer task pack"))
     _accepted_pack(root, original, snap, task, pack, replay=replay)
     _file_fingerprints(data["files"], workspace, task["owned_paths"])
+    if "outcome" in data:
+        writer_outcome.validate(data["outcome"])
+        if data["files"]:
+            raise TaskGraphError("non-file outcome cannot replace a changed-file delivery")
     checks, commands = data["checks"], task["verification_commands"]
     if not isinstance(checks, list) or not checks or len(checks) != len(commands):
         raise TaskGraphError("Writer verification must cover each current command exactly once")
@@ -165,8 +169,14 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
         elif records.record_path(output).stat().st_size == 0:
             raise TaskGraphError("Writer verification output must contain the original non-empty log")
     if not failures:
-        verification_inputs.verify_writer_scope(workspace, task, data["files"], checks)
+        index = task_pool._project_pool(root) / records.digest(identity["pm_id"].encode()) / "index.json"
+        if "outcome" in data:
+            writer_outcome.verify_delivery(root, index, workspace, task, data)
+        else:
+            verification_inputs.verify_writer_scope(workspace, task, data["files"], checks)
+            writer_outcome.verify_changes(index, workspace, task, identity, data)
     return {"verification": reference, "task_pack": data["task_pack"], "files": data["files"], "checks": checks,
+            **({"outcome": data["outcome"]} if "outcome" in data else {}),
             **({"failures": failures} if failures else {})}
 
 
@@ -237,6 +247,15 @@ def verify_publication(root, original, previous, current, before_sha, after_sha)
     """受管 Writer 的正式晋级只能消费同一原件 CAS 前准备的私有收据。"""
     prior = previous["tasks"] if "tasks" in previous else [previous["task"]]
     updated = {row["id"]: row for row in (current["tasks"] if "tasks" in current else [current["task"]])}
+    for task in prior:
+        if (task["task_type"] != "writer" or task["state"] != "BUILD_VERIFIED"
+                or updated.get(task["id"], {}).get("state") != "BUILD_VERIFIED"):
+            continue
+        # 允许补记普通证据。不能另附一行伪造的代码收据来遮住已封存的无变更结论。
+        old, new = ([item for item in row.get("acceptance_evidence", []) if item.startswith(BUILD_PREFIX)]
+                    for row in (task, updated[task["id"]]))
+        if old != new and writer_outcome.review_rows([task, updated[task["id"]]]):
+            raise TaskGraphError("sealed Writer outcomes require a new verified delivery")
     completing = [task for task in prior if task["task_type"] == "writer" and task.get("surface_kind") != "design_ui"
                   and "claim_basis_sha256" in task and task["state"] != updated[task["id"]]["state"]
                   and updated[task["id"]]["state"] in {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA"}]
@@ -266,11 +285,17 @@ def verify_publication(root, original, previous, current, before_sha, after_sha)
         inventory = next(task_pool._inventories(root, pm_key=records.digest(pm.encode())), None)
         if inventory is None:
             raise TaskGraphError("writer-to-qa requires the original PM index")
-        index, _ = _publication_binding(root, inventory, target, task)
+        index, snap = _publication_binding(root, inventory, target, task)
         seal = _read_seal(index, _delivery_identity(root, pm, target, task))
         if (seal["previous_sha256"], seal["writer_sha256"], seal["entry"], seal["verification"]) != (
                 before_sha, after_sha, entries[0], entry["verification"]):
             raise TaskGraphError("writer-to-qa completion differs from the current registered Writer update")
+        if "outcome" in entry:
+            writer_outcome.check_baseline(index, root, task, receipt["task_pack"])
+        else:
+            execution = Path(snap.descriptor["execution_roots"][task["id"]])
+            _file_fingerprints(receipt["files"], execution, task["owned_paths"])
+            writer_outcome.verify_changes(index, execution, task, seal["identity"], receipt)
 
 
 def _failure_path(index, identity):
@@ -349,7 +374,9 @@ def _qa_task(root, entries, writer_snap, writer):
 
 
 def _verify_scope_files(scope, writer, files):
-    paths = foundation._frozen_scope_paths(scope)
+    foundation._frozen_scope_paths(scope)
+    # 只有仓库差异能证明代码变更。另列的受审输入不能算作文件交付。
+    paths = (name for repo in scope["repositories"] for name in repo["changed_paths"])
     affected = {name for name in paths if any(Path(name).is_relative_to(owner) for owner in writer["owned_paths"])}
     if affected != set(files):
         raise TaskGraphError("exact QA scope differs from the affected paths in this Writer's verified delivery")
@@ -520,12 +547,24 @@ def _qa_phase(root, entries, writer_snap, writer, *, scope, wanted, capacity, ha
         checkpoint = {"kind": "light", "writer_ids": [writer["id"]]}
     needs_scope = light or (foundation.is_ordinary_reviewer(qa)
                             and qa["request_id"] not in snap.source.get("worktree_integrations", {}))
+    writers = [writer] if light else [item for item in snap.tasks if item["id"] in checkpoint["writer_ids"]]
+    outcomes = writer_outcome.review_rows(writers)
     planned, desired = None, None
     if scope is not None:
         planned = records.decode(_evidence(scope, records.read_record, "exact QA scope"))
         desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
         if checkpoint["kind"] == "foundation" or qa["request_id"] in snap.source.get("worktree_integrations", {}):
             raise TaskGraphError("current Foundation or isolated checkpoint supplies its own QA scope")
+    elif outcomes and len(outcomes) == len(writers) and needs_scope and not qa.get("qa_scope_ref"):
+        # 仅有非文件结论时无 Git 补丁可提交，仍用原 CAS 冻结全部真实验证，等待独立 QA。
+        planned = desired = {"repositories": []}
+    if planned is not None or scope is not None:
+        if not isinstance(desired, dict):
+            raise TaskGraphError("exact QA scope must identify the reviewed repositories")
+        if desired.get("writer_outcomes", outcomes) != outcomes:
+            raise TaskGraphError("QA scope differs from current verified Writer outcomes")
+        if outcomes:
+            desired = {**desired, "writer_outcomes": outcomes}
         _verify_scope_files(desired, writer, files)
         if not qa.get("qa_scope_ref"):
             snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
@@ -671,6 +710,8 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
                     verification = failure["verification"]
             evidence = _verification(root, original, snap, task, identity, verification, handoff, replay=replay,
                                      allow_failure=observe_host_event and not replay)
+            if "outcome" in evidence:
+                response["writer"]["outcome"] = evidence["outcome"]["kind"]
             if not replay:
                 from lib.harness.dispatch.task_delivery import accepted_pack
 

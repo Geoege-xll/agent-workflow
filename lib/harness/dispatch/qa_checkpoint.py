@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import re
 
+from lib.harness.dispatch import pool_storage
 from lib.harness.qa import foundation
 from lib.harness.task_graph import cli, records
+from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.request_scope import request_scopes
 
 
@@ -73,7 +77,13 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
     kind = "request"
     if selected:
         snap, qa = reviewers[0]
-        checkpoint = foundation.checkpoint(snap.source, qa, root=root)
+        # 最终验收已由恢复读取器核实。历史 Foundation 的工作树可能早已变化，
+        # 不应在展示已结算请求时重新挑出第一阶段，漏掉真正交付的功能 Writer。
+        if qa["state"] == "QA_PASSED" and (snap.historical_catalog or observation(snap, qa)["phase"] == "accepted"):
+            reviewed = foundation.request_writers(snap.source, qa, builtin_catalog=snap.historical_catalog)
+            checkpoint = {"kind": "request", "writer_ids": [w["id"] for w in reviewed]}
+        else:
+            checkpoint = foundation.checkpoint(snap.source, qa, root=root)
         kind = checkpoint["kind"]
         ids = set(checkpoint["writer_ids"])
         # 阶段检查点只审已选的前置任务。最终审查还要保留本请求其他登记原件中的
@@ -128,3 +138,123 @@ def needs_reminder(checkpoint: dict) -> bool:
     return (checkpoint["state"] in {"QA", "RUNNING", "FAILED", "QA_PASSED"}
             or any(writer["state"] in {"RUNNING", "BUILD_VERIFIED", "QA_SCOPE_READY", "QA"}
                    for writer in checkpoint["writers"]))
+
+
+_BLOCKERS = {
+    "writers_pending": ("实施交付尚未核实，独立 QA 暂时无法完成。",
+                        "Independent QA is waiting for verified implementation results."),
+    "binding_pending": ("审核人尚未完成绑定，独立 QA 暂时无法开始。",
+                        "Independent QA is waiting for the reviewer binding."),
+    "task_read_pending": ("审核任务包尚未签收，独立 QA 暂时无法完成。",
+                          "Independent QA is blocked because the reviewer has not accepted the task package."),
+    "qa_scope_required": ("审核范围尚未确定，独立 QA 暂时无法开始。",
+                          "Independent QA is waiting for the exact review scope."),
+    "qa_dispatch_pending": ("审核任务尚未交给审核人，独立 QA 暂时无法完成。",
+                            "Independent QA is waiting for the reviewer handoff."),
+    "qa_receipt_pending": ("尚未核实独立 QA 的结果和验收凭据。",
+                           "The independent QA result and acceptance evidence are still unverified."),
+    "qa_receipt_invalid": ("原验收凭据无法证明当前版本已通过独立 QA。",
+                           "The earlier QA receipt does not establish acceptance of the current version."),
+    "qa_failed": ("独立 QA 未通过，仍需处理审核意见并复核。",
+                  "Independent QA failed and the findings still need correction and review."),
+}
+
+
+def _digest(value):
+    return records.digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+def codex_pending(checkpoint):
+    """保留未验收占用，只有暂停或撤回的前置任务未完成时不要求 PM 续行。"""
+    if checkpoint["phase"] == "writers_pending" and all(
+            item["phase"] == "build_verified" or item["state"] in {"BLOCKED", "STOP_REQUESTED", "WITHDRAWN"}
+            for item in checkpoint["writers"]):
+        return False
+    return needs_reminder(checkpoint) and not checkpoint.get("blocker_reported")
+
+
+def request_name(request):
+    """限制在提示和报告行中可直显的请求名，避免把路径、摘要或参数带给用户。"""
+    if re.fullmatch(r"[\w][\w-]{0,47}", request) and not re.fullmatch(r"[0-9a-fA-F-]{16,}", request):
+        return request
+    return None
+
+
+def _report_lines(checkpoint, entries, number):
+    request = checkpoint["request_id"]
+    # 请求 ID 可含任意标点、路径或长摘要。只有简短名称可出现在用户答复中，
+    # 其他请求使用本 PM 登记顺序号。单请求查询也从完整登记计算，避免与 Stop 错位。
+    if request_name(request):
+        zh, en = f"请求「{request}」", f"Request “{request}”"
+    else:
+        names = sorted({member["request"] for entry in entries.values() for member in entry["members"].values()})
+        ordinal = names.index(request) + 1
+        zh, en = f"第 {ordinal} 项请求", f"Request {ordinal}"
+    if number > 1:
+        zh, en = f"{zh}（第 {number} 次更新）", f"{en} (update {number})"
+    reason, detail = _BLOCKERS.get(checkpoint["phase"], (
+        "独立 QA 尚未完成，仍需核对审核前提。", "Independent QA is waiting for the review prerequisites."))
+    return f"{zh}，{reason}", f"{en} — {detail}"
+
+
+def _report_state(scope, snapshots, checkpoint, executions):
+    """复用当前阶段选出的审核人和 Writer，按各自原件核对实际采用的批准与来源。"""
+    selected = {(row["record"], row["task_id"]) for row in [checkpoint, *checkpoint["writers"]]}
+    # 与正式审查合同一样忽略下游反向边和调度建议。提醒还必须保留原领取、绑定、
+    # 交付、修订和执行状态，不能直接拿验收范围指纹替代。只处理锁内已核验的快照。
+    scheduling = {"blocks", "handoff_assessment"}
+    if checkpoint["kind"] == "request":
+        scheduling.add("semantic_locks")
+    facts = {}
+    for snap in snapshots:
+        path = snap.descriptor["path"]
+        tasks = {}
+        gates = set()
+        for task in snap.tasks:
+            key = (path, task["id"])
+            if key in selected:
+                contract = {k: v for k, v in task.items() if k not in scheduling}
+                contract["gates"] = sorted(task["gates"])
+                gates.update(task["gates"])
+                tasks[task["id"]] = [contract, executions.get(key)]
+        if tasks:
+            # 已批准但尚无来源的门保留为 null，首次补入来源和撤回批准都可区分。
+            sources = snap.source.get("solution_approval_sources", {})
+            approvals = {gate: sources.get(gate) for gate in gates & snap.approved_gates}
+            integration = snap.source.get("worktree_integrations", {}).get(checkpoint["request_id"])
+            facts[path] = {"tasks": tasks, "approvals": approvals, "integration": integration,
+                           "requirements": snap.source.get("requirements_fingerprint")}
+            if any(task.get("surface_kind") in {"production_ui", "design_ui"} for task, _ in tasks.values()):
+                facts[path]["ui_contract"] = snap.source.get("ui_contract")
+    # 原件摘要、任务数组顺序和由 Writer 行派生的待办列表不代表审核输入发生改变。
+    status = {k: v for k, v in checkpoint.items() if k not in {"sha256", "pending_writer_ids"}}
+    status["writers"] = sorted(checkpoint["writers"], key=lambda row: (row["record"], row["task_id"]))
+    return _digest([scope, status, facts])
+
+
+def codex_report(root, index_file, entries, snapshots, checkpoint, executions, *, answer=None):
+    """持原 PM 槽和原件锁投影报告行。仅当 Stop 观察到完整报告行时记录去重依据。"""
+    if not codex_pending(checkpoint):
+        return
+    request = checkpoint["request_id"]
+    scope = _digest([str(root), pool_storage.node_identity(root), index_file.parent.name, request])
+    state = _report_state(scope, snapshots, checkpoint, executions)
+    file = index_file.with_name(f"codex-qa-report-{scope}.json")
+    raw = pool_storage.read_private_bytes(file)
+    previous = records.decode(raw) if raw is not None else None
+    if raw is not None and (not isinstance(previous, dict) or set(previous) != {"state", "number"}
+                            or type(previous["number"]) is not int or not 0 < previous["number"] < 2**63
+                            or not isinstance(previous["state"], str)
+                            or not re.fullmatch(r"[a-f0-9]{64}", previous["state"])):
+        raise TaskGraphError("invalid Codex reminder state")
+    reported = previous is not None and previous["state"] == state
+    # 重新进入相同阶段也可能已换版。给新阻断使用下一次更新编号，旧行原样重放
+    # 不能压下新证据。只读查询、普通摘要、发出提示都不消费这个编号。
+    number = previous["number"] + int(not reported) if previous else 1
+    zh, en = _report_lines(checkpoint, entries, number)
+    matched = answer is not None and any(f"\n{line}\n" in answer for line in (zh, en))
+    checkpoint.update(blocker_report=zh, blocker_report_en=en, blocker_reported=reported or matched)
+    if not reported and matched:
+        # 这里只证明本 PM 在 Stop 时给出了当前阻断说明。既不保留正文，也不写入
+        # 正式汇报、验收或任务原件，不能用它认定用户已收件或核销占用。
+        pool_storage.save_json(file, {"state": state, "number": number})

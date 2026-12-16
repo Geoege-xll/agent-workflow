@@ -10,6 +10,14 @@ from lib.harness.task_graph.model import TaskGraphError
 from lib.runtime.safe_text import open_file
 
 
+class VerificationCheckError(TaskGraphError):
+    """在复核失败的检查点保留固定原因，CLI 不展开底层异常或用户输入。"""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__("verification evidence could not be rechecked")
+
+
 # shlex 去引号后无法区分参数 ";" 与分号，连续标点也可能把重定向和下一条
 # 命令连在一起。先保留带引号或转义的完整参数，只识别常用重定向与分隔符。
 _ARGUMENT = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>])+"""
@@ -34,7 +42,7 @@ def _check_commands(command):
         yield shlex.split(" ".join(words))
 
 
-def _structural_only(command):
+def _structural_only(command, *, include_trivial=False):
     """仅识别明确的 Git 结构性检查。其它命令的工程覆盖仍由原始日志和独立审查判定。"""
     try:
         commands = list(_check_commands(command))
@@ -58,7 +66,8 @@ def _structural_only(command):
         if not argv or argv[0] not in {"diff", "apply"}:
             return False
         found = True
-    return found
+    # 非文件结果不能把只有 true、echo 或 printf 的自述当成实际验证或操作回读。
+    return found or include_trivial
 
 
 def requires_writer_handoff(task):

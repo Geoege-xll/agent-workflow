@@ -181,7 +181,7 @@ def _original_metadata(slot: Path) -> dict | None:
             if (not source.is_absolute() or str(source) != binding["source"] or ".." in source.parts
                     or _original_slot(slot.parent, source) != slot
                     or binding["slot_node"] != node_identity(slot)
-                    or os.fstat(descriptor).st_ino != binding["slot_node"][1]):
+                    or node_identity(descriptor) != binding["slot_node"]):
                 raise TaskGraphError(f"durable original source or slot identity changed: {slot}")
             return binding
     except FileNotFoundError:
@@ -441,6 +441,7 @@ class Snapshot:
     external_occupancy: bool
     size: int
     source: dict
+    historical_catalog: dict | None = None
 
 
 def snapshot(root: Path, path: str, expected: str | None = None, *, validate_ready=True,
@@ -555,7 +556,7 @@ def verify_persisted_entry(root: Path, path: str, entry: dict) -> None:
 
 
 def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
-                   validate_ready=True) -> tuple[list[Snapshot], list[dict]]:
+                   validate_ready=True, recovery=None) -> tuple[list[Snapshot], list[dict]]:
     snapshots, errors = [], []
     total = 0
     for path, entry in entries.items():
@@ -563,7 +564,24 @@ def read_snapshots(root: Path, entries: dict, *, selected: str | None = None,
             continue
         try:
             verify_persisted_entry(root, path, entry)
-            snap = snapshot(root, path, validate_ready=validate_ready)
+            try:
+                snap = snapshot(root, path, validate_ready=validate_ready)
+            except ValueError as exc:
+                # 只有恢复视图持有原 PM 的历史读取上下文。其他读取者、在办图或
+                # 其他类型的校验失败全部保留原错误，不能把旧规则带进派发或结算。
+                if recovery is None or "builtin standards fingerprint is stale" not in str(exc):
+                    raise
+                from lib.harness.qa.acceptance_snapshot import retired_catalog
+                def validate_original(source, original):
+                    nonlocal catalog
+                    catalog = retired_catalog(root, *recovery, entry, source, original)
+
+                catalog = None
+                try:
+                    snap = snapshot(root, path, validate_snapshot=validate_original)
+                except (ValueError, OSError, AttributeError, TypeError, KeyError, StopIteration):
+                    raise exc
+                snap.historical_catalog = catalog
             check_binding(entry, snap)
             total += snap.size
             if total > 16 * 1024 * 1024:
@@ -587,8 +605,7 @@ def snapshots_current(root: Path, entries: dict, snapshots: list[Snapshot], *, d
     with ExitStack() as locks:
         for node, directory in sorted(directories.items()):
             fd = locks.enter_context(directory_lock(directory, shared=True, deadline=deadline))
-            info = os.fstat(fd)
-            if (info.st_dev, info.st_ino) != node:
+            if tuple(node_identity(fd)) != node:
                 return False
         for snap in snapshots:
             name = snap.descriptor["path"]

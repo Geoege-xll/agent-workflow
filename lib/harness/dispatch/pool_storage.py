@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from functools import cache
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unicodedata
 
@@ -19,11 +21,50 @@ STATE_HOME_ENV = "AWF_TASK_POOL_STATE_HOME"
 MAX_INDEX_BYTES = 4 * 1024 * 1024  # 与安全读取器一致，写入前避免生成自己不能恢复的索引。
 
 
-def node_identity(path: Path) -> list[int]:
-    info = path.lstat()
+@cache
+def _fgetattrlist():
+    # 只缓存系统函数。设备号可以复用，不能作为卷标识的缓存键。
+    import ctypes
+
+    read = ctypes.CDLL(None, use_errno=True).fgetattrlist
+    read.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong)
+    read.restype = ctypes.c_int
+    return read
+
+
+def _volume_uuid(fd: int) -> int:
+    """Darwin ATTR_VOL_UUID。仅用已打开的同一节点，不解析挂载点或调用外部命令。"""
+    import ctypes
+    import struct
+
+    # <sys/attr.h>: attrlist, ATTR_BIT_MAP_COUNT=5, ATTR_VOL_INFO | ATTR_VOL_UUID.
+    attrs = struct.pack("=HHIIIII", 5, 0, 0, 0x80040000, 0, 0, 0)
+    buf = ctypes.create_string_buffer(20)  # uint32_t length + uuid_t
+    if _fgetattrlist()(fd, attrs, buf, len(buf), 0):
+        raise TaskGraphError(f"task pool volume UUID unavailable (errno {ctypes.get_errno()})")
+    size, uuid = struct.unpack("=I16s", buf.raw)
+    if size != len(buf) or not any(uuid):
+        raise TaskGraphError("task pool requires a nonempty physical volume UUID")
+    # 高位区分卷 UUID 与普通设备编号，保持节点二元组可比较且可用于目录键。
+    return (1 << 128) | int.from_bytes(uuid, "big")
+
+
+def node_identity(path: Path | int) -> list[int]:
+    """持久凭据按物理卷和 inode 绑定。一次打开内的竞争检测仍用原始 stat。"""
+    if isinstance(path, int):
+        info = os.fstat(path)
+    elif sys.platform == "darwin":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return node_identity(fd)
+        finally:
+            os.close(fd)
+    else:
+        info = path.lstat()
     if not info.st_ino:
         raise TaskGraphError(f"directory identity is unavailable: {path}")
-    return [info.st_dev, info.st_ino]
+    volume = _volume_uuid(path) if sys.platform == "darwin" else info.st_dev
+    return [volume, info.st_ino]
 
 
 def require_private_directory(fd: int) -> None:
@@ -114,12 +155,16 @@ def sync_directory(path: Path) -> None:
         os.fsync(descriptor)
 
 
-def save_json(file: Path, data: dict) -> None:
+def json_body(data: dict) -> bytes:
     """持池目录协作锁原子替换完整定位表。异常只移除本次创建的私有临时文件。"""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(body) > MAX_INDEX_BYTES:
         raise TaskGraphError("task pool index exceeds its safe read limit; archive terminal records first")
-    store_bytes(file, body)
+    return body
+
+
+def save_json(file: Path, data: dict) -> None:
+    store_bytes(file, json_body(data))
 
 
 def store_bytes(file: Path, body: bytes) -> None:

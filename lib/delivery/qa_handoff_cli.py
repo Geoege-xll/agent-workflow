@@ -13,6 +13,7 @@ if not __package__:
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -93,12 +94,15 @@ def _parser() -> argparse.ArgumentParser:
                                             "verify-release"))
     parser.add_argument("--input", type=Path, help="JSON file; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--host", choices=HOSTS, help="Native terminal envelope host; extract only")
-    parser.add_argument("--task-pack", type=Path, help="required current self-contained QA task pack; schema accepts none")
+    parser.add_argument("--task-pack", type=Path, help="current self-contained pack for file-based operations")
     parser.add_argument("--task-pack-sha256", help="exact original-byte SHA-256 of the delivered bound pack")
     parser.add_argument("--record", type=Path, help="original registered task record")
     parser.add_argument("--request-id", help="exact registered request ID")
-    parser.add_argument("--task-id", help="use this bound task-read delivery, with its credential on stdin")
+    parser.add_argument("--task-id", help="use the accepted delivery on the bound instance "
+                                          "(Codex Harness, private stdin for Claude Code and source mode)")
     parser.add_argument("--changed-path", action="append", default=[], help="delivered Writer path in this run's scope")
+    parser.add_argument("--outcome", help="bound Writer delivery: code (default), operation or no_change")
+    parser.add_argument("--reason", help="explain why no_change satisfies the task")
     parser.add_argument("--pm-id", help="original native PM identity")
     parser.add_argument("--agent-id", help="current bound native Writer or Reviewer ID")
     parser.add_argument("--check-command", help="exact command selected from the current verification plan")
@@ -109,7 +113,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def qa_handoff_schema() -> dict[str, Any]:
+def qa_handoff_schema(*, writer_outcomes: bool = False) -> dict[str, Any]:
     """导出同一次原生调用可生成的完整 QA 回执，不以结构约束代替真实证据核验。
 
     每层对象完整 required 且禁止额外字段，以兼容原生 strict schema。没有发现或
@@ -127,7 +131,21 @@ def qa_handoff_schema() -> dict[str, Any]:
         "head_revision": {"type": "string"}, "diff_fingerprint": {"type": "string"},
         "changed_paths": strings(),
     })
-    scope = obj({"repositories"}, {"repositories": {"type": "array", "items": repository}})
+    scope_fields = {"repositories": {"type": "array", "items": repository}}
+    if writer_outcomes:
+        # strict 输出不允许可选字段。有非文件交付时按实际 QA 包选择相应的严格结构。
+        ref = obj({"path", "sha256"}, {"path": {"type": "string"}, "sha256": {"type": "string"}})
+        variants = []
+        for kind in ("operation", "no_change"):
+            fields = {"kind": {"type": "string", "enum": [kind]}, "reviewed_paths": strings()}
+            if kind == "no_change":
+                fields["reason"] = {"type": "string"}
+            variants.append(obj(set(fields), fields))
+        item = obj({"task_id", "outcome", "verification", "runs"}, {
+            "task_id": {"type": "string"}, "outcome": {"anyOf": variants},
+            "verification": ref, "runs": {"type": "array", "items": ref}})
+        scope_fields["writer_outcomes"] = {"type": "array", "items": item}
+    scope = obj(set(scope_fields), scope_fields)
     method = obj(REVIEW_METHOD_FIELDS, {
         "selected": {"type": "string", "enum": list(METHODS)},
         "external_skill": {"type": ["string", "null"]},
@@ -261,7 +279,7 @@ def _details_record(value: Any, label: str, fields: set[str], *, optional: set[s
 
 
 def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: dict[str, Any],
-                             expected: dict[str, Any]) -> None:
+                             expected: dict[str, Any], *, settled_review=None) -> None:
     """结构化失败须给出补救责任及可复核证据；文件和命令引用只记录，不执行。"""
     details = _details_record(receipt["review_details"], "review_details", REVIEW_DETAILS_FIELDS)
     has_blocker = False
@@ -294,7 +312,8 @@ def _validate_review_details(receipt: dict[str, Any], audit_result: str, pack: d
             from lib.harness.qa import verification_evidence
 
             try:
-                verification_evidence.validate_log_reference(reference, verification, pack, expected, receipt)
+                verification_evidence.validate_log_reference(reference, verification, pack, expected, receipt,
+                                                              settled_review=settled_review)
             except (OSError, TaskGraphError) as exc:
                 raise QAHandoffError(f"{label}.log_ref: {exc}") from exc
 
@@ -392,7 +411,7 @@ def _validate_scope(review_method: dict[str, Any]) -> tuple[str, ...]:
     repositories = _array(
         scope_ref.get("repositories"), "review_method.scope_ref.repositories"
     )
-    if not repositories:
+    if not repositories and "writer_outcomes" not in scope_ref:
         raise QAHandoffError("review_method.scope_ref.repositories must not be empty")
 
     changed_paths: list[str] = []
@@ -428,8 +447,15 @@ def _validate_scope(review_method: dict[str, Any]) -> tuple[str, ...]:
             raise QAHandoffError(f"{label}.changed_paths must stay inside its repository path")
         changed_paths.extend(repository_changes)
 
-    if not changed_paths:
+    if repositories and not changed_paths and "writer_outcomes" not in scope_ref:
         raise QAHandoffError("review_method.scope_ref must include at least one changed path")
+    if "writer_outcomes" in scope_ref:
+        from lib.harness.qa.writer_outcome import review_paths
+
+        try:
+            changed_paths.extend(review_paths(scope_ref["writer_outcomes"]))
+        except TaskGraphError as exc:
+            raise QAHandoffError(str(exc)) from exc
     if len(set(changed_paths)) != len(changed_paths):
         raise QAHandoffError("review_method.scope_ref changed paths must not overlap repositories")
     return tuple(changed_paths)
@@ -585,7 +611,8 @@ def _validate_standards_coverage(
             if affected_paths:
                 raise QAHandoffError(f"{label} not_applicable must not claim affected_paths")
         else:
-            if not affected_paths:
+            # 纯外部操作没有项目文件。规则仍需实审并引用证据，不生成虚构的文件路径。
+            if changed_paths and not affected_paths:
                 raise QAHandoffError(f"{label} {disposition} requires affected_paths")
             if not evidence_refs:
                 raise QAHandoffError(f"{label} {disposition} requires evidence_refs")
@@ -747,7 +774,7 @@ def validate_historical_qa_fail(payload: dict[str, Any], task_pack_body: bytes, 
 
 
 def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: dict[str, Any], *,
-                      builtin_catalog: dict | None = None) -> None:
+                      builtin_catalog: dict | None = None, settled_review=None) -> None:
     """校验已绑定原始字节的当前包；只有整份回执通过才可向调用方返回。"""
     if type(payload.get("schema_version")) is not int or payload["schema_version"] != 2:
         raise QAHandoffError("QA schema_version must be integer 2")
@@ -765,6 +792,8 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
     review_method = _object(payload.get("review_method"), "review_method")
     _validate_review_method(review_method)
     changed_paths = _validate_scope(review_method)
+    if "writer_outcomes" in review_method["scope_ref"] and "qa_scope_ref" not in task:
+        raise QAHandoffError("Writer outcomes require the current PM-frozen qa_scope_ref")
     # 与 Foundation 最终验收沿用同一完整相等合同：仓库和路径数组保留冻结顺序，
     # 单改某个子仓的 head 或指纹也不再是原审计快照。三个回执入口在此共同把关。
     if "qa_scope_ref" in task and review_method["scope_ref"] != task["qa_scope_ref"]:
@@ -799,7 +828,7 @@ def _validate_receipt(payload: dict[str, Any], pack: dict[str, Any], expected: d
             if not set(contract[key]) <= set(coverage[key]):
                 raise QAHandoffError(f"PASS omits current task pack required {domain} rules")
     if "review_details" in payload:
-        _validate_review_details(payload, audit_result, pack, expected)
+        _validate_review_details(payload, audit_result, pack, expected, settled_review=settled_review)
     elif audit_result == "FAIL":
         raise QAHandoffError("FAIL requires actionable review_details with a blocking finding")
 
@@ -887,7 +916,8 @@ def _compose_receipt(decisions: dict[str, Any], pack: dict[str, Any], reference:
         method.setdefault("scope_ref", frozen_scope)
     elif "scope_ref" not in method:
         raise QAHandoffError("当前 QA 包没有 qa_scope_ref，Reviewer 必须提供实审 review_method.scope_ref")
-    _details_record(method["scope_ref"], "review_method.scope_ref", {"repositories"})
+    _details_record(method["scope_ref"], "review_method.scope_ref", {"repositories"},
+                    optional={"writer_outcomes"})
     _details_record(decisions["skill_evidence"], "skill_evidence", SKILL_EVIDENCE_FIELDS)
     return {"schema_version": 2, "handoff_ref": reference, "audit_result": decisions["audit_result"],
             "review_method": method, "skill_evidence": decisions["skill_evidence"],
@@ -940,15 +970,132 @@ def verify_release(record: Path, request_id: str, expected: dict, *, root: Path)
     return sha
 
 
+def _writer_options(args, task):
+    if not (args.changed_path or args.outcome is not None or args.reason is not None):
+        return None
+    if task["task_type"] != "writer" or task.get("surface_kind") == "design_ui":
+        raise QAHandoffError("Writer delivery requires the bound implementation Writer")
+    if args.outcome in (None, "code"):
+        if not args.changed_path or args.reason is not None:
+            raise QAHandoffError("code requires --changed-path for each delivered file")
+        return {}
+    if args.changed_path or args.outcome not in ("operation", "no_change"):
+        raise QAHandoffError("use code with --changed-path or operation/no_change without changed files")
+    if args.outcome == "no_change":
+        if not args.reason or not args.reason.strip():
+            raise QAHandoffError("no_change requires --reason and current verification evidence")
+        return {"kind": args.outcome, "reason": args.reason.strip()}
+    if args.reason is not None:
+        raise QAHandoffError("operation requires before, after and result in the final command output, not --reason")
+    return {"kind": args.outcome}
+
+
+def _verification_issue(reason, action, recovery, *, stage="verification"):
+    return {"reason": reason, "stage": stage, "retained_state": "unchanged",
+            "next_action": action, "recovery": recovery}
+
+
+class _VerificationBlocked(QAHandoffError):
+    """只在对应检查点生成固定诊断，避免按底层异常内容猜测失败阶段。"""
+
+    def __init__(self, reason, message, stage, action, recovery):
+        super().__init__(message)
+        self.diagnostic = {"error": message, "status": "blocked",
+                           **_verification_issue(reason, action, recovery, stage=stage)}
+
+
+_CHECK_ERRORS = {
+    "verification_log_invalid": ("verification log fingerprint could not be rechecked", "capture",
+                                 "inspect_verification_log", "保留现有记录，核对原始日志、文件摘要和证据引用。"),
+    "verification_evidence_unavailable": ("original verification evidence unavailable", "capture",
+                                          "locate_verification_evidence", "核对原始 --input 和 --evidence-sha256，勿替换原件。"),
+    "verification_scope_changed": ("verification scope changed", "scope", "recheck_verification_scope",
+                                   "检查原工作树、文件内容、权限及输入。保留原日志，在当前范围重新验证。"),
+    "verification_environment_changed": ("verification environment changed", "environment",
+                                         "recheck_verification_environment", "核对工具链和验证环境，保留原运行记录。"),
+    "verification_standards_changed": ("verification standards source is stale", "standards",
+                                       "recheck_verification_standards", "核对当前批准版本和实际规范来源。"),
+    "verification_authority_unavailable": ("check the registered native binding and approvals", "identity",
+                                           "recheck_original_bound_delivery", "核对本次领取、绑定身份、修订和批准。"),
+    "verification_review_unavailable": ("original verification could not be rechecked", "review",
+                                        "inspect_verification_evidence", "保留原记录，核对本次签收包、验证引用及执行范围。"),
+}
+
+
+def _execution_result(result):
+    # 复核复用原始退出状态和日志，绝不为生成诊断再次执行外部操作。
+    if result["status"] != "passed":
+        result.update(**_verification_issue("verification_" + result["status"], "inspect_verification_log",
+                                           "保留原验证结果，核对退出码、原日志和超时后再处理失败的检查。",
+                                           stage="execution"))
+    return result
+
+
+def _run_verification(args, authority, task, pack_ref):
+    from lib.harness.qa import verification_evidence
+    from lib.harness.task_graph.records import scratch_workspace
+
+    selection = _writer_options(args, task)
+    if args.input is not None:
+        raise QAHandoffError("run-verification does not accept --input")
+    try:
+        # 复用执行器的唯一匹配规则。实际执行仍会重新核对登记原件、授权和输入。
+        verification_evidence._command(task, args.check_command)
+    except TaskGraphError as exc:
+        raise _VerificationBlocked(
+            "verification_command_unavailable", "select one authorized verification command",
+            "selection", "select_frozen_command", "使用已签收包中唯一且逐字一致的 --check-command。") from exc
+    except (KeyError, TypeError) as exc:
+        raise QAHandoffError("invalid task verification commands") from exc
+    if args.task_id is not None:
+        # 临时目录可被宿主清空。只重建本次日志目录；已接受的原包始终由持久槽提供。
+        scratch_workspace(Path.cwd(), args.request_id)
+    result = verification_evidence.run(*authority, args.check_command, args.timeout)
+    if result["review"] is not None:
+        # 已采集的退出码和日志仍可用于定位；变更中的范围不能签发一份成功交付。
+        result.update(status="stale", review="verification scope or authority changed",
+                      **_verification_issue("verification_scope_changed", "recheck_verification_scope",
+                                            "核对原任务、授权路径及输入变更，保留原日志，按当前范围验证。"))
+        return result
+    _execution_result(result)
+    if result["status"] not in ("passed", "failed"):
+        return result
+    if selection is not None:
+        run = verification_evidence._read_run(Path.cwd(), args.pm_id, args.request_id, result["evidence"])
+        files = run["snapshot"]["scope"]["files"]
+        if set(args.changed_path) - files.keys():
+            raise QAHandoffError("changed paths must belong to the bound Writer's verification scope")
+        # 变更文件和核验过但未改变的输入分别记录，不能用空文件表推断非代码交付。
+        result["writer_verification"] = {
+            **run["snapshot"]["identity"], "task_pack": pack_ref,
+            "files": {name: files[name] for name in args.changed_path},
+            "checks": [{**result["check"], "run_evidence": result["evidence"]}],
+            **({"outcome": {**selection, "reviewed_paths": sorted(files)}} if selection else {})}
+    return result
+
+
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
+    if (args.changed_path or args.outcome is not None or args.reason is not None) and (
+            not args.task_id or args.command != "run-verification"):
+        parser.error("--changed-path, --outcome and --reason require run-verification by task ID")
     if args.summary and (args.command != "validate" or args.input is None):
         parser.error("--summary requires validate with an original --input file")
     if args.command == "schema":
-        if args.input is not None or args.host is not None or args.task_pack is not None:
-            parser.error("schema does not accept --input, --host or --task-pack")
-        print(json.dumps(qa_handoff_schema(), ensure_ascii=False, sort_keys=True))
+        if args.input is not None or args.host is not None:
+            parser.error("schema does not accept --input or --host")
+        outcomes = False
+        if args.task_pack is not None:
+            try:
+                pack, reference = _current_qa_pack(read_record(args.task_pack))
+                if args.task_pack_sha256 and args.task_pack_sha256 != reference["task_pack_sha256"]:
+                    raise QAHandoffError("QA schema requires the original pack SHA-256")
+                outcomes = "writer_outcomes" in pack["task"].get("qa_scope_ref", {})
+            except (OSError, ValueError) as exc:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+                return 2
+        print(json.dumps(qa_handoff_schema(writer_outcomes=outcomes), ensure_ascii=False, sort_keys=True))
         return 0
     if args.command == "verify-release":
         if args.record is None or not args.request_id or args.request_id.strip() != args.request_id:
@@ -973,59 +1120,63 @@ def main() -> int:
         parser.error("extract requires --host and --input")
     if args.command != "extract" and args.host is not None:
         parser.error("--host is supported only for extract")
-    if args.task_pack is None and args.task_id is None:
-        parser.error(f"{args.command} requires --task-pack")
-    try:
-        if args.task_id is not None:
-            from lib.harness.dispatch.task_delivery import read_task
-            from lib.hosts.factory import packaged_host
+    from lib.harness.dispatch import task_delivery
+    from lib.harness.qa.verification_inputs import VerificationCheckError
 
-            if (args.command not in {"run-verification", "check-verification", "compose"}
-                    or not all((args.pm_id, args.request_id, args.agent_id))
+    try:
+        from lib.hosts.factory import packaged_host
+
+        verification = args.command in {"run-verification", "check-verification"}
+        # PM 可以用独立 QA 包组装 Reviewer 的原判定。带登记身份的正式交接和验证则
+        # 必须在 Codex 原实例上取回已签收版本，不能改传手工导出文件来跳过线程校验。
+        registered_compose = args.command == "compose" and any(
+            value is not None for value in (args.record, args.pm_id, args.request_id, args.agent_id))
+        if args.task_id is not None:
+            if (not verification and args.command != "compose"
+                    or not all((args.pm_id, args.request_id, args.agent_id, args.task_id))
                     or any(value is not None for value in (args.task_pack, args.record, args.task_pack_sha256))
                     or args.command == "compose" and (args.input is None or args.input == Path("-"))):
                 raise QAHandoffError("use only the bound PM, agent, request and task IDs; compose requires --input FILE")
-            args.record, reference = read_task(Path.cwd(), args.pm_id, args.agent_id, args.request_id, args.task_id,
-                                               sys.stdin.readline(128).strip(), installed=packaged_host(),
-                                               verification=args.command)
+            # 仅实体 Codex 包由 Harness 核验原线程已签收的交付，不等待或读取 stdin。
+            # 不能按调用方提供的 PM 前缀推断宿主，源码和 Claude 仍须提供私有凭据。
+            installed = packaged_host()
+            credential = None if installed == "codex" else sys.stdin.readline(128).strip()
+            args.record, reference = task_delivery.read_task(
+                Path.cwd(), args.pm_id, args.agent_id, args.request_id, args.task_id,
+                credential, installed=installed, verification=args.command)
             args.task_pack, args.task_pack_sha256 = Path(reference["path"]), reference["sha256"]
+        elif (verification or registered_compose) and packaged_host() == "codex":
+            raise _VerificationBlocked(
+                "verification_identity_required", "Codex verification requires the bound --task-id delivery",
+                "identity", "use_bound_task_id", "请原实例使用已签收的 --task-id 和登记身份，勿替换为手工文件。")
+        elif args.task_pack is None:
+            parser.error(f"{args.command} requires --task-pack")
         task_pack_body = read_record(args.task_pack)
         pack_sha = digest(task_pack_body)
         if args.task_pack_sha256 is not None and args.task_pack_sha256 != pack_sha:
             raise QAHandoffError("current task pack SHA-256 differs from the delivered original")
         pack_ref = {"path": str(args.task_pack), "sha256": pack_sha}
-        if args.changed_path and (not args.task_id or args.command != "run-verification"):
-            raise QAHandoffError("--changed-path requires run-verification by task ID")
-        if args.command in ("run-verification", "check-verification"):
+        if verification:
             from lib.harness.qa import verification_evidence
 
             if not all((args.record, args.pm_id, args.agent_id, args.task_pack_sha256)):
                 raise QAHandoffError("verification requires --record, --pm-id, --agent-id and --task-pack-sha256")
             authority = (Path.cwd(), args.pm_id, args.record, args.agent_id, pack_ref)
+            pack = _object(decode_handoff_json(task_pack_body), "verification task pack")
+            task = _object(pack.get("task"), "task")
+            # 已签收的证据或只读任务也有身份，但不能选择 Writer / QA 的执行入口。
+            if task.get("task_type") not in ("writer", "qa"):
+                raise _VerificationBlocked(
+                    "verification_role_invalid", "verification requires the current native Writer or independent Reviewer",
+                    "role", "check_task_role", "核对已签收任务类型，证据和只读任务按原结果结算流程交付。")
             if args.command == "run-verification":
-                if not args.check_command or args.input is not None:
-                    raise QAHandoffError("run-verification requires the explicitly selected --check-command")
-                if args.task_id is not None:
-                    from lib.harness.task_graph.records import scratch_workspace
-
-                    # 临时目录可被宿主清空。只重建本次日志目录；已接受的原包始终由持久槽提供。
-                    scratch_workspace(Path.cwd(), args.request_id)
-                result = verification_evidence.run(*authority, args.check_command, args.timeout)
-                if args.changed_path:
-                    # 仅纳入 Writer 明示的本轮交付文件，不把授权范围内无关的旧修改归给本轮。
-                    run = verification_evidence._read_run(Path.cwd(), args.pm_id, args.request_id, result["evidence"])
-                    files = run["snapshot"]["scope"]["files"]
-                    if (decode_handoff_json(task_pack_body)["task"]["task_type"] != "writer"
-                            or set(args.changed_path) - files.keys()):
-                        raise QAHandoffError("changed paths must belong to the bound Writer's verification scope")
-                    result["writer_verification"] = {**run["snapshot"]["identity"], "task_pack": pack_ref,
-                        "files": {name: files[name] for name in args.changed_path},
-                        "checks": [{**result["check"], "run_evidence": result["evidence"]}]}
+                result = _run_verification(args, authority, task, pack_ref)
             else:
-                if args.input is None or not args.evidence_sha256:
-                    raise QAHandoffError("check-verification requires --input and --evidence-sha256")
+                if args.input is None or not SHA256_RE.fullmatch(args.evidence_sha256 or ""):
+                    raise VerificationCheckError("verification_evidence_unavailable")
                 result = verification_evidence.check(*authority, {"path": str(args.input),
                                                                   "sha256": args.evidence_sha256})
+                _execution_result(result)
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
         if args.command == "preflight-standards":
@@ -1097,8 +1248,32 @@ def main() -> int:
                               separators=(",", ":") if args.command == "compose" else None)
         if args.command == "compose" and len(response.encode("utf-8")) + 1 > MAX_HANDOFF_BYTES:
             raise QAHandoffError("分组展开后的 QA 回执超过 4 MiB")
-    except (QAHandoffError, NativeHandoffError, TaskGraphError, OSError, UnicodeError, ValueError, RecursionError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+    except task_delivery.DeliveryError as exc:
+        print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
+        return 2
+    except _VerificationBlocked as exc:
+        print(json.dumps(exc.diagnostic, ensure_ascii=False), file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        if args.command == "check-verification":
+            reason = exc.reason if isinstance(exc, VerificationCheckError) else None
+            if reason not in _CHECK_ERRORS:
+                reason = "verification_review_unavailable"
+            error = _VerificationBlocked(reason, *_CHECK_ERRORS[reason]).diagnostic
+        elif args.command == "run-verification":
+            if isinstance(exc, QAHandoffError):
+                issue = _verification_issue("verification_input_invalid", "check_verification_arguments",
+                                            "核对已签收任务的交付类型、文件和必填参数。", stage="selection")
+                error = {"error": "check the bound task and verification arguments"}
+            else:
+                # 底层文件、Git 或启动错误可能带入用户数据。仅回传固定排查入口。
+                issue = _verification_issue("verification_scope_unavailable", "recheck_verification_scope",
+                                            "核对物理工作区、授权路径、批准、验证输入与证据目录。")
+                error = {"error": "verify the registered native binding, approvals, scope and capture inputs"}
+            error.update(status="blocked", **issue)
+        else:
+            error = {"error": str(exc)}
+        print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return 2
     print(response)
     return 0

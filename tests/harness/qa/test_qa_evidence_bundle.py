@@ -34,7 +34,7 @@ PIPE_FAILURE = "printf 'partial output\\n'; (exit 7) | cat"
 EXPECTED_NONZERO = {"run": "printf 'expected diagnostic\\n'; exit 3", "expected": "exit 3",
                     "inputs": ["src/one"]}
 REVIEW = {"run": 'printf "%s\\n" "${CLAUDE_CODE_MESSAGING_SOCKET+x}${CLAUDE_CODE_MESSAGING_TOKEN+x}'
-                 '${CLAUDE_PID+x}${CODEX_TOOL_CALL_ID+x}" "$AWF_FIXTURE_REVIEW_MODE"',
+                 '${CLAUDE_PID+x}${CODEX_TOOL_CALL_ID+x}${CODEX_THREAD_ID+x}" "$AWF_FIXTURE_REVIEW_MODE"',
           "expected": "exit 0", "inputs": ["src/one"]}
 
 
@@ -86,6 +86,12 @@ class QAEvidenceBundleTest(unittest.TestCase):
     def _check(self, result, *, pack=None, agent=None):
         return self._invoke("check-verification", *self._args(pack or self.pack, agent or self.fixture.agent),
                             "--input", result["evidence"]["path"], "--evidence-sha256", result["evidence"]["sha256"])
+
+    def _assert_check_blocked(self, result, reason, stage, action):
+        self.assertEqual(("blocked", "unchanged", reason, stage, action),
+                         tuple(result[key] for key in ("status", "retained_state", "reason", "stage", "next_action")))
+        self.assertTrue(result["recovery"].strip())
+        self.assertNotIn(str(self.fixture.root.parent), json.dumps(result))
 
     def _decisions(self, pack):
         bound = records.decode(Path(pack["path"]).read_bytes())
@@ -242,10 +248,46 @@ class QAEvidenceBundleTest(unittest.TestCase):
         self.assertEqual(("timed_out", None), (partial["status"], partial["exit_code"]))
         self.assertEqual(b"before timeout\n", Path(partial["output"]["path"]).read_bytes())
         success = self._run(GOOD["run"])
+        code, result = self._check(success, agent="/root/wrong")
+        self.assertEqual(2, code, result)
+        self._assert_check_blocked(result, "verification_authority_unavailable", "identity",
+                                   "recheck_original_bound_delivery")
+        invalid = {"evidence": {**success["evidence"], "sha256": "0" * 64}}
+        code, result = self._check(invalid)
+        self.assertEqual(2, code, result)
+        self._assert_check_blocked(result, "verification_evidence_unavailable", "capture", "locate_verification_evidence")
         Path(success["output"]["path"]).write_bytes(b"truncated")
         code, result = self._check(success)
         self.assertEqual(2, code, result)
         self.assertIn("fingerprint", result["error"])
+        self._assert_check_blocked(result, "verification_log_invalid", "capture", "inspect_verification_log")
+
+    def test_qe07_failed_check_reuses_its_exit_and_rejects_changed_or_missing_declared_input(self):
+        # 输入在 Writer 授权范围外，只能由命令输入指纹发现变化；复核不得重复执行副作用。
+        dependency = self.fixture.root / "private-input"
+        dependency.write_text("original")
+        counter = self.fixture.scratch / "calls"
+        command = f"printf x >> {shlex.quote(str(counter))} && cat private-input && exit 7"
+        self._start({"run": command, "expected": "exit 0", "inputs": ["private-input"]})
+        before = self.fixture.sha
+        failed = self._run(command)
+        code, replay = self._check(failed)
+        self.assertEqual((0, "failed", 7, "verification_failed", "execution"),
+                         (code, replay["status"], replay["exit_code"], replay["reason"], replay["stage"]))
+        for key in ("evidence", "output", "next_action", "recovery"):
+            self.assertEqual(failed[key], replay[key])
+        for changed in ("different", None):
+            with self.subTest(changed=changed):
+                if changed is None:
+                    dependency.unlink()
+                else:
+                    dependency.write_text(changed)
+                code, result = self._check(failed)
+                self.assertEqual(2, code, result)
+                self._assert_check_blocked(result, "verification_scope_changed", "scope", "recheck_verification_scope")
+                self.assertNotIn(dependency.name, json.dumps(result))
+        self.assertEqual("x", counter.read_text())
+        self.assertEqual(before, self.fixture.sha)
 
     def test_qe07_reuse_unrelated_change_and_reject_environment_inputs_and_rule_changes(self):
         self._start(GOOD)
@@ -253,27 +295,33 @@ class QAEvidenceBundleTest(unittest.TestCase):
         (self.fixture.root / "unrelated.txt").write_text("other request")
         code, result = self._check(run)
         self.assertEqual((0, "matched"), (code, result.get("reuse")), result)
-        with patch.dict("os.environ", {"AWF_FIXTURE_ENVIRONMENT_CHANGE": "1"}):
-            code, result = self._check(run)
-            self.assertEqual(2, code, result)
-            self.assertIn("environment", result["error"])
+        for key in ("AWF_FIXTURE_ENVIRONMENT_CHANGE", "CODEX_FIXTURE_PROJECT_MODE"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: "1"}):
+                code, result = self._check(run)
+                self.assertEqual(2, code, result)
+                self.assertIn("environment", result["error"])
         search_path = os.environ["PATH"] + os.pathsep + str(self.fixture.root / "another-toolchain")
         with patch.dict("os.environ", {"PATH": search_path}):
             code, result = self._check(run)
             self.assertEqual(2, code, result)
             self.assertIn("environment", result["error"])
+            self._assert_check_blocked(result, "verification_environment_changed", "environment",
+                                       "recheck_verification_environment")
         selected = self.fixture.root / "src/one"
         old = selected.read_bytes()
         selected.write_bytes(b"different reviewed bytes")
         code, result = self._check(run)
         self.assertEqual(2, code, result)
         self.assertIn("scope", result["error"])
+        self._assert_check_blocked(result, "verification_scope_changed", "scope", "recheck_verification_scope")
         selected.write_bytes(old)
         rule = self.fixture.root / "docs/standards/GENERAL.md"
         rule.write_bytes(rule.read_bytes() + b"\nchanged")
         code, result = self._check(run)
         self.assertEqual(2, code, result)
         self.assertIn("source is stale", result["error"])
+        self._assert_check_blocked(result, "verification_standards_changed", "standards",
+                                   "recheck_verification_standards")
         self.assertTrue(Path(run["evidence"]["path"]).exists())
 
     def test_qe07_writer_publication_rejects_genuine_run_from_superseded_owned_bytes(self):
@@ -426,6 +474,8 @@ class QAEvidenceBundleTest(unittest.TestCase):
                                      "--evidence-sha256", own_run["evidence"]["sha256"])
         self.assertEqual(2, code, blocked)
         self.assertIn("registered", blocked["error"])
+        self._assert_check_blocked(blocked, "verification_authority_unavailable", "identity",
+                                   "recheck_original_bound_delivery")
         code, blocked = self._invoke("validate", "--task-pack", standalone["path"], "--input", handoff["path"])
         self.assertEqual(2, code, blocked)
         self.assertIn("registered Light Writer", blocked["error"])
@@ -496,8 +546,10 @@ class QAEvidenceBundleTest(unittest.TestCase):
     def test_qe04_qe08_physical_review_pack_and_genuine_writer_evidence(self):
         self.enterContext(patch.dict("os.environ", {"AWF_FIXTURE_REVIEW_MODE": "fixture-project-mode"}))
         self._start(GOOD, reviewer_checks=[REVIEW])
-        unused_run = self._run(GOOD["run"])
-        writer_run = self._run(GOOD["run"])
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.fixture.child):
+            unused_run = self._run(GOOD["run"])
+            writer_run = self._run(GOOD["run"])
+            self.assertEqual(self.fixture.child, os.environ["CODEX_THREAD_ID"])
         verification = self.fixture.make_verification(name="run-writer-verification.json", task_pack=self.pack,
             checks=[{**writer_run["check"], "run_evidence": writer_run["evidence"]}])
         with patch.dict("os.environ", {"AWF_FIXTURE_PM_ONLY": "publication-environment"}):
@@ -515,6 +567,8 @@ class QAEvidenceBundleTest(unittest.TestCase):
         claim = task_pool.operate(self.fixture.root, self.fixture.pm, "claim", fixtures.CAPACITY,
                                   target=target, expected=self.fixture.sha)
         task_pool.bind(self.fixture.root, self.fixture.pm, claim, {"host": "codex", "agent_id": reviewer})
+        review_thread = str(uuid4())
+        self.enterContext(patch.dict(os.environ, CODEX_THREAD_ID=review_thread))
         pack = self.fixture.write("run-reviewer-pack.json", cli.export_current_task_pack(
             self.fixture.load(), "qa", root=self.fixture.root, record_path=self.fixture.original))
         transport = {"CLAUDE_CODE_MESSAGING_SOCKET": "old-socket", "CLAUDE_CODE_MESSAGING_TOKEN": "old-token",
@@ -534,7 +588,8 @@ class QAEvidenceBundleTest(unittest.TestCase):
             self.assertIn("environment", stale["error"])
         self.assertEqual(2, self._check(writer_run, pack=pack, agent=self.fixture.agent)[0])
         code, checked = self._check(writer_run, pack=pack, agent=reviewer)
-        self.assertEqual(0, code, checked)
+        self.assertEqual((0, "matched"), (code, checked.get("reuse")), checked)
+        self.assertEqual(review_thread, os.environ["CODEX_THREAD_ID"])
         decisions = {"audit_result": "PASS", "review_details": {"findings": [], "verification": []},
                      "verification_runs": [writer_run["evidence"], reviewer_run["evidence"]]}
         with patch.dict("os.environ", resumed_transport):
@@ -597,7 +652,7 @@ class QAEvidenceBundleTest(unittest.TestCase):
         f = self.fixture
         native = settlement_fixtures.QASettlementTest()
         native.native, native.owner, native.execution = f.native, f.owner, f.root
-        native.thread, native.agent = str(uuid4()), reviewer
+        native.thread, native.agent = review_thread, reviewer
         proof = {"task_pack": pack, "handoff": receipt}
         result = qa_settlement.settle(f.root, f.pm, target, f.sha, **proof,
                                       codex_rollout=native.rollout(native.text(proof)))

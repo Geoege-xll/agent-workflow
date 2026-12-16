@@ -38,7 +38,7 @@ In the original task handoff, tell the PM which items are verified, where the ev
 
 - approved task contract, request dependency closure, and exact owned paths;
 - For affected tasks declaring a material solution, verify current request, decision ID, text, actual approval authority and implementation behavior. A prototype waiver or visual approval affects only page authority. Return undecided or changed solutions to the PM.
-- implementation diff and real source/components/tokens;
+- exact diff for delivered files and any verified non-file outcomes, with actual sources and inputs;
 - implementer evidence summaries and resolvable complete-log references;
 - applicable built-in sources bound to current fingerprints, the project-specific standards index when
   present, and non-skip controlled_document_access sources/leaves selected by the task pack. With no specific
@@ -53,6 +53,24 @@ In the original task handoff, tell the PM which items are verified, where the ev
   concrete page path and verified fingerprint, and the exact in-page contract
   (`Page design and interaction contract`); for `waived_by_user`, the same scope-bound
   `prototype_decision`, frozen approved requirements, and any applicable non-prototype authority;
+
+For `task.qa_scope_ref.writer_outcomes`, check every bound Writer's current verification and original
+runs against the approved goal. For `no_change`, verify the reason and the behavior demonstrated.
+For `operation`, verify authority, distinct observed `before` and `after` states and the actual
+`result`. Check that owned files still match the issuance baseline. Never repeat a mutation for QA.
+In a mixed request review all repository changes and these outcomes together. Include each
+`reviewed_paths` entry in path coverage, separate from `changed_paths`. For an operation with no
+reviewed paths, [identify the exact outcome](#pathless-findings). Keep [verified runs](../../xy-workflow/references/runtime-records.md#verification-runner)
+in the same handoff.
+
+### Pathless findings
+
+When a Full Writer's frozen `outcome.reviewed_paths` is empty, give each blocking issue its own
+finding with that Writer's `owner_role`. In `evidence_refs`, identify exactly one
+`task.qa_scope_ref.writer_outcomes` row by its `verification` or one of its `runs`.
+For example, use `verification-run:<run.path>@<run.sha256>` with the exact frozen values.
+A log alone or a rule ID cannot locate the Writer. In a mixed review, cite the affected file
+in a separate finding. Never combine a file and a pathless outcome or two outcomes in one finding.
 
 ## Verify memory evidence on demand
 
@@ -92,7 +110,7 @@ In the original task handoff, tell the PM which items are verified, where the ev
 
 ### Verify the native review target
 
-Read the frozen scope in the current QA pack and the actual diff left by the PM. Identify which changes in each file belong to the current request. Use host guidance to confirm the available entry point, permissions and exact input it will read.
+Read the frozen scope in the current QA pack. For file changes, identify which parts of the actual diff belong to this request. A Git comparison alone cannot cover non-file outcomes. Use host guidance to confirm the available entry point, permissions and exact input it will read.
 
 For ordinary Full work with `freeze_qa_scope` complete, the PM or Reviewer may compare the candidate directly with `task.qa_scope_ref` and `task.qa_scope_fingerprint` and reuse the result in the original handoff. In the example, `plugin` is the current plugin root, `project` the project root, `qa_task_pack` the original QA pack and `candidate` a candidate JSON file outside the project. Replace commit-range placeholders with full commit IDs.
 
@@ -240,14 +258,16 @@ Without `--input`, an authorized carrier can supply the same judgment via stdin.
 ## Native structured handoff
 
 When the current host's available, authorized QA invocation supports a schema, first obtain this pack's
-current QA handoff JSON Schema with `qa_handoff_cli.py schema` and pass it to that same native QA call.
+current QA handoff JSON Schema with `qa_handoff_cli.py schema --task-pack PACK` and pass it to that
+same native QA call. The pack selects the strict shape including `writer_outcomes` when present.
 Do not add a model call merely to convert existing prose into JSON or start another Reviewer.
 In the authorized internal handoff directory, the PM chooses two unused paths. Output the schema before the native invocation and extract the result after successful termination. Write the complete object directly to its corresponding file.
 
 ```bash
 (
   set -C
-  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/qa_handoff_cli.py schema > "${qa_schema:?set unused schema path}"
+  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/qa_handoff_cli.py schema \
+    --task-pack "${qa_task_pack:?set current complete QA task pack}" > "${qa_schema:?set unused schema path}"
 )
 # Run after successful host termination with a structured result. This example uses Codex.
 (
@@ -274,7 +294,7 @@ review_details:
     - severity: P1
       blocking: true
       detail: <specific location, triggering condition and observable impact>
-      evidence_refs: [<verifiable diff, source file or complete log reference>]
+      evidence_refs: [<reviewed file, diff, log or unique frozen outcome reference>]
       owner_role: xy-backend
       next_step: <concrete rework or missing evidence the owner can supply>
   verification:
@@ -285,7 +305,8 @@ review_details:
 
 Use `P0` through `P3` for finding priority and mark blocking status explicitly with `blocking`. Every finding requires at least one evidence reference. FAIL requires at least one blocking finding with the original Writer role or `pm` and a concrete next step. PASS may include nonblocking suggestions. Set `owner_role` and `next_step` to `null` when no assignment is needed. Use empty arrays where there are no findings or no commands were run or checked. Interpret exit codes against command purpose. An expected negative control may exit nonzero. After field validation, the PM still verifies that references identify the current run and complete logs.
 
-The strict generation schema always emits `review_details`. Every schema 2 FAIL must include a blocking finding in `review_details.findings`, including failures caused by a hard rule, an omitted applicable rule or a mandatory Skill or audit-surface gap. `extract` preserves the inner object and its extension metadata.
+For [pathless findings](#pathless-findings), include the unique frozen reference even when logs
+are available. The strict generation schema always emits `review_details`. Every schema 2 FAIL must include a blocking finding in `review_details.findings`, including failures caused by a hard rule, an omitted applicable rule or a mandatory Skill or audit-surface gap. `extract` preserves the inner object and its extension metadata.
 
 - Codex uses the current version's supported `exec --output-schema <schema-file>`. `codex review` lacks
   that flag; do not append it to review or bypass existing review_method order for structured output.

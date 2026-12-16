@@ -1,0 +1,134 @@
+"""Codex 角色固定的最小引导。仅由受管前缀以隔离 -c 模式执行，只依赖标准库。"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from types import SimpleNamespace
+
+
+def _claim_source(project, args):
+    """隔离引导阶段仅使用标准库。私有原领取选定来源，命令行不能另给来源摘要。"""
+    import pwd
+
+    def digest(body):
+        return hashlib.sha256(body).hexdigest()
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate key")
+        return result
+
+    def private_json(directory, name):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 4 * 1024 * 1024):
+                raise ValueError("unsafe private workflow state")
+            body = stream.read(4 * 1024 * 1024 + 1)
+            if len(body) > 4 * 1024 * 1024:
+                raise ValueError("oversized workflow state")
+            return json.loads(body, object_pairs_hook=unique)
+
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".xy-workflow/task-pools"
+    raw = os.environ.get("AWF_TASK_POOL_STATE_HOME", str(home))
+    state = Path(raw)
+    if not state.is_absolute() or str(state) != raw or ".." in state.parts or state.is_relative_to(project):
+        raise ValueError("invalid private workflow state")
+    pm = digest(args.pm_id.encode())
+    slot = state / "projects" / digest(str(project).encode()) / pm
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(slot.anchor, flags)
+    try:
+        current = Path(slot.anchor)
+        for part in slot.parts[1:]:
+            current /= part
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if current.is_relative_to(state) and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ValueError("unsafe private workflow directory")
+        index = private_json(fd, "index.json")
+        record, = (name for name, entry in index["records"].items()
+                   if entry["members"].get(args.task_id, {}).get("request") == args.request_id)
+        claim = index["records"][record]["claims"][args.task_id]
+        key = digest(json.dumps([record, args.request_id, args.task_id],
+                                ensure_ascii=False, separators=(",", ":")).encode())
+        seal = private_json(fd, "codex-worker-" + key + ".json")
+    finally:
+        os.close(fd)
+    if (index["schema_version"] != 1 or index["project"] != str(project) or index["pm"] != pm
+            or claim["status"] != "claimed"
+            or claim["target"] != {"record": record, "request_id": args.request_id, "task_id": args.task_id}
+            or seal["schema_version"] != 1 or seal["role"] != args.role or seal["claim"] != claim):
+        raise ValueError("invalid original claim")
+    source = seal["source"]
+    if source["root"] != str(Path.cwd()):
+        raise ValueError("wrong physical package")
+    return source, index["project_node"]
+
+
+def _verified_entry(source):
+    # 仅执行原领取固定的同一次读取的字节。禁止跟随目录链接或借助 Python 模块搜索路径。
+    directory = os.open("plugins", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open("source_pack.py", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("unsafe entry")
+        limit = 16 * 1024 * 1024
+        body = stream.read(limit + 1)
+    relative = "plugins/source_pack.py"
+    if len(body) > limit or hashlib.sha256(body).hexdigest() != source["resources"][relative]:
+        raise ValueError("wrong entry")
+    filename = str(Path.cwd() / relative)
+    namespace = {"__file__": filename, "__name__": "_verified_source_pack"}
+    exec(compile(body, filename, "exec", dont_inherit=True), namespace)
+    return namespace["_codex_worker"]
+
+
+def _reject_worker(*, command=False) -> int:
+    # 尚未核实原包时只能使用当前固定入口中的常量。私有锚点读取和后续身份校验
+    # 共用同一份拒绝响应，不能通过切换 PM、任务或角色探测他人的绑定是否存在。
+    if command:
+        reason, stage, action = "delivery_command_required", "bootstrap", "use_delivery_command"
+        recovery = "请原 PM 用 resume-view 确认 issued 后，由原实例原样执行完整 delivery_command。"
+    else:
+        reason, stage, action = "instance_unverified", "instance", "recheck_original_bound_delivery"
+        recovery = "请原 PM 核对项目、原插件包及实例绑定，回到原实例执行，勿修改线程身份或交付参数。"
+    print(json.dumps({"status": "blocked", "error": "bound delivery unavailable", "reason": reason,
+                      "stage": stage, "retained_state": "unchanged", "next_action": action,
+                      "recovery": recovery}, ensure_ascii=False), file=sys.stderr)
+    return 2
+
+
+def main():
+    # 精确匹配签发顺序，不允许缩写、重复选项或 argparse 回显私有参数。
+    fields = ("role", "project", "pm_id", "request_id", "task_id", "agent_id", "delivery_sha256")
+    if (sys.argv[:2] != ["-c", "codex-worker"] or not sys.flags.isolated or not sys.flags.no_site
+            or not sys.flags.dont_write_bytecode or not sys.flags.utf8_mode
+            or len(sys.argv) != 2 + 2 * len(fields)
+            or sys.argv[2::2] != ["--" + key.replace("_", "-") for key in fields]):
+        return _reject_worker(command=True)
+    args = SimpleNamespace(**dict(zip(fields, sys.argv[3::2], strict=True)))
+    try:
+        project = Path(args.project)
+        if not project.is_absolute() or str(project.resolve(strict=True)) != args.project:
+            return _reject_worker()
+        args.project = project
+        source, node = _claim_source(project, args)
+        return _verified_entry(source)(args, source, node, _reject_worker)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, ImportError, SyntaxError):
+        return _reject_worker()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

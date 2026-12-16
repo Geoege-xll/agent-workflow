@@ -22,6 +22,13 @@ from tests.harness.task_graph.test_scheduler_boundaries import v2_graph, v2_task
 PACK = Path(__file__).resolve().parents[3]
 
 
+def setUpModule():
+    # 正式 runner 在已安装的包中启动。本模块及其 CLI 子进程检验源码树，
+    # 不继承外层物理插件根和工程绑定；各反例仍显式传入待验证的来源。
+    isolated = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
+    unittest.enterModuleContext(patch.dict(os.environ, isolated, clear=True))
+
+
 def graph():
     """真实使用原有规范、Writer 和请求级 QA 合同，不为测试放宽校验。"""
     document = {

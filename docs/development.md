@@ -21,6 +21,7 @@
 | `lib/skills/playwright_runtime.py` | 固定 Playwright CLI、Node／浏览器环境与命名会话执行；不拥有 PM 流程 |
 | `platforms/codex/`、`platforms/claude/`、`platforms/antigravity/` | 各宿主的原生清单模板、Hook、角色上下文、接入说明和构建映射 |
 | `plugins/` | 三端共用的插件入口、资源解析、项目引导与维护启动器 |
+| `plugins/runtime_store.py` | Codex 和 Claude Code 共享的运行时验证、切换、回滚及 Hook 路由。参见[接入与回滚](../plugins/INSTALL.md#用户级运行时) |
 | `plugins/maintenance/skills/` | 独立的 xy-config 维护 Skill，不加入核心业务 Skill 或 Worker 预载 |
 | `lib/` | 根层保留已发布入口。任务图、派发、结算与 QA 在 `lib/harness/`，共用读取与来源校验在 `lib/runtime/`。按[运行时入口与实现](ARCHITECTURE.md#运行时入口与实现)定位其余职责 |
 | `templates/` | 项目适配器、主题 Markdown 与通用原型模板 |
@@ -63,7 +64,9 @@ bash lib/python_runtime.sh -B -X utf8 packaging/build_config_distribution.py \
   --artifact "$build_dir/native-agent-config-$version.zip" --output plugins/maintenance/component.json
 ```
 
-选择器只发现已安装的 Python 3.11+。单独构建插件或构建整批候选时，分别使用源码树外的新目录。
+构建和 Codex 交接共用 [Python 选择器](../lib/python_runtime.sh)。默认从 `PATH` 中的绝对目录和可识别的 Homebrew 安装中选取版本最高的 Python 3.11+。显式设置 `AGENT_WORKFLOW_PYTHON` 时只核验指定的解释器，不可用或版本过低就停止。选择器不安装软件，也不修改 `PATH`。
+
+单独构建插件或构建整批候选时，分别使用源码树外的新目录。
 
 ```bash
 bash lib/python_runtime.sh -B -X utf8 packaging/build_plugin.py \
@@ -145,27 +148,68 @@ claim-receipt --root <project-root> --pm-id <host:session> --record <record> --r
 
 ### 原生绑定与首次交付
 
-Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使用原领取的 `previous_sha256` 作为 `--claim-sha256`，同时提供宿主父日志原件 `--native-parent-log` 和原调用 ID `--native-call-id`。先检查退出码，再读取对应输出流。以下约定仅适用于绑定提交，准备创建、查询和正式核销各自按原操作的回执处理。
+Codex 的 PM 在领取具名角色前，先确认宿主提供该角色，再用同一物理插件包的 `codex-role-preflight` 检查用户级定义和项目内的同名冲突。子代理首轮只回复指定的两行启动确认，不读文件、不调用工具。启动确认不代表签收。
+
+Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使用原领取的 `previous_sha256` 作为 `--claim-sha256`，同时提供宿主父日志原件 `--native-parent-log` 和原调用 ID `--native-call-id`。先检查退出码，再读取对应输出流。下表只适用于绑定提交。
 
 | 退出码 | 结果 | PM 下一步 |
 | --- | --- | --- |
-| 0 | 标准输出为 `bound`，为同一实例首次签发有效的 `delivery_credential` | 只向该实例传递凭据，由它通过 `task-read` 取包。 |
+| 0 | 标准输出为 `status=bound` 且 `next_action=read_bound_task` | 核对 `target`、`agent_ref` 与原领取、原生调用和结果一致，再按宿主使用首次签发的命令或凭据。 |
 | 3 | 标准错误返回 `retryable=true`，包括证据未齐的 `waiting` 或任务池暂忙 | 依 `next_action` 等待证据或稍后重试原调用的核验。保留占用，不补发消息或另启实例。 |
-| 2 | 拒绝，或回读已有绑定但未签发新凭据 | 查看标准错误，回到原件核对绑定和取包情况。不得凭历史 `bound` 再次交付。 |
+| 2 | 拒绝，或回读已有绑定且 `delivery_status=already_issued` | 停止交付，查看标准错误并核对原件。不得凭历史 `bound` 再次交付。 |
+
+- **Codex** 的具名角色和默认角色都在原 `agent_ref.agent_id` 上执行完整的 `delivery_command`。PM 原样转交命令，不传凭据、不加重定向、不改线程身份或任务池位置。Harness 自动选择 Python，核验原包、私有授权和实际子线程后登记签收。
+- **Claude Code** 仍由同一实例通过 `task-read` 取包。只通过私有标准输入传入一行 `delivery_credential`，不得将明文写进消息、命令参数或日志。
+
+两端都要收到 `status=verified`，读完整份 `task_pack` 并核对来源、身份、角色、范围和修订后才能开工。详见[任务包交付约定](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)。
+
+签收或验证受阻时，查看标准错误中的 `reason`、`stage`、`retained_state`、`next_action` 和 `recovery`。其中 `unchanged` 只说明本次未改写状态。身份或凭据无法核实时，回到原绑定检查，切勿在消息或日志中附带凭据。遇到 `acceptance_unknown` 先查 `resume-view`，遇到 `revision_changed` 先核对最新授权和修订，再由原 PM 换发。
+
+- `qa_checkpoint_unavailable` 要求原 PM 复核冻结的审查范围、Writer 验证原件及批准。
+- `delivery_projection_changed` 要求核对签发后变化的输入，按原修订流程处理。
+- `original_pack_unavailable` 仅允许按签发时的摘要恢复可信原件，不得从现图重建。
+
+**Codex 交接中断时**，原 PM 沿用原项目的 `--root` 和原会话的 `--pm-id`，先用 `resume-view --request-id REQUEST` 核对原绑定和 `delivery_status`。
+
+- `issued` 表示尚未签收。修复运行时或权限问题后，仅让原实例重试原命令。命令丢失时，原 PM 可用 `task-refresh --request-id REQUEST --task-id TASK --agent-id ID` 取回同一修订的未签收命令。
+- `read` 表示已签收。即使标准输出丢失，也应保留签收记录，继续核实原实例的结果和证据，不重发或核销。
+- 状态不明时保留占用。若首次签发在提交前中断，用原调用 ID 重新核验创建结果。
+
+若决定放弃仍为 `issued` 的首次交付，原 PM 须核对父子日志原件、原创建调用和最后一次交接的完成记录，再用完整的 `list_agents` 结果确认该实例已结束。启动确认或工具退出码都不能单独证明终态。审核实际命令及其影响，确认没有工作仍在运行后，按[未签收核销步骤](../platforms/codex/references/pm-integration.md#resolve-an-undelivered-bound-child)向 `settle-undelivered` 提交影响审核文件及其摘要。
+
+`review_ready` 预览仍保留占用。核对证据后，保留原参数，追加 `--confirm-sha256` 并传入预览返回的 `confirm_sha256` 再提交。期间发生签收、授权更换或证据变化时须停止核销。只有回执同时满足 `status=withdrawn`、`outcome=bound_undelivered`、`active=false` 才确认释放占用。核销不代表任务成功，也不自动授权重派。
+
+### Codex Writer 执行名额
+
+`active` 表示任务仍持有资源，`execution_active` 表示准入时仍计入执行名额。两者都不能证明宿主正在运行。若名额已满，原 PM 先在最新回合结束后调用不带筛选的 `list_agents`，核对原实例及其最终回复。对 `RUNNING`、`delivery_status=read` 且尚待验收的 Writer，按原领取的定位和当前原件 SHA 调用 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)。启动不明、未签收或终态证据过期时保留占用。
+
+`execution_released` 保持 `active=true`、`execution_active=false`。原 PM 可直接验收已有交付。若六个名额中四个已归还，按最新宿主余量重新查询 `view` 后，最多可派四个无冲突任务。原任务的路径和语义锁继续有效。
+
+对仍待交付的 Writer，普通修订或续派前先重新准入。若原 PM 直接验收后 Full QA 给出正式 FAIL，先在 `BUILD_VERIFIED` 提交 [`rework_from_qa`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#writer-qa-rework)。返工修订进入 `DECLARED` 后，按原依赖、批准和资源约束让原实例回到 `RUNNING`，再重新准入。
+
+`resume-execution` 使用当前 `--expect-sha256`、最新未消费的 `--execution-sha256` 和三项容量 `--configured-subagents`、`--configured-writers`、`--host-available-subagents`。收到 `execution_resumed` 后按 `next_action` 执行。普通续派用 `followup_task`。遇到 `refresh_bound_task` 先用 `task-refresh` 换发，再通过 `followup_task` 将新命令原样交给同一实例，核实签收后登记 `task-ack`。宿主启动下一回合前，`pending_resumes` 持续预留名额。准入失败则等待，回包丢失先核查原实例和预留状态。
 
 ### 实施交付与独立验收
 
-恢复 Full 请求时，按 `resume-view` 中的任务逐项核对。未绑定的先查原调用，已绑定未取包的由原实例继续。对已交付的 Writer，先核对宿主终态、当前任务包和验证原件，再用 `writer-to-qa` 登记。缺少可信终态时保留占用。Stop 提示只指向待办，不会代派、结算或释放实例。
+恢复 Full 请求时，按 `resume-view` 中的任务逐项核对。未绑定的先查原调用，已绑定未签收的按[首次交付](#原生绑定与首次交付)处理。对已交付的 Writer，先核对宿主终态、当前任务包和验证原件，再用 `writer-to-qa` 登记。缺少可信终态时保留占用。Stop 提示只指向待办，不会代派、结算或释放实例。
+
+Codex 的 Full 请求确实无法继续时，原 PM 将当前 `qa_checkpoints` 中的 `blocker_report` 或英文 `blocker_report_en` 原样单列一行放入最终答复，另行说明原因和恢复办法。Stop 匹配到完整行后，同一阻断在后续回合与恢复视图中标为 `blocker_reported=true`。只查状态、收到提示、输出一般性摘要都不会触发去重。新请求、签收、修订或相关证据变化须重新核对。后台结果、正式汇报和独立验收继续各走原入口。
 
 提交源码补丁时，登记实际改动路径，包括重命名前后的路径及删除项。仅登记补丁文件不能代替源码归属。纯文档或仅交付补丁材料按实际交付物核验。对源码实施，`git diff --check` 和 `git apply --check` 只能补充格式与可应用性检查。
 
-Codex 和 Claude Code 的 Writer 通过 [`run-verification`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner) 验证当前改动，每个交付文件单独传一个 `--changed-path`。保留构建、运行及适用测试的完整输出。采集成功后还需核对命令的实际退出码和预期行为，工具不能替代业务判断。
+签收后，原 Writer 通过 [`run-verification`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner) 验证当前交付。Codex 自动核验已绑定的子线程和签收授权，Claude Code 仍通过私有标准输入传入当前凭据。
 
-Writer 验证齐备后，核对本请求实际差量并提交 QA 范围，按准入结果派发独立 QA。已派发的回到原 Reviewer 核对收件，失败由原职责实例返工、原 Reviewer 复核。用 `settle-qa-result` 核实本请求的正式回执。PM 自测、其他请求的 PASS 或图上已声明 QA 都不能代替本次验收。
+- 有文件改动时，每个交付文件传一个 `--changed-path`，多仓使用相对实际执行工作区的路径，如 `api/src/main.py`。单仓、子仓和非 Git 目录都可核验，无须在父目录建仓。重放会复核增删改和路径边界。
+- 无文件改动时，`--outcome no_change --reason '具体理由'` 需要实测现有行为。已授权的配置或数据操作使用 `--outcome operation`，最后一条成功检查的合并输出须为单个脱敏 JSON 对象，`before`、`after` 和 `result` 都是非空字符串，前后状态须不同。两类结果都须保持签发时的文件基线并提交真实验证原件，不能用空清单交付代码。
+- 区分工具退出码和检查的 `status`、`exit_code`。命令不匹配时核对签收包的原文，范围过期时核对授权和输入。失败或超时保留原日志，不能凭工具退出 0 或存在回执判定通过。若操作结果不明，先核对实际状态，避免重复写入。
+
+Full 请求的 Writer 验证齐备后，核对本请求实际差量并提交 QA 范围。混合交付由同一位独立 QA 核对代码差量与 `writer_outcomes` 中的原始证据。已派发的回到原 Reviewer 核对收件，失败由原职责实例返工、原 Reviewer 复核。用 `settle-qa-result` 核实本请求的正式回执。PM 自测、其他请求的 PASS 或图上已声明 QA 都不能代替本次验收。
+
+若受审操作的 `reviewed_paths` 为空，QA 单列阻断发现，用 `evidence_refs` 唯一指向本轮冻结的 `verification` 或 `runs` 原件，例如 `verification-run:<run.path>@<run.sha256>`。文件缺陷另列。原 PM 核实正式 FAIL 后用从 0 起算的 `finding_index` 和该项的 `affected_outcome`（原 `task_id` 与完整 `verification` 引用）返工，不填 `affected_path` 或 `rule_id`，也不重复执行操作。
 
 ### 只读与取证任务结算
 
-原 PM 通过上述 `lib/task_pool_cli.py` 入口处理 `read_only` 和 `evidence` 任务。先用第一条命令查看 `waiting` 回执列出的缺项。绑定实例通过 `task-read` 读取任务包后，第二条命令会定位实际交付的原件，并预览结算结果。
+原 PM 通过上述 `lib/task_pool_cli.py` 入口处理 `read_only` 和 `evidence` 任务。先用第一条命令查看 `waiting` 回执列出的缺项。绑定实例签收任务包后，第二条命令会定位实际交付的原件，并预览结算结果。
 
 ```text
 settle-result --root ROOT --pm-id PM --request-id REQUEST --task-id TASK
@@ -260,6 +304,6 @@ bash scripts/test_workflow.sh current
 
 生产职责实例完成必要验证后交请求级唯一独立 QA。返工由原职责作者处理，增量复核沿用原 Reviewer。QA 通过后的顺序仍为受控文档投影、PM 提交评估、记忆收口、最终报告。PM 根据已有授权决定 Git 操作与发布范围。候选附件、独立组件预发行、插件公开市场、源码合并和本机安装分别记录。
 
-旧渠道与旧计划执行记录可从 Git 追溯。当前导航不保留退役 TUI、中央运行时或旧同步说明；有效的确认、PM 调度、原型、QA、交付、主题文档与 notes 归属要求已归入使用手册和文档指南，执行权威仍由产品与 Skill 源维护。
+旧渠道与旧计划执行记录可从 Git 追溯。当前导航不保留退役 TUI、旧项目绑定式运行时或旧同步说明；有效的确认、PM 调度、原型、QA、交付、主题文档与 notes 归属要求已归入使用手册和文档指南，执行权威仍由产品与 Skill 源维护。
 
 两个独立产品按原字节交付 `product/command_identity.json`，由加载器核对冻结身份。该文件包含配套组件发行时的别名快照。工作流当前提供的精选入口由 `lib/skills/role_skills.py` 决定，打包时逐项核对实际适配器。配置业务不导入工作流服务。组件状态以 `plugins/maintenance/component.json` 为准；正式候选先从实际独立 ZIP 生成 unpublished 描述，经成功 CI、真实发布与下载核验后才更新为 published。

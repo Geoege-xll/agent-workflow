@@ -27,23 +27,42 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.environment = dict(os.environ)
-        self.environment.pop("AGENT_WORKFLOW_PYTHON", None)
+        for key in ("AGENT_WORKFLOW_PYTHON", "HOMEBREW_PREFIX", "BASH_ENV"):
+            self.environment.pop(key, None)
         self.environment["PYTHONDONTWRITEBYTECODE"] = "1"
         self.environment["PATH"] = str(self.bin)
+        self.calls = self.root / "calls"
 
-    def interpreter(self, name: str, *, supported: bool) -> Path:
+    def interpreter(self, name: str | Path, *, supported: bool = True) -> Path:
         # 旧解释器桩明确拒绝版本探测；有效桩交给当前测试解释器执行真实 Python，
         # 因而这里验证选择结果及参数转发，而不是检查脚本是否包含某个版本字符串。
         target = self.bin / name
+        target.parent.mkdir(parents=True, exist_ok=True)
         body = ("exec " + shlex.quote(sys.executable) + ' "$@"\n') if supported else "exit 1\n"
         target.write_text("#!/bin/sh\n" + body, encoding="utf-8")
         target.chmod(0o755)
         return target
 
+    def simulated_python(self, name: str | Path, version: tuple[int, int, int]) -> Path:
+        # 仅为 -c 用例模拟不同解释器。执行选择器给出的真实探针，文件名不决定报告的版本。
+        target = self.interpreter(name)
+        probe = (
+            f"import sys\nsys.version_info = {version!r}\n"
+            "sys.hexversion = int.from_bytes(bytes((*sys.version_info, 0xf0)), 'big')\n"
+            "exec(sys.argv[-1])\n"
+        )
+        target.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$0" >> {shlex.quote(str(self.calls))}\n'
+            f'exec {shlex.quote(sys.executable)} -I -S -B -c {shlex.quote(probe)} "$@"\n',
+            encoding="utf-8",
+        )
+        return target
+
     def run_runtime(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["/bin/bash", str(PACK / "lib/python_runtime.sh"), *arguments],
-            env=self.environment, text=True, capture_output=True, check=False,
+            cwd=self.root, env=self.environment, text=True, capture_output=True, check=False,
         )
 
     def test_old_default_falls_back_to_supported_versioned_python(self) -> None:
@@ -59,6 +78,74 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("selected\n", result.stdout)
 
+    def test_newest_actual_version_wins_and_aliases_are_probed_once(self) -> None:
+        default = self.simulated_python("python3", (3, 11, 9))
+        latest = self.simulated_python("python3.14", (3, 14, 10))
+        older = self.simulated_python("python3.19", (3, 14, 2))
+        (self.bin / "python3.15").symlink_to(latest)
+        self.environment["PATH"] = f"{self.bin}:{self.bin}"
+        result = self.run_runtime("-c", "import os; print(os.environ['AGENT_WORKFLOW_PYTHON'])")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(latest) + "\n", result.stdout)
+        self.assertCountEqual(self.calls.read_text().splitlines(), map(str, (default, latest, older, latest)))
+
+    def test_homebrew_prefix_and_unlinked_future_versions(self) -> None:
+        self.interpreter("python3", supported=False)
+        for hint, location in (
+            ("env", "bin/python3.17"),
+            ("brew", "opt/python@3.16/bin/python3.16"),
+            ("env", "opt/python/libexec/bin/python3"),
+        ):
+            with self.subTest(hint=hint, location=location):
+                prefix = self.root / ("Homebrew " + location.split("/")[-1])
+                target = self.interpreter(prefix / location)
+                self.environment.pop("HOMEBREW_PREFIX", None)
+                self.environment["PATH"] = str(self.bin)
+                if hint == "env":
+                    self.environment["HOMEBREW_PREFIX"] = str(prefix)
+                else:
+                    # 只用 brew 的实际位置定位前缀，不能执行 PATH 中的包管理命令。
+                    self.simulated_python(prefix / "bin/brew", (3, 17, 0))
+                    self.environment["PATH"] += ":" + str(prefix / "bin")
+                result = self.run_runtime("-c", "import os; print(os.environ['AGENT_WORKFLOW_PYTHON'])")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(str(target) + "\n", result.stdout)
+                self.assertFalse(self.calls.exists())
+
+    def test_automatic_selection_ignores_shell_functions_relative_path_and_non_python_names(self) -> None:
+        for target in (self.root / "python3", self.root / "relative/python3.16", self.root / "broken/python3.18",
+                       self.bin / "python3.18-config", self.bin / "python3.17;false"):
+            self.simulated_python(target, (3, 18, 0))
+        selected = self.interpreter("python3.15")
+        self.environment["PATH"] = f"::.:relative:{self.root}/b*n:{self.bin}"
+        result = subprocess.run(
+            ["/bin/bash", "-c",
+             'set -euf -o pipefail; shopt -s failglob; python3() { exit 9; }; type() { exit 9; }; '
+             'source "$1"; workflow_select_python; shopt -q failglob; [[ $- == *f* ]]; '
+             'cd /; "$AGENT_WORKFLOW_PYTHON" -c "import os; print(os.environ[\'AGENT_WORKFLOW_PYTHON\'])"',
+             "source-test", str(PACK / "lib/python_runtime.sh")],
+            cwd=self.root, env=self.environment, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(selected) + "\n", result.stdout)
+        self.assertFalse(self.calls.exists())
+
+    def test_isolated_probe_and_cli_preserve_stdin_and_working_directory(self) -> None:
+        self.interpreter("python3")
+        (self.root / "sitecustomize.py").write_text("open('unexpected', 'w').close()\n")
+        self.environment["PYTHONPATH"] = str(self.root)
+        for path in ("lib/python_runtime.sh", "scripts/python_runtime.sh"):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    ["/bin/bash", str(PACK / path), "-I", "-S", "-B", "-X", "utf8", "-c",
+                     "import os, sys; f=sys.flags; print(f.isolated, f.no_site, f.dont_write_bytecode, "
+                     "f.utf8_mode, os.getcwd(), input())"],
+                    cwd=self.root, env=self.environment, input="中文 输入\n", text=True, capture_output=True,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f"1 1 1 1 {self.root} 中文 输入\n", result.stdout)
+                self.assertFalse((self.root / "unexpected").exists())
+
     def test_direct_cli_imports_do_not_create_bytecode_artifacts(self) -> None:
         self.interpreter("python3", supported=True)
         self.environment.pop("PYTHONDONTWRITEBYTECODE", None)
@@ -72,18 +159,38 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
 
     def test_explicit_runtime_with_spaces_is_preserved(self) -> None:
         target = self.interpreter("python with spaces", supported=True)
+        self.simulated_python("python3", (3, 19, 0))
         self.environment["AGENT_WORKFLOW_PYTHON"] = str(target)
         result = self.run_runtime("-c", "print('explicit')")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("explicit\n", result.stdout)
+        self.assertFalse(self.calls.exists())
+
+    def test_explicit_command_resolves_only_the_named_file_without_shell_overrides(self) -> None:
+        selected = self.interpreter("python3")
+        other = self.simulated_python("python3.18", (3, 18, 0))
+        self.environment["AGENT_WORKFLOW_PYTHON"] = "python3"
+        result = subprocess.run(
+            ["/bin/bash", "-c",
+             'python3() { exit 9; }; type() { exit 9; }; hash -p "$2" python3; '
+             'source "$1" && workflow_select_python && echo "$AGENT_WORKFLOW_PYTHON"',
+             "source-test", str(PACK / "lib/python_runtime.sh"), str(other)],
+            cwd=self.root, env=self.environment, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(selected) + "\n", result.stdout)
+        self.assertFalse(self.calls.exists())
 
     def test_unsupported_explicit_runtime_does_not_silently_fall_back(self) -> None:
-        self.environment["AGENT_WORKFLOW_PYTHON"] = str(self.interpreter("old", supported=False))
-        self.interpreter("python3", supported=True)
-        result = self.run_runtime("-c", "print('must not run')")
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("Python >= 3.11", result.stderr)
-        self.assertNotIn("must not run", result.stdout)
+        self.interpreter("python3")
+        for target in (self.root / "missing", self.bin, self.interpreter("failed", supported=False),
+                       self.simulated_python("old", (3, 10, 16)), "/usr/bin/true"):
+            with self.subTest(target=target):
+                self.environment["AGENT_WORKFLOW_PYTHON"] = str(target)
+                result = self.run_runtime("-c", "print('must not run')")
+                self.assertEqual(2, result.returncode)
+                self.assertIn("Python >= 3.11", result.stderr)
+                self.assertEqual("", result.stdout)
 
     def test_relative_explicit_runtime_is_fixed_before_child_changes_directory(self) -> None:
         target = self.interpreter("relative-python", supported=True)
@@ -99,7 +206,7 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
     def test_no_supported_runtime_fails_without_executing_the_command(self) -> None:
         self.interpreter("python3", supported=False)
         result = self.run_runtime("-c", "print('must not run')")
-        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(2, result.returncode)
         self.assertIn("Python >= 3.11", result.stderr)
         self.assertEqual("", result.stdout)
 
@@ -133,6 +240,11 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         from tests.harness.dispatch.test_dispatch_admission import plugin_fixture
         if not hasattr(self, "installed"):
             self.installed = plugin_fixture(self.root)
+        # run-verification 会导出外层插件根。示例子进程必须核验自己的物理夹具，
+        # 不继承外层包的身份，也不改变验证器及真实插件的来源检查。
+        self.environment["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(self.installed)
+        # 调度场景只借用系统目录里的 Bash 和 Git，解释器固定为当前测试提供的入口。
+        self.environment["AGENT_WORKFLOW_PYTHON"] = str(self.bin / "python3")
         self.environment["PATH"] = str(self.bin) + ":/usr/bin:/bin"
         self.environment["workflow_graph"] = str(self.root / "当前 graph.json")
         body = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text(
@@ -211,6 +323,7 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         # 调度示例夹具会加入系统目录来提供 Git 等工具。诊断命令只需要从 PATH 找到 Bash，
         # 因此单独提供 Bash 并隔离系统目录，确保版本回退只在本用例控制的 Python 候选中进行。
         (self.bin / "bash").symlink_to("/bin/bash")
+        self.environment.pop("AGENT_WORKFLOW_PYTHON")
         self.environment["PATH"] = str(self.bin)
         body = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text(
             encoding="utf-8"

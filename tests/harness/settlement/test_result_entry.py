@@ -232,7 +232,10 @@ class ResultEntryTest(unittest.TestCase):
         self.assertEqual(unavailable, self.with_input(probe, credential, code=2))
         durable.write_bytes(raw)
         other = self.root / "another.json"
-        other.write_text(json.dumps(graph()))
+        # 相同请求和任务 ID，但不重复占用外部文件与语义锁，单独验证交付歧义。
+        duplicate = graph()
+        duplicate.update(active_paths=[], active_semantic_locks=[])
+        other.write_text(json.dumps(duplicate))
         task_pool.register(self.root, self.pm, str(other), records.digest(other.read_bytes()), None)
         self.assertEqual(unavailable, self.with_input(probe, credential, code=2))
 

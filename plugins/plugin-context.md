@@ -7,7 +7,13 @@ before using helpers. Claude Code first verifies its executable installation sou
 [Claude PM integration](../platforms/claude/references/pm-integration.md#verify-the-installed-executable-source);
 a fully available native Skill body already supplies the static text.
 
-Use the same root's `product/WORKFLOW.md`, `roles/` and `platforms/shared/skills/` for workflow authority.
+Codex and Claude Code PMs retain the installed root as `<plugin-root>` for every call, including
+resume and new requests in an existing session. Resolve current workflow text with `resource`
+through that fixed entry. A returned resource path is valid for that read only. If the source
+changes, refresh instructions from the new verified package. Stop on verification failure.
+Workers retain the original package and native ID from their binding.
+
+Use the selected package's `product/WORKFLOW.md`, `roles/` and `platforms/shared/skills/` for workflow authority.
 Reuse complete, still-available text from the same physical source and version. For missing or truncated
 text, use the native missing line range or the [existing pagination contract](../platforms/shared/skills/xy-workflow/references/runtime-records.md#完整读取必需长文).
 Check source, version, coverage and EOF when required. Honor explicit full-read and reread instructions.

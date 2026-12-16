@@ -67,6 +67,15 @@ def _confirmed_uncreated(task, value):
         raise TaskGraphError("uncreated confirmation must match the original unbound claim")
 
 
+def _confirmed_undelivered(task, value):
+    _fields(value, {"agent_ref", "previous_sha256", "outcome", "evidence_sha256"}, "undelivered confirmation")
+    _same_agent(task, value["agent_ref"])
+    if (task.get("native_creation_host") != "codex" or value["outcome"] != "bound_undelivered"
+            or not task.get("claim_basis_sha256") or value["previous_sha256"] != task["claim_basis_sha256"]
+            or not isinstance(value["evidence_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["evidence_sha256"])):
+        raise TaskGraphError("undelivered withdrawal requires the bound Codex claim and its terminal evidence")
+
+
 def _validate_creation_host(host):
     if host not in NATIVE_CREATION_HOSTS:
         raise TaskGraphError("native_creation_host requires codex or claude")
@@ -150,7 +159,11 @@ def validate_intent(task):
         if confirmed:
             if task["state"] != "WITHDRAWN":
                 raise TaskGraphError("stop confirmation must finish withdrawal")
-            if "agent_ref" in task:
+            if isinstance(withdrawal["confirmation"], dict) and withdrawal["confirmation"].get("outcome") == "bound_undelivered":
+                _confirmed_undelivered(task, withdrawal["confirmation"])
+                if prior not in {"RUNNING", "QA"} or not task.get("agent_retired"):
+                    raise TaskGraphError("undelivered withdrawal requires retirement of the original active binding")
+            elif "agent_ref" in task:
                 _confirmed_stop(task, withdrawal["confirmation"])
             elif isinstance(withdrawal["confirmation"], dict) and withdrawal["confirmation"].get("outcome") == "created_unbound_terminal":
                 confirmation = withdrawal["confirmation"]
@@ -298,6 +311,17 @@ def apply_control(task, name, value, *, record_sha):
             task["native_creation_host"] = value["native_creation_host"]
         return
     if name == "release_claim":
+        if isinstance(value, dict) and value.get("outcome") == "bound_undelivered":
+            # 复用池独占的 release_claim，公开 update 不能凭自填的终态发布。
+            # 子回合完成只证明这次交接结束，不能登记为宿主已杀进程，也不产生交付结果。
+            _confirmed_undelivered(task, value)
+            if not active(task) or task.get("agent_retired") or "withdrawal" in task:
+                raise TaskGraphError("undelivered recovery requires the active original Codex binding")
+            apply_control(task, "withdraw", {"reason": "Original PM reviewed terminal undelivered Codex task"},
+                          record_sha=record_sha)
+            task["withdrawal"]["confirmation"] = copy.deepcopy(value)
+            task.update(state="WITHDRAWN", agent_retired=True)
+            return
         startup = isinstance(value, dict) and value.get("outcome") == "created_unbound_terminal"
         manual = startup and "withdraw_after_terminal_review" in value
         _fields(value, {"previous_sha256", "outcome", "prior_state"} | ({"evidence_sha256"} if startup else set())
