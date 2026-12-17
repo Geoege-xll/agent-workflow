@@ -55,6 +55,8 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 [任务池入口](../lib/task_pool_cli.py)按物理项目与 PM 身份定位持久登记。[登记索引](../lib/harness/dispatch/pool_index.py)管理每个 PM 槽的初始化、加锁和身份校验。[任务原件](../lib/harness/dispatch/pool_records.py)核对物理身份、摘要与快照；[持久存储](../lib/harness/dispatch/pool_storage.py)负责目录、锁与原子写入。[准入命令](../lib/dispatch_admission_cli.py)依据实际容量、占用和批准裁决领取。[任务修订与撤回](../lib/harness/task_graph/task_intent.py)在原记录上处理新的要求、执行者确认和停止结果。对照用户指令可查看[持续接单示例](usage.md#pm-持续接单与调度)。
 
+同一宿主、同一物理项目内，已确认身份的 PM 可通过 `resume-view` 发现其他 PM 的受管主题、正式修订、验收失败和文档待办。跨 PM 摘要只读，原任务的续办和结算权限仍由原 PM 持有。Full 的文档维护决定随原合同及正式修订保存。最终 QA 冻结时记录必需文档的前像，QA 通过后核对原主题的实际更新。无需更新时，收口检查允许文档保持原样。[登记索引](../lib/harness/dispatch/pool_index.py) · [文档维护决定](../lib/harness/dispatch/document_projection.py) · [任务收口](../lib/harness/settlement/closeout.py)
+
 Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_events.py)以原领取和宿主原始调用为依据。[交付模块](../lib/harness/dispatch/task_delivery.py)核对绑定实例和签收状态。Codex 的[受管交接](../lib/harness/dispatch/managed_delivery.py)将签收授权留在私有存储，绑定后只下发固定命令。原线程执行该命令，经 [codex-worker](../plugins/source_pack.py) 核对来源和任务包后签收。Claude Code 沿用私有标准输入。
 
 Codex 交接失败后，原 PM 按[任务池的签收状态](development.md#原生绑定与首次交付)处理。未签收时可在原实例重试。若实例已结束，原 PM 可通过[未签收核销入口](../lib/harness/dispatch/delivery_recovery.py)核对原领取、原生绑定、最新终态和影响，凭预览摘要提交撤回。签收和核销共用任务池锁，先提交的一方生效。
