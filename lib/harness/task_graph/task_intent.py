@@ -14,7 +14,7 @@ from lib.harness.qa.verification_inputs import validate_command
 
 PENDING = {"DECLARED", "READY", "BLOCKED"}
 CONTROL_OPS = {"claim", "release_claim", "withdraw", "confirm_stop", "confirm_uncreated", "revise", "ack_revision"}
-REVISION_FIELDS = {"goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
+REVISION_FIELDS = {"controlled_document_projection", "goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
 CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host",
                 "writer_projection"}
 RECORD_FIELDS = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256",
@@ -418,7 +418,11 @@ def apply_control(task, name, value, *, record_sha):
             raise TaskGraphError("revision source was already consumed by a different amendment")
         if all(task.get(key) == entry for key, entry in fields.items()):
             raise TaskGraphError("revise requires a changed implementation contract within the same ownership")
+        from lib.harness.dispatch.document_projection import assess
+        assess(task, fields)
         for key, entry in fields.items():
+            if key == "controlled_document_projection":
+                continue
             if key == "goal":
                 _source(entry, "goal")
             elif not isinstance(entry, list) or not entry:
@@ -543,7 +547,7 @@ def ordinary_operations(task, operations):
 def handoff_task(task):
     """回执属于 PM 记录。交给同一实例的完整实现合同保留修订号/来源，确认前后内容一致。"""
     omitted = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256", "qa_result_scope", "qa_failed_pack_fingerprint",
-                              "qa_failure_receipt", "qa_batch", "qa_batch_receipts"}
+                              "qa_failure_receipt", "qa_batch", "qa_batch_receipts", "qa_batch_parent"}
     if active(task) or task["state"] in PENDING:
         omitted = omitted | {"revision_ack", "revision_result"}
     result = {key: value for key, value in task.items() if key not in omitted}

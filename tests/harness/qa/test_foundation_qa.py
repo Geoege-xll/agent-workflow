@@ -646,6 +646,49 @@ class FoundationQATest(unittest.TestCase):
         self.assertFalse(_execute("qa-ready", changed)["qa_ready"])
         self.assertNotIn("after", _execute("ready", changed)["ready"])
 
+    def test_index_only_uses_unchanged_accepted_qa_authority(self):
+        from lib.harness.settlement.closeout import full_qa_blocker
+        from tests.harness.dispatch.test_document_projection import decision
+        source = self.ordinary_source()
+        (self.root / "project.yaml").write_bytes((REPO / "project.yaml").read_bytes())
+        topic = "docs/plans/orders.md"
+        plan = self.root / topic
+        plan.parent.mkdir(exist_ok=True)
+        accepted = (REPO / "templates/docs/PLAN.md").read_text().replace("已验收版本: `none`", "已验收版本: `v1`")
+        plan.write_text(accepted + "\n## 批准依据与必要证据\n\n- 批准依据: 原需求\n- 验收证据: 原始订单验收\n")
+        sha = records.digest(plan.read_bytes())
+        index = self.root / "docs/PROJECT.md"
+        reviewed = self.root / "index-before.md"
+        index.write_text("# Project\n")
+        reviewed.write_bytes(index.read_bytes())
+        writer = source["tasks"][0]
+        writer["controlled_document_projection"] = decision(index=True)
+        writer["controlled_document_access"]["documents"].append({
+            "path": topic, "mode": "targeted", "reason": "核对已验收订单主题",
+            "sections_or_queries": ["需求与验收"], "content_fingerprint": sha,
+            "applies_to": writer["owned_paths"], "rule_ids": []})
+        active = self.start(self.freeze(source))
+        _, _, refs = self.evidence(active, "index")
+        graph = self.update(active, "qa", {"accept_request": refs})
+        self.assertEqual("required_plan_projection_pending", full_qa_blocker(self.root, graph, graph["tasks"][2]))
+
+        def project(line):
+            index.write_text("# Project\n\n" + line + "\n")
+            return self.update(graph, "qa", {"record_qa_projection": {
+                "adapter": "project.yaml", "documents": [{"path": "docs/PROJECT.md",
+                    "reviewed": {"path": str(reviewed), "sha256": records.digest(reviewed.read_bytes())},
+                    "projected_sha256": records.digest(index.read_bytes())}]}})
+
+        for line in ("扩大权限", "- [other](plans/other.md)", "- [orders](plans/orders.md)\n未审内容"):
+            with self.assertRaisesRegex(ValueError, "verified plan"):
+                project(line)
+        result = project("- [orders](plans/orders.md)")
+        self.assertIsNone(full_qa_blocker(self.root, result, result["tasks"][2]))
+        self.assertEqual(sha, records.digest(plan.read_bytes()))
+        plan.write_text(accepted)
+        with self.assertRaisesRegex(ValueError, "verified plan"):
+            project("- [orders](plans/orders.md)")
+
     def test_pm_projection_replays_ordinary_receipt_and_rejects_contract_edits(self):
         self.check_plan_projection(staged=False, adopted=True)
 

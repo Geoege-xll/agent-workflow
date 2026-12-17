@@ -61,18 +61,36 @@ def _writer(snap, task, observation):
     return {**row, **_pending(task, observation(snap, task))}
 
 
-def batch_progress(root, snap, qa, *, pending):
+def batch_progress(root, snap, qa, *, pending, observation=None):
     """Writer 交接与恢复视图共享建议；既有验收必须按当前原件重验后才去重。"""
     progress = {}
-    if qa.get("qa_batch_receipts") and qa["state"] != "QA_PASSED":
-        progress["batch_reviews"] = [
-            {"writer_ids": receipt["checkpoint"]["writer_ids"], "handoff": receipt["handoff"],
-             "status": "passed" if batches.current(snap.source, qa, receipt, root=root,
-                                                   record_path=Path(snap.descriptor["path"])) else "recheck_required"}
-            for receipt in qa["qa_batch_receipts"]]
-    if pending and qa.get("state") in {"DECLARED", "READY"} and not qa.get("agent_retired"):
-        choices = batches.candidates(snap.source, qa, progress.get("batch_reviews", []), root=root)
-        if choices:
+    children = batches.reviewers(snap.source, qa)
+    if qa["state"] == "QA_PASSED":
+        return progress
+    reviews = []
+    for task in [qa, *children]:
+        item = {"task_id": task["id"], "agent_ref": task.get("agent_ref")}
+        # 一个独立节点只展示当前一轮。旧版综合节点可保留多个不同范围的签收记录。
+        history = task.get("qa_batch_receipts", [])
+        if task is not qa:
+            history = [] if task.get("qa_batch") else history[-1:]
+        for receipt in history:
+            valid = batches.current(snap.source, task, receipt, root=root, record_path=Path(snap.descriptor["path"]))
+            reviews.append({**item, "writer_ids": receipt["checkpoint"]["writer_ids"], "handoff": receipt["handoff"],
+                            "status": "passed" if valid else "recheck_required"})
+        if task.get("qa_batch"):
+            row = {**item, "state": task["state"], "writer_ids": task["qa_batch"]["writer_ids"],
+                   "status": "failed" if task["state"] == "FAILED" else "pending"}
+            if observation:
+                row.update(_pending(task, observation(snap, task)))
+            reviews.append(row)
+    if reviews:
+        progress["batch_reviews"] = reviews
+    if (qa["state"] in {"DECLARED", "READY", "FAILED"} or qa.get("qa_batch")) and not qa.get("withdrawal"):
+        choices = batches.candidates(snap.source, qa, reviews, root=root)
+        # 只剩一个可直接交综合验收的组时沿用原入口。已有组仍待核验、失败或过期时，
+        # 即使所有 Writer 均已就绪，也要让最后一个独立组立即可派。
+        if choices and (pending or len(choices) > 1 or any(row["status"] != "passed" for row in reviews)):
             progress["batch_candidates"] = choices
             progress["next_action"] = "provide_exact_batch_scope"
     return progress
@@ -89,7 +107,7 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
                and request_scopes(snap.source).get(request_id) != "prototype_only"]
     if not writers:
         return None
-    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa"]
+    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa" and "qa_batch_parent" not in task]
     selected = len(reviewers) == 1 and foundation.is_full_reviewer(reviewers[0][1])
     kind = "request"
     if selected:
@@ -120,14 +138,22 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
         return {**result, **_step("unresolved", "verify_registered_scope", "registered_scope")}
     if not selected:
         return {**result, **_step("reviewer_required", "verify_registered_scope", "unique_request_qa")}
-    result.update(batch_progress(root, snap, qa, pending=bool(pending)))
+    result.update(batch_progress(root, snap, qa, pending=bool(pending), observation=observation))
     row = observation(snap, qa)
     if qa["state"] == "QA_PASSED":
         # accepted 只来自批次读取器重验当前请求的独立回执。历史状态、PM 测试、
         # 独立阶段通过以及同一图里其他请求的凭证都不能作为当前请求的终态。
         if row["phase"] == "accepted" and not pending:
+            from lib.harness.dispatch.document_projection import pending as pending_documents
+            missing = pending_documents(root, snap.source, qa)
+            if missing:
+                return {**result, **_step("documents_pending", "record_qa_projection", "qa_projection"),
+                        "pending_documents": sorted(missing), "evidence": row["evidence"]}
             return {**result, **_step("qa_passed", "inspect_acceptance"), "evidence": row["evidence"]}
         return {**result, **_step("qa_receipt_invalid", "verify_settlement", "current_request_qa_receipt")}
+    if result.get("batch_candidates"):
+        phase = "writers_pending" if pending else "batch_ready"
+        return {**result, **_step(phase, result["next_action"], "qa_scope_ref", *(["writer_verification"] if pending else []))}
     if qa["state"] == "FAILED":
         return {**result, **_step("qa_failed", "inspect_original_reviewer", "rework_and_rereview")}
     if qa.get("withdrawal") or qa.get("agent_retired") or qa["state"] in {"BLOCKED", "WITHDRAWN"}:
@@ -135,9 +161,10 @@ def project(root: Path, request_id: str, rows, observation, *, uncertain: bool) 
     if row.get("active"):
         return {**result, **_pending(qa, row)}
     if pending:
-        if result.get("batch_candidates"):
-            return {**result, **_step("writers_pending", result["next_action"], "qa_scope_ref", "writer_verification")}
         return {**result, **_step("writers_pending", "inspect_pending_writers", "writer_verification")}
+    if any(review["status"] != "passed" and review["task_id"] != qa["id"]
+           for review in result.get("batch_reviews", [])):
+        return {**result, **_step("qa_blocked", "inspect_original_reviewer", "current_batch_reviews")}
     ready = cli._execute("qa-ready", {**snap.source, "request_id": request_id}, root=root,
                          record_path=Path(snap.descriptor["path"]))
     if not ready["qa_ready"]:
@@ -161,6 +188,8 @@ def needs_reminder(checkpoint: dict) -> bool:
 
 
 _BLOCKERS = {
+    "documents_pending": ("独立 QA 已通过，请核验并登记尚未回填的原文档。",
+                          "Independent QA passed. Verify and record the pending document updates."),
     "writers_pending": ("实施交付尚未核实，独立 QA 暂时无法完成。",
                         "Independent QA is waiting for verified implementation results."),
     "binding_pending": ("审核人尚未完成绑定，独立 QA 暂时无法开始。",
@@ -182,6 +211,24 @@ _BLOCKERS = {
 
 def _digest(value):
     return records.digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+def claude_pending(checkpoint):
+    """仅在原领取仍待首绑时静默。其他批次的可派范围、待核实结果和异常仍须提醒。"""
+    if not needs_reminder(checkpoint):
+        return False
+    reviews = [row for row in checkpoint.get("batch_reviews", []) if row["status"] != "passed"]
+    if checkpoint.get("batch_candidates") or any(
+            row["status"] != "pending" or row.get("phase") != "binding_pending" for row in reviews):
+        return True
+    writers = checkpoint["writers"]
+    if checkpoint["phase"] == "binding_pending":
+        return any(row["phase"] not in {"binding_pending", "build_verified"} for row in writers)
+    if checkpoint["phase"] == "qa_blocked" and checkpoint.get("missing") == ["current_batch_reviews"]:
+        return not reviews or any(row["phase"] != "build_verified" for row in writers)
+    if checkpoint["phase"] in {"writers_pending", "reviewer_required"} and writers:
+        return not all(row["phase"] == "binding_pending" for row in writers)
+    return True
 
 
 def codex_pending(checkpoint):

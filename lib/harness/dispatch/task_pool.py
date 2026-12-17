@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import stat
 import time
 
@@ -25,6 +24,7 @@ from lib.harness.dispatch.admission import select_candidates
 from lib.harness.dispatch.pool_index import (
     MAX_RECORDS, MissingPoolIndex, SharedRequestScratch, _required_index, batch_report_storage, checked_text,
     execution_directory_registered,
+    publication_index,
     index_scope as _index_scope, inventories as _inventories,
     locked_cleanup_inventory as _cleanup_inventory, locked_index as _index,
     registered_inventory as _registered_inventory, registered_name as _registered_name, registered_record_paths,
@@ -54,7 +54,7 @@ from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import read_file
 from lib.harness.task_graph.fields import paths_overlap
 from lib.harness.task_graph.request_scope import check_record_scopes, request_scopes
-from lib.harness.task_graph.model import TaskGraphError, delivery_complete
+from lib.harness.task_graph.model import VALID_TASK_TYPES, TaskGraphError, delivery_complete
 
 
 def preserve_receipts(root: Path, original: Path, after: dict, before: dict | None = None) -> None:
@@ -71,10 +71,7 @@ def published_record_path(path: Path, *, root: Path | None) -> Path:
         raise TaskGraphError("publish the registered original using its logical record locator")
     stored = record_storage(path, root=root)
     if stored == path and root is not None and _temporary_original(root, path):
-        for index in _inventories(root):
-            name = _registered_name(index["records"], str(path))
-            if name is not None:
-                _verify_persisted_entry(root, name, index["records"][name])
+        publication_index(root, path, ())
     return stored
 
 
@@ -93,13 +90,14 @@ def _read_prebind_pin(pin, path):
 
 
 def write_observation_receipt(root: Path, pm_id: str, request_id: str, destination: str,
-                              body: bytes, *, handoff: HandoffPolicy) -> None:
+                              body: bytes, *, handoff: HandoffPolicy, lock_deadline: float | None = None) -> None:
     """仅为当前 PM 独占登记的请求写入新的观察回执。归属或定位不明确时拒绝发布。"""
     root = dispatch._project_directory(str(root))
     # 沿用登记与归档的锁顺序，把同项目各 PM 的归属核对和回执发布放在同一屏障内。
     # 只依赖已校验索引中的成员，原件缺失时仍可在同一请求槽保全完整诊断。
-    with (_index(root, pm_id, create=False) as (index, current),
-          directory_lock(root, "project-task-pool-inventory")):
+    # 验证完成后只在发布前等待。两把锁共用调用方的截止时刻，不重跑验证或重放写入。
+    with (_index(root, pm_id, create=False, lock_deadline=lock_deadline) as (index, current),
+          directory_lock(root, "project-task-pool-inventory", deadline=lock_deadline)):
         if not any(member["request"] == request_id for entry in current["records"].values()
                    for member in entry["members"].values()):
             raise TaskGraphError("observation receipt requires a request registered in this project and PM pool")
@@ -108,10 +106,10 @@ def write_observation_receipt(root: Path, pm_id: str, request_id: str, destinati
         pin = None
         if re.fullmatch(r"xyh_[0-9a-f]{32}-pre-bind\.json", path.name):
             from lib.harness.dispatch.host_events import _dispatch_marker
-            # view 也通过本入口写正式回执。只有原领取对应的未绑定 Writer 包可标为临时。
+            # view 也通过本入口写正式回执。只有原领取对应的未绑定任务包可标为临时。
             pack = records.decode(body)
             task = pack.get("task") if isinstance(pack, dict) else None
-            if (isinstance(task, dict) and task.get("task_type") == "writer"
+            if (isinstance(task, dict) and task.get("task_type") in VALID_TASK_TYPES
                     and task.get("request_id") == request_id and not task.get("agent_ref")):
                 for entry in current["records"].values():
                     claim = entry.get("claims", {}).get(task["id"])
@@ -353,11 +351,16 @@ def _foreign_conflicts(root, pm_key, task, snap):
     resource_ledger.check(root, pm_key, task, snap)
 
 
-def _bounded_projection(root, data, snapshots, errors, capacity, *, executions=None):
+def _bounded_projection(root, data, snapshots, errors, capacity, *, executions=None, target=None):
     """在已验证快照之外，只为坏原件增加保守占用，不产生新候选。"""
     from lib.harness.dispatch.admission import RecordView
 
     if not errors:
+        if target is not None:
+            _, checked, _ = dispatch._load(_manifest(root, snapshots, capacity))
+            result = select_candidates(checked, capacity, executions=executions, target=target)
+            dispatch._recheck(checked)
+            return result
         return (dispatch.admission("view", _manifest(root, snapshots, capacity), executions=executions)
                 if snapshots else select_candidates((), capacity))
     if snapshots:
@@ -390,7 +393,7 @@ def _bounded_projection(root, data, snapshots, errors, capacity, *, executions=N
                                    external_paths=tuple(row["external_paths"]),
                                    external_semantic_locks=tuple(row["external_locks"])))
     try:
-        result = select_candidates((*checked, *reserves), capacity, executions=executions)
+        result = select_candidates((*checked, *reserves), capacity, executions=executions, target=target)
     except TaskGraphError:
         return None
     unknown_records = {item.path for item in reserves}
@@ -463,6 +466,9 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
             intake = _intake_row(host, message, "register", intake_target, expected,
                                  intake_task.get("task_revision"))
         previous = entries.get(path)
+        # 只读批次从本 PM 的已登记图派生；初始登记不能自报额外 QA。
+        if not previous and any("qa_batch_parent" in task for task in snap.tasks):
+            raise TaskGraphError("independent batches require the original registered request Reviewer")
         if previous is not None:
             _check_binding(previous, snap, extend=True)
         elif len(entries) >= MAX_RECORDS:
@@ -475,7 +481,7 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
             if records.digest(records.read_record(original, root=root)) != expected:
                 raise TaskGraphError("record fingerprint changed during registration")
             require_registration_source(root, original)
-            document_policy.register(root, data, path, entry, previous, snap)
+            documents = document_policy.register(root, data, path, entry, previous, snap)
             durable_directories = set()
             if _temporary_original(root, original):
                 solutions.preserve_memberships(root, original, snap.tasks)
@@ -495,6 +501,7 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
                         _append_intake(data, intake_key, intake)
                     resource_ledger.register(root, data["pm"], snap, entry["footprint"]["settled"],
                                              index=file, data=data, write=lambda: _save(file, data),
+                                             documents=documents,
                                              intake=(intake_key, intake) if intake is not None else None)
         result = {"status": "registered", "record": path, "sha256": expected, "task_count": len(snap.tasks)}
         if intake is not None:
@@ -504,11 +511,32 @@ def register(root: Path, pm_id: str, path: str, expected: str, title: str | None
         return result
 
 
+def register_batch_reviewer(root, data, target, expected):
+    """原 PM 已持池锁，仅追加刚由同一次冻结创建的只读节点。中断后可凭原 SHA 重新登记。"""
+    path = target["record"]
+    file = _project_pool(root) / data["pm"] / "index.json"
+    with directory_lock(root, "project-task-pool-inventory"):
+        snap = _snapshot(root, path, expected, validate_ready=False)
+        previous = data["records"][path]
+        _check_binding(previous, snap, extend=True)
+        if (snap.binding["members"].keys() - previous["members"].keys() != {target["task_id"]}
+                or not _selected_task(snap, target).get("qa_batch_parent")):
+            raise TaskGraphError("registration requires one new independent batch Reviewer")
+        entry = {**previous, **snap.binding, "footprint": occupancy_footprint(snap)}
+        with solutions._locked_directories(_record_directories(root, (Path(path),))):
+            if records.digest(records.read_record(Path(path), root=root)) != expected:
+                raise TaskGraphError("original changed during batch registration")
+            data["records"][path] = entry
+            resource_ledger.register(root, data["pm"], snap, False, index=file, data=data,
+                                     write=lambda: _save(file, data))
+
+
 def _terminal(task: dict) -> bool:
+    from lib.harness.qa.batches import completed
     # FAILED 是失败事实；仍有活跃工作/待停请求时绝不能解除登记。旧 Writer 的 QA
     # 是已移交，显式 QA 的 QA 却仍在审查，二者沿用原图 active 判定。
     return (not active(task) and (task["state"] in {"FAILED", "WITHDRAWN"}
-            or delivery_complete(task["task_type"], task["state"])
+            or completed(task) or delivery_complete(task["task_type"], task["state"])
             or task["task_type"] == "writer" and task["state"] == "QA"))
 
 
@@ -554,6 +582,7 @@ def _archive_peers(root: Path, entries: dict, target: Snapshot) -> list[Snapshot
 
 
 def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
+    from lib.harness.dispatch.document_projection import required_paths
     from lib.harness.settlement.closeout import full_qa_blocker
     with _index(root, pm_id, create=False) as (file, data), directory_lock(root, "project-task-pool-inventory"):
         path = _required_name(data["records"], path)
@@ -570,7 +599,8 @@ def archive(root: Path, pm_id: str, path: str, expected: str) -> dict:
         # 只限制本次要解除登记的请求。失败、撤回或未选投影的记录沿用原归档条件。
         for item in checked:
             for task in item.tasks:
-                if task["request_id"] in requests and task["state"] == "QA_PASSED" and task.get("qa_projection_baselines"):
+                if (task["request_id"] in requests and task["state"] == "QA_PASSED"
+                        and (task.get("qa_projection_baselines") or required_paths(root, item.source, task))):
                     reason = full_qa_blocker(root, item.source, task, record_path=Path(item.descriptor["path"]))
                     if reason:
                         raise TaskGraphError(reason)
@@ -704,7 +734,7 @@ def _historical_supplement_snapshots(root, qa, locator, entries,
     # 从已校验的登记成员确认唯一 Reviewer。只有原生交接包指定的补充原件
     # 可以使用旧规则；同请求其他记录不进入本次证据复核。
     reviewers = {(path, task_id) for path, entry in entries.items() for task_id, member in entry["members"].items()
-                 if member["request"] == qa["request_id"] and member["type"] == "qa"}
+                 if member["request"] == qa["request_id"] and member["type"] == "qa" and "qa_batch_parent" not in member}
     if reviewers != {(original, qa["id"])}:
         raise TaskGraphError("supplemental Writers require the one registered original Reviewer")
     digests = {original: authority.original_sha256}
@@ -764,7 +794,7 @@ def registered_qa_supplements(root, qa, changed_paths, *, record_path=None, revi
             raise TaskGraphError("historical supplemental Writers require the original registered PM pool")
         snapshots = _historical_supplement_snapshots(root, qa, locator, entries, historical)
     reviewers = [(snap, task) for snap in snapshots for task in snap.tasks
-                 if task["request_id"] == request and task["task_type"] == "qa"]
+                 if task["request_id"] == request and task["task_type"] == "qa" and "qa_batch_parent" not in task]
     if len(reviewers) != 1:
         raise TaskGraphError("supplemental Writers require the one registered original Reviewer")
     original, reviewer = reviewers[0]
@@ -854,7 +884,7 @@ def _batch_outcomes(root, rows, request_id, *, historical=None):
                and request_scopes(snap.source).get(request_id) != "prototype_only" for snap, task in rows)
     qa_required = full or any(task.get("handoff_assessment", {}).get("independent_qa") == "required"
                               for _, task in rows)
-    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa"]
+    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa" and "qa_batch_parent" not in task]
     qa_acceptance = None
     if len(reviewers) == 1:
         snap, qa = reviewers[0]
@@ -1138,6 +1168,7 @@ def _resume_active(root, pm_id, index_file, entry, task, row):
                 step.update(claim_sha256=claim["previous_sha256"], recovery_entry="settle-undelivered",
                             recovery_requires=["original_pm", "latest_followup_completed", "list_agents", "impact_review"])
         elif delivery == "read":
+            step["lost_output_action"] = "task-refresh --recover-read" if host == "codex" else "task-read --recover-read"
             evidence = {"writer": "writer_verification", "qa": "qa_handoff"}.get(kind, "native_result")
             step.update(phase="working", missing=[evidence])
             if kind == "writer" and host == "codex" and task.get("native_creation_host") == host:
@@ -1350,7 +1381,7 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
                     return
                 absent = not members and not declared and report_snapshot is not None and not report_snapshot[2]
                 rows = request_tasks(snapshots, request_id)
-                # 仅只读恢复可以解释已退役验收。汇报发布、准入、清理和 QA 重放仍验证实时范围。
+                # 这里只读解释已退役验收。汇报发布、准入、本请求清理和 QA 重放仍验证实时范围。
                 history = (acceptance_snapshot.settled(root, pm_id, index_file, rows)
                            if not reported_errors and not scope_errors else None)
                 if history:
@@ -1445,6 +1476,27 @@ def _resume_steps(result, root, pm_id, executions, *, native, concise):
                         writer.pop(field, None)
 
 
+def _peer_discovery(root, pm_id, installed):
+    from lib.harness.dispatch import harness_cli
+    from lib.hosts.factory import packaged_host
+
+    if installed not in NATIVE_CREATION_HOSTS or packaged_host() != installed:
+        return False
+    if os.environ.get("CODEX_THREAD_ID" if installed == "codex" else "CLAUDE_CODE_SESSION_ID"):
+        harness_cli._identity(installed, pm_id)
+        return True
+    if installed == "claude":
+        # Claude 工具可能缺少会话环境；只有该物理项目的原 SessionStart 定位记录可以补足。
+        from plugins.source_pack import session_data
+        try:
+            session_data(Path(__file__).resolve().parents[3], installed, pm_id, root, publish=False)
+            harness_cli._identity(installed, pm_id)
+            return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, installed=None, stop_answer=None,
                  concise=False):
     from lib.harness.settlement.closeout import closeout_host
@@ -1460,6 +1512,9 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
         header["display"] = "concise"
     result = {"in_flight": [], "accepted": [], "pending_reporting": [], "confirmed_reports": [], "blockers": [],
               "intake": [], "qa_checkpoints": []}
+    discover = request_id is None and stop_answer is None and _peer_discovery(root, pm_id, installed)
+    if request_id is None and stop_answer is None and installed in NATIVE_CREATION_HOSTS:
+        result["scope"] = "current_pm"
     pm_key = records.digest(pm_id.encode("utf-8"))
     scope = _index_scope(root, pm_key)
     originals = {}
@@ -1514,6 +1569,9 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
     for blocker in result["blockers"]:
         blocker.setdefault("phase", "blocked")
         blocker.setdefault("missing", [blocker["reason"]])
+    if discover:
+        from lib.harness.dispatch import pool_index
+        result["other_pms"] = pool_index.peer_summary(root, pm_key)
     fingerprint = records.digest(json.dumps(["task-pool-resume-view", scope, header, originals, result],
                                             sort_keys=True, separators=(",", ":")).encode("ascii"))
     if known_fingerprint == fingerprint:
@@ -1521,7 +1579,7 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
     return {**header, "status": "observed", "observation_sha256": fingerprint, **result}
 
 
-def qa_reminder(root: Path, pm_id: str, *, codex_stop=None) -> str:
+def qa_reminder(root: Path, pm_id: str, *, codex_stop=None, entry: Path | None = None) -> str:
     """返回本 PM 的 Full 核对指引。仅 Codex 主会话 Stop 可记录当前阻断已说明。"""
     from lib.harness.dispatch import qa_checkpoint
 
@@ -1542,33 +1600,38 @@ def qa_reminder(root: Path, pm_id: str, *, codex_stop=None) -> str:
             break
     if codex_stop is not None and codex_stop["stop_hook_active"]:
         return ""
-    pending = qa_checkpoint.codex_pending if pm_id.startswith("codex:") else qa_checkpoint.needs_reminder
+    pending = {"codex": qa_checkpoint.codex_pending, "claude": qa_checkpoint.claude_pending}.get(
+        pm_id.partition(":")[0], qa_checkpoint.needs_reminder)
     requests = [item["request_id"] for item in view["qa_checkpoints"] if pending(item)]
     if not requests:
         if incomplete:
             raise OSError("Stop could not verify the current QA scope")
         return ""
+    # 沿用 SessionStart 已核验的包、项目和 PM。仅单个短名称可进入提示，
+    # 否则核查当前 PM 的完整视图，避免任意请求文本成为命令或提示指令。
+    arguments = ["resume-view"]
+    if not incomplete and len(requests) == 1 and qa_checkpoint.request_name(requests[0]):
+        arguments.extend(["--request-id", requests[0]])
+    command = " ".join(arguments)
     if pm_id.startswith("codex:"):
-        # 沿用 SessionStart 已核验的包、项目和 PM。任意请求名不直接拼进 Hook 指令。
-        command = "resume-view"
-        if not incomplete and len(requests) == 1 and qa_checkpoint.request_name(requests[0]):
-            command += " --request-id " + requests[0]
         return (f"Use SessionStart’s `{command}`. Follow qa_checkpoints.next_action within approval. "
                 "Respect pauses and withdrawals. If blocked, include the current blocker_report or "
                 "blocker_report_en on its own line. Independent QA is still required.")
-    plugin = Path(__file__).resolve().parents[3]
-    command = ["bash", str(plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-               str(plugin / "plugins/source_pack.py"), "helper", "--project", str(root),
-               "lib/task_pool_cli.py", "resume-view", "--root", str(root), "--pm-id", pm_id]
-    if not incomplete and len(requests) == 1:
-        command.extend(["--request-id", requests[0]])
-    return (f"Check pending Full work with `{shlex.join(command)}`. Read qa_checkpoints and the exact original "
+    if entry is not None:
+        # 实装 Hook 显式传入原固定入口。源码直接检查只提示动作，不猜测安装位置。
+        from lib.harness.dispatch.harness_cli import session_command
+        # 原项目是身份断言。工具在子目录中执行且缺失 CLAUDE_PROJECT_DIR 时，
+        # 应提示回到启动目录，不能悄悄读成子目录的空池。
+        command = session_command(entry, "claude", pm_id, "--project", str(root), *arguments)
+    return (f"From the original SessionStart project root, check pending Full work with `{command}`. "
+            "Do not delegate this check to another agent. If you lack permission or tools, report the blocker directly. "
+            "Read qa_checkpoints and the exact original "
             "Writer and Reviewer identities. Verify native results before recording any handoff. Only the current "
             "independent request QA receipt proves acceptance. Stop supplies no evidence or dispatch authority. "
             "Respect pauses and withdrawals. Keep unresolved occupancy and report a blocker without repeated retries.")
 
 
-def claude_qa_reminder(event, *, project_dir=None) -> str:
+def claude_qa_reminder(event, *, project_dir=None, entry: Path | None = None) -> str:
     """仅在 Claude 父会话的首次空闲 Stop 提示验收，保留后台结果独立的接收和去重。"""
     from lib.harness.settlement.closeout import claude_hook_projection
 
@@ -1588,7 +1651,7 @@ def claude_qa_reminder(event, *, project_dir=None) -> str:
         if not any(member["level"] == "Full" and member["type"] == "writer"
                    for entry in data["records"].values() for member in entry["members"].values()):
             return ""
-    return qa_reminder(root, pm_id)
+    return qa_reminder(root, pm_id, entry=entry)
 
 
 def advance_batch_report(root: Path, pm_id: str, request_id: str, *, report_id: str | None = None,
@@ -2640,44 +2703,56 @@ def _completed_child(index, data, owner, snap, task, receipt, observed):
             and proof["event_sha256"] == receipt["native_evidence"]["sha256"])
 
 
-def _parent_cache_shared(root, pm_id, data, request, completed):
-    """仅判断游标能否回收。退役不会释放线程容量，不能用 settled 位替代当前终态核验。"""
+def _verified_cursor_peers(root, pm_id, index, data, request, snapshots, completed):
+    """相邻请求均已核验时返回其任务，否则保留共享游标。退役不会释放线程容量，不能用 settled 位替代当前终态核验。"""
     from lib.harness.settlement import closeout as task_closeout
 
     entries = data["records"]
     if any(entry.get("preparations") for entry in entries.values()):
-        return True
+        return None
     siblings = {member["request"] for entry in entries.values() for member in entry["members"].values()}
-    identity = task_closeout.closeout_host(pm_id)
+    # 当前请求已锁定并核对含声明的全部 Full 原件。只补读尚未覆盖的相邻单包，
+    # 避免为每个历史请求重复校验整池，或把后续版本文档当作它的交付改动。
+    known = {snap.descriptor["path"] for snap in snapshots}
+    others, errors = _read_pool(root, {p: e for p, e in entries.items() if p not in known}, validate_ready=False)
+    if errors:
+        raise TaskGraphError(f"cannot verify parent cursor users: {errors}")
+    snapshots = [*snapshots, *others]
+    peers = []
     for other in sorted(siblings - {request}):
-        rows = task_closeout.request_tasks(_closeout_snapshots(root, data, other), other)
-        if task_closeout.cleanup_blocker(root, rows, identity, automatic=True, completed_turn=completed):
-            return True
+        if _request_scope_errors(root, entries, snapshots, other):
+            return None
+        rows = task_closeout.request_tasks(snapshots, other)
+        if task_closeout.parent_cursor_blocker(root, pm_id, index, rows, completed):
+            return None
+        # 核对历史登记及封存字节，不向相邻请求授予当前工作区的任何写权限。
+        for original in {snap.descriptor["path"] for snap, _ in rows}:
+            document_policy._baseline(root, data, original, entries[original], other)
         task_closeout.verify_preservation(rows, pm_id=pm_id)
-    return False
+        peers.extend(rows)
+    return peers
 
 
-def _temporary_candidates(root, pm_id, index, data, rows, handoff, locks, completed):
-    """只定位本次原领取实际派生的临时交接和同 PM 的可重建扫描进度。"""
-    from lib.harness.dispatch import host_events, native_evidence
-    from lib.hosts.handoff import validated_scratch_slot
+def _closeout_markers(root, pm_id, index, data, rows):
+    """临时交接与游标锚都按首次派发修订定位，后续修订不能另认领同名文件。"""
+    from lib.harness.dispatch import host_events
 
-    request = rows[0][1]["request_id"]
-    folder = handoff.current_base(root) / validated_scratch_slot(request)
-    owner = pm_id.partition(":")[2]
-    cache = index.parent / "codex-parent"
-    inspect_cache = (pm_id.startswith("codex:") and os.path.lexists(cache)
-                     and not _parent_cache_shared(root, pm_id, data, request, completed))
-    pool = locks.enter_context(_state_directory(index.parent, create=False))
-    pending = []
-    scan = None
     for snap, task in rows:
         claim = data["records"][snap.descriptor["path"]].get("claims", {}).get(task["id"])
         if not claim or not task.get("agent_ref"):
             continue
         preparation = read_writer_preparation(index, claim)
         initial = {**task, "task_revision": preparation["task_revision"]} if preparation else task
-        marker = host_events._dispatch_marker(root, pm_id, claim, initial)
+        yield host_events._dispatch_marker(root, pm_id, claim, initial)
+
+
+def _prebind_candidates(root, index, request, markers, handoff, locks):
+    from lib.hosts.handoff import validated_scratch_slot
+
+    folder = handoff.current_base(root) / validated_scratch_slot(request)
+    pool = locks.enter_context(_state_directory(index.parent, create=False))
+    pending = []
+    for marker in markers:
         pin = index.with_name(marker + "-pre-bind.json")
         if os.path.lexists(pin):
             stamp = records._scratch_metadata(pin.lstat())
@@ -2691,11 +2766,17 @@ def _temporary_candidates(root, pm_id, index, data, rows, handoff, locks, comple
                     raise TaskGraphError("pre-bind file changed or became a durable original")
                 pending.append((slot, path, tuple(saved["metadata"])))
             pending.append((pool, pin, stamp))
-        if not inspect_cache:
-            continue
-        if scan is None:
-            scan = locks.enter_context(_state_directory(cache, create=False))
-            locks.enter_context(directory_lock(cache, "codex-parent-scan", deadline=time.monotonic() + 2))
+    return pending
+
+
+def _cursor_candidates(root, owner, index, markers, locks):
+    from lib.harness.dispatch import native_evidence
+
+    cache = index.parent / "codex-parent"
+    scan = locks.enter_context(_state_directory(cache, create=False))
+    locks.enter_context(directory_lock(cache, "codex-parent-scan", deadline=time.monotonic() + 2))
+    pending = []
+    for marker in markers:
         anchor = native_evidence._read(native_evidence._binding_anchor(index, marker))
         if not anchor:
             continue
@@ -2745,7 +2826,8 @@ def _finish_temporary_state(root, pm_id, request, *, installed, handoff):
         except SharedRequestScratch:
             # 收尾已登记，跨 PM 同名槽没有可独占处置的内容。损坏或锁冲突仍走 deferred。
             return {"status": "skipped", "reason": "shared_request_scratch", "removed_files": 0}
-        rows = task_closeout.request_tasks(_closeout_snapshots(root, data, request), request)
+        snapshots = _closeout_snapshots(root, data, request)
+        rows = task_closeout.request_tasks(snapshots, request)
         observed = {}
 
         def completed(snap, task, receipt):
@@ -2754,29 +2836,49 @@ def _finish_temporary_state(root, pm_id, request, *, installed, handoff):
         blocker = task_closeout.cleanup_blocker(root, rows, identity, automatic=True, completed_turn=completed)
         if blocker:
             return {"status": "deferred", "reason": blocker}
-        pending = _temporary_candidates(root, pm_id, index, data, rows, handoff, locks, completed)
-        if pending:
+
+        def remove_group(pending):
+            nonlocal removed
+            if not pending:
+                return None
             # 既核对本请求验收链，也保留其他已登记原件中的显式引用及保全清单。
             names = {path.name.casefold() for _, path, _ in pending}
             for original, source in _cleanup_originals(registered):
                 for text in task_closeout._preserved_references(source, original):
                     if any(name in text.casefold() for name in names):
-                        return {"status": "deferred", "reason": "temporary_state_referenced"}
+                        return {"status": "deferred", "reason": "temporary_state_referenced", "removed_files": removed}
             for candidate in pending:
                 _check_temporary(candidate)
             task_closeout.verify_preservation(rows, pm_id=pm_id)
             for thread, (child, stamp) in observed.items():
                 if host_events._child_rollouts(thread) != [child] or records._scratch_metadata(child.lstat()) != stamp:
                     raise TaskGraphError("Codex child changed during closeout")
-        try:
             for candidate in pending:
                 directory, path, _ = candidate
                 _check_temporary(candidate)
                 os.unlink(path.name, dir_fd=directory)
                 removed += 1
                 os.fsync(directory)
+            return None
+
+        try:
+            # 两组各自完整预检。本请求交接副本不依赖相邻实例的终态、验收或游标，
+            # 但任何登记原件和保全清单都可能引用它们，故仍在原锁内逐组复核。
+            markers = tuple(_closeout_markers(root, pm_id, index, data, rows))
+            blocked = remove_group(_prebind_candidates(root, index, request, markers, handoff, locks))
+            if blocked:
+                return blocked
+            if identity[0] == "codex" and os.path.lexists(index.parent / "codex-parent"):
+                # 最后结算的请求可能没有自己的游标，或已经换到另一父段。
+                # 仅复用本次锁内逐一核验过的首次派发锚，绝不按目录通配清除。
+                peers = _verified_cursor_peers(root, pm_id, index, data, request, snapshots, completed)
+                if peers is not None:
+                    anchors = (*markers, *_closeout_markers(root, pm_id, index, data, peers))
+                    blocked = remove_group(_cursor_candidates(root, identity[1], index, anchors, locks))
+                    if blocked:
+                        return blocked
             result = _consume_claude_batches(root, pm_id, index, request, rows, identity)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             return {"status": "deferred", "reason": "temporary_state_unavailable",
                     "removed_files": removed, "error": str(exc)}
         if removed:
@@ -3046,7 +3148,7 @@ def preflight_qa_projection(root: Path, pm_id: str, target: dict, expected: str,
                 for index in _inventories(root)
                 for name, entry in index["records"].items()
                 for task_id, member in entry["members"].items()
-                if member["request"] == target["request_id"]
+                if member["request"] == target["request_id"] and "qa_batch_parent" not in member
             ]
             reviewers = [(name, task_id) for _, name, task_id, kind in members if kind == "qa"]
             if {pm for pm, *_ in members} != {owner} or reviewers != [(str(original), qa["id"])]:
@@ -3068,15 +3170,34 @@ def _selected_task(snapshot: Snapshot, target: dict) -> dict:
     raise TaskGraphError("target does not identify a registered task")
 
 
+def _registration_errors(root, unregistered):
+    for path, entry in unregistered.items():
+        if entry is None:
+            yield {"record": path, "title": None, "error": "missing registered original in current PM index"}
+            continue
+        reason = "missing project registration for indexed original"
+        try:
+            _verify_persisted_entry(root, path, entry)
+        except (ValueError, OSError) as invalid:
+            reason = str(invalid)
+        yield {"record": path, "title": entry["title"], "error": reason}
+
+
 def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacity: dict | None) -> dict:
-    observations = execution_slots.inspect_releases(root, pm_id)
-    with _index(root, pm_id, create=False, shared=True) as (index, data):
+    try:
+        observations = execution_slots.inspect_releases(root, pm_id)
+    except resource_ledger.MissingRegistration:
+        # 缺失登记时没有可信的归还观察。只读视图仍逐项列明，不能缩减未知占用。
+        observations = {}
+    unregistered = {}
+    with _index(root, pm_id, create=False, shared=True, unregistered=unregistered) as (index, data):
         entries = data["records"]
-        if path:
+        if path and path not in unregistered:
             path = _required_name(entries, path)
         # 带容量时即使筛了单条也对完整池计算。筛选只影响返回的任务行，不能从
         # 资源占用中漏掉另一个原图或同一请求的其他成员。
         snapshots, errors = _read_pool(root, entries, selected=path if capacity is None else None)
+        errors.extend(_registration_errors(root, unregistered))
         executions = execution_slots.project(index, data, snapshots, observations)
         words = query.casefold().split() if query else []
         rows = []
@@ -3107,7 +3228,9 @@ def view(root: Path, pm_id: str, *, path: str | None, query: str | None, capacit
             retained = _codex_retained_sources(index, entries, snapshots)
             result["codex_source_retention"] = {"status": "blocked" if errors or retained else "clear",
                                                "active_claims": retained}
-        if capacity is not None:
+        if capacity is not None and unregistered:
+            result["admission"] = None
+        elif capacity is not None:
             projection = _bounded_projection(root, {**data, "records": entries}, snapshots, errors, capacity, executions=executions)
             # 无法证明任何独立候选时保持原有阻断输出，诊断仍逐一列出坏原件。
             result["admission"] = (None if errors and projection is not None and not projection["candidates"]
@@ -3323,9 +3446,9 @@ def _host_claim_receipt(task, claim):
         return {name: value for name, value in claim.items() if name != "dispatch_marker"}
     if _writer_preparation_sha(claim) is None:
         return claim
-    if (task["task_type"] != "writer" or task.get("native_creation_host") not in {"codex", "claude"}
+    if (task.get("native_creation_host") not in {"codex", "claude"}
             or "antigravity_claim" in task):
-        raise TaskGraphError("Writer preparation marker requires its managed native Writer claim")
+        raise TaskGraphError("Agent preparation marker requires its managed native claim")
     # 宿主派发层只接收 AGY 标记。完整领取与证明另行逐字段核对。
     return {name: value for name, value in claim.items() if name != "dispatch_marker"}
 
@@ -3564,7 +3687,8 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
         if errors or prepare_only:
             if command == "release":
                 raise TaskGraphError(f"release requires the registered originals for this request: {errors}")
-            projection = _bounded_projection(root, {**data, "records": entries}, snapshots, errors, capacity, executions=executions)
+            projection = _bounded_projection(root, {**data, "records": entries}, snapshots, errors, capacity,
+                                             executions=executions, target=target)
             if command != "claim" or projection is None or target not in projection["candidates"]:
                 if not errors:
                     raise TaskGraphError("target is not an admitted spawn candidate")
@@ -3673,13 +3797,15 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             _foreign_conflicts(root, data["pm"], task, snap)
             execution_slots.recheck(executions, observations)
             if writer_launch is not None:
-                if (task["task_type"] != "writer" or task["role"] != writer_launch["role"]
+                if (task["role"] != writer_launch["role"]
                         or policy.native_creation_host != writer_launch["host"]):
-                    raise TaskGraphError("Writer preparation does not match the admitted original role")
+                    raise TaskGraphError("Agent preparation does not match the admitted original role")
                 # 先发布确切证明，再把其摘要写入同一个原领取回执。若丢失单独证明，
                 # 已发布的原领取仍能区分准备入口，不能退回旧分步规则。CAS 前中断也未授权创建。
                 proof = {"schema_version": 1, "claim": prepared, "task_revision": task.get("task_revision"),
                          "launch": writer_launch}
+                if task.get("qa_review_revision") is not None:
+                    proof["qa_review_revision"] = task["qa_review_revision"]
                 body = json.dumps(proof, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 proof_sha = records.digest(body)
                 _store_bytes(_writer_preparation_path(file, proof_sha), body)

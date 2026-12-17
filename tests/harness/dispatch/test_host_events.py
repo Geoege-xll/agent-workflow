@@ -344,13 +344,13 @@ class HostEventsTest(unittest.TestCase):
         current_conflict = self.call(fixture, ["host-event", "creation"], *new_flags, *refused_new, *release)
         self.assertEqual("native_creation_conflicts_with_binding", current_conflict["reason"])
 
-    def invalid_startup_fixture(self, *, stepwise=False, managed=False):
+    def invalid_startup_fixture(self, *, stepwise=False, managed=False, second=False):
         # run-verification 可从另一个已安装包启动。隔离夹具的项目、原角色和线程，
         # 避免把执行测试的外层插件当成样本里的原生来源。
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         os.environ.pop("CODEX_THREAD_ID", None)
-        fixture = self.unbound()
+        fixture = self.unbound(second=second)
         old = fixture.root.parent / "old-codex-package"
         script = 'import sys\nsys.exit("Codex managed role source is unavailable or does not match the original claim.")'
         template = 'native-agent-templates/codex/xy-backend.toml'
@@ -638,7 +638,7 @@ class HostEventsTest(unittest.TestCase):
         self.assertEqual(1, len(task_intent.startup_recovery_history(fixture.writer())))
 
     def test_invalid_startup_requires_three_original_proofs_and_cas_then_preserves_attempt(self):
-        fixture, claim, old, parent, parent_rows, child, child_rows, native_flags, flags, write_rows = self.invalid_startup_fixture()
+        fixture, claim, old, parent, parent_rows, child, child_rows, native_flags, flags, write_rows = self.invalid_startup_fixture(second=True)
         before, tool_child, original_parent = fixture.sha, child.read_bytes(), parent.read_bytes()
 
         def recover(expected=None):
@@ -647,7 +647,8 @@ class HostEventsTest(unittest.TestCase):
 
         # 原绑定入口必须继续拒绝先运行了工具的首轮；新恢复不能冒充普通未创建。
         denied_bind = self.call(fixture, ["host-event", "creation"], *flags, *native_flags)
-        self.assertIn("original Writer preparation source and role", denied_bind["reason"])
+        self.assertEqual("blocked", denied_bind["status"], denied_bind)
+        self.assertIn("original preparation source, revision and role", denied_bind["reason"])
         with task_pool._index(fixture.root, fixture.pm, create=False) as (index, _):
             persisted = {file: file.read_bytes() for file in index.parent.glob("*.json")}
         rejected = recover()
@@ -715,14 +716,17 @@ class HostEventsTest(unittest.TestCase):
         def race(path, body, expected, **kwargs):
             operation = (kwargs.get("task_update") or {}).get("tasks", {}).get("api", {})
             if path == fixture.original and "release_claim" in operation:
-                # 在独立证明已持久化、原件 CAS 尚未成功时模拟另一个合法整图版本。
-                fixture.original.write_bytes(fixture.original.read_bytes() + b"\n")
+                # 用同图另一任务的正式 CAS 同步推进原件和资源账本。裸写文件会让账本失配，
+                # 后续即便使用新 SHA，也无法验证并发核销及旧证明保全。
+                cli.publish_task_update(path, fixture.root, fixture.load(), records.read_record(path), expected,
+                    {"tasks": {"second": {"append": {"acceptance_evidence": ["Concurrent Writer evidence"]}}}})
             return publish(path, body, expected, **kwargs)
 
         old_expected = before
         with patch.object(records, "publish", side_effect=race):
             interrupted = recover()
         self.assertEqual("blocked", interrupted["status"], interrupted)
+        self.assertIn("record fingerprint changed", interrupted["reason"])
         self.assertNotEqual(old_expected, fixture.sha)
         self.assertEqual("RUNNING", fixture.writer()["state"])
         self.assertFalse(task_intent.startup_recovery_history(fixture.writer()))
@@ -742,8 +746,9 @@ class HostEventsTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.submit(direct_recover), pool.submit(direct_recover)
             done, concurrent = first.result(), second.result()
-        self.assertEqual(("released", "created_unbound_terminal", claim["prior_state"], fixture.sha),
-                         (done["status"], done["outcome"], fixture.writer()["state"], done["sha256"]), done)
+        self.assertEqual("released", done["status"], done)
+        self.assertEqual(("created_unbound_terminal", claim["prior_state"], fixture.sha),
+                         (done["outcome"], fixture.writer()["state"], done["sha256"]), done)
         self.assertEqual(done, concurrent)
         self.assertNotIn("agent_ref", fixture.writer())
         self.assertEqual(done, recover())
@@ -1787,7 +1792,8 @@ class HostEventsTest(unittest.TestCase):
         result["message"]["role"] = "user"
         del result["message"]["content"][0]["is_error"]
         # Claude Code 前台 Agent 的真实 completed 形态：返回 agentType，但不重复 description。
-        output = {"status": "completed", "agentId": fixture.agent, "agentType": role, "totalToolUseCount": 0}
+        output = {"status": "completed", "agentId": fixture.agent, "agentType": role, "totalToolUseCount": 0,
+                  "content": [{"type": "text", "text": "READY"}]}
         result["toolUseResult"] = output
 
         def write_rows(*rows):
@@ -1808,6 +1814,12 @@ class HostEventsTest(unittest.TestCase):
         }}
         # 所有负例均沿正式领取绑定入口检查，并在拒绝后核对原件摘要未改变。
         cases = (
+            ("premature tool", (call, returned(totalToolUseCount=1)), "blocked"),
+            ("boolean tool count", (call, returned(totalToolUseCount=False)), "blocked"),
+            ("missing tool count", (call, returned(totalToolUseCount=None)), "blocked"),
+            ("blocked response", (call, returned(content=[{"type": "text", "text": "Blocked"}])), "blocked"),
+            ("missing response", (call, returned(content=[])), "blocked"),
+            ("extra response", (call, returned(content=output["content"] * 2)), "blocked"),
             ("returned role differs", (call, returned(agentType="xy-workflow:xy-web")), "blocked"),
             ("returned role null", (call, returned(agentType=None)), "blocked"),
             ("returned marker differs", (call, returned(description="xyh_old_claim")), "blocked"),
@@ -1905,11 +1917,17 @@ class HostEventsTest(unittest.TestCase):
 
     def test_verified_writer_failure_preserves_capacity_and_cannot_be_advanced(self):
         fixture = self.fixture(writer_fixture.WriterQAHandoffTest)
-        fixture.start()
+        # 由同一个冻结命令实际产生成功和失败两份封存证据；仅改退出码会先被原日志校验拒绝。
+        trigger = fixture.scratch / "fail-build"
+        command = f"if test -f {shlex.quote(str(trigger))}; then echo failed; exit 7; fi; " + writer_fixture.BUILD["run"]
+        with patch.dict(writer_fixture.BUILD, run=command):
+            fixture.start()
+            trigger.touch()
+            failed_ref = fixture.make_verification("failed-verification.json")
+        failed = records.decode(Path(failed_ref["path"]).read_bytes())["checks"][0]
+        self.assertEqual(7, failed["exit_code"])
+        self.assertIn("run_evidence", failed)
         current = fixture.sha
-        evidence = json.loads(Path(fixture.verification["path"]).read_bytes())
-        evidence["checks"][0]["exit_code"] = 7
-        failed_ref = fixture.write("failed-verification.json", evidence)
         refs = {"verification": failed_ref}
         path = fixture.rollout(verification=failed_ref, completed=False)
         early = self.result(fixture, "writer", current, refs, "--codex-rollout", str(path))

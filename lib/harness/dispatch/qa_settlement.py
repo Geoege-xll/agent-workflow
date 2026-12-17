@@ -122,7 +122,7 @@ def _check_delivery(root, original, source, task, pack, handoff, proof, *, accep
     current, scope = _current_pack(root, original, source, task, accepted_files=accepted_files)
     if current != pack:
         raise TaskGraphError("QA task pack differs from the current bound Reviewer, review revision, approvals or scope")
-    if task.get("qa_batch") or task.get("qa_batch_receipts"):
+    if task.get("qa_batch") or task.get("qa_batch_receipts") or batches.reviewers(source, task):
         if handoff["review_method"]["scope_ref"] != task["qa_scope_ref"]:
             raise TaskGraphError("batch review differs from the complete PM-frozen scope")
     if task.get("task_revision") is not None and task.get("revision_ack", {}).get("delivery_source") != proof["task_pack"]["path"]:
@@ -133,7 +133,7 @@ def _check_delivery(root, original, source, task, pack, handoff, proof, *, accep
         raise TaskGraphError("QA settlement requires current applicable approvals")
     if foundation.is_full_reviewer(task):
         candidate = {**source, "request_id": task["request_id"]}
-        if not cli._execute("qa-ready", candidate, root=root)["qa_ready"]:
+        if not cli._execute("qa-ready", candidate, root=root, reviewer_id=task["id"])["qa_ready"]:
             raise TaskGraphError("current QA checkpoint requires its applicable approvals and Writer verification")
         if task["request_id"] in source.get("worktree_integrations", {}) and pack["qa_checkpoint"]["kind"] == "request":
             foundation._validate_integration(source, task, handoff, root=root)
@@ -147,8 +147,13 @@ def verify_batch_publication(root, original, previous, prior, task, after_sha):
     before = prior.get("qa_batch_receipts", [])
     after = task.get("qa_batch_receipts", [])
     if before == after:
-        if before and task.get("request_receipt") and not prior.get("request_receipt"):
-            pm = before[-1]["identity"]["pm_id"]
+        if task.get("request_receipt") and not prior.get("request_receipt"):
+            children = batches.reviewers(previous, prior)
+            history = before or (children[0].get("qa_batch_receipts") if children else None)
+            if not history:
+                raise TaskGraphError("request requires its independent batch receipts before acceptance")
+            pm = history[-1]["identity"]["pm_id"]
+            batches.require_current(previous, prior, root, original, pm)
             verify_batch_writers(root, original, pm, prior, prior["qa_scope_ref"],
                                  foundation.request_writers(previous, prior))
         return
@@ -467,8 +472,9 @@ def preserve_full_failures(root, original, before, after):
     proof = entry["proof"]
     pack, handoff = _evidence(proof, root, original)
     scope = _check_delivery(root, original, before, old, pack, handoff, proof)
-    if old.get("qa_batch") or old.get("qa_batch_receipts"):
+    if old.get("qa_batch") or old.get("qa_batch_receipts") or batches.reviewers(before, old):
         from lib.harness.dispatch.writer_to_qa import verify_batch_writers
+        batches.require_current(before, old, root, original, pm_id)
         verify_batch_writers(root, original, pm_id, old, old["qa_scope_ref"], batches.reviewed_writers(before, old))
     pack_fingerprint = foundation._json_digest(pack)
     if (handoff["audit_result"] != "FAIL" or new["state"] != "FAILED" or new.get("qa_result_scope") != scope
@@ -480,6 +486,52 @@ def preserve_full_failures(root, original, before, after):
         path = evidence_path(ref)
         if task_pool._temporary_original(root, path):
             task_pool.preserve_original(root, path, ref["sha256"])
+
+
+def _reworked_writers(writers, failure):
+    ref = failure["proof"]["handoff"]
+    prefix = f"QA rework evidence: {ref['path']}@{ref['sha256']} "
+    for writer in writers:
+        # 若子批复验再次退回同一作者，当前修订来源已经变成子批 FAIL。
+        # 原父批返工必须仍能追溯到同一实例已交付的历史修订，不能只凭修订号推断。
+        if (writer.get("revision_result") and
+                (writer["revision_source"].startswith(prefix) or any(
+                    row.get("result") and row["source"].startswith(prefix)
+                    for row in writer.get("revision_history", [])))):
+            yield writer
+
+
+def has_reworked_writer(source, qa):
+    """仅供候选提示，不能替代冻结时的原生身份、私有封存和文件验证。"""
+    writers = batches.reviewed_writers(source, qa)
+    return any(row["identity"]["task_id"] == qa["id"]
+               and row["identity"][FAIL_PACK_FINGERPRINT] == qa.get("qa_failed_pack_fingerprint")
+               and any(_reworked_writers(writers, row)) for row in _failure_receipts(source).values())
+
+
+def require_review_rework(root, pm_id, target, source, qa, writers):
+    """重新冻结综合或降级审查前，核对原生 FAIL 和该轮实际返工的原作者。"""
+    if (qa["state"] != "FAILED" or not qa.get("agent_ref") or not qa.get("claim_basis_sha256")
+            or qa.get("agent_retired") or qa.get("withdrawal") or not qa.get("qa_failed_pack_fingerprint")):
+        raise TaskGraphError("changed review requires the original bound failed Reviewer")
+    identity = _identity(root, pm_id, target, qa, _review_stage(qa))
+    # Writer 返工和子批签回均会递增综合审查轮次。按原领取、失败包摘要和受审指纹
+    # 找回对应的历史轮次，不能以当前轮次查旧回执，也不能仅凭 FAILED 状态换包。
+    failures = [row for row in _failure_deliveries(source, identity, qa.get("qa_result_scope"))
+                if row["identity"][FAIL_PACK_FINGERPRINT] == qa["qa_failed_pack_fingerprint"]]
+    if len(failures) != 1:
+        raise TaskGraphError("changed review requires a unique native FAIL for this Reviewer")
+    failure, = failures
+    index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
+    seal = _read_seal(index, failure["identity"])
+    if seal["verdict"] != "FAIL" or seal["full_fail_receipt"] != failure or seal["proof"] != failure["proof"]:
+        raise TaskGraphError("changed review requires the original native FAIL seal")
+    pack, report = _evidence(failure["proof"], root, Path(target["record"]))
+    if report["audit_result"] != "FAIL" or foundation._json_digest(pack) != qa["qa_failed_pack_fingerprint"]:
+        raise TaskGraphError("changed review differs from the original failed pack")
+    authors = {row["writer_id"]: row["agent_ref"] for row in pack["acceptance_targets"]}
+    if not any(writer["agent_ref"] == authors.get(writer["id"]) for writer in _reworked_writers(writers, failure)):
+        raise TaskGraphError("changed review requires verified Writer rework for this native FAIL")
 
 
 def verify_outcome_failure(source, qa, operation, root, original):
@@ -617,7 +669,8 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                 except DeliveryError as exc:
                     # 原 PM 在签收后遇到相同输入或原件问题时，沿用签收的脱敏恢复建议。
                     return {**result, **exc.diagnostic()}
-                if delivered is None and host in {"codex", "claude"} and (stage == "batch" or task.get("qa_batch_receipts")):
+                if delivered is None and host in {"codex", "claude"} and (
+                        stage == "batch" or task.get("qa_batch_receipts") or batches.reviewers(snap.source, task)):
                     raise TaskGraphError("batch review requires the original Reviewer's signed delivery")
                 if delivered is not None:
                     if task_pack is not None and task_pack != delivered:
@@ -626,6 +679,7 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                 if any(reference is None for reference in supplied.values()):
                     raise NativeResultPending("await the current QA task pack and formal handoff byte references")
                 pack, receipt = _evidence(supplied, root, original)
+                batches.require_current(snap.source, task, root, original, pm_id)
                 accepted_files = {}
                 scope = _check_delivery(root, original, snap.source, task, pack, receipt, supplied,
                                         accepted_files=accepted_files)

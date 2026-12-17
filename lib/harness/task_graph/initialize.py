@@ -33,6 +33,7 @@ STANDARDS_FIELDS = {
     "leaves", "protected_paths",
 }
 TASK_FIELDS = {
+    "controlled_document_projection",
     "workflow_level", "module", "agent_alias", "instance_policy", "context_policy",
     "id", "task_type", "role", "surface_kind", "design_mode", "goal", "depends_on",
     "blocks", "gates", "owned_paths", "semantic_locks", "input_contracts",
@@ -311,6 +312,8 @@ def initialize(decisions: Any, root: Path, output: Path,
             _verification(task.get("verification_commands"), f"{label}.verification_commands")
             from lib.harness.qa.acceptance import check_plan
             check_plan(task)
+            from lib.harness.dispatch.document_projection import paths
+            paths(root, adapter, task.get("controlled_document_projection"))
         task.update(request_id=request_id, state="DECLARED")
         bind_decisions(task)
         for field in ("depends_on", "blocks", "semantic_locks"):

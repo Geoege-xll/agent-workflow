@@ -147,6 +147,7 @@ def prepare_preview(graph, correction, root):
 def correct_plan(graph, correction):
     """只修改 update 私有副本。外层复用完整图、QA 范围失效处理及原记录 CAS。"""
     from lib.harness.task_graph.initialize import TASK_FIELDS
+    from lib.harness.dispatch.document_projection import assess
 
     request, source, original, additions, changes = _correction_inputs(graph, correction)
     if additions:
@@ -165,6 +166,7 @@ def correct_plan(graph, correction):
             raise TaskGraphError("add_writers requires fresh DECLARED Writer contracts in the named request")
         task = copy.deepcopy(item)
         _ids(task.get("owned_paths"), "new Writer owned_paths")
+        assess(task, task)
         validate_new_alias(task)
         validate_writer_handoff(task)
         task["input_contracts"].append(f"Basis for the task split: {source}")
@@ -186,6 +188,8 @@ def correct_plan(graph, correction):
             if not paths or any(not any(PurePosixPath(path).is_relative_to(parent)
                                         for parent in task["owned_paths"]) for path in paths):
                 raise TaskGraphError("replan can only narrow an existing Writer's ownership")
+        if fields.keys() - {"depends_on"}:
+            assess(task, fields)
         task.update(copy.deepcopy(fields))
         validate_writer_handoff(task)
         record_revision(task, source)

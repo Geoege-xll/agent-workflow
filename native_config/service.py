@@ -178,6 +178,28 @@ class ModelService:
                                              "read_only_reason": enabled["read_only_reason"] or issue["message"]}
         return result
 
+    def management(self, action, host, scope, project=None, *, confirm=None):
+        """Only the launcher supplies the package. Clients cannot select a pool or PM."""
+        host_name(host)
+        if host not in ("codex", "claude") or scope not in ("global", "project"):
+            raise ConfigError("不支持的宿主或范围")
+        if (scope == "project") != (project is not None):
+            raise ConfigError("当前项目与范围不匹配")
+        root = absolute_path(project) if project is not None else None
+        if root is not None:
+            storage.project_identity(root)
+        if action == "task_view":
+            from .task_view import task_view
+            return task_view(host, root, self.preparation_source)
+        from .version_view import version_view, version_rollback
+        if action == "version_view":
+            return version_view(host, root, self.preparation_source)
+        if action != "version_rollback" or (confirm is not None and
+                (not isinstance(confirm, str) or not 1 <= len(confirm) <= 256)):
+            raise ConfigError("无效的版本操作")
+        with self._lock:
+            return version_rollback(host, root, self.preparation_source, confirm=confirm)
+
     def context(self, host, scope="global", project=None):
         return self._public(self._capture(host, scope, project, allow_malformed_preferences=True))
 

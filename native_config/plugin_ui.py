@@ -113,7 +113,7 @@ class PluginUi:
         metadata = {"ui": {"resourceUri": APP_RESOURCE, "visibility": ["model"]}} if self.app else None
         if self.agy_global:
             metadata[AGY_EXTENSION] = {"entrypoints": [{"type": "global", "title": "模型设置"}]}
-        tools = [_tool(LAUNCH_TOOL, "模型设置", "在当前宿主打开本机 Agent 的模型与推理设置。",
+        tools = [_tool(LAUNCH_TOOL, "Agent 管理", "在当前宿主打开模型与推理设置、项目任务与 QA、版本管理。",
                        {}, ui=metadata)]
         if not self.app:
             return tools
@@ -132,6 +132,17 @@ class PluginUi:
                   {"preview_id": {"type": "string", "minLength": 1, "maxLength": 128}},
                   required=("preview_id",), ui=ui_only),
         ])
+        if self.host == "codex":
+            tools.extend([
+                _tool("task_view", "任务与 QA", "刷新当前项目的任务与验收摘要。", {"scope": SCOPE},
+                      ui=ui_only, readonly=True),
+                _tool("version_view", "版本管理", "核对本端组件与生效构建。", {"scope": SCOPE},
+                      ui=ui_only, readonly=True),
+                _tool("version_rollback", "预检或回滚", "先预检，确认后切换本端运行时。",
+                      {"scope": SCOPE, "confirm": {"type": "string", "minLength": 1, "maxLength": 256}},
+                      ui=ui_only),
+            ])
+            tools[-1]["annotations"]["destructiveHint"] = True
         return tools
 
     def project_for_call(self):
@@ -163,7 +174,7 @@ class PluginUi:
                                                  legacy=self.legacy_form))
                 capability = {"claude": "交互表单", "codex": "MCP Apps 或交互表单",
                               "antigravity": "MCP Apps"}[self.host]
-                raise PluginUiError("host_ui_unavailable", f"当前宿主未提供{capability}能力。请使用独立控制台。")
+                raise PluginUiError("host_ui_unavailable", f"当前宿主未提供{capability}能力。请显式选择 xy-config browser 打开独立控制台。")
             if name == "model_settings_apply":
                 return (yield from self._apply(arguments["preview_id"]))
             scope = arguments.get("scope")
@@ -173,6 +184,11 @@ class PluginUi:
             if scope == "project" and project is None:
                 raise PluginUiError("project_unavailable", "当前宿主没有明确的项目。请使用用户级设置。")
             scope = scope or ("project" if project is not None else "global")
+            if name in {"task_view", "version_view", "version_rollback"}:
+                if "confirm" in arguments and not isinstance(arguments["confirm"], str):
+                    raise ConfigError("确认标识无效")
+                view = self.service.management(name, self.host, scope, project, confirm=arguments.get("confirm"))
+                return {**result(text="管理界面已更新。"), "_meta": {"management": view}}
             if name == "model_settings_context":
                 return result(self.service.context(self.host, scope, project))
             if name == "model_settings_catalog":

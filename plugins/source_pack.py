@@ -259,6 +259,11 @@ def _codex_worker(args, source, project_node, reject) -> int:
             return reject()
         print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
         return 2
+    result["worker_helper"] = (
+        "On this bound instance use the original source_root/plugins/source_pack.py --worker-data "
+        "<exact plugin_data> helper --project <original project> lib/delivery/qa_handoff_cli.py "
+        "with the original PM, agent, request and task IDs. Never set host variables."
+    )
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -406,6 +411,161 @@ def _runtime_store(manifest: dict) -> dict:
     return namespace
 
 
+def _session_binding(entry: Path, host: str, pm_id: str, project: Path, data: Path) -> tuple[Path, bytes]:
+    # 只绑定宿主实际加载的固定入口。活动运行时可经正式升级变化，不应导致原 PM 换池。
+    # 路径与节点一起校验，拒绝同名替换或整目录换位。摘要仅用于定位和一致性核对，
+    # 不作为原生身份证明、凭据或授权。各业务动作仍由原 CLI 独立核验。
+    identities = []
+    for path in (entry, project, data):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
+            raise ValueError("SessionStart requires physical directories")
+        identities.append([str(path), info.st_dev, info.st_ino])
+    manifest = hashlib.sha256(_package_bootstrap_bytes("sources.json", entry)).hexdigest()
+    body = json.dumps([1, host, pm_id, manifest, identities], separators=(",", ":")).encode()
+    return data / "sessions" / (hashlib.sha256(body).hexdigest() + ".json"), body
+
+
+def _session_directory(data: Path, project: Path, entry: Path, *, create: bool) -> None:
+    if (data.is_relative_to(project) or project.is_relative_to(data)
+            or data.is_relative_to(entry) or entry.is_relative_to(data)
+            or any(ord(c) < 32 for c in str(data))):
+        raise ValueError("SessionStart project mismatch: data directory must be separate from the project and plugin")
+    folder = data / "sessions"
+    if create and not folder.exists():
+        if not data.exists():
+            data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("unsafe SessionStart directory")
+
+
+def _read_session(path: Path) -> bytes:
+    # 不能让用户提供的目标是链接、FIFO 或共享文件。权限与内容必须来自同一描述符。
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > 65536):
+            raise ValueError("unsafe SessionStart record")
+        return stream.read(65537)
+
+
+def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: bool) -> Path:
+    """受信任 SessionStart 发布定位记录。Stop 只复用记录，不准备运行时或任务池。"""
+    from lib.harness.dispatch.pool_storage import store_bytes
+
+    resolver = _runtime_store(json.loads(_package_bootstrap_bytes("sources.json")))
+    data = resolver["plugin_data_root"](host)
+    _session_directory(data, project, entry, create=publish)
+    path, expected = _session_binding(entry, host, pm_id, project, data)
+    try:
+        actual = _read_session(path)
+    except FileNotFoundError:
+        if not publish:
+            raise
+        # 同一 PM 的并发恢复生成完全相同的内容，用原有私有原子发布，重复事件只读。
+        store_bytes(path, expected)
+        actual = _read_session(path)
+    if actual != expected:
+        raise ValueError("SessionStart record changed")
+    return path
+
+
+def _bound_data(host: str, raw: str, resolver: dict) -> Path:
+    # 不能覆盖宿主的现有值。定位不代表授权，后续还要核验会话记录或签发证明。
+    key = "PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"
+    if os.environ.setdefault(key, raw) != raw:
+        raise ValueError("conflicting native plugin data")
+    return resolver["plugin_data_root"](host)
+
+
+def _worker_arguments(argv: list[str]) -> list[str]:
+    # 子实例不是 PM。新 Shell 仅能将签发时给出的本端目录交给原签收、验证入口。
+    # 不用此参数选择或执行活动运行时，更不能进入任意 helper、PM 操作或手工包模式。
+    if len(argv) < 7 or argv[2:4] != ["helper", "--project"]:
+        raise ValueError("expected bound Worker helper")
+    data, project, helper, action = argv[1], argv[4], argv[5], argv[6]
+    metadata = json.loads(_package_bootstrap_bytes("sources.json"))
+    host = metadata["host"]
+    read = host == "claude" and helper == "lib/task_pool_cli.py" and action == "task-read"
+    verify_action = (helper == "lib/delivery/qa_handoff_cli.py"
+                     and action in ("read-standards", "run-verification", "check-verification", "compose"))
+    if not (read or verify_action):
+        raise ValueError("action requires the original PM or delivery command")
+    # 仅接受完整绑定参数。原 CLI 仍在持锁期间校验目录、来源、修订、真实线程或私有 stdin。
+    required = {"--pm-id", "--agent-id", "--request-id", "--task-id"}
+    if read:
+        required.add("--root")
+    fields = {}
+    for i, arg in enumerate(argv[7:], 7):
+        flag = arg.partition("=")[0]
+        if not flag.startswith("--") or not any(name.startswith(flag) for name in required):
+            continue
+        if arg not in required or arg in fields or i + 1 >= len(argv) or argv[i + 1].startswith("--"):
+            raise ValueError("invalid Worker identity argument")
+        fields[arg] = argv[i + 1]
+    if fields.keys() != required or fields.get("--root", project) != project:
+        raise ValueError("expected the original Worker identity and project")
+    root = _execution_context(Path(project))
+    base = _bound_data(host, data, _runtime_store(metadata))
+    if root.is_relative_to(base) or base.is_relative_to(root):
+        raise ValueError("Worker project must be outside plugin data")
+    return argv[2:]
+
+
+def _restore_session(argv: list[str]) -> list[str]:
+    # Hook 变量未必进入普通工具 Shell。只在固定位置接收完整定位记录，不接收任意数据根。
+    # 运行时切换和 helper 在同一次进程树内继承校验结果，不改用户环境或宿主配置。
+    offset = 2 if argv[:1] == ["harness"] else 0
+    if argv[offset:offset+1] != ["--session-data"]:
+        return argv
+    arguments = argv[offset+1:]
+    if len(arguments) < 2 or "--session-data" in arguments[1:]:
+        raise ValueError("expected one SessionStart record and action")
+    raw, *tail = arguments
+    path = Path(raw)
+    if (not path.is_absolute() or str(path) != raw or path.parent.name != "sessions"
+            or ".." in path.parts or len(path.name) != 69 or not path.name.endswith(".json")
+            or any(c not in "0123456789abcdef" for c in path.stem)):
+        raise ValueError("invalid SessionStart record path")
+    metadata = json.loads(_package_bootstrap_bytes("sources.json"))
+    host = metadata["host"]
+    resolver = _runtime_store(metadata)
+    data = path.parent.parent
+    _bound_data(host, str(data), resolver)
+    cwd = Path.cwd()
+    project = _execution_context(Path(os.environ.get("CLAUDE_PROJECT_DIR", cwd)) if host == "claude" else cwd)
+    if not cwd.is_relative_to(project):
+        raise ValueError("SessionStart project mismatch")
+    _session_directory(data, project, ROOT, create=False)
+    body = _read_session(path)
+    payload = json.loads(body)
+    if not isinstance(payload, list) or len(payload) != 5:
+        raise ValueError("invalid SessionStart record")
+    pm_id = payload[2]
+    if not isinstance(pm_id, str) or _session_binding(ROOT, host, pm_id, project, data) != (path, body):
+        raise ValueError("SessionStart source, record or project mismatch")
+    # 核验原生会话后才能按传入数据根选择运行时，避免错误身份先加载可执行代码。
+    from types import ModuleType
+    harness = ModuleType("harness_cli")
+    harness.__file__ = str(ROOT / "lib/harness/dispatch/harness_cli.py")
+    _AnchoredWorkerImports(metadata).exec_module(harness)
+    harness._identity(host, pm_id)
+    # PM 工具还有独立参数解析器。拒绝它们的范围缩写和重复覆盖，防止二次解析越界。
+    for i, item in enumerate(tail):
+        name, equal, value = item.partition("=")
+        if name.startswith("--a") and "--all-pms".startswith(name):
+            raise ValueError("SessionStart requires the original PM")
+        if not name.startswith("--") or name == "--":
+            continue
+        for option, expected in (("--pm-id", pm_id), ("--project", str(project)), ("--root", str(project))):
+            if option.startswith(name) and (name != option or
+                    (value if equal else tail[i+1] if i+1 < len(tail) else None) != expected):
+                raise ValueError("SessionStart PM identity or project mismatch")
+    return [*argv[:offset], *tail]
+
+
 def run_hook(script: str) -> None:
     """由固定宿主 Hook 调用，入口名称与目标运行时都由已核验的模块检查。"""
     manifest = json.loads(_package_bootstrap_bytes("sources.json"))
@@ -428,6 +588,9 @@ def main(argv: list[str] | None = None) -> int:
         # 拒绝从普通入口自选来源，也不能回显私有参数。
         return 2
     try:
+        if argv[:1] == ["--worker-data"]:
+            return _dispatch(_worker_arguments(argv))
+        argv = _restore_session(argv)
         current = _resolve_runtime()
         if current != ROOT:
             _execution_context(None)
@@ -441,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
             os.execv(sys.executable, [sys.executable, "-ISB", "-X", "utf8", "-X",
                                      "pycache_prefix=/dev/null", "-c", bootstrap,
                                      str(current), *argv])
-    except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError) as exc:
+    except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError, RecursionError) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2
     return _dispatch(argv)
@@ -490,6 +653,9 @@ def _dispatch(argv: list[str]) -> int:
     helper.add_argument("--project", required=True, type=Path)
     helper.add_argument("path", choices=sorted(HELPERS))
     helper.add_argument("arguments", nargs=argparse.REMAINDER)
+    harness = commands.add_parser("harness", help="run a packaged PM action for the current native session")
+    harness.add_argument("mode", choices=("read", "write"))
+    harness.add_argument("arguments", nargs=argparse.REMAINDER)
     preferences = commands.add_parser("dispatch-preferences", help="read logical native dispatch preferences without starting a service")
     preferences.add_argument("--host", choices=("codex", "claude", "antigravity"), required=True)
     preferences.add_argument("--agent", required=True)
@@ -503,7 +669,23 @@ def _dispatch(argv: list[str]) -> int:
             verify()
             from lib.skills.selected_skills import main as selected_main
             return selected_main(args.arguments, root=ROOT)
-        metadata = verify()
+        if args.command == "harness":
+            # 短入口也必须核对模块来源。拒绝额外同名包、字节码和搜索路径覆盖；
+            # 仍只由上面的固定入口选择一次活动运行时。
+            metadata = _json("sources.json")
+            reader = _AnchoredWorkerImports(metadata)
+            # 派发偏好是唯一重命名的 Python 投影，不能给所有派生资源开放导入。
+            target = "plugins/dispatch_preferences.py"
+            source = "native_config/preference_contract.py"
+            digest = metadata["source_files"][source]
+            if (metadata["payload_sha256"][target] != digest or metadata["projections"][target] != {
+                    "source": source, "transform": "identity", "source_sha256": digest, "projection_sha256": digest}):
+                raise ValueError("invalid dispatch preference projection")
+            reader.digests[target] = digest
+            sys.meta_path.insert(0, reader)
+            verify(anchored_metadata=metadata)
+        else:
+            metadata = verify()
         if args.command == "xy-web-guidance":
             from lib.skills.modern_web_runtime import run as web_run
             return web_run(args.arguments, root=ROOT)
@@ -521,7 +703,19 @@ def _dispatch(argv: list[str]) -> int:
             print(json.dumps({"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                               "plugin_version": metadata["plugin_version"], "runtime_verified": False}))
             return 0
-        project = _execution_context(args.project)
+        if args.command == "harness":
+            # 固定启动器不能指定 helper、活动实体或执行目录。Codex 以实际 cwd 为准，
+            # Claude 的工具可以在项目的子目录执行，仍绑定 SessionStart 的物理项目。
+            host = metadata["host"]
+            if host not in ("codex", "claude"):
+                raise ValueError("Harness requires the installed Codex or Claude package")
+            cwd = Path.cwd()
+            project = _execution_context(Path(os.environ.get("CLAUDE_PROJECT_DIR", cwd))
+                                         if host == "claude" else cwd)
+            if not cwd.is_relative_to(project):
+                raise ValueError("Harness working directory is outside the native project")
+        else:
+            project = _execution_context(args.project)
         # 不改变旧中央变量或猜测 HOME。项目 cwd、插件根和当前参数在这一次进程
         # 内同时确定；原 CLI 自己继续校验 Task Pack、门禁、规范和写入授权。
         os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
@@ -529,6 +723,9 @@ def _dispatch(argv: list[str]) -> int:
         sys.dont_write_bytecode = True
         os.chdir(project)
         sys.path.insert(0, str(ROOT))
+        if args.command == "harness":
+            from lib.harness.dispatch.harness_cli import main as harness_main
+            return harness_main(project, metadata, args.mode, args.arguments)
         sys.argv = [str(_file(args.path)), *args.arguments]
         if args.path == "lib/documents/context_read.py":
             from lib.documents.context_read import main as context_read

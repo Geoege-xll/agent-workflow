@@ -12,7 +12,8 @@ Check all `qa_checkpoint.writer_ids` in the delivered scope, including prerequis
 `kind: batch`, review the exact frozen diff, authority, self-reviews and original evidence.
 Keep independent additions outside this signed delivery. Return the formal result to the PM.
 When scope grows during a frozen request review even its PASS can settle only as a batch.
-Remain available for refreshed packs on the same ID. At final review verify the complete current
+Each generated batch task has its own read-only Reviewer. Preserve its original ID for rework.
+Only the unique request Reviewer performs final review. At that stage verify the complete current
 closure, interactions and integration, reusing still-valid evidence and rechecking affected inputs.
 Never combine partial verdicts into final acceptance.
 
@@ -229,13 +230,85 @@ acceptance grounds. A graph entering QA_PASSED needs no re-export, and old resul
 a re-exported pack. Only scope/standards changes require an updated complete pack, delta review by the
 original Reviewer and a new result bound to that pack, retaining still-valid conclusions.
 
+## Bound Reviewer decisions
+
+For Codex and Claude Code implementation QA, use the current verified `qa_guidance` on the original
+instance. Follow `transport` on every command. Keep the original source, project and all four IDs.
+Use these steps without reading Harness implementation files to infer command options.
+
+1. Run `read_standards`. Follow [reading and exclusions](../../xy-workflow/references/runtime-records.md#project-standards-reading).
+   Omit `project_read` for `no_project_index`. Check the applicable built-in clauses separately.
+2. Run `check_writer`. Omit `--summary` for command and log references. Inspect the actual diff,
+   inputs, environment, callers, original output and exit. Reuse `matched` checks after confirming
+   coverage. For `review_required`, trace undeclared dependencies first. For `recheck_required`,
+   isolate the affected check and report missing or stale evidence. Preserve unaffected coverage.
+3. Follow `supplement` only for a concrete gap or mandatory check. A QA task without its own
+   `verification_commands` cannot run a check. Never copy a Writer plan or use `--changed-path`,
+   `--outcome` or `--reason`. Return required execution outside the plan or read-only scope to PM.
+4. Supply your own JSON decisions to `compose` via `--input`. The suggested `decision_file` grants
+   no write permission. Use an unused authorized handoff location, changing the input path if
+   needed. Without write access, send your exact decisions through the original channel for PM
+   staging and use that file on this same instance. Never substitute a manual `--task-pack`.
+
+The following describes the input shape. Replace every placeholder with independent observations.
+The helper resolves the **formal** pack digest. If supplied, `task_pack_sha256` must equal
+`settlement_pack_sha256`, which can differ from the complete Light evidence pack digest.
+
+```json
+{
+  "audit_result": "<PASS or FAIL>",
+  "review_method": {"selected":"<actual method>", "capability_evidence":["<execution reference>"]},
+  "skill_evidence": {"skills_used":["<actual skill>"], "unavailable_required_skills":[], "uncovered_audit_surfaces":[]},
+  "verification_runs": [{"path":"<check.evidence.path>", "sha256":"<check.evidence.sha256>"}],
+  "review_details": {
+    "project_read":{"sha256":"<own final reading SHA>", "excluded":[]},
+    "findings":[], "verification":[],
+    "acceptance":[{"writer_id":"<Writer>", "platform":"<platform>", "requirement":"<exact requirement>",
+                   "state":"<scenario>", "observed":"<actual result>", "run_sha256":"<evidence.sha256>"}]
+  },
+  "path_groups":[{"paths":["<project-relative path>"], "rule_ids":["<rule>"], "reason":"<applicability>"}],
+  "rule_groups":[{"rule_ids":["<rule>"], "disposition":"<pass, fail or not_applicable>", "evidence_refs":["<direct evidence>"]}]
+}
+```
+
+- Use the first available method. `host-native-review` requires null or omitted `fallback_reason`.
+  For `installed-code-review-skill` or `internal-xy-qa-procedure` include evidence for earlier
+  unavailable methods and one actual `fallback_reason` from `missing`, `launch-failed`, `timeout`,
+  `malformed-output`, `unsafe-mutation` or `recursive-delegation`. Only the installed method takes
+  a nonempty `external_skill`. Supply complete `scope_ref` if the task lacks frozen `qa_scope_ref`.
+- Classify each reviewed path once, including repository prefixes. Group only identical rules
+  and reasons. Include each reviewed rule once with matching evidence. For project rules give
+  `severity` (`hard` or `advisory`). For `not_applicable`, give `not_applicable_reason` and map no
+  paths to that rule. For omitted applicable rules add `source_path`, `source_fingerprint` and
+  return FAIL. Record unavailable required Skills and uncovered surfaces explicitly.
+- For `verification_runs` use distinct, verified `writers[].checks[].evidence` or own run `evidence`.
+  Leave `verification` empty for those runs. The helper checks originals and adds log entries.
+  Omit `verification_runs` if none can be cited. PASS requires all [acceptance targets](../../xy-workflow/references/runtime-records.md#cross-platform-acceptance)
+  with actual observations, including applicable UI evidence.
+- For FAIL include at least one actionable blocker in `review_details.findings`. Use P0–P3,
+  `pm` or the responsible Writer role, direct evidence and the required correction. For example,
+  when the required runtime log is actually unavailable, identify the affected target and evidence
+  request. Omit unsupported acceptance rows. Do not invent a successful run.
+
+```json
+{"severity":"P1","blocking":true,"detail":"<target and missing mandatory evidence>",
+ "evidence_refs":["<original failed check or diagnostic>"],"owner_role":"pm",
+ "next_step":"<specific evidence to recover or verification to dispatch>"}
+```
+
+On exit 0 preserve the complete stdout bytes as the formal receipt at an authorized handoff
+location. Return its SHA-256 and actual `audit_result`. An accepted FAIL still blocks completion.
+On rejection retain stderr, keep QA pending and resolve the input or authority gap with the PM.
+
 <a id="固定回执构造"></a>
 
 ## Fixed receipt construction
 
 When an ordinary background Reviewer lacks native structured output, retain the same review method. The original Reviewer supplies the current pack’s original-byte SHA-256, final judgment and verified evidence in the handoff. Use the original message channel for read-only review. Use a designated handoff location only when the task and host authorize writes there. Shell redirection is subject to the same restrictions. The PM verifies the sender instance and current native invocation and passes the original judgment to the fixed `compose` command. The carrier only transports the result. It must not choose conclusions, classify paths or add evidence for the Reviewer. No one-off Python, shell or other assembly script is needed.
 
-The example submits one rule for an already frozen scope. Replace the example pack digest, method execution record, paths, command logs and other example values. Rule findings must be verifiable from original text and evidence.
+This static file-mode example illustrates a completed review with one frozen rule and an external
+log. It does not authorize a verdict or accept bound `verification_runs`. For those runs follow
+[bound Reviewer decisions](#bound-reviewer-decisions). Replace all example values with verified facts.
 
 ```json
 {
@@ -243,9 +316,8 @@ The example submits one rule for an already frozen scope. Replace the example pa
   "audit_result": "PASS",
   "review_method": {"selected": "host-native-review", "capability_evidence": ["<actual read-only review execution record>"]},
   "skill_evidence": {"skills_used": ["xy-qa-review"], "unavailable_required_skills": [], "uncovered_audit_surfaces": []},
-  "verification_runs": [{"path":"<original run path>","sha256":"<run SHA-256>"}],
-  "review_details": {"findings": [], "verification": [], "acceptance": [
-    {"writer_id":"api","platform":"backend","requirement":"<exact output contract>","state":"anonymous request","observed":"HTTP 401, no data returned","run_sha256":"<run SHA-256>"}
+  "review_details": {"findings": [], "verification": [
+    {"command":"<actual command>", "exit_code":0, "log_ref":"<complete log reference>"}
   ]},
   "path_groups": [{"paths": ["services/api.py"], "rule_ids": ["eng-source-boundary"], "reason": "External requests enter the service here."}],
   "rule_groups": [{"rule_ids": ["eng-source-boundary"], "severity": "hard", "disposition": "pass", "evidence_refs": ["<pinned services/api.py line range and relevant test location>"]}]

@@ -18,11 +18,14 @@ create a Markdown QA report, or declare the project complete to the user.
 QA must not generate screenshots or dispatch another reviewer. Communicate only with the PM.
 
 For implementation acceptance, check each Writer's actual self-review, current revision, delivered
-files, affected consumers and original logs. On Codex and Claude Code, use
+files, affected consumers and original logs. On Codex and Claude Code follow the verified delivery's
+`qa_guidance`. Use `read_standards`, then `check_writer` for
 [`check-verification --writer-evidence --summary`](../xy-workflow/references/runtime-records.md#review-writer-evidence)
 to locate current checks. Expand details as needed. `matched` covers only declared inputs.
 For `review_required`, trace undeclared dependencies. For `recheck_required`, isolate the gap.
-Reuse valid coverage and obtain missing evidence before PASS. Only the independent Reviewer
+Reuse valid coverage. Only run a necessary, authorized read-only check registered on **this QA task**.
+Use [bound Reviewer decisions](references/inputs.md#bound-reviewer-decisions) for evidence, grouping,
+blocking findings and `compose`. Return unmet mandatory evidence to the PM. Only the independent Reviewer
 issues the verdict, including after any limited PM execution.
 
 Use [`evidence-view`](../xy-workflow/references/runtime-records.md#request-evidence) to recover
@@ -59,7 +62,7 @@ functional acceptance after production implementation still uses the single inde
 Final QA outcome: PASS | FAIL
 
 After relevant Full Writers reach BUILD_VERIFIED, or Light completes required verification with independent
-QA selected, PM dispatches only one `xy-qa`. A new Reviewer receives only the current self-contained schema 2
+QA selected, PM dispatches only one `xy-qa` per QA task. A new Reviewer receives only the current self-contained schema 2
 task pack, without copying full PM/sibling conversations or forking parent history.
 That same reviewer uses one code-review method in this order:
 
@@ -170,4 +173,4 @@ identities or old-pack PASS are rejected. The same Reviewer checks rework deltas
 pack. Stop after valid PASS; close natively or retire after PM accepts evidence and the necessary feedback
 window ends. Retirement does not prove physical erasure or lock release.
 
-When the same authorized invocation supports structured output, obtain the final receipt through [native structured handoff](references/inputs.md#native-structured-handoff). An ordinary background Reviewer without this output sends only its own completed judgments and evidence through the original handoff. The PM assembles them under [fixed receipt construction](references/inputs.md#fixed-receipt-construction). Validate an existing complete schema 2 receipt directly. Unfinished batches remain pending.
+When the same authorized invocation supports structured output, obtain the final receipt through [native structured handoff](references/inputs.md#native-structured-handoff). For bound run evidence use the same Reviewer's `qa_guidance.compose`. For a file-only handoff without such runs the PM can transport the Reviewer's original decisions under [fixed receipt construction](references/inputs.md#fixed-receipt-construction). Validate an existing complete schema 2 receipt directly. Unfinished batches remain pending.

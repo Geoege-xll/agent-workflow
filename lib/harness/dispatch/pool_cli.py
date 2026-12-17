@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 
-from lib.harness.dispatch import delivery_recovery, execution_slots, pool_control, task_delivery, task_pool
+from lib.harness.dispatch import delivery_recovery, execution_slots, pool_control, pool_storage, task_delivery, task_pool
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import HOSTS, validate_reference
 from lib.harness.dispatch.admission_cli import _project_directory
@@ -22,11 +24,11 @@ from lib.skills.role_skills import ROLE_SKILLS
 
 def _capacity(args) -> dict | None:
     names = ("configured_subagents", "configured_writers", "host_available_subagents")
-    result = {name: getattr(args, name, None) for name in names}
-    if all(value is None for value in result.values()):
+    result = {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+    if not result:
         return None
-    if any(value is None for value in result.values()):
-        raise TaskGraphError("capacity requires all three flags, including the fresh host observation")
+    if "host_available_subagents" not in result:
+        raise TaskGraphError("capacity requires --host-available-subagents from the fresh host observation")
     return result
 
 
@@ -71,8 +73,9 @@ def _settlement_args(parser):
 
 
 def _capacity_args(parser, *, required=False):
-    for flag in ("configured-subagents", "configured-writers", "host-available-subagents"):
-        parser.add_argument("--" + flag, type=int, required=required)
+    parser.add_argument("--configured-subagents", type=int, help="另行配置的项目 Agent 上限")
+    parser.add_argument("--configured-writers", type=int, help="另行配置的项目 Writer 上限")
+    parser.add_argument("--host-available-subagents", type=int, required=required, help="宿主本次实际可用的名额")
 
 
 def _result_evidence(args, fields):
@@ -160,13 +163,14 @@ def _pool_view(root: Path, args) -> dict:
     return concise
 
 
-def _observe_claude_hook() -> int:
+def _observe_claude_hook(*, entry: Path | None = None) -> int:
     # 不回显 Hook 输入、结果正文或异常。只有已关联的父 Stop 可提供一次内部核验提示。
     plugin = Path(__file__).resolve().parents[3]
     try:
         if packaged_host(plugin, expected="claude",
                          resources=("hooks/hooks.json", "lib/task_pool_cli.py", "lib/harness/dispatch/pool_cli.py",
                                     "lib/harness/dispatch/task_pool.py", "lib/harness/dispatch/qa_checkpoint.py",
+                                    "lib/harness/dispatch/harness_cli.py",
                                     "lib/harness/settlement/closeout.py")) != "claude":
             return 0
         limit = 4 * 1024 * 1024
@@ -176,7 +180,10 @@ def _observe_claude_hook() -> int:
             project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
             pending = task_pool.observe_claude(event, project_dir=project_dir)
             try:
-                context = task_pool.claude_qa_reminder(event, project_dir=project_dir)
+                # 运行时切换后，Hook 的安装入口与活动代码目录可能不同。仅直接
+                # 运行当前包 CLI 时以已验证的自身根为入口，不采纳事件里的路径。
+                context = task_pool.claude_qa_reminder(event, project_dir=project_dir,
+                                                       entry=plugin if entry is None else entry)
             except (OSError, ValueError, KeyError, TypeError):
                 # 后台结果已登记本次提醒。独立 QA 视图暂不可读时，仍须交付已去重的结果。
                 if not pending:
@@ -209,9 +216,31 @@ def _observe_claude_hook() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _pool_permission_error(root: Path | None, exc: Exception) -> dict:
+    """只补充可确认的持久池权限故障。业务文件、凭据和锁争用沿用原诊断。"""
+    if root is None:
+        return {}
+    try:
+        if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            home = pool_storage.state_home()
+            if not exc.filename or not (Path(exc.filename).is_relative_to(home)
+                                        or Path(exc.filename) == home.parent):
+                return {}
+        elif not (isinstance(exc.__cause__, sqlite3.Error)
+                  and str(exc).startswith("project resource ledger unavailable:")
+                  and getattr(exc.__cause__, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)):
+            return {}
+        plan = pool_storage.permission_plan(root)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        # 目录安全或项目身份检查失败时，不根据未经核实的路径建议授权。
+        return {}
+    return {"reason": "task_pool_permission_denied", "permission_plan": plan,
+            "next_action": "请在宿主中核对目录准备和本项目 writable_roots 的写权限，核实原登记状态后再继续。"}
+
+
+def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     if (sys.argv[1:] if argv is None else argv) == ["observe-claude"]:
-        return _observe_claude_hook()
+        return _observe_claude_hook(entry=entry)
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", required=True, help="当前项目的绝对物理根")
@@ -241,6 +270,9 @@ def main(argv: list[str] | None = None) -> int:
         if action == "task-ack":
             delivery.add_argument("--revision", required=True, type=int)
             delivery.add_argument("--ack-source", required=True)
+        else:
+            delivery.add_argument("--recover-read", action="store_true",
+                                  help="仅重取同一实例已签收的当前原包，Codex 用 task-refresh，Claude 用 task-read")
     codex = sub.add_parser("codex-role-preflight", parents=[common], help="领取前比对已观察到的 Codex 角色定义")
     codex.add_argument("--role", choices=sorted(ROLE_SKILLS), required=True)
     codex.add_argument("--definition", type=Path, required=True)
@@ -268,13 +300,14 @@ def main(argv: list[str] | None = None) -> int:
     _target_args(cancel)
     cancel.add_argument("--expect-sha256", required=True)
     cancel.add_argument("--preparation-id", required=True)
-    prepare = sub.add_parser("prepare-writer", parents=[common], help="准备选定的 Codex 或 Claude Writer 首次原生派发")
+    prepare = sub.add_parser("prepare-agent", aliases=["prepare-writer"], parents=[common],
+                             help="按任务原件和完整准入准备 Codex 或 Claude Agent 首次原生派发")
     _target_args(prepare)
     prepare.add_argument("--expect-sha256", required=True, help="已观察的原件 SHA；恢复时用原领取的 previous_sha256")
     prepare.add_argument("--register", action="store_true")
     prepare.add_argument("--title")
     prepare.add_argument("--recover", action="store_true", help="恢复原领取，先查原生调用，禁止重复创建")
-    prepare.add_argument("--role", required=True, choices=sorted(ROLE_SKILLS))
+    prepare.add_argument("--role", required=True, choices=sorted({*ROLE_SKILLS, "default"}))
     prepare.add_argument("--selector", required=True, help="已核对的宿主调用身份")
     prepare.add_argument("--role-definition", type=Path, help="Codex 已观察到的具名角色定义的物理绝对路径")
     prepare.add_argument("--sources-sha256", required=True, help="当前实际加载插件的 sources.json SHA-256")
@@ -350,13 +383,14 @@ def main(argv: list[str] | None = None) -> int:
     event_common.add_argument("--known-fingerprint", help="last complete observation of this exact decision")
     event_sub = event.add_subparsers(dest="event", required=True)
     creation = event_sub.add_parser("creation", parents=[event_common], description=(
-        "Codex/Claude binding with the original native log and call ID: exit 0 only for the current child's "
+        "Codex/Claude binding with the original native log and call ID (Codex can infer it from --agent-id): "
+        "exit 0 only for the current child's "
         "first Codex delivery command or Claude grant on stdout. On stderr, exit 3 to recheck the same call or 2 to stop and "
         "inspect next_action. Preparation, read-only status, release and terminal review remain separate."))
     _target_args(creation)
     creation.add_argument("--claim-sha256", required=True, help="original claim previous_sha256")
-    creation.add_argument("--native-parent-log", type=Path, help="original parent rollout or transcript in the native store")
-    creation.add_argument("--native-call-id", help="current claim's actual native creation call ID")
+    creation.add_argument("--native-parent-log", type=Path, help="original parent log; optional for prepared --agent-id with a unique PM log")
+    creation.add_argument("--native-call-id", help="actual call ID; optional with prepared child --agent-id and automatic PM log lookup or Codex --agent-id")
     creation_outcome = creation.add_mutually_exclusive_group()
     creation_outcome.add_argument("--agent-id", help="also check the actual returned child ID against this value")
     creation_outcome.add_argument("--definitely-not-created", action="store_true",
@@ -416,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     for cmd in (view, claim, release, native):
         _capacity_args(cmd, required=cmd in (claim, release))
     args = parser.parse_args(argv)
+    root = None
     try:
         root = _project_directory(args.root)
         if args.command in {"inspect", "takeover", "abandon"}:
@@ -432,7 +467,8 @@ def main(argv: list[str] | None = None) -> int:
             installed = packaged_host()
             deliver = task_delivery.read_task if args.command == "task-read" else task_delivery.refresh
             result = deliver(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
-                             None if installed == "codex" else sys.stdin.readline(128).strip(), installed=installed)
+                             None if installed == "codex" else sys.stdin.readline(128).strip(), installed=installed,
+                             recover_read=args.recover_read)
         elif args.command == "task-ack":
             installed = packaged_host()
             result = task_delivery.acknowledge(root, args.pm_id, args.agent_id, args.request_id, args.task_id,
@@ -445,10 +481,10 @@ def main(argv: list[str] | None = None) -> int:
             if result["status"] == "blocked":
                 print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=sys.stderr)
                 return 2
-        elif args.command == "prepare-writer":
-            from lib.harness.dispatch.host_events import prepare_writer
+        elif args.command in {"prepare-agent", "prepare-writer"}:
+            from lib.harness.dispatch.host_events import prepare_agent
 
-            result = prepare_writer(root, args.pm_id, _target(args), args.expect_sha256, _capacity(args),
+            result = prepare_agent(root, args.pm_id, _target(args), args.expect_sha256, _capacity(args),
                              role=args.role, selector=args.selector, definition=args.role_definition,
                              source_sha=args.sources_sha256, access=args.native_access, native_fields=args.native_field,
                              claude_version=args.claude_version, register=args.register, title=args.title,
@@ -649,9 +685,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
         return 2
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"error": str(exc), **_pool_permission_error(root, exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    compact_success = (args.command in ("resume-view", "evidence-view", "host-event", "prepare-writer", "settle-result",
+    compact_success = (args.command in ("resume-view", "evidence-view", "host-event", "prepare-agent", "prepare-writer", "settle-result",
                                         "task-read", "task-refresh") or
                        (args.command in ("view", "status") and args.display == "concise"
                         and result["status"] in ("observed", "unchanged")))

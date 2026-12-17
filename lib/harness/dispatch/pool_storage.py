@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+import errno
 from functools import cache
 import json
 import os
@@ -12,6 +13,9 @@ import tempfile
 import unicodedata
 
 from lib.harness.task_graph import records
+from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
+from lib.hosts.factory import packaged_host
+from lib.hosts.handoff import project_scratch_name
 from lib.runtime.platform_fs import directory_lock, user_storage_root
 from lib.runtime.safe_text import read_file
 from lib.harness.task_graph.model import TaskGraphError
@@ -73,15 +77,25 @@ def require_private_directory(fd: int) -> None:
         raise TaskGraphError("task pool requires a private directory owned by the current user")
 
 
-def state_home() -> Path:
-    """三端采用同一用户级目录。隔离执行可由启动环境选定已创建的专用私有根。"""
+def _storage() -> tuple[Path, bool]:
+    """返回物理池根和是否只能使用已预建的测试目录。解析过程不创建目录。"""
+    # 正式包忽略历史覆盖项，也不能让它改变首次准备目录的行为。
+    # 只有源码演练和暂未切换的 AGY 可以显式指定预先建立的私有目录。
     override = os.environ.get(STATE_HOME_ENV)
-    if override is not None:
+    if override is not None and packaged_host() not in NATIVE_CREATION_HOSTS:
         base = Path(override)
         if not base.is_absolute() or str(base) != override or ".." in base.parts:
             raise TaskGraphError("task pool state override requires a physical absolute directory")
-        return base
-    return user_storage_root() / "task-pools"
+        return base, True
+    try:
+        return user_storage_root() / "task-pools", False
+    except ValueError as exc:
+        raise TaskGraphError(str(exc)) from exc
+
+
+def state_home() -> Path:
+    """只读定位当前包的持久任务池，缺少对应宿主根或路径不安全时拒绝。"""
+    return _storage()[0]
 
 
 def is_storage_path(path: Path) -> bool:
@@ -103,16 +117,27 @@ def is_storage_path(path: Path) -> bool:
 @contextmanager
 def state_directory(path: Path, *, create: bool):
     """逐层固定父目录；目录树不接受符号链接、共享写入或不匹配的覆盖根。"""
-    base = state_home()
-    if not path.is_relative_to(base) or ".." in base.parts:
+    base, preexisting = _storage()
+    if not path.is_relative_to(base) or ".." in path.parts:
         raise TaskGraphError("task pool state path escapes its configured root")
     with ExitStack() as stack:
         parent = stack.enter_context(records._scratch_directory(base.anchor))
         current = Path(base.anchor)
         for part in path.parts[1:]:
             current /= part
-            may_create = create and (STATE_HOME_ENV not in os.environ or current != base and current.is_relative_to(base))
-            parent = stack.enter_context(records._scratch_directory(part, parent=parent, create=may_create))
+            may_create = create and (not preexisting or current != base and current.is_relative_to(base))
+            # 已准备的祖先和 Git 协调锁只需读权限。受限宿主会先拒绝 mkdir，
+            # 即使目录已存在也不会返回 EEXIST。只在确实缺失时沿同一父 FD 创建，
+            # 并让原 openat 的禁链检查处理并发创建。权限错误不能触发写入重试。
+            try:
+                parent = stack.enter_context(records._scratch_directory(part, parent=parent))
+            except FileNotFoundError:
+                if not may_create:
+                    raise
+                try:
+                    parent = stack.enter_context(records._scratch_directory(part, parent=parent, create=True))
+                except PermissionError as exc:
+                    raise PermissionError(exc.errno, exc.strerror, str(current)) from exc
             facts = os.fstat(parent)
             if current.is_relative_to(base):
                 require_private_directory(parent)
@@ -123,9 +148,72 @@ def state_directory(path: Path, *, create: bool):
 
 def project_pool(root: Path) -> Path:
     base = state_home()
-    if base.is_relative_to(root):
+    if base.is_relative_to(root) or (root.is_relative_to(base.parent) and packaged_host() in NATIVE_CREATION_HOSTS):
         raise TaskGraphError("task pool state must be outside the project")
     return base / "projects" / records.digest(str(root).encode("utf-8"))
+
+
+def permission_plan(root: Path) -> dict:
+    """只读计算 Codex 和 Claude 的持久写入范围。ready 仅说明目录已备齐，不推断宿主批准。
+
+    项目按登记入口核准物理身份。覆盖根必须已存在，任何不安全节点直接拒绝。
+    不调用会探写临时目录的 gettempdir，也不读取原件、创建账本或尝试发布。
+    """
+    from lib.harness.dispatch import admission_cli as dispatch
+
+    root = dispatch._project_directory(str(root))
+    if is_storage_path(root):
+        raise TaskGraphError("project must be outside task pool storage")
+    project = project_pool(root)
+    base, preexisting = _storage()
+    if preexisting:
+        with state_directory(base, create=False):
+            pass
+    # 沿用系统 scratch 的历史分桶名，既不重签原件，也不将所有项目的 originals 开放。
+    originals = base / "originals" / project_scratch_name(root).rsplit("-", 1)[1]
+    # Git worktree 共用准入锁。只需事先准备对应的空 .admission，日常 flock
+    # 使用只读描述符，不向调用方授予同一仓库其它项目池或协调目录的写权限。
+    scope = Path(dispatch._git_identity(root, required=False))
+    locks = list(dict.fromkeys([project / ".admission", project_pool(scope) / ".admission"]))
+    missing = []
+    for directory in [*locks, originals]:
+        try:
+            with state_directory(directory, create=False):
+                pass
+        except FileNotFoundError:
+            missing.append(str(directory))
+    return {"project": str(root), "writable_roots": [str(project), str(originals)],
+            "lock_directories": list(map(str, locks)), "missing_directories": missing, "ready": not missing}
+
+
+def prepare_permissions(root: Path) -> dict:
+    """显式准备私有目录并回读计划。拒写时以 TaskGraphError 返回原计划，保留已建目录。"""
+    plan = permission_plan(root)
+    try:
+        for directory in plan["missing_directories"]:
+            with state_directory(Path(directory), create=True):
+                pass
+    except OSError as exc:
+        if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
+            raise
+        # 首次 mkdir 被拒的节点可能是多个项目共用的祖先，绝不能把它当作授权范围。
+        # 仅在安全预检成功后返回原计划。可能已有部分目录建成，交由原入口只读复核，
+        # 不重放写入，也不把预检的目录状态当成当前状态或宿主授权。
+        raise TaskGraphError(json.dumps({
+            "reason": "task_pool_permission_denied", "errno": exc.errno,
+            "permission_plan": plan,
+            "next_action": "目录准备被拒。请在原项目用 SessionStart 的 read permissions 只读复核当前状态"
+                           "（Claude 在 read 后保留原 --pm-id）。上方为准备前计划。仅为本项目的 writable_roots"
+                           " 申请写权限，共享锁目录只需预先存在，不要授权共享父目录。",
+        }, ensure_ascii=False)) from exc
+    return permission_plan(root)
+
+
+def document_path(root: Path, digest: str) -> Path:
+    """基线保存在项目私有目录，按登记时封存的完整文件摘要寻址。"""
+    from lib.harness.dispatch.admission_cli import _sha
+
+    return project_pool(root) / ".admission" / f"document-baseline-{_sha(digest)}.json"
 
 
 def read_private_bytes(path: Path) -> bytes | None:

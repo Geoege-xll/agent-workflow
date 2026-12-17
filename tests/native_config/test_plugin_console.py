@@ -118,6 +118,61 @@ const response = (value, status = 200) => ({ok: status < 400, status, json: asyn
                                 text=True, capture_output=True, timeout=12)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_rollback_requires_preview_receipt_and_fresh_active_build_match(self):
+        self.run_javascript(r"""
+const {rollbackNotice} = require('./native_config/web/console.js');
+const target = 'b'.repeat(64);
+const active = {sha256:target,version:'0.3.31'};
+const another = {...active,sha256:'b'.repeat(63)+'a'};
+const receipt = {status:'rolled_back',active};
+const view = {status:'ready',active};
+assert.equal(rollbackNotice(target, receipt, view), '已回滚到 0.3.31 · '+target);
+for (const readback of [undefined, {}, {status:'blocked',active}, {...view,active:another}]) {
+  assert.match(rollbackNotice(target, receipt, readback), /重新核验/);
+}
+assert.match(rollbackNotice(target, {...receipt,active:another}, view), /重新核验/);
+assert.match(rollbackNotice(another.sha256, receipt, view), /重新核验/);
+const short = {...active,sha256:target.slice(0,12)};
+assert.match(rollbackNotice(short.sha256, {...receipt,active:short}, {...view,active:short}), /重新核验/);
+""")
+
+    def test_private_management_transport_and_project_routing(self):
+        self.run_javascript(r"""
+const location = {host:'codex',scope:'project',project:'/sample/中文 + 1',view:'tasks'};
+const api = new ModelApi('fixture');
+const seen = [];
+const privateResult = {status:'preview',confirm:'private-token'};
+api.mcp = {call: async (name, args) => {
+  seen.push([name, args]);
+  return {structuredContent:{confirm:'other'}, _meta:{management:privateResult}};
+}};
+assert.deepEqual(await api.management(location,'version_rollback'), privateResult);
+await api.management(location,'version_rollback',undefined,privateResult.confirm);
+await api.management(location,'task_view');
+assert.deepEqual(seen, [
+  ['version_rollback',{scope:'project'}],
+  ['version_rollback',{scope:'project',confirm:'private-token'}],
+  ['task_view',{scope:'project'}]
+]);
+api.mcp.call = async () => ({structuredContent:privateResult});
+await assert.rejects(api.management(location,'version_view'), error => error.code === 'invalid_response');
+const calls = [];
+const browser = new ModelApi('fixture', async (path,options) => {
+  calls.push([new URL(path,'http://127.0.0.1'),options]);
+  return response({});
+});
+await browser.management(location,'task_view');
+await browser.management({...location,scope:'global'},'version_view');
+await browser.management(location,'version_rollback',undefined,privateResult.confirm);
+assert.deepEqual(calls.map(([url,opt]) => [url.pathname,opt.method]), [
+  ['/api/task-view','GET'],['/api/version-view','GET'],['/api/version-rollback','POST']
+]);
+assert.deepEqual(Object.fromEntries(calls[0][0].searchParams),{host:'codex',scope:'project',project:location.project});
+assert.deepEqual(Object.fromEntries(calls[1][0].searchParams),{host:'codex',scope:'global'});
+assert.equal(calls[2][0].search,'');
+assert.deepEqual(JSON.parse(calls[2][1].body),{host:'codex',scope:'project',project:location.project,confirm:'private-token'});
+""")
+
     def test_preview_distinguishes_deferred_preferences_from_native_blockers(self):
         self.run_javascript(r"""
 const {previewNotices} = require('./native_config/web/console.js');

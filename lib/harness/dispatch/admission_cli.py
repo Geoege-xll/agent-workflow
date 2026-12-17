@@ -282,9 +282,10 @@ def _helper(payload: dict, root: Path, arguments: list[str], body: bytes) -> dic
     return value
 
 
-def _query(payload: dict, root: Path, command: str, *, record_path: Path | None = None) -> dict:
+def _query(payload: dict, root: Path, command: str, *, record_path: Path | None = None, reviewer_id=None) -> dict:
     if record_path is None or command != "ready":
-        result = _helper(payload, root, [command], json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        args = [command] if reviewer_id is None else [command, "--task-id", reviewer_id]
+        result = _helper(payload, root, args, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     else:
         # 只有原件快照可以携带其定位重验 QA 回执。修改容量或任务角色后的
         # 内存投影继续经 stdin，不把它们当成当前物理原件。
@@ -397,14 +398,15 @@ def _load(
             if "task" not in payload:
                 qa_input = copy.deepcopy(payload)
                 qa_input["request_id"] = task["request_id"]
-                if not _query(qa_input, root, "qa-ready")["qa_ready"]:
+                batch = task["id"] if "qa_batch_parent" in task else None
+                if not _query(qa_input, root, "qa-ready", reviewer_id=batch)["qa_ready"]:
                     continue
             qa_candidate = copy.deepcopy(candidate)
             selected = (qa_candidate["task"] if "task" in qa_candidate else next(
                 item for item in qa_candidate["tasks"] if item["id"] == task["id"]))
             # 与原 update 的 QA 准入完全同义：仅临时作为 read_only 复用门禁/锁，
             # 发布仍使用原 QA 合同，由原 update 再做一次 request QA barrier。
-            project_qa_read_only(selected)
+            project_qa_read_only(selected, qa_candidate)
             if "task" in qa_candidate:
                 # 只有临时就绪投影去掉QA专属包元数据；原QA包、正式claim和唯一
                 # Reviewer的完整reviewed_ui_changes仍由原记录helper验证并保留。
@@ -477,7 +479,7 @@ def _check_release_members(views, request_id):
         declared = view.request_scopes or {}
         check_record_scopes(scopes, scope, (request_id for _ in tasks),
                             {request_id: declared[request_id]} if request_id in declared else {})
-        reviewers.extend((scope, request_id) for task in tasks if task["task_type"] == "qa")
+        reviewers.extend((scope, request_id) for task in tasks if task["task_type"] == "qa" and "qa_batch_parent" not in task)
         for task in view.tasks:
             if ref := task.get("agent_ref"):
                 identity = (ref["host"], ref["agent_id"])
@@ -544,7 +546,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
-            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions)
+            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions, target=target)
             if task.get("role") == "default" and policy.native_creation_host != "codex":
                 raise TaskGraphError("default dispatch requires the verified Codex package")
             if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:

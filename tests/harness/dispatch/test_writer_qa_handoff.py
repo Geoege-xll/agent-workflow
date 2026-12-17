@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 from lib.delivery import qa_handoff_cli, writer_native_receipts
 from lib.delivery.worktree_cli import diff_bytes, git, head, scope
 from lib.harness.dispatch import pool_cli, qa_settlement, task_delivery, task_pool, writer_to_qa
@@ -73,6 +74,7 @@ def writer_graph(root, *, second=False, light=False, web=False):
     standalone = []
     for task in (writer, qa):
         task["workflow_level"] = "Light"
+        task.pop("controlled_document_projection", None)
         standalone.append({"schema_version": 2, "task": task, "standards_contract": source["standards_contract"],
                            "approved_gates": source["approved_gates"] if task == writer else []})
     return standalone
@@ -708,7 +710,7 @@ class WriterQAHandoffTest(unittest.TestCase):
     def test_revised_writer_requires_current_pack_ack_and_rejects_late_stop_result(self):
         self.start()
         old = self.verification
-        self.update({"tasks": {"api": {"revise": {"set": {"goal": "changed Writer target"}, "source": "user:revision"}}}})
+        self.update({"tasks": {"api": {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "changed Writer target"}, "source": "user:revision"}}}})
         self.assertIn("revision", self.advance(verification=old, codex_rollout=self.rollout())["writer"]["reason"])
         self.verification = self.make_verification()
         self.assertIn("acknowledgment", self.advance(codex_rollout=self.rollout())["writer"]["reason"])
@@ -740,7 +742,7 @@ class WriterQAHandoffTest(unittest.TestCase):
             try:
                 with self.assertRaises(BlockingIOError):
                     self.advance(expected=before, codex_rollout=rollout)
-                self.update({"tasks": {"api": {"revise": {"set": {"goal": "current authorized scope"},
+                self.update({"tasks": {"api": {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "current authorized scope"},
                                                             "source": "user:updated scope"}}}})
                 latest = self.sha
             finally:

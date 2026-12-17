@@ -184,10 +184,13 @@ class PluginConfigLauncherTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(body)
             target.chmod(modes[relative] & 0o777)
-        state = self.base / "task-pools"
+        data = self.base / "codex-data"
+        data.mkdir(mode=0o700)
+        state = data / "task-pools"
         state.mkdir(mode=0o700)
         env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
-        env.update(AWF_TASK_POOL_STATE_HOME=str(state), TMPDIR=str(self.base))
+        legacy = self.base / "unused-legacy"
+        env.update(PLUGIN_DATA=str(data), AWF_TASK_POOL_STATE_HOME=str(legacy), TMPDIR=str(self.base))
 
         def protected_snapshot():
             # shell 的解释器探测可能由 macOS 创建 xcrun_db 缓存。它不是任务池、用户配置
@@ -208,6 +211,9 @@ class PluginConfigLauncherTest(unittest.TestCase):
         value, code = real("doctor")
         self.assertEqual((2, "preparation_required", self.recovery), (code, value["state"], value["task_recovery"]))
         self.assertEqual(before, protected_snapshot())
+        from lib.harness.dispatch import resource_ledger
+        with patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(state)):
+            resource_ledger.initialize(self.project)
         slot = state / "projects" / hashlib.sha256(str(self.project).encode()).hexdigest() / ("a" * 64)
         slot.mkdir(parents=True, mode=0o700)
         slot.parent.chmod(0o700)
@@ -225,6 +231,7 @@ class PluginConfigLauncherTest(unittest.TestCase):
         for value, code in (real("doctor", host="claude"), real("doctor", AGENT_WORKFLOW_PLUGIN_ROOT=str(self.project))):
             self.assertEqual((2, "task_recovery_unavailable"), (code, value["task_recovery"]["blockers"][0]["reason"]))
         self.assertEqual(before, protected_snapshot())
+        self.assertFalse(legacy.exists())
 
     def run_at_isolated_home(self, *args, invoke=None):
         return launcher.run([*args, "--host", "codex", "--project", str(self.project), "--home", str(self.home)],

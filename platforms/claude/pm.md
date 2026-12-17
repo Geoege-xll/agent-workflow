@@ -14,10 +14,10 @@ Block an unresolved or denied step.
 Match a successful `ExitPlanMode` tool-use ID, session, project and exact approved Markdown to
 the pending request and revision. Record that scope through existing intake. Preserve solution,
 visual and tool permissions. Follow `resume-view`, `next_action` and Full `qa_checkpoints`.
-Require first issuance for the bound child before same-ID task delivery via `SendMessage`.
+Use `prepare-agent` for each new role. Require first issuance for the bound child before same-ID task delivery via `SendMessage`.
 Keep credentials on private stdin. Preserve independent read-only QA.
 Delegate investigation, implementation and self-checks to the native roles. Never take over a
 Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check
-the sole independent Reviewer's evidence and verdict before projection and delivery.
+the single integration Reviewer's evidence and verdict before projection and delivery.
 Keep one current handoff in Harness. Use `evidence-view` to locate attempts. Keep execution
 details out of project topics and memory, including Claude Auto Memory.

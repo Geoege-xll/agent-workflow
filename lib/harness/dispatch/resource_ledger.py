@@ -9,6 +9,7 @@ import stat
 import time
 
 from lib.harness.dispatch import pool_storage as storage
+from lib.harness.dispatch.state_contract import LEDGER_VERSION
 from lib.harness.dispatch.continuation import active
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
@@ -16,7 +17,10 @@ from lib.harness.task_graph.request_scope import request_scopes
 
 # 仅提醒复核。休眠、离线、模型长回合都不能撤销原写权限。
 REVIEW_SECONDS = 3600
-_SCHEMA = """
+_BASELINES = """CREATE TABLE IF NOT EXISTS registration_baselines(
+    path TEXT NOT NULL, request TEXT NOT NULL, original_sha256 TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE, PRIMARY KEY(path, request))"""
+_SCHEMA = f"""
 CREATE TABLE project(identity TEXT PRIMARY KEY);
 CREATE TABLE registrations(path TEXT PRIMARY KEY, creator TEXT NOT NULL, owner TEXT NOT NULL,
     sha TEXT NOT NULL, generation INTEGER NOT NULL, disposition TEXT NOT NULL, settled INTEGER NOT NULL);
@@ -31,10 +35,9 @@ CREATE TABLE leases(path TEXT, task TEXT, workspace TEXT, node TEXT, paths TEXT,
 CREATE TABLE pending(path TEXT PRIMARY KEY, prior TEXT, planned TEXT NOT NULL);
 CREATE TABLE events(seq INTEGER PRIMARY KEY, at INTEGER, action TEXT, path TEXT, owner TEXT,
     generation INTEGER, sha TEXT, detail TEXT);
-CREATE TABLE assignments(path TEXT PRIMARY KEY, owner TEXT, entry TEXT);
-CREATE TABLE excluded(owner TEXT, path TEXT, PRIMARY KEY(owner,path));
+{_BASELINES};
 CREATE TABLE operations(digest TEXT PRIMARY KEY, actor TEXT, receipt TEXT);
-PRAGMA user_version=1;
+PRAGMA user_version={LEDGER_VERSION};
 """
 
 
@@ -79,31 +82,112 @@ def initialize(root):
 
 
 @contextmanager
-def connect(root, *, write=False):
-    folder = storage.project_pool(root) / ".admission"
+def connect(root, *, write=False, preflight=False):
+    with _connection(storage.project_pool(root) / ".admission", write=write, preflight=preflight) as conn:
+        if [r[0] for r in conn.execute("SELECT identity FROM project")] != [_identity(root)]:
+            raise TaskGraphError("project identity or resource ledger changed")
+        yield conn
+
+
+@contextmanager
+def _connection(folder, *, write=False, preflight=False):
     db = folder / "active.sqlite3"
     with storage.state_directory(folder, create=False):
         node = _private(db)
+        if preflight:
+            # SQLite 打开 WAL 文件时，即使 mode=ro 也可能创建 -shm。先核对文件头中
+            # 读写格式均为回滚日志，再进入 SQLite 的同一只读事务。
+            with db.open("rb") as stream:
+                if stream.read(20)[18:20] != b"\x01\x01":
+                    raise TaskGraphError("unsupported resource ledger journal format")
         for suffix in ("-journal", "-wal", "-shm"):
             sidecar = Path(str(db) + suffix)
             try:
                 _private(sidecar)
             except FileNotFoundError:
                 pass  # SQLite 在其它事务提交时删除短期日志。
+            else:
+                if preflight:
+                    raise TaskGraphError("resource ledger journal present; finish or recover publication first")
         try:
             mode = "rw" if write else "ro"
             with closing(sqlite3.connect(db.as_uri() + "?mode=" + mode, uri=True, timeout=3)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA trusted_schema=OFF")
                 conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                if (_private(db) != node or conn.execute("PRAGMA user_version").fetchone()[0] != 1
-                        or [r[0] for r in conn.execute("SELECT identity FROM project")] != [_identity(root)]):
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version != LEDGER_VERSION:
+                    raise TaskGraphError(f"unsupported resource ledger version {version}")
+                if _private(db) != node:
                     raise TaskGraphError("project identity or resource ledger changed")
                 yield conn
                 if write:
                     conn.commit()
         except sqlite3.Error as exc:
             raise TaskGraphError(f"project resource ledger unavailable: {exc}") from exc
+
+
+@contextmanager
+def upgrade_inventory(project):
+    """按物理池反查在办登记。保持只读事务至指针发布，绝不重放中断的发布。"""
+    # Git 工作树准入以 common dir 单独加锁。它只有空的 .admission，没有 PM 槽。
+    # 任何索引、残留基线或日志都不能按此例外跳过缺失的账本。
+    if os.listdir(project) == [".admission"]:
+        with storage.state_directory(project / ".admission", create=False) as directory:
+            if not os.listdir(directory):
+                yield None, None, []
+                return
+    with _connection(project / ".admission", preflight=True) as conn:
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+            raise TaskGraphError("unsupported resource ledger journal mode")
+        pending = conn.execute("SELECT path FROM pending LIMIT 1").fetchone()
+        if pending:
+            raise TaskGraphError(f"pending publication for {pending[0]}; recover the original PM pool first")
+        if conn.execute("""SELECT 1 FROM registrations WHERE disposition NOT IN ('registered','abandoned')
+                        OR settled NOT IN (0,1) LIMIT 1""").fetchone():
+            raise TaskGraphError("invalid registration state")
+        if conn.execute("""SELECT 1 FROM requests LEFT JOIN registrations USING(path)
+                WHERE disposition IS NULL OR disposition!='registered' LIMIT 1""").fetchone():
+            raise TaskGraphError("missing original registration for a request")
+        for table in ("executions", "leases"):
+            if conn.execute(f"""SELECT 1 FROM {table} LEFT JOIN registrations USING(path)
+                    WHERE disposition IS NULL OR disposition!='registered' OR settled!=0 LIMIT 1""").fetchone():
+                raise TaskGraphError(f"orphan active {table} require recovery")
+        rows = conn.execute("""SELECT path,owner,sha FROM registrations
+                     WHERE disposition='registered' AND settled=0 ORDER BY owner,path""").fetchall()
+        # 历史项目可能已离线或被移走。没有在办登记时不访问其工作树、原件、基线或实体。
+        root = None
+        if rows:
+            from lib.harness.dispatch.admission_cli import physical_name
+            identity, = conn.execute("SELECT identity FROM project").fetchall()
+            name, _ = records.decode(identity[0])
+            root = Path(name)
+            if (not root.is_absolute() or storage.project_pool(root) != project
+                    or physical_name(root, directory=True) != root or identity[0] != _identity(root)):
+                raise TaskGraphError("project identity or resource ledger changed")
+        yield root, conn, rows
+
+
+def check_projection(conn, root, snap):
+    """当前原件的资源投影必须与同一代登记完全相符。执行槽归还不等于释放租约。"""
+    path = snap.descriptor["path"]
+    plan = _project(root, snap.source, snap.descriptor["sha256"])
+    requests = sorted(row[0] for row in conn.execute("SELECT request FROM requests WHERE path=?", (path,)))
+    leases = {row["task"]: [row["workspace"], row["node"], row["paths"], row["locks"]]
+              for row in conn.execute("SELECT * FROM leases WHERE path=?", (path,))}
+    actual = {row["task"]: row for row in conn.execute("SELECT * FROM executions WHERE path=?", (path,))}
+    if (requests != plan["requests"] or len(actual) != len(plan["executions"])
+            or leases != {task: [ws, encode(node), encode(paths), encode(locks)]
+                          for task, ws, node, paths, locks in plan["leases"]}):
+        raise TaskGraphError("active requests, leases or executions differ from the original")
+    for task, request, kind, instance, basis in plan["executions"]:
+        row = actual.get(task)
+        if (not row or row["request"] != request or row["kind"] != kind
+                or row["instance"] != encode(instance) or row["basis"] != basis
+                or row["slot"] not in (("bound", "released", "resumed") if instance else ("reserved",))
+                or row["slot"] in ("released", "resumed") and (kind != "writer" or instance["host"] != "codex")):
+            raise TaskGraphError(f"execution {task} differs from the original")
+    return {task: row["slot"] for task, row in actual.items()}
 
 
 def available(root):
@@ -207,7 +291,15 @@ def _execution_key(path, task, basis, instance):
 
 def _last_execution(conn, key):
     row = conn.execute("SELECT receipt FROM operations WHERE digest=?", (key,)).fetchone()
-    return json.loads(row[0]) if row else None
+    if row is None:
+        return None
+    from lib.harness.dispatch import admission_cli as dispatch
+
+    operation = dispatch._object(records.decode(row[0]), {"slot", "digest"}, "execution operation")
+    if operation["slot"] not in ("released", "resumed"):
+        raise TaskGraphError("invalid execution operation state")
+    dispatch._sha(operation["digest"])
+    return operation
 
 
 def _apply(conn, path, plan, *, settled=False):
@@ -257,19 +349,61 @@ def _complete(root, path, file, write):
         write()
     finally:
         with connect(root, write=True) as conn:
-            finish(conn, path, _sidecar_sha(file), sidecar=True)
+            finish(conn, path, _sidecar_sha(file), sidecar=True, root=root)
 
 
 def _registered(conn, path, plan):
     owner = plan["owner"]
-    conn.execute("DELETE FROM excluded WHERE path=? AND owner=?", (path, owner))
     conn.execute("""INSERT INTO registrations VALUES(?,?,?,?,0,'registered',0)
                     ON CONFLICT(path) DO UPDATE SET disposition='registered'""",
                  (path, owner, owner, plan["sha"]))
+    # 索引的原子替换与登记凭证共用 pending。恢复时只提交原计划中的摘要，不重读工作树建基线。
+    if plan.get("documents"):
+        # 在首次有凭证的新登记事务内创建独立表。旧请求不回填，也不更改其占用。
+        conn.execute(_BASELINES)
+        conn.executemany("INSERT INTO registration_baselines VALUES(?,?,?,?)",
+                         [(path, request, plan["sha"], digest) for request, digest in plan["documents"].items()])
     _apply(conn, path, plan, settled=plan["settled"])
 
 
-def _canonical(file):
+def _has_baselines(conn):
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='registration_baselines'").fetchone()
+
+
+def bound_document(conn, owner, path, request, *, disposition="registered"):
+    """按原件、请求、所有者及登记状态读取凭证。退役状态只用于核验原回执。"""
+    from lib.harness.dispatch.admission_cli import _sha
+
+    row = _has_baselines(conn) and conn.execute("""SELECT b.original_sha256,b.sha256
+        FROM registration_baselines b JOIN registrations r USING(path)
+        WHERE path=? AND request=? AND owner=? AND disposition=?""",
+        (path, request, owner, disposition)).fetchone()
+    if not row:
+        raise TaskGraphError("missing document baseline registration; restore the original PM pool evidence")
+    return {key: _sha(value) for key, value in dict(row).items()}
+
+
+def confirm_document(conn, root, owner, path, request, expected):
+    """移交提交与回执重放都核对预览绑定的登记和基线文件。"""
+    binding = bound_document(conn, owner, path, request)
+    digest = binding["sha256"]
+    if binding != expected or _sidecar_sha(storage.document_path(root, digest)) != digest:
+        raise TaskGraphError("document baseline changed during maintenance")
+
+
+def publication_owner(root, path, requests):
+    """发布锁内定位唯一登记。独立图仍可更新，但不能用同请求的副本跳过原件检查。"""
+    with connect(root) as conn:
+        row = conn.execute("SELECT owner,disposition FROM registrations WHERE path=?", (path,)).fetchone()
+        if row and row["disposition"] == "registered":
+            return row["owner"]
+        if row or any(conn.execute("SELECT 1 FROM requests WHERE request=?", (name,)).fetchone()
+                      for name in requests):
+            raise TaskGraphError("delivery requires the registered original for this request")
+    return None
+
+
+def require_canonical(file):
     from lib.harness.dispatch.admission_cli import physical_name
     if physical_name(file) != file:
         raise TaskGraphError("use the physical spelling of the registered original")
@@ -283,18 +417,33 @@ def require_owner(root, owner, snap):
             raise TaskGraphError("claim requires the current registered original and owner")
 
 
-def register(root, owner, snap, settled, *, index=None, data=None, write=None, intake=None):
+def register(root, owner, snap, settled, *, index=None, data=None, write=None, intake=None, documents=None):
     path = snap.descriptor["path"]
     plan = _project(root, snap.source, snap.descriptor["sha256"])
     plan.update(action="register", owner=owner, settled=settled)
     if intake:
         plan["intake"] = intake
+    if documents:
+        plan["documents"] = {request: records.digest(raw) for request, raw in documents.items()}
     if data is not None and not data["records"][path].get("durable"):
-        _canonical(Path(path))
+        require_canonical(Path(path))
     with connect(root, write=True) as conn:
         row = conn.execute("SELECT * FROM registrations WHERE path=?", (path,)).fetchone()
         if row and (row["owner"] != owner or row["disposition"] == "abandoned"):
             raise TaskGraphError("request ownership overlaps another PM pool or abandoned original")
+        # 准备、追加批次和重复登记都不能为已登记的请求补签基线。
+        if not row and not documents:
+            raise TaskGraphError("new registration requires document baseline evidence")
+        has_baselines = _has_baselines(conn)
+        for request in {task["request_id"] for task in snap.tasks}:
+            existing = has_baselines and conn.execute(
+                "SELECT 1 FROM registration_baselines WHERE path=? AND request=?", (path, request)).fetchone()
+            if request in (documents or {}):
+                if existing or (row and conn.execute("SELECT 1 FROM requests WHERE path=? AND request=?",
+                                                     (path, request)).fetchone()):
+                    raise TaskGraphError("cannot replace the original document baseline")
+            elif not existing:
+                raise TaskGraphError("missing document baseline registration; restore the original PM pool evidence")
         # 仅已结算单包可作为清理时需要保护的只读引用。引用不取得另一 PM 的请求归属。
         if settled and snap.binding["kind"] != "graph" and not plan["leases"] and not plan["executions"]:
             plan["requests"] = [request for request in plan["requests"] if not conn.execute(
@@ -309,18 +458,29 @@ def register(root, owner, snap, settled, *, index=None, data=None, write=None, i
                 _registered(conn, path, plan)
             return
         _stage(conn, path, index, data, plan)
-    _complete(root, path, index, write)
+
+    def publish():
+        # 只有已预留的登记才写一次基线。索引最后落盘，崩溃恢复用它判断提交方向。
+        for request, body in (documents or {}).items():
+            file = storage.document_path(root, plan["documents"][request])
+            with storage.state_directory(file.parent, create=False):
+                if os.path.lexists(file):
+                    raise TaskGraphError("document registration already exists")
+                storage.store_bytes(file, body)
+        write()
+
+    _complete(root, path, index, publish)
 
 
-def _require_idle(conn, path):
+def require_idle(conn, path):
     if conn.execute("""SELECT 1 FROM leases WHERE path=? UNION ALL
                        SELECT 1 FROM executions WHERE path=? LIMIT 1""", (path, path)).fetchone():
-        raise TaskGraphError("cannot archive active resource leases or executions")
+        raise TaskGraphError("active resource leases or executions prevent this operation")
 
 
 def archive(root, path, sha, index, data, write):
     with connect(root, write=True) as conn:
-        _require_idle(conn, path)
+        require_idle(conn, path)
         if not conn.execute("SELECT 1 FROM registrations WHERE path=? AND sha=? AND owner=?",
                             (path, sha, index.parent.name)).fetchone():
             raise TaskGraphError("archive requires current registered original")
@@ -328,13 +488,25 @@ def archive(root, path, sha, index, data, write):
     _complete(root, path, index, write)
 
 
-def finish(conn, path, current, *, sidecar=False):
+def finish(conn, path, current, *, sidecar=False, root=None):
     row = conn.execute("SELECT * FROM pending WHERE path=?", (path,)).fetchone()
     if not row:
         return
     plan = json.loads(row["planned"])
     if sidecar != ("sidecar" in plan):
         raise TaskGraphError("pending task registration must be reconciled first")
+    if sidecar and plan["action"] == "register":
+        for digest in plan.get("documents", {}).values():
+            document = storage.document_path(root, digest)
+            observed = _sidecar_sha(document)
+            if current == plan["desired"] and observed != digest:
+                raise TaskGraphError("pending registration requires the original document baseline")
+            if current != plan["desired"] and current == row["prior"] and observed == digest:
+                # 登记未发布，且仍是此次随机登记标识对应的文件。不得清理已绑定的历史证据。
+                if not _has_baselines(conn) or not conn.execute(
+                        "SELECT 1 FROM registration_baselines WHERE sha256=?", (digest,)).fetchone():
+                    document.unlink()
+                    storage.sync_directory(document.parent)
     if current == plan.get("desired", plan["sha"]):
         if plan.get("intake"):
             key, disposition = plan["intake"]
@@ -347,8 +519,14 @@ def finish(conn, path, current, *, sidecar=False):
         elif plan["action"] == "intake":
             _event(conn, "intake", path, plan["intake"][0])
         elif plan["action"] == "archive":
-            _event(conn, "archive", path)
-            for table in ("requests", "assignments", "registrations"):
+            # 归档事件继续定位原始基线，不把历史文件带入同路径以后的新登记。
+            archived = []
+            if _has_baselines(conn):
+                archived = [dict(row) for row in conn.execute("""SELECT request,original_sha256,sha256
+                    FROM registration_baselines WHERE path=? ORDER BY request""", (path,))]
+                conn.execute("DELETE FROM registration_baselines WHERE path=?", (path,))
+            _event(conn, "archive", path, {"document_baselines": archived})
+            for table in ("requests", "registrations"):
                 conn.execute(f"DELETE FROM {table} WHERE path=?", (path,))
         elif plan["action"] == "execution":
             conn.execute("INSERT OR REPLACE INTO operations VALUES(?,?,?)",
@@ -373,7 +551,7 @@ def publication(root, logical, stored, before, body, *, export=False):
         yield
         return
     if stored == logical and before is not None:
-        _canonical(logical)
+        require_canonical(logical)
     path = str(logical)
     with connect(root) as conn:
         row = conn.execute("SELECT * FROM registrations WHERE path=?", (path,)).fetchone()
@@ -405,7 +583,7 @@ def publication(root, logical, stored, before, body, *, export=False):
 
 def settle(root, path, sha):
     with connect(root, write=True) as conn:
-        _require_idle(conn, path)
+        require_idle(conn, path)
         row = conn.execute("""SELECT settled FROM registrations WHERE path=? AND sha=?
                               AND disposition='registered'""", (path, sha)).fetchone()
         if not row:
@@ -429,7 +607,7 @@ def recover_slot(root, slot, *, shared):
         if file.parent != slot or file.name != plan["sidecar"]:
             raise TaskGraphError("invalid pending sidecar path")
         with connect(root, write=True) as conn:
-            finish(conn, path, _sidecar_sha(file), sidecar=True)
+            finish(conn, path, _sidecar_sha(file), sidecar=True, root=root)
 
 
 def reconcile(root):
@@ -543,15 +721,43 @@ def inspect(root, request=None):
     return result
 
 
-def assignments(root, data):
-    """归属变动由单次 SQLite 提交发布。原 PM 的历史凭证不能恢复其执行权。"""
+def registered_owners(root, key=None):
+    """仅从账本发现应存在的 PM 槽，缺失目录不能降级为空池。"""
     if not available(root):
-        return
+        return set()
     with connect(root) as conn:
-        for row in conn.execute("SELECT path FROM excluded WHERE owner=?", (data["pm"],)):
-            data["records"].pop(row["path"], None)
-        for row in conn.execute("SELECT path,entry FROM assignments WHERE owner=?", (data["pm"],)):
-            data["records"].setdefault(row["path"], records.decode(row["entry"]))
+        query = "SELECT DISTINCT owner FROM registrations WHERE disposition='registered'"
+        owners = {row[0] for row in conn.execute(query + (" AND owner=?" if key else ""), (key,) if key else ())}
+        for row in conn.execute("SELECT planned FROM pending"):
+            plan = json.loads(row[0])
+            if "sidecar" in plan and (key is None or plan["owner"] == key):
+                owners.add(plan["owner"])
+        return owners
+
+
+class MissingRegistration(TaskGraphError):
+    """索引有定位，但既无当前登记也无归档证据，禁止用于授权。"""
+
+
+def assignments(root, data, *, unregistered=None):
+    """索引只持有本 PM 的定位与执行凭证。归属只认账本，不能从旧索引或历史移交补造。"""
+    entries = data["records"]
+    with connect(root) as conn:
+        expected = {row[0] for row in conn.execute(
+            "SELECT path FROM registrations WHERE owner=? AND disposition='registered'", (data["pm"],))}
+        for path in sorted(expected - entries.keys()):
+            if unregistered is None:
+                raise MissingRegistration(f"missing registered original in current PM index: {path}")
+            unregistered[path] = None
+        # 接管先完整落盘目标索引。提交前该项无权使用，提交后源索引的旧项失效。
+        # 归档后双方都不再拥有它。没有登记或归档事实时不把丢失的登记静默当成历史。
+        for path in sorted(entries.keys() - expected):
+            if not conn.execute("SELECT 1 FROM registrations WHERE path=?", (path,)).fetchone() and not conn.execute(
+                    "SELECT 1 FROM events WHERE path=? AND action='archive' LIMIT 1", (path,)).fetchone():
+                if unregistered is None:
+                    raise MissingRegistration(f"missing project registration for indexed original: {path}")
+                unregistered[path] = entries[path]
+            del entries[path]
 
 
 def _intake(conn, key):

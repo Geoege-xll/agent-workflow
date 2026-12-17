@@ -502,6 +502,7 @@ class WriterOutcomeTest(unittest.TestCase):
     def test_cli_checks_bound_identity_and_role_before_command_selection(self):
         f = self.f
         source = graph()
+        source["tasks"][0].pop("controlled_document_projection", None)
         source["tasks"][0]["task_type"] = "evidence"
         f.original.write_text(json.dumps(source))
         task_pool.register(f.root, f.pm, f.target["record"], f.sha, None)

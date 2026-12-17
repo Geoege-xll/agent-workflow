@@ -5,8 +5,8 @@ the original PM and project. Match `next_action` and, for Full, `qa_checkpoints`
 the relevant section for a missing rule, failure or maintenance.
 
 On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
-Send the exact eligible group to the sole independent Reviewer as soon as admission allows.
-Keep approved independent additions moving. Resume that ID for complete final integration.
+Send the exact eligible group to its own independent Reviewer as soon as admission allows.
+Keep approved independent additions moving. Keep that ID for batch rework. Use the unique request Reviewer for complete final integration.
 
 Business dispatch follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For an internal role, use its verified native selector to resolve preferences. Map model and reasoning_effort only when the actual schema exposes those fields. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence. The explicit maintenance branch skips business preference lookup.
 
@@ -30,7 +30,7 @@ Business dispatch follows the shared [read-only preference contract](../../share
 - Superpowers planning, execution, TDD, branch-finishing, and Subagent orchestration remain
   disabled by default.
 - Testing and delivery follow installed `xy-build-verify/references/verification-scope.md`: choose the minimum sufficient scope at dispatch and do not repeat valid accepted evidence as PM. Full suites or additional checks need concrete justification; production delivery still requires successful affected-target build/compile and runnable evidence. Preserve Full/necessary Light independent QA, mandatory verification, and worktree integration requirements; proceed to existing closeout when stop conditions are met.
-- For Full implementation or Light work assessed as requiring independent QA, the PM dispatches exactly one `xy-qa` reviewer. That same reviewer tries Codex native review as
+- For Full implementation or Light work assessed as requiring independent QA, the PM dispatches exactly one `xy-qa` reviewer per QA task. That same reviewer tries Codex native review as
   `host-native-review`, then one `installed-code-review-skill` proven installed and capable, then
   `internal-xy-qa-procedure`, moving forward only on technical unavailability. The allowed
   Superpowers option is only its installed `requesting-code-review/code-reviewer.md` prompt. Findings or `FAIL` never switch review method or reviewer.
@@ -52,9 +52,9 @@ A read-only audit keeps business files read-only. Normal managed intake writes a
 
 For a named `xy-*` role, use its native selector and matching user configuration file at `$CODEX_HOME/agents/<role>.toml` (default `~/.codex/agents/<role>.toml`). Verify the physical definition and current host selector before creating the worker or reviewer. The Codex pool checks for same-name definitions in the project's native agent files and role configuration. A conflict reports its path and keeps the task pending until it has been cleared. The verified package checks the three managed TOML fields and preserves extra native settings. Actual host settings are observed separately. [Codex custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents)
 
-Before claiming a named role, run `lib/task_pool_cli.py codex-role-preflight --root <project> --pm-id codex:<session> --role <canonical-role> --definition <observed-user-toml>` through the current verified package. The helper checks the definition against the managed user-level template and checks for competing roles in agent files and `config.toml` references. For a missing or stale user definition, prepare or rebind it through authorized `xy-config` maintenance. The task pool checks the same role before claim and binding.
+`prepare-agent` checks the named role before claiming it. For a separate preflight or stepwise claim, run `lib/task_pool_cli.py codex-role-preflight --root <project> --pm-id codex:<session> --role <canonical-role> --definition <observed-user-toml>` through the current verified package. The helper checks the definition against the managed user-level template and checks for competing roles in agent files and `config.toml` references. For a missing or stale user definition, prepare or rebind it through authorized `xy-config` maintenance. The task pool checks the same role before claim and binding.
 
-For general non-UI `read_only` and `evidence` work, explicitly set `role: default` on the authorized original before claiming. Use `pool claim` and `pool host-event creation`. Pass `agent_type: "default"` and `fork_turns: "none"` as returned by the creation helper. The pool checks the on-disk user, project and worktree role definitions at claim and first binding. When a live session has seen role configuration edits or a selected Codex profile, check the effective role configuration in that session before spawning. Bind using the observed call and result, deliver the current task pack, and settle through the existing result entry. Writers, UI and accessibility audits, and independent QA use their named roles.
+For general non-UI `read_only` and `evidence` work, explicitly set `role: default` on the authorized original before claiming. Use `pool prepare-agent --role default --selector default` with the common target and admission arguments. Pass `agent_type: "default"` and `fork_turns: "none"` as returned by the creation helper. The pool checks the on-disk user, project and worktree role definitions at claim and first binding. When a live session has seen role configuration edits or a selected Codex profile, check the effective role configuration in that session before spawning. Bind using the observed call and result, deliver the current task pack, and settle through the existing result entry. Writers, UI and accessibility audits, and independent QA use their named roles.
 
 The generated `Codex managed role bootstrap v1` definition binds a role name to the original
 claim's verified source. Use the returned `native_arguments.message` once in the creation call.
@@ -66,6 +66,9 @@ execution, selects an isolated interpreter and checks the private original claim
 and manifest before importing the packaged Harness. Keep the original host-supplied thread ID and
 pool environment. An explicitly isolated `AWF_TASK_POOL_STATE_HOME` must refer to the same private
 directory on both sides. Never construct an inline bootstrap, relay secrets or create a pipe.
+For confirmed `read` with lost stdout, use `task-refresh --recover-read` for that binding.
+This is a separate read-only retrieval. It uses the same fixed command shape with a digest
+bound to the accepted revision. Never replay the earlier acceptance command.
 Require the complete verified pack before business work. Preserve the original package, binding
 and permissions for all revisions. Another package at the same version cannot replace that source.
 
@@ -88,7 +91,7 @@ For an isolated candidate acceptance project, verify the packaged role and sourc
 
 ## Native review method
 
-Use an exposed `/review` capability or `codex review` only when the unique QA reviewer can invoke
+Use an exposed `/review` capability or `codex review` only when the assigned QA reviewer can invoke
 it without nested Agent delegation. Merely having a CLI binary or an installed third-party review
 Skill does not prove native method availability. Resolve the selected project's effective QA
 model/effort and native override layers; preserve them through supported invocation options rather
@@ -137,14 +140,27 @@ interruption. A successful version probe/configuration projection proves none of
 
 ### Native launch names and desktop titles
 
-Use the same task pool for each independent managed task in Codex. For a first Writer, use
-[`pool prepare-writer`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-the-first-codex-or-claude-writer)
-with the current observed role and source. For other tasks or the stepwise entry, claim and get
+Use the same task pool for each independent managed task in Codex. For every new managed Agent, use
+[`pool prepare-agent`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-a-codex-or-claude-agent)
+with the current observed role and source. For the existing stepwise entry, claim and get
 the launch fields from
 [`pool host-event creation`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
 with the original claim SHA.
 
-Use the returned `native_arguments.task_name` for the ordinary launch. It is the approved `agent_alias`
+Choose the transport before creation. When the provider cannot consume v2 `agent_message`
+(for example DeepSeek through a Responses adapter that only delivers ordinary messages),
+use a fresh Codex session exposing native `multi_agent_v1.spawn_agent` and `send_input`.
+For a CLI that supports it, select this for that process with `-c features.multi_agent_v2=false`.
+Check the actual tool schema first. Require explicit model and effort and the prepared
+`codex_v1_arguments`. Send that object unchanged once, including `fork_context: false`.
+Do not use a code wrapper. A completed native function call, CollabAgentToolCall and
+result must identify the same direct UUID child. Wait once with a bounded timeout for
+completion, even if its reply is unexpected. Use that UUID with `host-event creation --agent-id`
+and the original claim. Only after binding, send the exact delivery command to the same
+UUID via `send_input`. If the transport or evidence is unavailable, stop and retain the
+claim. Never switch transports by spawning a second instance for an existing attempt.
+
+For v2, use the returned `native_arguments.task_name` for the ordinary launch. It is the approved `agent_alias`
 with underscores for separators, as in `root_backend_dispatch_canary`. Codex accepts lowercase ASCII
 letters, digits and underscores in the native name. The sidebar can retain its native label even when
 the desktop title API reads back an edited thread title. Use the native name for routine dispatch.
@@ -163,13 +179,23 @@ parent call, started activity and result, then checks the associated child's ori
 turn for the expected acknowledgment. The collision fallback carries the marker in its name and follows the same acknowledgment-only first turn.
 
 Use the returned `fork_turns: "none"` and explicit selector, including for `role: default`.
-Preserve the prepared Writer's verified options or apply the stepwise claim's verified preferences.
+Preserve the prepared Agent's verified options or apply the stepwise claim's verified preferences.
 The Worker verifies the original handoff and complete bound pack before
 accessing business files, running business commands or testing.
 
-After the creation response, repeat `host-event creation` with the same claim SHA,
-`--native-parent-log` pointing to the original PM's dated rollout under `.codex/sessions`, and
-`--native-call-id` for that exact creation. Keep the original file and segment identity intact.
+Treat native completion as a notification, never as proof of binding. Track each child by
+its returned path. If a wait is necessary, use a bounded wait within the remaining turn
+budget. On timeout, inspect the original creation once and report pending if evidence
+is incomplete. Once a child completes, consume its result once and remove it from the
+wait set, even if its answer is wrong. Never wait for that completed instance to revise
+its first answer. A missing or mismatched acknowledgment blocks delivery. Report the
+mismatch to the original PM, retain the claim and use the documented recovery procedure.
+Do not send another message, start a replacement or release occupancy on that basis.
+
+After the creation response, repeat `host-event creation` with the same target, claim SHA and
+`--agent-id` set to the actual child path. A unique original PM rollout and matching invocation
+allow automatic lookup. For segmented logs or ambiguity supply the original dated
+`--native-parent-log` under `.codex/sessions` and the exact `--native-call-id`. Preserve segment identity.
 For first delivery require exit 0, `status=bound`, matching `target` and `agent_ref`, and the complete
 `delivery_command`. Follow the [binding checks](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
 For `read_bound_task` privately resume the literal `agent_ref.agent_id`. The thread UUID identifies
@@ -183,7 +209,7 @@ binding by the original claim and use its verified native path for continuation 
 If an ACK-only claim produced commentary and the exact acknowledgment with zero tool calls,
 observe the original child to completion and obtain the original parent’s subsequent native inventory.
 Once the child is absent, use the same `host-event creation` with `--recover-invalid-startup`,
-the current original’s `--expect-sha256` and all capacity flags. A release archives that actual
+the current original’s `--expect-sha256` and current host capacity and any explicit user limits. A release archives that actual
 attempt and returns the task to admission. A missing terminal observation keeps the claim occupied.
 Any first-turn tool activity, including a failed startup command from an older role, keeps the
 original claim and its occupancy. The original PM must verify the child’s terminal state and the
@@ -214,7 +240,7 @@ not report delivery acceptance or authorize another launch.
 ### Writer execution capacity
 
 After an abnormal turn call `list_agents` without filters after the latest completion. Run
-`recover` and inspect `execution_recovery`. Original PM recovery and `prepare-writer` or `claim`
+`recover` and inspect `execution_recovery`. Original PM recovery and `prepare-agent` or `claim`
 admission automatically reclaim only a verified latest completed turn with `delivery_status=read`,
 the original binding and a matching answer. Preserve uncertain and unread reservations.
 For an explicit release use [release-execution](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
@@ -227,7 +253,7 @@ Writer directly and Full QA then failed, first submit [`rework_from_qa`](../../s
 at `BUILD_VERIFIED`. Recheck prerequisites and return that instance from `DECLARED` to `RUNNING`.
 
 Run `resume-execution` with the current record SHA, latest unconsumed `--execution-sha256` and
-all three fresh capacity inputs. On `execution_resumed`, `followup_task` permits ordinary
+fresh host availability and any explicit user limits. On `execution_resumed`, `followup_task` permits ordinary
 continuation on the returned ID. For `refresh_bound_task`, run `task-refresh` first, then use
 `followup_task` to deliver the new command unchanged to that ID. Verify acceptance and record
 `task-ack` for the revision. Keep the reservation until the host starts the turn. On refusal wait.

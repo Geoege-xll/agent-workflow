@@ -10,10 +10,11 @@ import platform
 import signal
 import subprocess
 from threading import current_thread, main_thread
+import time
 from uuid import uuid4
 
 from lib.delivery.worktree_cli import git, local_objects_only
-from lib.harness.dispatch import qa_settlement, task_pool, writer_to_qa
+from lib.harness.dispatch import pool_index, qa_settlement, task_pool, writer_to_qa
 from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch.pool_storage import node_identity
 from lib.harness.qa import evidence_store, foundation
@@ -27,6 +28,7 @@ from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.standards import verify_known_qa_standards
 from lib.hosts.factory import handoff_policy, packaged_host
 from lib.hosts.handoff import validated_scratch_slot
+from lib.runtime.platform_fs import DirectoryLockBusy
 
 
 RUN_REFERENCE_PREFIX = "verification-run:"
@@ -46,13 +48,17 @@ _CHECK_REASONS = {
 }
 
 
+class VerificationCaptureBusy(BlockingIOError):
+    """验证已执行，但取锁超时，不能确认封存结果或自动重跑。"""
+
+
 @contextmanager
 def _recheck(field):
     # 仅 check-verification 按实际检查点转换异常。写入、组装与结算复用相同校验，
     # 默认保留原异常合同；复核只给 CLI 固定原因，不解析或回显路径、命令及底层错误。
     try:
         yield
-    except VerificationCheckError:
+    except (VerificationCheckError, pool_index.PMIndexBusy):
         raise
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         raise VerificationCheckError(_CHECK_REASONS[field]) from exc
@@ -91,7 +97,7 @@ def _authority(root, pm_id, original, agent_id, pack_ref, *, replay_writer=False
     target = {"record": str(Path(original)), "request_id": task["request_id"], "task_id": task["id"]}
     _, scratch = _scratch(root, pm_id, target["request_id"])
     _artifact(pack_ref, scratch)
-    with task_pool._index(root, pm_id, create=False) as (_, index):
+    with pool_index.delivery_index(root, pm_id, shared=True) as (_, index):
         snap, current = writer_to_qa._read(root, index["records"], target)
         claim = task_pool._original_claim(index["records"], target, None, action="verification evidence")
         if (claim["previous_sha256"] != current.get("claim_basis_sha256")
@@ -125,7 +131,7 @@ def _authority(root, pm_id, original, agent_id, pack_ref, *, replay_writer=False
                 raise TaskGraphError("verification QA pack differs from the current bound review scope or approvals")
             if foundation.is_full_reviewer(current) and not cli._execute(
                     "qa-ready", {**snap.source, "request_id": current["request_id"]},
-                    root=root, record_path=original)["qa_ready"]:
+                    root=root, record_path=original, reviewer_id=current["id"])["qa_ready"]:
                 raise TaskGraphError("verification QA requires the current approved Writer checkpoint")
         else:
             raise TaskGraphError("verification requires the current native Writer or independent Reviewer")
@@ -249,8 +255,23 @@ def _scope(pack, workspace, snap, task):
             "files": {path: foundation._scoped_content(workspace, path) for path in paths}}
 
 
-def _environment():
+def _environment(root, authority):
     values = dict(os.environ)
+    _, identity, _, _, task = authority
+    installed = packaged_host()
+    if installed in {"codex", "claude"}:
+        from lib.harness.dispatch.task_delivery import claim_source
+
+        # 活动包只负责读取和调度。验证命令可读取插件资源，因此执行与复核都须使用
+        # 原任务领取时的实体根，不能删掉这个变量或直接沿用封存的整个环境摘要。
+        # 独立 QA 复用 Writer 日志时传入的是 Writer 的已核准身份，不借用 QA 的来源。
+        target = {key: identity[key] for key in ("record", "request_id", "task_id")}
+        with pool_index.delivery_index(root, identity["pm_id"], shared=True) as (index, data):
+            claim = task_pool._original_claim(data["records"], target, None, action="verification environment")
+            if claim["previous_sha256"] != identity["claim_basis_sha256"]:
+                raise TaskGraphError("verification environment requires the same original claim")
+            source = claim_source(index, target, claim, task, installed)
+        values["AGENT_WORKFLOW_PLUGIN_ROOT"] = source["source_root"]
     for key in ("_", "PWD", "OLDPWD", "SHLVL", evidence_store.ARTIFACT_DIR):
         values.pop(key, None)
     # Writer 与独立 QA 的宿主线程不同，恢复时调用标识也会刷新。仅从检查子进程及其
@@ -360,7 +381,7 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
     evidence_store.validate_names(artifacts)
     if not artifacts and evidence_store.ARTIFACT_DIR in command:
         raise TaskGraphError("the verification command requires explicit artifact names")
-    environment = _environment()
+    environment = _environment(root, authority)
     environment_sha256 = foundation._json_digest(environment)
     before = _snapshot(root, authority, command, environment_sha256)
     request = before["identity"]["request_id"]
@@ -373,6 +394,8 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
             # 每次执行独占一个空目录，仅由本次子进程使用。继承环境不能指定产物来源。
             environment[evidence_store.ARTIFACT_DIR] = str(directory)
         status, exit_code, diagnostic = _execute(command, authority[2], environment, timeout, stream)
+    # 子进程可能已经产生副作用。从这里开始只允许等待取锁，绝不重放命令或写入。
+    # 先保全原始输出，即使复核或落盘等不到锁，也能凭日志核查本次尝试。
     output = {"path": str(output_path), "sha256": records.file_digest(scratch, output_path.name)}
     check = {"command": command, "exit_code": exit_code, "output": output}
     plan = before["command_plan"]
@@ -383,8 +406,15 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
         check["inputs"] = before["inputs"]
     review = None
     try:
+        task_pool.preserve_original(root, output_path, output["sha256"],
+                                    lock_deadline=time.monotonic() + pool_index.DELIVERY_LOCK_SECONDS)
+    except (pool_index.PMIndexBusy, DirectoryLockBusy) as exc:
+        raise VerificationCaptureBusy() from exc
+    try:
         if _snapshot(root, _authority(root, pm_id, original, agent_id, pack_ref), command, environment_sha256) != before:
             review = "execution scope, authority or verification inputs changed during run"
+    except (pool_index.PMIndexBusy, DirectoryLockBusy) as exc:
+        raise VerificationCaptureBusy() from exc
     except (OSError, ValueError) as exc:
         review = str(exc)
     if status == "completed":
@@ -392,7 +422,11 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
     result = {"status": status, **check, "check": check}
     if artifacts:
         try:
-            result["artifacts"] = evidence_store.capture(root, directory, artifact_node, artifacts)
+            result["artifacts"] = evidence_store.capture(
+                root, directory, artifact_node, artifacts,
+                lock_deadline=time.monotonic() + pool_index.DELIVERY_LOCK_SECONDS)
+        except (pool_index.PMIndexBusy, DirectoryLockBusy) as exc:
+            raise VerificationCaptureBusy() from exc
         except (OSError, ValueError):
             # 保留真实退出码与日志，但不能让产物缺失的执行进入 Writer 交付或 QA 复用。
             result["status"] = "artifact_unavailable"
@@ -406,10 +440,16 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
     body = writer_to_qa._encoded(receipt)
     destination = scratch / (name + ".json")
     ref = writer_to_qa._reference(destination, body)
-    task_pool.write_observation_receipt(root, pm_id, request, str(destination), body, handoff=handoff)
-    task_pool.preserve_original(root, output_path, output["sha256"])
-    task_pool.preserve_original(root, destination, ref["sha256"])
-    evidence_store.seal(root, pm_id, request, ref)
+    try:
+        # 暂存回执和保全原件共用取锁期限。若只写入了暂存文件，仍须停止封存，
+        # 不能让其中的子进程退出状态成为可复用的成功证明。
+        deadline = time.monotonic() + pool_index.DELIVERY_LOCK_SECONDS
+        task_pool.write_observation_receipt(root, pm_id, request, str(destination), body, handoff=handoff,
+                                           lock_deadline=deadline)
+        task_pool.preserve_original(root, destination, ref["sha256"], lock_deadline=deadline)
+        evidence_store.seal(root, pm_id, request, ref)
+    except (pool_index.PMIndexBusy, DirectoryLockBusy) as exc:
+        raise VerificationCaptureBusy() from exc
     return {**result, "evidence": ref, "review": review, "diagnostic": diagnostic}
 
 
@@ -472,7 +512,7 @@ def _run_authority(root, pm_id, data, authority, pack_ref, *, allow_writer):
         if (task["workflow_level"] != writer["workflow_level"] or foundation.is_full_reviewer(task)
                 and not _in_full_checkpoint(reviewer_pack, source, identity["record"])):
             raise TaskGraphError("verification run Writer is outside the current review checkpoint")
-        with task_pool._index(root, pm_id, create=False) as (index, entries):
+        with pool_index.delivery_index(root, pm_id, shared=True) as (index, entries):
             if foundation.is_light_reviewer(task):
                 light_snap, light_writer = _verified_light_writer(root, entries["records"], task)
                 if (light_snap.descriptor["path"], light_writer["id"]) != (source["record"], source["task_id"]):
@@ -499,7 +539,7 @@ def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False, check
         with checkpoint("scope"):
             _check_writer_review_scope(reviewer_pack, workspace, snap, task, original_authority[4], data)
     with checkpoint("environment"):
-        environment_sha256 = foundation._json_digest(_environment())
+        environment_sha256 = foundation._json_digest(_environment(root, original_authority))
     current = _compare_snapshot(root, original_authority, data, environment_sha256, checkpoint=checkpoint)
     result = data["result"]
     return {**result, "evidence": ref, "reuse": "matched" if current["inputs"] is not None else "review_required"}

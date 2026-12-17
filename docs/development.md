@@ -4,6 +4,22 @@
 
 薄启动器向独立组件传入 `--preparation-source`，使用随插件固定的组件版本和摘要。[组件描述](../plugins/maintenance/component.json)
 
+## 升级前的检查
+
+每个涉及工作流或宿主集成的变更都要对照[架构边界](ARCHITECTURE.md#宿主与工作流的边界)。把适用项放入现有方案和独立 QA 范围，沿用现有确认步骤。
+
+1. **先核对复用方案。** 查看目标宿主当前官方文档和实际可用的插件、Skill 及项目已有入口。记录能直接复用的能力、缺口和证据。能直接使用就调用原入口，能组合就复用现有接口。只有剩余缺口需要代码，并说明未来何时可以删掉它。
+2. **检查数据归属。** 共用规则只实现一份，宿主差异放在适配层。列出每项写入的所有者、目录、生命周期和清理条件。拒绝新增共享任务池、全局运行时指针、跨宿主服务和隐式旧路径回退。
+3. **验证自动化与稳定性。** 分别用两端的隔离会话验证原生创建、签收、恢复、开发自查、独立 QA、结算和 Stop。另测一端缺失、退出或升级时另一端能否独立运行。核实本端原件与在办任务，禁止用清空任务池代替升级验证。
+4. **核算实际开销。** 分开报告需求与方案确认、首次信任、预配置授权及执行中新增审批。分别统计重复调用、规范读取范围与 Token 用量。宿主未提供的指标标为未测，不能把预授权等同于零授权。能用结构化结果和摘要完成的步骤，避免反复读取整份源码、日志或规范。
+5. **复核维护成本。** 删除重复实现和失效说明。把长期约束写回相关主题，过程、原件和验收证据由 Harness 保存。独立 QA 要对照用户需求和真实产物复核，明确尚未验证的风险。
+
+**交接时减少重复读取。** PM 应直接给出当前角色可用的入口、输入、已有证据及下一步。开发者通过 `run-verification` 留下验证原件。独立 QA 先审查需求、差异和覆盖，再通过 `check-verification` 核实原件。证据匹配、覆盖充分时复用结果，保留自己的审查结论。只有存在覆盖缺口、环境漂移或明确要求复跑时，再安排已经登记的独立验证。禁止将缺少授权、命令被拒或未执行写成验证成功。
+
+遇到授权拒绝时，区分真正发给用户的请求、自动审批和权限通道错误。只读查询也要保留原宿主的权限边界。通道已关闭时先停下，核对命令格式和原领取状态，禁止不变重试或放宽整个 Shell 的权限。
+
+官方入口见 [Codex 插件](https://developers.openai.com/plugins/build/plugins) 和 [Claude Code 插件清单](https://code.claude.com/docs/en/plugins/manifest-reference)。升级时核实目标版本的实际能力，避免按历史行为作推断。
+
 ## 权威与职责
 
 三个宿主用英文发现和执行插件能力。自维护 Skill 的正文与引用规则、角色指令、Hook 注入提示、构建器生成的启动说明、任务包及 helper 返回给 PM 或子 Agent 的执行提示，以及用于发现的 `description` 和短描述均使用英文。验收从实际发行 ZIP 读取这些内容，覆盖正文和投影。安装手册、面向用户的界面和答复沿用读者语言；机器解析的固定标记、用户原话与需逐字生成的中文模板保留原文。[角色语言合同](../product/AGENT_SCHEMA.md)
@@ -21,7 +37,7 @@
 | `lib/skills/playwright_runtime.py` | 固定 Playwright CLI、Node／浏览器环境与命名会话执行；不拥有 PM 流程 |
 | `platforms/codex/`、`platforms/claude/`、`platforms/antigravity/` | 各宿主的原生清单模板、Hook、角色上下文、接入说明和构建映射 |
 | `plugins/` | 三端共用的插件入口、资源解析、项目引导与维护启动器 |
-| `plugins/runtime_store.py` | Codex 和 Claude Code 共享的运行时验证、切换、回滚及 Hook 路由。参见[接入与回滚](../plugins/INSTALL.md#用户级运行时) |
+| `plugins/runtime_store.py` | 根据包内宿主身份，在对应官方数据根内完成单端预检、切换、回滚和 Hook 路由。 |
 | `plugins/maintenance/skills/` | 独立的 xy-config 维护 Skill，不加入核心业务 Skill 或 Worker 预载 |
 | `lib/` | 根层保留已发布入口。任务图、派发、结算与 QA 在 `lib/harness/`，共用读取与来源校验在 `lib/runtime/`。按[运行时入口与实现](ARCHITECTURE.md#运行时入口与实现)定位其余职责 |
 | `templates/` | 项目适配器、主题 Markdown 与通用原型模板 |
@@ -133,7 +149,7 @@ Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-te
 
 原 PM 看到 Writer 已结束时，先区分是否已签收。已核实终态且已签收的回合可以按返回的 `action_args` 复核并归还执行名额，原任务的文件保护仍按交付状态保留。没有签收的实例要先审查原始启动和实际影响，再预览核销。每次执行后都用返回的查询参数刷新。只凭列表中看不到实例、工具退出码或上轮成功记录均不得释放。
 
-三端同一运行账户使用 `~/.xy-workflow/task-pools/`。项目目录按物理路径定位，并核对该路径当前文件系统节点。PM 槽包含宿主和会话身份摘要。验证可以在可信启动环境设置 `AWF_TASK_POOL_STATE_HOME`，指向预先创建的私有绝对目录。它适用于当前进程和继承环境的子进程。
+Codex 与 Claude Code 的正式任务池分别位于 `$PLUGIN_DATA/task-pools/` 与 `$CLAUDE_PLUGIN_DATA/task-pools/`。项目以物理路径定位并核对文件系统节点。PM 槽绑定宿主和会话。不同宿主对同一工作区独立运行，不能跨端复用领取或据另一端的空池判定文件空闲。隔离验证分别传入两个真实宿主的专用目录，检查另一端的目录和旧共享池均无变化。
 
 原 PM 用 `resume-view` 查看当前阶段、证据缺口和下一步。需要排查登记时用 `view`，需要刷新持久槽内已登记原件的占用信息时再运行 `recover`。旧临时索引不参与当前任务池，`recover` 不导入旧登记或外部回执。维护时使用原项目物理路径和原宿主 PM 身份，从同一已安装包的 `source_pack.py helper --project <project-root> lib/task_pool_cli.py` 调用下列子命令。
 
@@ -152,9 +168,11 @@ claim-receipt --root <project-root> --pm-id <host:session> --record <record> --r
 
 ### 原生绑定与首次交付
 
+开发、只读、证据采集和 QA 均从 `prepare-agent` 发起。按当前宿主观察提供 `--host-available-subagents`。仅在项目明确收紧时增加 `--configured-subagents` 或 `--configured-writers`。不能确认可用数量时先核实宿主。候选列表提供一次并行建议。明确领取会在锁内重新检查目标、真实名额、依赖、审批、路径和语义锁，未领取的相邻建议不会消耗本次机会。
+
 Codex 的 PM 在领取具名角色前，先确认宿主提供该角色，再用同一物理插件包的 `codex-role-preflight` 检查用户级定义和项目内的同名冲突。子代理首轮只回复指定的两行启动确认，不读文件、不调用工具。启动确认不代表签收。
 
-Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使用原领取的 `previous_sha256` 作为 `--claim-sha256`，同时提供宿主父日志原件 `--native-parent-log` 和原调用 ID `--native-call-id`。先检查退出码，再读取对应输出流。下表只适用于绑定提交。
+两端使用 `prepare-agent` 返回的原生参数创建一次。首轮只确认启动，禁止调用工具。宿主的 `SubagentStart` 提供实例和角色，但同角色并发时，单凭这些字段无法确认对应的项目、领取与创建调用。待原生返回后，使用同一目标、`--claim-sha256`（准备结果的 `claim_sha256`）与实际 `--agent-id` 提交 `host-event creation`。原 PM 日志与调用均唯一时，省去手工查找日志路径和调用 ID。分步领取使用原回执的 `previous_sha256`。分段或歧义时保留占用，核对原件后显式提供 `--native-parent-log` 和 `--native-call-id`。绑定成功后仅向原实例交接。先检查退出码，再读取对应输出流。下表只适用于绑定提交。
 
 | 退出码 | 结果 | PM 下一步 |
 | --- | --- | --- |
@@ -176,7 +194,7 @@ Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使�
 **Codex 交接中断时**，原 PM 沿用原项目的 `--root` 和原会话的 `--pm-id`，先用 `resume-view --request-id REQUEST` 核对原绑定和 `delivery_status`。
 
 - `issued` 表示尚未签收。修复运行时或权限问题后，仅让原实例重试原命令。命令丢失时，原 PM 可用 `task-refresh --request-id REQUEST --task-id TASK --agent-id ID` 取回同一修订的未签收命令。
-- `read` 表示已签收。即使标准输出丢失，也应保留签收记录，继续核实原实例的结果和证据，不重发或核销。
+- `read` 表示已签收。如果签收成功后标准输出丢失，Codex 原 PM 通过 `task-refresh --recover-read` 获取只读重取命令，交给原实例。Claude Code 原实例通过 `task-read --recover-read` 和原凭据重取。须核对 `verified`、`recovered=true` 和当前修订。原签收继续有效。
 - 状态不明时保留占用。若首次签发在提交前中断，用原调用 ID 重新核验创建结果。
 
 若决定放弃仍为 `issued` 的首次交付，原 PM 须核对父子日志原件、原创建调用和最后一次交接的完成记录，再用完整的 `list_agents` 结果确认该实例已结束。启动确认或工具退出码都不能单独证明终态。审核实际命令及其影响，确认没有工作仍在运行后，按[未签收核销步骤](../platforms/codex/references/pm-integration.md#resolve-an-undelivered-bound-child)向 `settle-undelivered` 提交影响审核文件及其摘要。
@@ -185,7 +203,11 @@ Codex 和 Claude Code 通过 `host-event creation` 提交实际绑定时，使�
 
 ### Codex Writer 执行名额
 
-Codex 原 PM 调用 `recover`、`prepare-writer`、`claim` 等入口时，Harness 会复核原签收和最新宿主回合。只读查询不修改占用。Claude Code 目前保留原有恢复流程。原 PM 调用未过滤的 `list_agents` 取得完整观察后再执行恢复。读取 `recover` 的 `execution_recovery` 时，先区分有验证回执的交付、需要原实例续办的异常和未签收的终态，再按返回的动作与必要参数处理。已归还名额的任务仍持有文件和语义锁。正常交付继续核实回执。发生工具错误时，应核对原实例及权限，重新准入后续办。未签收的终态需要影响审查和正式核销。单独的中断事件或列表中未列出实例都不能证明执行已经结束。
+Codex 原 PM 调用 `recover`、`prepare-agent`、`claim` 等入口时，Harness 会复核原签收和最新宿主回合。只读查询不修改占用。Claude Code 目前保留原有恢复流程。原 PM 调用未过滤的 `list_agents` 取得完整观察后再执行恢复。读取 `recover` 的 `execution_recovery` 时，先区分有验证回执的交付、需要原实例续办的异常和未签收的终态，再按返回的动作与必要参数处理。已归还名额的任务仍持有文件和语义锁。正常交付继续核实回执。发生工具错误时，应核对原实例及权限，重新准入后续办。未签收的终态需要影响审查和正式核销。单独的中断事件或列表中未列出实例都不能证明执行已经结束。
+
+开发、QA 和设计的临时交接副本随领取登记。请求完成验收且全部相关实例有可信终态后，按登记位置和文件身份回收副本，并复查同一 PM 下满足条件的游标。缺少定位、内容变化或状态未知时保留现场。领取原件、任务包、验证证据和回执继续保留。
+
+同端切换构建前，维护入口校验将成为回滚点的当前包。当前包损坏时停止升级，仍可通过 `rollback` 恢复到校验通过的上一包。升级不会替换在办领取固定的来源。
 
 `active` 表示任务仍持有资源，`execution_active` 表示准入时仍计入执行名额。两者都不能证明宿主正在运行。若名额已满，原 PM 先在最新回合结束后调用不带筛选的 `list_agents`，核对原实例及其最终回复。对 `RUNNING`、`delivery_status=read` 且尚待验收的 Writer，按原领取的定位和当前原件 SHA 调用 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)。启动不明、未签收或终态证据过期时保留占用。
 
@@ -221,7 +243,7 @@ Codex 原 PM 调用 `recover`、`prepare-writer`、`claim` 等入口时，Harnes
 
 在 `host-event writer` 或 `resume-view` 的检查点看到 `provide_exact_batch_scope` 时，核对 `batch_candidates` 中的 Writer、依赖和已有批次。选取已经交付且可以单独核验的功能组，按该组实际修改提供范围证据。对 `writer-to-qa` 使用原有的 `--scope` 和 `--scope-sha256`，在范围文件中加入 `batch_writer_ids`。例如先审商品模块时，可将它设为 `["catalog"]`。范围还要覆盖依赖闭包中实际参与交付的 Writer，保留原 `scope_ref.repositories` 和适用的 `diffs`。不得混入其他请求的任务、未验证的交付或与本批无关的文件。
 
-普通 Full 的分批入口适用于没有 Foundation 阶段和隔离集成工作树的任务图。第一批按现有流程领取并绑定唯一独立 QA。QA 核实当前任务包和范围，完成正式交接后由原 PM 用 `settle-qa-result` 核验。批次通过后，QA 回到 `DECLARED`，保留同一实例。下一批或最终审查重新冻结范围后，核准原 Reviewer 继续并刷新交接。查看 `qa_checkpoints` 的 `batch_reviews`，仅使用仍然有效的结果。若返回 `recheck_required`，先确认具体变化及需复验的范围。失败沿用原开发者返工、原 Reviewer 复验的处理方式。
+普通 Full 的分批入口适用于没有 Foundation 阶段和隔离集成工作树的任务图。每批使用返回的 QA 任务 ID，以 `qa-ready --task-id` 核对该批，领取并绑定新的独立实例。不同批次可以并行。QA 核实冻结范围并交回正式结果，原 PM 用 `settle-qa-result` 核验。批次回执不替代请求级独立 QA。查看 `qa_checkpoints` 的 `batch_reviews`，仅使用仍然有效的结果。若返回 `recheck_required`，先确认具体变化及需复验的范围。失败沿用原开发者返工、原 Reviewer 复验的处理方式。
 
 在审期间追加工作仍经 `replan` 预检、提交并以新摘要登记，独立追加不扩大原来的签收范围。若原包按完整请求冻结，新增独立工作后原包仍可显示 `kind: request`，该次回执按 `stage: batch` 结算。最终验收使用全量范围，省略 `batch_writer_ids`，检查全部有效交付、跨模块影响和集成证据。只有本请求当前正式验收通过才能结算交付。
 

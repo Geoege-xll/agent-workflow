@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import copy
 import hashlib
 import http.client
@@ -30,6 +31,7 @@ from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, fr
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
 from tests.harness.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, decisions
 from tests.harness.task_graph.test_task_graph_records import graph
+from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 
 
 POOL = "lib/task_pool_cli.py"
@@ -78,12 +80,36 @@ class PackagedTaskPoolTest(unittest.TestCase):
         # 系统 scratch 也放入这一个夹具，以便断言纯讨论没有建立索引或写入其他文件。
         self.env = isolated_environment(self.workspace)
         self.state = self.workspace / "pool-state"
-        self.state.mkdir(mode=0o700)
-        self.env.update(TMPDIR=str(self.workspace), AWF_TASK_POOL_STATE_HOME=str(self.state))
-        self.enterContext(mock.patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(self.state)}))
+        legacy = self.state / "legacy"
+        legacy.mkdir(mode=0o700, parents=True)
+        # 同时传入两端变量和旧覆盖值，实体包只能按自身身份定位。源码和 AGY 仍使用旧测试根。
+        self.env.update(TMPDIR=str(self.workspace), AWF_TASK_POOL_STATE_HOME=str(legacy),
+                        PLUGIN_DATA=str(self.state / "codex"), CLAUDE_PLUGIN_DATA=str(self.state / "claude"))
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        # 进程内夹具使用源码，不能继承外层验证器的实体插件根；各宿主子进程仍从自己的包启动。
+        self.enterContext(mock.patch.dict(os.environ, self.env, clear=True))
         self.agy_pm = "antigravity:" + str(uuid4())
         self.pm_ids = {"antigravity": self.agy_pm, "codex": "codex:" + str(uuid4()), "claude": "claude:" + str(uuid4())}
         self.codex_roles = codex_user_role_fixture(self.plugins["codex"], self.workspace / ".codex/agents")
+
+    def data_root(self, host):
+        return Path(self.env[{"codex": "PLUGIN_DATA", "claude": "CLAUDE_PLUGIN_DATA"}[host]])
+
+    def stored_record(self, host, path):
+        # 源码进程的 record_path 只认识旧测试根。持久原件必须由本端实体包用原定位读取，
+        # 不能直接读 scratch 里发布前的副本或按文件名猜测对应的存储槽。
+        script = """
+import sys
+from pathlib import Path
+package, project, source = sys.argv[1:]
+sys.path.insert(0, package)
+from lib.harness.task_graph.records import record_path
+print(record_path(Path(source), root=Path(project)))
+"""
+        result = subprocess.run([sys.executable, "-IB", "-c", script, self.plugins[host], self.project, path],
+                                env=self.env, cwd=self.workspace, capture_output=True, text=True, timeout=45)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return Path(result.stdout.strip())
 
     def invoke(self, host, helper, *args, value=None, code=0, credential=None, thread=None):
         command = plugin_helper(self.plugins[host], self.project, helper,
@@ -413,7 +439,8 @@ raise SystemExit(pool_cli.main(args))
                     self.assertEqual(f"{name}_{marker}", prepared["fallback_task_name"])
                     startup = {"task_name": name, "message": "gAAAAABFixtureCiphertext"}
                 else:
-                    native_arguments.update(description=marker, subagent_type="xy-workflow:xy-backend")
+                    native_arguments.update(description=marker, subagent_type="xy-workflow:xy-backend",
+                                            prompt="Reply exactly READY. No tools, commentary or other action. Wait for durable binding.")
                     armed = self.pool(host, "arm-claude-observation", *target_flags,
                                       "--expect-sha256", prepared["record_sha256"])
                 self.assertEqual(native_arguments, prepared["native_arguments"])
@@ -697,6 +724,7 @@ raise SystemExit(pool_cli.main(args))
                 original = self.register(host, request, request, light=light, pending_registration=True)
                 graph_value = json.loads(original.read_bytes())
                 task = graph_value["task"] if light else graph_value["tasks"][0]
+                task.pop("controlled_document_projection", None)
                 task.update(role="default", task_type=task_type, verification_commands=[])
                 original.write_text(json.dumps(graph_value), encoding="utf-8")
                 self.pool(host, "register", "--record", original, "--expect-sha256", digest(original))
@@ -783,6 +811,8 @@ raise SystemExit(pool_cli.main(args))
                 original = self.register(host, request, request, pending_registration=True)
                 graph_value = json.loads(original.read_bytes())
                 task = graph_value["tasks"][0]
+                if task_type != "writer":
+                    task.pop("controlled_document_projection", None)
                 task.update(role="default", task_type=task_type)
                 if surfaces is not None:
                     task["audit_surfaces"] = surfaces
@@ -798,6 +828,7 @@ raise SystemExit(pool_cli.main(args))
 
         original = self.register("codex", "legacy-default", "Legacy default", pending_registration=True)
         graph_value = json.loads(original.read_bytes())
+        graph_value["tasks"][0].pop("controlled_document_projection", None)
         graph_value["tasks"][0].update(role="default", task_type="evidence", state="RUNNING", owned_paths=[])
         original.write_text(json.dumps(graph_value), encoding="utf-8")
         rejected = self.pool("codex", "register", "--record", original, "--expect-sha256", digest(original), code=2)
@@ -995,11 +1026,12 @@ raise SystemExit(pool_cli.main(args))
                 self.assertEqual("blocked", self.pool(host, "recover")["status"])
                 self.assertEqual(before, path.read_bytes())
 
-    def test_packaged_pm_isolation_and_shared_data_root_after_scratch_removal(self):
+    def test_packaged_pm_and_host_isolation_after_scratch_removal(self):
         project = self.project
         requests, stores = {}, {}
+        legacy = Path(self.env["AWF_TASK_POOL_STATE_HOME"])
         for host in self.plugins:
-            request = "isolation-" + host
+            request = "isolation"
             scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", project, "--request-id", request)["scratch_dir"])
             source = graph()
             source.update(request_id=request, active_paths=[], active_semantic_locks=[])
@@ -1009,11 +1041,35 @@ raise SystemExit(pool_cli.main(args))
             record.write_text(json.dumps(source), encoding="utf-8")
             registered = self.pool(host, "register", "--record", record, "--expect-sha256", digest(record))
             stores[host] = Path(registered["storage_path"])
-            self.assertTrue(stores[host].is_relative_to(self.state))
+            state = legacy if host == "antigravity" else self.data_root(host) / "task-pools"
+            self.assertTrue(stores[host].is_relative_to(state))
+            self.assertEqual(1, len(list(state.glob("projects/*/*/index.json"))))
             requests[host] = record
-            shutil.rmtree(scratch)
-        index, = self.state.glob("projects/*")
-        self.assertEqual(len(self.plugins), len(list(index.glob("*/index.json"))))
+        # 同一个逻辑请求在两端不能共用临时原件。保留原请求槽和权限规划使用的项目摘要。
+        self.assertEqual(len(self.plugins), len(set(requests.values())))
+        for host, other in (("codex", "claude"), ("claude", "codex")):
+            self.assertEqual(requests[host].parent.name, requests[other].parent.name)
+            self.assertTrue(requests[host].parent.parent.name.endswith(
+                "-" + hashlib.sha256(str(project).encode()).hexdigest()[:12]))
+            refused = self.invoke(host, POOL, "view", "--root", project, "--pm-id", self.pm_ids[other], code=2)
+            self.assertIn("PM identity of the current native host", refused["error"])
+            self.assertNotIn(str(requests[other]), json.dumps(refused))
+            # 缺少本端数据根时，另一端和旧池都存在也必须中止，不得把空池当成成功恢复。
+            env = dict(self.env)
+            key = "PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"
+            del env[key]
+            command = plugin_helper(self.plugins[host], project, POOL,
+                                    codex_roles=self.codex_roles if host == "codex" else None)
+            denied = subprocess.run([*command, "view", "--root", project, "--pm-id", self.pm_ids[host]], cwd=project, env=env,
+                                    capture_output=True, text=True, timeout=45)
+            self.assertEqual((2, ""), (denied.returncode, denied.stdout))
+            self.assertIn(key, denied.stderr)
+            # 同宿主另一个 PM 仍须遵守已有记录的写入保护。
+            duplicate = self.invoke(host, POOL, "register", "--root", project, "--pm-id", host + ":other",
+                                    "--record", requests[host], "--expect-sha256", digest(stores[host]), code=2)
+            self.assertIn("request ownership overlaps another PM pool", duplicate["error"])
+        for record in requests.values():
+            shutil.rmtree(record.parent)
         for host, record in requests.items():
             recovered = self.pool(host, "view")
             self.assertEqual([], recovered["errors"])
@@ -1023,7 +1079,7 @@ raise SystemExit(pool_cli.main(args))
         shutil.copytree(project, self.project, ignore=shutil.ignore_patterns(".awf"))
         for host in self.plugins:
             self.assertEqual(0, self.pool(host, "view")["registered_records"])
-        request = "isolation-antigravity"
+        request = "isolation"
         scratch = Path(self.invoke("antigravity", GRAPH, "scratch", "--root", self.project,
                                    "--request-id", request)["scratch_dir"])
         source = graph()
@@ -1354,7 +1410,7 @@ raise SystemExit(pool_cli.main(args))
         changed = json.loads(seal.read_bytes())
         changed["claim"]["previous_sha256"] = "0" * 64
         reference = json.loads(original)["facts"]["complete"]
-        durable = record_path(Path(reference["path"]), root=self.project)
+        durable = self.stored_record("codex", reference["path"])
         self.assertEqual(expected, json.loads(durable.read_bytes()))
         touched = self.workspace / "unverified"
         for path, replacement in (
@@ -1546,12 +1602,18 @@ raise SystemExit(pool_cli.main(args))
         self.assertEqual("changed since scan", unused.read_text())
 
     def test_packaged_projection_checks_evidence_bytes_on_every_host(self):
-        from base64 import b64decode
         from tests.harness.qa.test_foundation_qa import FoundationQATest
 
-        candidate = FoundationQATest()
-        self.addCleanup(candidate.doCleanups)
-        candidate.setUp()
+        for host in self.plugins:
+            with self.subTest(host=host), ExitStack() as cleanup:
+                candidate = FoundationQATest()
+                cleanup.callback(candidate.doCleanups)
+                candidate.setUp()
+                self.check_host_projection(host, candidate)
+
+    def check_host_projection(self, host, candidate):
+        from base64 import b64decode
+
         self.project = candidate.root
         (self.project / "project.yaml").write_bytes((PACK / "project.yaml").read_bytes())
         name = "docs/plans/current.md"
@@ -1568,14 +1630,35 @@ raise SystemExit(pool_cli.main(args))
                                      + "\n[附件](../attachment.bin) [背景](../background.md)\n")
         appendix.write_bytes(reviewed_appendix.read_bytes())
         (self.project / "docs/background.md").write_text("[历史背景](retired.md)\n")
+        # 附件和引用说明是已存在的项目资料。登记后只允许投影受审主题，负例破坏的
+        # 引用和附件必须按原字节还原，不能靠再次登记把新文件追认为基线。
+        attachment = self.project / "docs/attachment.bin"
+        artifact = self.project / "docs/capture.png"
+        artifact.write_bytes(b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+                                       "/x8AAwMCAO+jOqQAAAAASUVORK5CYII="))
+        proof = self.project / "docs/current.md"
+        attachment.write_bytes(b"attachment")
+        valid_proof = (f"![图片](capture.png) SHA256={digest(artifact)}\n"
+                       f"![引用图片][证物] SHA256={digest(artifact)}\n\n[证物]: capture.png\n"
+                       "`![示例](not-an-image.png)`\n")
+        proof.write_text(valid_proof)
         source = candidate.ordinary_source()
         source["requirements_fingerprint"] = "a" * 64
+        # 此处只模拟 Foundation 夹具的三项 Web 探针输入，检查实际受审样本字节。
+        # 宿主包真实执行验证并校验交接，夹具不代表真实浏览器的验收。
+        probe = {"platform": "web", "tool": "project-e2e", "interaction": "foundation-v1",
+                 "visual": "feature-v1", "accessibility": "approved ui"}
+        command = ("grep -Fx foundation-v1 src/foundation.py && grep -Fx feature-v1 src/feature.py"
+                   " && grep -Fx 'approved ui' docs/ui.md")
+        source["tasks"][2]["verification_commands"] = [{"run": command, "expected": "exit 0", "probe": probe}]
         frozen = candidate.freeze(source)
         frozen = candidate.update(frozen, "qa", {"freeze_qa_scope": {
             "scope_ref": frozen["tasks"][2]["qa_scope_ref"], "projection_paths": [name, appendix_name]}})
-        active = candidate.start(frozen)
-        _, _, refs = candidate.evidence(active, "package")
-        accepted = candidate.update(active, "qa", {"accept_request": refs})
+        record = self.project / f"{host}-projection.json"
+        scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", self.project,
+                                   "--request-id", frozen["request_id"])["scratch_dir"])
+        _, qa = self.accept_host_candidate(host, frozen, record, scratch, self.project)
+        refs = qa["request_receipt"]
 
         def approved(before, evidence=""):
             body = before.replace("已验收版本: `none`", "已验收版本: `v1`")
@@ -1588,62 +1671,47 @@ raise SystemExit(pool_cli.main(args))
         projected_appendix = approved(reviewed_appendix.read_text())
         proposed = self.workspace / "proposed.md"
         proposed.write_text(approved(reviewed.read_text()))
-        attachment = self.project / "docs/attachment.bin"
-        artifact = self.project / "docs/capture.png"
-        artifact.write_bytes(b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
-                                       "/x8AAwMCAO+jOqQAAAAASUVORK5CYII="))
-        proof = self.project / "docs/current.md"
         entry = {"path": name, "reviewed": {"path": str(reviewed), "sha256": digest(reviewed)},
                  "projected_sha256": hashlib.sha256(projected.encode()).hexdigest()}
         appendix_entry = {"path": appendix_name, "reviewed": {
             "path": str(reviewed_appendix), "sha256": digest(reviewed_appendix)},
             "projected_sha256": hashlib.sha256(projected_appendix.encode()).hexdigest()}
         operation = {"record_qa_projection": {"adapter": "project.yaml", "documents": [entry, appendix_entry]}}
-        for host in self.plugins:
-            with self.subTest(host=host):
-                record = self.project / f"{host}-projection.json"
-                record.write_text(json.dumps(accepted))
-                plan.write_bytes(reviewed.read_bytes())
-                appendix.write_bytes(reviewed_appendix.read_bytes())
-                self.pool(host, "register", "--record", record, "--expect-sha256", digest(record))
-                original = record.read_bytes()
-                pending = self.pool(host, "archive", "--record", record, "--expect-sha256", digest(record), code=2)
-                self.assertEqual("required_plan_projection_pending", pending["error"])
-                preview = self.pool(host, "preflight-qa-projection", "--record", record,
-                                    "--expect-sha256", digest(record), "--request-id", accepted["tasks"][2]["request_id"],
-                                    "--task-id", "qa", "--document", name, "--reviewed", reviewed,
-                                    "--expect-document-sha256", digest(reviewed), "--after-image", proposed,
-                                    "--after-image-sha256", digest(proposed))
-                self.assertEqual("validated", preview["status"])
-                result = preview["patch"]["tasks"]["qa"]["record_qa_projection"]
-                self.assertEqual([dict(entry, projected_sha256=digest(proposed))], result["documents"])
-                self.assertEqual((original, reviewed.read_bytes()), (record.read_bytes(), plan.read_bytes()))
-                plan.write_text(projected)
-                appendix.write_text(projected_appendix)
-                row = {"task_id": "qa", "record": record, "sha256": digest(record)}
-                attachment.write_bytes(b"attachment")
-                for declaration, error in (
-                    ("[结果](capture.png) SHA256=" + "0" * 64, "SHA256 与链接文件的实际字节不符"),
-                    ("![图片](capture.png) SHA256=" + "0" * 64, "SHA256 与链接文件的实际字节不符"),
-                    ("![图片][证物] SHA256=" + "0" * 64 + "\n\n[证物]: capture.png", "SHA256 与链接文件的实际字节不符"),
-                    ("![图片][证物]\n\n[证物]: missing.png", "目标不存在"),
-                ):
-                    proof.write_text(declaration + "\n")
-                    self.assertIn(error, self.update(host, row, operation, code=2)["error"])
-                    self.assertEqual(original, record.read_bytes())
-                proof.write_text(f"![图片](capture.png) SHA256={digest(artifact)}\n"
-                                 f"![引用图片][证物] SHA256={digest(artifact)}\n\n[证物]: capture.png\n"
-                                 "`![示例](not-an-image.png)`\n")
-                attachment.unlink()
-                broken = self.update(host, row, operation, code=2)
-                self.assertRegex(broken["error"], r"attachments\.md:\d+: 目标不存在：'\.\./attachment\.bin'")
-                self.assertEqual(original, record.read_bytes())
-                attachment.write_bytes(b"attachment")
-                self.update(host, row, operation)
-                qa = next(task for task in json.loads(record.read_bytes())["tasks"] if task["id"] == "qa")
-                self.assertEqual(entry, qa["qa_projection"]["documents"][0])
-                archived = self.pool(host, "archive", "--record", record, "--expect-sha256", digest(record))
-                self.assertEqual("archived", archived["status"])
+        original = record.read_bytes()
+        pending = self.pool(host, "archive", "--record", record, "--expect-sha256", digest(record), code=2)
+        self.assertEqual("required_plan_projection_pending", pending["error"])
+        preview = self.pool(host, "preflight-qa-projection", "--record", record,
+                            "--expect-sha256", digest(record), "--request-id", frozen["request_id"],
+                            "--task-id", "qa", "--document", name, "--reviewed", reviewed,
+                            "--expect-document-sha256", digest(reviewed), "--after-image", proposed,
+                            "--after-image-sha256", digest(proposed))
+        self.assertEqual("validated", preview["status"])
+        result = preview["patch"]["tasks"]["qa"]["record_qa_projection"]
+        self.assertEqual([dict(entry, projected_sha256=digest(proposed))], result["documents"])
+        self.assertEqual((original, reviewed.read_bytes()), (record.read_bytes(), plan.read_bytes()))
+        plan.write_text(projected)
+        appendix.write_text(projected_appendix)
+        row = {"task_id": "qa", "record": record, "sha256": digest(record)}
+        for declaration, error in (
+            ("[结果](capture.png) SHA256=" + "0" * 64, "SHA256 与链接文件的实际字节不符"),
+            ("![图片](capture.png) SHA256=" + "0" * 64, "SHA256 与链接文件的实际字节不符"),
+            ("![图片][证物] SHA256=" + "0" * 64 + "\n\n[证物]: capture.png", "SHA256 与链接文件的实际字节不符"),
+            ("![图片][证物]\n\n[证物]: missing.png", "目标不存在"),
+        ):
+            proof.write_text(declaration + "\n")
+            self.assertIn(error, self.update(host, row, operation, code=2)["error"])
+            self.assertEqual(original, record.read_bytes())
+        proof.write_text(valid_proof)
+        attachment.unlink()
+        broken = self.update(host, row, operation, code=2)
+        self.assertRegex(broken["error"], r"attachments\.md:\d+: 目标不存在：'\.\./attachment\.bin'")
+        self.assertEqual(original, record.read_bytes())
+        attachment.write_bytes(b"attachment")
+        self.update(host, row, operation)
+        qa = next(task for task in json.loads(record.read_bytes())["tasks"] if task["id"] == "qa")
+        self.assertEqual(entry, qa["qa_projection"]["documents"][0])
+        archived = self.pool(host, "archive", "--record", record, "--expect-sha256", digest(record))
+        self.assertEqual("archived", archived["status"])
 
     def test_codex_prototype_only_single_packs_are_claimed_and_bound_before_handoff(self):
         from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -1734,16 +1802,21 @@ raise SystemExit(pool_cli.main(args))
             receipts.append(receipt_file)
             paths.append(path)
 
-        # 两个合法包均已领取后，再向另一个 PM 注入未持原回执的同请求副本。
-        # 拷贝真正已领取的字节再登记自己，依然缺少本路径的冻结领取依据。
+        # 换路径也不能转移本项目请求归属。拒绝后核对新 PM 的空视图和原 PM 的真实领取。
         rival.write_bytes(paths[0].read_bytes())
-        # 单独的 PM 索引承载人为导入的活跃副本，正常项目池继续保留两个
-        # 独立任务的准确占用。既无权靠换 PM 导出，也不能借用原生 ID。
-        other_pm = "codex:separate-session"
-        self.invoke("codex", POOL, "register", "--root", self.project, "--pm-id", other_pm,
-                    "--record", rival, "--expect-sha256", digest(rival))
+        other_pm = "codex:" + str(uuid4())
+
+        def reject_registration(original):
+            before = digest(original)
+            denied = self.invoke("codex", POOL, "register", "--root", self.project, "--pm-id", other_pm,
+                                 "--record", original, "--expect-sha256", before, code=2)
+            self.assertIn("request ownership overlaps another PM pool", denied["error"])
+            view = self.invoke("codex", POOL, "view", "--root", self.project, "--pm-id", other_pm)
+            self.assertEqual(([], [], before), (view["tasks"], view["errors"], digest(original)))
+
+        reject_registration(rival)
         denied = self.invoke("codex", GRAPH, "task", "--input", rival, "--pm-id", other_pm, code=2)
-        self.assertIn("recorded admission", denied["error"])
+        self.assertIn("not registered in this project and PM pool", denied["error"])
         denied = self.invoke("codex", GRAPH, "update", "--input", rival, "--expect-sha256", digest(rival),
                              "--patch", "-", value={"tasks": {"checkout": {"set": {"agent_ref": {
                                  "host": "codex", "agent_id": "unproven-id"}}}}}, code=2)
@@ -1760,18 +1833,22 @@ raise SystemExit(pool_cli.main(args))
         self.assertFalse("delivery_credential" in first)
         self.assertEqual(first, bind(0, native_one))
         # 相同的真实原件、领取回执及原生 ID 只在最初准入它的 PM 池中幂等。
-        # 另一主会话事后登记同一原件，可报告状态，却不能生成自己的成功绑定回执。
-        self.invoke("codex", POOL, "register", "--root", self.project, "--pm-id", other_pm,
-                    "--record", paths[0], "--expect-sha256", digest(paths[0]))
+        reject_registration(paths[0])
         denied = self.invoke("codex", POOL, "bind", "--root", self.project, "--pm-id", other_pm,
                              "--receipt", receipts[0], "--host", "codex", "--agent-id", native_one, code=2)
-        self.assertIn("original claim receipt stored for this target", denied["error"])
+        self.assertIn("not registered in this project and PM pool", denied["error"])
+        self.assertEqual(first, bind(0, native_one))
+        with ExitStack() as cleanup:
+            imported = PackagedTaskPoolTest()
+            cleanup.callback(imported.doCleanups)
+            imported.setUp()
+            imported.check_unproven_prototype_import(rival, other_pm, receipts[0], native_one)
         self.assertIn("already bound", bind(1, native_one, code=2)["error"])
         second = self.creation("codex", json.loads(receipts[1].read_bytes()), "xy-uiux")
         self.assertNotEqual(first["agent_ref"], second["agent_ref"])
         # 回查、修订和撤回仍落同一个原件；其它已领取的独立任务不被停止或重派。
         self.update("codex", self.locate("codex", "checkout"), {"revise": {
-            "set": {"goal": "checkout 增加空状态"}, "source": "user:补充空状态"}})
+            "set": {"controlled_document_projection": no_document_change(), "goal": "checkout 增加空状态"}, "source": "user:补充空状态"}})
         self.update("codex", self.locate("codex", "settings"), {"withdraw": {"reason": "user:撤回设置页"}})
         self.assertEqual("STOP_REQUESTED", task_in(paths[1])["state"])
         self.update("codex", self.locate("codex", "settings"), {"confirm_stop": {
@@ -1792,6 +1869,25 @@ raise SystemExit(pool_cli.main(args))
         completed = self.locate("codex", "checkout")
         self.assertEqual(("BUILD_VERIFIED", first["agent_ref"], True),
                          (completed["state"], completed["agent_ref"], completed["revision_result_recorded"]))
+
+    def check_unproven_prototype_import(self, rival, pm, receipt, native_id):
+        # 另一物理项目能登记在途历史，却没有原项目的领取凭据。即使移植回执中的
+        # 记录路径，登记也不授予导出和首次绑定权。独立账户、索引和副本均由夹具回收。
+        self.pm_ids["codex"] = pm
+        copy_path = self.project / rival.name
+        original = rival.read_bytes()
+        copy_path.write_bytes(original)
+        self.pool("codex", "register", "--record", copy_path, "--expect-sha256", digest(copy_path))
+        denied = self.invoke("codex", GRAPH, "task", "--input", copy_path, "--pm-id", pm, code=2)
+        self.assertIn("recorded admission", denied["error"])
+        replay = json.loads(receipt.read_bytes())
+        replay["target"]["record"] = str(copy_path)
+        replay_path = self.workspace / "replay.json"
+        replay_path.write_text(json.dumps(replay))
+        denied = self.pool("codex", "bind", "--receipt", replay_path, "--host", "codex",
+                           "--agent-id", native_id, code=2)
+        self.assertIn("original claim receipt stored for this target", denied["error"])
+        self.assertEqual(original, copy_path.read_bytes())
 
     def test_codex_discussion_recovery_and_revised_result(self):
         host = "codex"
@@ -1822,7 +1918,7 @@ raise SystemExit(pool_cli.main(args))
 
         # 先留一份已经送达过的旧版回执，再修改一次。这样负控使用曾经有效的正整数
         # 版号、同一实例和真实通过回读的旧合同，拒绝原因不能只是伪造了零版号。
-        first = self.update(host, row, {"revise": {"set": {"goal": "导出报表增加日期"},
+        first = self.update(host, row, {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "导出报表增加日期"},
                                                   "source": "user:fixture-add-date"}})
         older_version = task_in(a)["task_revision"]
         self.assertEqual(first["sha256"], digest(a))
@@ -1831,7 +1927,7 @@ raise SystemExit(pool_cli.main(args))
         self.assertEqual(older_version, accepted["task_pack"]["task"]["task_revision"])
         first_ack = self.writer_call(bound, previous, "task-ack", "--revision", older_version,
                                      "--ack-source", "native:fixture-ack-v1")
-        revised = self.update(host, row, {"revise": {"set": {"goal": "导出报表增加日期列"},
+        revised = self.update(host, row, {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "导出报表增加日期列"},
                                                     "source": "user:fixture-separate-date-column"}},
                               expected=first_ack["record_sha256"])
         version = task_in(a)["task_revision"]
@@ -1937,6 +2033,7 @@ raise SystemExit(pool_cli.main(args))
         qa = self.workspace / "review.json"
         value = json.loads(original.read_bytes())
         task = value["task"]
+        task.pop("controlled_document_projection", None)
         task.update(state="RUNNING", task_type="qa", role="xy-qa")
         row = {"record": str(qa), "task_id": task["id"]}
         for historical_ref in (None, {"host": host, "agent_id": "xy-qa"}):
@@ -1954,24 +2051,32 @@ raise SystemExit(pool_cli.main(args))
         original = self.register(host, "history", "已有 AGY 任务", light=True)
         claim = self.claim(host, self.locate(host, "已有 AGY 任务"))
         self.assertIn("dispatch_marker", claim)
-        value = json.loads(original.read_bytes())
-        task = value["task"]
-        child = str(uuid4())
-        task["agent_ref"] = {"host": host, "agent_id": child}
-        original.write_text(json.dumps(value), encoding="utf-8")
+        child = self.bind_agy(claim, task_in(original)["role"], self.project).parents[2].name
         before = original.read_bytes()
+        value = json.loads(before)
+        task = value["task"]
 
-        # 使用同一个在途已绑定原件。从两个独立包真实运行核验及恢复，
-        # 即使没有 AGY 解释器也要识别任务占用和有效身份，并拒绝相同父子 UUID。
+        # 两个独立包仍能核验显式提供的 AGY 原件及父子 UUID，但不能读取 AGY 的在途池。
         modules = ("lib/hosts/antigravity_dispatch.py", "lib/hosts/antigravity_handoff.py",
                    "lib/hosts/antigravity_pool.py")
         for other in ("codex", "claude"):
             with self.subTest(host=other):
                 self.assertTrue(all(not (self.plugins[other] / name).exists() for name in modules))
                 self.assertEqual("valid", self.invoke(other, GRAPH, "validate", "--input", original)["status"])
-                self.pool(other, "register", "--record", original, "--expect-sha256", digest(original),
-                          "--title", "已有 AGY 任务")
-                row = self.locate(other, "已有 AGY 任务")
+                # 不依赖另一宿主的共享索引。即使调用者知道原件及摘要，也不得冒用原 PM。
+                denied = self.invoke(other, POOL, "register", "--root", self.project, "--pm-id", self.agy_pm,
+                                     "--record", original, "--expect-sha256", digest(original),
+                                     "--title", "已有 AGY 任务", code=2)
+                self.assertIn("PM identity of the current native host", denied["error"])
+                # 改用本端合法 PM 也不能接管已由异端领取的原件，归属以原件中的现有绑定为准。
+                foreign = self.pool(other, "register", "--record", original, "--expect-sha256", digest(original),
+                                    "--title", "已有 AGY 任务", code=2)
+                self.assertIn("active task belongs to another native host", foreign["error"])
+                self.assertEqual([], self.pool(other, "view")["tasks"])
+                view = self.invoke(other, POOL, "view", "--root", self.project, "--pm-id", self.agy_pm,
+                                   "--query", "已有 AGY 任务", code=2)
+                self.assertIn("PM identity of the current native host", view["error"])
+                row = self.locate(host, "已有 AGY 任务")
                 self.assertEqual(("RUNNING", True, child), (row["state"], row["active"], row["agent_ref"]["agent_id"]))
                 self.assertEqual(before, original.read_bytes())
                 try:
@@ -2106,7 +2211,7 @@ raise SystemExit(pool_cli.main(args))
         self.assertIn("Ran 2 tests", worker_check.stderr)
         source, evidence, summary = self.agy_writer_evidence(
             path, f"{check} exit {worker_check.returncode} native log ran 2 tests", worker_check.stdout + worker_check.stderr)
-        pool_root, = self.state.glob("projects/*")
+        pool_root, = Path(self.env["AWF_TASK_POOL_STATE_HOME"]).glob("projects/*")
         sibling = pool_root / hashlib.sha256(("antigravity:" + str(uuid4())).encode()).hexdigest()
         sibling.mkdir(mode=0o700)
         slots = {"record": path, "request-id": row["request_id"], "task-id": row["task_id"],
@@ -2174,7 +2279,7 @@ raise SystemExit(pool_cli.main(args))
         self.bind_agy(claim, writer["role"], self.project, app_receipt=receipt, prompt=handoff["prompt"])
         row = self.locate(host, writer["goal"])
         reference = row["agent_ref"]
-        revised = self.update(host, row, {"revise": {"set": {"goal": "Revised Full Writer"},
+        revised = self.update(host, row, {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "Revised Full Writer"},
                                                     "source": "user:current-requirement"}})
         revision = task_in(record)["task_revision"]
         completion = ("complete-writer", "--root", self.project, "--pm-id", pm_id, *target, "--agent-id",
@@ -2416,7 +2521,7 @@ raise SystemExit(pool_cli.main(args))
                 "--host", host, "--agent-id", child)
         dispatch(self.project)
         running = self.locate(host, request)
-        revised = self.update(host, running, {"revise": {"set": {"goal": "Revised scope"},
+        revised = self.update(host, running, {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "Revised scope"},
                                                          "source": "user:change-before-binding"}})
         self.assertIn("task pack changed", self.host_delivery(host, POOL, *bind, code=2)["error"])
         self.assertEqual(revised["sha256"], digest(path))
@@ -2599,20 +2704,20 @@ raise SystemExit(pool_cli.main(args))
                     # 即使 HTTP 断言失败，夹具所有者仍回收刚创建的本机进程。
                     self.invoke(host, FEEDBACK, "stop", "--root", self.project, "--data-dir", data_dir, *identity)
 
-    def accept_host_candidate(self, host, candidate, scratch):
+    def accept_host_candidate(self, host, graph, graph_path, scratch, execution_root, qa_handoff=None):
+        from tests.harness.qa.acceptance_fixtures import project_check, rows
+        from tests.harness.qa.test_foundation_qa import handoff as review
         from tests.harness.qa.test_qa_handoff import handoff_ref
 
-        candidate.graph.update(active_paths=[], active_semantic_locks=[], capacity=2)
-        graph_path = scratch / "graph.json"
-        graph_path.write_text(json.dumps(candidate.graph), encoding="utf-8")
-        options = ("--register", "--record", graph_path, "--request-id", candidate.graph["request_id"],
+        graph_path.write_text(json.dumps(graph), encoding="utf-8")
+        options = ("--register", "--record", graph_path, "--request-id", graph["request_id"],
                    "--task-id", "qa", "--expect-sha256", digest(graph_path), *CAPACITY)
         claim = self.pool(host, "claim", *options)
         if host == "antigravity":
-            reviewer = self.bind_agy(claim, "xy-qa", candidate.integration)
+            reviewer = self.bind_agy(claim, "xy-qa", execution_root)
             reviewer_id = reviewer.parents[2].name
         else:
-            reviewer = self.creation(host, claim, "xy-qa", child_workspace=candidate.integration)
+            reviewer = self.creation(host, claim, "xy-qa", child_workspace=execution_root)
             reviewer_id = reviewer["agent_ref"]["agent_id"]
         qa_pack = scratch / "qa-pack.json"
         self.invoke(host, GRAPH, "task", "--input", graph_path, "--task-id", "qa",
@@ -2620,19 +2725,43 @@ raise SystemExit(pool_cli.main(args))
         body = qa_pack.read_bytes()
         pack = json.loads(body)
         self.assertEqual({"host": host, "agent_id": reviewer_id}, pack["task"]["agent_ref"])
-        # 验收消费实际导出的本版包及该宿主 Reviewer 的结果；随后的 PM 只能使用原收据。
-        qa_handoff = candidate.payload["qa_handoff"]
-        qa_handoff["handoff_ref"] = handoff_ref(pack, body)
+        # 主机间不共享 Reviewer 身份或日志。由当前绑定实例执行组合检查，核对导出包与
+        # 签收字节一致，再用同一条真实封存运行覆盖候选中的两个 Writer。
+        check, = pack["task"]["verification_commands"]
+        command = check["run"]
+        if host == "antigravity":
+            run = self.host_delivery(host, "lib/delivery/qa_handoff_cli.py", "run-verification",
+                                     "--record", graph_path, "--task-pack", qa_pack,
+                                     "--task-pack-sha256", digest(qa_pack), "--pm-id", self.agy_pm,
+                                     "--agent-id", reviewer_id, "--check-command", command)
+        else:
+            credential = reviewer.get("delivery_credential")
+            read = self.writer_call(reviewer, credential, "task-read")
+            self.assertEqual(("verified", digest(qa_pack)), (read["status"], read["pack_sha256"]))
+            run = self.writer_call(reviewer, credential, "run-verification", "--check-command", command)
+        self.assertEqual(("passed", 0), (run["status"], run["exit_code"]), run)
+        if qa_handoff is None:
+            qa_handoff = review(pack, body, include_runs=False)
+        else:
+            qa_handoff["handoff_ref"] = handoff_ref(pack, body)
+        ref = run["evidence"]
+        qa_handoff["review_details"] = {
+            **project_check(pack, self.project), "findings": [],
+            "verification": [{"command": command, "exit_code": run["exit_code"],
+                              "log_ref": f"verification-run:{ref['path']}@{ref['sha256']}"}],
+            "acceptance": [row for item in pack["acceptance_targets"] for row in rows(item, ref)],
+        }
         handoff = scratch / "qa-handoff.json"
         handoff.write_text(json.dumps(qa_handoff), encoding="utf-8")
         accepted = {"task_pack": {"path": str(qa_pack), "sha256": digest(qa_pack)},
                     "handoff": {"path": str(handoff), "sha256": digest(handoff)}}
-        self.invoke(host, GRAPH, "update", "--input", graph_path, "--expect-sha256", digest(graph_path),
+        original = self.stored_record(host, graph_path)
+        self.invoke(host, GRAPH, "update", "--input", graph_path, "--expect-sha256", digest(original),
                     "--patch", "-", value={"tasks": {"qa": {"accept_request": accepted}}})
-        candidate.payload.update(task_graph=json.loads(record_path(graph_path).read_bytes()), qa_task_pack=str(qa_pack))
-        qa = next(task for task in candidate.payload["task_graph"]["tasks"] if task["id"] == "qa")
+        current = json.loads(original.read_bytes())
+        qa = next(task for task in current["tasks"] if task["id"] == "qa")
         self.assertEqual(("QA_PASSED", accepted["task_pack"]), (qa["state"], qa["request_receipt"]["task_pack"]))
-        return reviewer_id
+        return current, qa
 
     def test_packaged_pm_fast_forwards_only_the_approved_reviewed_candidate(self):
         from lib.delivery.worktree_cli import git, head
@@ -2649,7 +2778,14 @@ raise SystemExit(pool_cli.main(args))
                 scratch = Path(self.invoke(host, GRAPH, "scratch", "--root", self.project,
                                            "--request-id", request)["scratch_dir"])
                 path = scratch / "delivery.json"
-                reviewer_id = self.accept_host_candidate(host, candidate, scratch)
+                candidate.graph.update(active_paths=[], active_semantic_locks=[], capacity=2)
+                check = shlex.join([sys.executable, "-B", "-c",
+                                    "from src.a import a; from src.b import b; assert a == b == 1"])
+                candidate.qa_task["verification_commands"] = [{"run": check, "expected": "exit 0"}]
+                current, qa = self.accept_host_candidate(host, candidate.graph, scratch / "graph.json", scratch,
+                                                         candidate.integration, candidate.payload["qa_handoff"])
+                candidate.payload.update(task_graph=current, qa_task_pack=qa["request_receipt"]["task_pack"]["path"])
+                reviewer_id = qa["agent_ref"]["agent_id"]
 
                 def invoke(action, payload, *, pm_id=None, code=0):
                     path.write_text(json.dumps(payload), encoding="utf-8")

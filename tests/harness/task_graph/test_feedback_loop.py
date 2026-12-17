@@ -98,7 +98,8 @@ class FeedbackLoopTest(unittest.TestCase):
         self.pool.reg(self.path)
         # 撤掉错误前置时，把原来遗漏的可观察结果一并写进这个 Writer 的正式交接。
         expected = ["从 feature 的公开入口读取返回值，同时检查原有调用者仍能取得该值"]
-        changes = {second["id"]: {"depends_on": [], "acceptance_evidence": expected}}
+        changes = {second["id"]: {"depends_on": [], "acceptance_evidence": expected,
+                                   "controlled_document_projection": second["controlled_document_projection"]}}
         patch = {"replan": {"request_id": self.request, "source": "build:independent-client", "change_writers": changes}}
         self.update(patch)
         current = self.current()
@@ -206,7 +207,8 @@ class AntigravityReplanTest(unittest.TestCase):
         fixture.native_event(claim, fixture.first_id)
         # 启动 A 后先改一个独立成员，允许同图有进展。只有会改变 A 最初完整包
         # 的新反向边须等待；失败更新与错误子身份都不能改写领取或释放名额。
-        replan({"change_writers": {"staff": {"goal": "独立更新另一端的验收目标"}}})
+        replan({"change_writers": {"staff": {"goal": "独立更新另一端的验收目标",
+                                               "controlled_document_projection": api["controlled_document_projection"]}}})
         denied = replan({"add_writers": [added]}, code=2)
         self.assertIn("bind its child", denied["error"])
         self.assertEqual(claim["claim"], fixture.call("--task-id", "api", command="claim-receipt"))

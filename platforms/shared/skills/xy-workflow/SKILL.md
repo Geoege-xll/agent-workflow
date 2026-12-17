@@ -9,19 +9,30 @@ description: "Route discussions, prototypes, independent reviews, and authorized
 
 ## Continue registered work in Codex or Claude Code
 
-Use the verified physical plugin root, project and original SessionStart PM ID. Run once on recovery:
+Use the verified physical plugin root, project and original SessionStart PM ID.
+Run the read-only Harness command supplied by SessionStart once on recovery, from that
+project root. Keep its literal executable and identity arguments. Do not reconstruct
+shell variables, chain probes, or combine a query with a write. For a physical package
+without the launcher, use the original verified helper for recovery:
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" helper --project "$project" lib/task_pool_cli.py resume-view --root "$project" --pm-id "$pm_id"
 ```
 
 Use `--display concise` to omit duplicate fields and `--request-id` to trace an archived report.
+An empty current PM view says nothing about other sessions. Check [read-only project discovery](references/runtime-records.md#resume-the-current-pm-session) before declaring the project idle.
 Use this view as the single current handoff. Keep attempts and batch receipts in Harness.
 Use [`evidence-view`](references/runtime-records.md#request-evidence) for original evidence.
 Keep execution history out of topics and memory, even on pause or rework.
 For [recovery actions](references/runtime-records.md#resume-the-current-pm-session), recheck after
-each action. Never replay an earlier list. Match the request and task. Follow `phase`, `missing` and `next_action`. For each action below
-replace `resume-view` in that command, keeping the same prefix, root and PM ID. Receipt fields
+each action. Never replay an earlier list. Match the request and task. Follow `phase`, `missing` and `next_action`.
+Keep the same fixed entry, root and PM ID. Use `read` for queries and `write` for
+mutations, including recovery, agent preparation, binding and settlement. Remove
+resume-only flags when changing actions. Keep worker receipt commands private and unchanged.
+Before the first pool write, check `read permissions`. Where host policy permits, use the
+approved project directory scope for this session. Never approve an interpreter, grant
+the whole store, or weaken read-only QA. On a permission refusal, report the missing
+scope once and wait for changed authority before checking the original state. Receipt fields
 `target.record` and `task_pack.path` are logical locators. Verify by ID through the Harness only.
 Never probe, read or hash temporary copies. Skip manuals, source searches and hand-built internal
 JSON on the normal path. For a blocker or maintenance consult only the relevant section.
@@ -44,7 +55,7 @@ JSON on the normal path. For a blocker or maintenance consult only the relevant 
   `resume-execution` with current capacity before waking that Writer again.
 - **Full recovery.** In [`qa_checkpoints`](references/runtime-records.md#resume-the-current-pm-session)
   prioritize [ready groups](references/runtime-records.md#ordinary-full-batches) on `provide_exact_batch_scope`.
-  Dispatch the sole independent Reviewer promptly while unrelated work and approved additions
+  Dispatch a distinct Reviewer for each returned `qa.target` while unrelated work and approved additions
   proceed. Require final integration review of the complete current request. Verify each native result
   before handoff. PM tests cannot establish independent QA PASS.
   When Codex cannot proceed, include the current `blocker_report` or `blocker_report_en` verbatim
@@ -87,7 +98,7 @@ permission and capability allow. A progress question uses verified facts for the
 
 Honor explicit independent or full re-review and mandatory project checks. Report gaps and conclusions,
 then stop. An audit creates no implementation Writer, BUILD_VERIFIED, implementation QA PASS or second
-audit of the report. Full implementation and required Light QA retain one independent reviewer,
+audit of the report. Full implementation and required Light QA retain one independent reviewer per QA task,
 the complete current scope, standards and a validated handoff.
 
 ## Small, Light and Full
@@ -95,6 +106,8 @@ the complete current scope, standards and a validated handoff.
 For every commissioned implementation the PM uses [xy-task-assessment](../xy-task-assessment/SKILL.md)
 before classification. Identify consumers, independent deliverables, shared writes and real dependencies.
 Reuse authorization for the same scope. Reassess affected decisions on change. Never split to bypass gates.
+
+Assess documentation for every delivery, each material amendment and the verified result. Use the existing decision or handoff. Leave accurate documents unchanged. Small and Light need no extra record or approval. For Full, put the [five fields](references/closeout.md) on each Writer before dispatch and repeat them in the same scope revision.
 
 - **Small.** Deliver the precise commission with a proportionate check under
   `product/WORKFLOW.md#small-delivery`. Managed dispatch uses a Light single-task pack.
@@ -140,7 +153,7 @@ the original instance. Use non-interrupting messages. See `product/WORKFLOW.md#c
 
 **Acceptance.** Apply `xy-code-standards` to code. Follow [implementation and QA](references/implementation-and-qa.md)
 for fixes, evidence, acceptance and rework. Full and required Light QA need one independent read-only
-`xy-qa`, validated handoff and current scope. Only actual QA can pass. The same Reviewer checks affected
+`xy-qa` per QA task, validated handoff and current scope. Only actual QA can pass. The same Reviewer checks affected
 changes. Follow [closeout](references/closeout.md) and applicable [worktree delivery](references/worktree-delivery.md)
 for local integration and confirm/auto policy. No remote push authority follows.
 

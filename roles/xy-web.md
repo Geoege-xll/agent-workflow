@@ -45,6 +45,8 @@ a permanent role preference. Do not add a second framework or change versions wi
 ## 5. Task Intake Contract
 
 Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
+For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
+and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
 Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.

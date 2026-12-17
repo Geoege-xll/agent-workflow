@@ -15,7 +15,7 @@
     if (!object(value) || !HOSTS.includes(value.host) || !["global", "project"].includes(value.scope)) return null;
     if (value.scope === "project" && !validProject(value.project)) return null;
     return {host:value.host, scope:value.scope, ...(value.scope === "project" ? {project:value.project} : {}),
-      view:["preferences", "native", "activation", "diagnostics"].includes(value.view) ? value.view : "preferences"};
+      view:["preferences", "native", "activation", "diagnostics", "tasks", "versions"].includes(value.view) ? value.view : "preferences"};
   }
   function sessionContract(value, origin, now = Date.now()) {
     // 恢复数据是可篡改输入：格式、origin及绝对期限全部验证，不能只凭存储键存在获得认证。

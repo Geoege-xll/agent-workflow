@@ -2,7 +2,7 @@
 
 Light uses the current single-task pack, defaults to a native implementer and minimum sufficient verification,
 and assesses independent QA, documentation and memory at handoff by actual risk, without forcing a Full graph
-or QA. Full uses the graph and single independent QA chain below. Light actually requiring QA uses the same
+or QA. Full uses the graph and independent QA process below. Light actually requiring QA uses the same
 read-only acceptance contract; local verification cannot be relabeled QA PASS. Independent read-only audits
 stop after delivering conclusions, without creating implementers, BUILD_VERIFIED or another audit of the report.
 
@@ -124,7 +124,7 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    result promptly. PM checks cannot replace Writer evidence or independent QA. `qa-ready` is the Full
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
-   single integrated read-only `xy-qa` Reviewer under the existing rules. On `provide_exact_batch_scope`,
+   assigned read-only `xy-qa` Reviewer under the existing rules. On `provide_exact_batch_scope`,
    [send the ready group first](runtime-records.md#ordinary-full-batches). Keep the complete
    request checkpoint mandatory for final integration.
    The Reviewer can [locate reusable runs](runtime-records.md#review-writer-evidence) by Writer
@@ -147,8 +147,8 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    for reviewed Web behavior. Reviewers still independently identify applicable rules and report omissions.
    QA receives the approved contract, applicable concrete page links/fingerprints, frozen scope, current self-contained
    schema 2 QA pack and necessary approval/standards authority, without full sibling tasks or conversations.
-   The same project/request may declare only one QA task, including failed, passed and retired history;
-   original-Reviewer rework reuses that task and immutable identity. An unavailable Reviewer returns to PM
+   The same project/request may declare only one integration QA task, including failed, passed and retired history;
+   Harness derives separate tasks for ordinary Full batches. Rework reuses the affected task and its immutable identity. An unavailable Reviewer returns to PM
    for explicit request recovery/acceptance handling, without automatically creating a replacement task.
    A new Reviewer must not inherit parent history. Bind the current QA pack's request/task/alias/agent_ref
    and byte SHA through schema_version:2 and handoff_ref. QA also receives evidence references,

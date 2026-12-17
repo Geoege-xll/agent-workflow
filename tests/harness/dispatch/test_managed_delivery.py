@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import managed_delivery, pool_storage, resource_ledger, task_delivery, task_pool
+from lib.harness.dispatch import managed_delivery, pool_index, pool_storage, resource_ledger, task_delivery, task_pool
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_delivery_recovery
@@ -39,7 +39,7 @@ class ManagedDeliveryTest(unittest.TestCase):
         self.pack = {"task": {"id": "worker"}}
         self.task = {"agent_ref": self.ref, "claim_basis_sha256": "1" * 64}
         self.enterContext(patch.dict(os.environ, {"CODEX_THREAD_ID": owner}))
-        self.enterContext(patch.object(task_pool, "_index", side_effect=lambda *a, **k: nullcontext((self.index, {}))))
+        self.enterContext(patch.object(pool_index, "delivery_index", side_effect=lambda *a, **k: nullcontext((self.index, {}))))
         self.enterContext(patch.object(task_delivery, "packaged_host", return_value="codex"))
         self.enterContext(patch.object(task_delivery, "_project", return_value=(identity, self.pack, self.pack)))
         self.enterContext(patch.object(task_delivery, "_pack_ref", return_value={"sha256": "2" * 64}))
@@ -91,7 +91,10 @@ class ManagedDeliveryTest(unittest.TestCase):
                 with self.assertRaises(task_delivery.DeliveryError) as failure:
                     self.accept(issued)
             error = failure.exception.diagnostic()
-            self.assertEqual(("acceptance_unknown", "acceptance", "unknown", "recheck_original_bound_delivery"),
+            expected = (("acceptance_not_committed", "acceptance", "issued", "retry_bound_delivery")
+                        if state == "issued" else
+                        ("acceptance_unknown", "acceptance", "unknown", "recheck_original_bound_delivery"))
+            self.assertEqual(expected,
                              (error["reason"], error["stage"], error["retained_state"], error["next_action"]))
             self.assertEqual(state, self.status())
             for private in (str(self.root), issued, key, self.pm, self.ref["agent_id"]):

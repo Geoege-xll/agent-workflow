@@ -371,7 +371,7 @@ def _qa_task(root, entries, writer_snap, writer):
     request = writer["request_id"]
     light = writer["workflow_level"] == "Light"
     candidates = [(name, task_id) for name, entry in entries.items() for task_id, member in entry["members"].items()
-                  if member["request"] == request and member["type"] == "qa"]
+                  if member["request"] == request and member["type"] == "qa" and "qa_batch_parent" not in member]
     if light:
         assessment = writer.get("handoff_assessment", {}).get("independent_qa")
         if assessment is None:
@@ -487,13 +487,25 @@ def _scope_operation(root, desired, planned, scratch):
     return {"scope_ref": desired, "projection_paths": planned["projection_paths"]} if "projection_paths" in planned else desired
 
 
-def _freeze_scope(root, entries, snap, qa, target, desired, planned, ceiling, handoff):
+def _freeze_scope(root, data, snap, qa, target, desired, planned, ceiling, handoff):
     if not ceiling:
         raise TaskGraphError("record fingerprint changed; recheck before freezing the current QA scope")
     scratch = handoff.current_base(root) / validated_scratch_slot(target["request_id"])
     update = _scope_operation(root, desired, planned, scratch)
-    before = _update(root, snap, qa, {"freeze_qa_scope": update})
-    snap, qa = _read(root, entries, target)
+    if qa["id"] not in snap.binding["members"]:
+        # 新节点和受审范围在同一 SHA 下发布，绝不留下一个可领取但无冻结的批次。
+        # 只有持锁核实过原 Writer、PM 与批准的入口能派生节点。登记中断时新成员
+        # 会被原 check_binding 拒绝，重新登记当前原件前不能领取。
+        original = Path(target["record"])
+        graph = {**snap.source, "tasks": [*snap.tasks, {**qa, "qa_scope_ref": desired, "qa_batch": batches.selection(
+            snap.source, qa, planned["batch_writer_ids"])}]}
+        before = cli.publish_task_update(original, root, graph, records.read_record(original, root=root),
+                                         snap.descriptor["sha256"], {"tasks": {qa["id"]: {"freeze_qa_scope": update}}},
+                                         pool_operation=True)
+        task_pool.register_batch_reviewer(root, data, target, before["sha256"])
+    else:
+        before = _update(root, snap, qa, {"freeze_qa_scope": update})
+    snap, qa = _read(root, data["records"], target)
     if snap.descriptor["sha256"] != before["sha256"]:
         raise TaskGraphError("QA original changed after freeze; inspect the current original")
     return snap, qa
@@ -586,35 +598,54 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
     original = Path(snap.descriptor["path"])
     target = {"record": str(original), "task_id": qa["id"], "request_id": qa["request_id"]}
     light = qa["workflow_level"] == "Light"
-    if qa.get("agent_retired") or qa.get("withdrawal"):
-        return observed({"status": "waiting", "reason": "reviewer_unavailable", "next_action": "inspect_original_reviewer"})
+    integrated = []
     if qa["state"] == "QA_PASSED" and foundation.current_request_receipt(snap.source, qa, root=root, record_path=original):
         return observed({"status": "accepted", "target": target, "next_action": "continue_existing_closeout"})
     planned, desired = None, None
     if scope is not None:
         planned = records.decode(_evidence(scope, records.read_record, "exact QA scope"))
         desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
-    if isinstance(planned, dict) and "batch_writer_ids" in planned:
+    explicit_batch = isinstance(planned, dict) and "batch_writer_ids" in planned
+    if qa.get("withdrawal") or qa.get("agent_retired") and not (qa.get("qa_batch") and explicit_batch):
+        return observed({"status": "waiting", "reason": "reviewer_unavailable", "next_action": "inspect_original_reviewer"})
+    if explicit_batch:
         checkpoint = batches.selection(snap.source, qa, planned["batch_writer_ids"])
         if writer["id"] not in checkpoint["writer_ids"] or original != Path(writer_snap.descriptor["path"]):
             raise TaskGraphError("batch requires the triggering Writer in this original graph")
-        if active(qa) and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired):
-            raise TaskGraphError("cannot replace an active QA batch")
-        if not qa.get("qa_batch") and any(
-                set(checkpoint["writer_ids"]) <= set(receipt["checkpoint"]["writer_ids"])
-                and batches.current(snap.source, qa, receipt, root=root, record_path=original)
-                for receipt in reversed(qa.get("qa_batch_receipts", []))):
+        if qa["state"] == "FAILED" and set(qa.get("qa_batch", {}).get("writer_ids", [])).intersection(checkpoint["writer_ids"]):
+            # 父批继续保留原领取。只对有原生失败、同一作者返工的范围放行原子批复验，
+            # 不能只凭公开图的 FAILED 字段把父批当作已释放。
+            from lib.harness.dispatch.qa_settlement import require_review_rework
+            require_review_rework(root, pm_id, target, snap.source, qa, batches.reviewed_writers(snap.source, qa))
+        selected = batches.reviewer_for(snap.source, qa, checkpoint, root=root, record_path=original)
+        if selected is None:
             return observed({"status": "waiting", "reason": "batch_already_reviewed",
                              "next_action": "continue_request_review"})
+        if selected is qa:
+            # 显式选择降级父批也要在冻结前检查相交子批，不能等到签回时才发现死锁。
+            integrated = batches.require_current(snap.source, qa, root, original, pm_id)
+        qa = selected
+        target["task_id"] = qa["id"]
+        if qa.get("agent_retired") or qa.get("withdrawal"):
+            raise TaskGraphError("batch requires its original available Reviewer")
+        if active(qa) and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired):
+            raise TaskGraphError("cannot replace an active QA batch")
     elif not light:
+        from lib.harness.dispatch.qa_checkpoint import batch_progress
+
         if qa.get("qa_batch") and writer["id"] not in qa["qa_batch"]["writer_ids"]:
-            return observed({"status": "waiting", "reason": "qa_batch_in_review", "next_action": "continue_original_reviewer"})
+            return observed({"status": "waiting", "reason": "qa_batch_in_review", "next_action": "continue_original_reviewer",
+                             **batch_progress(root, snap, qa, pending=True)})
         if not cli._execute("qa-ready", {**snap.source, "request_id": qa["request_id"]}, root=root,
                             record_path=original)["qa_ready"]:
-            from lib.harness.dispatch.qa_checkpoint import batch_progress
             return observed({"status": "waiting", "reason": "writer_or_integration_barrier",
                              "next_action": "await_current_checkpoint", **batch_progress(root, snap, qa, pending=True)})
         checkpoint = foundation.checkpoint(snap.source, qa, root=root)
+        if (scope is None and not qa.get("qa_scope_ref")) or qa["state"] == "FAILED":
+            progress = batch_progress(root, snap, qa, pending=False)
+            if progress.get("batch_candidates"):
+                return observed({"status": "waiting", "reason": "qa_scope_required", **progress})
+        integrated = batches.require_current(snap.source, qa, root, original, pm_id)
     else:
         checkpoint = {"kind": "light", "writer_ids": [writer["id"]]}
     needs_scope = light or (foundation.is_ordinary_reviewer(qa)
@@ -635,12 +666,18 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
         if outcomes:
             desired = {**desired, "writer_outcomes": outcomes}
         _verify_scope_files(desired, writer, files)
-        if checkpoint["kind"] == "batch" or qa.get("qa_batch_receipts"):
+        if checkpoint["kind"] == "batch" or qa.get("qa_batch_receipts") or batches.reviewers(snap.source, qa):
             verify_batch_writers(root, original, pm_id, qa, desired, writers)
-        replacing = (isinstance(planned, dict) and "batch_writer_ids" in planned
-                     and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired))
+        replacing = explicit_batch and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired)
+        # 正式综合 FAIL 后先复验失效的子批，再核对整个新差异。降级后的原综合包
+        # 只能用显式批次选择器按原闭包复审，不能借普通冻结清掉 qa_batch。
+        if (qa["state"] == "FAILED" and foundation.is_ordinary_reviewer(qa) and checkpoint["kind"] == "request"
+                and qa.get("qa_scope_ref") != desired and (integrated or qa.get("qa_batch_receipts"))):
+            from lib.harness.dispatch.qa_settlement import require_review_rework
+            require_review_rework(root, pm_id, target, snap.source, qa, writers)
+            replacing = True
         if not qa.get("qa_scope_ref") or replacing:
-            snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
+            snap, qa = _freeze_scope(root, entries, snap, qa, target, desired, planned, ceiling, handoff)
         if qa.get("qa_scope_ref") != desired:
             raise TaskGraphError("supplied QA scope differs from the existing freeze; verify the changed scope first")
     if needs_scope and not qa.get("qa_scope_ref"):
@@ -654,7 +691,7 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
             raise
         # 规范补派可改变审查指纹而不改变已验证文件。只有显式提供同一准确差异及当前
         # CAS 时才复用原冻结操作，Light FAIL 或不同范围仍由既有复审入口处理。
-        snap, qa = _freeze_scope(root, entries["records"], snap, qa, target, desired, planned, ceiling, handoff)
+        snap, qa = _freeze_scope(root, entries, snap, qa, target, desired, planned, ceiling, handoff)
         pack = _qa_pack(root, snap, qa, writer_snap)
     if not set(qa["gates"]) <= set(pack["approved_gates"]):
         raise TaskGraphError("current Reviewer approvals are required")
@@ -669,6 +706,13 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
     if snap.descriptor["path"] == writer_snap.descriptor["path"]:
         writer_snap = snap
     result = _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint, capacity, handoff)
+    if integrated and checkpoint["kind"] == "request":
+        # 综合 QA 仍接收完整的交付清单与范围；仅附经本次原件复核的批次证据供复用。
+        # 不修改历史任务包协议，也不允许外部提供的复用清单替代签回时重新核验。
+        result["batch_reviews"] = [
+            {"task_id": receipt["identity"]["task_id"], "agent_ref": receipt["identity"]["agent_ref"],
+             "writer_ids": receipt["checkpoint"]["writer_ids"], "handoff": receipt["handoff"], "status": "passed"}
+            for receipt in integrated]
     if wanted is None:
         result["standards"] = standards
     return observed(result)
@@ -707,7 +751,7 @@ def _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint
             action, reasons = "await_claim_conditions", ["registered_occupancy_unresolved"]
         else:
             try:
-                result = dispatch.admission("view", task_pool._manifest(root, snapshots, capacity))
+                result = task_pool._bounded_projection(root, entries, snapshots, [], capacity, target=target)
             except STAGE_ERRORS as exc:
                 action, reasons = "await_claim_conditions", [f"admission: {exc}"]
             else:

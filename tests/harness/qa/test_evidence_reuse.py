@@ -17,7 +17,7 @@ from tests.harness.dispatch import test_writer_qa_handoff as fixtures
 from tests.harness.qa.acceptance_fixtures import self_check
 
 
-class EvidenceReuseTest(unittest.TestCase):
+class BoundReviewerTest(unittest.TestCase):
     def setUp(self):
         self.f = fixtures.WriterQAHandoffTest()
         self.f.setUp()
@@ -41,6 +41,7 @@ class EvidenceReuseTest(unittest.TestCase):
         f.start(checks=plans, **options)
         self.task = "api"
         self.token, writer = f.read_delivery(f.target, f.agent)
+        self.assertNotIn("qa_guidance", writer)
         blocked, _ = self.inspect_runs(expected=2)
         self.assertEqual("verification_authority_unavailable", blocked["reason"])
         base = head(f.root)
@@ -64,6 +65,8 @@ class EvidenceReuseTest(unittest.TestCase):
         self.token, self.review = f.read_delivery(target, f.agent)
         return verification["checks"]
 
+
+class EvidenceReuseTest(BoundReviewerTest):
     def test_only_changed_or_missing_checks_need_attention(self):
         f = self.f
         dep = f.root / "dependency"

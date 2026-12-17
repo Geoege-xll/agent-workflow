@@ -89,7 +89,8 @@ def outcome_from_task(member: BatchMember, task: dict, *, qa_required: bool,
     """Project a registered task's adjudicated outcome, independent of host retirement."""
     state = task["state"]
     reference = task.get("agent_ref")
-    if delivery_complete(task["task_type"], state):
+    from lib.harness.qa.batches import completed
+    if delivery_complete(task["task_type"], state) or completed(task) and qa_acceptance is not None:
         if reference is None or qa_required and qa_acceptance is None:
             return None
         kind = "accepted"
@@ -97,7 +98,7 @@ def outcome_from_task(member: BatchMember, task: dict, *, qa_required: bool,
         kind = state.lower()
     else:
         return None
-    fields = ("acceptance_evidence", "revision_result", "withdrawal", "qa_failed_pack_fingerprint")
+    fields = ("acceptance_evidence", "revision_result", "withdrawal", "qa_failed_pack_fingerprint", "qa_batch_receipts")
     evidence = {field: task[field] for field in fields if field in task}
     evidence["state"] = state
     if kind == "accepted" and qa_acceptance is not None:

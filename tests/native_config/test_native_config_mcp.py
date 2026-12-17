@@ -266,6 +266,27 @@ class McpSubprocessTest(unittest.TestCase):
         self.assertTrue(response["result"]["isError"], response)
         self.assertEqual(response["result"]["structuredContent"]["error"]["code"], code, response)
 
+    def test_app_management_is_private_and_cannot_choose_another_project(self):
+        child = self.start(plugin_ui=True, capabilities=self.app_capabilities())
+        for tool in ("task_view", "version_view", "version_rollback"):
+            self.assertEqual(self.call(child, tool, {"project": str(self.project)})["error"]["code"], -32602)
+            reply = self.call(child, tool, {"scope": "project"})["result"]
+            view = reply.pop("_meta")["management"]
+            self.assertEqual(view["status"], "blocked" if tool == "version_rollback" else "unavailable")
+            self.assertNotIn("structuredContent", reply)
+            self.assertNotIn(str(self.project), json.dumps(reply))
+
+    def test_claude_native_management_refresh_close_without_plugin(self):
+        child = self.start(host="claude", plugin_ui=True, capabilities={"elicitation": {"form": {}}})
+        for scope in ("tasks", "versions"):
+            step = self.call(child, "open_model_settings")
+            for key, value in (("scope", scope), ("action", "refresh"), ("action", "close")):
+                self.assertEqual(step["method"], "elicitation/create")
+                step = self.answer_host(child, step, {"action": "accept", "content": {key: value}})
+            self.assertFalse(step["result"]["isError"])
+            self.assertNotIn(str(self.project), json.dumps(step))
+            self.assertNotIn("management", step["result"].get("_meta", {}))
+
     def test_plugin_app_scoped_preview_cancel_apply_readback_and_conflict(self):
         child = self.start(plugin_ui=True, capabilities={**self.app_capabilities(), "elicitation": {}})
         listed = self.request(child, "tools/list")["result"]["tools"]
@@ -274,7 +295,8 @@ class McpSubprocessTest(unittest.TestCase):
         self.assertEqual(launch["_meta"]["ui"]["resourceUri"], APP_RESOURCE)
         self.assertNotIn(AGY_EXTENSION, launch["_meta"])
         self.assertEqual({tool["name"] for tool in helpers}, {"model_settings_context", "model_settings_catalog",
-                                                            "model_settings_preview", "model_settings_apply"})
+                                                            "model_settings_preview", "model_settings_apply",
+                                                            "task_view", "version_view", "version_rollback"})
         self.assertTrue(all(tool["_meta"]["ui"]["visibility"] == ["app"] for tool in helpers))
         model_facing = self.call(child, "open_model_settings")["result"]
         self.assertFalse(model_facing["isError"])

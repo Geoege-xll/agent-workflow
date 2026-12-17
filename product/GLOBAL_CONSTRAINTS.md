@@ -12,7 +12,7 @@ force Full planning, DAG, saved plans, duplicate approval or independent QA. Bef
 scope/risk; at handoff assess actual independent audit, documentation and memory needs. Full keeps
 its applicable planning/approval and exactly one independent request reviewer. Safety, path and
 project rules bind both levels. No local-only verification may be relabeled QA PASS.
-Ordinary Full can send ready groups to its one independent Reviewer while unrelated work continues.
+On Codex and Claude Code, ordinary Full can send ready groups to separate independent Reviewers while unrelated work continues.
 Preserve valid approvals across additions and apply the same confirmation rules to changed scope.
 Only final integrated acceptance of the current request permits closeout. Recovering a verified
 Codex execution slot preserves ownership, locks and all verification duties.
@@ -70,10 +70,11 @@ The default commit assessment alone never grants merge authority. Workers stay i
 retain the same logical project memory ID and owned_paths, and never independently commit, merge or
 clean up worktrees. Development confirmations remain unchanged; confirm delivery asks only at the end.
 
-The same physical project and request may declare at most one QA task, including failed, passed and
-retired history. Original-Reviewer rework retains that task and immutable identity; unavailable QA returns
+The same physical project and request may declare at most one integration QA task, including failed, passed and
+retired history. Only Harness may derive batch QA tasks for ordinary Full groups. Each QA task
+has exactly one read-only Reviewer. Rework retains that task and immutable identity; unavailable QA returns
 to PM for explicit request recovery/acceptance handling without automatically creating another Reviewer.
-This preserves Full's unique independent QA and does not add QA to Light without actual need.
+This preserves Full's unique independent integration QA and does not add QA to Light without actual need.
 
 Maintain each business topic and each project-specific standard at one stable location. Link from the PROJECT topic directory and STANDARDS index to the corresponding sources using ordinary Markdown. Maintain the current execution stage separately from the last accepted behavior. Listing an item confers neither approval nor acceptance. Every acceptance claim requires the actual version, delivered behavior, approval basis and acceptance evidence. For Full, save one recoverable original after approval and before first dispatch, choosing its location under the [plan lifecycle](../platforms/shared/skills/xy-workflow/references/plan-lifecycle.md). The PM projects this round's acceptance only after integrated QA PASS for Full or required verification and any selected review for Light. For an accepted complete removal, retain the reason in the original topic and remove the current index entry. Keep historical HTML. Remove legacy features/notes configuration only in an explicit one-time migration, preserving original materials, complete note originals in the request recovery pack and affected references. New installations create only documents actually needed.
 

@@ -113,7 +113,7 @@ invent SLOs, coverage targets, architecture migrations, or technology upgrades.
 
 ## 4. Relationship to Orchestration (Already Provided by This Pack)
 
-The current workflow accepts only Light/Full and schema_version:2. Both levels use native implementers under [implementation ownership](WORKFLOW.md#implementation-ownership). Light hands off the current self-contained single-task pack and minimum verification, without mandatory DAGs, Full planning, or QA. Assess independent audit and documentation by actual risk. Full retains approved planning, request scheduling, and exactly one independent QA. No current pack carries complete PM or sibling conversation history.
+The current workflow accepts only Light/Full and schema_version:2. Both levels use native implementers under [implementation ownership](WORKFLOW.md#implementation-ownership). Light hands off the current self-contained single-task pack and minimum verification, without mandatory DAGs, Full planning, or QA. Assess independent audit and documentation by actual risk. Full retains approved planning, request scheduling, and exactly one independent integration QA. No current pack carries complete PM or sibling conversation history.
 
 Only the original Codex PM can use [limited PM execution](../platforms/shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution).
 Require a verified startup release, a persistent role-definition failure blocking normal recovery
@@ -168,11 +168,14 @@ qa_scope: request    # Current request dependency closure, not the entire projec
 
 For ordinary Full without worktree integration, the optional `batch_writer_ids` in a
 `freeze_qa_scope` operand selects distinct same-request Writers. Supply `scope_ref` covering their
-complete Writer dependency closure. Harness derives `qa_batch` and exports the checkpoint as
+complete Writer dependency closure. Use `writer-to-qa` with these fields on Codex and Claude Code.
+Harness assigns a separate QA task for the batch. Its `qa_batch_parent` identifies the unique
+integration QA task. Use the returned `qa.target` including its exact `task_id` throughout
+dispatch and settlement. Harness derives `qa_batch` and exports the checkpoint as
 `qa_checkpoint: {kind: batch, writer_ids: [...]}`. The graph retains `qa_scope: request`.
 An independent addition during a frozen request review preserves that checkpoint's `kind: request`
 and original pack. Its settlement stage becomes `batch`. Only native QA settlement can append a
-verified PASS to `qa_batch_receipts` via `accept_batch`. QA returns to `DECLARED` with the same
+verified PASS to `qa_batch_receipts` via `accept_batch`. The reviewed task returns to `DECLARED` with the same
 identity. Recheck the original proofs before reuse. Only final `accept_request` for the complete
 current closure grants `QA_PASSED`.
 
@@ -188,12 +191,13 @@ receipt or this Foundation request's final PASS. These records prove mechanical 
 not native completion; PM must still observe that completion before releasing occupancy. No second QA
 node, generic phase engine or user confirmation is introduced; existing recovery limits apply.
 
-`agent_ref` accepts only host (codex/claude/antigravity) and agent_id (1..256 characters, without whitespace/control characters). The PM first claims actual RUNNING (or the applicable explicit QA execution state), freezes/exports the complete current pack without an as-yet-unknown native ID, creates the native instance with those bytes, then records its actual ID through a separate update; the same value is idempotent, but replacement/clearing is forbidden. Different tasks in the same graph, including historical completed tasks, cannot share an ID. Optional bool agent_retired defaults to false and may only become true; it prevents reuse but releases no active lock and does not prove native process termination.
+`agent_ref` accepts only host (codex/claude/antigravity) and agent_id (1..256 characters, without whitespace/control characters). The PM first claims actual RUNNING (or the applicable explicit QA execution state), freezes/exports the complete current pack without an as-yet-unknown native ID, creates the native instance and binds its actual ID. Codex and Claude Code deliver the current pack after binding. For `agent_ref`, the same value is idempotent, but replacement/clearing is forbidden. Different tasks in the same graph, including historical completed tasks, cannot share an ID. Optional bool agent_retired defaults to false and may only become true; it prevents reuse but releases no active lock and does not prove native process termination.
 
-Within one physical project and `request_id`, at most one `task_type: qa` task may be declared across
-explicit current records and failed/passed/retired history. Original-Reviewer delta review reuses that task
+Within one physical project and `request_id`, declare at most one integration `task_type: qa` across
+explicit current records and failed/passed/retired history. Only the ordinary Full batch flow above
+adds distinct batch tasks. Original-Reviewer delta review reuses the exact affected task
 and the same immutable `agent_ref`. If the instance is unavailable or retired, PM handles the existing
-request's recovery/acceptance boundary; no automatic second QA task or identity replacement is allowed.
+request's recovery/acceptance boundary; no duplicate Reviewer or identity replacement is allowed.
 This rule does not add mandatory QA to Light.
 
 agent_alias binds a normalized module and canonical role; independent tasks may reuse the responsibility alias, but require new instances/IDs. Short rework on the same task and same-round original-Reviewer delta checks may reuse an available original instance. The complete lifecycle is centralized in WORKFLOW's agent-instance-lifecycle: no complete parent/sibling history, inherited forks, prewarming, or pools; protect results, logs, and worktrees before actual native termination or retirement.
@@ -361,6 +365,13 @@ controlled_document_projection:
   reason: <why current verified project or feature truth changes or remains unchanged>
 ```
 
+Full Writers carry this decision at initialization, registration and scope revision. Repeat it in
+the same `revise.set` or Writer replan. Use configured project-relative topic paths in
+`affected_features` and decide PROJECT independently. Both negative decisions require an empty
+list and `change_type: none`. Small and Light assess with the existing handoff and need no extra
+approval or placeholder. See [document evidence](../platforms/shared/skills/xy-workflow/references/closeout.md)
+and [read-only discovery by a new PM](../platforms/shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session).
+
 Use required only when verified current feature facts or the PROJECT index need changes; Full requires QA PASS, while Light completes acceptance of actually required verification/audit. A
 major behavior-preserving rewrite may use `reimplemented`; routine refactors, dependency upgrades,
 internal performance work, and pure visual styling use `not_required` with `change_type: none`
@@ -470,7 +481,7 @@ Full implementation and Light acceptance requiring independent QA still use the 
 On rework, the same reviewer checks findings and the affected delta, reuses unchanged conclusions,
 and refreshes the latest complete scope and affected standards/evidence without restarting the full audit.
 
-There is exactly one `xy-qa` reviewer. An external Skill is selected only when installed and proven
+There is exactly one `xy-qa` reviewer per QA task. An external Skill is selected only when installed and proven
 capable; the allowed Superpowers option uses only `requesting-code-review/code-reviewer.md` as that
 same reviewer's prompt. No nested Reviewer is spawned.
 Findings and `FAIL` are valid review results, not fallback reasons. An explicit high-risk
@@ -516,7 +527,7 @@ the bound native agent. See the [record operations](../platforms/shared/skills/x
   active; retirement never completes them. Settlement atomically releases record execution occupancy,
   not unconfirmed native threads. See WORKFLOW's `Result-task settlement` and runtime-records for wire use.
 
-The PM dispatches all currently ready independent tasks within configured limits and re-evaluates
+The PM dispatches all currently ready independent tasks within observed host availability and any explicit user limits and re-evaluates
 downstream readiness after each completion. `depends_on` and `gates` are semantic dependency fields;
 a capacity delay is not a dependency. UI gates block only tasks that declare a dependency on them.
 A task failure blocks only its downstream dependents; unrelated branches continue. Unified QA for

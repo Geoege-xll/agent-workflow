@@ -776,10 +776,13 @@ class ConversationScopeTest(unittest.TestCase):
                 project.mkdir()
                 (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
                 (project / "src").mkdir()
-                state = self.workspace / f"{host}-pool"
-                state.mkdir(mode=0o700)
+                data = self.workspace / f"{host}-pool"
+                state = data / "task-pools"
+                state.mkdir(mode=0o700, parents=True)
                 environment = isolated_environment(self.workspace)
-                environment.update(AWF_TASK_POOL_STATE_HOME=str(state), TMPDIR=str(self.workspace))
+                environment.update(AWF_TASK_POOL_STATE_HOME=str(state), TMPDIR=str(self.workspace),
+                                   PLUGIN_DATA=str(data if host == "codex" else self.workspace / "other-codex"),
+                                   CLAUDE_PLUGIN_DATA=str(data if host == "claude" else self.workspace / "other-claude"))
                 pm = f"{host}:offline-lifecycle-fixture"
                 capacity = ("--configured-subagents", "4", "--configured-writers", "2",
                             "--host-available-subagents", "4")
@@ -847,9 +850,10 @@ class ConversationScopeTest(unittest.TestCase):
                 feedback = create("feedback-station", "src/feedback", "fixture-user:add-feedback")
                 self.assertEqual(initial_record, release.read_bytes())
 
+                from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
                 source = "fixture-user:four-client-release"
                 amend = {"tasks": {release.stem: {"revise": {"source": source, "message": source,
-                         "set": {"goal": "扩围现有发布到四客户端"}}}}}
+                         "set": {"goal": "扩围现有发布到四客户端", "controlled_document_projection": no_document_change()}}}}}
                 first = graph("update", release, amend)
                 recorded = pool("record-intake", *target(release), "--expect-sha256", first["sha256"],
                                 "--message", source, "--disposition", "revise")
@@ -917,11 +921,12 @@ class ConversationScopeTest(unittest.TestCase):
                 self.assertEqual({str(missing), str(historical)}, {row["record"] for row in report["blockers"]})
                 self.assertEqual([str(settled)], [row["record"] for row in report["historical_errors"]])
                 self.assertEqual(5, len(report["intake"]))
-                # 切到同源码另一宿主候选时，只用共享全项目诊断，不冒充旧宿主的 PM。
+                # 另一宿主只能读取自己的隔离池，同项目也不暴露本端在办。
                 other = "claude" if host == "codex" else "codex"
                 switched = pool("recovery-diagnostics", "--all-pms", package=other,
                                 identity=f"{other}:offline-reopened-fixture")
-                self.assertEqual(report, switched)
+                self.assertFalse(switched["records"] or switched["intake"])
+                self.assertEqual(report, pool("recovery-diagnostics", "--all-pms"))
                 self.assertEqual(project_before, project_files(project))
                 self.assertEqual(pool_before, project_files(state))
 

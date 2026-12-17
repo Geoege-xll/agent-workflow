@@ -226,6 +226,8 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
     if len(matches) != 1:
         raise TaskGraphError(f"unknown task ID: {task_id}")
     task = matches[0]
+    if "qa_batch_parent" in task and not task.get("qa_batch"):
+        raise TaskGraphError("completed batch requires a fresh freeze before another review")
     task_intent.check_delivery(payload, task)
     require_writer(payload, task, root)
     result = {"schema_version": 2, "task": copy.deepcopy(task_intent.handoff_task(task))}
@@ -467,17 +469,20 @@ def _positive_integer(payload: dict[str, Any], key: str) -> int:
 
 
 def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
-             record_path: Path | None = None, builtin_catalog: dict | None = None) -> dict[str, Any]:
+             record_path: Path | None = None, builtin_catalog: dict | None = None,
+             reviewer_id: str | None = None) -> dict[str, Any]:
     if command == "capacity":
         return {
             "capacity": effective_dispatch_capacity(
-                configured_subagents=_positive_integer(payload, "configured_subagents"),
-                configured_writers=_positive_integer(payload, "configured_writers"),
+                configured_subagents=_positive_integer(payload, "configured_subagents") if "configured_subagents" in payload else None,
+                configured_writers=_positive_integer(payload, "configured_writers") if "configured_writers" in payload else None,
                 host_available_subagents=_nonnegative_integer(
                     payload, "host_available_subagents"
                 ),
-                active_subagents=_nonnegative_integer(payload, "active_subagents"),
-                active_writers=_nonnegative_integer(payload, "active_writers"),
+                active_subagents=_nonnegative_integer(payload, "active_subagents")
+                if "active_subagents" in payload or "configured_subagents" in payload else 0,
+                active_writers=_nonnegative_integer(payload, "active_writers")
+                if "active_writers" in payload or "configured_writers" in payload else 0,
             )
         }
 
@@ -638,14 +643,21 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
         return {"qa_ready": False, "request_id": request_id}
     # 分支各自验证成功不等于组合正确；只有 worktree 分支额外检查集成证据。
     from lib.harness.qa.foundation import checkpoint
+    from lib.harness.qa import batches
     qa = next((task for task in snapshot["tasks"] if task["task_type"] == "qa"
-               and task["request_id"] == request_id and (task.get("foundation_task_id") or task.get("qa_batch"))), None)
-    if qa:
+               and task["request_id"] == request_id and (task["id"] == reviewer_id if reviewer_id is not None
+                                                        else "qa_batch_parent" not in task)), None)
+    if reviewer_id is not None and not qa:
+        raise TaskGraphError("qa-ready requires the exact same-request Reviewer")
+    if qa and batches.completed(qa):
+        return {"qa_ready": False, "request_id": request_id}
+    if qa and (qa.get("foundation_task_id") or qa.get("qa_batch")):
         ids = set(checkpoint(snapshot, qa, root=root)["writer_ids"])
         ready = qa_ready(tasks, request_id, writer_ids=ids)
     else:
         ids = request_closure(tasks, request_id)
-        ready = qa_ready(tasks, request_id)
+        ready = qa_ready(tasks, request_id) and (not qa or all(
+            batches.completed(task) for task in batches.reviewers(snapshot, qa)))
     # 历史构建状态仍可阅读；原型返工、阶段回执过期或缺批准时不能继续发起新的正式审查。
     ready = ready and not any(writer_blockers(snapshot, item, root, review_request=request_id) for item in snapshot["tasks"]
                               if item["id"] in ids and item["task_type"] == "writer")
@@ -809,10 +821,10 @@ def main() -> int:
         elif args.command in {"init", "update", "task", "fingerprints", "scratch", "cleanup-scratch"}:
             result = _record_command(args)
         else:
-            if any((args.patch, args.expect_sha256, args.task_id, args.output, args.root, args.select, args.request_id, args.all)):
+            if any((args.patch, args.expect_sha256, args.task_id and args.command != "qa-ready", args.output, args.root, args.select, args.request_id, args.all)):
                 raise TaskGraphError("record-operation options do not apply to read-only queries")
             payload = _read_payload(args.command, args.input)
-            result = _execute(args.command, payload, record_path=args.input)
+            result = _execute(args.command, payload, record_path=args.input, reviewer_id=args.task_id)
     except (TaskGraphError, WorktreePolicyError, OSError, UnicodeError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
@@ -860,10 +872,13 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         for task in ([payload["task"]] if "task" in payload else payload["tasks"]):
             operation = patch["tasks"].get(task["id"])
             if isinstance(operation, dict):
-                if "accept_batch" in operation or (task.get("qa_batch_receipts") and "accept_request" in operation):
+                from lib.harness.qa.batches import reviewers
+                if "accept_batch" in operation or ("accept_request" in operation and (
+                        task.get("qa_batch_receipts") or task.get("qa_batch_parent") or reviewers(payload, task))):
                     raise TaskGraphError("batch review requires the original native QA settlement")
                 freeze = operation.get("freeze_qa_scope")
-                if isinstance(freeze, dict) and ("batch_writer_ids" in freeze or task.get("qa_batch_receipts")):
+                if isinstance(freeze, dict) and ("batch_writer_ids" in freeze or task.get("qa_batch_receipts")
+                                                 or task.get("qa_batch_parent") or reviewers(payload, task)):
                     raise TaskGraphError("batch scope requires writer-to-qa and the exact current diff")
                 policy.guard_public_update(task, operation)
     if "task" in payload:

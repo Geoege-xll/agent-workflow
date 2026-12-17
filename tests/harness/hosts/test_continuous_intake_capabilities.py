@@ -17,6 +17,7 @@ from tests.harness.dispatch.test_dispatch_admission import plugin_fixture, plugi
 from tests.harness.dispatch.test_host_events import codex_startup_fixture
 from tests.harness.dispatch.test_task_pool import HISTORICAL_ENGINEERING_SHA, freeze_engineering_source
 from tests.harness.task_graph.test_task_graph_records import graph
+from tests.packaging.test_plugin_delivery import isolated_environment
 
 
 PACK = Path(__file__).resolve().parents[3]
@@ -71,11 +72,9 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
 
     def test_actual_doctor_cli_emits_new_diagnostics_without_changing_isolated_home(self):
         """实际管理入口加载新字段；版本探测留给获授权的目标客户端，不代替五项验收。"""
-        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "CODEX_HOME": str(self.home / ".codex"),
+        env = {**isolated_environment(self.home), "USERPROFILE": str(self.home), "CODEX_HOME": str(self.home / ".codex"),
                "CLAUDE_CONFIG_DIR": str(self.home / ".claude"), "GEMINI_CLI_HOME": str(self.home / ".gemini"),
                "AGENT_WORKFLOW_STATE_DIR": str(self.home / "state")}
-        # 验证器可能来自另一个安装包。让独立构建的白名单入口从自身位置识别物理包。
-        env.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         with tempfile.TemporaryDirectory() as raw:
             installed = plugin_fixture(Path(raw))
             command = plugin_helper(installed, self.home, "lib/hosts/capabilities.py")
@@ -94,7 +93,8 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         (project / "src").mkdir(parents=True)
         state = self.home / "state"
         state.mkdir(mode=0o700)
-        env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_WORKFLOW_")}
+        # 隔离本端插件数据目录，保留旧覆盖值作为不得回退的对照。
+        env = isolated_environment(self.home)
         env.update(PLUGIN_ROOT=str(installed), TMPDIR=str(self.home), AWF_TASK_POOL_STATE_HOME=str(state))
         hooks = json.loads((installed / "hooks/hooks.json").read_bytes())["hooks"]
         session = "01a22506-2713-7550-bc68-97093b6550ed"
@@ -102,9 +102,17 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         capacity = ["--configured-subagents", "2", "--configured-writers", "1", "--host-available-subagents", "2"]
         tool = plugin_helper(installed, project, "lib/task_pool_cli.py", native_home=self.home)
 
-        def run(command, payload=None, *, environment=env):
-            result = subprocess.run(command, cwd=project, env=environment, text=True, capture_output=True, timeout=30,
+        # 绑定和稍后执行的 Hook 提示必须来自同一夹具父会话，不能继承运行测试的宿主身份。
+        # 仅给隔离项目和私有测试池的子进程传入夹具环境。
+        parent_env = {**env, "CODEX_THREAD_ID": session}
+
+        def run(command, payload=None, *, environment=env, cwd=project, rejected=None):
+            result = subprocess.run(command, cwd=cwd, env=environment, text=True, capture_output=True, timeout=30,
                                     input=json.dumps(payload) if payload is not None else None)
+            if rejected is not None:
+                self.assertEqual((2, ""), (result.returncode, result.stdout), result.stderr)
+                self.assertIn(rejected, result.stderr)
+                return
             self.assertEqual(0, result.returncode, result.stderr)
             return json.loads(result.stdout)
 
@@ -115,6 +123,7 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
             payload = graph()
             payload.update(request_id=request_id, active_paths=[], active_semantic_locks=[])
             task = payload["tasks"][0]
+            task.pop("controlled_document_projection", None)
             task.update(request_id=request_id, task_type="evidence", owned_paths=[owned_path], semantic_locks=[])
             for document in task["controlled_document_access"]["documents"]:
                 document["applies_to"] = [owned_path]
@@ -149,9 +158,8 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
                 rows.insert(0, {"type": "session_meta", "payload": {"id": session, "cwd": str(project)}})
             with parent.open("a", encoding="utf-8") as stream:
                 stream.writelines(json.dumps(row) + "\n" for row in rows)
-            # 签发时会核对原 PM 线程。仅让绑定子进程使用夹具父事件的会话，避免依赖外层宿主环境。
             binding = run([*creation, "--native-parent-log", str(parent), "--native-call-id", call_id],
-                          environment={**env, "CODEX_THREAD_ID": session})
+                          environment=parent_env)
             self.assertEqual(("bound", "issued"), (binding["status"], binding["delivery_status"]))
             self.assertEqual(target, binding["target"])
             self.assertEqual({"host": "codex", "agent_id": child}, binding["agent_ref"])
@@ -165,6 +173,7 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
             return run(["bash", "-c", command], event,
                        environment={**env, "AGENT_WORKFLOW_PLUGIN_ROOT": str(self.home / "other plugin")})
 
+        hook("SessionStart", source="startup")
         current, current_receipt = claim("current-result", "src/current")
         stop = {"turn_id": "fixture-turn", "stop_hook_active": False,
                 "last_assistant_message": "Implement the plan. Work and report are complete."}
@@ -181,7 +190,20 @@ class ContinuousIntakeCapabilitiesTest(unittest.TestCase):
         self.assertNotIn(stop["last_assistant_message"], reminder["reason"])
         batch_command, = (shlex.split(part) for part in reminder["reason"].split("`")[1::2] if "batch-reports" in part)
         self.assertEqual(["--request-id", "current-result"], batch_command[-2:])
-        self.assertEqual({"request_id": "current-result", "reports": [], "errors": [], "candidates": []}, run(batch_command))
+
+        def snapshot():
+            # 空池同样可能返回空报告。检查原件、私有池及目录时间，捕获误写、替换和临时建删。
+            return {path: (path.stat().st_mtime_ns, digest(path.read_bytes()) if path.is_file() else None)
+                    for root in (state, project, Path(env["PLUGIN_DATA"])) for path in (root, *root.rglob("*"))}
+
+        before = snapshot()
+        self.assertEqual({"request_id": "current-result", "reports": [], "errors": [], "candidates": []},
+                         run(batch_command, environment=parent_env))
+        self.assertEqual(before, snapshot())
+        run(batch_command, environment={**env, "CODEX_THREAD_ID": "01a22506-2713-7550-bc68-97093b6550ee"},
+            rejected="PM identity differs")
+        run(batch_command, environment=parent_env, cwd=project / "src", rejected="project mismatch")
+        self.assertEqual(before, snapshot())
         start = hook("SessionStart", source="compact")["hookSpecificOutput"]["additionalContext"]
         self.assertIn(f"Current Codex PM task-pool identity: {pm_id}", start)
         self.assertIn("batch-reports", start)

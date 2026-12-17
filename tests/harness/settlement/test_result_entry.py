@@ -62,6 +62,8 @@ class ResultEntryTest(unittest.TestCase):
         self.agent = {"host": host, "agent_id": "fixture-child"}
         source = graph()
         task = source["tasks"][0]
+        if kind != "writer":
+            task.pop("controlled_document_projection", None)
         task.update(task_type=kind, verification_commands=list(commands))
         if light:
             source = cli.export_task_pack(source, task["id"])

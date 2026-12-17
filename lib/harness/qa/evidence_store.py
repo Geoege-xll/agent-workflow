@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from lib.harness.dispatch import task_pool
+from lib.harness.dispatch import pool_index, task_pool
 from lib.harness.settlement.closeout import closeout_host, evidence_path, verify_evidence
 from lib.harness.settlement.result import _evidence
 from lib.harness.task_graph import records
@@ -25,8 +25,8 @@ def validate_names(names):
         raise TaskGraphError("verification artifacts require distinct simple file names")
 
 
-def capture(root, directory, node, names):
-    """只接收本次命令在新目录生成的普通文件，不扫描目录、不导入任意源路径。"""
+def capture(root, directory, node, names, *, lock_deadline):
+    """只接收本次命令在新目录生成的普通文件。整批产物共用取锁期限，超时不发布。"""
     from lib.harness.dispatch.pool_storage import node_identity
 
     # 保留已打开的目录身份，拒绝命令换目录、链接和特殊节点。沿用原件流式复制和
@@ -37,7 +37,7 @@ def capture(root, directory, node, names):
     for name in names:
         path = directory / name
         sha = records.file_digest(directory.parent, path.relative_to(directory.parent).as_posix())
-        task_pool.preserve_original(root, path, sha)
+        task_pool.preserve_original(root, path, sha, lock_deadline=lock_deadline)
         refs.append({"path": str(path), "sha256": sha})
     if node_identity(directory) != node:
         raise TaskGraphError("verification artifact directory changed during capture")
@@ -50,7 +50,7 @@ def _prefix(request):
 
 def seal(root, pm_id, request, ref):
     """沿用 PM 私有签发槽。所有原件保全成功后才发布唯一引用，失败不产生可用记录。"""
-    with task_pool._index(root, pm_id, create=False) as (index, current):
+    with pool_index.delivery_index(root, pm_id, shared=False) as (index, current):
         if not any(member["request"] == request for entry in current["records"].values()
                    for member in entry["members"].values()):
             raise TaskGraphError("verification run requires the original registered request")
@@ -111,7 +111,7 @@ def view(root, pm_id, request, *, task_id=None, sha=None, installed=None):
     if sha is not None and not re.fullmatch("[0-9a-f]{64}", sha):
         raise TaskGraphError("expected an exact verification run SHA-256")
     # 在原 PM 的共享锁下只取本请求已原子发布的签发引用。大文件复核不占用派发锁。
-    with task_pool._index(root, pm_id, create=False, shared=True) as (index, _):
+    with pool_index.delivery_index(root, pm_id, shared=True) as (index, _):
         names = [prefix + sha + ".json"] if sha else [
             name for name in os.listdir(index.parent) if name.startswith(prefix)]
         refs = []

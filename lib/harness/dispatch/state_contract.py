@@ -1,0 +1,207 @@
+"""跨包状态协议。版本只表示持久数据的读写语义，与插件发行号独立演进。"""
+
+from contextlib import ExitStack, contextmanager
+from itertools import groupby
+import os
+from pathlib import Path
+
+
+# 0.3.29 已持久化同一格式。基线登记是必需证据，不能只凭 user_version 推断存在。
+# 持久格式未变，单独声明本包支持宿主隔离，防止新入口激活仍读旧共享池的历史代码。
+HOST_SCOPED = True
+STATE_VERSION = 1
+LEDGER_VERSION = 1
+INDEX_VERSION = 1
+
+
+def _validate_record(payload, file):
+    # 只核对持久协议，不能用候选包的当前工程规则或此刻工作树的文档替换登记时的事实。
+    from lib.harness.dispatch import admission_cli, continuation
+    from lib.harness.task_graph import task_intent
+    from lib.harness.task_graph.model import TaskGraphError, VALID_STATES, VALID_TASK_TYPES
+
+    if type(payload.get("schema_version")) is not int or payload["schema_version"] != 2:
+        raise TaskGraphError("unsupported task record schema_version")
+    tasks = admission_cli.authoritative_tasks(payload)
+    continuation.validate_references(tasks)
+    for task in tasks:
+        task_intent.validate_intent(task)
+    if len({task["id"] for task in tasks}) != len(tasks) or any(
+            task["state"] not in VALID_STATES or task["task_type"] not in VALID_TASK_TYPES for task in tasks):
+        raise TaskGraphError("duplicate identity or unsupported task state")
+
+
+def _check_packs(root, facts):
+    """只读签发时的两份原包。不得以当前图或候选规则重导已签发的合同。"""
+    from lib.harness.dispatch import task_delivery
+    from lib.harness.task_graph import records
+    from lib.harness.task_graph.model import TaskGraphError
+
+    identity = facts["identity"]
+    target = identity["target"]
+
+    def load(reference):
+        path = task_delivery.evidence_path(reference)
+        if records.record_path(path, root=root) == path:
+            raise TaskGraphError("missing durable task pack")
+        pack = records.decode(records.read_record(path, root=root))
+        task = pack["task"]
+        if (type(pack["schema_version"]) is not int or pack["schema_version"] != 2
+                or task["id"] != target["task_id"] or task["request_id"] != target["request_id"]
+                or task["role"] != identity["role"] or task["agent_ref"] != identity["agent_ref"]
+                or [task.get("task_revision"), task.get("qa_review_revision")] != facts["revision"]):
+            raise TaskGraphError("task pack differs from its issued identity")
+        return pack
+
+    try:
+        complete = load(facts["complete"])
+        formal = complete if facts["formal"] == facts["complete"] else load(facts["formal"])
+        # 原签收入口同时核对定位、请求槽、签发身份派生的文件名和完整字节摘要。
+        task_delivery._retained_packs(root, identity, complete, formal, facts)
+    except task_delivery.ERRORS as exc:
+        raise TaskGraphError("missing or changed original delivery task pack") from exc
+
+
+def _delivery(root, index, target, ref, claim, role, source, slot):
+    from lib.harness.dispatch import execution_slots, pool_index, pool_storage, task_delivery
+    from lib.harness.task_graph import records
+    from lib.harness.task_graph.model import TaskGraphError
+
+    # 两端首签顺序不同。只有标记与授权同时不存在才可能是尚未签发的绑定，
+    # 任一半写、Codex preparing 或凭据丢失都必须留给原 PM 处理。
+    marker = task_delivery._file(index, ref).with_suffix(".issued")
+    raw = pool_storage.read_private_bytes(marker)
+    grant = task_delivery._read(index, ref)
+    if (raw is None) != (grant is None):
+        raise TaskGraphError("incomplete delivery marker and grant; recover the original issuance")
+    if grant is not None:
+        seal = records.decode(raw)
+        codex = ref["host"] == "codex"
+        # _read 已用 Codex 私有首签验证完整授权。Claude 只留 v1 防重放标记。
+        if (type(seal["schema_version"]) is not int or codex != ("authorization" in grant)
+                or not codex and seal != {"schema_version": 1}):
+            raise TaskGraphError("invalid original delivery marker")
+        facts = grant["facts"]
+        expected = {**pool_index.index_scope(root, index.parent.name), "target": target, "agent_ref": ref,
+                    "claim": claim, "role": role, "source": source}
+        if facts["identity"] != expected or not (isinstance(facts["thread"], str) and facts["thread"]
+                                                if codex else facts["thread"] is None):
+            raise TaskGraphError("bound delivery differs from its original source or claim")
+        _check_packs(root, facts)
+
+    if slot is not None and ref["host"] == "codex":
+        # 归还后旧实例仍占文件租约。复用恢复入口核对回执签名、原领取、实例、
+        # operations 的代次和摘要，再核对签名正文对应的实际槽位。只读，不恢复执行。
+        receipt = execution_slots._receipt(index, target, ref)
+        expected_slot = "bound" if receipt is None else ("resumed" if receipt["resumed"] else "released")
+        if slot != expected_slot:
+            raise TaskGraphError("execution slot differs from its signed receipt")
+
+
+def _source(root, index, entry, path, task, slot, verify_source):
+    from lib.harness.dispatch import task_pool
+    from lib.harness.task_graph import records
+    from lib.harness.task_graph.model import TaskGraphError
+
+    host = task.get("native_creation_host")
+    if host not in ("codex", "claude") or task.get("agent_retired"):
+        return
+    target = {"record": path, "request_id": task["request_id"], "task_id": task["id"]}
+    claim = task_pool._original_claim({path: entry}, target, None, action="runtime upgrade")
+    if claim["previous_sha256"] != task.get("claim_basis_sha256"):
+        raise TaskGraphError("claim does not match original task")
+    preparation = task_pool.read_writer_preparation(index, claim)
+    if host == "codex":
+        from plugins.source_pack import codex_worker_source
+
+        body = task_pool._private_body(task_pool._codex_worker_receipt(index, target))
+        if not body or not task_pool.codex_ack_required(claim):
+            raise TaskGraphError("missing original Codex source seal")
+        seal = records.decode(body)
+        package = Path(seal["source"]["root"])
+        sha = seal["source"]["manifest_sha256"]
+        verify_source(package, host, sha)
+        if (type(seal.get("schema_version")) is not int or seal != {
+                "schema_version": 1, "claim": claim, "role": task["role"], "source": codex_worker_source(package)}):
+            raise TaskGraphError("invalid original Codex source seal")
+    else:
+        if preparation is None:
+            package, sha = task_pool.read_claude_source(index, claim, task["role"])
+        else:
+            launch = preparation["launch"]
+            package, sha = Path(launch["package"]), launch["sources_sha256"]
+        verify_source(package, host, sha)
+    if preparation is not None:
+        launch = preparation["launch"]
+        if (launch["host"], launch["role"], launch["package"], launch["sources_sha256"]) != (
+                host, task["role"], str(package), sha):
+            raise TaskGraphError("original preparation has a different package or role")
+    if (ref := task.get("agent_ref")) is not None:
+        if ref["host"] != host:
+            raise TaskGraphError("bound native host changed")
+        version = records.decode(task_pool.read_file(package / "sources.json"))["plugin_version"]
+        source = {"source_root": str(package), "source_sha256": sha, "plugin_version": version}
+        _delivery(root, index, target, ref, claim, task["role"], source, slot)
+
+
+def _check_record(root, conn, index, data, row, verify_source):
+    from lib.harness.dispatch import pool_records, resource_ledger
+    from lib.harness.qa import document_policy
+
+    path = row["path"]
+    entry = data["records"][path]
+    pool_records.verify_persisted_entry(root, path, entry)
+    snap = pool_records.snapshot(root, path, row["sha"], validate_snapshot=_validate_record)
+    pool_records.check_binding(entry, snap)
+    slots = resource_ledger.check_projection(conn, root, snap)
+    for request in sorted({task["request_id"] for task in snap.tasks}):
+        # 使用交付方的原始双摘要、项目、工作树及请求绑定检查，不回填、不重签。
+        document_policy._baseline(root, data, path, entry, request)
+    for task in snap.tasks:
+        _source(root, index, entry, path, task, slots.get(task["id"]), verify_source)
+
+
+@contextmanager
+def upgrade_guard(verify_source, *, expected_home=None):
+    """只读冻结在办池，调用方在上下文内发布指针。任何异常都必须保留原运行时。"""
+    from lib.harness.dispatch import pool_index, pool_storage, resource_ledger
+    from lib.runtime.platform_fs import directory_lock
+
+    # 以候选实际运行时的路径解析结果反查入口预期，拒绝从覆盖变量或历史共享目录验空。
+    home = pool_storage.state_home()
+    if expected_home is not None and home != expected_home:
+        raise RuntimeError("候选任务池位置与宿主插件数据目录不一致")
+    projects = home / "projects"
+    summary = {"state_version": STATE_VERSION, "registrations": 0}
+    with ExitStack() as stack:
+        try:
+            directory = stack.enter_context(pool_storage.state_directory(projects, create=False))
+        except FileNotFoundError:
+            if (expected_home is not None or pool_storage.STATE_HOME_ENV in os.environ) and not home.is_dir():
+                raise RuntimeError("configured task pool state home is missing")
+            yield summary
+            return
+        # 新槽登记共用 projects 锁。原 029 的既有项目还受项目槽锁、PM 锁及 SQLite
+        # 读事务保护。所有 flock 立即失败，不在反向锁序等待写者或替其执行恢复。
+        stack.enter_context(directory_lock(projects, "runtime-upgrade"))
+        for key in sorted(os.listdir(directory)):
+            project = projects / key
+            location = key
+            try:
+                if not pool_index.PM_SLOT_RE.fullmatch(key):
+                    raise RuntimeError("invalid project pool key")
+                stack.enter_context(pool_storage.state_directory(project, create=False))
+                stack.enter_context(directory_lock(project, "pm-task-pool-init", shared=True))
+                root, conn, rows = stack.enter_context(resource_ledger.upgrade_inventory(project))
+                for owner, group in groupby(rows, key=lambda row: row["owner"]):
+                    selected = list(group)
+                    location = f"{root} / PM {owner}"
+                    index, data = stack.enter_context(pool_index.upgrade_index(
+                        root, owner, {row["path"] for row in selected}))
+                    for row in selected:
+                        location = row["path"]
+                        _check_record(root, conn, index, data, row, verify_source)
+                        summary["registrations"] += 1
+            except (ValueError, RuntimeError, OSError, KeyError, TypeError, AttributeError, IndexError) as exc:
+                raise RuntimeError(f"任务池切换预检失败 [{location}] {exc}") from exc
+        yield summary

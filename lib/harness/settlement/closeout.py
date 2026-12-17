@@ -28,22 +28,29 @@ def full_qa_blocker(root, graph, qa, *, record_path=None):
     if qa["workflow_level"] != "Full" or not current_request_receipt(graph, qa, root=root, record_path=record_path):
         return "current_request_qa_receipt_required"
     # 原 QA 可先通过。收口和归档都须等冻结时选定的原文档完成有效投影。
-    selected = qa.get("qa_projection_baselines", {})
-    projected = {entry["path"] for entry in qa.get("qa_projection", {}).get("documents", [])}
-    if not projected.issuperset(selected):
+    from lib.harness.dispatch.document_projection import pending
+    if pending(root, graph, qa):
         return "required_plan_projection_pending"
     return None
 
 
-def accepted(root, rows):
+def _work_blocker(rows):
+    from lib.harness.qa.batches import completed
     if not rows:
         return "request_not_registered"
     if any(snap.external_occupancy for snap, _ in rows):
         return "record_occupancy_unresolved"
-    if any(not delivery_complete(task["task_type"], task["state"])
+    if any(not completed(task) and not delivery_complete(task["task_type"], task["state"])
            and not (task["state"] == "WITHDRAWN" and not task.get("agent_ref")) for _, task in rows):
         return "request_contains_unaccepted_work"
-    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa"]
+    return None
+
+
+def accepted(root, rows):
+    blocked = _work_blocker(rows)
+    if blocked:
+        return blocked
+    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa" and "qa_batch_parent" not in task]
     full = any(task["workflow_level"] == "Full" and task["task_type"] == "writer"
                and request_scopes(snap.source).get(task["request_id"]) != "prototype_only"
                for snap, task in rows)
@@ -189,6 +196,27 @@ def cleanup_blocker(root, rows, identity, *, automatic, completed_turn=None):
     blocked = accepted(root, rows)
     if blocked:
         return blocked
+    return _native_blocker(rows, identity, automatic=automatic, completed_turn=completed_turn)
+
+
+def parent_cursor_blocker(root, pm_id, index, rows, completed_turn):
+    """仅供锁内判断相邻请求是否还需共享游标。不能用历史验收授权本请求收口。"""
+    from lib.harness.qa import acceptance_snapshot
+
+    if any(task["task_type"] == "qa" and "qa_batch_parent" not in task for _, task in rows):
+        # 已退役图复核冻结的交付和独立验收。没有可验证快照时保留游标，
+        # 不能拿今天的源码、文档或索引中的 settled 标记替代历史证据。
+        blocked = _work_blocker(rows)
+        if blocked or acceptance_snapshot.settled(root, pm_id, index, rows) is not True:
+            return blocked or "historical_acceptance_unconfirmed"
+    else:
+        blocked = accepted(root, rows)
+        if blocked:
+            return blocked
+    return _native_blocker(rows, closeout_host(pm_id), automatic=True, completed_turn=completed_turn)
+
+
+def _native_blocker(rows, identity, *, automatic, completed_turn):
     instances = [(snap, task) for snap, task in rows if task.get("agent_ref")]
     references = {(task["agent_ref"]["host"], task["agent_ref"]["agent_id"]) for _, task in instances}
     if len(references) != len(instances) or identity in references:

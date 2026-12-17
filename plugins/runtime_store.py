@@ -1,8 +1,10 @@
-"""用户级双宿主运行时。只从显式授权的候选摘要激活，不从项目或搜索路径加载代码。"""
+"""宿主插件数据目录内的独立运行时。只从显式授权的候选摘要激活，不从项目或搜索路径加载代码。"""
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
+from functools import cache
 import hashlib
 import io
 import json
@@ -17,6 +19,7 @@ import zipfile
 
 HOSTS = ("codex", "claude")
 MANIFEST = "candidate-manifest.json"
+CONTRACT = "lib/harness/dispatch/state_contract.py"
 SHA = re.compile("[0-9a-f]{64}")
 
 
@@ -40,6 +43,15 @@ def _object(data):
     return value
 
 
+def _exists(path):
+    # 权限拒绝、I/O 错误和悬空链接都不能视为首次使用，否则可能跳过在办保护或活动指针。
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def _physical(path, *, directory=False, private=False):
     info = path.lstat()
     valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -53,22 +65,46 @@ def _read(path, *, private=True):
     return path.read_bytes()
 
 
-def _store(create=False):
-    home = Path.home()
-    _require(home.is_absolute(), "需要绝对用户目录")
-    _physical(home, directory=True, private=True)
-    base = home / ".xy-workflow"
+def plugin_data_root(host: str) -> Path:
+    """按已核验的包身份只读解析官方数据目录。配置缺失或路径不安全时抛 RuntimeError。"""
+    _require(host in HOSTS, "未知运行时宿主")
+    # Codex 可同时投影兼容变量，不根据变量存在顺序、HOME 或任务池覆盖值猜测宿主。
+    key = "PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"
+    raw = os.environ.get(key)
+    _require(raw, f"缺少宿主插件数据目录 {key}")
+    base = Path(raw)
+    _require(base.is_absolute() and str(base) == raw and ".." not in base.parts
+             and base != Path(base.anchor) and base != Path.home()
+             and ".xy-workflow" not in (part.casefold() for part in base.parts),
+             f"{key} 必须指向独立的物理绝对目录")
+    try:
+        # 首次读取允许目录尚未创建，但已有祖先必须是真实目录，含悬空链接也拒绝。
+        for directory in (*reversed(base.parents), base):
+            if not _exists(directory):
+                break
+            _physical(directory, directory=True, private=directory == base)
+            if directory == base.parent:
+                info = directory.lstat()
+                _require(not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX,
+                         f"{key} 的父目录可被其他用户写入")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"无法验证宿主插件数据目录 {key}") from exc
+    return base
+
+
+def _store(host, *, create=False):
+    base = plugin_data_root(host)
     store = base / "runtime"
-    for path in (base, store):
-        if create:
-            path.mkdir(mode=0o700, exist_ok=True)
-        elif not os.path.lexists(path):
-            break
-        _physical(path, directory=True, private=True)
+    if create:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _physical(base, directory=True, private=True)
+        store.mkdir(mode=0o700, exist_ok=True)
+    if _exists(store):
+        _physical(store, directory=True, private=True)
     return store
 
 
-def _parse_manifest(body, pin):
+def _parse_manifest(body, pin, host):
     _require(SHA.fullmatch(pin) and _digest(body) == pin, "候选清单与可信摘要不符")
     manifest = _object(body)
     source = manifest["source"]
@@ -82,16 +118,15 @@ def _parse_manifest(body, pin):
              and manifest["versions"]["native-config"] == version
              and manifest["version_sources"] == dict.fromkeys(("workflow", "native-config"), "product/PLUGIN_VERSION"),
              "候选版本或渠道无效")
-    _require(set(manifest["runtime_sources_sha256"]) == set(HOSTS), "缺少双端来源")
-    for host in HOSTS:
-        relative = f"workflow/xy-workflow-{host}-{version}.zip"
-        rows = [row for row in manifest["artifacts"]
-                if row["path"] == relative or (row.get("host") == host and row["kind"] == "plugin")]
-        _require(len(rows) == 1 and rows[0]["path"] == relative and rows[0]["host"] == host
-                 and rows[0]["product"] == "workflow" and rows[0]["kind"] == "plugin"
-                 and rows[0]["version"] == version and SHA.fullmatch(rows[0]["sha256"])
-                 and SHA.fullmatch(manifest["runtime_sources_sha256"][host]), "双端候选归档身份错误")
-    return manifest
+    # 整份清单仍由外部摘要固定。只选择本宿主唯一的标准路径，不解包或探测其它宿主。
+    relative = f"workflow/xy-workflow-{host}-{version}.zip"
+    rows = [row for row in manifest["artifacts"]
+            if row.get("path") == relative or (row.get("host") == host and row.get("kind") == "plugin")]
+    _require(len(rows) == 1 and rows[0]["path"] == relative and rows[0]["host"] == host
+             and rows[0]["product"] == "workflow" and rows[0]["kind"] == "plugin"
+             and rows[0]["version"] == version and SHA.fullmatch(rows[0]["sha256"])
+             and SHA.fullmatch(manifest["runtime_sources_sha256"][host]), "本端候选归档身份错误")
+    return manifest, rows[0]
 
 
 def _host(root, sources):
@@ -105,7 +140,7 @@ def _host(root, sources):
     _require(type(adapter["schema_version"]) is int and adapter == {
         "schema_version": 1, "host": host, "manifest_target": native,
     } and plugin["name"] == sources["plugin_name"] and plugin["version"] == sources["plugin_version"]
-        and not any(os.path.lexists(root / name) for name in
+        and not any(_exists(root / name) for name in
                     ("plugin.json", ".antigravity-plugin/plugin.json", ".codex-plugin/plugin.json",
                      ".claude-plugin/plugin.json") if name != native), "宿主清单不一致")
     return host
@@ -151,37 +186,36 @@ def _unpack(raw, root):
             path.chmod(mode & 0o777)
 
 
-def _state(store, *, repairing=False):
+def _state(store, host):
     pointer = store / "active.json"
-    if not os.path.lexists(pointer):
-        _require(repairing or not os.path.lexists(store / "initialized"), "已接入的运行时缺少活动指针")
+    if not _exists(pointer):
+        _require(not _exists(store / "initialized"), "已接入的运行时缺少活动指针")
         return None
     value = _object(_read(pointer))
     history = value["retained"]
-    _require(set(value) == {"active", "previous", "retained", "entries"}
+    _require(set(value) == {"host", "active", "previous", "retained", "entries"} and value["host"] == host
              and isinstance(history, list) and all(SHA.fullmatch(pin) for pin in history)
              and isinstance(value["entries"], dict) and value["active"] in history
              and (value["previous"] is None or value["previous"] in history), "运行时指针无效")
     return value
 
 
-def _installed(store, pin, hosts=HOSTS):
+def _installed(store, pin, host):
     _require(SHA.fullmatch(pin), "运行时摘要无效")
     directory = store / pin
     _physical(directory, directory=True, private=True)
-    manifest = _parse_manifest(_read(directory / MANIFEST), pin)
-    for host in hosts:
-        _verify(directory / host, manifest, host)
+    manifest, _ = _parse_manifest(_read(directory / MANIFEST), pin, host)
+    _verify(directory / host, manifest, host)
     return manifest["versions"]["workflow"]
 
 
-def _publish(store, pin, old, entries):
-    # 同一个原子替换提交双端。旧目录永久按摘要保留，已进入旧包的命令不跟随切换。
+def _publish(store, pin, old, entries, host):
+    # 原子替换只提交本端。旧目录永久按摘要保留，已进入旧包的命令不跟随切换。
     previous = old["active"] if old else None
     if previous == pin:
         previous = old["previous"]
     history = old["retained"] if old else []
-    value = {"active": pin, "previous": previous, "entries": entries,
+    value = {"host": host, "active": pin, "previous": previous, "entries": entries,
              "retained": sorted(set(history) | {pin})}
     with tempfile.TemporaryDirectory(dir=store) as tmp:
         pointer = Path(tmp) / "active.json"
@@ -190,60 +224,131 @@ def _publish(store, pin, old, entries):
             stream.flush()
             os.fsync(stream.fileno())
         marker = store / "initialized"
-        if not os.path.lexists(marker):
+        if not _exists(marker):
             marker.touch(exist_ok=False)
         _physical(marker, private=True)
         os.replace(pointer, store / "active.json")
     return value
 
 
-def _activate(store, old, path, pin):
+@contextmanager
+def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, origins=None):
+    # 此入口可能是单独分发的脚本，禁止从当前工程、调用者的 PYTHONPATH 或旧安装导入。
+    # 只执行按本宿主摘要核验后的候选协议。旧共享运行时不能作为本端回滚目标。
+    root = directory / host
+    _require((root / CONTRACT).is_file(), "候选缺少支持的任务池状态协议")
+    contract = runpy.run_path(str(root / CONTRACT))
+    _require(type(contract["STATE_VERSION"]) is int and contract["STATE_VERSION"] == 1
+             and contract.get("HOST_SCOPED") is True, "不支持的任务池状态协议")
+    pool = store.parent / "task-pools"
+    if not _exists(pool):
+        yield {"state_version": contract["STATE_VERSION"], "registrations": 0}
+        return
+    reader = runpy.run_path(str(root / "plugins/source_pack.py"))["_AnchoredWorkerImports"]
+    _require(not reader.namespaces.intersection(sys.modules), "任务池预检须使用独立的运行时入口")
+    loader = reader(_object(_read(root / "sources.json")))
+    prior = {key: os.environ.get(key) for key in
+             ("AWF_TASK_POOL_STATE_HOME", "AGENT_WORKFLOW_PLUGIN_ROOT", "AGENT_WORKFLOW_PROJECT_ROOT")}
+    state = {**(old or {"retained": []}), "entries": entries}
+
+    @cache
+    def verify_source(package, source_host, sha):
+        _require(source_host == host, "任务原始宿主与当前宿主不符")
+        if origins is not None:
+            origins.add((str(package), sha))
+        # 首次接入前可能已从本端固定入口领取。池中自报的路径和摘要不足以建立信任，
+        # 未登记入口须逐文件匹配本次显式固定的候选；后续切换只允许已登记实体。
+        if old is None and str(package) not in entries:
+            _require(candidate and package.is_absolute() and not package.is_relative_to(store)
+                     and candidate["runtime_sources_sha256"][host] == sha,
+                     "原固定入口未经登记且不匹配首次接入的受信清单")
+            _verify(package, candidate, host)
+            entries[str(package)] = {"host": host, "sha256": sha}
+            return
+        _verify_reference(store, state, package, host, sha)
+
+    sys.meta_path.insert(0, loader)
+    try:
+        os.environ.pop("AWF_TASK_POOL_STATE_HOME", None)
+        os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(root)
+        os.environ.pop("AGENT_WORKFLOW_PROJECT_ROOT", None)
+        with contract["upgrade_guard"](verify_source, expected_home=pool) as summary:
+            yield summary
+    finally:
+        sys.meta_path.remove(loader)
+        for key, value in prior.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _entry_identity(requested):
+    # 已安装入口以自己的适配器、原生清单和摘要为准，不能用命令行改成对端。
+    # 独立源码工具没有宿主标记，必须显式给出宿主，且不能替固定入口登记。
+    script = Path(__file__).absolute()
+    entry = script.parents[1]
+    markers = ("sources.json", "workflow-sources.json", "plugins/host-adapter.json",
+               ".codex-plugin/plugin.json", ".claude-plugin/plugin.json")
+    if not any(_exists(entry / name) for name in markers):
+        _require(requested in HOSTS, "独立运行时工具需要 --host")
+        return requested, None, None
+    raw = _read(entry / "sources.json")
+    sources = _object(raw)
+    host = _host(entry, sources)
+    _require(requested in (None, host), "不能跨宿主操作运行时")
+    _require(sources["payload_sha256"]["plugins/runtime_store.py"] == _digest(_read(script)),
+             "固定入口摘要不符")
+    return host, entry, _digest(raw)
+
+
+def _activate(store, old, path, pin, identity, *, preview=False):
+    host, entry, sha = identity
     _require(path.name == MANIFEST, "需要原始候选清单")
     body = _read(path, private=False)
-    manifest = _parse_manifest(body, pin)
-    entries = old["entries"] if old else {}
-    # 只有用户明确执行激活的安装包可登记，绝不搜索其它缓存或接受项目传入的入口。
-    entry = Path(__file__).absolute().parents[1]
-    if not entry.is_relative_to(store) and os.path.lexists(entry / "sources.json"):
-        raw = _read(entry / "sources.json")
-        sources = _object(raw)
-        host = _host(entry, sources)
-        _require(sources["payload_sha256"]["plugins/runtime_store.py"] == _digest(_read(Path(__file__).absolute())),
-                 "固定入口摘要不符")
-        entries[str(entry)] = {"host": host, "sha256": _digest(raw)}
+    manifest, row = _parse_manifest(body, pin, host)
+    if old and old["active"] != pin:
+        # 新指针会把当前实体作为回滚目标。空池或仅有更早的领取时，池预检不会核验它。
+        _installed(store, old["active"], host)
+    entries = dict(old["entries"]) if old else {}
+    if entry is not None and not entry.is_relative_to(store):
+        entries[str(entry)] = {"host": host, "sha256": sha}
     target = store / pin
-    with tempfile.TemporaryDirectory(dir=store) as tmp:
-        staged = Path(tmp) / pin
+    with tempfile.TemporaryDirectory(dir=None if preview else store) as tmp:
+        staged = Path(tmp).resolve() / pin
         staged.mkdir()
         (staged / MANIFEST).write_bytes(body)
-        for row in manifest["artifacts"]:
-            if row["kind"] == "plugin" and row["host"] in HOSTS:
-                raw = _read(path.parent / row["path"], private=False)
-                _require(_digest(raw) == row["sha256"], "候选 ZIP 与清单不符")
-                _unpack(raw, staged / row["host"])
-        _installed(Path(tmp), pin)
-        if os.path.lexists(target):
-            _installed(store, pin)
-        else:
-            staged.rename(target)
-    return _publish(store, pin, old, entries)
+        raw = _read(path.parent / row["path"], private=False)
+        _require(_digest(raw) == row["sha256"], "候选 ZIP 与清单不符")
+        _unpack(raw, staged / host)
+        _installed(staged.parent, pin, host)
+        if _exists(target):
+            _installed(store, pin, host)
+        with _upgrade_guard(store, staged, old, entries, host, candidate=manifest) as summary:
+            if preview:
+                return {**summary, "status": "compatible", "candidate": pin,
+                        "active": old["active"] if old else None}
+            if not _exists(target):
+                staged.rename(target)
+            return _publish(store, pin, old, entries, host)
 
 
 def resolve_runtime(root: Path) -> Path:
     """只读解析物理插件根，未激活返回原根。已激活但验证失败抛 RuntimeError。"""
     try:
-        store = _store()
-        state = _state(store)
-        if not state:
-            return root
         _physical(root, directory=True)
         sources = _object(_read(root / "sources.json", private=False))
         host = _host(root, sources)
+        store = _store(host)
+        state = _state(store, host)
+        if not state:
+            _require(not root.is_relative_to(store), "未激活的运行时不能作为固定入口")
+            return root
         pin = state["active"]
         if root.is_relative_to(store):
             _require(root.parent.parent == store and root.name == host and root.parent.name in state["retained"],
                      "运行时物理根错误")
-        _installed(store, pin, (host,))
+        _installed(store, pin, host)
         return store / pin / host
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RuntimeError("无法验证运行时来源或活动指针") from exc
@@ -252,22 +357,27 @@ def resolve_runtime(root: Path) -> Path:
 def verify_retained(root: Path, host: str, sha256: str) -> None:
     """仅供已领取任务复核原根与来源摘要，不选择新版本。失败时抛 RuntimeError。"""
     try:
-        store = _store()
-        state = _state(store)
-        _require(state and host in HOSTS and _digest(_read(root / "sources.json")) == sha256,
-                 "原任务来源摘要错误")
-        if root.is_relative_to(store):
-            _require(root.parent.parent == store and root.name == host and root.parent.name in state["retained"],
-                     "原运行时未曾激活")
-            _installed(store, root.parent.name, (host,))
-        else:
-            _require(state["entries"].get(str(root)) == {"host": host, "sha256": sha256},
-                     "原固定入口未经登记")
-            sources = _object(_read(root / "sources.json"))
-            _verify(root, {"versions": {"workflow": sources["plugin_version"]},
-                           "runtime_sources_sha256": {host: sha256}}, host)
+        store = _store(host)
+        state = _state(store, host)
+        _verify_reference(store, state, root, host, sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RuntimeError("无法验证原任务运行时") from exc
+
+
+def _verify_reference(store, state, root, host, sha256):
+    _require(state and host in HOSTS and root.is_absolute() and SHA.fullmatch(sha256),
+             "原任务运行时引用无效")
+    if root.is_relative_to(store):
+        _require(root.parent.parent == store and root.name == host and root.parent.name in state["retained"],
+                 "原运行时未曾激活")
+        _installed(store, root.parent.name, host)
+    else:
+        _require(state["entries"].get(str(root)) == {"host": host, "sha256": sha256},
+                 "原固定入口未经登记")
+        sources = _object(_read(root / "sources.json"))
+        _verify(root, {"versions": {"workflow": sources["plugin_version"]},
+                       "runtime_sources_sha256": {host: sha256}}, host)
+    _require(_digest(_read(root / "sources.json")) == sha256, "原任务来源摘要错误")
 
 
 def run_hook(root: Path, script: str) -> None:
@@ -282,18 +392,59 @@ def run_hook(root: Path, script: str) -> None:
         sys.path.pop(0)
 
 
-def _change(args):
-    store = _store(create=args.command == "activate")
+def _inspect(identity, store, state):
+    host, root, sha = identity
+    _require(root and not root.is_relative_to(store), "需要本端固定入口")
+    version = _object(_read(root / "sources.json"))["plugin_version"]
+    _verify(root, {"versions": {"workflow": version}, "runtime_sources_sha256": {host: sha}}, host)
+    installed = {"path": str(root), "version": version, "sha256": sha}
+
+    def build(pin):
+        if not pin:
+            return None
+        return {"path": str(store / pin / host), "version": _installed(store, pin, host), "sha256": pin}
+
+    return {"installed": installed, "active": build(state["active"]) if state else installed,
+            "previous": build(state["previous"]) if state else None,
+            "retained": state["retained"] if state else []}
+
+
+def _change(args, identity):
+    host = identity[0]
+    store = _store(host, create=args.command == "activate")
+    if args.command == "inspect" and not _exists(store):
+        return _inspect(identity, store, None)
+    if args.command == "preflight" and not _exists(store):
+        return _activate(store, None, args.manifest.absolute(), args.sha256, identity, preview=True)
     # 锁定实体目录而非可替换的指针文件，避免并发写入者各锁不同 inode。
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        old = _state(store, repairing=args.command == "activate")
-        if args.command == "activate":
-            return _activate(store, old, args.manifest.absolute(), args.sha256)
+        old = _state(store, host)
+        if args.command == "inspect":
+            return _inspect(identity, store, old)
+        if args.command in ("activate", "preflight"):
+            return _activate(store, old, args.manifest.absolute(), args.sha256, identity,
+                             preview=args.command == "preflight")
         _require(old and old["previous"], "没有可回滚的运行时")
-        _installed(store, old["previous"])
-        return _publish(store, old["previous"], old, old["entries"])
+        expected = getattr(args, "expect_revision", None)
+        preview = args.command == "preview-rollback"
+        if preview or expected is not None:
+            view = _inspect(identity, store, old)
+        else:
+            _installed(store, old["previous"], host)
+        origins = set()
+        with _upgrade_guard(store, store / old["previous"], old, old["entries"], host, origins=origins) as summary:
+            if preview or expected is not None:
+                # 与发布共用同一把锁。即使中间切换后又切回原摘要，也必须重新预览。
+                stamp = (store / "active.json").lstat()
+                revision = _digest(json.dumps([old, view, summary, sorted(origins), stamp.st_dev, stamp.st_ino,
+                                               stamp.st_ctime_ns], sort_keys=True).encode())
+                if preview:
+                    retained = sum(path != view["previous"]["path"] for path, _ in origins)
+                    return {**view, **summary, "revision": revision, "other_origins": retained}
+                _require(expected == revision, "回滚预览已失效")
+            return _publish(store, old["previous"], old, old["entries"], host)
     finally:
         os.close(fd)
 
@@ -301,26 +452,34 @@ def _change(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    activate = commands.add_parser("activate")
-    activate.add_argument("--manifest", type=Path, required=True)
-    activate.add_argument("--sha256", required=True, help="独立可信记录提供的候选清单 SHA-256")
-    commands.add_parser("rollback")
-    commands.add_parser("status")
+    for name in ("activate", "preflight", "status", "rollback", "inspect", "preview-rollback"):
+        command = commands.add_parser(name)
+        command.add_argument("--host", choices=HOSTS, help="独立源码工具必填，安装入口只能使用本端")
+        if name == "rollback":
+            command.add_argument("--expect-revision")
+        if name in ("activate", "preflight"):
+            command.add_argument("--manifest", type=Path, required=True)
+            command.add_argument("--sha256", required=True, help="独立可信记录提供的候选清单 SHA-256")
     commands.add_parser("resolve").add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "resolve":
+            _entry_identity(_host(args.root, _object(_read(args.root / "sources.json", private=False))))
             print(resolve_runtime(args.root))
             return 0
+        identity = _entry_identity(args.host)
+        host = identity[0]
         if args.command == "status":
-            store = _store()
-            state = _state(store)
-            result = {**state, "version": _installed(store, state["active"])} if state else {"active": None}
+            store = _store(host)
+            state = _state(store, host)
+            result = {**state, "version": _installed(store, state["active"], host)} if state else {"active": None}
         else:
-            result = _change(args)
-        print(json.dumps({key: val for key, val in result.items() if key in ("active", "previous", "version")}))
+            result = _change(args, identity)
+        print(json.dumps(result if args.command in ("preflight", "inspect", "preview-rollback") else
+                         {key: val for key, val in result.items() if key in ("active", "previous", "version")}))
         return 0
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
+            ImportError, SyntaxError, zipfile.BadZipFile) as exc:
         print("运行时操作失败：" + str(exc), file=sys.stderr)
         return 1
 

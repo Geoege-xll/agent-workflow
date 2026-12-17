@@ -29,6 +29,8 @@ class NativeDispatchHandoffTests(unittest.TestCase):
         (self.root / "src/staff").touch()
         state.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(state)}))
+        # 源码夹具使用自己的模块和临时项目，不能借外层验证器的实装包根读取规范。
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.enterContext(patch.object(task_pool_cli, "packaged_host", return_value="antigravity"))
         self.enterContext(patch.object(antigravity_dispatch, "_brain_roots", return_value=(self.app, work / "cli")))
         self.parent, self.first_id, self.second_id = (str(uuid4()) for _ in range(3))
@@ -211,10 +213,14 @@ class NativeDispatchHandoffTests(unittest.TestCase):
 
     def test_shared_writer_handoff_uses_current_actual_inbox_fixture(self):
         from lib.delivery.worktree_cli import git, head, scope
+        from lib.harness.qa import verification_evidence
         from lib.harness.task_graph.cli import export_current_task_pack
         from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
+        from tests.harness.qa.acceptance_fixtures import self_check
 
         source, _ = writer_graph(self.root)
+        source["tasks"][0]["verification_commands"][1]["run"] = (
+            "test -s src/one && printf 'fixture expected exit 3\\n' && exit 3")
         self.record.write_text(json.dumps(source))
         git(self.root, "init", "-b", "main")
         git(self.root, "config", "user.name", "Fixture")
@@ -238,16 +244,22 @@ class NativeDispatchHandoffTests(unittest.TestCase):
             path.write_bytes(body)
             return {"path": str(path), "sha256": records.digest(body)}
 
-        pack = export_current_task_pack(records.decode(records.read_record(self.record)), "api", root=self.root)
-        plans = task["verification_commands"]
+        pack = export_current_task_pack(records.decode(records.read_record(self.record)), "api",
+                                        root=self.root, record_path=self.record)
+        # Inbox 是隔离的宿主样本，交付证据则须从本次绑定和实际执行生成，含预期非零退出。
+        pack_ref = put("writer.json", pack)
+        checks = []
+        for plan in task["verification_commands"]:
+            run = verification_evidence.run(self.root, self.pm, self.record, self.first_id, pack_ref, plan["run"], 10)
+            self.assertEqual(("passed", None), (run["status"], run["review"]), run)
+            checks.append({**run["check"], "run_evidence": run["evidence"]})
+        self.assertEqual([0, 3], [check["exit_code"] for check in checks])
+        self.assertEqual({"src/one": records.digest(changed.read_bytes())}, checks[1]["inputs"])
         receipt = {"schema_version": 1, "project": str(self.root), "pm_id": self.pm, **bound["target"],
                    "agent_ref": task["agent_ref"], "claim_basis_sha256": task["claim_basis_sha256"],
-                   "task_revision": None, "task_pack": put("writer.json", pack),
-                   "files": {"src/one": [records.digest(changed.read_bytes()), 0]}, "checks": [
-                      {"command": plans[0], "exit_code": 0, "output": put("build.log", b"fixture build\n")},
-                      {"command": plans[1]["run"], "expected": plans[1]["expected"], "exit_code": 3,
-                       "inputs": {"src/one": records.digest(changed.read_bytes())},
-                       "output": put("negative.log", b"fixture expected exit 3\n")}]}
+                   "task_revision": None, "task_pack": pack_ref,
+                   "files": {"src/one": [records.digest(changed.read_bytes()), 0]}, "checks": checks}
+        receipt["self_review"] = self_check(pack, receipt)
         standards = [{k: v for k, v in leaf.items() if k != "domain"} for leaf in source["standards_contract"]["leaves"]]
         refs = {"verification": put("verification.json", receipt), "standards": put("standards.json", standards),
                 "scope": put("scope.json", {"repositories": [scope(self.root, base, head(self.root))]})}
@@ -265,16 +277,22 @@ class NativeDispatchHandoffTests(unittest.TestCase):
         old_gap = [step(number, "MODEL", "GENERIC", "old") for number in (1, 5, 4)]
         bridge = step(12, "MODEL", "GENERIC", "current")
 
-        def delivered(sender):
+        def delivered(sender, digest=refs["verification"]["sha256"]):
             return system(13, f"[Message] timestamp=2026-12-02T10:08:17+08:00 sender={sender} "
                           "priority=MESSAGE_PRIORITY_HIGH content=## Build-verify\n"
-                          f"Writer verification SHA-256: {refs['verification']['sha256']}\n"
+                          f"Writer verification SHA-256: {digest}\n"
                           "request_id: request-1\ntask_id: api")
 
-        for terminal in ((delivered(self.first_id),), (bridge, delivered(self.second_id))):
+        for terminal, reason in (
+            ((delivered(self.first_id),), "creation-to-result interval"),
+            ((bridge, delivered(self.second_id)), "native result from this bound child"),
+            ((bridge, delivered(self.first_id, "0" * 64)), "does not identify this Writer verification receipt"),
+        ):
             parent_log.write_text("".join(json.dumps(row) + "\n" for row in [*old_gap, *creation, *terminal]))
             result = self.call(*arguments, command="writer-to-qa")
             self.assertEqual(("RUNNING", True), (result["writer"]["state"], result["writer"]["active"]), result)
+            self.assertIn(reason, result["writer"]["reason"], result)
+            self.assertEqual(bound["sha256"], records.digest(self.record.read_bytes()))
         parent_log.write_text("".join(json.dumps(row) + "\n" for row in [*old_gap, *creation, bridge, delivered(self.first_id)]))
         result = self.call(*arguments, command="writer-to-qa")
         self.assertEqual(("BUILD_VERIFIED", "ready"), (result["writer"]["state"], result["qa"]["status"]), result)

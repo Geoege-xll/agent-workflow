@@ -107,11 +107,8 @@ def validate_local_source(plugin, local, host, channel="alpha"):
                 "name": IDENTITY["marketplaces"]["local"], "owner": {"name": "Agent Workflow"},
                 "plugins": [{"name": IDENTITY["plugin_name"], "source": "./plugins/" + IDENTITY["plugin_name"]}]}
         projected[market_name] = (json_bytes(original), "100644")
-    # 加前缀后，本地启动器按构建规则成为644；同包锁中的上游755仍应保留。
-    # 直接复用模式函数，避免再次把这两种资源错误归为统一权限。
-    modes = archive_modes({name: value[0] for name, value in projected.items()})
-    expected_local = {name: (value[0], f"{modes[name]:o}") for name, value in projected.items()}
-    if local != expected_local:
+    # 主包模式已按构建合同核验，市场封装只允许增加前缀与索引。
+    if local != projected:
         raise ValueError("本地源与精确插件包不一致：" + host)
     if host in MARKET:
         original["name"] = IDENTITY["marketplaces"][channel]

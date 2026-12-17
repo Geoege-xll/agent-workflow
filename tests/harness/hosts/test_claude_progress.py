@@ -35,6 +35,7 @@ class ClaudeHookFixture(unittest.TestCase):
         state = self.work / "pool-state"
         state.mkdir(mode=0o700)
         self.env = isolated_environment(self.work)
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
         self.env.update(TMPDIR=str(self.work), AWF_TASK_POOL_STATE_HOME=str(state),
                         CLAUDE_PLUGIN_ROOT=str(self.plugin), CLAUDE_PROJECT_DIR=str(self.project))
 
@@ -64,7 +65,7 @@ class ClaudeHookFixture(unittest.TestCase):
         self.assertEqual((0, ""), (hook.returncode, hook.stderr))
         return hook.stdout
 
-    def register_worker(self, request, *, folder=None):
+    def register_worker(self, request, *, folder=None, level="Light"):
         original = (folder or self.project) / f"{request}-task.json"
         source = graph()
         source.update(request_id=request, active_paths=[], active_semantic_locks=[])
@@ -74,14 +75,15 @@ class ClaudeHookFixture(unittest.TestCase):
         for document in task["controlled_document_access"]["documents"]:
             document["applies_to"] = [path]
         original.write_text(json.dumps(source), encoding="utf-8")
-        pack = self.helper(GRAPH, "task", "--input", original, "--task-id", task["id"])
-        pack["task"]["workflow_level"] = "Light"
-        original.write_text(json.dumps(pack), encoding="utf-8")
+        if level == "Light":
+            pack = self.helper(GRAPH, "task", "--input", original, "--task-id", task["id"])
+            pack["task"]["workflow_level"] = level
+            original.write_text(json.dumps(pack), encoding="utf-8")
         self.pool("register", "--record", original, "--expect-sha256", digest(original.read_bytes()))
         return original, task["id"]
 
-    def claim_and_arm(self, request, *, folder=None):
-        original, task_id = self.register_worker(request, folder=folder)
+    def claim_and_arm(self, request, *, folder=None, level="Light"):
+        original, task_id = self.register_worker(request, folder=folder, level=level)
         scope = ("--record", original, "--request-id", request, "--task-id", task_id)
         receipt = self.pool("claim", *scope, "--expect-sha256", digest(original.read_bytes()),
                             "--configured-subagents", 2, "--configured-writers", 2, "--host-available-subagents", 2)
@@ -134,10 +136,19 @@ class ClaudeProgressTest(ClaudeHookFixture):
         self.assertIn(pm, context)
         self.assertNotIn("delivery_credential", context)
         self.assertLessEqual(len(context.encode("utf-8")), handler["additionalContextLimit"] * 4)
-        command, = (line for line in context.splitlines() if line.startswith("bash "))
-        self.assertEqual([POOL, "resume-view", "--root", "$R", "--pm-id", "$M"], shlex.split(command)[-6:])
-        preview = subprocess.run(["bash", "-c", command], cwd=self.project, capture_output=True, text=True,
-                                 env={**env, "P": str(plugin), "R": str(self.project), "M": pm}, timeout=30)
+        command, = (line for line in context.splitlines() if line.startswith("/bin/bash -p "))
+        record, = (Path(env["PLUGIN_DATA"]) / "sessions").glob("*.json")
+        self.assertEqual(["/bin/bash", "-p", str(plugin / "plugins/xy-harness"),
+                          "read", "--session-data", str(record), "resume-view", "--display", "concise"],
+                         shlex.split(command))
+        # 隔离进程没有原生线程，不能拿事件文本或 Claude 的会话冒充 Codex PM。
+        denied = subprocess.run(["bash", "-c", command], cwd=self.project, capture_output=True, text=True,
+                                env={**env, "CLAUDE_CODE_SESSION_ID": SESSION}, timeout=30)
+        self.assertEqual(2, denied.returncode, denied.stderr)
+        self.assertIn("native PM", denied.stderr)
+        # 用既有包内入口对照原项目空池，确认拦截来自身份校验而非项目或任务池损坏。
+        preview = subprocess.run([*plugin_helper(plugin, self.project, POOL), "resume-view", "--root", self.project,
+                                  "--pm-id", pm], cwd=self.project, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(0, preview.returncode, preview.stderr)
         empty = json.loads(preview.stdout)
         self.assertEqual(("observed", [], []), (empty["status"], empty["in_flight"], empty["blockers"]))
@@ -156,6 +167,17 @@ class ClaudeProgressTest(ClaudeHookFixture):
         manifest = json.loads((self.plugin / ".claude-plugin/plugin.json").read_bytes())
         self.assertEqual((manifest["name"], manifest["version"]), (actual["plugin_name"], actual["plugin_version"]))
         self.assertIn("Skill xy-workflow:xy-workflow first", route)
+        launcher = ["/bin/bash", "-p", str(self.plugin / "plugins/xy-harness")]
+        sessions = Path(self.env["CLAUDE_PLUGIN_DATA"]) / "sessions"
+        record, = sessions.glob("*.json")
+        read = [*launcher, "read", "--session-data", str(record), "--pm-id", "claude:" + SESSION]
+        inspect, = (line for line in route.splitlines() if line.startswith("/bin/bash -p "))
+        self.assertEqual([*read, "permissions"], shlex.split(inspect))
+        plan = subprocess.run(["bash", "-c", inspect], cwd=self.project, env=self.env,
+                              text=True, capture_output=True, timeout=30)
+        self.assertEqual(0, plan.returncode, plan.stderr)
+        self.assertEqual(str(self.project), json.loads(plan.stdout)["project"])
+        self.assertEqual([], list(Path(self.env["AWF_TASK_POOL_STATE_HOME"]).iterdir()))
         for rejected in ({"agent_type": "other:pm"}, {"agent_type": "pm"}, {"agent_id": "child-id"},
                          {"agent_type": "xy-workflow:xy-backend"}, {"session_id": "other-session"}):
             with self.subTest(rejected=rejected):
@@ -172,24 +194,24 @@ class ClaudeProgressTest(ClaudeHookFixture):
         project = self.work / "PM's project"
         project.mkdir()
         (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-        state = Path(self.env["AWF_TASK_POOL_STATE_HOME"])
+        state = Path(self.env["CLAUDE_PLUGIN_DATA"]) / "task-pools"
         before = set(state.rglob("*"))
+        earlier = set(sessions.iterdir())
         for source in ("resume", "compact"):
             recovered = self.native_hook({**start, "source": source, "cwd": str(project)}, project_dir=project)
             context = json.loads(recovered)["hookSpecificOutput"]["additionalContext"]
             self.assertNotIn("delivery_credential", context)
             self.assertNotIn("settle-result", context)
-            command, = (line for line in context.splitlines() if line.startswith("bash "))
-            self.assertEqual([
-                "bash", str(self.plugin / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-                str(self.plugin / "plugins/source_pack.py"), "helper", "--project", str(project),
-                POOL, "resume-view", "--root", str(project), "--pm-id", "claude:" + SESSION,
-            ], shlex.split(command))
+            command, = (line for line in context.splitlines() if line.startswith("/bin/bash -p "))
+            resumed, = set(sessions.iterdir()) - earlier
+            read[5] = str(resumed)
+            self.assertEqual([*read, "resume-view", "--display", "concise"], shlex.split(command))
         preview = subprocess.run(["bash", "-c", command], env={**self.env, "CLAUDE_PROJECT_DIR": str(project)},
                                  cwd=project, capture_output=True, text=True, timeout=30)
         self.assertEqual(0, preview.returncode, preview.stderr or preview.stdout)
         empty = json.loads(preview.stdout)
         self.assertEqual("observed", empty["status"])
+        self.assertEqual("concise", empty["display"])
         for field in ("in_flight", "blockers", "accepted", "pending_reporting"):
             self.assertEqual([], empty[field])
         self.assertEqual(before, set(state.rglob("*")))
@@ -331,17 +353,67 @@ class ClaudeProgressTest(ClaudeHookFixture):
                 self.assertEqual(attempted, legacy.read_bytes())
                 self.assertEqual(current_body, current.read_bytes())
 
+    def test_full_writer_stop_waits_for_original_binding_and_keeps_the_claim(self):
+        stop = {"hook_event_name": "Stop", "stop_hook_active": False, "background_tasks": [], "session_crons": []}
+        self.native_hook({"hook_event_name": "SessionStart", "source": "startup", "agent_type": "xy-workflow:pm"})
+        original, _, creation, _ = self.claim_and_arm("launch", level="Full")
+        before = original.read_bytes()
+        checkpoint, = self.pool("resume-view")["qa_checkpoints"]
+        self.assertEqual("reviewer_required", checkpoint["phase"])
+        self.assertEqual("binding_pending", checkpoint["writers"][0]["phase"])
+        self.assertEqual("", self.native_hook(stop))
+        self.assertEqual(before, original.read_bytes())
+        self.bind_worker(creation, "abc12345678901234")
+        context = json.loads(self.native_hook(stop))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("--request-id launch", context)
+        self.assertIn("Do not delegate", context)
+        self.assertIn("report the blocker directly", context)
+
+    def test_foundation_stop_waits_for_qa_binding_after_verified_writer(self):
+        from tests.harness.qa.test_foundation_qa import graph as foundation_graph
+
+        self.native_hook({"hook_event_name": "SessionStart", "source": "startup", "agent_type": "xy-workflow:pm"})
+        source = foundation_graph(self.project)
+        original = self.project / "foundation.json"
+        original.write_text(json.dumps(source))
+        self.pool("register", "--record", original, "--expect-sha256", digest(original.read_bytes()))
+        scope = ("--record", original, "--request-id", source["request_id"], "--task-id", "qa")
+        self.pool("claim", *scope, "--expect-sha256", digest(original.read_bytes()),
+                  "--configured-subagents", 2, "--configured-writers", 2, "--host-available-subagents", 2)
+        checkpoint, = self.pool("resume-view")["qa_checkpoints"]
+        self.assertEqual("binding_pending", checkpoint["phase"])
+        self.assertEqual(["build_verified"], [row["phase"] for row in checkpoint["writers"]])
+        before = original.read_bytes()
+        stop = {"hook_event_name": "Stop", "stop_hook_active": False, "background_tasks": [], "session_crons": []}
+        self.assertEqual("", self.native_hook(stop))
+        self.assertEqual(before, original.read_bytes())
+        self.assertEqual([checkpoint], self.pool("resume-view")["qa_checkpoints"])
+
     def test_quiet_stop_points_only_the_original_pm_to_pending_full_qa(self):
         from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
 
         stop = {"hook_event_name": "Stop", "stop_hook_active": False, "background_tasks": [], "session_crons": []}
+        self.native_hook({"hook_event_name": "SessionStart", "source": "startup", "agent_type": "xy-workflow:pm"})
+        record, = (Path(self.env["CLAUDE_PLUGIN_DATA"]) / "sessions").glob("*.json")
         self.assertEqual("", self.native_hook(stop))
         original = self.project / "full.json"
         source, _ = writer_graph(self.project)
         source["tasks"][0].update(state="BUILD_VERIFIED", agent_ref={"host": "claude", "agent_id": "writer"})
         original.write_text(json.dumps(source))
         before = original.read_bytes()
-        self.pool("register", "--record", original, "--expect-sha256", digest(before))
+        launcher = ["/bin/bash", "-p", str(self.plugin / "plugins/xy-harness")]
+        identity = ["--session-data", str(record), "--pm-id", "claude:" + SESSION]
+        register = [*identity, "register", "--record", original, "--expect-sha256", digest(before)]
+        # 同一登记参数在只读模式必须被拒绝，显式写入后才应观察到原请求。
+        denied = subprocess.run([*launcher, "read", *register], cwd=self.project, env=self.env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(2, denied.returncode, denied.stderr)
+        self.assertIn("register", denied.stderr)
+        self.assertEqual("", self.native_hook(stop))
+        registered = subprocess.run([*launcher, "write", *register], cwd=self.project, env=self.env,
+                                    text=True, capture_output=True, timeout=30)
+        self.assertEqual(0, registered.returncode, registered.stderr)
+        self.assertEqual("registered", json.loads(registered.stdout)["status"])
         for invalid in ({"session_id": "someone-else"}, {"agent_id": "writer"}, {"stop_hook_active": True},
                         {"stop_hook_active": "false"}, {"session_crons": None}, {"background_tasks": ["active"]},
                         {"cwd": str(self.work)}):
@@ -354,9 +426,17 @@ class ClaudeProgressTest(ClaudeHookFixture):
         self.assertNotIn("private PASS", context)
         self.assertNotIn("claude-observation", context)
         command = shlex.split(context.split("`")[1])
-        self.assertEqual([POOL, "resume-view", "--root", str(self.project), "--pm-id", "claude:" + SESSION,
-                          "--request-id", source["request_id"]], command[-8:])
-        result = subprocess.run(command, cwd=self.project, env=self.env, capture_output=True, check=True, timeout=30)
+        self.assertEqual([*launcher, "read", *identity, "--project", str(self.project), "resume-view",
+                          "--request-id", source["request_id"]], command)
+        # 在子目录消费 Stop 提示仍须命中原项目，不能将相邻项目或其他 PM 的空池误判为无待办。
+        folder = self.project / "src"
+        for override, reason in (({"CLAUDE_PROJECT_DIR": str(folder)}, "project mismatch"),
+                                 ({"CLAUDE_CODE_SESSION_ID": str(uuid4())}, "PM identity")):
+            denied = subprocess.run(command, cwd=folder, env={**self.env, **override},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(2, denied.returncode, denied.stderr)
+            self.assertIn(reason, denied.stderr)
+        result = subprocess.run(command, cwd=folder, env=self.env, capture_output=True, check=True, timeout=30)
         view = json.loads(result.stdout)
         self.assertEqual("qa_scope_required", view["qa_checkpoints"][0]["phase"])
         self.assertEqual([], view["accepted"])

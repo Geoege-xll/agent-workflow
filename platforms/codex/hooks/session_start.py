@@ -76,25 +76,33 @@ def current_session() -> tuple[str, Path, str] | None:
 def main() -> int:
     """根目录来自已安装脚本物理位置，不从cwd或用户提供的路径猜测。
 
-    Hook只输出短上下文；批准、分类、派发和QA仍由原工作流及主会话负责。
+    Hook只发布本端私有定位记录和短上下文；批准、分类、派发和QA仍由原工作流及主会话负责。
     不写trust、不访问账户/历史、不启动服务，未受宿主信任时由官方客户端跳过。
     """
+    from lib.harness.dispatch.harness_cli import session_command
+
     root = Path(__file__).resolve().parents[1]
     context = (f"Physical plugin root: {ENTRY}. Keep this fixed P for each PM source_pack.py call, "
                f"including new work in this session. Current business workflow: {root / 'skills/xy-workflow/SKILL.md'}.\n\n")
     session = current_session()
     if session:
         session_id, cwd, source = session
+        observe = session_command(ENTRY, "codex", "codex:" + session_id, "resume-view", "--display", "concise",
+                                  session_project=cwd)
         context += (f"Current Codex PM task-pool identity: codex:{session_id}\n"
-                    f"Native SessionStart source: {source}. Physical working directory: {json.dumps(str(cwd))}.\n\n")
+                    f"Native SessionStart source: {source}. Physical working directory: {json.dumps(str(cwd))}.\n\n"
+                    "Run Harness from this physical project root with the original native PM thread. "
+                    "On managed resume/compact use this read-only command:\n"
+                    f"{observe}\n"
+                    "Keep the exact --session-data argument after read or write, or immediately after "
+                    "source_pack.py for every other PM command. Never substitute paths or set host variables. "
+                    "Use read permissions to inspect project storage and write prepare-permissions only "
+                    "to prepare its directories under host permission. Never grant a general Bash prefix.\n")
     # 只提供分支入口，不从事件拼接 Shell 参数或代替 PM 查池。恢复决策由
     # 已核验项目、原 PM 的只读视图给出，不能从上下文猜测阶段或重复创建。
     context += (
-        "On managed resume/compact use verified plugin P, project R and original PM M above.\n"
-        'bash "$P/lib/python_runtime.sh" -B -X utf8 "$P/plugins/source_pack.py" helper --project "$R" '
-        'lib/task_pool_cli.py resume-view --root "$R" --pm-id "$M"\n'
         "Follow phase, missing and next_action. Keep unknown launches occupied. "
-        'For pending_reporting, use `batch-reports --request-id "$request_id"` with the same R and M.\n'
+        "For pending_reporting, use read batch-reports --request-id REQUEST for the current PM.\n"
         "For role checks or errors use the relevant section of platforms/codex/references/pm-integration.md. "
         "Use the original, current user approval for intake. A native plan handoff prompt alone does not establish approval. "
         "Intake may write scratch and private workflow storage. Honor bookkeeping restrictions, "

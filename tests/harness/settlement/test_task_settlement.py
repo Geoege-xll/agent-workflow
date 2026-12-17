@@ -41,12 +41,15 @@ class TaskSettlementTest(unittest.TestCase):
     def fixture(self, *, kind="evidence", light=False, downstream=False, omit_commands=False):
         payload = graph()
         task = payload["tasks"][0]
+        if kind != "writer":
+            task.pop("controlled_document_projection", None)
         task.update(task_type=kind, state="RUNNING", agent_ref={"host": "codex", "agent_id": "fixture-native-a"})
         if omit_commands:
             task.pop("verification_commands")
         payload.update(active_paths=["src/one", "external/"], active_semantic_locks=["api", "external-lock"])
         if downstream:
             other = copy.deepcopy(task)
+            other.pop("controlled_document_projection", None)
             other.update(id="next", agent_alias="fixture-next", task_type="read_only", state="DECLARED",
                          depends_on=["api"], blocks=[])
             other.pop("agent_ref")
@@ -84,6 +87,8 @@ class TaskSettlementTest(unittest.TestCase):
         from lib.harness.dispatch.admission_cli import admission
         payload = graph()
         task = payload["tasks"][0]
+        if kind != "writer":
+            task.pop("controlled_document_projection", None)
         task["task_type"] = kind
         if light:
             payload = export_task_pack(payload, "api")
@@ -722,7 +727,7 @@ class TaskSettlementTest(unittest.TestCase):
         (self.root / "pool").mkdir(mode=0o700)
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
-        environment.update(TMPDIR=str(self.root), PLUGIN_ROOT=str(installed),
+        environment.update(TMPDIR=str(self.root), PLUGIN_ROOT=str(installed), PLUGIN_DATA=str(self.root / "codex-data"),
                            AWF_TASK_POOL_STATE_HOME=str(self.root / "pool"))
         from uuid import uuid4
         from tests.harness.dispatch.test_dispatch_admission import codex_user_role_fixture
@@ -759,7 +764,7 @@ class TaskSettlementTest(unittest.TestCase):
             return records.digest(self.source.read_bytes())
 
         def hook(process_cwd=project, **overrides):
-            event = {"hook_event_name": "Stop", "session_id": native_session, "turn_id": "fixture-turn",
+            event = {"hook_event_name": "Stop", "session_id": native_session, "turn_id": str(uuid4()),
                      "cwd": str(project), "stop_hook_active": False, "last_assistant_message": "UNTRUSTED COMPLETED"}
             event.update(overrides)
             return json.loads(run(["bash", "-c", closeout], payload=event, cwd=process_cwd))
@@ -773,6 +778,10 @@ class TaskSettlementTest(unittest.TestCase):
             item["applies_to"] = next_task["owned_paths"]
         payload.update(active_paths=["external/"], active_semantic_locks=["external-lock"])
         self.source.write_text(json.dumps(payload), encoding="utf-8")
+        start = hook_config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        started = json.loads(run(["bash", "-c", start], payload={"hook_event_name": "SessionStart",
+            "session_id": native_session, "cwd": str(project), "source": "resume"}))
+        self.assertIn(pm_id, started["hookSpecificOutput"]["additionalContext"])
         self.assertEqual({}, hook())
         self.assertFalse((self.root / "agent-workflow-request-scratch").exists())
         pool("register", "--record", self.source, "--expect-sha256", sha())

@@ -289,6 +289,11 @@ class TaskGraphInitTest(unittest.TestCase):
         self.assertEqual({"facts", "independent"}, ready())
         self.assertEqual(2, patch({"approve_solutions": [approved]}).returncode)
 
+    def test_full_writer_requires_explicit_document_decision(self):
+        source = decisions()
+        source["tasks"][0].pop("controlled_document_projection")
+        self.assert_rejected(source, contains="controlled_document_projection")
+
     def test_design_consultation_can_be_claimed_while_the_prototype_waits(self):
         from lib.harness.dispatch.admission_cli import admission
 
@@ -307,6 +312,7 @@ class TaskGraphInitTest(unittest.TestCase):
         source["tasks"].append({**prototype, "id": "consult", "task_type": "read_only", "solution_consultation": True,
                                 "goal": "只读核实现有订单确认表现", "owned_paths": [], "gates": []})
         source["tasks"][-1].pop("solution_decisions")
+        source["tasks"][-1].pop("controlled_document_projection")
         initialized = self.init(source)
         self.assertEqual(0, initialized.returncode, initialized.stderr)
         result = self.invoke("ready", "--input", self.target)

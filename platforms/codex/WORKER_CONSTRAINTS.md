@@ -17,7 +17,9 @@
   Require the original claim, source proof, matching native ID and complete verified current
   pack. Report missing or inconsistent evidence before work. After a failure the original PM
   checks `delivery_status`. Retry only while `issued` on this instance. A committed `read` survives
-  lost output. Retain this source, full canonical role and identity for revisions.
+  lost output. After confirmation of `read`, recover output only with the original PM’s
+  `task-refresh --recover-read` command for the same ID and revision. Require `recovered=true`.
+  Retain this source, full canonical role and identity for revisions.
 - Return a blocked delivery's `reason`, `stage`, `retained_state`, `next_action` and `recovery`
   to the PM without private inputs. On `execution_not_resumed` stop. Only the original PM can
   readmit a released Writer with `resume-execution` before same-ID followup or further checks.
@@ -51,7 +53,7 @@
   commands, exit codes, relevant output and complete-log references; never invent evidence. After
   two failed repair attempts, escalate to PM. On PM stop/kill, stop editing immediately.
   Production delivery requires successful affected-target build/compile and runnable evidence; narrowing tests cannot waive this. Default to minimum sufficient verification; do not run repository-wide test discovery or all test files merely because implementation is complete. Full/repeated runs require concrete coverage needs or mandatory requirements; hand off and stop adding tests once selected mandatory checks pass with valid evidence.
-- When independent QA is required, QA is exactly one read-only reviewer. Implementation owners provide
+- When independent QA is required, each QA task has exactly one read-only reviewer. Implementation owners provide
   actual changed paths or an explicit non-file outcome under `xy-build-verify`, always with original
   verification. PM checks cannot replace QA. QA independently
   audits source, rules and evidence without automatically repeating successful tests. QA cannot

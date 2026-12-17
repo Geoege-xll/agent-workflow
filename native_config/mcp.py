@@ -176,7 +176,7 @@ class McpSession:
                                            "current official-host session has loaded or executed them.")}
                 if self.plugin_ui is not None:
                     self.plugin_ui.negotiate(params["capabilities"], result["protocolVersion"])
-                    result["instructions"] = ("Open the host model settings using open_model_settings. "
+                    result["instructions"] = ("Open Agent settings, project tasks, QA and versions using open_model_settings. "
                                               "Settings apply only after user confirmation in the host UI.")
                     if self.plugin_ui.app:
                         result["capabilities"]["resources"] = {"listChanged": False}

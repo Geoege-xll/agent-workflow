@@ -67,8 +67,8 @@ class RecordView:
 
 def validate_capacity(capacity: dict[str, int]) -> None:
     expected = {"configured_subagents", "configured_writers", "host_available_subagents"}
-    if not isinstance(capacity, dict) or set(capacity) != expected:
-        raise TaskGraphError("capacity requires configured_subagents/configured_writers/host_available_subagents")
+    if not isinstance(capacity, dict) or "host_available_subagents" not in capacity or set(capacity) - expected:
+        raise TaskGraphError("capacity requires host_available_subagents and optional configured_subagents/configured_writers")
     for name, value in capacity.items():
         minimum = 0 if name == "host_available_subagents" else 1
         if type(value) is not int or value < minimum:
@@ -77,13 +77,16 @@ def validate_capacity(capacity: dict[str, int]) -> None:
 
 def available_slots(capacity, threads, writers, unbound_claims, pending_resumes):
     """新领取及原实例恢复共用一次宿主观察；未绑定和已准入待续派都要先预留宿主名额。"""
-    return (max(0, min(capacity["configured_subagents"] - threads,
-                       capacity["host_available_subagents"] - unbound_claims - pending_resumes)),
-            max(0, capacity["configured_writers"] - writers))
+    available = capacity["host_available_subagents"] - unbound_claims - pending_resumes
+    if "configured_subagents" in capacity:
+        available = min(available, capacity["configured_subagents"] - threads)
+    # 未单独限制 Writer 时只受真实可用线程约束，不引入隐含的额外上限。
+    writer_slots = capacity["configured_writers"] - writers if "configured_writers" in capacity else available
+    return max(0, available), max(0, writer_slots)
 
 
 def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int], *,
-                      executions=None) -> dict[str, Any]:
+                      executions=None, target=None) -> dict[str, Any]:
     """投影共享线程、Writer、真实执行路径与项目级语义锁，逐项解释等待。
 
     本轮输入的 host_available_subagents 是 PM 的原生宿主观察，不能由记录证明。
@@ -119,7 +122,7 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                 if gate not in record.approved_gates:
                     pending_decisions.add(key)
             decisions_by_task[record.path, task["id"]] = required
-            if task["task_type"] == "qa":
+            if task["task_type"] == "qa" and "qa_batch_parent" not in task:
                 # 单图校验之外，Light包或拆分的权威记录也必须共享同一个请求
                 # Reviewer。scope来自CLI核实的物理Git共同目录（非Git项目为
                 # 实际项目根），不能用执行worktree字符串或全局request_id合并。
@@ -150,11 +153,16 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
     # 视作项目槽位之外的宿主预留，防止同一原生空槽被连续 claim 重复使用。
     # 宿主创建成功但绑定失败时仍保留这份预留，直到 PM 核实并补绑定/明确释放。
     thread_slots, writer_slots = available_slots(capacity, threads, writers, unbound_claims, pending_resumes)
+    observed_slots = {"thread_capacity": thread_slots, "writer_capacity": writer_slots}
     conflicting = {key for key, gates in versions.items() if len(gates) > 1}
     candidates, waiting = [], []
     for record in sorted(records, key=lambda value: value.path):
         for task in sorted(record.tasks, key=lambda value: (value["request_id"], value["id"])):
             key = record.task_key(task)
+            # view 生成一组可并行的建议。明确领取只计算该目标；上面已核对全池真实
+            # 占用、锁、身份及批准，未被领取的邻居不能提前扣除名额或取得写锁。
+            if target is not None and key != target:
+                continue
             reasons = []
             if task.get("agent_retired"):
                 reasons.append("agent_retired")
@@ -179,16 +187,17 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                 reasons.append("semantic_lock_conflict")
             if not thread_slots:
                 reasons.append("thread_capacity")
-            if task["task_type"] == "writer" and not writer_slots:
+            if task["task_type"] == "writer" and "configured_writers" in capacity and not writer_slots:
                 reasons.append("writer_capacity")
             if reasons:
-                waiting.append({**key, "reasons": reasons})
+                projected = [reason for reason in reasons if observed_slots.get(reason)]
+                waiting.append({**key, "reasons": reasons, **({"projected_reasons": projected} if projected else {})})
                 continue
             candidates.append(key)
             paths.extend(owned)
             locks.update(semantic)
             thread_slots -= 1
-            if task["task_type"] == "writer":
+            if task["task_type"] == "writer" or "configured_writers" not in capacity:
                 writer_slots -= 1
     return {"schema_version": 1, "candidates": candidates, "waiting": waiting,
             "active_subagents": threads, "active_writers": writers,

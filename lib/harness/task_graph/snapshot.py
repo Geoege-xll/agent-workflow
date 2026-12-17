@@ -33,6 +33,7 @@ GRAPH_FIELDS = {
     "state",
 }
 PLAN_ONLY_FIELDS = task_intent.RECORD_FIELDS | {
+    "controlled_document_projection",
     "workflow_level", "module", "agent_alias", "instance_policy", "context_policy",
     "agent_retired", "handoff_assessment",
     "agent_ref",
@@ -52,7 +53,7 @@ PLAN_ONLY_FIELDS = task_intent.RECORD_FIELDS | {
     "controlled_document_access",
     "standards_exceptions", "additional_business_confirmation", "visual_approval",
     "foundation_task_id", "foundation_receipt", "request_receipt", "qa_review_revision", "qa_projection",
-    "qa_batch", "qa_batch_receipts",
+    "qa_batch", "qa_batch_receipts", "qa_batch_parent",
     "qa_scope_ref", "qa_scope_fingerprint", "qa_projection_baselines", "solution_decisions", "solution_consultation",
 }
 
@@ -117,6 +118,19 @@ def decode_tasks(payload: dict[str, Any], *, handoff: bool = False, root: Path |
             raise TaskGraphError(
                 f"tasks[{index}] is missing scheduler field(s): {', '.join(sorted(missing))}"
             )
+        if "controlled_document_projection" in raw:
+            from lib.harness.dispatch.document_projection import paths, validate
+            decision = validate(raw["controlled_document_projection"])
+            if raw["task_type"] != "writer":
+                raise TaskGraphError("controlled_document_projection belongs to a Writer")
+            access = raw.get("controlled_document_access")
+            if root is not None and isinstance(access, dict):
+                paths(root, access.get("adapter"), decision)
+            assessment = raw.get("handoff_assessment")
+            if raw.get("workflow_level") == "Full" and isinstance(assessment, dict):
+                expected = "required" if decision["change_type"] != "none" else "not_required"
+                if assessment.get("documentation") != expected:
+                    raise TaskGraphError("handoff_assessment conflicts with controlled_document_projection")
         if not handoff and raw.get("workflow_level") != "Full":
             raise TaskGraphError("graph tasks require workflow_level Full; Light uses a single task pack")
         # 原图、单包、交接与修订共用命令语法。只有自足 Writer 另要求非空，
@@ -165,6 +179,9 @@ def decode_tasks(payload: dict[str, Any], *, handoff: bool = False, root: Path |
                 ),
                 state=state,
                 agent_retired=raw.get("agent_retired", False),
+                qa_batch_parent=raw.get("qa_batch_parent"),
+                qa_batch_writers=string_list(raw["qa_batch"].get("writer_ids"), f"tasks[{index}].qa_batch.writer_ids")
+                if isinstance(raw.get("qa_batch"), dict) else (),
             )
         )
     validate_scoped_tasks(payload, design_standards_root, root)

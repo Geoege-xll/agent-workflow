@@ -43,6 +43,8 @@ class Task:
     task_type: str = "writer"
     state: str = "DECLARED"
     agent_retired: bool = False
+    qa_batch_parent: str | None = None
+    qa_batch_writers: tuple[str, ...] = ()
 
 
 def delivery_complete(task_type: str, state: str) -> bool:
@@ -117,10 +119,8 @@ def _tasks_by_id(tasks: Iterable[Task]) -> dict[str, Task]:
             raise TaskGraphError(f"task {task.id} has unsupported state: {task.state}")
         if task.task_type not in VALID_TASK_TYPES:
             raise TaskGraphError(f"task {task.id} has unsupported task_type: {task.task_type}")
-        if task.task_type == "qa":
-            # 唯一Reviewer是请求合同，不是路径锁或瞬时线程额度。声明时即拒绝
-            # 第二个QA节点，历史、失败或退役也不自动授权换人；原Reviewer的
-            # 差量复查更新同一任务和既有身份，因此不需要另存Reviewer账本。
+        if task.task_type == "qa" and task.qa_batch_parent is None:
+            # 只有综合 QA 能结算请求。独立批次的所属请求和不可变闭包由原图校验。
             if task.request_id in reviewers:
                 raise TaskGraphError(f"one QA task per request is required: {task.request_id} "
                                      f"({reviewers[task.request_id]}, {task.id})")
@@ -169,6 +169,11 @@ def validate_graph(tasks: Iterable[Task]) -> None:
     indexed = _tasks_by_id(tasks)
     expected_blocks: dict[str, set[str]] = {task_id: set() for task_id in indexed}
     for task in indexed.values():
+        if task.qa_batch_parent is not None:
+            parent = indexed.get(task.qa_batch_parent) if isinstance(task.qa_batch_parent, str) else None
+            if (task.task_type != "qa" or not parent or parent.task_type != "qa"
+                    or parent.request_id != task.request_id or parent.qa_batch_parent is not None):
+                raise TaskGraphError("batch Reviewer requires its unique same-request parent")
         if task.id in task.depends_on:
             raise TaskGraphError(f"task {task.id} cannot depend on itself")
         if task.id in task.blocks:
@@ -296,8 +301,8 @@ def ready_tasks(
 
 def effective_dispatch_capacity(
     *,
-    configured_subagents: int,
-    configured_writers: int,
+    configured_subagents: int | None = None,
+    configured_writers: int | None = None,
     host_available_subagents: int,
     active_subagents: int,
     active_writers: int,
@@ -308,23 +313,21 @@ def effective_dispatch_capacity(
         ("configured_subagents", configured_subagents),
         ("configured_writers", configured_writers),
     ):
-        if value < 1:
+        if value is not None and (type(value) is not int or value < 1):
             raise TaskGraphError(f"{label} must be >= 1")
     for label, value in (
         ("host_available_subagents", host_available_subagents),
         ("active_subagents", active_subagents),
         ("active_writers", active_writers),
     ):
-        if value < 0:
+        if type(value) is not int or value < 0:
             raise TaskGraphError(f"{label} must be >= 0")
-    return max(
-        0,
-        min(
-            configured_subagents - active_subagents,
-            configured_writers - active_writers,
-            host_available_subagents,
-        ),
-    )
+    available = host_available_subagents
+    if configured_subagents is not None:
+        available = min(available, configured_subagents - active_subagents)
+    if configured_writers is not None:
+        available = min(available, configured_writers - active_writers)
+    return max(0, available)
 
 
 def downstream_tasks(tasks: Iterable[Task], task_id: str) -> list[str]:
@@ -376,7 +379,11 @@ def qa_ready(tasks: Iterable[Task], request_id: str, *, writer_ids: set[str] | N
         for key in writer_ids:
             checkpoint.update(_transitive_dependencies(indexed, key))
     if any(indexed[key].state in WITHDRAWAL_STATES for key in checkpoint) or any(
+        # 同请求独立批次撤回只阻止综合验收和重叠闭包。缺批次范围或综合节点撤回时，
+        # 仍阻止该请求的所有验收，不能把失联或缺少证据当成已释放。
         task.task_type == "qa" and task.request_id == request_id and task.state in WITHDRAWAL_STATES
+        and (writer_ids is None or not task.qa_batch_parent or not task.qa_batch_writers
+             or not writer_ids.isdisjoint(task.qa_batch_writers))
         for task in indexed.values()
     ):
         return False

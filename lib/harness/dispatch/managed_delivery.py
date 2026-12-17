@@ -28,13 +28,25 @@ def pinned_context(context, resources):
     return text
 
 
-def command(pm_id, grant):
+def recovery_digest(grant):
+    """用已验签的完整 read 回执派生只读命令摘要，原签收命令不能用作取回凭证。"""
+    if not grant.get("accepted") or not grant.get("authorization"):
+        raise TaskGraphError(ERROR)
+    return records.digest(json.dumps(["recover-read-v1", grant], sort_keys=True, separators=(",", ":")).encode())
+
+
+def command(pm_id, grant, *, recover_read=False):
     """只传公开定位字段和当前版本指纹。子线程环境及签收授权不能由命令提供。"""
     identity = grant["facts"]["identity"]
     target = identity["target"]
     role = identity["role"]
     source = identity["source"]
     root = Path(source["source_root"])
+    # 签发时冻结的数据根随原命令传给没有 Hook 环境的 Shell。恢复仍用原签发事实，
+    # 不允许从另一套任务池或调用者指定的临时目录生成同一命令。
+    data_root = grant["facts"]["plugin_data"]
+    if data_root != str(pool_storage.state_home().parent):
+        raise TaskGraphError(ERROR)
     body = read_file(root / "sources.json")
     if not body or records.digest(body) != source["source_sha256"]:
         raise TaskGraphError(ERROR)
@@ -54,9 +66,11 @@ def command(pm_id, grant):
     prefix, = re.findall(r"^```text\n([^\n]+)\n```$", text, re.MULTILINE)
     args = [str(root), "--project", identity["project"], "--pm-id", pm_id, "--request-id", target["request_id"],
             "--task-id", target["task_id"], "--agent-id", identity["agent_ref"]["agent_id"],
-            "--delivery-sha256", grant["commitment"]]
+            "--plugin-data", data_root,
+            "--delivery-sha256", recovery_digest(grant) if recover_read else grant["commitment"]]
     return {"delivery_command": prefix + " " + shlex.join(args),
-            "delivery_status": "issued", "next_action": "read_bound_task"}
+            "delivery_status": "read" if recover_read else "issued",
+            "next_action": "recover_accepted_task" if recover_read else "read_bound_task"}
 
 
 def _signed(key, grant):

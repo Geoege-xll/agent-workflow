@@ -66,7 +66,7 @@ def retired_catalog(root, pm_id, index, entry, source, original):
     from lib.harness.task_graph.standards import historical_builtin_catalog
 
     tasks = source["tasks"]
-    qa = next(task for task in tasks if foundation.is_full_reviewer(task))
+    qa = next(task for task in tasks if foundation.is_full_reviewer(task) and "qa_batch_parent" not in task)
     if (source.get("worktree_integrations") or qa["state"] != "QA_PASSED"
             or not all(t.get("agent_retired") is True and t["id"] in source[closeout.FIELD] for t in tasks)):
         raise TaskGraphError("current standards required for unfinished graph")
@@ -189,7 +189,7 @@ def settled(root, pm_id, index, rows):
     """在原 PM 锁内核对已退役请求。返回 None 走实时核验，证据失配返回 False。"""
     from lib.harness.dispatch import qa_settlement
 
-    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa"]
+    reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa" and "qa_batch_parent" not in task]
     if len(reviewers) != 1:
         return None
     snap, qa = reviewers[0]

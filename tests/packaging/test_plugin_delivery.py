@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -38,6 +39,8 @@ def isolated_environment(root: Path) -> dict[str, str]:
                    if not key.startswith("AGENT_WORKFLOW_") and key not in {"PYTHONPATH", "CODEX_THREAD_ID"}}
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment.update(HOME=str(root.resolve()), CLAUDE_CONFIG_DIR=str(root / "claude-config"),
+                       PLUGIN_DATA=str(root.resolve() / "codex-data"),
+                       CLAUDE_PLUGIN_DATA=str(root.resolve() / "claude-data"),
                        PYTHONDONTWRITEBYTECODE="1")
     return environment
 
@@ -149,16 +152,19 @@ class ArchiveModesTest(unittest.TestCase):
         """同一权限权威同时覆盖ZIP写入、根启动器与带prefix的上游可执行文件。"""
         vendor = "third_party/selected-skills/playwright-cli/runtime/tool.sh"
         lock = json.dumps({"dependencies": {"playwright-cli": {"files": {"runtime/tool.sh": {"mode": 0o755}}}}}).encode()
-        files = {"README.md": b"readme", "plugins/source_pack.py": b"entry",
+        files = {"README.md": b"readme", "plugins/source_pack.py": b"entry", "plugins/xy-harness": b"harness",
                  "lib/python_runtime.sh": b"python", "plugins/maintenance/launcher.sh": b"launcher",
                  builder.SELECTED_LOCK: lock, vendor: b"tool"}
         expected = {name: 0o100644 for name in files}
-        expected.update({name: 0o100755 for name in ("plugins/source_pack.py", "lib/python_runtime.sh", "plugins/maintenance/launcher.sh", vendor)})
+        expected.update({name: 0o100755 for name in ("plugins/source_pack.py", "plugins/xy-harness",
+                                                    "lib/python_runtime.sh", "plugins/maintenance/launcher.sh", vendor)})
         self.assertEqual(expected, builder.archive_modes(files))
         prefix = "plugins/xy-workflow/"
         local = {prefix + name: body for name, body in files.items()}
-        local_modes = {name: 0o100644 for name in local}
-        local_modes[prefix + vendor] = 0o100755
+        local_modes = {prefix + name: mode for name, mode in expected.items()}
+        unrelated = "plugins/another/plugins/xy-harness"
+        local[unrelated] = b"unrelated"
+        local_modes[unrelated] = 0o100644
         self.assertEqual(local_modes, builder.archive_modes(local))
         with tempfile.TemporaryDirectory(prefix="awf-archive-modes-") as temporary:
             target = Path(temporary) / "plugin.zip"
@@ -522,7 +528,7 @@ class PluginDeliveryTest(unittest.TestCase):
                       output["additionalContext"])
         self.assertNotIn("requirements_approved", output["additionalContext"])
         self.assertLessEqual(len(output["additionalContext"].encode("utf-8")), run_start["additionalContextLimit"] * 4)
-        self.assertFalse((self.root / "hook-home").exists())
+        self.assertFalse((Path(env["PLUGIN_DATA"]) / "task-pools").exists())
         self.assertTrue(metadata["hook_trust_required"])
 
     def test_codex_session_start_exposes_only_current_root_identity(self):
@@ -536,12 +542,14 @@ class PluginDeliveryTest(unittest.TestCase):
         env["CODEX_THREAD_ID"] = session_id
         transcript = self.root / "session-start-transcript.jsonl"
         transcript.write_text("unrelated history must not be routed to the model", encoding="utf-8")
+        project = self.root / "codex-hook-project"
+        project.mkdir()
         event = {"hook_event_name": "SessionStart", "source": "startup", "session_id": session_id,
-                 "transcript_path": str(transcript), "cwd": str(self.root),
+                 "transcript_path": str(transcript), "cwd": str(project),
                  "model": "fixture-model", "permission_mode": "default"}
 
         def context(payload):
-            result = subprocess.run(command, cwd=self.root, env=env, input=payload,
+            result = subprocess.run(command, cwd=project, env=env, input=payload,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(0, result.returncode, result.stderr)
             output = json.loads(result.stdout)["hookSpecificOutput"]
@@ -549,14 +557,23 @@ class PluginDeliveryTest(unittest.TestCase):
             return output["additionalContext"]
 
         baseline = context("")
+        self.assertNotIn("/plugins/xy-harness", baseline)
         identity = f"Current Codex PM task-pool identity: codex:{session_id}\n"
-        cwd = json.dumps(str(self.root.resolve()))
+        cwd = json.dumps(str(project.resolve()))
+        native_only = None
         for source in ("startup", "resume", "clear", "compact"):
             with self.subTest(source=source):
                 current = context(json.dumps({**event, "source": source}))
                 native = f"{identity}Native SessionStart source: {source}. Physical working directory: {cwd}.\n\n"
                 self.assertEqual(1, current.count(native))
-                self.assertEqual(baseline, current.replace(native, "", 1))
+                if native_only is None:
+                    native_only = current.replace(native, "", 1)
+                self.assertEqual(native_only, current.replace(native, "", 1))
+                call, = (line for line in current.splitlines() if line.startswith("/bin/bash -p "))
+                record, = (Path(env["PLUGIN_DATA"]) / "sessions").glob("*.json")
+                self.assertEqual(["/bin/bash", "-p", str(root / "plugins/xy-harness"),
+                                  "read", "--session-data", str(record), "resume-view", "--display", "concise"],
+                                 shlex.split(call))
 
         rejected = {
             "legacy": '{"source":"startup"}',
@@ -853,6 +870,14 @@ class PluginDeliveryTest(unittest.TestCase):
                     prefix = plugin.relative_to(output / "local" / host)
                     expected = prefix / builder.MANIFESTS[host]
                     self.assertIn(expected.as_posix(), distribution.namelist())
+                    # 分发源是第二次 ZIP 封装。逐项核对其载荷、模式和实际解包后的权限。
+                    for entry in package.infolist():
+                        name = entry.filename
+                        item = distribution.getinfo((prefix / name).as_posix())
+                        self.assertEqual(entry.external_attr >> 16, item.external_attr >> 16, name)
+                        self.assertEqual(package.read(entry), distribution.read(item), name)
+                        self.assertEqual(stat.S_IMODE(entry.external_attr >> 16),
+                                         stat.S_IMODE((plugin / name).stat().st_mode), name)
                     # 两份移动端参考源自 ehmo；主包与本地安装源均须带齐原作者 MIT 全文。
                     license_path = "skills/xy-impeccable/platform-design-skills-LICENSE.txt"
                     original_sha = "1126322e2cc8d165adc4c792eeb195717de2bcc7b39be1ce77959d78e87ef685"

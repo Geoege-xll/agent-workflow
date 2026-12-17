@@ -101,6 +101,19 @@ def _final_text(payload):
     return None
 
 
+def _uuid_message(event, thread, turn):
+    """无路径的原生 UUID 子会话必须提供同轮 AgentMessage 镜像。"""
+    item = event["item"]
+    parts = item.get("content")
+    if (event.get("thread_id") != thread or event.get("turn_id") != turn or "phase" in item
+            or not isinstance(item.get("id"), str) or not item["id"].strip()
+            or not isinstance(parts, list) or not parts or not all(
+                isinstance(part, dict) and part.get("type") == "Text" and isinstance(part.get("text"), str)
+                for part in parts)):
+        return None
+    return item["id"], "".join(part["text"] for part in parts)
+
+
 def codex_completed_turn(path, owner, agent, workspace):
     """Read the latest bound child's completed turn from the physical native store."""
     if path is None:
@@ -115,6 +128,8 @@ def codex_completed_turn(path, owner, agent, workspace):
         if before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) & 0o022 or before.st_size > MAX_CHILD:
             raise TaskGraphError("Codex child rollout is writable by other accounts or exceeds its read limit")
         turn, final, completion = None, None, None
+        uuid_only = False
+        mirror, answered, invalid = None, False, False
         while (offset := stream.tell()) < before.st_size:
             record = read_record(stream, before.st_size - offset, source="child")
             if record is None:
@@ -122,6 +137,10 @@ def codex_completed_turn(path, owner, agent, workspace):
             data = record.row
             if offset == 0 and not _codex_child_metadata(data, thread, owner, agent, workspace):
                 raise TaskGraphError("Codex rollout does not match the bound child, parent and execution root")
+            if offset == 0 and agent == thread:
+                meta = data["payload"]
+                spawn = meta["source"]["subagent"]["thread_spawn"]
+                uuid_only = meta.get("agent_path") is None and spawn.get("agent_path") is None
             event = data.get("payload")
             if not isinstance(event, dict):
                 continue
@@ -130,13 +149,33 @@ def codex_completed_turn(path, owner, agent, workspace):
                 # 新轮、打断或新答复使上一份终态失效。只保留当前轮终态和最终答复的匹配。
                 if kind == "task_started":
                     turn, final, completion = event.get("turn_id"), None, None
+                    mirror, answered, invalid = None, False, False
+                elif (uuid_only and kind == "item_completed" and isinstance(event.get("item"), dict)
+                      and event["item"].get("type") == "AgentMessage"):
+                    invalid |= mirror is not None or answered
+                    mirror = _uuid_message(event, thread, turn)
+                    invalid |= mirror is None
+                    completion = None
+                elif kind == "task_complete" and event.get("error") is not None:
+                    # A matching final can precede a failed completion. Require a new turn.
+                    turn, final, completion = None, None, None
+                elif uuid_only and kind == "task_complete":
+                    invalid |= (completion is not None or not final or not turn or not isinstance(turn, str)
+                                or event.get("turn_id") != turn or event.get("last_agent_message") != final)
+                    completion = None if invalid else record.sha256
                 elif kind == "turn_aborted":
                     turn, final, completion = None, None, None
                 elif kind == "task_complete" and isinstance(turn, str) and turn and event.get("turn_id") == turn:
                     completion = record.sha256 if final == event.get("last_agent_message") else None
             elif (data.get("type") == "response_item" and kind == "message" and event.get("role") == "assistant"
-                  and event.get("phase") == "final_answer"):
+                  and (uuid_only or event.get("phase") == "final_answer")):
                 final, completion = _final_text(event), None
+                if uuid_only:
+                    metadata = event.get("internal_chat_message_metadata_passthrough")
+                    invalid |= (answered or "phase" in event or event.get("status") != "completed"
+                                or not isinstance(metadata, dict) or metadata.get("turn_id") != turn
+                                or mirror != (event.get("id"), final))
+                    answered = True
         current = path.lstat()
         if ((current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
                 != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)):

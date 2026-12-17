@@ -137,11 +137,15 @@ pool() {
 - When a native result or blocker arrives, verify its attribution and current scope. For `read_only` and `evidence` use [pool settle-result](runtime-records.md#result-task-settlement) with request and task IDs. The pool resolves the actual accepted delivery. Handle ordinary receipt checks, acceptance, settlement and safe recovery internally. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
 - On main-session recovery, narrow `--query` using the user's description and current context. [Locate the current task state](runtime-records.md#task-pool-observation) and check the full receipt or original before using its title, task, current SHA or other facts. If multiple candidates imply different actions, have the user identify the work by description. Verify a missing, damaged or changed target first. Do not substitute an earlier state or another task with the same name.
 - After adding members to a registered original graph, run `register` again with its latest SHA so the new members participate in recovery and admission. Read ordinary progress and contract updates directly from the original. If returned `errors` identify an invalid original or binding, restore it before computing pool-wide resource availability.
-- When a first Writer and its current SHA are known in Codex or Claude Code, use [one-call Writer preparation](#prepare-the-first-codex-or-claude-writer). For other tasks or existing stepwise flows, use `pool claim` below with project thread and writer limits plus actual native host capacity observed for this round. Use `pool view` with the same capacity only to choose a candidate or explain a wait relevant to the current conversation. All registered pool work participates in admission. `--query` filters display only. While the user asks about or modifies A, independently authorized B may start under its own conditions.
+- For every new managed Agent in Codex or Claude Code, use [one-call preparation](#prepare-a-codex-or-claude-agent). For existing stepwise flows, use `pool claim` below with actual native host capacity observed for this round and any explicit user limits. Use `pool view` with the same capacity only to choose a candidate or explain a wait relevant to the current conversation. All registered pool work participates in admission. `--query` filters display only. While the user asks about or modifies A, independently authorized B may start under its own conditions.
 
-#### Prepare the first Codex or Claude Writer
+<a id="prepare-the-first-codex-or-claude-writer"></a>
 
-Use the selected Writer's current authorized Full graph or Light original, the actual PM identity,
+#### Prepare a Codex or Claude Agent
+
+Use `prepare-agent` for Writer, read-only, evidence and QA tasks. `prepare-writer` remains a
+compatible alias. Use the exact target including `qa.target` for a generated batch. Rework
+and recovery keep any existing binding. Use the current authorized Full graph or Light original, the actual PM identity,
 the loaded package's `sources.json` byte SHA-256, and current native capacity. Check the exposed
 host tool, its access and schema, and the effective role selector in this session. Use
 `--native-access available` for an observed usable route. A known denial or unavailable route can be
@@ -149,6 +153,7 @@ recorded with the corresponding value. The host decides actual tool permission a
 native role and settings ran.
 
 In Codex, use the observed canonical selector with `--role-definition <absolute-user-toml>`.
+For a Codex task explicitly assigned `default`, use that selector without a named definition.
 See the [user-level role preflight](../../../../codex/references/pm-integration.md#role-selection-before-native-creation) for project role conflicts.
 In Claude Code, use the observed plugin-qualified `--selector xy-workflow:<role>`. Pass
 `--native-field model` and the host's `--native-field reasoning_effort` (Codex) or
@@ -157,20 +162,23 @@ effort, include the actual `--claude-version` (numeric version, at least `2.1.29
 reads the current preferences through the existing read-only contract and blocks unsupported
 configured fields.
 
+Pass observed `--host-available-subagents` for this call. Add `--configured-subagents` and/or
+`--configured-writers` only for project limits explicitly set by the user. Keep reservations
+and exclusive write ownership intact.
+
 ```bash
-capacity=(--configured-subagents "$subagent_limit" --configured-writers "$writer_limit"
-          --host-available-subagents "$available")
-pool prepare-writer --record "$record" --request-id "$request_id" --task-id "$task_id" \
+capacity=(--host-available-subagents "$available")
+pool prepare-agent --record "$record" --request-id "$request_id" --task-id "$task_id" \
   --expect-sha256 "$record_sha" --role "$role" --selector "$selector" \
   --sources-sha256 "$sources_sha" --native-access available "${capacity[@]}" "${observed_native_flags[@]}"
 ```
 
 For first registration add `--register` and optionally `--title`. Only
-`next_action=invoke_native_once` issues `native_arguments`. Follow the [host sequence](#stepwise-claim-and-marker)
+`next_action=invoke_native_once` permits using `native_arguments` for creation. Follow the [host sequence](#stepwise-claim-and-marker)
 with `claim_sha256` (original `previous_sha256`), `record_sha256` and `dispatch_marker`.
 Claude preparation also arms launch observation.
 
-After a claim failure retain the reservation. Missing or mismatched pinned preparation proof
+If interrupted after claiming, retain the reservation. Missing or mismatched pinned preparation proof
 blocks reconciliation. Use `--recover` with the original pre-claim SHA and current role and source
 observations. Verify the original call, continue the bound ID or honor the confirmed release.
 Never relaunch on uncertainty or use a pre-bind pack for work.
@@ -179,9 +187,10 @@ Never relaunch on uncertainty or use a pre-bind pack for work.
 
 #### Stepwise claim and marker
 
+Apply the same [host capacity and optional user limits](#prepare-a-codex-or-claude-agent).
+
 ```bash
-capacity=(--configured-subagents "$subagent_limit" --configured-writers "$writer_limit"
-          --host-available-subagents "$available")
+capacity=(--host-available-subagents "$available")
 pool claim --register --title "$title" --record "$record" --request-id "$request_id" --task-id "$task_id" \
   --expect-sha256 "$record_sha" "${capacity[@]}" > "$claim_receipt"
 ```
@@ -202,8 +211,11 @@ Use [Codex](../../../../codex/references/pm-integration.md#native-launch-names-a
 For [Claude](../../../../claude/references/pm-integration.md#background-execution-and-recovery)
 arm observation and use the marker as exact `description`. Both first turns are acknowledgment-only.
 
-Submit `host-event creation` with the original `previous_sha256` as `--claim-sha256`,
-`--native-parent-log` and `--native-call-id`. Apply the [first delivery checks](#deliver-current-task-pack)
+After `prepare-agent`, submit `host-event creation` with the same target, `--claim-sha256` from
+`claim_sha256` and the actual returned `--agent-id`. Both hosts can resolve the original parent
+log and invocation when unique. Keep the claim on ambiguity. For explicit evidence supply
+`--native-parent-log` and `--native-call-id` for that invocation. Stepwise claims use
+`previous_sha256` as the claim SHA. Apply the [first delivery checks](#deliver-current-task-pack)
 before contacting the child. Use `--definitely-not-created` only for verified refusal with current
 capacity flags. A manual assertion or child ID cannot bind or release an unmarked claim.
 
@@ -277,8 +289,7 @@ and verifies the private grant and actual child thread under the original pool l
 same private state location and host-provided thread identity. Never set `CODEX_THREAD_ID`.
 Check `pool resume-view --request-id REQUEST` after a failure. For `delivery_status=issued`, fix
 the specific prerequisite and retry on the same instance. The original PM can retrieve the same
-unread command through `task-refresh`. A committed `read` survives lost stdout. Preserve it and
-report any evidence gap. For abandoned, terminal first deliveries use only the original PM's
+unread command through `task-refresh`. A committed `read` survives lost stdout. Recover that same accepted version as described below. For abandoned, terminal first deliveries use only the original PM's
 [undelivered review](../../../../codex/references/pm-integration.md#resolve-an-undelivered-bound-child).
 
 **Claude Code.** Send the physical project and original PM, request, task and actual child IDs over
@@ -302,7 +313,17 @@ instance or credential, check the original binding and private delivery channel 
 If an acceptance write reports an I/O error after replacement, the Harness checks the exact
 signed receipt, syncs its directory once and checks again under the original lock. Only
 `status=verified` permits work. On `acceptance_unknown` or lost output, the original PM checks `resume-view`. Preserve
-`already_read` and retry only a confirmed `issued` delivery on that instance. For
+`already_read`. Retry first acceptance only for a confirmed `issued` delivery on that instance,
+including after `acceptance_not_committed`. For confirmed `read` with lost output, recover only
+the original accepted revision on its bound Agent. This is a read-only retrieval.
+
+- **Codex.** The original PM calls `pool task-refresh --recover-read --agent-id ID --request-id REQUEST --task-id TASK`
+  and checks `delivery_status=read`, `next_action=recover_accepted_task`, `agent_ref` and `target`.
+  Send the returned `delivery_command` unchanged to that ID. Keep the original source and thread.
+- **Claude Code.** The bound Agent runs `task-read --recover-read` with all identity arguments above,
+  explicit request and task IDs, and the original credential through private stdin.
+
+Require `status=verified`, `recovered=true` and the complete same-version pack. For
 `revision_changed`, verify the current agreement before refresh. On `execution_not_resumed`,
 wait for the original PM to [readmit the Codex Writer](runtime-records.md#codex-writer-execution).
 
@@ -338,7 +359,7 @@ unsupported host cannot qualify. Keep all original gates, scope, dependencies, l
 
 1. Use the [verified helper](#workflow-helper-execution) for `lib/task_graph_cli.py`. Save a JSON
    object in request scratch with `paths` (distinct exact files from this Writer's `owned_paths`)
-   and `capacity` (current `configured_subagents`, `configured_writers` and `host_available_subagents`).
+   and `capacity` (current `host_available_subagents` and any explicit user limits).
    Preview with the current original and SHA.
 
    ```text
@@ -374,8 +395,8 @@ loading; it calls only the current physical same-package record helper.
 For existing callers that already supply an explicit inventory for inspection or shared decisions, PM supplies one transient manifest with `schema_version: 1`: `project_root` is the canonical absolute physical project
 directory; `records` contains only explicitly selected current graph/Light-pack entries
 `{path: <absolute file>, sha256: <current SHA>, execution_roots: {<task-id>: <absolute execution root>}}`;
-`capacity` contains `configured_subagents` and `configured_writers` (integers >= 1), and current
-`host_available_subagents` (integer >= 0). Include actual roots needed to compare physical ownership across
+`capacity` requires current `host_available_subagents` (integer >= 0). Supply `configured_subagents`
+and `configured_writers` independently only for explicit user limits (integers >= 1). Include actual roots needed to compare physical ownership across
 worktrees and claims without bound IDs. Keep each record's gates and execution authority independent. Do not scan other sessions.
 
 ```bash
@@ -393,9 +414,10 @@ Registration atomically saves one `.xy-solution-members-<digest>.json` in the or
 After registration, the existing `task_graph_cli.py update` rechecks current member state under the same directory lock. `revoke_solutions` changes only the selected original, but one revocation immediately makes every dependent wait. If member texts differ, a current approval is missing or a registered copy is unreadable, do not release dependent `ready --input`, `task`, execution-state updates or joint `claim`. Other tasks continue under their own conditions. Every original in an explicit list must still be readable and match the listed SHA because its occupancy participates in scheduling. For a revision, update pending members individually, verify the new text and approval, then register them individually. Resume when all declarations agree. A running or delivered dependent prevents revocation and revision. Never silently reconcile member records. Re-registering the same membership set is idempotent. A failed registration does not partially register that decision. Check the retained current SHA before proceeding.
 
 Within the same physical project and request, the complete explicit record inventory may declare only
-one QA task, including failed, passed and retired history. Rework uses the same task and original Reviewer.
+one integration QA task, including failed, passed and retired history. Harness derives separate tasks
+for [ordinary Full batches](runtime-records.md#ordinary-full-batches). Rework retains each task and its original Reviewer.
 A missing/cancelled/retired QA instance returns to PM for request recovery/acceptance handling; ordinary
-non-QA replacement rules cannot create a second Reviewer or replace its immutable identity.
+non-QA replacement rules cannot create a duplicate Reviewer or replace its immutable identity.
 
 Same-request `ready` and request-scoped `qa-ready` still apply at their existing points; the cross-record
 admission helper adds single-PM explicit-record resource arbitration, never shared approval, cross-request QA
@@ -619,6 +641,8 @@ this reference creates no separate instance-state source.
      reason: <why current verified project or feature truth changes or remains unchanged>
    ```
 
+   Include this object on each Full Writer for `init`, registration and replan. Use configured project-relative Markdown paths for `affected_features`. A material amendment needs the current decision in the same `revise.set` as its changed goal or contract, even when the decision remains unchanged. Preserve the exact native message reference, record intake once and obtain the current revision acknowledgement. Update the approved scope in the original draft or durable handoff. Recheck only affected approvals and keep the accepted baseline through QA failure and rework. See [closeout](closeout.md).
+
    When changes may affect module responsibilities, entry points, dependencies or data flow, ask developers in the existing handoff for the actual changes and source evidence for this round's QA to verify independently. The PM maintains [architecture and topic entries](plan-lifecycle.md#closeout-and-document-boundaries) only after those facts are verified.
 
    The PM [confirms the current request](requirements-confirmation.md) by first explaining the goal, scope and acceptance. Reuse an explicit same-request answer or obtain `requirements_approved`. For a UI design change, record the user's choice of prototype or direct development and bind `prototype_decision` to the exact surface and frozen requirements fingerprint. Give one reasoned recommendation only while the choice is open. Then confirm any behavior, exception or technical tradeoff affecting delivery. Tasks without material tradeoffs reuse existing authority.
@@ -659,7 +683,7 @@ this reference creates no separate instance-state source.
    Each task carries workflow_level, module, role, agent_alias, instance_policy: fresh and
    context_policy: handoff_only. Follow [current pack delivery](#deliver-current-task-pack) for
    native launch, same-instance follow-up and required reading.
-9. Read `orchestration` limits from `project.yaml` and observe capacity using the current host's actual
+9. Check any user-specified `orchestration` limits in `project.yaml` and observe capacity using the current host's actual
    running/open-thread accounting. Create on demand, without prewarming all aliases or launching instances
    merely to fill capacity. Reserve capacity for necessary QA/integration. One path has one writer. Run
    conflict detection before two or more writers. Do not allow nested delegation.

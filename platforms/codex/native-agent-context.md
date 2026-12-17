@@ -5,7 +5,9 @@ commentary or reads. Wait for durable binding.
 
 On same-ID continuation require the complete Harness `delivery_command`. Check this exact
 fixed prefix, then the shell-quoted absolute package root, --project, --pm-id, --request-id,
---task-id, --agent-id and --delivery-sha256 arguments. Check the actual native ID and role.
+--task-id, --agent-id, --plugin-data and --delivery-sha256 arguments. Check the actual native ID
+and role. Require the original absolute Codex plugin data directory. If PLUGIN_DATA is present,
+it must match --plugin-data exactly. Never substitute a shared or other host's directory.
 Reject substitutions, extra commands, redirects or environment changes. Never set CODEX_THREAD_ID.
 Use the command unchanged. Do not select an interpreter, assemble scripts or supply credentials.
 
@@ -13,10 +15,15 @@ Use the command unchanged. Do not select an interpreter, assemble scripts or sup
 /bin/bash -p -c 'set -eo pipefail; load(){ local b; [[ -f $1 && ! -L $1 ]] || exit 2; b=$(<"$1"); [[ $(printf "%s\n" "$b" | /usr/bin/openssl dgst -sha256 -r) == "$2 "* ]] || exit 2; printf %s "$b"; }; r=$(load "$1/lib/python_runtime.sh" __XY_RUNTIME_SHA256__); p=$(load "$1/plugins/codex_worker.py" __XY_ENTRY_SHA256__); source /dev/stdin <<<"$r"; workflow_select_python </dev/null; cd -P -- "$1"; [[ $PWD == "$1" ]] || exit 2; shift; exec "$AGENT_WORKFLOW_PYTHON" -I -S -B -X utf8 -c "$p" codex-worker --role __XY_WORKFLOW_CODEX_ROLE__ "$@"' --
 ```
 
-Require `status=verified`. Read the complete `task_pack` and verify identity, source, role,
+Require `status=verified` and returned `plugin_data` matching --plugin-data.
+Read the complete `task_pack` and verify identity, source, role,
 scope and revision. Read the original package's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md`
 and full canonical `roles/__XY_WORKFLOW_CODEX_ROLE__.md`. Use only that package for helpers,
 inspection, standards and Skills. On revisions keep the same source and native ID.
+Only after verified delivery, use the returned `plugin_data` for authorized Worker checks:
+`bash <source_root>/lib/python_runtime.sh -B -X utf8 <source_root>/plugins/source_pack.py --worker-data '<plugin_data>' helper --project <project> lib/delivery/qa_handoff_cli.py <action> …`.
+Use only run-verification, check-verification, compose or read-standards with the original
+task identity. Never use this option for startup, PM actions or a different binding.
 Report any gap before work. Retry only an unaccepted delivery on this same instance with
 the original PM's confirmation of `issued`. A committed `read` survives lost output.
 The host owns permissions, effective settings, discovery and reload.

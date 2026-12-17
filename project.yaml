@@ -11,8 +11,8 @@ memory:
   portable_checkpoint: docs/PROJECT.md
 
 orchestration:
-  max_concurrent_subagents: 20
-  max_parallel_writers: 6
+  # 默认按宿主当前可用名额派发。需要收紧时，可单独设置 max_concurrent_subagents（总数）
+  # 或 max_parallel_writers（并行开发数），均为正整数。
   max_writers_per_path: 1
   max_depth: 1
 

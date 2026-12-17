@@ -260,8 +260,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send(200, {key: value for key, value in self.server.connection().items()
                                  if key not in {"token", "pid", "port"}})
                 return
-            allowed = {"host", "project", "scope"} if path == "/api/context" else {"host", "project"}
-            if path not in {"/api/context", "/api/catalog"}:
+            allowed = {"host", "project", "scope"} if path != "/api/catalog" else {"host", "project"}
+            if path not in {"/api/context", "/api/catalog", "/api/task-view", "/api/version-view"}:
                 raise RequestError(404, "not_found", "接口不存在")
             if set(query) - allowed:
                 raise ValueError("未知查询参数")
@@ -272,6 +272,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     if scope not in {"global", "project"} or (scope == "project" and project is None):
                         raise ValueError("无效配置范围")
                     result = self.server.service.context(host, scope=scope, project=project)
+                elif path in {"/api/task-view", "/api/version-view"}:
+                    scope = query.get("scope", ["project" if project else "global"])[0]
+                    action = "task_view" if path == "/api/task-view" else "version_view"
+                    result = self.server.service.management(action, host, scope, project)
                 else:
                     result = self.server.service.catalog(host, project=project)
             self._send(200, result)
@@ -295,11 +299,18 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                              "instance_id": self.server.instance_id, "origin": self.server.origin,
                              "expires_at": expires_at})
             return
-        if query or path not in {"/api/preview", "/api/apply"}:
+        if query or path not in {"/api/preview", "/api/apply", "/api/version-rollback"}:
             raise RequestError(404, "not_found", "接口不存在")
         data = self._json_body()
         with self.server.business_request(self.connection):
-            if path == "/api/preview":
+            if path == "/api/version-rollback":
+                if (set(data) - {"host", "project", "scope", "confirm"} or
+                        ("confirm" in data and not isinstance(data["confirm"], str))):
+                    raise ValueError("回滚参数无效")
+                host, project = validate_location(data.get("host"), data.get("project"))
+                result = self.server.service.management("version_rollback", host, data.get("scope"), project,
+                                                        confirm=data.get("confirm"))
+            elif path == "/api/preview":
                 if set(data) - {"host", "scope", "project", "revision", "edits", "reset", "workflow_activation", "dispatch_preferences"}:
                     raise ValueError("未知预览字段")
                 validate_location(data.get("host"), data.get("project"))

@@ -31,7 +31,6 @@ class RuntimeRoutingTest(unittest.TestCase):
         self.fixture.plugins.update(self.fixed)
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
-        self.fixture.env["HOME"] = str(self.fixture.workspace)
 
     def candidate(self, label):
         directory = self.root / label
@@ -81,7 +80,9 @@ class RuntimeRoutingTest(unittest.TestCase):
         sha = digest(manifest.read_bytes())
         state = self.cli(host, "runtime_store.py", "activate", "--manifest", manifest, "--sha256", sha)
         self.assertEqual(sha, state["active"])
-        return self.fixture.workspace / ".xy-workflow/runtime" / sha
+        selected = self.fixture.data_root(host) / "runtime" / sha
+        self.assertEqual({host}, {entry.name for entry in selected.iterdir() if entry.is_dir()})
+        return selected
 
     def resource(self, host, selected):
         receipt = self.cli(host, "source_pack.py", "resource", "product/WORKFLOW.md")
@@ -98,14 +99,15 @@ class RuntimeRoutingTest(unittest.TestCase):
         target = prepared["target"]
         scope = ("--record", old, "--request-id", target["request_id"], "--task-id", target["task_id"])
         claim = fixture.pool("codex", "claim-receipt", *scope)
-        first = self.activate("claude", self.first)
-        self.activate("codex", self.first)
+        first_claude = self.activate("claude", self.first)
+        self.assertFalse((fixture.data_root("codex") / "runtime").exists())
+        first_codex = self.activate("codex", self.first)
         current = self.activate("codex", self.second)
-        for host in self.fixed:
-            self.resource(host, current)
+        self.resource("codex", current)
+        self.resource("claude", first_claude)
 
         self.assertNotEqual((current / "codex/plugins/source_pack.py").read_bytes(),
-                            (first / "codex/plugins/source_pack.py").read_bytes())
+                            (first_codex / "codex/plugins/source_pack.py").read_bytes())
         roles = list(fixture.codex_roles.glob("*.toml"))
         self.assertEqual(len(roles), 7)
         for role in roles:
@@ -139,8 +141,9 @@ class RuntimeRoutingTest(unittest.TestCase):
         fixture.publish_writer(created, proof, message)
 
         # 后续仍从同一个安装入口登记新请求；回滚后新领取也能继续按它的原来源签收。
+        updated_claude = self.activate("claude", self.second)
         fresh = fixture.register("claude", "fresh", "fresh", light=True)
-        sha = pool.digest(current / "claude/sources.json")
+        sha = pool.digest(updated_claude / "claude/sources.json")
         prepared = fixture.prepare_writer("claude", fixture.prepare_writer_flags("claude", fresh, source_sha=sha))
         self.assertEqual(prepared["status"], "prepared")
         # 另一 PM 仅完成分步领取，回滚前没有准备证明、原生绑定或已签发授权。
@@ -151,9 +154,13 @@ class RuntimeRoutingTest(unittest.TestCase):
         self.assertNotIn("dispatch_marker", held)
         before = pool.digest(pending)
         self.cli("codex", "runtime_store.py", "rollback")
-        for host in self.fixed:
-            self.resource(host, first)
-        role = current / "claude/roles/xy-backend.md"
+        self.resource("codex", first_codex)
+        self.resource("claude", updated_claude)
+        self.cli("claude", "runtime_store.py", "rollback")
+        self.resource("claude", first_claude)
+        self.resource("codex", first_codex)
+        self.assertFalse((fixture.workspace / ".xy-workflow/runtime").exists())
+        role = updated_claude / "claude/roles/xy-backend.md"
         body = role.read_bytes()
         role.write_bytes(body + b"changed")
         fields = ("--root", fixture.project, "--pm-id", fixture.pm_ids["claude"],
@@ -165,10 +172,10 @@ class RuntimeRoutingTest(unittest.TestCase):
         self.assertEqual(before, pool.digest(pending))
         self.assertTrue(fixture.locate("claude", "stepwise")["active"])
         role.write_bytes(body)
-        fixture.plugins["claude"] = first / "claude"
+        fixture.plugins["claude"] = first_claude / "claude"
         resumed = fixture.creation("claude", held, "xy-backend")
         fixture.plugins["claude"] = self.fixed["claude"]
         received = fixture.writer_call(resumed, resumed["delivery_credential"], "task-read")
-        self.assertEqual((received["source_root"], received["source_sha256"]), (str(current / "claude"), sha))
+        self.assertEqual((received["source_root"], received["source_sha256"]), (str(updated_claude / "claude"), sha))
         fixture.pm_ids["claude"] = previous_pm
         self.assertEqual(fixture.locate("claude", "fresh")["state"], "RUNNING")

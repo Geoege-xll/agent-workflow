@@ -47,11 +47,17 @@ class CompactPoolViewTest(unittest.TestCase):
         self.project = self.workspace / "project"
         self.project.mkdir()
         (self.project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-        self.state = self.workspace / "pool"
-        self.state.mkdir(mode=0o700)
+        legacy = self.workspace / "pool"
+        legacy.mkdir(mode=0o700)
         self.env = dict(isolated_environment(self.workspace), TMPDIR=str(self.workspace),
-                        AWF_TASK_POOL_STATE_HOME=str(self.state))
+                        AWF_TASK_POOL_STATE_HOME=str(legacy))
         self.uuids = {host: uuid4() for host in self.packages}
+
+    def pool_root(self, host):
+        if host == "antigravity":
+            return Path(self.env[task_pool.STATE_HOME_ENV])
+        key = {"codex": "PLUGIN_DATA", "claude": "CLAUDE_PLUGIN_DATA"}[host]
+        return Path(self.env[key]) / "task-pools"
 
     def invoke(self, host, entry, *args, code=0):
         returncode = subprocess.run(
@@ -107,7 +113,7 @@ class CompactPoolViewTest(unittest.TestCase):
         blocked = json.loads(self.invoke(host, POOL, *event))
         self.assertEqual("blocked", blocked["status"])
         self.assertNotIn("dispatch_marker", blocked)
-        self.assertFalse(list(self.state.rglob("codex-worker-*.json")))
+        self.assertFalse(list(self.pool_root(host).rglob("codex-worker-*.json")))
         preparation = ("--preparation-id", pending["preparation_id"])
         issued = json.loads(self.pool(host, "claim", *version, *CAPACITY, *preparation))
         observed = json.loads(self.invoke(host, POOL, *event))
@@ -166,6 +172,8 @@ class CompactPoolViewTest(unittest.TestCase):
             (self.project / writer["owned_paths"][0]).mkdir(parents=True)
         original.write_text(json.dumps(source))
         stop = self.codex_stop
+        # 源码 API 需要预建的私有覆盖目录，与本用例的 Codex 实体包指向同一隔离池。
+        self.pool_root(host).mkdir(mode=0o700, parents=True)
 
         def sha():
             return hashlib.sha256(original.read_bytes()).hexdigest()
@@ -173,7 +181,7 @@ class CompactPoolViewTest(unittest.TestCase):
         def view(*flags):
             return json.loads(self.pool(host, "resume-view", "--request-id", request, *flags))
 
-        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.state)}), working_root(self.project):
+        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.pool_root(host))}), working_root(self.project):
             task_pool.register(self.project, pm, str(original), sha(), None)
             self.assertEqual({}, stop())
             # 图中还有一个属于另一请求的可派只读任务，应为它保留独立名额。
@@ -196,7 +204,7 @@ class CompactPoolViewTest(unittest.TestCase):
                 task_delivery.read_task(self.project, pm, ref["agent_id"], request, task["id"],
                                         credentials[-1], installed=None)
         original_sha = sha()
-        state = {file: file.read_bytes() for file in self.state.rglob("*") if file.is_file()}
+        state = {file: file.read_bytes() for file in self.pool_root(host).rglob("*") if file.is_file()}
         current = view()
         checkpoint, = current["qa_checkpoints"]
         self.assertEqual(("qa", "DECLARED", "writers_pending"),
@@ -225,7 +233,7 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual({}, stop(agent_id="/root/api", last_assistant_message=line))
         self.assertTrue(all(token not in json.dumps([current, reminder]) for token in credentials))
         self.assertEqual(original_sha, sha())
-        self.assertEqual(state, {file: file.read_bytes() for file in self.state.rglob("*") if file.is_file()})
+        self.assertEqual(state, {file: file.read_bytes() for file in self.pool_root(host).rglob("*") if file.is_file()})
 
         # 本轮首次提示后的 PM 完整答复仍会经过 nested Stop，下一轮从另一个进程恢复。
         self.assertEqual({}, stop(stop_hook_active=True, last_assistant_message=line))
@@ -235,12 +243,12 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual(current["in_flight"], seen["in_flight"])
         self.assertEqual([], seen["accepted"])
         self.assertEqual(original_sha, sha())
-        extra, = [file for file in self.state.rglob("*") if file.is_file() and file not in state]
+        extra, = [file for file in self.pool_root(host).rglob("*") if file.is_file() and file not in state]
         self.assertNotIn(line, extra.read_text())
         self.assertEqual(state, {file: file.read_bytes() for file in state})
 
         # 父阶段仍为 writers_pending，只有一名 Writer 的绑定改变。旧句不能覆盖新状态。
-        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.state)}), working_root(self.project):
+        with mock.patch.dict(os.environ, {task_pool.STATE_HOME_ENV: str(self.pool_root(host))}), working_root(self.project):
             task_pool.bind(self.project, pm, claimed, {"host": host, "agent_id": "/root/third"})
         changed = view()["qa_checkpoints"][0]
         self.assertEqual(checkpoint["phase"], changed["phase"])
@@ -291,6 +299,70 @@ class CompactPoolViewTest(unittest.TestCase):
         original.write_text(json.dumps(source))
         self.assertIn("--request-id request-2", self.codex_stop()["reason"])
 
+    def test_peer_resume_requires_matching_native_host_and_physical_project(self):
+        host = "codex"
+        private = "private-token-XYZ"
+        record = self.project / "secret-record.json"
+        source = json.loads(self._write_original(record, private))
+        topic = "docs/plans/payout.md"
+        path = self.project / topic
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((PACK / "templates/docs/PLAN.md").read_text() + "\n" + private)
+        source["tasks"][0]["controlled_document_projection"] = {
+            "project_docs_update": "required", "affected_features": [topic], "change_type": "updated",
+            "project_index_update": "not_required", "reason": private}
+        record.write_text(json.dumps(source))
+        before = record.read_bytes()
+        self.pool(host, "register", "--record", record, "--expect-sha256", hashlib.sha256(before).hexdigest())
+        original = f"codex:{self.uuids[host]}"
+        observer = str(uuid4())
+        pm = "codex:" + observer
+
+        def read(*args):
+            return json.loads(self.pool(host, "resume-view", *args, pm_id=pm))
+
+        self.assertNotIn("other_pms", read())
+        self.env["CODEX_THREAD_ID"] = observer
+        self.env["CLAUDE_CODE_SESSION_ID"] = observer
+        self.assertIn("PM identity", self.pool(host, "resume-view", pm_id=original, code=2).decode())
+        view = read("--display", "concise")
+        self.assertEqual(("current_pm", [], [], []),
+                         (view["scope"], view["in_flight"], view["accepted"], view["qa_checkpoints"]))
+        peers = view["other_pms"]
+        self.assertEqual(("observed", True, False, "return_to_original_pm"),
+                         (peers["status"], peers["read_only"], peers["truncated"], peers["next_action"]))
+        row, = peers["requests"]
+        self.assertEqual((hashlib.sha256(original.encode()).hexdigest()[:12], 1, 0, 1),
+                         (row["pm"], row["tasks"], row["active"], row["documents_pending"]))
+        self.assertEqual((True, [topic], 1, 1), (row["requirements_confirmed"], row["topics"],
+                                                row["documents_assessed"], row["documents_required"]))
+        for text in (original, private, str(record), "secret-record", "action_args", "delivery_command"):
+            self.assertNotIn(text, json.dumps(peers))
+        self.assertEqual("unchanged", read("--display", "concise", "--known-fingerprint",
+                                           view["observation_sha256"])["status"])
+        external = self.workspace / "outside.md"
+        path.rename(external)
+        path.symlink_to(external)
+        self.assertEqual([], read()["other_pms"]["requests"][0]["topics"])
+        path.unlink()
+        path.write_text("Not a controlled plan")
+        self.assertEqual([], read()["other_pms"]["requests"][0]["topics"])
+        self.assertNotIn("other_pms", read("--request-id", private))
+        self.assertEqual([], json.loads(self.pool("claude", "resume-view", pm_id="claude:" + observer))[
+            "other_pms"]["requests"])
+        neighbor = self.workspace / "neighbor"
+        neighbor.mkdir()
+        (neighbor / "project.yaml").write_text(ADAPTER)
+        with mock.patch.object(self, "project", neighbor):
+            self.assertEqual([], read()["other_pms"]["requests"])
+        self.assertEqual(before, record.read_bytes())
+        self.assertFalse(list(self.pool_root(host).rglob(hashlib.sha256(pm.encode()).hexdigest())))
+        changed = json.loads(before)
+        changed["tasks"][0]["goal"] = "unregistered external edit"
+        record.write_text(json.dumps(changed))
+        stale = read("--display", "concise", "--known-fingerprint", view["observation_sha256"])
+        self.assertEqual(("partial", []), (stale["other_pms"]["status"], stale["other_pms"]["requests"]))
+
     def test_scoped_checkpoint_retains_a_transitive_writer_under_its_original_request(self):
         from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
 
@@ -311,9 +383,9 @@ class CompactPoolViewTest(unittest.TestCase):
     def test_packaged_observations_keep_legacy_bytes_and_show_changes(self):
         for host in self.packages:
             with self.subTest(host=host):
-                existing_state = set(self.state.rglob("*"))
+                existing_state = set(self.pool_root(host).rglob("*"))
                 full = self.pool(host, "view", *CAPACITY)
-                self.assertEqual(existing_state, set(self.state.rglob("*")))
+                self.assertEqual(existing_state, set(self.pool_root(host).rglob("*")))
                 self.assertEqual([], json.loads(full)["tasks"])
                 request = f"{host}-observation"
                 scratch = self.scratch(host, request)
@@ -323,7 +395,7 @@ class CompactPoolViewTest(unittest.TestCase):
                                     "--receipt", unregistered_path, code=2)
                 self.assertIn("registered", json.loads(refused)["error"])
                 self.assertFalse(unregistered_path.exists())
-                self.assertEqual(existing_state, set(self.state.rglob("*")))
+                self.assertEqual(existing_state, set(self.pool_root(host).rglob("*")))
                 self._write_register(host, self.project / f"{request}.json", request)
                 registered_full = self.pool(host, "view", *CAPACITY)
 
@@ -433,9 +505,12 @@ class CompactPoolViewTest(unittest.TestCase):
         self.project.rename(self.workspace / "previous-project")
         self.project.mkdir()
         (self.project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-        new_state = self.workspace / "different-project-state"
-        new_state.mkdir(mode=0o700)
-        self.env["AWF_TASK_POOL_STATE_HOME"] = str(new_state)
+        # 同路径新项目不能接管旧账本。独立的数据目录才允许重新登记并比较观察指纹。
+        body = self._write_original(original, request)
+        refused = self.pool("codex", "register", "--record", original, "--expect-sha256",
+                            hashlib.sha256(body).hexdigest(), code=2)
+        self.assertIn("project identity or resource ledger changed", json.loads(refused)["error"])
+        self.env["PLUGIN_DATA"] = str(self.workspace / "different-project-data")
         self._write_register("codex", original, request)
         self._write_register("codex", alternate_original, alternate)
         new_project_path = scratch / "different-project-node.json"
@@ -541,7 +616,7 @@ class CompactPoolViewTest(unittest.TestCase):
         body = self._write_original(original, request)
         registered = json.loads(self.pool(host, "register", "--record", original,
                                           "--expect-sha256", hashlib.sha256(body).hexdigest()))
-        index, = self.state.rglob("index.json")
+        index, = self.pool_root(host).rglob("index.json")
         index_body = index.read_bytes()
         original.unlink()
         Path(registered["storage_path"]).unlink()

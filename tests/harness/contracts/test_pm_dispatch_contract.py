@@ -44,10 +44,13 @@ class PMDispatchContractTest(unittest.TestCase):
                            str(root / "plugins/source_pack.py"), "resource"]
                 dispatch = "platforms/shared/skills/xy-workflow/references/dispatch.md"
                 for name, terms in (
-                    ("runtime-records.md", ("--expect-turn-id", "recheck_args", "--writer-evidence",
+                    ("runtime-records.md", ("qa.target", "qa-ready --input GRAPH --task-id", "qa_batch_parent",
+                                            "--expect-turn-id", "recheck_args", "--writer-evidence",
                                             "evidence-view", "--evidence-sha256", "--artifact",
                                             "AWF_VERIFICATION_ARTIFACT_DIR")),
-                    ("dispatch.md", ("pm-takeover", "--source", "pm-return")),
+                    ("dispatch.md", ("pool prepare-agent", "--host-available-subagents",
+                                     "task-refresh --recover-read", "task-read --recover-read",
+                                     "pm-takeover", "--source", "pm-return")),
                 ):
                     relative = "platforms/shared/skills/xy-workflow/references/" + name
                     result = subprocess.run([*command, relative], cwd=work, env=environment,

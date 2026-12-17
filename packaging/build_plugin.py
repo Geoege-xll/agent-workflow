@@ -119,13 +119,14 @@ LIB_FILES = (
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
-    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/continuation_cli.py",
-    "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
+    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/document_projection.py", "harness/dispatch/continuation_cli.py",
+    "harness/dispatch/codex_v1.py", "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
     "harness/dispatch/managed_delivery.py", "harness/dispatch/delivery_recovery.py",
     "harness/dispatch/execution_slots.py",
     "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
     "harness/dispatch/qa_checkpoint.py", "harness/dispatch/qa_settlement.py",
     "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
+    "harness/dispatch/state_contract.py",
     "harness/dispatch/resource_ledger.py", "harness/dispatch/pool_control.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
@@ -455,6 +456,13 @@ def validate_antigravity_skill_body(relative: str, body: bytes) -> None:
                          f"{relative} ({size} bytes); the native host would truncate it")
 
 
+CLAUDE_WORKER_START = (
+    b"On a READY startup request, reply with exactly READY and end this turn immediately. "
+    b"Use zero tools. Defer all file reads, Skill instructions, and role work below until "
+    b"the PM sends the bound task to this same Agent.\n\n"
+)
+
+
 def render_agent(role: str, body: bytes, envelope: bytes, host: str) -> bytes:
     """宿主仅转换 frontmatter；完整角色正文与统一资源适配原样组合，不另写流程。"""
     header, original_body = split_frontmatter(body)
@@ -464,6 +472,7 @@ def render_agent(role: str, body: bytes, envelope: bytes, host: str) -> bytes:
     description = match.group(1).decode("utf-8").strip()
     lines = ["---", "name: " + role, "description: " + json.dumps(description)]
     if host == "claude":
+        envelope = CLAUDE_WORKER_START + envelope
         # Skill工具保留按需调用外部专长与QA方法的能力；不开放Agent工具，避免
         # Worker获得嵌套派发入口。仅预载方法不等于其余必要Skill已可调用。
         tools = "Read, Glob, Grep, Bash, Skill" if role == "xy-qa" else "Read, Glob, Grep, Bash, Edit, Write, Skill"
@@ -607,6 +616,9 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         copy(name, single_link=name == "plugins/plugin-context.md")
     if host in ("codex", "claude"):
         copy("plugins/runtime_store.py", single_link=True)
+        copy("plugins/task_view.py", single_link=True)
+        copy("plugins/xy-harness", single_link=True)
+        copy("lib/harness/dispatch/harness_cli.py", single_link=True)
     if host == "codex":
         copy("plugins/codex_worker.py", single_link=True)
     # 第三方依赖在非发现vendor区原样装配；统一锁先拒绝缺失/额外/篡改/链接。
@@ -807,7 +819,7 @@ def archive_modes(files: dict[str, bytes]) -> dict[str, int]:
     """唯一归档模式权威：返回含普通文件类型位的100644或100755。
 
     官方包的可执行资源从同一锁读取，锁所在前缀同时用于local-source投影；
-    自有三个启动入口只在主包根为可执行，带前缀二次封装保持原有默认644语义。
+    自有入口只匹配主包根和两种官方安装源前缀，避免按文件名后缀误授执行位。
     producer与publisher必须共用本函数，不能各自猜测扩展名或复制可执行白名单。
     """
     locked_modes = {}
@@ -821,8 +833,11 @@ def archive_modes(files: dict[str, bytes]) -> dict[str, int]:
                     if type(mode) is not int or mode not in {0o644, 0o755}:
                         raise ValueError("archive file mode must be 644 or 755")
                     locked_modes[prefix + SELECTED_VENDOR + "/" + dependency + "/" + relative] = mode
-    executable = {"plugins/source_pack.py", "lib/python_runtime.sh", "plugins/maintenance/launcher.sh"}
-    return {name: stat.S_IFREG | locked_modes.get(name, 0o755 if name in executable else 0o644)
+    executable = {"plugins/source_pack.py", "lib/python_runtime.sh", "plugins/maintenance/launcher.sh",
+                  "plugins/xy-harness"}
+    roots = ("", f"plugins/{PLUGIN_NAME}/", f"{PLUGIN_NAME}/")
+    entries = {root + entry for root in roots for entry in executable}
+    return {name: stat.S_IFREG | locked_modes.get(name, 0o755 if name in entries else 0o644)
             for name in files}
 
 

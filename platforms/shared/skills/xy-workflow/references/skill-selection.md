@@ -1,7 +1,7 @@
 # On-demand Skill selection
 
 This is the single shared Skill-selection policy for every Agent on Codex, Claude Code and
-Antigravity: the PM, all implementation roles, `xy-uiux`, the single `xy-qa` reviewer, and consumers
+Antigravity: the PM, all implementation roles, `xy-uiux`, each `xy-qa` reviewer, and consumers
 of `xy-plan` or another workflow Skill. Apply it before selecting or using a Skill. It adds no
 workflow stage, approval, role, delegation right or required inventory.
 
@@ -179,7 +179,7 @@ Skills provide methods and evidence within existing authorization. They do not e
 `owned_paths`, roles, network/tool permissions, native dispatch authority or read-only QA scope;
 do not propagate upstream hooks or allowed-tools as new permissions. Preserve the existing
 request-scoped decision policy in `product/WORKFLOW.md#business-confirmation-policy`, applicable prototype choice, fresh/handoff_only instances,
-and the single independent QA reviewer. External workflows never replace or wrap this control plane.
+and one independent reviewer per QA task. External workflows never replace or wrap this control plane.
 Loading Web guidance does not authorize prototype browser automation or screenshots; Apple official
 guidance does not replace destination-specific build/test, signing or release evidence.
 

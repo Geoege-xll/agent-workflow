@@ -37,11 +37,12 @@ from lib.documents.standard_paths import builtin_source_path
 
 
 SET_FIELDS = frozenset({
+    "controlled_document_projection",
     "agent_ref", "agent_retired", "handoff_assessment",
     "state", "owned_paths", "semantic_locks", "input_contracts", "output_contracts",
     "acceptance_evidence", "verification_commands", "controlled_document_access", "solution_decisions",
 })
-APPEND_FIELDS = SET_FIELDS - {"state", "controlled_document_access", "agent_ref", "agent_retired", "handoff_assessment", "solution_decisions"}
+APPEND_FIELDS = SET_FIELDS - {"controlled_document_projection", "state", "controlled_document_access", "agent_ref", "agent_retired", "handoff_assessment", "solution_decisions"}
 COMPLETED_STATES = {"BUILD_VERIFIED", "QA_SCOPE_READY", "QA", "QA_PASSED", "RESULT_VERIFIED"}
 QA_STANDARDS_SUPPLEMENT_PREFIX = "QA standards supplement: "
 
@@ -802,10 +803,16 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 if _running(task):
                     raise TaskGraphError("cannot replace an active QA batch")
                 task.pop("qa_batch")
+            from lib.harness.dispatch.document_projection import required_paths
+            required = required_paths(project_root(root), result, task)
+            if required and not (isinstance(scope_input, dict) and "projection_paths" in scope_input):
+                scope_input = {"scope_ref": scope_input, "projection_paths": sorted(required)}
             if isinstance(scope_input, dict) and set(scope_input) == {"scope_ref", "projection_paths"}:
                 from lib.harness.qa.projection import capture_baselines
                 task["qa_projection_baselines"] = capture_baselines(result, task, project_root(root),
                                                                     scope_input["projection_paths"])
+                if required - task["qa_projection_baselines"].keys():
+                    raise TaskGraphError("projection_paths must include every required document")
                 scope_input = scope_input["scope_ref"]
             task["qa_scope_ref"] = copy.deepcopy(scope_input)
             freezing_qa.add(task_id)
@@ -976,7 +983,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         if qa["id"] in freezing_qa:
             from lib.harness.task_graph.cli import export_task_pack
             candidate = {**result, "request_id": qa["request_id"]}
-            if not validate("qa-ready", candidate)["qa_ready"]:
+            if not _review_ready(candidate, qa, validate, root):
                 raise TaskGraphError("freeze_qa_scope requires the current Writer barrier")
             pack = export_task_pack(result, qa["id"], root=root, require_current_qa=True,
                                     freezing_qa_scope=True, record_path=original_path)
@@ -1019,10 +1026,10 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                     # 依赖、批准和锁检查；正式记录始终保持 QA，发布仍由原 CAS 保护。
                     if task["workflow_level"] == "Full":
                         candidate["request_id"] = task["request_id"]
-                        if not validate("qa-ready", candidate)["qa_ready"]:
+                        if not _review_ready(candidate, task, validate, root):
                             raise TaskGraphError("QA running-state update is blocked by the existing request QA barrier")
                     from lib.harness.qa.foundation import project_qa_read_only
-                    project_qa_read_only(task)
+                    project_qa_read_only(task, candidate)
         for key, field in (("active_paths", "owned_paths"), ("active_semantic_locks", "semantic_locks")):
             candidate[key] = sorted((set(payload.get(key, [])) - {
                 value for task in payload["tasks"] if _running(task) for value in task[field]
@@ -1045,7 +1052,20 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 or "pm_exception" in previous and (current != previous or
                     not set(previous["gates"]) <= set(result.get("approved_gates", [])))):
             raise TaskGraphError("PM execution requires its own admission or return before changes")
+    for task_id in changed_contracts:
+        task = indexed[task_id]
+        if any(task.get(k) != old[task_id].get(k)
+               for k in ("input_contracts", "output_contracts", "owned_paths", "controlled_document_projection")):
+            from lib.harness.dispatch.document_projection import assess
+            assess(task, changes[task_id].get("set", {}))
     return result
+
+
+def _review_ready(candidate, reviewer, validate, root):
+    if "qa_batch_parent" not in reviewer:
+        return validate("qa-ready", candidate)["qa_ready"]
+    from lib.harness.task_graph.cli import _execute
+    return _execute("qa-ready", candidate, root=root, reviewer_id=reviewer["id"])["qa_ready"]
 
 
 @contextmanager

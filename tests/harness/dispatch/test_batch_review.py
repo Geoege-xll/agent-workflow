@@ -41,7 +41,7 @@ class BatchReviewTest(unittest.TestCase):
         f.scope = f.write("first-scope.json", self.first)
         if claude:
             self.claude_completed("## Build-verify\nWriter verification SHA-256: " + f.verification["sha256"])
-        if batch and not claude:
+        if batch and second and not claude:
             result = host_events.observe(f.root, f.pm, f.target, "writer", expected=f.sha, verification=f.verification,
                                          codex_rollout=f.rollout())
             self.assertEqual("writer_or_integration_barrier", result["qa"]["reason"], result)
@@ -61,8 +61,13 @@ class BatchReviewTest(unittest.TestCase):
         self.assertEqual("ready", result.get("qa", {}).get("status"), result)
         self.assertEqual("claim_reviewer", result["qa"]["next_action"], result)
         self.assertEqual(["api"], result["qa"]["checkpoint"]["writer_ids"])
+        self.bind_reviewer(result)
+
+    def bind_reviewer(self, result):
+        f = self.f
+        self.qa = result["qa"]["target"]
         claim = task_pool.operate(f.root, f.pm, "claim", fixture.CAPACITY, target=self.qa, expected=f.sha)
-        if claude:
+        if f.host == "claude":
             task_pool.arm_claude_observation(f.root, f.pm, self.qa, f.sha)
         f.agent, f.child = self.reviewer, self.thread
         task_pool.bind(f.root, f.pm, claim, {"host": f.host, "agent_id": f.agent})
@@ -84,7 +89,7 @@ class BatchReviewTest(unittest.TestCase):
         f = self.f
         rules = [rule for leaf in self.pack["standards_contract"]["leaves"] for rule in leaf["rule_ids"]]
         paths = self.pack["task"]["qa_scope_ref"]["repositories"][0]["changed_paths"]
-        reading = f.delivery_cli("qa", self.token, "read-standards")
+        reading = f.delivery_cli(self.qa["task_id"], self.token, "read-standards")
         decisions = {
             "audit_result": "FAIL" if fail else "PASS",
             "verification_runs": [self.runs[key] for key in self.pack["qa_checkpoint"]["writer_ids"]],
@@ -102,7 +107,7 @@ class BatchReviewTest(unittest.TestCase):
             decisions["review_details"]["findings"] = [{"severity": "P1", "blocking": True,
                 "owner_role": "xy-backend", "detail": "returns a stale result",
                 "evidence_refs": ["file:src/one:1"], "next_step": "refresh this Writer output"}]
-        formal = f.delivery_cli("qa", self.token, "compose", "--input", f.write("decisions.json", decisions)["path"])
+        formal = f.delivery_cli(self.qa["task_id"], self.token, "compose", "--input", f.write("decisions.json", decisions)["path"])
         handoff = f.write(name + ".json", formal)
         if f.host == "claude":
             return {"handoff": handoff}
@@ -124,31 +129,33 @@ class BatchReviewTest(unittest.TestCase):
         f.update({"replan": {"request_id": f.request, "source": "approved independent addition", "add_writers": [added]}})
         task_pool.register(f.root, f.pm, str(f.original), f.sha, None)
 
-    def second_writer(self):
+    def second_writer(self, key="two"):
         f = self.f
-        f.target = {**f.target, "task_id": "two"}
+        f.target = {**f.target, "task_id": key}
         claim = task_pool.operate(f.root, f.pm, "claim", fixture.CAPACITY, target=f.target, expected=f.sha)
-        f.agent, f.child = "/root/two", str(uuid4())
+        f.agent, f.child = "/root/" + key, str(uuid4())
         task_pool.bind(f.root, f.pm, claim, {"host": f.host, "agent_id": f.agent})
         token, delivery = f.read_delivery(f.target, f.agent)
-        (f.root / "src/two").write_text("second result")
-        git(f.root, "add", "src/two")
-        git(f.root, "commit", "-m", "second Writer")
-        receipt = f.delivery_cli("two", token, "run-verification", "--check-command", "test -s src/two",
-                                 "--changed-path", "src/two")["writer_verification"]
+        path = "src/" + key
+        (f.root / path).write_text(key + " result")
+        git(f.root, "add", path)
+        git(f.root, "commit", "-m", key + " Writer")
+        receipt = f.delivery_cli(key, token, "run-verification", "--check-command", "test -s " + path,
+                                 "--changed-path", path)["writer_verification"]
         receipt["self_review"] = self_check(delivery["task_pack"], receipt)
-        self.runs["two"] = receipt["checks"][0]["run_evidence"]
-        f.verification = f.write("second-verification.json", receipt)
-        f.scope = f.write("final-scope.json", {"repositories": [scope(f.root, self.base, head(f.root))]})
+        self.runs[key] = receipt["checks"][0]["run_evidence"]
+        f.verification = f.write(key + "-verification.json", receipt)
+        f.scope = f.write(key + "-full-scope.json", {"repositories": [scope(f.root, self.base, head(f.root))]})
         return f.advance(codex_rollout=f.rollout())
 
     def resume(self):
         f = self.f
+        key = self.qa["task_id"]
         f.agent, f.child = self.reviewer, self.thread
-        f.update({"tasks": {"qa": {"set": {"state": "RUNNING"}}}})
-        refreshed = task_delivery.refresh(f.root, f.pm, f.agent, f.request, "qa", self.token, installed=None)
+        f.update({"tasks": {key: {"set": {"state": "RUNNING"}}}})
+        refreshed = task_delivery.refresh(f.root, f.pm, f.agent, f.request, key, self.token, installed=None)
         self.token = refreshed["delivery_credential"]
-        self.pack = task_delivery.read_task(f.root, f.pm, f.agent, f.request, "qa", self.token,
+        self.pack = task_delivery.read_task(f.root, f.pm, f.agent, f.request, key, self.token,
                                             installed=None)["task_pack"]
 
     def test_pending_neighbor_and_independent_append_preserve_the_frozen_batch(self):
@@ -157,11 +164,11 @@ class BatchReviewTest(unittest.TestCase):
         self.assertEqual("batch", self.pack["qa_checkpoint"]["kind"])
         before = f.sha
         self.append("added")
-        self.assertEqual(self.pack, cli.export_current_task_pack(f.load(), "qa", root=f.root, record_path=f.original))
+        self.assertEqual(self.pack, cli.export_current_task_pack(f.load(), self.qa["task_id"], root=f.root, record_path=f.original))
         proof = self.review("first")
         self.assertEqual("blocked", self.settle(proof, before)["status"])
         with self.assertRaisesRegex(TaskGraphError, "native QA settlement"):
-            f.update({"tasks": {"qa": {"accept_batch": proof}}})
+            f.update({"tasks": {self.qa["task_id"]: {"accept_batch": proof}}})
         result = self.settle(proof)
         self.assertEqual(("settled", "batch", "DECLARED"), (result["status"], result.get("stage"), result["state"]), result)
         self.assertEqual("replayed", self.settle(proof)["status"])
@@ -184,25 +191,36 @@ class BatchReviewTest(unittest.TestCase):
         earlier = head(f.root)
         pending = self.second_writer()
         self.assertEqual("qa_batch_in_review", pending["qa"]["reason"], pending)
+        self.assertEqual("provide_exact_batch_scope", pending["qa"]["next_action"])
+        self.assertEqual(["two"], self.checkpoint()["batch_candidates"][0]["writer_ids"])
         self.assertEqual(self.pack, cli.export_current_task_pack(f.load(), "qa", root=f.root, record_path=f.original))
-        result = self.settle(proof)
-        self.assertEqual("batch", result.get("stage"), result)
         second = f.write("two-scope.json", {"batch_writer_ids": ["two"],
                          "scope_ref": {"repositories": [scope(f.root, earlier, head(f.root))]}})
-        ready = f.advance(scope=second)
-        self.assertEqual("continue_original_reviewer", ready["qa"]["next_action"], ready)
-        self.resume()
+        ready = f.advance(scope=second, capacity=fixture.CAPACITY)
+        self.assertEqual("claim_reviewer", ready["qa"]["next_action"], ready)
+        parent = self.qa, self.reviewer, self.thread, self.token
+        self.reviewer, self.thread = "/root/second-review", str(uuid4())
+        self.bind_reviewer(ready)
         self.assertEqual({"kind": "batch", "writer_ids": ["two"]}, self.pack["qa_checkpoint"])
         self.assertEqual("blocked", self.settle(proof)["status"])
+        # 旧综合包已转为首批。后加入的第二组仍在运行，不能阻止首批原件结算。
+        current = self.qa, self.reviewer, self.thread, self.token
+        self.qa, self.reviewer, self.thread, self.token = parent
+        result = self.settle(proof)
+        self.assertEqual("batch", result.get("stage"), result)
+        self.assertFalse(result["active"])
+        self.qa, self.reviewer, self.thread, self.token = current
         proof = self.review("two")
         result = self.settle(proof)
         self.assertEqual("batch", result.get("stage"), result)
         self.assertEqual("batch_already_reviewed", f.advance(scope=second)["qa"]["reason"])
+        self.assertEqual(["passed", "passed"], [row["status"] for row in self.checkpoint()["batch_reviews"]])
         (f.root / "src/one").write_text("unexpected change")
         self.assertEqual(["recheck_required", "passed"], [row["status"] for row in self.checkpoint()["batch_reviews"]])
         self.assertEqual("waiting", f.advance()["qa"]["status"])
         (f.root / "src/one").write_text("verified API")
         self.assertEqual("continue_original_reviewer", f.advance()["qa"]["next_action"])
+        self.qa, self.reviewer, self.thread, self.token = parent
         self.resume()
         self.assertEqual({"kind": "request", "writer_ids": ["api", "two"]}, self.pack["qa_checkpoint"])
         self.assertEqual("blocked", self.settle(proof)["status"])
@@ -218,6 +236,17 @@ class BatchReviewTest(unittest.TestCase):
     def test_only_reviewed_writer_can_be_returned_for_rework(self):
         self.start()
         result = self.settle(self.review("failed", fail=True))
+        self.repair_api(result)
+        f = self.f
+        f.scope = f.write("revised-scope.json", {"batch_writer_ids": ["api"],
+                          "scope_ref": {"repositories": [scope(f.root, self.base, head(f.root))]}})
+        ready = f.advance(codex_rollout=f.rollout())
+        self.assertEqual("continue_original_reviewer", ready["qa"]["next_action"], ready)
+        self.resume()
+        rereview = self.settle(self.review("corrected"))
+        self.assertEqual(("batch", "DECLARED"), (rereview.get("stage"), rereview["state"]), rereview)
+
+    def repair_api(self, result):
         self.assertEqual("FAILED", result["state"], result)
         patch = result["rework"][0]
         self.assertEqual("api", patch["task_id"])
@@ -226,6 +255,7 @@ class BatchReviewTest(unittest.TestCase):
         self.assertEqual(1, tasks[0]["task_revision"])
         self.assertNotIn("task_revision", tasks[1])
         f = self.f
+        f.target = {**f.target, "task_id": "api"}
         f.agent, f.child = self.writer
         f.update({"tasks": {"api": {"set": {"state": "RUNNING"}}}})
         token = task_delivery.refresh(f.root, f.pm, f.agent, f.request, "api", self.writer_token,
@@ -240,13 +270,6 @@ class BatchReviewTest(unittest.TestCase):
         verification["self_review"] = self_check(delivered["task_pack"], verification)
         self.runs["api"] = verification["checks"][0]["run_evidence"]
         f.verification = f.write("revised.json", verification)
-        f.scope = f.write("revised-scope.json", {"batch_writer_ids": ["api"],
-                          "scope_ref": {"repositories": [scope(f.root, self.base, head(f.root))]}})
-        ready = f.advance(codex_rollout=f.rollout())
-        self.assertEqual("continue_original_reviewer", ready["qa"]["next_action"], ready)
-        self.resume()
-        rereview = self.settle(self.review("corrected"))
-        self.assertEqual(("batch", "DECLARED"), (rereview.get("stage"), rereview["state"]), rereview)
 
     def test_selection_requires_transitive_writer_dependencies(self):
         graph, _ = fixture.writer_graph(self.f.root, second=True)

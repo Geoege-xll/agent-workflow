@@ -9,7 +9,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from tests.harness.task_graph.test_scheduler_boundaries import v2_task
+
+
+def setUpModule():
+    # 该模块直接测试工作树源码。外层验证器的实体包不能充当源码插件根；
+    # 仅在此组夹具内隔离外层定位，结束后由 unittest 恢复原环境。
+    unittest.enterModuleContext(patch.dict(os.environ))
+    os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
 
 
 def qa_task_pack(host: str = "codex") -> dict:

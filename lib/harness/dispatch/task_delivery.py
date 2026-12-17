@@ -1,14 +1,17 @@
 """按原领取和当前绑定交付一次完整任务包，供原验收流程复核同一份字节。"""
 
+from contextlib import contextmanager
 import hmac
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import subprocess
+import time
 
-from lib.harness.dispatch import admission_cli as dispatch, managed_delivery, pool_storage, task_pool
+from lib.harness.dispatch import admission_cli as dispatch, managed_delivery, pool_index, pool_storage, task_pool
 from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.settlement.closeout import closeout_host, evidence_path
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions
@@ -26,6 +29,9 @@ ERRORS = (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.S
 # 只有核实原实例、目标和当前版本后才允许返回 issued/read。其余入口只说明本次操作
 # 有无写入，不能根据错误推断别人的任务、领取、私有文件或签收情况。
 _RECOVERY = {
+    "pm_pool_busy": ("pool_lock", "unchanged", "recheck_original_bound_delivery",
+                     "本次未取得 PM 池锁。请等并发操作结束，由原 PM 用 resume-view 核实当前修订和签收状态。"
+                     "仅 issued 可由原实例重试签收，read 只恢复已签收包。核查原验证证据，勿自动重跑或重复提交。"),
     "credential_missing": ("credential", "unchanged", "use_private_stdin",
                            "请原实例通过私有 stdin 提交当前交付凭据，勿写入参数或日志。"),
     "credential_unverified": ("credential", "unchanged", "recheck_original_bound_delivery",
@@ -48,12 +54,15 @@ _RECOVERY = {
                          "请原 PM 核对修订并用 task-refresh 换发，原实例签收新版本后再验证。"),
     "execution_not_resumed": ("admission", "unchanged", "resume_execution",
                               "请原 PM 核查执行名额并用 resume-execution 重新准入原实例，再继续交付或验证。"),
-    "already_read": ("acceptance", "read", "use_accepted_delivery",
-                     "保留已签收记录，原实例按已取得的版本验证。若输出丢失，请原 PM 核查，勿重复签收。"),
+    "already_read": ("acceptance", "read", "recover_accepted_task",
+                     "若输出丢失，Codex 原 PM 用 task-refresh --recover-read 交回原实例；Claude 原实例用 "
+                     "task-read --recover-read 指定请求、任务、实例及原私有输入。勿重复签收。"),
     "not_read": ("acceptance", "issued", "read_bound_task",
                  "请原 PM 确认交付仍为 issued，由原实例签收当前版本后再验证。"),
+    "acceptance_not_committed": ("acceptance", "issued", "retry_bound_delivery",
+                                "回读确认未签收。请核查池写入权限，遵守宿主审批后由原实例重试原签收命令。"),
     "acceptance_unknown": ("acceptance", "unknown", "recheck_original_bound_delivery",
-                           "请原 PM 用 resume-view 核实签收结果，保留 read，仅在确认 issued 时由原实例重试。"),
+                           "请原 PM 用 resume-view 核实签收。read 仅可只读恢复，确认 issued 后方可由原实例重试。"),
     "invalid_verification": ("verification", "unchanged", "check_verification_command",
                              "请核对验证入口，仅使用 read-standards、run-verification、check-verification 或 compose。"),
 }
@@ -65,7 +74,8 @@ class DeliveryError(TaskGraphError):
     def __init__(self, reason):
         self.reason = reason
         self.stage, self.retained_state, self.next_action, self.recovery = _RECOVERY[reason]
-        super().__init__(f"{DENIED} [{reason}]")
+        message = "PM task pool is busy" if reason == "pm_pool_busy" else DENIED
+        super().__init__(f"{message} [{reason}]")
 
     def diagnostic(self):
         return {"status": "blocked", "error": str(self), "reason": self.reason, "stage": self.stage,
@@ -107,6 +117,11 @@ def _read(index, ref, credential=None, *, first=False):
     dispatch._object(grant, fields, "delivery receipt")
     if not isinstance(grant["facts"], dict):
         raise TaskGraphError(DENIED)
+    # 目录也是本次签发事实，和原包、线程、修订一起受签发证明保护。复制整份
+    # 私有授权也不能换一个数据根继续签收、恢复或提交验证。源码演练没有实体包。
+    if managed or grant["facts"]["identity"]["source"]["source_sha256"]:
+        if grant["facts"].get("plugin_data") != str(pool_storage.state_home().parent):
+            raise TaskGraphError(DENIED)
     digest = dispatch._sha(grant["commitment"])
     if managed:
         # 私有首签是签发权威。不可改由调用者提供任意 stdin，也不可把受管回执
@@ -250,7 +265,7 @@ def _project(root, pm_id, index, data, target, ref, installed, *, observed_run=N
                 pack = verification_evidence._sourced_light_pack(root, entries, snap, task)
             else:
                 if not cli._execute("qa-ready", {**snap.source, "request_id": target["request_id"]},
-                                    root=root, record_path=original)["qa_ready"]:
+                                    root=root, record_path=original, reviewer_id=task_id)["qa_ready"]:
                     raise TaskGraphError(DENIED)
                 pack = standalone
         except ERRORS:
@@ -316,11 +331,15 @@ def _issue(root, pm_id, index, data, target, ref, installed, thread, previous, *
     # 同版刷新不是新签发。先查原件，避免在发现输入漂移前写入新副本或自动补回丢失的包。
     if previous and previous["facts"]["revision"] == revision:
         complete, formal = _retained_packs(root, identity, pack, standalone, previous["facts"])
+        if installed in {"codex", "claude"} and previous["accepted"] is not None:
+            raise DeliveryError("already_read")
     else:
         complete = _pack_ref(root, identity, pack, retain=True)
         formal = complete if standalone == pack else _pack_ref(root, identity, standalone, retain=True)
     facts = {"identity": identity, "thread": thread, "complete": complete, "formal": formal,
              "revision": revision}
+    if installed in {"codex", "claude"}:
+        facts["plugin_data"] = str(pool_storage.state_home().parent)
     if pack["task"].get("task_type") == "writer":
         from lib.harness.qa import writer_outcome
 
@@ -334,7 +353,7 @@ def _issue(root, pm_id, index, data, target, ref, installed, thread, previous, *
             if previous_facts["revision"] == facts["revision"]:
                 # 预检失败、发送中断或首签回执丢失时重取同一条命令，不重复签发。
                 # 已签收后即使 stdout 丢失也不回退，必须保留 read 事实和原占用。
-                if previous["accepted"] or previous_facts != {**facts, "sequence": previous_facts["sequence"]}:
+                if previous_facts != {**facts, "sequence": previous_facts["sequence"]}:
                     raise TaskGraphError(DENIED)
                 return managed_delivery.command(pm_id, previous)
             credential = managed_delivery.issuer(marker, previous)
@@ -381,7 +400,7 @@ def issue_bound(root, pm_id, result, *, installed):
             if not thread or thread == owner:
                 raise TaskGraphError(DENIED)
         ref = result["agent_ref"]
-        with task_pool._index(root, pm_id, create=False) as (index, data):
+        with pool_index.delivery_index(root, pm_id, shared=False) as (index, data):
             marker = _file(index, ref).with_suffix(".issued")
             pending = managed_delivery.preparing(marker) if installed == "codex" else None
             previous = _read(index, ref) if pending is None else None
@@ -397,6 +416,11 @@ def issue_bound(root, pm_id, result, *, installed):
             extra = _issue(root, pm_id, index, data, result["target"], ref, installed, thread, previous,
                            observed_run=observed, preparation=pending)
         return {**result, **extra}
+    except pool_index.PMIndexBusy:
+        # 绑定已完成，取锁失败不能覆盖原 bound 回执，亦不能显示为签发成功。
+        detail = DeliveryError("pm_pool_busy").diagnostic()
+        return {**result, "delivery_status": "blocked", "retained_state": "bound",
+                **{field: detail[field] for field in ("reason", "stage", "next_action", "recovery")}}
     except ERRORS:
         # 此处绑定已经提交。失败时保持占用，不允许重派或把凭据写进通用诊断。
         return {**result, "delivery_status": "blocked", "next_action": "recheck_original_bound_delivery"}
@@ -422,22 +446,32 @@ def _require_resumed(index, target, ref, installed):
             raise DeliveryError("execution_not_resumed") from None
 
 
-def refresh(root, pm_id, agent_id, request_id, task_id, credential, *, installed):
-    """同一领取下重新交付，旧凭据原子失效。不得仅凭可见 ID 取得修订内容。"""
+def refresh(root, pm_id, agent_id, request_id, task_id, credential, *, installed, recover_read=False):
+    """原 PM 换发修订，或只读恢复已签收的 Codex 命令。可见 ID 不能授权恢复。"""
     try:
         host, owner = closeout_host(pm_id, installed)
         ref = validate_reference({"host": host, "agent_id": agent_id})
         _pm_authority(installed, owner, credential)
-        with task_pool._index(root, pm_id, create=False) as (index, data):
+        with pool_index.delivery_index(root, pm_id, shared=recover_read) as (index, data):
             previous = _read(index, ref, credential)
             target = previous["facts"]["identity"]["target"]
             if (request_id, task_id) != (target["request_id"], target["task_id"]):
                 raise TaskGraphError(DENIED)
             _require_resumed(index, target, ref, installed)
+            if recover_read:
+                if installed != "codex" or "authorization" not in previous:
+                    raise TaskGraphError(DENIED)
+                _verified(root, pm_id, index, data, target, ref, installed, previous)
+                if previous["accepted"] is None:
+                    raise DeliveryError("not_read")
+                return {"status": "bound", "agent_ref": ref, "target": target,
+                        **managed_delivery.command(pm_id, previous, recover_read=True)}
             issued = _issue(root, pm_id, index, data, target, ref, installed, previous["facts"]["thread"], previous)
             if installed == "codex":
                 issued.update(agent_ref=ref, target=target)
             return {"status": "bound", **issued}
+    except pool_index.PMIndexBusy:
+        raise DeliveryError("pm_pool_busy") from None
     except DeliveryError:
         raise
     except ERRORS:
@@ -450,7 +484,7 @@ def acknowledge(root, pm_id, agent_id, request_id, task_id, credential, revision
         host, owner = closeout_host(pm_id, installed)
         ref = validate_reference({"host": host, "agent_id": agent_id})
         _pm_authority(installed, owner, credential)
-        with task_pool._index(root, pm_id, create=False) as (index, data):
+        with pool_index.delivery_index(root, pm_id, shared=False) as (index, data):
             grant = _read(index, ref, credential)
             target = grant["facts"]["identity"]["target"]
             if (request_id, task_id) != (target["request_id"], target["task_id"]):
@@ -466,6 +500,8 @@ def acknowledge(root, pm_id, agent_id, request_id, task_id, credential, revision
             if records.digest(records.read_record(original, root=root)) != update["sha256"]:
                 raise TaskGraphError(DENIED)
             return {"status": "acknowledged", "revision": revision, "record_sha256": update["sha256"]}
+    except pool_index.PMIndexBusy:
+        raise DeliveryError("pm_pool_busy") from None
     except ERRORS:
         raise TaskGraphError(DENIED) from None
 
@@ -504,8 +540,87 @@ def accepted_pack(root, pm_id, index, data, target, task, installed):
         raise TaskGraphError(DENIED) from None
 
 
+def _commit_acceptance(index, ref, grant, credential):
+    """持锁只写一次。以完整私有回执区分未提交、已提交及无法确认三种结果。"""
+    path = _file(index, ref)
+    if "authorization" in grant:
+        credential_key = managed_delivery.issuer(path.with_suffix(".issued"), grant)
+        accepted = managed_delivery.seal({"facts": grant["facts"], "commitment": grant["commitment"],
+                                          "accepted": _proof(credential_key, grant["facts"])}, credential_key)
+    else:
+        accepted = {**grant, "accepted": _proof(credential, grant["facts"])}
+    try:
+        task_pool._save(path, accepted)
+    except ERRORS:
+        # replace 后同步失败也可能已经提交。必须复核整份授权并补同步，不能覆盖不同回执。
+        observed = _read(index, ref, credential)
+        if observed == grant:
+            raise DeliveryError("acceptance_not_committed") from None
+        if observed != accepted:
+            raise DeliveryError("acceptance_unknown") from None
+        pool_storage.sync_directory(path.parent)
+    if _read(index, ref, credential) != accepted:
+        raise DeliveryError("acceptance_unknown")
+
+
+@contextmanager
+def _locked_grant(root, pm_id, ref, credential, *, managed, read_only):
+    # 验证和 Claude 显式恢复只读。Codex 初签与恢复共用命令格式，先在共享锁内
+    # 查原回执；只有未签收才可能写。释放共享锁后按同一截止时间取排他锁，
+    # 重新读取登记和授权，绝不升级锁或沿用旧快照。完整任务核验只执行一次。
+    deadline = time.monotonic() + pool_index.DELIVERY_LOCK_SECONDS
+    modes = (True, False) if managed and not read_only else (read_only,)
+    for shared in modes:
+        with pool_index.delivery_index(root, pm_id, shared=shared, deadline=deadline) as (index, data):
+            grant = _read(index, ref, credential)
+            if shared and not read_only and grant is not None and grant["accepted"] is None:
+                continue
+            yield index, data, grant
+            return
+
+
+def _qa_guidance(root, pm_id, facts, task, installed):
+    """只投影本次签收已核实的公开定位字段。命令仍须逐次通过原实例和原包校验。"""
+    identity = facts["identity"]
+    package = Path(identity["source"]["source_root"])
+    prefix = ["bash", str(package / "lib/python_runtime.sh"), "-B", "-X", "utf8"]
+    helper = "lib/delivery/qa_handoff_cli.py"
+    if installed in {"codex", "claude"}:
+        prefix.extend([str(package / "plugins/source_pack.py"), "--worker-data", facts["plugin_data"],
+                       "helper", "--project", str(root), helper])
+    else:
+        prefix.append(str(package / helper))
+    binding = ["--pm-id", pm_id, "--agent-id", identity["agent_ref"]["agent_id"],
+               "--request-id", task["request_id"], "--task-id", task["id"]]
+
+    def command(action, *options):
+        return shlex.join([*prefix, action, *binding, *options])
+
+    # 只建议同一请求临时区中的文件名，不创建文件或授予写权限。Light 使用独立正式包
+    # 的摘要；判定省略 task_pack_sha256 时，compose 会从已签收的正式原件补齐。
+    formal = facts["formal"]
+    decisions = Path(formal["path"]).with_name(f"qa-decisions-{formal['sha256']}.json")
+    return {
+        "transport": ("Same Codex instance, no stdin." if installed == "codex" else
+                      "Same instance, original credential on private stdin only for every command."),
+        "read_standards": command("read-standards"),
+        "check_writer": command("check-verification", "--writer-evidence", "--summary"),
+        "reuse": "Omit --summary for commands and log references. For matched, review coverage, exits, logs, "
+                 "environment and implicit dependencies. Reuse valid evidence without rerunning. Decide independently.",
+        "supplement": ("Only for a gap or mandatory check, use the same binding with run-verification "
+                       "--check-command and one exact read-only task.verification_commands entry. No Writer flags."
+                       if task.get("verification_commands") else
+                       "No QA commands registered. Do not use run-verification. Return gaps to PM."),
+        "decision_format": "platforms/shared/skills/xy-qa-review/references/inputs.md#bound-reviewer-decisions",
+        "decision_file": str(decisions),
+        "compose": command("compose", "--input", str(decisions)),
+        "handoff": "Use only authorized handoff locations. Keep original stdout and SHA-256 on exit 0. "
+                   "Read audit_result. FAIL requires a blocking finding. Return rejection diagnostics to PM.",
+    }
+
+
 def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, installed, role=None,
-              verification=None, delivery_sha256=None):
+              verification=None, delivery_sha256=None, recover_read=False):
     """签收一次完整任务，验证仅复用原实例已签收的同版引用。失败抛出 DeliveryError。"""
     managed = installed == "codex"
     if verification is not None and verification not in ("compose", "run-verification", "check-verification", "read-standards"):
@@ -518,13 +633,15 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
     # 凭据或线程未核实时，不区分不存在、无权限以及损坏的私有记录。
     reason = "instance_unverified" if managed else "credential_unverified"
     try:
+        if recover_read and (installed != "claude" or not request_id or not task_id or verification is not None):
+            raise DeliveryError(reason)
         root = dispatch._project_directory(str(root))
         host, _ = closeout_host(pm_id, installed)
         ref = validate_reference({"host": host, "agent_id": agent_id})
         if (request_id is None) != (task_id is None):
             raise DeliveryError(reason)
-        with task_pool._index(root, pm_id, create=False) as (index, data):
-            grant = _read(index, ref, credential)
+        with _locked_grant(root, pm_id, ref, credential, managed=managed,
+                           read_only=verification is not None or recover_read) as (index, data, grant):
             if grant is None:
                 raise DeliveryError(reason)
             facts = grant["facts"]
@@ -536,7 +653,10 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
                     or managed and (not facts["thread"] or os.environ.get("CODEX_THREAD_ID") != facts["thread"])):
                 raise DeliveryError(reason)
             if managed and verification is None and delivery_sha256 != grant["commitment"]:
-                raise DeliveryError("delivery_mismatch")
+                # 原 PM 只给原子线程签收回执的域分离摘要。普通命令重放仍拒绝。
+                if grant["accepted"] is None or delivery_sha256 != managed_delivery.recovery_digest(grant):
+                    raise DeliveryError("delivery_mismatch")
+                recover_read = True
             # 源码演练保留原有统一拒绝边界。实体包已核对绑定后才区分原件和修订错误。
             if installed is not None:
                 reason = "delivery_unavailable"
@@ -546,31 +666,25 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
                 if grant["accepted"] is None:
                     raise DeliveryError("not_read")
                 return Path(target["record"]), facts["formal" if verification == "compose" else "complete"]
-            if grant["accepted"] is not None:
-                raise DeliveryError("already_read")
-            if managed:
-                key = managed_delivery.issuer(_file(index, ref).with_suffix(".issued"), grant)
-                accepted = managed_delivery.seal({"facts": facts, "commitment": grant["commitment"],
-                                                    "accepted": _proof(key, facts)}, key)
+            guidance = {}
+            if identity["role"] == "xy-qa" and pack["task"]["task_type"] == "qa":
+                guidance["qa_guidance"] = _qa_guidance(root, pm_id, facts, pack["task"], installed)
+            if recover_read:
+                if grant["accepted"] is None:
+                    raise DeliveryError("not_read")
             else:
-                accepted = {**grant, "accepted": _proof(credential, facts)}
-            # 只在本次持锁调用中恢复已提交的签收。绝不重放命令、换发或重写领取。
-            reason = "acceptance_unknown"
-            path = _file(index, ref)
-            try:
-                task_pool._save(path, accepted)
-            except OSError:
-                # replace 之后目录同步可能失败。先核对完整授权、原版本和签收证明，
-                # 再补一次目录同步。同步或最终回读失败仍保留未知状态。
-                if _read(index, ref, credential) != accepted:
-                    raise TaskGraphError(DENIED)
-                pool_storage.sync_directory(path.parent)
-            if _read(index, ref, credential) != accepted:
-                raise TaskGraphError(DENIED)
-            return {"status": "verified", "agent_ref": ref, "role": identity["role"], **identity["source"],
+                if grant["accepted"] is not None:
+                    raise DeliveryError("already_read")
+                reason = "acceptance_unknown"
+                _commit_acceptance(index, ref, grant, credential)
+            return {"status": "verified", "agent_ref": ref, "role": identity["role"], **identity["source"], **guidance,
+                    **({"plugin_data": facts["plugin_data"]} if installed in {"codex", "claude"} else {}),
+                    **({"recovered": True} if recover_read else {}),
                     "task_pack": pack, "pack_sha256": facts["complete"]["sha256"],
                     "settlement_pack_sha256": facts["formal"]["sha256"],
                     "request_id": target["request_id"], "task_id": target["task_id"]}
+    except pool_index.PMIndexBusy:
+        raise DeliveryError("pm_pool_busy") from None
     except DeliveryError:
         raise
     except ERRORS:

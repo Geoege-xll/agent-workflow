@@ -984,7 +984,7 @@ def verify_release(record: Path, request_id: str, expected: dict, *, root: Path)
     if not isinstance(graph.get("tasks"), list) or any(not isinstance(task, dict) for task in graph["tasks"]):
         raise QAHandoffError("invalid_release_graph")
     reviewers = [task for task in graph["tasks"]
-                 if task.get("request_id") == request_id and task.get("task_type") == "qa"]
+                 if task.get("request_id") == request_id and task.get("task_type") == "qa" and "qa_batch_parent" not in task]
     if len(reviewers) != 1:
         raise QAHandoffError("release_reviewer_not_unique")
     reviewer, = reviewers
@@ -1077,10 +1077,18 @@ def _writer_evidence(authority, summary):
                                       else _CHECK_ERRORS[row["reason"]][2])
             elif row["reuse"] == "review_required":
                 row["next_action"] = "review_undeclared_dependencies"
+            elif row["reuse"] == "matched":
+                row["next_action"] = "review_coverage_dependencies_and_log"
             if summary:
                 # 只裁剪展示。原验证和运行引用可直接定位完整检查、命令输入、环境与日志。
                 for key in ("command", "expected", "inputs", "output"):
                     row.pop(key, None)
+    # 复用范围由 Reviewer 逐条判断，不把失效记录、Writer 交付或输出日志自动选入判定。
+    result["compose_input"] = (
+        "After review, put only verified writers[].checks[].evidence {path, sha256} in top-level "
+        "verification_runs. Use evidence.sha256 for review_details.acceptance[].run_sha256. "
+        "For gaps follow qa_guidance.supplement."
+    )
     return result
 
 
@@ -1108,7 +1116,17 @@ def _run_verification(args, authority, task, pack_ref):
     if args.task_id is not None:
         # 临时目录可被宿主清空。只重建本次日志目录；已接受的原包始终由持久槽提供。
         scratch_workspace(Path.cwd(), args.request_id)
-    result = verification_evidence.run(*authority, args.check_command, args.timeout, artifacts=args.artifact)
+    try:
+        result = verification_evidence.run(*authority, args.check_command, args.timeout, artifacts=args.artifact)
+    except verification_evidence.VerificationCaptureBusy:
+        # 命令已经执行，忙在执行后的复核或封存。不能沿用尚未开始时的恢复提示，
+        # 也不回显底层异常、命令或未经复核的私有日志位置。
+        blocked = _VerificationBlocked(
+            "verification_capture_busy", "verification executed but capture is unconfirmed", "capture",
+            "inspect_verification_evidence", "验证命令已执行，锁忙导致证据无法确认。请保留原日志，由原 PM 核查"
+            "执行结果和 evidence-view，勿自动重跑或重复提交。")
+        blocked.diagnostic["retained_state"] = "unknown"
+        raise blocked from None
     if result["review"] is not None:
         # 已采集的退出码和日志仍可用于定位；变更中的范围不能签发一份成功交付。
         result.update(status="stale", review="verification scope or authority changed",
@@ -1190,9 +1208,10 @@ def main() -> int:
         parser.error("extract requires --host and --input")
     if args.command != "extract" and args.host is not None:
         parser.error("--host is supported only for extract")
-    from lib.harness.dispatch import task_delivery
+    from lib.harness.dispatch import pool_index, task_delivery
     from lib.harness.qa.verification_inputs import VerificationCheckError
 
+    task = {}
     try:
         from lib.hosts.factory import packaged_host
 
@@ -1334,6 +1353,10 @@ def main() -> int:
                               separators=(",", ":") if args.command == "compose" else None)
         if args.command == "compose" and len(response.encode("utf-8")) + 1 > MAX_HANDOFF_BYTES:
             raise QAHandoffError("分组展开后的 QA 回执超过 4 MiB")
+    except pool_index.PMIndexBusy:
+        # 验证在签收引用之外还要复核实际授权；执行后的锁忙已由执行器单独区分。
+        print(json.dumps(task_delivery.DeliveryError("pm_pool_busy").diagnostic(), ensure_ascii=False), file=sys.stderr)
+        return 2
     except task_delivery.DeliveryError as exc:
         print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
         return 2
@@ -1348,8 +1371,13 @@ def main() -> int:
             error = _VerificationBlocked(reason, *_CHECK_ERRORS[reason]).diagnostic
         elif args.command == "run-verification":
             if isinstance(exc, QAHandoffError):
+                # 只在原任务已确认后提供分角色指引。保留原始拒绝原因，不回显命令或凭据。
+                recovery = ("Review with check-verification --writer-evidence --summary first. Use only "
+                            "registered QA commands without --changed-path, --outcome or --reason. "
+                            "Return gaps to PM." if task.get("task_type") == "qa" else
+                            "核对已签收任务的交付类型、文件和必填参数。")
                 issue = _verification_issue("verification_input_invalid", "check_verification_arguments",
-                                            "核对已签收任务的交付类型、文件和必填参数。", stage="selection")
+                                            recovery, stage="selection")
                 error = {"error": "check the bound task and verification arguments"}
             else:
                 # 底层文件、Git 或启动错误可能带入用户数据。仅回传固定排查入口。

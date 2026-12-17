@@ -18,6 +18,8 @@ from lib.harness.task_graph import records
 from lib.harness.dispatch.pool_storage import (
     node_identity, read_private_bytes, save_json, state_directory, state_home, store_bytes, sync_directory,
 )
+from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
+from lib.hosts.factory import packaged_host
 from lib.hosts.handoff import SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base, project_scratch_name
 from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import open_file
@@ -324,8 +326,13 @@ def original_locator(path: Path, *, root: Path | None = None) -> Path:
     return Path(resolved[1]["source"]) if resolved is not None else path
 
 
-def preserve_original(root: Path, path: Path, expected: str, *, initial: bytes | None = None) -> None:
-    """持协作锁安装唯一权威。新共享方案标记没有旧文件，其他输入必须匹配实际旧 SHA。"""
+def preserve_original(root: Path, path: Path, expected: str, *, initial: bytes | None = None,
+                      lock_deadline: float | None = None) -> None:
+    """持协作锁安装唯一权威。新共享方案标记没有旧文件，其他输入必须匹配实际旧 SHA。
+
+    lock_deadline 是单调时钟的绝对截止时间，仅限制等待桶锁，超时抛出 DirectoryLockBusy。
+    默认阻塞等待，取得锁后始终完成原件校验和发布流程。
+    """
     physical = _physical_scratch_name(path)
     groups = _original_groups(physical, owner=root)
     if not groups:
@@ -333,7 +340,7 @@ def preserve_original(root: Path, path: Path, expected: str, *, initial: bytes |
     target = _original_slot(groups[0].bucket(), path)
     # 发布新槽时按重名候选目录串行化。来自两份任务的证据别名也复用同一份原件。
     with (state_directory(target.parent, create=True) as directory,
-          directory_lock(target.parent, "durable-original", blocking=True)):
+          directory_lock(target.parent, "durable-original", blocking=True, deadline=lock_deadline)):
         stored = record_storage(path, root=root)
         if stored != path:
             if _file_sha256(stored) != expected:
@@ -349,8 +356,11 @@ def preserve_original(root: Path, path: Path, expected: str, *, initial: bytes |
             if source_info.st_uid != os.getuid() or parent_info.st_uid != os.getuid() or parent_info.st_mode & 0o022:
                 raise TaskGraphError(f"original identity or owner changed before durable recovery: {path}")
             source_parent = node_identity(path.parent)
-        with state_directory(state_home() / "staging", create=True):
-            with tempfile.TemporaryDirectory(prefix="original-", dir=state_home() / "staging") as stage:
+        # 请求桶内只允许已发布的 64 位槽。项目桶位于扫描范围外，且保证临时原件
+        # 与目标同一项目授权范围，发布时仍使用上面锁定的请求目录描述符。
+        staging = target.parent.parent
+        with state_directory(staging, create=False):
+            with tempfile.TemporaryDirectory(prefix="original-", dir=staging) as stage:
                 staged = Path(stage)
                 record = staged / "record"
                 if source_node is None:
@@ -473,8 +483,17 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
         dispatch._query(payload, root, "ready", record_path=file)
     else:
         dispatch._query(payload, root, "validate")
+    host = packaged_host()
     members, roots = {}, {}
     for task in tasks:
+        # 显式原件可能仍挂在另一端执行。分池后不能查对端账本，在首次建槽前从
+        # 已按 CAS 核验的原件检查领取与绑定。未绑定的领取和正在审查的 QA 也占用，
+        # 已结束的历史记录则仍可按原合同核验，不能据此推断当前执行归属。
+        if host in NATIVE_CREATION_HOSTS and active(task) and (
+                "antigravity_claim" in task or task.get("native_creation_host", host) != host
+                or "agent_ref" in task and task["agent_ref"]["host"] != host):
+            raise TaskGraphError("active task belongs to another native host; "
+                                 "registration requires the PM identity of the current native host and its own task")
         if (task["role"] == "default" and task.get("native_creation_host") != "codex"
                 and (task["state"] in ("RUNNING", "STOP_REQUESTED") or "agent_ref" in task)):
             raise TaskGraphError("active or bound Codex default requires its verified Codex claim")
@@ -484,6 +503,7 @@ def snapshot(root: Path, path: str, expected: str | None = None, *, validate_rea
             "request": task["request_id"], "role": task["role"], "alias": task["agent_alias"],
             "module": task["module"], "type": task["task_type"], "level": task["workflow_level"],
             "root": str(execution), "node": node_identity(execution),
+            **({"qa_batch_parent": task["qa_batch_parent"]} if "qa_batch_parent" in task else {}),
         }
     binding = {"parent_node": (_original_binding(file, root=root)[1]["source_parent"]
                                if stored != file else node_identity(file.parent)),

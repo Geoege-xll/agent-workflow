@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 import time
 
@@ -25,6 +24,7 @@ if __name__ == "__main__":
 
 from lib.harness.task_graph import records
 from lib.harness.dispatch import task_pool
+from lib.harness.dispatch.harness_cli import session_command
 from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.dispatch.admission_cli import _project_directory, _same_directory
 from lib.runtime.plugin_resources import PLUGIN_ENV
@@ -37,13 +37,9 @@ POOL_UNAVAILABLE = ("xy-workflow could not verify this Codex session’s registe
 
 
 def continuation(root: Path, pm_id: str, request_id: str) -> dict:
-    pool_cli = [
-        "bash", str(ENTRY / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-        str(ENTRY / "plugins/source_pack.py"), "helper", "--project", str(root),
-        "lib/task_pool_cli.py",
-    ]
-    scope = ["--root", str(root), "--pm-id", pm_id]
-    reports = shlex.join([*pool_cli, "batch-reports", *scope, "--request-id", request_id])
+    # 提示可能在稍后执行。项目和原 PM 只作断言，不能覆盖执行时的实际目录和线程。
+    reports = session_command(ENTRY, "codex", pm_id, "--project", str(root), "--pm-id", pm_id,
+                              "batch-reports", "--request-id", request_id)
     return {
         "decision": "block",
         "reason": (

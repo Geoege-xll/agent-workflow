@@ -44,7 +44,8 @@ def _relevant(row):
     if row.get("type") == "response_item":
         return ("call_id" in item or item.get("type") in ("function_call", "function_call_output"))
     activity = item.get("item")
-    return row.get("type") == "event_msg" and isinstance(activity, dict) and activity.get("type") == "SubAgentActivity"
+    return row.get("type") == "event_msg" and isinstance(activity, dict) and activity.get("type") in (
+        "SubAgentActivity", "CollabAgentToolCall")
 
 
 def _read(path):

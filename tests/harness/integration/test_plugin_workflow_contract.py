@@ -403,8 +403,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         # Codex 先运行固定引导，绑定后从同一包的角色原文读取策略。
                         template = f"native-agent-templates/codex/{role}.toml"
                         bootstrap = tomllib.loads((root / template).read_text(encoding="utf-8"))["developer_instructions"]
-                        self.assertIn(f'ROLE = "{role}"', bootstrap)
-                        self.assertIn("roles/<role>.md", bootstrap)
+                        self.assertTrue(bootstrap.startswith(f"Codex managed role bootstrap v1: {role}\n"))
+                        self.assertIn(f"codex-worker --role {role} ", bootstrap)
+                        self.assertIn(f"roles/{role}.md", bootstrap)
                         projection = json.loads((root / "sources.json").read_bytes())["projections"][template]
                         self.assertEqual(f"roles/{role}.md", projection["source"])
                         original = (root / projection["source"]).read_bytes()
@@ -444,7 +445,11 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         native = (root / "agents" / (role + ".md")).read_bytes()
                         self.assertTrue(native.endswith(body))
                         header, native_body = builder.split_frontmatter(native)
-                        self.assertEqual(b"\n" + envelope + b"\n" + body, native_body)
+                        startup = builder.CLAUDE_WORKER_START if host == "claude" else b""
+                        self.assertEqual(b"\n" + startup + envelope + b"\n" + body, native_body)
+                        if host == "claude":
+                            self.assertTrue(native_body.lstrip().startswith(b"On a READY startup request"))
+                            self.assertIn(b"Use zero tools", startup)
                         self.assertEqual(adapter_source,
                                          metadata["projections"][f"agents/{role}.md"]["adapter"])
                         if host == "claude":

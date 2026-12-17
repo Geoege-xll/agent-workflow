@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 from uuid import RFC_4122, UUID
 
@@ -84,6 +83,8 @@ def package_identity() -> tuple[str, str]:
 
 
 def start_context(event: dict, project: Path, pm_id: str, name: str, version: str) -> str:
+    from lib.harness.dispatch.harness_cli import session_command
+
     facts = {
         "pm_id": pm_id, "project_root": str(project), "plugin_root": str(ENTRY),
         "runtime_version": (PLUGIN / "product/PLUGIN_VERSION").read_text().strip(),
@@ -99,11 +100,8 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
     if event["source"] in ("resume", "compact"):
         # 恢复只给出当前 PM 的只读入口。路径逐项引用，避免空格或 shell 元字符
         # 改变命令。由任务池核对真实阶段，Hook 不猜测任务、读取原件或执行结算。
-        observe = shlex.join([
-            "bash", str(ENTRY / "lib/python_runtime.sh"), "-B", "-X", "utf8",
-            str(ENTRY / "plugins/source_pack.py"), "helper", "--project", str(project),
-            "lib/task_pool_cli.py", "resume-view", "--root", str(project), "--pm-id", pm_id,
-        ])
+        observe = session_command(ENTRY, "claude", pm_id, "resume-view", "--display", "concise",
+                                  session_project=project)
         context += (
             " For registered work, recover once with this read-only command:\n"
             f"{observe}\n"
@@ -112,12 +110,24 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
             "Use only the relevant troubleshooting section on failure. Never search plugin code or private storage."
         )
     else:
+        inspect = session_command(ENTRY, "claude", pm_id, "permissions", session_project=project)
         context += (
+            " Inspect Harness storage for this PM with this read-only command:\n"
+            f"{inspect}\n"
             " For new work use the packaged project_context.py inspect helper. "
-            "Claim before native launch. Request only READY with zero tools. After durable binding, "
+            "Use prepare-agent to claim before native launch. Request only READY with zero tools. After durable binding, "
             "resume that same ID for task-read. Keep independent QA."
         )
-    return context
+    return context + (
+        " Keep the exact --session-data argument after read or write along with --pm-id. "
+        "For every other PM command put that --session-data argument immediately after source_pack.py. "
+        "After binding, give the same child the official data root (parent of sessions) for "
+        "source_pack.py --worker-data <root> helper --project <project> lib/task_pool_cli.py task-read. "
+        "Keep the credential on private stdin. That child reuses returned plugin_data with --worker-data "
+        "for bound qa_handoff_cli.py checks. Keep original PM, agent, request and task IDs. "
+        "Never substitute paths or set host variables. Only write prepare-permissions prepares "
+        "storage directories. Keep host approvals and never grant a general Bash prefix."
+    )
 
 
 def approval_context(event: dict, project: Path, pm_id: str) -> str | None:
@@ -146,7 +156,7 @@ def approval_context(event: dict, project: Path, pm_id: str) -> str | None:
         "scope and revision in this same PM session and physical project. "
         "For a matching first intake, preserve the result reference with the approved plan and record the "
         "requirements decision through the existing intake. Keep separately required gates and tool permissions. "
-        "Use the current original's readiness, claim and durable native Writer binding before substantive work. "
+        "Use the current original's readiness, claim and durable native Agent binding before substantive work. "
         "Keep the affected work pending if the native result, current scope or revision cannot be verified."
     )
 
@@ -237,5 +247,5 @@ def main() -> int:
 if __name__ in ("__main__", "__runtime_hook__"):
     if sys.argv[1:] == ["observe-claude"]:
         from lib.harness.dispatch.pool_cli import main as observe
-        raise SystemExit(observe(["observe-claude"]))
+        raise SystemExit(observe(["observe-claude"], entry=ENTRY))
     raise SystemExit(main())

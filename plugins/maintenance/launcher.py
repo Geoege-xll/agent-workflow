@@ -77,6 +77,52 @@ def packaged_descriptor(source):
     return data
 
 
+def _codex_mcp_location(source, version):
+    """Codex 本地市场的 stdio 进程可能没有 Hook 环境。只认当前已启用的物理缓存。"""
+    import tomllib
+    from plugins import runtime_store
+    from product.command_identity import load_identity
+
+    try:
+        identity = load_identity(source)
+        name, market = identity["plugin_name"], identity["marketplaces"]["local"]
+        profile = source.parents[4]
+        plugins = profile / "plugins"
+        data = plugins / "data" / f"{name}-{market}"
+        if (source != plugins / "cache" / market / name / version
+                or os.environ.get("CODEX_HOME", str(profile)) != str(profile)
+                or os.environ.get("PLUGIN_ROOT", str(source)) != str(source)
+                or os.environ.get("PLUGIN_DATA", str(data)) != str(data)):
+            raise ValueError
+        for folder in (profile, plugins, plugins / "cache", source.parent.parent,
+                       source.parent, plugins / "data", data):
+            runtime_store._physical(folder, directory=True, private=True)
+
+        def read(path):
+            runtime_store._physical(path, private=True)
+            if path.stat().st_size > 4 * 1024 * 1024:
+                raise ValueError
+            return path.read_bytes()
+
+        config = tomllib.loads(read(profile / "config.toml").decode())
+        entry = config["marketplaces"][market]
+        if entry["source_type"] != "local" or config["plugins"][f"{name}@{market}"]["enabled"] is not True:
+            raise ValueError
+        origin = storage_parent(Path(entry["source"]))
+        index = runtime_store._object(read(origin / ".agents/plugins/marketplace.json"))
+        plugin, = [item for item in index["plugins"] if item["name"] == name]
+        if (index["name"] != market or plugin["source"] != {"source": "local", "path": "./plugins/" + name}
+                or origin.is_relative_to(plugins)):
+            raise ValueError
+        # 比对市场来源和物理缓存的完整载荷。仅相同版本或相同目录名不能证明来源一致。
+        pin = hashlib.sha256(read(origin / "plugins" / name / "sources.json")).hexdigest()
+        runtime_store._verify(source, {"versions": {"workflow": version},
+                                       "runtime_sources_sha256": {"codex": pin}}, "codex")
+        return data, {"CODEX_HOME": str(profile), "PLUGIN_DATA": str(data)}
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError, RecursionError):
+        raise ComponentError("unverified_codex_mcp_location") from None
+
+
 def launch_mcp(argv):
     """只读核对实体插件和已准备组件，然后用相同进程启动 stdio。"""
     from lib.harness.task_graph.model import TaskGraphError
@@ -92,7 +138,12 @@ def launch_mcp(argv):
         source = Path(__file__).resolve().parents[2]
         packaged_host(source, expected=args.host, resources=("plugins/maintenance/component.json",))
         data = packaged_descriptor(source)
-        storage_root = storage_parent(user_storage_root(args.home))
+        environment = {}
+        if args.host == "codex" and args.home is None and "PLUGIN_DATA" not in os.environ:
+            physical(Path(__file__).absolute())
+            storage_root, environment = _codex_mcp_location(source, data["version"])
+        else:
+            storage_root = storage_parent(user_storage_root(args.home))
         root = storage_root / "components" / PRODUCT
         target = installed(root, data)
         if target is None:
@@ -102,11 +153,15 @@ def launch_mcp(argv):
         # 直接复用已核验的解释器和组件入口。退出与取消由同一 stdio 进程负责，
         # 不捕获协议字节，也不建立浏览器服务、准备目录或选取当前工作目录为项目。
         command = [sys.executable, "-I", "-B", "-X", "utf8", str(target / "scripts/agent_config.py"),
-                   "mcp", "--plugin-ui", "--host", args.host]
+                   "mcp", "--plugin-ui", "--host", args.host, "--preparation-source", str(source)]
+        if args.host == "claude" and args.project is None and os.environ.get("CLAUDE_PROJECT_DIR"):
+            candidate = Path(os.environ["CLAUDE_PROJECT_DIR"])
+            if candidate.is_absolute() and candidate.is_dir() and candidate.resolve() == candidate and candidate != source:
+                args.project = candidate
         for flag, value in (("--project", args.project), ("--home", args.home)):
             if value is not None:
                 command.extend((flag, str(value)))
-        os.execv(sys.executable, command)
+        os.execve(sys.executable, command, {**os.environ, **environment})
     except (InputError, ComponentError) as error:
         code = str(error)
     except (TaskGraphError, ValueError):
@@ -312,6 +367,13 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         args = arguments(argv)
         if sys.platform not in {"darwin", "linux"}:
             raise ComponentError("platform_paused")
+        if (__name__ == "__main__" and args.host == "codex" and args.home is None
+                and "PLUGIN_DATA" not in os.environ):
+            # 独立 CLI 进程中的浏览器与诊断入口复用 stdio 的本地市场校验。
+            physical(Path(__file__).absolute())
+            source = Path(__file__).resolve().parents[2]
+            _, environment = _codex_mcp_location(source, packaged_descriptor(source)["version"])
+            os.environ.update(environment)
         if args.project is not None and args.action in {"doctor", "rebind"}:
             recovery = task_recovery(args)
         source = Path(__file__).resolve().parents[2]
@@ -360,6 +422,8 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         return finish(receipt(args, data, str(error)), 2)
     except ComponentError as error:
         return finish(receipt(args, data, str(error)), 1)
+    except ValueError:
+        return finish(receipt(args, data, "invalid_plugin_source"), 1)
     except (OSError, subprocess.TimeoutExpired):
         return finish(receipt(args, data, "component_command_failed"), 1)
 

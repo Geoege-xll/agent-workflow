@@ -5,8 +5,8 @@ project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only the r
 for missing rules, failures or maintenance. Keep the same verified package.
 
 On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
-Send the exact eligible group to the sole independent Reviewer while approved additions proceed.
-Use current armed Claude completion evidence for each settlement. Resume that ID for complete
+Send the exact eligible group to its own independent Reviewer while approved additions proceed.
+Use current armed Claude completion evidence for each settlement. Keep that ID for batch rework. Use the unique request Reviewer for complete
 final integration. Automatic Codex execution release does not apply to Claude Code.
 
 For business dispatch follow the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). Use the verified plugin's actual plugin-qualified `subagent_type` as the invocation identity. Query `*` for a generic entry. Only official model aliases are accepted. For inherit, omit the override. Effort requires both an observed client version >= 2.1.292 and support in the current Agent schema. If either is missing, a configured effort explicitly blocks this dispatch. Do not change permissions or start a service.
@@ -161,7 +161,7 @@ Resolve specific pending decisions under `product/WORKFLOW.md#business-confirmat
   PM state list.
 - Every writer returns `/xy-workflow:xy-build-verify`. Writers require the fingerprinted STANDARDS index,
   smallest applicable domain leaves, and `standards-conformance`. For Full or Light assessed as requiring
-  independent QA, dispatch exactly one `xy-qa` reviewer using `/xy-workflow:xy-qa-review`.
+  independent QA, dispatch exactly one `xy-qa` reviewer per QA task using `/xy-workflow:xy-qa-review`.
 
 That reviewer tries `host-native-review`, then one `installed-code-review-skill` proven installed
 and capable, then `internal-xy-qa-procedure`, moving forward only on technical unavailability. The only
@@ -181,21 +181,28 @@ Superpowers fallback is its installed `requesting-code-review/code-reviewer.md` 
 
 ### Background execution and recovery
 
-For a first Writer, use
-[`pool prepare-writer`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-the-first-codex-or-claude-writer)
+For every new managed Agent, use
+[`pool prepare-agent`](../../shared/skills/xy-workflow/references/dispatch.md#prepare-a-codex-or-claude-agent)
 with the observed plugin-qualified role. After the helper has issued the native arguments and armed
-observation, use those arguments once. For other tasks or the stepwise entry, arm the claim's
+observation, use those arguments once. For the existing stepwise entry, arm the claim's
 observation and obtain its `dispatch_marker` from
 [`pool host-event creation`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event)
 with the original claim SHA. Invoke the qualified Agent with the marker as its exact `description`.
 The startup prompt asks for only `READY` with zero tools, no commentary and no task materials.
-Wait for the actual native identity. Repeat `host-event creation` with the
-same claim SHA, `--native-parent-log` pointing to the original PM's transcript under `.claude/projects`,
-and the exact Agent `--native-call-id`. Require exit 0, `status=bound`, matching `target` and
+For a foreground `completed` launch, the original native receipt must contain exactly one
+`READY` text block and an integer `totalToolUseCount` of zero. A denied tool still counts.
+If this check fails, retain the claim, report the blocker and do not issue a task pack.
+A later message cannot replace the original startup receipt.
+Wait for the actual native identity. After `prepare-agent`, repeat `host-event creation` with the
+same target, claim SHA and actual `--agent-id`. Keep the prepared prompt verbatim for automatic
+lookup. For stepwise launch or ambiguous evidence supply the original PM transcript
+`--native-parent-log` under `.claude/projects` and the exact Agent `--native-call-id`. Require exit 0, `status=bound`, matching `target` and
 `agent_ref` for the actual `agentId`, and a fresh `delivery_credential` for first delivery.
 For `read_bound_task` use native `SendMessage` privately to that exact ID, even after foreground
 return. Follow the [task-read handoff](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
-Keep the credential out of messages. If delivery is unavailable, retain the claim and report the gap.
+Keep the credential out of messages. For confirmed `read` with lost output, the bound Agent
+can retrieve the same revision through `task-read --recover-read` with its original private input
+and explicit IDs. If delivery is unavailable, retain the claim and report the gap.
 
 The packaged [PreToolUse hook](https://code.claude.com/docs/en/hooks#pretooluse) checks the native
 child ID and plugin-qualified role against the active original in the same physical project and
@@ -322,6 +329,13 @@ For an implementation Writer, arm before the native Agent call and use [`host-ev
 For an implementation Reviewer, arm for the current review and call [`host-event qa`](../../shared/skills/xy-workflow/references/runtime-records.md#recover-a-native-host-event) after binding. Arm again before a later Review revision or Foundation checkpoint on the same child. The authorized observation stores the verdict and handoff SHA from the actual foreground return or its associated `SubagentStop`, or the `SubagentStop` linked to this batch's background launch. A successful notification can carry the already observed marker from that launch. QA settlement and parent-inventory closeout have separate evidence requirements.
 
 Claude natively triggers this candidate's `PostToolUse`, `SubagentStop` and `Stop`. Observation stores only required identity, operation outcome and a three-state background inventory summary (confirmed empty, occupied, unknown). Never persist prompts, replies, commands, tool-result bodies or transcripts. A foreground Agent's successful `PostToolUse.Agent` followed by `Stop` from the same PM forms a usable batch. For a background Agent preserve this batch's `async_launched`. The PM that actually received the SDK notification places the single original `task_notification` in the current request slot. For the same project, PM, request, record and task, invoke `record-claude-notification --evidence <absolute-original-notification-path> --evidence-sha256 <original-SHA>`. The notification must identify the same parent session and `tool_use_id` and a successful result. The background task ID may differ from the Agent ID. An interactive host may continue this batch's `async_launched` with native `SubagentStop`. Before publishing evidence verify that the record actually binds the same ID. A subsequent `Stop` from the same PM must confirm empty background task and timer inventories, and the project task result must be accepted. Defer on panel or queue text, `/exit` or model paraphrase alone. Also defer if registry fields are missing, tasks remain in flight, timers exist, the record changes or native information conflicts. [Native Agent result](https://code.claude.com/docs/en/hooks#agent) · [SubagentStop input](https://code.claude.com/docs/en/hooks#subagentstop-input) · [Stop input](https://code.claude.com/docs/en/hooks#stop-input) · [SDK completion notification](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage)
+
+A first-turn startup acknowledgment leaves the claim open until the original PM binds the
+native instance. A claim awaiting binding alone does not trigger a Full QA reminder at Stop.
+Keep its reservations and recover the same instance through the original PM. Other actionable
+batches and registered background results remain eligible for their own checks. Run any
+requested `resume-view` directly in the original PM session. If that tool is unavailable,
+report the blocker and stop. Never delegate this lookup to another agent.
 
 When the parent reaches a native `Stop` with a clear registry and a still-active, bound result,
 the observer can provide one internal `additionalContext` reminder per armed run. It requires the

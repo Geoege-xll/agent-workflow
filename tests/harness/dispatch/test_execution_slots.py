@@ -13,12 +13,14 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 from lib.delivery.worktree_cli import git, head, scope
 from lib.harness.dispatch import execution_slots, host_events, pool_cli, qa_settlement, task_delivery, task_pool
 from lib.harness.dispatch import writer_to_qa
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts.dispatch_contract import ManagedCreationDispatch
+from lib.hosts.handoff import project_scratch_name
 from tests.harness.dispatch import test_delivery_recovery, test_host_events, test_writer_qa_handoff
 
 
@@ -146,7 +148,16 @@ class ExecutionSlotsTest(unittest.TestCase):
         standards = f.write("standards.json", [{k: v for k, v in leaf.items() if k != "domain"}
                                               for leaf in f.load()["standards_contract"]["leaves"]])
         env = ChainMap({"CODEX_THREAD_ID": case.startup["thread_id"]}, task_delivery.os.environ)
+        # 仅验证入口模拟 Codex 线程。原包在源码夹具签发，后续 QA 也沿用同一工程目录。
+        scratch = project_scratch_name(f.root)
+
+        def original_scratch(root):
+            self.assertEqual(f.root, root)
+            return scratch
+
         with (chdir(f.root), patch.object(task_delivery, "os", SimpleNamespace(environ=env)),
+              patch("lib.hosts.handoff.project_scratch_name", original_scratch),
+              patch("lib.harness.dispatch.pool_records.project_scratch_name", original_scratch),
               patch("lib.hosts.factory.packaged_host", return_value="codex")):
             result = f.delivery_cli("api", case.delivery, "run-verification", "--check-command", self.command,
                                     "--changed-path", "src/one")
@@ -260,7 +271,7 @@ class ExecutionSlotsTest(unittest.TestCase):
         case.read()
         case.followup()
         receipt = self.release(case)
-        case.update({"tasks": {"api": {"revise": {"set": {"goal": "A separate change"},
+        case.update({"tasks": {"api": {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "A separate change"},
                                                    "source": "user:revision"}}}})
         self.assertEqual(1, self.view()["admission"]["active_writers"])
         self.resume(case, receipt, *capacity(), error=True)

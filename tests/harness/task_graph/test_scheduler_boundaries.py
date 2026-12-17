@@ -32,6 +32,11 @@ def write_visual_page(project: Path, name: str = "settings.html") -> str:
                                   adapter="project.yaml")["pages"][0]["dependency_fingerprint"]
 
 
+def no_document_change():
+    return {"project_docs_update": "not_required", "change_type": "none", "affected_features": [],
+            "project_index_update": "not_required", "reason": "既有主题和入口保持准确"}
+
+
 def v2_task(task: dict, *, level: str = "Full") -> dict:
     """为既有行为夹具明确提供schema 2身份；仅用于测试，不迁移生产旧记录。
 
@@ -42,6 +47,8 @@ def v2_task(task: dict, *, level: str = "Full") -> dict:
         task.setdefault("surface_kind", "non_ui")
         task.setdefault("qa_scope", "request")
         task.setdefault("audit_surfaces", [])
+    if task.get("task_type") == "writer" and level == "Full":
+        task.setdefault("controlled_document_projection", no_document_change())
     task_id = str(task["id"])
     alias_key = task_id if re.fullmatch(r"[a-z0-9._-]{1,100}", task_id) else hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:16]
     task.update(workflow_level=level, module=".", agent_alias=f"fixture-{alias_key}",
@@ -301,6 +308,7 @@ class ScheduledWriterRequirementsTest(unittest.TestCase):
                 payload = _writer_payload()
                 payload.pop("standards_contract")
                 task = payload["tasks"][0]
+                task.pop("controlled_document_projection", None)
                 task.update(task_type=task_type, role=role, gates=[], owned_paths=[])
                 task.pop("controlled_document_access")
                 payload["approved_gates"] = []

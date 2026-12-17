@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import active
 from lib.harness.task_graph.cli import export_task_pack
@@ -59,8 +60,26 @@ class TaskIntentTest(unittest.TestCase):
     def bind(self):
         self.update({"set": {"agent_ref": AGENT}})
 
+    def test_revision_needs_fresh_assessment_and_preserves_it_on_replay(self):
+        self.claim()
+        self.bind()
+        change = {"revise": {"source": "native-2", "message": "native-2", "set": {"goal": "新增去重规则"}}}
+        self.assertIn("controlled_document_projection", self.update(change, ok=False)["error"])
+        decision = no_document_change()
+        change["revise"]["set"]["controlled_document_projection"] = decision
+        self.update(change)
+        first = self.current()
+        self.update(change)
+        self.assertEqual(first, self.current())
+        self.assertEqual(decision, first["tasks"][0]["controlled_document_projection"])
+
     def revise(self, goal):
-        self.update({"revise": {"set": {"goal": goal}, "source": "user:fixture-confirmed-change"}})
+        value = self.current()
+        task = value["task"] if "task" in value else value["tasks"][0]
+        fields = {"goal": goal}
+        if task["task_type"] == "writer" and task["workflow_level"] == "Full":
+            fields["controlled_document_projection"] = no_document_change()
+        self.update({"revise": {"set": fields, "source": "user:fixture-confirmed-change"}})
 
     def ack(self, revision=1, agent=AGENT, *, ok=True):
         self.update({"ack_revision": {"revision": revision, "agent_ref": agent,
@@ -453,7 +472,7 @@ class TaskIntentTest(unittest.TestCase):
             return self.update(ops, target="feature", ok=ok)
         writer({"set": {"state": "RUNNING"}})
         writer({"set": {"agent_ref": AGENT}})
-        writer({"revise": {"set": {"goal": "核查修订后的功能"}, "source": "user:amend"}})
+        writer({"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "核查修订后的功能"}, "source": "user:amend"}})
         ack = {"revision": 1, "agent_ref": AGENT, "delivery_source": "native:initial", "ack_source": "native:ack"}
         writer({"ack_revision": ack})
         proof = {"revision": 1, "agent_ref": AGENT, "source": "native:original-result"}
@@ -506,7 +525,7 @@ class TaskIntentTest(unittest.TestCase):
                 self.update({"set": {"input_contracts": ["新增日期"]}}, ok=False)
                 self.update({"append": {"output_contracts": ["增加日期列"]}}, ok=False)
                 if revised:
-                    self.update({"revise": {"set": {"input_contracts": ["新增日期"]}, "source": "user:date"}})
+                    self.update({"revise": {"set": {"controlled_document_projection": no_document_change(), "input_contracts": ["新增日期"]}, "source": "user:date"}})
                 self.bind()
                 self.update({"set": {"state": "BUILD_VERIFIED"}}, ok=not revised)
                 if revised:

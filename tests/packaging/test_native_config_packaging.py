@@ -720,10 +720,18 @@ class StandalonePackageTest(unittest.TestCase):
                    "result,code=launcher.run(json.loads(sys.argv[2]),component_root=Path(sys.argv[3]),"
                    "descriptor_path=Path(sys.argv[4]));print(json.dumps(result));raise SystemExit(code)")
 
+        for key in ("PLUGIN_DATA", "CLAUDE_PLUGIN_DATA"):
+            environment.pop(key, None)
+        for host in ("codex", "claude"):
+            (self.base / (host + "-data")).mkdir(mode=0o700)
+
         def launch(action, *extra, host="codex"):
+            scoped = environment.copy()
+            if host in ("codex", "claude"):
+                scoped["PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"] = str(self.base / (host + "-data"))
             args = [action, "--host", host, "--home", str(self.home), "--project", str(self.project), *extra]
             result = subprocess.run([sys.executable, "-I", "-B", "-c", harness, str(thins[host]), json.dumps(args),
-                                     str(component_root), str(descriptors[host])], cwd=self.base, env=environment,
+                                     str(component_root), str(descriptors[host])], cwd=self.base, env=scoped,
                                     capture_output=True, text=True, timeout=45)
             return result, json.loads(result.stdout)
 

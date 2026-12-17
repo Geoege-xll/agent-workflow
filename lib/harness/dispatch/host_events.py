@@ -13,7 +13,7 @@ import tomllib
 
 from lib.delivery import writer_native_receipts as native
 from lib.delivery.codex_rollout import MAX_CHILD, MAX_RECORD, read_record
-from lib.harness.dispatch import admission_cli as dispatch, task_pool
+from lib.harness.dispatch import admission_cli as dispatch, codex_v1, task_pool
 from lib.harness.dispatch.admission import select_candidates
 from lib.harness.dispatch.continuation import active, validate_reference
 from lib.harness.dispatch.native_evidence import ParentAdvanced, ParentRollouts
@@ -29,7 +29,8 @@ PREFERENCE_SOURCE = "plugins/dispatch_preferences.py"
 LOCK_SECONDS = 2.0
 CALL_ID = re.compile(r"call_[A-Za-z0-9_-]{1,200}\Z")
 NATIVE_ROLE = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
-CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+CLAUDE_STARTUP = "Reply exactly READY. No tools, commentary or other action. Wait for durable binding."
+SESSION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 CODEX_CONFIGURATION_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "disabled"})
 
 
@@ -52,7 +53,8 @@ def _codex_launch_fields(alias, marker, native_arguments=None):
     # 整条启动指令随 spawn 一次投递。绑定前不发送任务包，也不需要再发一条消息解释如何回复。
     message = ("Return exactly the following two lines as your entire first final answer. "
                "No tools, commentary or other action. Wait for durable binding.\n" + acknowledgment)
-    return {"native_arguments": {**(native_arguments or {}), "task_name": name, "message": message},
+    return {**codex_v1.arguments(native_arguments, message),
+            "native_arguments": {**(native_arguments or {}), "task_name": name, "message": message},
             "fallback_task_name": f"{name}_{marker}",
             "startup_acknowledgment": acknowledgment}
 
@@ -295,7 +297,7 @@ def _codex_startup_event(root, owner, role, path, thread, expected, number, row,
         if kind == "turn_aborted":
             raise TaskGraphError("Codex startup turn was aborted")
         if kind == "task_complete":
-            if item.get("last_agent_message") != expected:
+            if item.get("error") is not None or item.get("last_agent_message") != expected:
                 raise TaskGraphError("Codex startup completion does not match the current claim")
             return ("complete", item.get("turn_id"))
     if row.get("type") == "response_item":
@@ -537,7 +539,7 @@ def _original_named_writer_source(index, receipt, role, *, retained_anchor=None)
 
 
 def _original_startup_source(index, receipt, task):
-    if receipt.get("dispatch_marker") == task_pool.CODEX_ACK:
+    if receipt.get("dispatch_marker") == task_pool.CODEX_ACK or task["role"] == "default":
         raw = task_pool._private_body(task_pool._codex_worker_receipt(index, receipt["target"]))
         seal = records.decode(raw) if raw is not None else None
         if (not isinstance(seal, dict) or seal.get("claim") != receipt or seal.get("role") != task["role"]
@@ -554,7 +556,16 @@ def _original_startup_source(index, receipt, task):
         if (source.get("version") != provenance["plugin_version"] or source.get("resources") !=
                 {name: provenance["payload_sha256"][name] for name in _BOOTSTRAP_RESOURCES}):
             raise TaskGraphError("startup recovery original Codex source resources changed")
-        return {"source_seal": seal}
+        if receipt.get("dispatch_marker") == task_pool.CODEX_ACK:
+            return {"source_seal": seal}
+        preparation = task_pool.read_writer_preparation(index, receipt)
+        launch = preparation["launch"]
+        if (launch.get("package") != source["root"] or launch.get("sources_sha256") != source["manifest_sha256"]
+                or launch.get("host") != "codex" or launch.get("role") != "default"
+                or launch.get("role_definition_sha256") is not None
+                or preparation.get("task_revision") != task.get("task_revision")):
+            raise TaskGraphError("default startup recovery requires the original Codex preparation")
+        return {"source_seal": seal, "preparation": preparation}
     evidence = _original_named_writer_source(index, receipt, task["role"])
     if evidence["preparation"].get("task_revision") != task.get("task_revision"):
         raise TaskGraphError("startup recovery requires the original named Writer preparation and role source")
@@ -617,11 +628,45 @@ def _codex_parent_rollouts(owner, selected):
 
 
 def _observe_parents(root, owner, path, call_id, **options):
-    if not CALL_ID.fullmatch(call_id) or not path.is_absolute() or ".." in path.parts:
+    if (call_id is not None and not CALL_ID.fullmatch(call_id)) or not path.is_absolute() or ".." in path.parts:
         raise TaskGraphError("native creation requires a physical parent log and actual call ID")
     if native.codex_rollout_thread(path) != owner:
         raise TaskGraphError("Codex native creation requires the original PM's dated parent rollout")
     return ParentRollouts(root, owner, path, _codex_parent_rollouts(owner, path), **options)
+
+
+def _codex_call_for_agent(parents, path, agent):
+    """只解析定位符。仍须完整核对原段调用、启动、结果、子会话及各段唯一性。"""
+    def candidate(_, row):
+        item = row.get("payload")
+        if not isinstance(item, dict):
+            return None
+        if row.get("type") == "event_msg" and item.get("type") == "item_completed":
+            activity = item.get("item")
+            if (isinstance(activity, dict) and activity.get("type") == "SubAgentActivity"
+                    and activity.get("kind") == "started" and activity.get("agent_path") == agent):
+                return "start", activity.get("id")
+            if (codex_v1.activity(row).get("tool") == "spawn_agent"
+                    and activity.get("receiver_thread_ids") == [agent] and SESSION_UUID.fullmatch(agent)):
+                return "v1", activity.get("id")
+        elif (row.get("type") == "response_item" and item.get("type") == "function_call"
+              and item.get("namespace") == "collaboration" and item.get("name") == "spawn_agent"):
+            if _collaboration_arguments(item).get("task_name") == agent.removeprefix("/root/"):
+                return "spawn", item.get("call_id")
+        return None
+
+    # 同名重试或旧分段残留不能靠先后顺序消歧。显式调用 ID 的传统路径不依赖名称检索。
+    for segment in parents.paths:
+        if segment != path and parents.events(segment, candidate):
+            raise TaskGraphError("ambiguous Codex child name across original PM segments")
+    events = [event for event, _ in parents.events(path, candidate)]
+    if not events or len(events) == 1 and events[0][0] == "spawn":
+        raise native.NativeResultPending("await the original Codex spawn and start activity for this child")
+    call_id = events[0][1]
+    if (not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id)
+            or events not in ([("spawn", call_id), ("start", call_id)], [("v1", call_id)])):
+        raise TaskGraphError("ambiguous Codex child name or conflicting native start activity")
+    return call_id
 
 
 def _collaboration_arguments(item):
@@ -792,7 +837,42 @@ def _startup_terminal_parent(root, owner, path, child, agent, creation, *, paren
             "inventory_call_sha256": first_absent[2], "inventory_result_sha256": first_absent[3]}
 
 
-def _claude_event(root, owner, marker, call_id, row):
+def _prepared_parent(host, owner):
+    """唯一日志仅作定位。仍由正式观察路径核对宿主、项目、调用和结果。"""
+    if not SESSION_UUID.fullmatch(owner):
+        raise TaskGraphError("native lookup requires the original PM session UUID")
+    paths = (_child_rollouts(owner) if host == "codex"
+             else list(_claude_projects().glob(f"*/{owner}.jsonl")))
+    if not paths:
+        raise native.NativeResultPending("await the original PM log")
+    if len(paths) != 1:
+        raise TaskGraphError("ambiguous PM logs; supply the original parent log and its call ID")
+    return paths[0]
+
+
+def _claude_call_for_marker(path, marker):
+    def candidate(_, row):
+        message = row.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if row.get("type") != "assistant" or not isinstance(content, list):
+            return None
+        for item in content:
+            if (isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "Agent"
+                    and isinstance(item.get("input"), dict) and item["input"].get("description") == marker):
+                call_id = item.get("id")
+                if not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id):
+                    raise TaskGraphError("invalid Claude Agent call ID")
+                return call_id
+        return None
+
+    # 原观察器在全量复核中拒绝同一行或其它行里的第二个同标记调用。
+    events = _native_events(path, candidate, limit=1)
+    if not events:
+        raise native.NativeResultPending("await the marked Claude Agent call")
+    return events[0][0]
+
+
+def _claude_event(root, owner, marker, call_id, row, *, startup=None):
     message = row.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if row.get("type") not in {"assistant", "user"} or not isinstance(content, list):
@@ -808,6 +888,8 @@ def _claude_event(root, owner, marker, call_id, row):
             if item.get("id") == call_id:
                 if not isinstance(args, dict) or args.get("description") != marker:
                     raise TaskGraphError("Claude Agent call does not match this claim marker")
+                if startup is not None and args.get("prompt") != startup:
+                    raise TaskGraphError("Claude startup prompt differs from the prepared invocation")
                 matches.append({"kind": "call", "role": args.get("subagent_type"), "uuid": row.get("uuid"),
                                 "options": {name: args[name] for name in ("model", "effort")
                                             if args.get(name) is not None}})
@@ -823,8 +905,10 @@ def _claude_event(root, owner, marker, call_id, row):
 
 
 def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, execution_root, prepared_arguments, codex_fields,
-                           recovering=False, bound_agent=None, require_ack=False, parents=None, allow_refresh=True):
-    if not CALL_ID.fullmatch(call_id) or not path.is_absolute() or ".." in path.parts:
+                           recovering=False, bound_agent=None, require_ack=False, parents=None, allow_refresh=True,
+                           infer_agent=None):
+    if ((infer_agent is None and not CALL_ID.fullmatch(call_id))
+            or not path.is_absolute() or ".." in path.parts):
         raise TaskGraphError("native creation requires a physical parent log and actual call ID")
     if host == "codex" and parents is None:
         parents = _observe_parents(root, owner, path, call_id)
@@ -832,7 +916,8 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, ex
     # 重跑全部唯一性及子实例检查。不得重放原生调用或任何发布操作。
     for attempt in range(3):
         try:
-            proof = _creation_from_rollouts(root, host, owner, path, call_id, marker, role, execution_root,
+            actual_id = _codex_call_for_agent(parents, path, infer_agent) if infer_agent is not None else call_id
+            proof = _creation_from_rollouts(root, host, owner, path, actual_id, marker, role, execution_root,
                                              prepared_arguments, codex_fields, recovering, bound_agent,
                                              require_ack, parents)
             if parents is not None:
@@ -847,6 +932,26 @@ def _native_creation_proof(root, host, owner, path, call_id, marker, role, *, ex
 def _creation_from_rollouts(root, host, owner, path, call_id, marker, role, execution_root, prepared_arguments,
                             codex_fields, recovering, bound_agent, require_ack, parents):
     if host == "codex":
+        def v1_call(_, row):
+            item = codex_v1.activity(row)
+            if item.get("tool") == "spawn_agent" and (item.get("id") == call_id or marker in str(item.get("prompt"))):
+                if item.get("id") != call_id:
+                    raise TaskGraphError("another Codex creation names this claim")
+                return True
+
+        if any(parents.events(segment, v1_call, limit=1) for segment in parents.paths):
+            args = codex_fields.get("codex_v1_arguments")
+            if not prepared_arguments or recovering or not args or not (require_ack or bound_agent):
+                raise TaskGraphError("Codex v1 requires the original prepared startup")
+            child, turn, timestamp, call_sha, activity_sha, result_sha, nickname = codex_v1.creation(
+                parents, path, owner, call_id, marker, role, args, bound_agent)
+            rollout = _codex_startup_rollout(child, timestamp)
+            startup = codex_v1.startup(rollout, execution_root, owner, child, turn, args,
+                                       codex_fields["startup_acknowledgment"], _native_events, bool(bound_agent), nickname)
+            if not bound_agent:
+                _unique_codex_rollout(rollout, child)
+            return child, False, {"path": str(path), "call_id": call_id, "call_sha256": call_sha,
+                                  "result_sha256": result_sha, "startup": {**startup, "activity_sha256": activity_sha}}
         primary = codex_fields["native_arguments"]["task_name"]
         creation_activity = None
 
@@ -875,10 +980,11 @@ def _creation_from_rollouts(root, host, owner, path, call_id, marker, role, exec
                 parents.events(segment, other_segment)
     else:
         home = _claude_projects()
-        if (not CLAUDE_SESSION.fullmatch(owner) or not path.is_relative_to(home)
+        if (not SESSION_UUID.fullmatch(owner) or not path.is_relative_to(home)
                 or len(path.relative_to(home).parts) != 2 or path.name != owner + ".jsonl"):
             raise TaskGraphError("Claude native creation requires the original PM's project transcript")
-        events = _native_events(path, lambda _, row: _claude_event(root, owner, marker, call_id, row))
+        startup = (prepared_arguments or {}).get("prompt")
+        events = _native_events(path, lambda _, row: _claude_event(root, owner, marker, call_id, row, startup=startup))
     order = tuple(event["kind"] for event, _ in events)
     if len(order) < 2 or order == ("call", "activity"):
         raise native.NativeResultPending("await the matching native creation call and result")
@@ -919,6 +1025,12 @@ def _creation_from_rollouts(root, host, owner, path, call_id, marker, role, exec
         if (result["error"] is None or result["error"] is False) and isinstance(output, dict):
             status = output.get("status")
             if status in ("async_launched", "completed"):
+                # 前台首轮已结束，可直接核对原始回执。即使被 Hook 拒绝的工具也计入次数。
+                if status == "completed" and (
+                    type(output.get("totalToolUseCount")) is not int or output["totalToolUseCount"] != 0
+                    or output.get("content") != [{"type": "text", "text": "READY"}]
+                ):
+                    raise TaskGraphError("Claude foreground startup requires exactly READY and zero tool calls")
                 # Claude 的前台 completed 回执不一定重复 description。原领取仍由已配对
                 # 的父调用标记证明；此形态必须返回同一实际角色，任何明确冲突都不接受。
                 if ("description" in output and output["description"] != marker
@@ -1108,7 +1220,7 @@ def _recover_invalid_startup(root, pm_id, target, *, host, owner, claim_sha256, 
                              native_parent_log, native_call_id, impact=None, impact_sha=None, confirm=None):
     manual = impact is not None
     if host != "codex" or capacity is None or native_parent_log is None or native_call_id is None:
-        raise TaskGraphError("startup recovery requires Codex, the original parent call and all current capacity flags")
+        raise TaskGraphError("startup recovery requires Codex, the original parent call and current host capacity")
     claim_sha, expected = dispatch._sha(claim_sha256), dispatch._sha(expected)
     select_candidates((), capacity)
     deadline = time.monotonic() + LOCK_SECONDS
@@ -1221,8 +1333,11 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     if expected is not None:
         raise TaskGraphError("--expect-sha256 is only used for terminal startup recovery")
     claim_sha = dispatch._sha(claim_sha256)
-    if ((native_parent_log is None) != (native_call_id is None)
-            or host != "antigravity" and agent_id is not None and native_parent_log is None):
+    lookup = (host in {"codex", "claude"} and agent_id is not None and native_call_id is None
+              and not definitely_not_created and native_parent_log is None)
+    infer_agent = agent_id if host == "codex" and native_call_id is None else None
+    if (infer_agent is None and (native_parent_log is None) != (native_call_id is None)
+            or host != "antigravity" and agent_id is not None and native_parent_log is None and not lookup):
         raise TaskGraphError("native creation requires both a parent log and its call ID")
     reference, evidence, not_created = None, None, False
     parents = None
@@ -1234,6 +1349,8 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         marker = _dispatch_marker(root, pm_id, receipt, task)
         role = task["role"]
         preparation = task_pool.read_writer_preparation(index, receipt)
+        if lookup and preparation is None:
+            raise TaskGraphError("stepwise creation requires the original parent log and its call ID")
         original_package = PACKAGE
         if host in {"codex", "claude"} and packaged_host() is not None:
             from lib.harness.dispatch.task_delivery import claim_source
@@ -1247,6 +1364,14 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
             if not isinstance(arguments, dict) or arguments.get("agent_type") != role or arguments.get("fork_turns") != "none":
                 raise TaskGraphError("Codex creation requires the verified original selector and fresh context")
             codex_fields = _codex_launch_fields(task["agent_alias"], marker, arguments)
+            if infer_agent is not None and not SESSION_UUID.fullmatch(infer_agent) and infer_agent not in (
+                    "/root/" + codex_fields["native_arguments"]["task_name"],
+                    "/root/" + codex_fields["fallback_task_name"]):
+                raise TaskGraphError("Codex child ID differs from the current claim's dispatch name")
+    if lookup:
+        native_parent_log = _prepared_parent(host, owner)
+        if host == "claude":
+            native_call_id = _claude_call_for_marker(native_parent_log, marker)
     if host == "antigravity":
         if native_parent_log is not None:
             raise TaskGraphError("Antigravity creation uses its existing native dispatch evidence")
@@ -1258,15 +1383,19 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     else:
         prepared_arguments = None
         if preparation is not None:
-            # prepare-writer 的首绑还核对该原领取冻结的 selector 与参数。
+            # prepare-agent 的首绑还核对该原领取冻结的 selector 与参数。
             launch = preparation["launch"]
             manifest = read_file(original_package / "sources.json")
             if (launch.get("package") != str(original_package) or manifest is None
                     or launch.get("sources_sha256") != records.digest(manifest)
                     or launch.get("host") != host or launch.get("role") != role
+                    or not task.get("agent_ref") and not _prepared_revision(preparation, task)
                     or not isinstance(launch.get("native_arguments"), dict)):
-                raise TaskGraphError("native creation requires the original Writer preparation source and role")
+                raise TaskGraphError("native creation requires the original preparation source, revision and role")
             prepared_arguments = launch["native_arguments"]
+            if host == "claude" and lookup:
+                prepared_arguments = {**prepared_arguments, "prompt": CLAUDE_STARTUP}
+
         def native_proof(*, allow_refresh):
             return _native_creation_proof(root, host, owner, native_parent_log, native_call_id, marker, role,
                                           prepared_arguments=prepared_arguments, codex_fields=codex_fields,
@@ -1274,7 +1403,7 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
                                           require_ack=(task_pool.codex_ack_required(receipt) or
                                                        task.get("native_creation_host") == "codex" and not task.get("agent_ref")),
                                           bound_agent=(task.get("agent_ref") or {}).get("agent_id"), parents=parents,
-                                          allow_refresh=allow_refresh)
+                                          allow_refresh=allow_refresh, infer_agent=infer_agent)
 
         try:
             if host == "codex":
@@ -1293,7 +1422,7 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
     if child is not None:
         reference = validate_reference({"host": host, "agent_id": child})
     if not_created and definitely_not_created and capacity is None:
-        raise TaskGraphError("native creation release requires all current capacity flags")
+        raise TaskGraphError("native creation release requires current host capacity")
 
     def check_observation(current):
         if _dispatch_marker(root, pm_id, receipt, current) != marker:
@@ -1314,9 +1443,11 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
 
     def check_binding_publication(current):
         check_observation(current)
-        if (host == "codex" and not current.get("agent_ref") and evidence and "startup" in evidence
+        if lookup and _prepared_parent(host, owner) != native_parent_log:
+            raise TaskGraphError("original PM log changed during native lookup")
+        if (not current.get("agent_ref") and evidence and ("startup" in evidence or lookup)
                 and native_proof(allow_refresh=False) != (child, not_created, evidence)):
-            raise TaskGraphError("Codex startup evidence changed before first binding")
+            raise TaskGraphError(f"{'Codex' if host == 'codex' else 'Claude'} startup evidence changed before first binding")
         if parents is not None and not current.get("agent_ref"):
             parents.binding(evidence, publish=True)
 
@@ -1507,7 +1638,7 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
                    *, package=PACKAGE):
     host, _ = closeout_host(pm_id)
     if host not in {"codex", "claude"} or os.environ.get("AGENT_WORKFLOW_PLUGIN_ROOT") != str(PACKAGE):
-        raise TaskGraphError("Writer preparation requires the verified Codex or Claude package helper")
+        raise TaskGraphError("Agent preparation requires the verified Codex or Claude package helper")
     if access != "available":
         raise TaskGraphError(f"observed native creation access: {access}")
 
@@ -1515,27 +1646,36 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
     if body is None or records.digest(body) != dispatch._sha(source_sha):
         raise TaskGraphError("loaded native package source SHA-256 differs from this helper")
     metadata = records.decode(body)
-    role_source = f"roles/{role}.md"
-    native_source = (f"agents/{role}.md" if host == "claude"
-                     else f"native-agent-templates/codex/{role}.toml")
-    packaged_host(package, provenance=metadata, expected=host,
-                  resources=(role_source, native_source, PREFERENCE_SOURCE))
-    projection = metadata.get("projections", {}).get(native_source, {})
-    if projection.get("source") != role_source:
-        raise TaskGraphError("native role projection does not match the canonical Writer role")
+    if role == "default":
+        # 宿主内置角色没有模板。仍核对同源包、同名覆盖及偏好；可选任务类型由任务图限定。
+        if host != "codex" or selector != role or definition is not None:
+            raise TaskGraphError("default requires the explicit built-in Codex selector without a role override")
+        packaged_host(package, provenance=metadata, expected=host, resources=(PREFERENCE_SOURCE,))
+    else:
+        role_source = f"roles/{role}.md"
+        native_source = (f"agents/{role}.md" if host == "claude"
+                         else f"native-agent-templates/codex/{role}.toml")
+        packaged_host(package, provenance=metadata, expected=host,
+                      resources=(role_source, native_source, PREFERENCE_SOURCE))
+        projection = metadata.get("projections", {}).get(native_source, {})
+        if projection.get("source") != role_source:
+            raise TaskGraphError("native role projection does not match the canonical Agent role")
     if host == "claude":
         if selector != f"{metadata['plugin_name']}:{role}" or definition is not None:
-            raise TaskGraphError("Claude preparation requires the observed plugin-qualified Writer role")
+            raise TaskGraphError("Claude preparation requires the observed plugin-qualified Agent role")
         if projection.get("transform") != "claude-agent-frontmatter-envelope-v1":
             raise TaskGraphError("Claude projected Agent has an unexpected source format")
         effort_field = "effort"
         arguments = {"subagent_type": selector}
     else:
-        if selector != role or definition is None:
+        if role == "default":
+            role_check = require_codex_dispatch_role(root, pm_id, role, package=package)
+        elif selector != role or definition is None:
             raise TaskGraphError("Codex preparation requires the observed named definition from the user role directory")
-        role_check = require_codex_user_role(root, pm_id, role, definition, package=package)
-        if role_check["sources_sha256"] != source_sha:
-            raise TaskGraphError("Codex loaded source changed during role preflight")
+        else:
+            role_check = require_codex_user_role(root, pm_id, role, definition, package=package)
+            if role_check["sources_sha256"] != source_sha:
+                raise TaskGraphError("Codex loaded source changed during role preflight")
         if claude_version is not None:
             raise TaskGraphError("Claude client version only applies to Claude")
         effort_field = "reasoning_effort"
@@ -1568,17 +1708,20 @@ def _native_launch(root, pm_id, role, selector, definition, source_sha, access, 
             "native_arguments": arguments}
 
 
+def _prepared_revision(proof, task):
+    return all(proof.get(field) == task.get(field) for field in ("task_revision", "qa_review_revision"))
+
+
 def _claim_state(root, pm_id, target, claim_sha, launch):
     with task_pool._index(root, pm_id, create=False) as (index, data):
         target = {**target, "record": task_pool._required_name(data["records"], target["record"])}
         claim, snap, task = _creation_task(root, target, claim_sha, data)
         proof = task_pool.read_writer_preparation(index, claim)
         if proof is None or proof["launch"] != launch:
-            raise TaskGraphError("original Writer preparation or its source, role or effective preferences changed")
+            raise TaskGraphError("original Agent preparation or its source, role or effective preferences changed")
         state = _creation_state(root, pm_id, claim, snap, task, None, False, index)
-        if state["status"] == "waiting" and (task["state"] != "RUNNING"
-                or task.get("task_revision") != proof.get("task_revision")):
-            raise TaskGraphError("original Writer must still be running unbound at its prepared revision")
+        if state["status"] == "waiting" and (task["state"] != "RUNNING" or not _prepared_revision(proof, task)):
+            raise TaskGraphError("original Agent must still be running unbound at its prepared revision")
         return claim, snap, task, state
 
 
@@ -1590,7 +1733,7 @@ def _pack(root, pm_id, claim, snap, task, marker, host):
     # 复用 Full/Light 原件投影和跨登记决定核对，避免将旧批准或旁支任务交给执行者。
     exported = export_current_task_pack(snap.source, task["id"], root=root, record_path=original)
     if task.get("solution_decisions") and not shared_solution_records.filter_ready(original, [task], [task["id"]]):
-        raise TaskGraphError("Writer preparation requires current shared solution approvals")
+        raise TaskGraphError("Agent preparation requires current shared solution approvals")
     body = (json.dumps(exported, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     handoff = handoff_policy(host)
     scratch = records.scratch_workspace(root, target["request_id"], handoff=handoff)["scratch_dir"]
@@ -1599,15 +1742,15 @@ def _pack(root, pm_id, claim, snap, task, marker, host):
         task_pool.write_observation_receipt(root, pm_id, target["request_id"], str(destination), body, handoff=handoff)
     except FileExistsError:
         if read_file(destination) != body:
-            raise TaskGraphError("existing pre-bind pack differs from the current original Writer projection") from None
+            raise TaskGraphError("existing pre-bind pack differs from the current original Agent projection") from None
     if host == "claude":
         task_pool.arm_claude_observation(root, pm_id, target, original_sha)
     return {"path": str(destination), "sha256": records.digest(body)}
 
 
-def prepare_writer(root, pm_id, target, expected, capacity, *, role, selector, definition, source_sha,
+def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, definition, source_sha,
             access, native_fields, claude_version, register, title, recover):
-    """Claim exactly one pending Writer, or recover the named original preparation without invoking a host."""
+    """Claim one admitted Agent or recover its original preparation without invoking a host."""
     result = {"target": target}
     phase = "preflight"
     next_action = "recheck_selected_original_and_native_facts"
@@ -1634,8 +1777,8 @@ def prepare_writer(root, pm_id, target, expected, capacity, *, role, selector, d
         if not recover:
             snap = task_pool._snapshot(root, target["record"], claim_sha, validate_ready=False)
             task = task_pool._selected_task(snap, target)
-            if task["task_type"] != "writer" or task["role"] != role:
-                raise TaskGraphError("selected native role must match the original Writer")
+            if task["role"] != role:
+                raise TaskGraphError("selected native role must match the original task")
             if register:
                 phase = "registration"
                 registered = task_pool.register(root, pm_id, target["record"], claim_sha, title,
@@ -1664,12 +1807,12 @@ def prepare_writer(root, pm_id, target, expected, capacity, *, role, selector, d
         pack = _pack(root, pm_id, claim, snap, task, marker, launch["host"])
         current_claim, current, _, observed = _claim_state(root, pm_id, target, claim_sha, launch)
         if claim != current_claim or current.descriptor["sha256"] != snap.descriptor["sha256"] or observed != state:
-            raise TaskGraphError("original changed during Writer preparation; inspect the current claim")
+            raise TaskGraphError("original changed during Agent preparation; inspect the current claim")
         native_arguments = launch["native_arguments"]
         if launch["host"] == "codex":
             launch_fields = _codex_launch_fields(task["agent_alias"], marker, native_arguments)
         else:
-            launch_fields = {"native_arguments": {**native_arguments, "description": marker}}
+            launch_fields = {"native_arguments": {**native_arguments, "description": marker, "prompt": CLAUDE_STARTUP}}
         return {**result, "status": "prepared", "task_pack": pack, "dispatch_marker": marker,
                 **launch_fields,
                 "next_action": "verify_original_native_call" if recover else "invoke_native_once"}
@@ -1740,6 +1883,9 @@ def observe(root, pm_id, target, event, *, known_fingerprint=None, installed=Non
         task_pool.checked_text(target[field], field, 256)
     try:
         if event == "creation":
+            if (installed == "codex" and binding_attempt(pm_id, event, options)
+                    and os.environ.get("CODEX_THREAD_ID") != owner):
+                raise TaskGraphError("native binding must run in the original Codex PM")
             if options.get("impact") is not None and installed == "codex" and os.environ.get("CODEX_THREAD_ID") != owner:
                 raise TaskGraphError("manual startup settlement must run in the original native Codex PM")
             result = _creation(root, pm_id, target, host=host, owner=owner, **options)

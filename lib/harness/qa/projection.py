@@ -40,15 +40,21 @@ def reviewed_adapter(payload: dict, qa: dict) -> str:
 
 def capture_baselines(payload: dict, qa: dict, root: Path, paths: list[str]) -> dict:
     """在正常冻结步骤取未跟踪 PM 文档的前像；不把文档加入 Writer 权限或已改代码范围。"""
-    from lib.harness.qa.foundation import _scoped_content
     _, docs = project_docs_layout(root, Path(reviewed_adapter(payload, qa)))
+    return capture_documents(root, docs, paths)
+
+
+def capture_documents(root: Path, docs: dict, paths: list[str]) -> dict:
+    """对已核验适配器的明确清单取摘要，先核对全部路径再打开文档。"""
+    from lib.harness.qa.foundation import _scoped_content
     if (not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths)
             or len(set(paths)) != len(paths)):
         raise TaskGraphError("projection_paths requires unique exact PM document paths")
-    baselines = {}
     for path in paths:
         if not projection_kind(path, docs):
             raise TaskGraphError("PM projection baseline is outside configured document paths")
+    baselines = {}
+    for path in paths:
         content = _scoped_content(root, path)
         if not content or content[1]:
             raise TaskGraphError("PM projection baseline requires an existing non-executable document")
@@ -182,7 +188,7 @@ def _git_document(repo: Path, revision: str, name: str) -> bytes:
 
 def preflight_projection(payload: dict, qa: dict, root: Path, original: Path, name: str,
                          reviewed: dict, after_image: dict) -> dict:
-    """Preview one frozen plan change against current QA and return the existing registration payload."""
+    """Preview one frozen document change against current QA and return the existing registration payload."""
     from lib.harness.qa.foundation import current_request_receipt, is_full_reviewer
 
     target = root / normalized_relative(name)
@@ -289,8 +295,6 @@ def _verify_projection(payload: dict, qa: dict, root: Path, *, delivered: bool =
         # 已交付工作树可能已清理；历史验证仅取已合并提交对象，避免把当前主分支上
         # 后续请求的文档误判成旧投影。活动分支仍必须检查实物、模式和干净的 HEAD。
         if after_image is not None and name == after_image[0]:
-            if kind != "plan":
-                raise TaskGraphError("QA projection preflight requires an existing topic plan")
             # 后像替代项目目标的内容。链接仍须匹配预检已核验的原目标身份。
             _, current, target_identity = after_image
         elif delivered:
@@ -347,7 +351,29 @@ def _verify_projection(payload: dict, qa: dict, root: Path, *, delivered: bool =
             allowed = [prefix + f"- [{Path(plan).stem}]({os.path.relpath(plan, Path(name).parent)})\n".encode()
                        for plan in plans]
             if current not in allowed:
-                raise TaskGraphError("post-QA index projection requires an exact link to a verified plan")
+                # 仅补导航时复用本轮 QA 实际读取且已验收的原主题。链接不能引入
+                # 任意新路径，也不能拿待验收草稿、跳读材料或变更后的正文作为依据。
+                from lib.harness.dispatch.document_projection import required_paths
+                if name not in required_paths(root, payload, qa):
+                    raise TaskGraphError("post-QA index projection requires an exact link to a verified plan")
+                for writer in payload["tasks"]:
+                    if writer["task_type"] != "writer" or writer["request_id"] != qa["request_id"]:
+                        continue
+                    for doc in writer["controlled_document_access"]["documents"]:
+                        plan = doc["path"]
+                        if (doc["mode"] == "skip" or plan in names or projection_kind(plan, docs) != "plan"
+                                or not re.fullmatch(r"[\w./-]+", plan)):
+                            continue
+                        link = f"- [{Path(plan).stem}]({os.path.relpath(plan, Path(name).parent)})\n".encode()
+                        if current != prefix + link or link.strip() in previous:
+                            continue
+                        body = (_git_document(root, projected_revision, plan) if delivered
+                                else snapshot(candidate / plan)[0])
+                        if (digest(body) == doc["content_fingerprint"]
+                                and parse_plan(body.decode(), plan, selected=True).has_current_baseline):
+                            allowed.append(current)
+                if current not in allowed:
+                    raise TaskGraphError("post-QA index projection requires an exact link to a verified plan")
         originals[name] = (digest(previous), digest(current))
         if not delivered:
             documents[target] = ProjectionDocument(before, after, target_identity)

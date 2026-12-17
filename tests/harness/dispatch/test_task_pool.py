@@ -82,6 +82,7 @@ class TaskPoolTest(unittest.TestCase):
         if level == "Light":
             source = export_task_pack(source, name)
             source["task"]["workflow_level"] = "Light"
+            source["task"].pop("controlled_document_projection", None)
             source.pop("qa_checkpoint", None)
             source.pop("qa_checkpoint_fingerprint", None)
         dest = self.root / (name + ".json")
@@ -812,22 +813,34 @@ class TaskPoolTest(unittest.TestCase):
         name = "docs/plans/payout.md"
         plan = self.root / name
         plan.parent.mkdir()
-        sql = self.root / "docs/payout.sql"
+        # 计划可以链接项目中的迁移脚本，但脚本本身不能作为执行产物写入文档目录。
+        sql = self.root / "migrations/payout.sql"
+        sql.parent.mkdir()
         sql.write_bytes(b"first release")
         old_sha = self.sha(sql)
         proof = self.root / "docs/proof.md"
-        proof.write_text("[SQL](payout.sql)\n")
-        links = "[清单][ledger] [SQL](../payout.sql) SHA256="
+        proof_link = "[SQL](../migrations/payout.sql)\n"
+        proof.write_text(proof_link)
+        navigation = "[SQL](../../migrations/payout.sql)"
+        links = f"[清单][ledger] {navigation} SHA256="
         old_line = "- 验收证据: " + links + old_sha
         original = ((PACK / "templates/docs/PLAN.md").read_text().replace("已验收版本: `none`", "已验收版本: `v1`")
-                    + "\n其它导航也会引用[清单][ledger]和[SQL](../payout.sql)。\n"
+                    + f"\n其它导航也会引用[清单][ledger]和{navigation}。\n"
                     + "\n## 批准依据与必要证据\n\n- 批准依据: 上轮批准\n" + old_line + "\n\n[ledger]: ../proof.md\n")
         plan.write_text(original)
         saved = self.work / "reviewed.md"
         saved.write_bytes(plan.read_bytes())
-        graph = fixture.freeze(fixture.ordinary_source())
-        active = fixture.start(fixture.update(graph, "qa", {"freeze_qa_scope": {
-            "scope_ref": graph["tasks"][2]["qa_scope_ref"], "projection_paths": [name]}}))
+        (self.root / "docs/PROJECT.md").write_text("# Project")
+        source = fixture.ordinary_source()
+        source["tasks"][0]["controlled_document_projection"] = {
+            "project_docs_update": "required", "affected_features": [name],
+            "change_type": "updated", "project_index_update": "not_required", "reason": "改变付款行为"}
+        graph = fixture.freeze(source)
+        self.assertEqual({name: self.sha(saved)}, graph["tasks"][2]["qa_projection_baselines"])
+        with self.assertRaisesRegex(ValueError, "must include every required document"):
+            fixture.update(graph, "qa", {"freeze_qa_scope": {
+                "scope_ref": graph["tasks"][2]["qa_scope_ref"], "projection_paths": ["docs/PROJECT.md"]}})
+        active = fixture.start(graph)
         self.enterContext(mock.patch.object(tempfile, "tempdir", str(self.work)))
         _, _, refs = fixture.evidence(active, "current")
         accepted = fixture.update(active, "qa", {"accept_request": refs})
@@ -860,7 +873,13 @@ class TaskPoolTest(unittest.TestCase):
         current = links + self.sha(sql) + " " + receipt
         self.assertIn("proof.md:1", project(current, history=True, code=2)["error"])
         self.assertEqual(original_sha, self.sha(record))
-        proof.write_text("[SQL](payout.sql)\n")
+        proof.write_text(proof_link)
+        misplaced = self.root / "docs/payout.sql"
+        misplaced.write_bytes(sql.read_bytes())
+        self.assertIn("execution artifacts belong in Harness, not project documents: docs/payout.sql",
+                      project(current, history=True, code=2)["error"])
+        self.assertEqual(original_sha, self.sha(record))
+        misplaced.unlink()
         project(current, history=True)
         self.assertEqual(original, saved.read_text())
         self.assertIn(old_line, plan.read_text())
@@ -2860,7 +2879,10 @@ class TaskPoolTest(unittest.TestCase):
             {"type": "session_meta", "payload": {"cwd": str(self.root), "id": thread,
              "source": {"subagent": {"thread_spawn": {"depth": 1, "parent_thread_id": owner}}}}},
             {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "finished"}},
-            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final_answer",
+            {"type": "event_msg", "payload": {"type": "item_completed", "thread_id": thread, "turn_id": "finished",
+             "item": {"type": "AgentMessage", "id": "answer", "content": [{"type": "Text", "text": "completed"}]}}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "id": "answer",
+             "status": "completed", "internal_chat_message_metadata_passthrough": {"turn_id": "finished"},
              "content": [{"type": "output_text", "text": "completed"}]}},
             {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "finished",
                                               "last_agent_message": "completed"}},

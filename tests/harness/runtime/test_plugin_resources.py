@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from lib.documents import prototype_templates
 from lib.documents.standard_paths import BUILTIN_STANDARD_SOURCES
-from tests.packaging.test_plugin_delivery import builder
+from tests.packaging.test_plugin_delivery import builder, isolated_environment
 
 
 PACK = Path(__file__).resolve().parents[3]
@@ -395,16 +395,20 @@ class SharedResourceEntryTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.home = self.root / "isolated-account"
-        self.home.mkdir()
-        self.template_root = self.home / ".xy-workflow/templates/prototype"
+        # 同时提供两端变量，验证入口按实体包身份选根。仅未接入的 AGY 仍使用隔离账户目录。
+        self.environment = isolated_environment(self.home)
+        self.storage = {
+            "codex": Path(self.environment["PLUGIN_DATA"]),
+            "claude": Path(self.environment["CLAUDE_PLUGIN_DATA"]),
+            "antigravity": self.home / ".xy-workflow",
+        }
+        self.template_root = self.storage["codex"] / "templates/prototype"
         self.project = self.root / "project"
         self.project.mkdir()
-        self.environment = {key: value for key, value in os.environ.items()
-                            if not key.startswith("AGENT_WORKFLOW_") and key != "PYTHONPATH"}
 
     def invoke(self, host, *args, environment=None):
         install = self.installed[host]
-        # CLI 合同不接收路径覆盖。测试只替换隔离子进程的运行账户查询，调用实际发行入口。
+        # CLI 不接收 home 覆盖。隔离账户查询可将意外回退限制在夹具内，实际数据根由入口解析。
         script = (
             "import pwd, runpy, sys\n"
             "from types import SimpleNamespace\n"
@@ -425,8 +429,19 @@ class SharedResourceEntryTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
-    def test_safe_existing_shared_root_stays_visible_with_private_resource_subdirectories(self):
-        storage = self.home / ".xy-workflow"
+    def test_missing_native_data_never_uses_other_host_or_account_storage(self):
+        for host, key in (("codex", "PLUGIN_DATA"), ("claude", "CLAUDE_PLUGIN_DATA")):
+            environment = self.environment.copy()
+            del environment[key]
+            for command in ("prototype-templates", "document-resources"):
+                with self.subTest(host=host, command=command):
+                    result = self.invoke(host, command, "provision", environment=environment)
+                    self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                    self.assertIn(f"缺少宿主插件数据目录 {key}", result.stderr)
+                    self.assertFalse(any(root.exists() for root in self.storage.values()))
+
+    def test_safe_existing_data_root_stays_visible_with_private_resource_subdirectories(self):
+        storage = self.storage["codex"]
         storage.mkdir()
         storage.chmod(0o755)
         sibling = storage / "local-candidates"
@@ -439,7 +454,9 @@ class SharedResourceEntryTest(unittest.TestCase):
         for command in ("prototype-templates", "document-resources"):
             with self.subTest(command=command):
                 self.assertEqual("ready", self.receipt("codex", "provision", command)["status"])
-                self.assertEqual("ready", self.receipt("claude", "locate", command)["status"])
+                self.assertEqual("ready", self.receipt("codex", "locate", command)["status"])
+                self.assertEqual("not_provisioned", self.receipt("claude", "locate", command)["status"])
+                self.assertFalse(self.storage["claude"].exists())
                 self.assertEqual(0o755, storage.stat().st_mode & 0o777)
                 self.assertEqual(b"unrelated isolated fixture", candidate.read_bytes())
         for managed in (storage / "templates", self.template_root, storage / "standards/docs"):
@@ -449,8 +466,8 @@ class SharedResourceEntryTest(unittest.TestCase):
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn("unsafe owner or permissions for shared resource directory: prototype", result.stderr)
 
-    def test_shared_root_open_to_group_or_other_writes_is_rejected_without_changes(self):
-        storage = self.home / ".xy-workflow"
+    def test_data_root_open_to_group_or_other_writes_is_rejected_without_changes(self):
+        storage = self.storage["codex"]
         storage.mkdir()
         for mode in (0o775, 0o757):
             storage.chmod(mode)
@@ -458,36 +475,40 @@ class SharedResourceEntryTest(unittest.TestCase):
                 with self.subTest(mode=oct(mode), action=action):
                     result = self.invoke("codex", "prototype-templates", action)
                     self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-                    self.assertIn("unsafe owner or permissions for shared resource directory: .xy-workflow",
-                                  result.stderr)
+                    self.assertIn("运行时所有者或权限错误", result.stderr)
                     self.assertEqual(mode, storage.stat().st_mode & 0o777)
                     self.assertEqual([], list(storage.iterdir()))
 
-    def test_three_physical_packages_share_only_the_verified_pair(self):
-        missing = self.receipt("codex", "locate")
-        self.assertEqual("not_provisioned", missing["status"])
-        self.assertFalse((self.home / ".xy-workflow").exists())
-        published = self.receipt("claude", "provision")
-        self.assertEqual("ready", published["status"])
-        self.assertEqual(missing["pair_sha256"], published["pair_sha256"])
-        self.assertEqual({"page.html", "prototype.css"}, set(published["assets"]))
+    def test_physical_packages_publish_verified_pair_in_separate_roots(self):
+        pairs = set()
         for host, package in self.installed.items():
             with self.subTest(host=host):
+                missing = self.receipt(host, "locate")
+                self.assertEqual("not_provisioned", missing["status"])
+                self.assertFalse(self.storage[host].exists())
+                published = self.receipt(host, "provision")
+                self.assertEqual("ready", published["status"])
+                self.assertEqual(missing["pair_sha256"], published["pair_sha256"])
+                self.assertEqual({"page.html", "prototype.css"}, set(published["assets"]))
                 current = self.receipt(host, "locate")
+                self.assertEqual("ready", current["status"])
+                pairs.add((current["plugin_version"], current["pair_sha256"]))
                 self.assertEqual(host, current["host"])
                 self.assertEqual(str(package), current["plugin_root"])
                 self.assertEqual(published["plugin_version"], current["plugin_version"])
                 self.assertEqual(published["pair_sha256"], current["pair_sha256"])
                 self.assertEqual(published["assets"], current["assets"])
+                self.assertEqual(published["assets"], self.receipt(host, "provision")["assets"])
                 for name, asset in current["assets"].items():
                     self.assertEqual(
-                        self.template_root / (current["plugin_version"] + "-" + current["pair_sha256"]) / name,
+                        self.storage[host] / "templates/prototype"
+                        / (current["plugin_version"] + "-" + current["pair_sha256"]) / name,
                         Path(asset["path"]),
                     )
                     expected = (package / "templates/prototype" / name).read_bytes()
                     self.assertEqual(expected, Path(asset["path"]).read_bytes())
                     self.assertEqual(hashlib.sha256(expected).hexdigest(), asset["sha256"])
-        self.assertEqual(published["assets"], self.receipt("antigravity", "provision")["assets"])
+        self.assertEqual(1, len(pairs))
         self.assertEqual([], list(self.project.iterdir()))
 
     def test_shared_slot_rejects_links_extra_nodes_and_conflicts(self):
@@ -509,7 +530,7 @@ class SharedResourceEntryTest(unittest.TestCase):
                     page.write_bytes(b"x" + original[1:])
                     page.chmod(0o400)
                 for action in ("locate", "provision"):
-                    result = self.invoke("claude", "prototype-templates", action)
+                    result = self.invoke("codex", "prototype-templates", action)
                     self.assertEqual(2, result.returncode, result.stdout + result.stderr)
                     self.assertIn("共享资源文件" if kind != "corrupt" else "content mismatch", result.stderr)
                     self.assertEqual("", result.stdout)
@@ -518,7 +539,7 @@ class SharedResourceEntryTest(unittest.TestCase):
         page.write_bytes(original)
         page.chmod(0o400)
         (page.parent / "extra.js").touch()
-        result = self.invoke("antigravity", "prototype-templates", "locate")
+        result = self.invoke("codex", "prototype-templates", "locate")
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn("unexpected files", result.stderr)
 
@@ -531,12 +552,12 @@ class SharedResourceEntryTest(unittest.TestCase):
                             environment={**self.environment, PLUGIN_ENV: str(self.installed["claude"])})
         self.assertEqual(2, wrong.returncode, wrong.stdout + wrong.stderr)
         self.assertIn("conflicts with this physical installation", wrong.stderr)
-        self.assertFalse((self.home / ".xy-workflow").exists())
-        (self.home / ".xy-workflow").symlink_to(self.project, target_is_directory=True)
+        self.assertFalse(self.storage["codex"].exists())
+        self.storage["codex"].symlink_to(self.project, target_is_directory=True)
         for action in ("provision", "locate"):
             result = self.invoke("codex", "prototype-templates", action)
             self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-            self.assertIn("no-follow directory", result.stderr)
+            self.assertIn("需要无链接的物理路径", result.stderr)
         self.assertEqual([], list(self.project.iterdir()))
 
     def test_packaged_tampering_is_rejected_even_after_valid_publication(self):
@@ -551,9 +572,10 @@ class SharedResourceEntryTest(unittest.TestCase):
         self.assertEqual(original, Path(published["assets"]["prototype.css"]["path"]).read_bytes())
 
     def test_concurrent_provision_never_observes_an_incomplete_pair(self):
-        with ThreadPoolExecutor(max_workers=len(self.installed)) as executor:
+        # 只有同端并发才会竞争同一发布锁，跨端同时成功不能证明同一槽位的完整性。
+        with ThreadPoolExecutor(max_workers=3) as executor:
             results = list(executor.map(
-                lambda host: self.invoke(host, "prototype-templates", "provision"), self.installed,
+                lambda _: self.invoke("codex", "prototype-templates", "provision"), range(3),
             ))
         for result in results:
             if result.returncode:
@@ -563,12 +585,12 @@ class SharedResourceEntryTest(unittest.TestCase):
                 self.assertEqual("ready", json.loads(result.stdout)["status"])
         self.assertTrue(any(result.returncode == 0 for result in results))
         self.assertEqual(1, len(list(self.template_root.iterdir())))
-        self.assertEqual("ready", self.receipt("claude", "locate")["status"])
+        self.assertEqual("ready", self.receipt("codex", "locate")["status"])
 
 
-    def test_document_resources_share_markdown_and_follow_canonical_rule_links(self):
+    def test_document_resources_follow_host_storage_and_canonical_rule_links(self):
         command = "document-resources"
-        storage = self.home / ".xy-workflow"
+        storage = self.storage["codex"]
         missing = self.receipt("codex", "locate", command, "standards")
         self.assertEqual("not_provisioned", missing["status"])
         self.assertNotIn("templates", missing)
@@ -597,6 +619,13 @@ class SharedResourceEntryTest(unittest.TestCase):
                          set(published["standards"]["assets"]))
         for host, package in self.installed.items():
             with self.subTest(host=host):
+                if host != "codex":
+                    # 即使同版规则已由另一端准备，分页入口也不能借用另一端的文档。
+                    unavailable = self.invoke(host, *pager, "--require-shared-rule")
+                    self.assertEqual(2, unavailable.returncode, unavailable.stdout + unavailable.stderr)
+                    self.assertIn("共享文档规则尚未准备", unavailable.stderr)
+                    self.assertFalse(self.storage[host].exists())
+                    self.assertEqual("ready", self.receipt(host, "provision", command, "standards")["status"])
                 current = self.receipt(host, "locate", command, "standards")
                 self.assertEqual("ready", current["status"])
                 self.assertEqual(host, current["host"])
@@ -604,8 +633,10 @@ class SharedResourceEntryTest(unittest.TestCase):
                 self.assertEqual(published["plugin_version"], current["plugin_version"])
                 self.assertEqual(published["standards"]["sha256"], current["standards"]["sha256"])
                 rules = current["standards"]["assets"]
+                self.assertEqual(published["standards"]["assets"].keys(), rules.keys())
                 for name, asset in rules.items():
-                    self.assertEqual(published["standards"]["assets"][name]["path"], asset["path"])
+                    relative = Path(published["standards"]["assets"][name]["path"]).relative_to(storage)
+                    self.assertEqual(self.storage[host] / relative, Path(asset["path"]))
                     source = package / asset["logical_path"]
                     self.assertEqual(source, Path(asset["source_path"]))
                     body = source.read_bytes()
@@ -647,18 +678,21 @@ class SharedResourceEntryTest(unittest.TestCase):
         path.write_bytes(damaged)
         path.chmod(0o400)
         for action in ("locate", "provision"):
-            result = self.invoke("antigravity", command, action, "standards")
+            result = self.invoke("codex", command, action, "standards")
             self.assertEqual(2, result.returncode, result.stdout + result.stderr)
             self.assertIn("content mismatch: plan-lifecycle.md", result.stderr)
         for suffix in ((), ("--require-shared-rule",)):
-            result = self.invoke("claude", *pager, *suffix)
+            result = self.invoke("codex", *pager, *suffix)
             self.assertEqual(2, result.returncode, result.stdout + result.stderr)
             self.assertIn("content mismatch: plan-lifecycle.md", result.stderr)
         self.assertEqual(damaged, path.read_bytes())
         path.unlink()
-        incomplete = self.invoke("antigravity", *pager)
+        incomplete = self.invoke("codex", *pager)
         self.assertEqual(2, incomplete.returncode, incomplete.stdout + incomplete.stderr)
         self.assertIn("resource set is incomplete", incomplete.stderr)
+        intact = self.invoke("claude", *pager, "--require-shared-rule")
+        self.assertEqual(0, intact.returncode, intact.stdout + intact.stderr)
+        self.assertTrue(Path(json.loads(intact.stdout)["path"]).is_relative_to(self.storage["claude"]))
 
     def test_document_rule_reads_only_the_exact_version_and_group_content(self):
         published = self.receipt("codex", "provision", "document-resources", "standards")
@@ -667,7 +701,7 @@ class SharedResourceEntryTest(unittest.TestCase):
         sources = {asset["logical_path"]: asset["sha256"] for asset in assets.values()}
         version = published["plugin_version"]
         logical = selected["logical_path"]
-        storage = self.home / ".xy-workflow"
+        storage = self.storage["codex"]
         with patch.object(prototype_templates, "user_storage_root", return_value=storage):
             current = prototype_templates.read_document_rule(logical, version, sources)
             self.assertEqual((Path(selected["path"]), Path(selected["source_path"]).read_bytes()), current)
@@ -676,16 +710,20 @@ class SharedResourceEntryTest(unittest.TestCase):
             self.assertIsNone(prototype_templates.read_document_rule(logical, version, moved_sources))
         self.assertEqual({Path(selected["path"]).parent}, set((storage / "standards/docs").iterdir()))
 
-    def test_shared_markdown_projects_keep_separate_facts_links_and_history(self):
+    def test_markdown_projects_keep_separate_facts_links_and_history(self):
         templates = self.receipt("codex", "provision", "document-resources", "templates")["templates"]["assets"]
         self.assertEqual({"PROJECT.md", "PLAN.md", "ARCHITECTURE.md", "STANDARDS.md"}, set(templates))
-        self.assertFalse((self.home / ".xy-workflow/standards").exists())
+        self.assertFalse((self.storage["codex"] / "standards").exists())
         for host in ("claude", "antigravity"):
+            missing = self.receipt(host, "locate", "document-resources", "templates")
+            self.assertEqual("not_provisioned", missing["status"])
+            self.assertEqual("ready", self.receipt(host, "provision", "document-resources", "templates")["status"])
             located = self.receipt(host, "locate", "document-resources", "templates")
             self.assertEqual("ready", located["status"])
             self.assertEqual(templates.keys(), located["templates"]["assets"].keys())
             for name, asset in located["templates"]["assets"].items():
-                self.assertEqual(templates[name]["path"], asset["path"])
+                relative = Path(templates[name]["path"]).relative_to(self.storage["codex"])
+                self.assertEqual(self.storage[host] / relative, Path(asset["path"]))
                 body = Path(asset["source_path"]).read_bytes()
                 self.assertEqual(body, Path(asset["path"]).read_bytes())
                 self.assertEqual(hashlib.sha256(body).hexdigest(), asset["sha256"])
@@ -694,7 +732,7 @@ class SharedResourceEntryTest(unittest.TestCase):
         project_source = project_template.read_text(encoding="utf-8")
         plan_source = plan_template.read_text(encoding="utf-8")
         snapshots = {}
-        for host, name in (("claude", "alpha"), ("antigravity", "beta")):
+        for host, name in (("codex", "alpha"), ("claude", "beta"), ("antigravity", "gamma")):
             project = self.root / name
             plans = project / "docs/plans"
             plans.mkdir(parents=True)

@@ -34,6 +34,11 @@ New risks, invalidated evidence and explicit user/project rereview requirements 
     reason: <why current verified project or feature truth changes or remains unchanged>
   ```
 
+  Name the original project-relative Markdown paths in `affected_features`. Use an empty list for
+  `project_docs_update: not_required`. Decide PROJECT independently. Use `none` only when both
+  decisions are `not_required`. No documentation change or placeholder is then needed. Check the
+  decision against actual delivery before closing. Correct scope through the original revision flow.
+
   For Full work this decision belongs to PM review of the `plan_state: draft` proposal. It describes
   a post-QA projection. During implementation and QA, retain the previously accepted behavior and its evidence as the original topic's baseline.
 
@@ -57,6 +62,15 @@ New risks, invalidated evidence and explicit user/project rereview requirements 
 <a id="qa-后登记已验收事实"></a>
 
 ### Record accepted facts after QA
+
+The final Full single-tree scope freeze automatically includes required paths from the request's
+Writers. Any explicit `projection_paths` must cover them all. A partial QA batch cannot authorize
+publication. For `documents_pending`, keep the accepted QA receipt and register the missing changes.
+An index or ARCHITECTURE navigation update may append one exact link to a verified topic. For
+index-only maintenance, include the existing accepted topic as a non-skipped controlled read with
+its byte fingerprint before QA. Preserve the topic unchanged. For example, append a blank line
+and `- [orders](plans/orders.md)` to `docs/PROJECT.md`. Substantive changes require review in scope.
+Use the existing preflight for a single frozen path and register all interdependent changes together.
 
 Retain the original Full QA Task Pack, handoff, `request_receipt` and exact reviewed document bytes at their original evidence locations. In the original topic, the PM updates the verified accepted version, opening progress paragraph, delivered behavior and acceptance evidence. Preserve previous delivered content, evidence summaries and recoverable links. Cite the SHA-256 of this round's accepted handoff on the acceptance-evidence line. On first delivery, replace the no-baseline placeholder. When adding an evidence section for the first time, cite the solution approval source already in the graph or use `requirements_approved@<requirements_fingerprint>` for the approved requirements. A topic may omit the recovery section.
 

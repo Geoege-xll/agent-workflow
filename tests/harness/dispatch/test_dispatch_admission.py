@@ -117,6 +117,7 @@ class AdmissionTest(unittest.TestCase):
         for document in task["controlled_document_access"]["documents"]:
             document["applies_to"] = [owned]
         if task_type != "writer":
+            task.pop("controlled_document_projection", None)
             task.update(task_type=task_type, role="xy-qa" if task_type == "qa" else "xy-backend", owned_paths=[], semantic_locks=[])
             task["controlled_document_access"] = {"adapter": "project.yaml", "documents": []}
             task["audit_surfaces"] = []
@@ -131,6 +132,7 @@ class AdmissionTest(unittest.TestCase):
             # Light 只保留原单包字段；测试复用导出的合同数据，不复制 Full 请求检查点。
             value.pop("qa_checkpoint", None)
             value.pop("qa_checkpoint_fingerprint", None)
+            value.pop("acceptance_targets", None)
         path = self.project / f"{name}.json"
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
         self.manifest["records"].append({"path": str(path), "sha256": records.digest(path.read_bytes()),
@@ -190,6 +192,67 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual([self.key(a), self.key(read_only), self.key(qa)], result["candidates"])
         self.assertIn("semantic_lock_conflict", result["waiting"][0]["reasons"])
         self.assertIn("writer_capacity", result["waiting"][0]["reasons"])
+
+    def test_explicit_claim_uses_real_occupancy_instead_of_neighbor_suggestions(self):
+        for index in range(5):
+            task = self.add_record(f"active-{index}", state="RUNNING", owned=f"src/{index}", lock=f"lock-{index}")
+            self.modify(task, lambda row: row["tasks"][0].update(agent_ref={"host": "codex", "agent_id": f"/root/w{index}"}))
+        self.add_record("independent-qa", task_type="qa", state="RUNNING")
+        neighbor = self.add_record("a-materialweb", owned="src/admin", lock="admin")
+        lookup = self.add_record("lookup", owned="src/lookup", lock="lookup")
+        self.manifest["capacity"] = {"host_available_subagents": 3, "configured_writers": 6}
+        view = cli.admission("view", self.manifest)
+        self.assertEqual((6, 5), (view["active_subagents"], view["active_writers"]))
+        self.assertEqual([self.key(neighbor)], view["candidates"])
+        pending = next(row for row in view["waiting"] if row["record"] == str(lookup))
+        self.assertEqual(["writer_capacity"], pending["projected_reasons"])
+        original = neighbor.read_bytes()
+        result = cli.admission("claim", self.manifest, self.key(lookup))
+        self.assertEqual("claimed", result["status"])
+        self.assertEqual(original, neighbor.read_bytes())
+        self.refresh(lookup)
+        with self.assertRaisesRegex(ValueError, "not an admitted"):
+            cli.admission("claim", self.manifest, self.key(neighbor))
+        self.manifest["capacity"] = {"host_available_subagents": 2}
+        view = cli.admission("view", self.manifest)
+        self.assertEqual([], view["candidates"])
+        self.assertEqual(["thread_capacity"], next(row["reasons"] for row in view["waiting"]
+                                                   if row["record"] == str(neighbor)))
+        self.manifest["capacity"] = {"host_available_subagents": 3}
+        self.assertEqual("claimed", cli.admission("claim", self.manifest, self.key(neighbor))["status"])
+
+    def test_missing_neighbor_baseline_cannot_reserve_an_unissued_claim(self):
+        from lib.harness.dispatch import task_pool
+        from lib.harness.qa import document_policy
+
+        pm = "claude:pool-owner"
+        neighbor = self.add_record("a-materialweb", owned="src/admin", lock="admin")
+        lookup = self.add_record("lookup", owned="src/lookup", lock="lookup")
+        capacity = {"host_available_subagents": 1}
+        for path in (neighbor, lookup):
+            task_pool.register(self.project, pm, str(path), records.digest(path.read_bytes()), None)
+        with task_pool._index(self.project, pm, create=False) as (_, pool):
+            baseline, _ = document_policy._location(self.project, pool, str(neighbor),
+                                                    pool["records"][str(neighbor)], "a-materialweb")
+        baseline.rename(baseline.with_suffix(".unavailable"))
+        original = neighbor.read_bytes()
+        with self.assertRaisesRegex(ValueError, "missing or changed document baseline"):
+            task_pool.operate(self.project, pm, "claim", capacity, target=self.key(neighbor),
+                              expected=records.digest(original))
+        claim = task_pool.operate(self.project, pm, "claim", capacity, target=self.key(lookup),
+                                  expected=records.digest(lookup.read_bytes()))
+        self.assertEqual("claimed", claim["status"])
+        self.assertEqual(original, neighbor.read_bytes())
+        self.assertFalse(baseline.exists())
+
+    def test_optional_limits_retain_real_host_and_configured_constraints(self):
+        from lib.harness.task_graph.cli import _execute
+        self.assertEqual({"capacity": 7}, _execute("capacity", {"host_available_subagents": 7}))
+        self.assertEqual({"capacity": 2}, _execute("capacity", {"host_available_subagents": 7, "active_writers": 1,
+                                                               "configured_writers": 3}))
+        self.manifest["capacity"] = {"host_available_subagents": 0}
+        self.add_record("writer")
+        self.assertEqual(["thread_capacity"], cli.admission("view", self.manifest)["waiting"][0]["reasons"])
 
     def test_actual_light_qa_claim_preserves_original_qa_scope_metadata(self):
         """Light QA同一完整包可领取；临时就绪投影不删除正式审查范围。"""

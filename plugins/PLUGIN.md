@@ -1,12 +1,12 @@
-# xy-workflow 0.3.28
+# xy-workflow 0.3.31
 
-本包为 `xy-workflow 0.3.28`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.3.31`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-在 Codex 和 Claude Code 的普通 Full 请求中，已完成自查且依赖就绪的功能可先交给同一位独立 QA。已获授权的独立追加可同时推进。变更影响的结果须复验，最终仍由原 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
+在 Codex 和 Claude Code 的普通 Full 请求中，已完成自查且依赖就绪的功能可分批交给各自的独立 QA。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
 
-主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读 QA。Claude Code 遇到异常保留原件并按原流程恢复。
+主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读综合 QA。Claude Code 遇到异常保留原件并按原流程恢复。
 
 插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。正式来源发布后，普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
 
@@ -33,7 +33,7 @@ Playwright CLI采用锁定的官方发布包，不依赖用户全局命令或npm
 生产Web优先复用项目测试，补充交互首选 `xy-playwright`；其它浏览器需具体理由，电脑操控需
 桌面能力。QA仅按实际Web审查面加载，不普遍预载或扩大权限。DOM snapshot不证明视觉通过。
 
-所有 Agent（包括 PM、设计、计划与唯一 QA）都按当前任务、实际技术栈及职责按需选择 Skill，
+所有 Agent（包括 PM、设计、计划与各独立 QA）都按当前任务、实际技术栈及职责按需选择 Skill，
 统一规则位于物理插件根的 `platforms/shared/skills/xy-workflow/references/skill-selection.md`，包括
 Impeccable 选中后的正文和参考分段读取和 `xy-desktop`、`xy-qa` 的桌面取证与权限边界。
 内置入口是候选推荐，不强制选用；宿主实际提供的用户级、项目级及其它插件 Skill 也可按需使用。
@@ -52,7 +52,7 @@ HTML/CSS/客户端 JavaScript 文件就必须查询；已有可靠项目方案�
 Specialist，新 API／迁移才读 What's New；本机资源不随插件复制，缺失如实
 报告，不自动安装或用第三方镜像补齐。用户实际提供的并发、SwiftData、性能等 Skill 可按需补充，
 不改变语言模式、UI 框架或最低系统要求。读取成功、CLI 查询成功与宿主模型实际采纳分别报告，
-不能代替构建、运行、签名或唯一 QA。任何 Skill 都不扩大权限、路径、网络或原型自动化授权。
+不能代替构建、运行、签名或综合 QA。任何 Skill 都不扩大权限、路径、网络或原型自动化授权。
 
 `xy-ui-design` 的组件一致性与关键流程规则适用于 Web、桌面、原生 App 和小程序。`xy-mobile-ui` 为 iOS、iPadOS、Android 和微信小程序提供按需平台指导。设计、开发与 QA 根据运行端选读安全区、键盘、导航、状态生命周期和无障碍规则，并沿用现有交接记录原型行为与实际运行证据。
 

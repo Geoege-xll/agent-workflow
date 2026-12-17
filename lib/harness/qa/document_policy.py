@@ -2,15 +2,25 @@
 
 from collections import Counter
 from pathlib import Path
+import secrets
 import stat
+import unicodedata
 
 from lib.documents.knowledge import adapter_layout, execution_lines
 from lib.documents.plan_documents import parse_plan
 from lib.documents.safe_documents import identity, snapshot
 from lib.documents.standard_paths import canonical_standard_path
-from lib.harness.dispatch import pool_storage
+from lib.harness.dispatch import pool_storage, resource_ledger
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
+
+
+def _accepted_digest(plan):
+    # 允许追加草稿、范围和进度。仅保护主题身份、已交付行为、验收版本和证据。
+    from lib.documents.plan_documents import SECTIONS
+    return records.digest(pool_storage.json_body([
+        plan.topic_id, plan.accepted_version, plan.stage == "removed",
+        plan.sections.get(SECTIONS[4]), plan.approval_basis, plan.acceptance_evidence]))
 
 
 def _inventory(root, *, initial=False, prototype=None):
@@ -47,7 +57,15 @@ def _inventory(root, *, initial=False, prototype=None):
                 if node != identity(info):
                     raise TaskGraphError("document changed before registration")
                 item["sha256"] = records.digest(raw)
-                item["lines"] = execution_lines(raw.decode())
+                text = raw.decode()
+                item["lines"] = execution_lines(text)
+                if "主题 ID" in text:
+                    try:
+                        plan = parse_plan(text, name, selected=True)
+                    except ValueError:
+                        pass  # 未选用的历史稿仍按原规则处理。
+                    else:
+                        item["accepted"] = _accepted_digest(plan)
         elif initial and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             item["sha256"] = records.file_digest(root, name)
             if prototype is not None and path == root / prototype / ".gitignore":
@@ -67,11 +85,22 @@ def _inventory(root, *, initial=False, prototype=None):
     return files
 
 
+def _identity(root, data, original, entry, request):
+    return {"project": str(root), "node": data["project_node"], "record": original,
+            "parent": entry["parent_node"], "request": request}
+
+
 def _location(root, data, original, entry, request):
-    key = {"project": str(root), "node": data["project_node"], "pm": data["pm"],
-           "record": original, "parent": entry["parent_node"], "request": request}
-    name = "document-baseline-" + records.digest(pool_storage.json_body(key)) + ".json"
-    return pool_storage.project_pool(root) / data["pm"] / name, key
+    with resource_ledger.connect(root) as conn:
+        binding = resource_ledger.bound_document(conn, data["pm"], original, request)
+    return pool_storage.document_path(root, binding["sha256"]), {
+        "identity": _identity(root, data, original, entry, request), "binding": binding}
+
+
+def _workspaces(root, entry, request):
+    return {str(root): pool_storage.node_identity(root),
+            **{member["root"]: member["node"] for member in entry["members"].values()
+               if member["request"] == request}}
 
 
 def _layout(root, tasks):
@@ -123,32 +152,46 @@ def register(root, data, original, entry, previous, snap):
     check_destination(root, original)
     existing = {member["request"] for member in (previous or {}).get("members", {}).values()}
     requests = {task["request_id"] for task in snap.tasks}
+    from lib.harness.dispatch.document_projection import FIELD, paths
+    for task in snap.tasks:
+        if (task["task_type"] == "writer" and task["workflow_level"] == "Full"
+                and task["id"] not in (previous or {}).get("members", {})):
+            paths(root, task.get("controlled_document_access", {}).get("adapter"), task.get(FIELD))
     layout = _layout(root, snap.tasks)
     _grants(root, snap.tasks, layout["docs"])
+    documents = {}
     for request in requests:
         if request in existing:
-            check(root, data, original, snap.tasks, request, snap.source["standards_contract"])
+            check(root, data, original, snap.tasks, request, snap.source["standards_contract"], entry=entry)
             continue
-        path, key = _location(root, data, original, entry, request)
-        workspaces = {root, *(Path(member["root"]) for member in entry["members"].values()
-                              if member["request"] == request)}
+        key = _identity(root, data, original, entry, request)
+        workspaces = _workspaces(root, entry, request)
         prototype = Path(layout["docs"]["standards_root"]) / "prototype" if layout["docs"] else None
         baseline = {"identity": key, "original_sha256": snap.descriptor["sha256"], "layout": layout,
-                    "workspaces": {str(workspace): _inventory(workspace, initial=True, prototype=prototype)
+                    "registration": secrets.token_hex(32), "workspace_nodes": workspaces,
+                    "workspaces": {workspace: _inventory(Path(workspace), initial=True, prototype=prototype)
                                    for workspace in workspaces}}
-        pool_storage.save_json(path, {"baseline": baseline, "sha256": records.digest(pool_storage.json_body(baseline))})
+        # 只在内存准备字节。待登记事务通过所有权、占用和原件核验后再发布。
+        documents[request] = pool_storage.json_body(
+            {"baseline": baseline, "sha256": records.digest(pool_storage.json_body(baseline))})
+    return documents
 
 
 def _baseline(root, data, original, entry, request):
-    path, key = _location(root, data, original, entry, request)
-    raw = pool_storage.read_private_bytes(path)
+    path, expected = _location(root, data, original, entry, request)
+    binding = expected["binding"]
+    with pool_storage.state_directory(path.parent, create=False):
+        raw = pool_storage.read_private_bytes(path)
     value = records.decode(raw) if raw else None
     baseline = value.get("baseline") if isinstance(value, dict) else None
-    if (not isinstance(baseline, dict) or baseline.get("identity") != key
+    if (not isinstance(baseline, dict) or baseline.get("identity") != expected["identity"]
+            or records.digest(raw) != binding["sha256"]
+            or baseline.get("original_sha256") != binding["original_sha256"]
+            or baseline.get("workspace_nodes") != _workspaces(root, entry, request)
             or records.digest(pool_storage.json_body(baseline)) != value.get("sha256")):
         raise TaskGraphError("missing or changed document baseline for this registered request; "
                              "restore the original PM pool evidence or replan under a new reviewed request")
-    return baseline
+    return baseline, binding
 
 
 def _prepared_files(workspace, layout, before, current, tasks):
@@ -180,6 +223,23 @@ def _prepared_files(workspace, layout, before, current, tasks):
     return {mount, ignore}
 
 
+def _selected_topic(workspace, name, tasks):
+    # 大小写及 Unicode 等价拼写取决于项目所在卷。只归并同一实体，
+    # 保留区分大小写卷上确实不同的两个主题。
+    for task in tasks:
+        for selected in task.get("controlled_document_projection", {}).get("affected_features", []):
+            if selected == name:
+                return True
+            try:
+                if (workspace / name).samefile(workspace / selected):
+                    return True
+            except FileNotFoundError:
+                # 删除后无法再按节点核对，不能靠大小写或组合字符改写原件定位。
+                if unicodedata.normalize("NFD", selected).casefold() == unicodedata.normalize("NFD", name).casefold():
+                    return True
+    return False
+
+
 def _changed(workspace, path, prior, docs, tasks, *, standards=None):
     """先按真实配置和授权审查载体，再检查新增执行明细。既有主题允许 PM 与并行请求按主题维护。"""
     name = path.as_posix()
@@ -199,24 +259,34 @@ def _changed(workspace, path, prior, docs, tasks, *, standards=None):
                 or standards["index_fingerprint"] != records.digest(raw)):
             raise TaskGraphError(f"STANDARDS index requires the refreshed project fingerprint: {name}")
         return
-    if docs and path.is_relative_to(docs["plans"]):
-        parse_plan(body, name, selected=True)
+    from lib.harness.qa.projection import projection_kind
+    if docs and projection_kind(name, docs) == "plan":
+        plan = parse_plan(body, name, selected=True)
+        if _selected_topic(workspace, name, tasks):
+            baseline = prior.get("accepted")
+            preserved = baseline == _accepted_digest(plan) if baseline else plan.accepted_version == "none"
+            if not preserved and not any(
+                    task["state"] == "QA_PASSED" and doc["projected_sha256"] == records.digest(raw)
+                    and (workspace / name).samefile(workspace / doc["path"])
+                    for task in tasks for doc in task.get("qa_projection", {}).get("documents", [])):
+                raise TaskGraphError(f"preserve the accepted topic baseline until QA projection: {name}")
         return
     if docs and path.is_relative_to(docs["standards_root"]) and not _prototype(path, docs, tasks):
         if not canonical_standard_path(name, docs["standards_root"]):
             raise TaskGraphError(f"invalid project standard path: {name}")
     if any(_owner(task, path) and name in task["owned_paths"] for task in tasks) or _prototype(path, docs, tasks):
         return
-    if any(doc["path"] == name for task in tasks
-           for doc in task.get("qa_projection", {}).get("documents", [])):
+    if any(task["state"] == "QA_PASSED" and doc["path"] == name and doc["projected_sha256"] == records.digest(raw)
+           for task in tasks for doc in task.get("qa_projection", {}).get("documents", [])):
         return
     raise TaskGraphError(f"document outside authorized Writer or PM projection paths: {name}")
 
 
-def check(root, data, original, tasks, request, standards):
+def check(root, data, original, tasks, request, standards, *, entry=None):
     """复核真实工作区，独立于 Writer 的改动声明和 Git 状态，缺失证据不补采。"""
-    entry = data["records"][original]
-    baseline = _baseline(root, data, original, entry, request)
+    if entry is None:
+        entry = data["records"][original]
+    baseline, binding = _baseline(root, data, original, entry, request)
     layout = _layout(root, tasks)
     if layout != baseline["layout"]:
         raise TaskGraphError("project document layout changed since registration; restore the reviewed adapter")
@@ -225,7 +295,8 @@ def check(root, data, original, tasks, request, standards):
         workspace = Path(location)
         if workspace != root and not workspace.exists() and entry["footprint"]["settled"]:
             continue
-        if workspace.resolve(strict=True) != workspace:
+        if (workspace.resolve(strict=True) != workspace
+                or pool_storage.node_identity(workspace) != baseline["workspace_nodes"][location]):
             raise TaskGraphError("document workspace changed since registration")
         # 对跨请求图，权限按本次受审请求和物理工作区相交。其他请求的合法主题事实
         # 仍按适配器的主题合同识别，不转借其他 Writer 对原型、规范和任意说明的权限。
@@ -243,13 +314,16 @@ def check(root, data, original, tasks, request, standards):
                     continue
                 _changed(workspace, Path(name), prior, layout["docs"], scoped, standards=standards)
         for name in before.keys() - current.keys():
+            if _selected_topic(workspace, name, scoped):
+                raise TaskGraphError(f"preserve the accepted topic baseline until QA projection: {name}")
             if not any(_owner(task, Path(name)) for task in scoped):
                 raise TaskGraphError(f"preserve pre-existing project document outside ownership: {name}")
+    return binding
 
 
 def check_publication(root, target, previous, current):
     """在原件 CAS 内复核新交付。读历史、失败和释放路径不被新的文档规则阻断。"""
-    from lib.harness.dispatch.pool_index import inventories, registered_name
+    from lib.harness.dispatch.pool_index import publication_index
 
     def tasks(record):
         return [record["task"]] if "task" in record else record.get("tasks", [])
@@ -270,8 +344,7 @@ def check_publication(root, target, previous, current):
                            for field in ("qa_projection", "request_receipt", "foundation_receipt", "qa_batch_receipts"))):
             selected.add(task["request_id"])
     if selected:
-        for data in inventories(root):
-            original = registered_name(data["records"], str(target))
-            if original:
-                for request in selected:
-                    check(root, data, original, tasks(current), request, current["standards_contract"])
+        data = publication_index(root, target, selected)
+        if data is not None:
+            for request in selected:
+                check(root, data, str(target), tasks(current), request, current["standards_contract"])

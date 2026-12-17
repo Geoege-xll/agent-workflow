@@ -464,7 +464,7 @@ def recovery_step(root, pm_id, row, *, after_reclaim=False):
         if row["next_action"] == "verify_original_writer_result":
             return {"result_entry": "writer-to-qa"}
         return {"resume_args": ["resume-execution", *args, "--execution-sha256", row["execution_sha256"]],
-                "required_flags": ["--configured-subagents", "--configured-writers", "--host-available-subagents"],
+                "required_flags": ["--host-available-subagents"],
                 "missing": ["fresh_capacity"]}
     unknown = {"next_action": "inspect_bound_agent", "missing": ["latest_completed_turn", "list_agents"],
                "recheck_args": ["recover", "--root", str(root), "--pm-id", pm_id]}

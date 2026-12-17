@@ -87,10 +87,15 @@ def _correct_model(ask, model):
     raise PluginUiError("invalid_model", "新模型标识仍然无效。请重新打开设置后再试。")
 
 
-def _model_edits(ask, context, preference, row):
+def _model_edits(ask, context, preference, row, models):
     capabilities = (context["dispatch_preferences"] if preference else context)["capabilities"]
     overrides = row["overrides"]
     model_description = f"当前覆盖值：{_display(overrides.get('model'))}。"
+    effective = row.get("effective", {})
+    sources = row.get("sources", {})
+    if preference:
+        model_description += f"预计调用值：{effective.get('model') or '继承宿主'}，来源：{sources.get('model', '宿主')}。"
+    catalog = {str(i): item["id"] for i, item in enumerate(models[:64])}
     keep_clear = [("keep", "保留当前覆盖值"), ("clear", "清除当前覆盖值")]
     if preference and capabilities["model_format"] == "alias":
         choices = keep_clear + [(value, value) for value in capabilities["model_aliases"]]
@@ -98,7 +103,7 @@ def _model_edits(ask, context, preference, row):
         required = ["model"]
     else:
         properties = {
-            "model": _choice("模型", keep_clear + [("set", "设置模型标识")],
+            "model": _choice("模型", keep_clear + [("set", "手动输入模型标识"), *catalog.items()],
                              default="keep", description=model_description),
             "model_value": {"type": "string", "title": "新模型标识", "maxLength": 200,
                             "description": "仅在选择“设置模型标识”时填写，可用别名或完整模型标识。"},
@@ -115,7 +120,9 @@ def _model_edits(ask, context, preference, row):
     if answer is None:
         return None
     model = answer["model"]
-    if model == "set":
+    if model in catalog and not (preference and capabilities["model_format"] == "alias"):
+        edits = {"model": catalog[model]}
+    elif model == "set":
         model = answer.get("model_value", "")
         if not MODEL_ID.fullmatch(model):
             model = yield from _correct_model(ask, model)
@@ -180,7 +187,10 @@ def configure(service, host, project_for_call, *, legacy):
     scopes = [("global", "用户级")]
     if project_label is not None:
         scopes.append(("project", project_label))
-    scope_prompt = "选择模型设置范围。"
+    if project is not None:
+        scopes.append(("tasks", "当前项目 · 任务与 QA"))
+    scopes.append(("versions", "本端版本管理"))
+    scope_prompt = "选择模型设置范围，或查看任务、验收与本端版本。实际运行参数须以宿主观测为准。"
     if host == "codex":
         scope_prompt = ("当前 Codex 未提供嵌入式编辑器所需的 MCP Apps 能力。"
                         "你可以在此原生表单中预览变更并确认保存。\n" + scope_prompt)
@@ -190,6 +200,10 @@ def configure(service, host, project_for_call, *, legacy):
     if selected is None:
         return _cancelled()
     scope = selected["scope"]
+    if scope == "versions":
+        return (yield from _versions(ask, service, host, project, project_for_call))
+    if scope == "tasks":
+        return (yield from _tasks(ask, service, host, project, project_for_call))
     project = project if scope == "project" else None
     scope_label = project_label if project is not None else "用户级"
     context = service.context(host, scope, project)
@@ -202,7 +216,11 @@ def configure(service, host, project_for_call, *, legacy):
     if selection is None:
         return _cancelled()
     preference, row = targets[int(selection["target"])]
-    edits = yield from _model_edits(ask, context, preference, row)
+    try:
+        models = service.catalog(host, project)["models"] if host == "claude" else []
+    except (OSError, ValueError):
+        models = []
+    edits = yield from _model_edits(ask, context, preference, row, models)
     if edits is None:
         return _cancelled()
     if not edits:
@@ -226,3 +244,97 @@ def configure(service, host, project_for_call, *, legacy):
     if project is not None and project != (yield from project_for_call()):
         raise ConflictError("宿主当前项目已变化，请重新预览")
     return _receipt(service.apply(preview["preview_id"]), preference, target, edits)
+
+
+def _build_label(build):
+    if not build:
+        return "未确认"
+    return f"{build['version']} · {build['sha256'][:12]}"
+
+
+def _viewed():
+    # Task IDs, local paths and rollback handles stay in the interactive channel.
+    return result({"status": "closed"}, text="已关闭管理界面。")
+
+
+def _versions(ask, service, host, project, project_for_call):
+    scope = "project" if project else "global"
+    while True:
+        view = service.management("version_view", host, scope, project)
+        summary = "\n".join([
+            view["message"], "安装入口  " + _build_label(view["installed"]),
+            "生效构建  " + _build_label(view["active"]),
+            "回滚目标  " + _build_label(view["previous"]),
+            "配置组件  " + view["component_version"], view["impact"], view["management"],
+        ])
+        options = [("close", "关闭"), ("refresh", "重新核验")]
+        if view["can_rollback"]:
+            options.append(("preview", "预检回滚影响"))
+        choice = yield from ask(summary, {"action": _choice("版本管理", options, default="close")}, ("action",))
+        if not choice or choice["action"] == "close":
+            return _viewed()
+        if choice["action"] != "preview":
+            continue
+        preview = service.management("version_rollback", host, scope, project)
+        if preview["status"] != "preview":
+            raise PluginUiError("rollback_blocked", preview["message"])
+        message = ("即将切换本端运行时  " + _build_label(preview["active"]) + " → "
+                   + _build_label(preview["previous"]) + "\n" + preview["impact"])
+        answer = yield from ask(message, {"decision": _choice("确认回滚", [
+            ("cancel", "取消"), ("rollback", "确认回滚本端运行时")], default="cancel")}, ("decision",))
+        if not answer or answer["decision"] != "rollback":
+            return result({"status": "cancelled"}, text="已取消回滚。")
+        if project != (yield from project_for_call()):
+            raise ConflictError("宿主项目已变化，请重新预检")
+        receipt = service.management("version_rollback", host, scope, project, confirm=preview["confirm"])
+        if receipt["status"] != "rolled_back":
+            raise PluginUiError("rollback_blocked", receipt["message"])
+        after = service.management("version_view", host, scope, project)
+        if after["status"] != "ready" or after["active"] != preview["previous"]:
+            raise PluginUiError("readback_failed", "回滚后无法核对生效构建，请刷新版本管理。")
+        return result({"status": "rolled_back"}, text="已回滚并核验本端运行时。")
+
+
+def _tasks(ask, service, host, project, project_for_call):
+    mode, page = "all", 0
+    while True:
+        if project != (yield from project_for_call()):
+            raise ConflictError("宿主项目已变化，请重新打开")
+        view = service.management("task_view", host, "project", project)
+        rows = view["qa" if mode == "qa" else "tasks"]
+        if mode == "blocked":
+            rows = [row for row in rows if row["blocker"]]
+        page = min(page, max(0, (len(rows) - 1) // 10))
+        choices = [("close", "关闭"), ("refresh", "刷新"), ("all", "全部任务"),
+                   ("blocked", "仅阻断"), ("qa", "QA 与综合验收")]
+        if page:
+            choices.append(("prev", "上一页"))
+        if len(rows) > (page + 1) * 10:
+            choices.append(("next", "下一页"))
+        for i in range(page * 10, min(len(rows), (page + 1) * 10)):
+            item = rows[i]
+            choices.append((str(i), f"{item['request_id']} / {item['task_id']} · {item['state']}"))
+        message = "\n".join([f"当前项目 · {project}", view["message"], *view["blockers"][:3],
+                             f"共 {len(rows)} 项 · 第 {page + 1} 页"])
+        answer = yield from ask(message, {"action": _choice("任务与 QA", choices, default="close")}, ("action",))
+        if not answer or answer["action"] == "close":
+            return _viewed()
+        action = answer["action"]
+        if action.isdigit():
+            row = rows[int(action)]
+            lines = [f"{row['request_id']} / {row['task_id']} · {row['state']}", f"原 PM 摘要  {row['pm']}"]
+            if mode == "qa":
+                lines += [f"验收类型  {row['kind']} · 证据 {row['evidence']} · 返工 {row['rework']}",
+                          "范围  " + "、".join(row["scope"][:16])]
+            else:
+                lines += [f"{row['role']} · {row['execution']} · 路径 {row['paths']} · 语义锁 {row['locks']}",
+                          row["blocker"], row["next_action"]]
+            lines.append("请在原 PM 会话进行恢复、返工或验收。")
+            more = yield from ask("\n".join(filter(None, lines)), {
+                "action": _choice("详情", [("return", "返回列表"), ("close", "关闭")], default="return")}, ("action",))
+            if not more or more["action"] == "close":
+                return _viewed()
+        elif action in ("prev", "next"):
+            page += 1 if action == "next" else -1
+        elif action != "refresh":
+            mode, page = action, 0

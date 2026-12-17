@@ -56,17 +56,23 @@ class BatchWorkflowTest(unittest.TestCase):
             # 非原 Codex PM 或 Claude Code 不会取得自动回收权限。
             self.assertNotIn("execution_recovery", helper(pool, "recover", *flags))
             self.assertEqual(before, f.sha)
-            self.assertTrue(helper(graph, "qa-ready", *original)["qa_ready"])
+            batch_id = case.qa["task_id"]
+            self.assertNotEqual("qa", batch_id)
+            self.assertTrue(helper(graph, "qa-ready", *original, "--task-id", batch_id)["qa_ready"])
+            self.assertFalse(helper(graph, "qa-ready", *original)["qa_ready"])
             case.append("added")
-            self.assertTrue(helper(graph, "qa-ready", *original)["qa_ready"])
+            self.assertTrue(helper(graph, "qa-ready", *original, "--task-id", batch_id)["qa_ready"])
             checkpoint, = helper(pool, "resume-view", *flags)["qa_checkpoints"]
-            self.assertEqual("batch", checkpoint["kind"])
-            self.assertEqual(["api"], [w["task_id"] for w in checkpoint["writers"]])
+            self.assertEqual(("request", "qa"), (checkpoint["kind"], checkpoint["task_id"]))
+            batch, = checkpoint["batch_reviews"]
+            self.assertEqual((batch_id, ["api"], "pending"),
+                             (batch["task_id"], batch["writer_ids"], batch["status"]))
+            self.assertEqual(case.reviewer, batch["agent_ref"]["agent_id"])
 
             # 公共 update 不得替代有签收和原生完成证据的 settle-qa-result。
             current = f.sha
             patch = work / "patch.json"
-            patch.write_text(json.dumps({"tasks": {"qa": {"accept_batch": {}}}}))
+            patch.write_text(json.dumps({"tasks": {batch_id: {"accept_batch": {}}}}))
             denied = helper(graph, "update", *original, "--root", f.root, "--expect-sha256", current,
                             "--patch", patch, expected=2)
             self.assertIn("native QA settlement", denied["error"])
@@ -75,6 +81,7 @@ class BatchWorkflowTest(unittest.TestCase):
             if host == "claude":
                 case.claude_completed("[Audit result] PASS\nQA handoff SHA-256: " + proof["handoff"]["sha256"])
             self.assertEqual("batch", case.settle(proof)["stage"])
+            self.assertFalse(helper(graph, "qa-ready", *original, "--task-id", batch_id)["qa_ready"])
             self.assertFalse(helper(graph, "qa-ready", *original)["qa_ready"])
             self.check_gates(helper, graph, work, f.root)
             print(host, "batch preserved on append, direct acceptance denied, final pending, gates OK", flush=True)

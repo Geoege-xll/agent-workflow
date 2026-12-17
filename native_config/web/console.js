@@ -83,6 +83,16 @@
     return value;
   }
 
+  function rollbackNotice(target, receipt, view) {
+    // 同版本可有不同构建，必须用预检时的完整摘要核对发布回执与独立回读。
+    if (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target) ||
+        receipt?.status !== "rolled_back" || receipt.active?.sha256 !== target ||
+        view?.status !== "ready" || view.active?.sha256 !== target || !view.active.version) {
+      return "未能确认生效构建与回滚目标一致，请刷新版本并重新核验。";
+    }
+    return "已回滚到 " + view.active.version + " · " + target;
+  }
+
   function applyFailed(value) {
     // 第一次正式发布被外部文件阻止时 partial_failure 仍可能为 false，但命名空间已变动、
     // 恢复证据已产生。saved、错误、逐项状态和恢复/清理资料必须共同决定后续恢复流程。
@@ -243,7 +253,9 @@
       let result;
       try { result = await this.mcp.call(name, args, signal); }
       catch (error) { throw new ApiError(error.code, error.message); }
-      const value = result?.structuredContent;
+      // 管理工具的详情与确认令牌仅从当前应用的私有回包读取。
+      const value = ["task_view","version_view","version_rollback"].includes(name)
+        ? result?._meta?.management : result?.structuredContent;
       if (result?.isError === true) {
         const code = typeof value?.error?.code === "string" ? value.error.code : "request_failed";
         const failure = new ApiError(code, typeof value?.error?.message === "string" ? value.error.message : "宿主配置请求未完成。");
@@ -315,6 +327,14 @@
       const query = new URLSearchParams({ host: location.host, scope: location.scope });
       if (location.scope === "project") query.set("project", location.project);
       return contextContract(await this.request("/api/context?" + query, undefined, signal));
+    }
+    management(location, action, signal, confirm = null) {
+      const {host, scope, project} = location;
+      const args = {scope, ...(confirm ? {confirm} : {})};
+      if (this.mcp) return this.callMcp(action, args, signal);
+      const body = {host, ...args, ...(scope === "project" ? {project} : {})};
+      if (action === "version_rollback") return this.request("/api/version-rollback", body, signal);
+      return this.request("/api/" + action.replace("_", "-") + "?" + new URLSearchParams(body), undefined, signal);
     }
     async catalog(location, signal) {
       let value;
@@ -595,7 +615,7 @@
   }
 
   // Node 用例直接消费同一协议、草稿和菜单监听逻辑，避免测试内另写一份生产规则。
-  if (typeof module !== "undefined" && module.exports) module.exports = { ModelApi, ApiError, Draft, ActivationDraft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, savedReadbackNotice, locationKey, preferenceContract, preferenceEmptyState, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices, bindContextMenus, previewNotices, invocationReasonText };
+  if (typeof module !== "undefined" && module.exports) module.exports = { rollbackNotice, ModelApi, ApiError, Draft, ActivationDraft, RequestOwner, CatalogLoader, contextContract, activationContract, applyReceiptContract, applyFailed, applyNeedsAttention, savedReadbackNotice, locationKey, preferenceContract, preferenceEmptyState, modelCandidates, effortOptions, resolvedField, validCustomModelId, modelChoices, bindContextMenus, previewNotices, invocationReasonText };
   if (typeof document === "undefined") return;
 
   const $ = id => document.getElementById(id);
@@ -616,7 +636,7 @@
   let editorMode = "dispatch_preferences";
   let section = "models";
   let switchNoticeTimer = null;
-  const kindName = () => section === "activation" ? "工作流启停" : preferenceMode() ? "调用偏好" : "原生定义文件";
+  const kindName = () => panelLabels[section] || (preferenceMode() ? "调用偏好" : "原生定义文件");
   const visibleRows = () => editorRows().filter(row => !preferenceMode() || row.role !== "*");
   const preferenceMode = () => editorMode === "dispatch_preferences";
   const editorDraft = () => preferenceMode() ? active.preferences : active;
@@ -980,7 +1000,7 @@
     $("view-receipt").disabled = mutation;
     $("draft-context").textContent = describeLocation(active.location) + " · " + kindName();
     $("save-bar").dataset.dirty = String(current.dirty);
-    $("save-bar").hidden = section === "diagnostics";
+    $("save-bar").hidden = !["models", "activation"].includes(section);
     $("nav-models").dataset.dirty = active.preferences.count ? String(active.preferences.count) : "";
     $("nav-native").dataset.dirty = active.count ? String(active.count) : "";
     $("nav-activation").dataset.dirty = active.activation.dirty ? "1" : "";
@@ -995,9 +1015,9 @@
     const draft = editorDraft();
     const dirty = draft.edits.has(row.role);
     target.replaceChildren();
-    const status = node("span", "row-state", dirty ? "未保存草稿" : FIELDS.some(field => row.overrides[field]) ? "本层覆盖" : "继承");
+    const status = node("span", "row-state", dirty ? "未保存草稿" : FIELDS.some(field => row.overrides[field]) ? "已配置" : "继承");
     status.dataset.dirty = String(dirty); target.append(status);
-    if (dirty) target.append(node("p", "row-hint", "已保存：" + FIELDS.map(field => row.overrides[field] || "继承").join(" / ")));
+    if (dirty) target.append(node("p", "row-hint", "已保存 · " + FIELDS.map(field => row.overrides[field] || "继承").join(" / ")));
 
     const reset = node("button", "text-button sg-quiet row-reset", preferenceMode() ? "恢复继承" : "清除字段"); reset.type = "button";
     reset.dataset.agent = row.role; reset.dataset.reset = "true"; reset.setAttribute("aria-label", (row.role === "*" ? "通用默认" : row.name || row.role) + " · " + reset.textContent);
@@ -1052,10 +1072,12 @@
         const inherited = resolvedField(editorDraft(), row.role, field, preferenceMode(), true);
         const current = editorDraft().value(row.role, field);
         const hint = $(input.id + "-hint"), error = $(input.id + "-error");
+        const forecast = resolved.pending ? "预计值待预览" :
+          "预计 " + (resolved.value || "宿主默认") + (resolved.source === "宿主默认" ? "" : " · " + resolved.source);
         if (field === "model") {
           input.placeholder = inherited.pending ? "继承值待预览" : (inherited.value || "宿主默认") + " · 继承";
           const known = modelCandidates(active.context, currentCatalog(), preferenceMode()).some(item => item.id === current);
-          hint.textContent = "来源：" + resolved.source + (current && !known ? " · 当前值未列出，原值保留" : "") + (!current ? " · 留空继承" : "");
+          hint.textContent = forecast + (current && !known ? " · 当前值未列出，原值保留" : "") + (!current ? " · 留空继承" : "");
         } else {
           const options = fillEfforts(input, current, effectiveDraftModel(row.role));
           input.options[0].textContent = editorCaps().effort === false ? "不支持独立推理" : inherited.pending ? "继承值待预览" : (inherited.value || "宿主默认") + " · 继承";
@@ -1063,7 +1085,7 @@
           const incompatible = Boolean(effectiveEffort && (editorCaps().effort === false || options.verified && !options.values.includes(effectiveEffort)));
           error.textContent = incompatible ? "已有推理值与当前模型不兼容；请重选或清除。原值已保留。" : "";
           error.hidden = !incompatible; input.setAttribute("aria-invalid", String(incompatible));
-          hint.textContent = editorCaps().effort === false ? "当前平台不支持独立推理；已有值可显式清除" : "来源：" + resolved.source + (!options.verified ? " · 模型能力未核实" : "");
+          hint.textContent = editorCaps().effort === false ? "当前平台不支持独立推理；已有值可显式清除" : forecast + (!options.verified ? " · 模型能力未核实" : "");
         }
       }
       const modelHint = $(root.querySelector('[data-field="model"]').id + "-hint");
@@ -1154,11 +1176,171 @@
     detail.append(facts, node("h4", "", "职责摘要"), node("p", "definition-description", row.description || "宿主未提供职责说明。"));
     refreshFieldDisplays();
   }
+  const panelLabels = {tasks:"任务与 QA", versions:"版本管理", diagnostics:"诊断与帮助", activation:"工作流启停"};
+  const qaKinds = {batch:"分批 QA", final:"综合验收", light:"轻量检查"};
+  const stateNames = {DECLARED:"已声明", READY:"待领取", RUNNING:"执行中", BUILD_VERIFIED:"自查通过",
+    QA_PENDING:"待验收", QA_RUNNING:"验收中", QA_PASSED:"验收通过", QA_FAILED:"验收未通过",
+    BLOCKED:"受阻", DONE:"已完成", FAILED:"失败", CANCELLED:"已取消", PASS:"通过", FAIL:"未通过"};
+  const panelOwner = new RequestOwner();
+  let panelKey = null, rows = [], rollback = null;
+
+  function facts(items, compact = false) {
+    const dl = node("dl", compact ? "activation-facts" : "pool-fields");
+    for (const [name, value] of items) {
+      const group = compact ? node("div") : dl;
+      group.append(node("dt", "", name), node("dd", "", value ?? "未知"));
+      if (compact) dl.append(group);
+    }
+    return dl;
+  }
+  function detail(label, caption, status, items) {
+    const el = node("details", "pool-detail"), title = node("summary");
+    title.append(node("strong", "", label), node("span", "", caption), node("span", "row-state", status));
+    el.append(title, facts(items));
+    return el;
+  }
+  function filterTasks() {
+    const query = $("task-query").value.trim().toLowerCase(), category = $("task-kind").value, state = $("task-state").value;
+    const visible = rows.filter(({row, qa}) => (!state || row.state === state)
+      && (category === "all" || (qa ? category === "qa" || category === row.kind : category === "task"))
+      && [row.pm, row.role, row.request_id, row.task_id, ...(qa ? row.scope : [])].join(" ").toLowerCase().includes(query));
+    $("task-count").textContent = rows.length ? (visible.length ? "显示 " + visible.length + " / " + rows.length + " 条" : "暂无匹配，请调整筛选条件。") : "";
+    $("task-results").replaceChildren(...visible.map(({row, qa}) => {
+      const fields = [["请求", row.request_id], ["主会话", row.pm], ["原始状态", row.state]];
+      if (qa) fields.push(["覆盖任务", row.scope.join("、") || "未提供"], ["验收回执数", row.evidence], ["退回记录数", row.rework]);
+      else fields.push(["执行名额", row.execution], ["保护路径", row.paths], ["语义锁", row.locks],
+        ["阻塞原因", row.blocker || "无"], ["下一步", row.next_action || "未提供"]);
+      return detail(row.task_id, qa ? qaKinds[row.kind] || "QA" : row.role, stateNames[row.state] || row.state, fields);
+    }));
+  }
+  function showTasks(data) {
+    if (!["empty","ok","blocked","unavailable"].includes(data.status) || !Array.isArray(data.tasks) ||
+        !Array.isArray(data.qa) || !Array.isArray(data.blockers) || data.qa.some(row => !Array.isArray(row.scope))) {
+      throw new ApiError("invalid_response", "任务快照格式无效，请刷新。");
+    }
+    $("task-status").textContent = data.message;
+    const summary = $("task-summary");
+    rows = [...data.tasks.map(row => ({row, qa:false})), ...data.qa.map(row => ({row, qa:true}))];
+    if (["empty", "ok"].includes(data.status)) summary.append(facts([
+      ["任务池", data.tasks.length], ["QA 记录", data.qa.length], ["待核对登记", data.pending]], true));
+    for (const blocker of data.blockers) summary.append(node("p", "blocked-reason", blocker));
+    const states = $("task-state"), selected = states.value;
+    states.replaceChildren(new Option("全部状态", ""));
+    for (const state of new Set(rows.map(({row}) => row.state))) states.add(new Option(stateNames[state] || state, state, false, state === selected));
+    $("task-filters").hidden = !rows.length;
+    filterTasks();
+  }
+  function showVersions(data) {
+    const compatibility = {matched:"匹配", mismatch:"不匹配", unknown:"未知"};
+    $("version-status").textContent = data.message || "";
+    const results = $("version-results");
+    results.append(facts([["插件安装", data.installed?.version], ["组件版本", data.component_version],
+      ["兼容性", compatibility[data.compatibility]]], true));
+    for (const [key,label] of [["installed","已安装插件"],["active","当前运行包"],["previous","上一运行包"]]) {
+      const item = data[key];
+      if (item) results.append(detail(label, item.sha256?.slice(0,12), item.version,
+        [["位置", item.path], ["SHA-256", item.sha256]]));
+      else results.append(node("p", "help", label + " · 未发现或无法核验"));
+    }
+    if (data.retained?.length) results.append(detail("保留的构建", "", data.retained.length,
+      data.retained.map((id,index) => ["构建 " + (index + 1), id])));
+    for (const text of [data.impact,data.management]) if (text) results.append(node("p","help",text));
+    $("rollback-panel").hidden = data.status !== "ready" || data.can_rollback !== true;
+  }
+  function cancelRollback() {
+    rollback = null;
+    $("rollback-review").hidden = true;
+    $("rollback-preview").hidden = false;
+    $("rollback-target").textContent = $("rollback-impact").textContent = "";
+  }
+  function resetPanel() {
+    panelOwner.cancel();
+    rows = [];
+    cancelRollback();
+    $("task-filters").hidden = $("rollback-panel").hidden = true;
+    for (const id of ["task-summary","task-results","task-count","task-status","version-results","version-status","rollback-status"]) $(id).replaceChildren();
+  }
+  async function refreshPanel() {
+    resetPanel();
+    const tasks = section === "tasks", status = $(tasks ? "task-status" : "version-status");
+    if (!connection.ready) { status.textContent = "连接已失效，请重新打开管理中心。"; return; }
+    if (active.location.host === "antigravity") {
+      status.textContent = "当前平台未提供此管理功能。"; return;
+    }
+    if (tasks && active.location.scope !== "project") {
+      status.textContent = embedded && !connection.knownProject ? "请从已验证的项目重新打开管理中心。" : "请将顶部范围切换为「当前项目」以读取任务。";
+      return;
+    }
+    const ticket = panelOwner.begin();
+    status.textContent = "正在读取…";
+    try {
+      const data = await api.management(active.location, tasks ? "task_view" : "version_view", ticket.signal);
+      if (!panelOwner.current(ticket)) return;
+      if (data.host !== active.location.host) throw new ApiError("invalid_response", "宿主信息不一致，请刷新。");
+      if (tasks) showTasks(data); else showVersions(data);
+      return data;
+    } catch (error) {
+      if (panelOwner.current(ticket)) { resetPanel(); status.textContent = error instanceof ApiError ? error.message : "管理数据无效，请刷新。"; }
+    }
+  }
+  function syncPanel() {
+    const key = ["tasks","versions"].includes(section) ? section + locationKey(active.location) : null;
+    if (key === panelKey) return;
+    panelKey = key;
+    $("task-query").value = $("task-state").value = "";
+    $("task-kind").value = "all";
+    if (key) refreshPanel(); else resetPanel();
+  }
+  async function requestRollback(apply) {
+    if (section !== "versions" || mutation || !connection.ready || (apply && !rollback)) return;
+    const status = $("rollback-status"), preview = apply ? rollback : null;
+    const ticket = panelOwner.begin();
+    cancelRollback();
+    mutation = true; setControls();
+    $("refresh-versions").disabled = $("rollback-preview").disabled = true;
+    status.textContent = apply ? "正在回滚…" : "正在核验回滚条件…";
+    try {
+      const result = await api.management(active.location, "version_rollback", ticket.signal, preview?.confirm);
+      if (!panelOwner.current(ticket)) return;
+      if (!apply && result.status === "preview" && typeof result.confirm === "string" && result.confirm &&
+          result.active?.sha256 && result.previous?.sha256 && result.impact) {
+        const build = item => item.version + " · " + item.sha256;
+        $("rollback-target").textContent = build(result.active) + " → " + build(result.previous);
+        $("rollback-impact").textContent = result.impact + " 请在两分钟内确认。";
+        rollback = {confirm:result.confirm, target:result.previous.sha256};
+        $("rollback-review").hidden = false;
+        $("rollback-preview").hidden = true;
+        $("rollback-cancel").focus();
+        status.textContent = "";
+      } else if (apply && result.status === "rolled_back") {
+        const view = await refreshPanel();
+        status.textContent = rollbackNotice(preview.target, result, view);
+      } else {
+        $("rollback-panel").hidden = true;
+        status.textContent = result.message || "回滚结果未确认，请刷新版本。";
+      }
+    } catch (error) {
+      $("rollback-panel").hidden = true;
+      status.textContent = error.message + " 请刷新版本后核对结果。";
+    } finally {
+      mutation = false; setControls();
+      $("refresh-versions").disabled = $("rollback-preview").disabled = false;
+    }
+  }
+  $("refresh-tasks").addEventListener("click", refreshPanel);
+  $("refresh-versions").addEventListener("click", refreshPanel);
+  $("task-query").addEventListener("input", filterTasks);
+  for (const id of ["task-kind","task-state"]) $(id).addEventListener("change", filterTasks);
+  $("rollback-preview").addEventListener("click", () => requestRollback(false));
+  $("rollback-confirm").addEventListener("click", () => requestRollback(true));
+  $("rollback-cancel").addEventListener("click", () => { cancelRollback(); $("rollback-preview").focus(); });
+
   function announceSwitch() {
     clearTimeout(switchNoticeTimer);
     const count = [...drafts.values()].reduce((total, draft) => total + draft.count + draft.preferences.count + (draft.activation.dirty ? 1 : 0), 0);
-    $("switch-status").textContent = describeLocation(active.location) + " · " + kindName() + (count ? "。共 " + count + " 项草稿已按平台、范围与事务保留。" : "");
-    $("switch-status").hidden = false;
+    $("switch-status").textContent = panelKey ? (count ? "已保留 " + count + " 项配置草稿。" : "") :
+      describeLocation(active.location) + " · " + kindName() + (count ? "。共 " + count + " 项草稿已按平台、范围与事务保留。" : "");
+    $("switch-status").hidden = !$("switch-status").textContent;
     // 只隐藏可推导的导航回执；错误、保存结果和底部当前事务始终可定位。
     switchNoticeTimer = setTimeout(() => { $("switch-status").hidden = true; }, 4000);
   }
@@ -1172,13 +1354,15 @@
     else $("config-panel").setAttribute("aria-labelledby", "tab-" + location.host);
     for (const radio of document.querySelectorAll("input[name=scope]")) radio.checked = radio.value === location.scope;
     for (const nav of document.querySelectorAll("[data-section]")) { if (nav.dataset.section === section && (!nav.dataset.mode || nav.dataset.mode === editorMode)) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current"); }
-    for (const name of ["models","activation","diagnostics"]) $("section-" + name).hidden = section !== name;
+    for (const name of ["models", ...Object.keys(panelLabels)]) $("section-" + name).hidden = section !== name;
     $("scope-location").textContent = describeLocation(location);
     $("scope-subtitle").textContent = embedded && !connection.knownProject ? "宿主未提供已验证的当前项目，本次仅可编辑用户级。" :
       location.scope === "global" ? "此平台的所有项目默认使用" : "仅此项目覆盖 · 其他项目继承用户级";
     $("editor-title").textContent = preferenceMode() ? "调用偏好" : "原生定义";
-    document.title = (section === "models" ? $("editor-title").textContent : section === "activation" ? "工作流启停" : "诊断与帮助") + " · Agent 配置工作台";
-    $("context-summary").textContent = loading ? "正在读取配置…" : preferenceMode() ? "为后续派发设置模型与推理偏好。" : "直接编辑可写的宿主定义文件。";
+    document.title = kindName() + " · Agent 管理中心";
+    if (embedded) $("config-panel").setAttribute("aria-labelledby", section === "models" ? "editor-title" : section + "-title");
+    syncPanel();
+    $("context-summary").textContent = loading ? "正在读取配置…" : preferenceMode() ? "预计值按偏好推算，原生定义可能优先。尚未观测到实际运行模型。" : "预计值来自宿主定义。尚未观测到实际运行模型。";
     $("inherit-help").textContent = preferenceMode() ? "上层值被覆盖时，可在预览中查看清除后的继承值。" : "留空仅清除对应原生字段。";
     $("editing-help").textContent = preferenceMode() ? "用户通用 → 用户该 Agent → 项目通用 → 项目该 Agent。完整原生定义可能按宿主规则优先。" : "每份原生文件是完整定义；其他范围和插件缓存只读。";
     $("preference-location").textContent = preferenceMode() && active.context?.dispatch_preferences?.source_path ? "偏好保存位置：" + active.context.dispatch_preferences.source_path : "";
@@ -1562,7 +1746,7 @@
     if (validProject(project)) $("project-toggle").focus();
   });
   for (const nav of document.querySelectorAll("[data-section]")) nav.addEventListener("click", () => {
-    if (embedded && nav.dataset.section !== "models") return;
+    if (embedded && !["models","tasks","versions"].includes(nav.dataset.section)) return;
     choices.close(false); section = nav.dataset.section;
     if (nav.dataset.mode) editorMode = nav.dataset.mode;
     render(); announceSwitch();
@@ -1702,7 +1886,7 @@
     }
     const initial = connection.initial;
     editorMode = initial.view === "native" ? "model" : "dispatch_preferences";
-    section = ["activation", "diagnostics"].includes(initial.view) ? initial.view : "models";
+    section = own(panelLabels, initial.view) ? initial.view : "models";
     // 只填回项目导航输入，不改变当前 API 范围，也不恢复任何未保存草稿。
     $("project-path").value = initial.project || connection.knownProject || "";
     switchTo(initial);

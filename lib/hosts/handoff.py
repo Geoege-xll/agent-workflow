@@ -16,7 +16,10 @@ SCRATCH_SLOT_RE = re.compile(r"request-[0-9a-f]{64}\Z")
 
 
 def project_scratch_name(root: Path) -> str:
-    """根据项目本身确定目录名，不依赖宿主当前的临时目录。"""
+    """按物理项目和已核验的实体包确定目录名，不依赖当前临时目录。"""
+    from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
+    from lib.hosts.factory import packaged_host
+
     if root.is_symlink():
         raise TaskGraphError(f"scratch project root must not be a symlink: {root}")
     resolved = root.resolve(strict=True)
@@ -24,7 +27,11 @@ def project_scratch_name(root: Path) -> str:
         raise TaskGraphError(f"scratch project root must be an existing directory: {root}")
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-._") or "project"
     project_hash = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
-    return f"{slug[:48]}-{project_hash}"
+    # 两端可同时处理同一项目的同名请求。只信任实体包，不让环境变量或 PM 参数
+    # 改变交接位置。源码和 AGY 沿用原名，权限规划与原件分桶继续读取末尾的项目摘要。
+    host = packaged_host()
+    prefix = f"{host}-" if host in NATIVE_CREATION_HOSTS else ""
+    return f"{prefix}{slug[:48]}-{project_hash}"
 
 
 def project_scratch_base(root: Path, *, allow_missing_temp: bool = False) -> Path:

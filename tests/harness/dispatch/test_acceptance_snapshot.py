@@ -155,6 +155,33 @@ class AcceptanceSnapshotTest(unittest.TestCase):
         self.assertEqual("qa_receipt_invalid", self.checkpoint()["phase"])
         self.assertEqual(revisions[-1], f.sha)
 
+    def test_only_claude_stop_skips_binding_without_hiding_other_work(self):
+        writer = {"state": "RUNNING", "phase": "binding_pending"}
+        verified = {"state": "BUILD_VERIFIED", "phase": "build_verified"}
+        startup = {"request_id": "launch", "state": "DECLARED", "phase": "writers_pending", "writers": [writer]}
+        reviewer = {**startup, "state": "QA", "phase": "binding_pending", "writers": [verified]}
+        child = {"status": "pending", "phase": "binding_pending"}
+        batch = {**startup, "phase": "qa_blocked", "missing": ["current_batch_reviews"],
+                 "writers": [verified], "batch_reviews": [child]}
+
+        def stop(*checkpoints, host="claude"):
+            view = {"qa_checkpoints": checkpoints, "blockers": []}
+            with patch.object(task_pool, "resume_view", return_value=view):
+                return task_pool.qa_reminder(Path.cwd(), host + ":pm")
+
+        for item in (startup, reviewer, batch):
+            with self.subTest(phase=item["phase"]):
+                self.assertEqual("", stop(item))
+                self.assertIn("--request-id launch", stop(item, host="codex"))
+                self.assertIn("--request-id launch", stop({**item, "batch_candidates": [{"writer_ids": ["api"]}]}))
+                active = {**child, "phase": "task_read_pending"}
+                for other in (active, {"status": "recheck_required"}, {"status": "failed"}):
+                    self.assertIn("--request-id launch", stop({**item, "batch_reviews": [child, other]}))
+        for phase in ("task_read_pending", "writer_verification_pending", "unresolved"):
+            work = {**startup, "request_id": "work", "writers": [writer, {**writer, "phase": phase}]}
+            self.assertIn("--request-id work", stop(reviewer, work))
+        self.assertIn("--request-id launch", stop({**batch, "missing": ["writer_or_integration_barrier"]}))
+
     def test_stop_rechecks_once_and_never_merges_partial_views(self):
         pending = {"request_id": "work", "state": "QA", "phase": "qa_receipt_pending", "writers": []}
         empty = {"qa_checkpoints": [], "blockers": []}

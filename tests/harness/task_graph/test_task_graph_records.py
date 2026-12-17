@@ -249,6 +249,7 @@ class RecordUpdateTest(unittest.TestCase):
         change = {"tasks": {"api": {"append": {"owned_paths": ["src/two"]}}}}
         with self.assertRaisesRegex(ValueError, "cover"):
             self.update(change)
+        change["tasks"]["api"]["set"] = {"controlled_document_projection": self.original["tasks"][0]["controlled_document_projection"]}
         change["tasks"]["api"]["documents"] = {
             document["path"]: ["src/two"] for document in self.original["tasks"][0]["controlled_document_access"]["documents"]
         }
@@ -376,7 +377,8 @@ class RecordUpdateTest(unittest.TestCase):
                 change = {"tasks": {"api": {"set": {field: value}}}}
                 with self.assertRaisesRegex(ValueError, "pending state"):
                     self.update(change, complete)
-                change["tasks"]["api"]["set"]["state"] = "DECLARED"
+                change["tasks"]["api"]["set"].update(state="DECLARED",
+                    controlled_document_projection=complete["tasks"][0]["controlled_document_projection"])
                 self.assertEqual("DECLARED", self.update(change, complete)["tasks"][0]["state"])
         # 添加真实结果的引用不是新增功能合同，不强制重编译，更不自动授权 QA PASS。
         evidenced = self.update({"tasks": {"api": {"set": {"acceptance_evidence": ["existing-build.log"]}}}}, complete)
@@ -1166,6 +1168,7 @@ class RecordCliTest(unittest.TestCase):
         from lib.harness.task_graph.cli import export_task_pack
         value = export_task_pack(graph(), "api")
         task = value["task"]
+        task.pop("controlled_document_projection", None)
         task.update(workflow_level="Light", task_type="qa", role="xy-qa")
         for field in ("depends_on", "blocks"):
             task.pop(field, None)

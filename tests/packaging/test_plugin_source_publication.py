@@ -91,8 +91,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
                 "plugins/maintenance/component.json": (descriptor, "100644"),
                 "product/command_identity.json": ((ROOT / "product/command_identity.json").read_bytes(), "100644"),
                 publisher.MANIFEST[host]: (publisher.json_bytes({"name": "xy-workflow", "version": version}), "100644")}
-            # 最小锁定资源保留真实三提供者包的关键差异：带市场前缀后，官方
-            # runtime 可执行文件仍为755，本地启动器则按构建器规则投影为644。
+            # 上游锁定资源及自有启动器在加市场前缀后都要保留执行位。
             executable = "runtime/tool.sh"
             locked_file = "third_party/selected-skills/playwright-cli/" + executable
             files[locked_file] = (b"#!/bin/sh\nexit 0\n", "100755")
@@ -106,8 +105,7 @@ class PluginSourcePublicationTest(unittest.TestCase):
             metadata = {"host": host, "version": version, "product": "workflow"}
             artifact(stem + ".zip", files, {**metadata, "kind": "plugin"})
             prefix = "xy-workflow/" if host == "antigravity" else "plugins/xy-workflow/"
-            local = {prefix + key: (value[0], "100755" if key == locked_file else "100644")
-                     for key, value in files.items()}
+            local = {prefix + key: value for key, value in files.items()}
             if host == "codex":
                 market = {"name": "xy-workflow-local", "plugins": [{"name": "xy-workflow",
                     "source": {"source": "local", "path": "./plugins/xy-workflow"},
@@ -405,7 +403,8 @@ class PluginSourcePublicationTest(unittest.TestCase):
             original_primary, original_local = primary.read_bytes(), local.read_bytes()
             prefix = "xy-workflow/" if host == "antigravity" else "plugins/xy-workflow/"
             executable = "third_party/selected-skills/playwright-cli/runtime/tool.sh"
-            for change in ("local_drop_execute", "local_add_execute", "primary_drop_execute", "both_drop_execute"):
+            for change in ("local_drop_execute", "local_add_execute", "primary_drop_execute",
+                           "both_drop_execute", "launcher_drop_execute"):
                 with self.subTest(host=host, change=change):
                     files = publisher.archive_files(original_primary)
                     projected = publisher.archive_files(original_local)
@@ -413,6 +412,9 @@ class PluginSourcePublicationTest(unittest.TestCase):
                         files[executable] = (files[executable][0], "100644")
                     if change in {"local_drop_execute", "both_drop_execute"}:
                         projected[prefix + executable] = (projected[prefix + executable][0], "100644")
+                    if change == "launcher_drop_execute":
+                        launcher = prefix + "lib/python_runtime.sh"
+                        projected[launcher] = (projected[launcher][0], "100644")
                     if change == "local_add_execute":
                         projected[prefix + "README.md"] = (projected[prefix + "README.md"][0], "100755")
                     primary.write_bytes(zip_bytes(files))

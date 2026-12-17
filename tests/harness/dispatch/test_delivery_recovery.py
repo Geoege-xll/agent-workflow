@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 from lib.delivery import qa_handoff_cli
 from lib.harness.dispatch import delivery_recovery, host_events, pool_cli, task_delivery, task_pool
 from lib.harness.task_graph import cli, records
@@ -24,6 +25,8 @@ from tests.harness.dispatch import test_host_events as fixtures
 
 class DeliveryRecoveryTest(unittest.TestCase):
     def setUp(self):
+        # 首次签发和 QA CLI 复核须使用同一宿主前缀，不能在签发后临时切换。
+        self.enterContext(patch("lib.hosts.factory.packaged_host", return_value="codex"))
         helpers = fixtures.HostEventsTest()
         self.addCleanup(helpers.doCleanups)
         (self.f, self.claim, package, self.parent, parents, self.child,
@@ -166,7 +169,6 @@ class DeliveryRecoveryTest(unittest.TestCase):
                                task_delivery.os.environ)
             with (chdir(self.f.root), patch("sys.argv", argv),
                   patch.object(task_delivery, "os", SimpleNamespace(environ=environ)),
-                  patch("lib.hosts.factory.packaged_host", return_value="codex"),
                   redirect_stdout(out), redirect_stderr(err)):
                 code = qa_handoff_cli.main()
             self.assertEqual((2, ""), (code, out.getvalue()), err.getvalue())
@@ -188,7 +190,7 @@ class DeliveryRecoveryTest(unittest.TestCase):
         self.assertEqual("verified", self.read()["status"])
         self.assertEqual(masked, denied("run-verification", current=False))
         accepted = self.grant.read_bytes()
-        self.update({"tasks": {"api": {"revise": {"set": {"goal": "Replace original scope"},
+        self.update({"tasks": {"api": {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "Replace original scope"},
                                                     "source": "native:change"}}}})
         stale = denied("run-verification")
         self.assertEqual(("revision_changed", "refresh_bound_task"), (stale["reason"], stale["next_action"]))
@@ -317,7 +319,7 @@ class DeliveryRecoveryTest(unittest.TestCase):
         self.invoke(submit, error=True)
         task_pool._save(self.grant, grant)
         self.assertEqual(self.initial, self.f.sha)
-        change = {"tasks": {"api": {"revise": {"set": {"goal": "Updated contract"}, "source": "native:change"}}}}
+        change = {"tasks": {"api": {"revise": {"set": {"controlled_document_projection": no_document_change(), "goal": "Updated contract"}, "source": "native:change"}}}}
         self.update(change)
         revised = self.f.sha
         self.assertNotEqual(revised, self.initial)

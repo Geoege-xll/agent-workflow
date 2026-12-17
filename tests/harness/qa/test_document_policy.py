@@ -49,6 +49,55 @@ memory:
 """
         self.topic.write_text(self.body)
 
+    def _check_early_acceptance(self, name):
+        import json
+        from tests.harness.dispatch.test_document_projection import decision
+
+        record = self.app.record("orders", level="Full")
+        graph = json.loads(record.read_bytes())
+        graph["tasks"][0]["controlled_document_projection"] = decision(name)
+        self.app.write(record, graph)
+        self.app.reg(record)
+        self.topic.write_text(self.body.replace("版本: v1", "版本: v2").replace("第 1 轮回归 PASS", ""))
+        self.assertIn("preserve the accepted topic baseline", self.app.claim(record, expect=2)["error"])
+
+    def test_selected_topic_deletion_remains_blocked_after_losing_file_identity(self):
+        import json
+        from tests.harness.dispatch.test_document_projection import decision
+
+        record = self.app.record("orders", level="Full", path="docs/business/topics/orders.md")
+        graph = json.loads(record.read_bytes())
+        graph["tasks"][0]["controlled_document_projection"] = decision("docs/business/topics/Orders.md")
+        self.app.write(record, graph)
+        self.app.reg(record)
+        self.topic.unlink()
+        self.assertIn("preserve the accepted topic baseline", self.app.claim(record, expect=2)["error"])
+
+    def test_legacy_draft_cannot_become_accepted_before_review(self):
+        self.topic.write_text("# 历史稿")
+        self._check_early_acceptance("docs/business/topics/orders.md")
+
+    def test_topic_alias_cannot_advance_acceptance_before_review(self):
+        if not self.topic.with_name("Orders.md").exists():
+            self.skipTest("case-sensitive filesystem")
+        self._check_early_acceptance("docs/business/topics/Orders.md")
+
+    def test_project_inside_plans_requires_projection_instead_of_topic_metadata(self):
+        from lib.harness.task_graph.records import digest
+        index = self.topics / "PROJECT.md"
+        index.write_text("# Project\n\n- [orders](orders.md)\n")
+        path = index.relative_to(self.root)
+        docs = {"project": str(path), "plans": str(self.topics.relative_to(self.root)),
+                "standards_root": "docs/standards"}
+        with self.assertRaisesRegex(ValueError, "outside authorized"):
+            document_policy._changed(self.root, path, {}, docs, [])
+        qa = {"task_type": "qa", "state": "QA_PASSED", "qa_projection": {"documents": [
+            {"path": str(path), "projected_sha256": digest(index.read_bytes())}]}}
+        document_policy._changed(self.root, path, {}, docs, [qa])
+
+    def test_exact_topic_cannot_advance_acceptance_before_review(self):
+        self._check_early_acceptance("docs/business/topics/orders.md")
+
     def test_custom_layout_checks_physical_delta_at_claim_and_completion(self):
         app = self.app
         old = self.topics / "previous.log"
@@ -115,6 +164,36 @@ memory:
         target.unlink()
         self.assertTrue(app.graph_call(*args, patch=patch)["updated"])
 
+    def test_completion_targets_the_current_registration_even_with_unrelated_broken_index(self):
+        app = self.app
+        record = app.record("registered")
+        app.reg(record)
+        bound = app.bind_source_writer(app.claim(record), "original-writer")
+        index, = app.state.rglob("index.json")
+        probe = index.parent.parent / ("a" * 64)
+        probe.mkdir(mode=0o700)
+        patch = {"tasks": {"registered": {"set": {"state": "BUILD_VERIFIED"},
+                                          "append": {"acceptance_evidence": ["Build and smoke passed"]}}}}
+
+        def complete(path, code):
+            return app.graph_call("update", "--input", str(path), "--expect-sha256", bound["sha256"],
+                                  "--patch", "-", patch=patch, code=code)
+
+        clone = self.root / "unregistered.json"
+        clone.write_bytes(record.read_bytes())
+        self.assertIn("registered original", complete(clone, 2)["error"])
+        index.rename(missing := index.with_suffix(".missing"))
+        self.assertIn("missing task pool index", complete(record, 2)["error"])
+        missing.rename(index)
+        index.parent.rename(slot := app.state / "hidden")
+        self.assertIn("missing task pool index", app.reg(record, expect=2)["error"])
+        self.assertFalse(index.parent.exists())
+        slot.rename(index.parent)
+        self.assertEqual(bound["sha256"], app.sha(record))
+        self.assertTrue(complete(record, 0)["updated"])
+        diagnostic = app.call(["recovery-diagnostics", "--all-pms"])
+        self.assertEqual([probe.name], [item["pm"] for item in diagnostic["blockers"]])
+
     def test_baseline_is_required_and_adapter_changes_do_not_reset_it(self):
         app = self.app
         record = app.record("policy")
@@ -150,7 +229,7 @@ memory:
         target.write_text("<!doctype html><title>结账</title>")
         design = {"task_type": "writer", "role": "xy-uiux", "surface_kind": "design_ui",
                   "owned_paths": [page.as_posix()]}
-        docs = {"standards_root": "docs/standards", "plans": "docs/business/topics"}
+        docs = {"standards_root": "docs/standards", "plans": "docs/business/topics", "project": "docs/PROJECT.md"}
         document_policy._changed(self.root, page, {}, docs, [design])
         with self.assertRaisesRegex(ValueError, "Harness"):
             document_policy._changed(self.root, page, {}, docs, [{**design, "design_mode": "standards_only"}])
