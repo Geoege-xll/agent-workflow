@@ -437,6 +437,142 @@ class ProjectRecoveryTest(unittest.TestCase):
         self.assertTrue(self.case.grant.exists())
         self.command(*args, error=True)
 
+    def batch(self, targets, mode="release-continue"):
+        file = self.f.root / "release-targets.json"
+        file.write_text(json.dumps(targets))
+        return ("--mode", mode, "--targets", str(file))
+
+    def test_release_batch_exact_scope_unrelated_pending_and_replay(self):
+        for name in ("second", "third", "other"):
+            self.fixture.prepare(self.fixture.pending(name), slots.capacity())
+        targets = [dict(request_id=r) for r in (self.f.request, "second", "third")]
+        flags = self.batch(targets)
+        preview = self.command(*flags)
+        self.assertEqual("preview", preview["status"])
+        self.assertCountEqual([t["request_id"] for t in targets], [r["request_id"] for r in preview["records"]])
+        self.message(preview["user_message"])
+        self.command(*self.batch(targets + [dict(request_id="other")]), "--apply", error=True)
+        self.command(*self.batch(targets[:2]), "--apply", error=True)
+        self.command("--mode", "release-continue", "--all-project", "--apply", error=True)
+        with resource_ledger.connect(self.f.root, write=True) as conn:
+            conn.execute("INSERT INTO pending VALUES(?,?,?)", (str(self.f.root / "other.json"), None,
+                resource_ledger.encode(dict(requests=["other"], leases=[], sha="0" * 64))))
+        result = self.command(*self.batch(targets[::-1]), "--apply")
+        self.assertEqual("continued", result["status"], result)
+        self.assertCountEqual([t["request_id"] for t in targets], [r["request_id"] for r in result["continued"]])
+        self.assertEqual([], result["retry_targets"])
+        self.assertFalse(result["qa_accepted"])
+        after = resource_ledger.inspect(self.f.root)
+        self.assertEqual(1, len(after["pending"]))
+        self.assertEqual(["other"], [e["request"] for e in after["executions"]])
+        self.command(*flags, "--apply", error=True)
+        self.assertEqual(after, resource_ledger.inspect(self.f.root))
+
+    def test_release_batch_reject_invalid_and_overlapping_targets(self):
+        target = dict(request_id=self.f.request)
+        before = resource_ledger.inspect(self.f.root)
+        for entries in ([], target, [None], [{}], [target, target], [dict(target, extra=True)],
+                        [target, dict(target, task_id="api")], [dict(target, task_id=None)],
+                        [dict(target, owner_sha256=None)], [dict(target, owner_sha256="0" * 64)],
+                        [dict(target, task_id="missing")], [dict(request_id="")]):
+            with self.subTest(entries=entries):
+                self.command(*self.batch(entries), error=True)
+        for extra in (("--all-project",), ("--request-id", self.f.request), ("--task-id", "api")):
+            self.command(*self.batch([target]), *extra, error=True)
+        self.assertEqual(before, resource_ledger.inspect(self.f.root))
+
+    def test_release_batch_partial_rechecks_only_failed_request(self):
+        from lib.harness.dispatch import project_recovery
+        self.fixture.prepare(self.fixture.pending("other"), slots.capacity())
+        targets = [dict(request_id=self.f.request), dict(request_id="other")]
+        flags = self.batch(targets)
+        self.message(self.command(*flags)["user_message"])
+        publish = project_recovery._publish
+
+        def interrupt(root, host, actor, item, *args):
+            if item["request_id"] == self.f.request:
+                raise OSError("fixture interruption")
+            return publish(root, host, actor, item, *args)
+
+        with patch.object(project_recovery, "_publish", side_effect=interrupt):
+            result = self.command(*flags, "--apply")
+        self.assertEqual("partial", result["status"], result)
+        self.assertEqual(["other"], [r["request_id"] for r in result["continued"]])
+        self.assertEqual(targets[:1], result["retry_targets"])
+        self.assertTrue(resource_ledger.inspect(self.f.root, self.f.request)["leases"])
+        self.command(*flags, "--apply", error=True)
+        self.message("复核未完成项")
+        retry = self.batch(result["retry_targets"])
+        self.message(self.command(*retry)["user_message"])
+        result = self.command(*retry, "--apply")
+        self.assertEqual([self.f.request], [r["request_id"] for r in result["continued"]])
+        self.assertFalse(resource_ledger.inspect(self.f.root)["leases"])
+
+    def test_release_batch_retry_after_parking_keeps_verified_owner(self):
+        from lib.harness.dispatch import project_recovery
+
+        self.fixture.prepare(self.fixture.pending("other"), slots.capacity())
+        owner = self.fixture.index.parent.name
+        flags = self.batch([dict(request_id=r, owner_sha256=owner) for r in (self.f.request, "other")])
+        self.message(self.command(*flags)["user_message"])
+        transfer = project_recovery._continue
+
+        def interrupt(root, host, actor, request, **kwargs):
+            if request == self.f.request and actor == slots.records.digest(self.pm.encode()):
+                raise OSError("fixture after parking")
+            return transfer(root, host, actor, request, **kwargs)
+
+        with patch.object(project_recovery, "_continue", side_effect=interrupt):
+            result = self.command(*flags, "--apply")
+        self.assertEqual("partial", result["status"], result)
+        self.assertEqual(["other"], [r["request_id"] for r in result["continued"]])
+        parked = project_recovery._parking(self.f.root, "codex", self.f.request)
+        self.assertEqual([dict(request_id=self.f.request, owner_sha256=parked)], result["retry_targets"])
+        retry = self.batch(result["retry_targets"])
+        self.command(*retry, "--apply", error=True)
+        self.message("重新核对停放项")
+        preview = self.command(*retry)
+        self.assertEqual(["parked"], [r["action"] for r in preview["records"]])
+        self.message(preview["user_message"])
+        result = self.command(*retry, "--apply")
+        self.assertEqual([self.f.request], [r["request_id"] for r in result["continued"]])
+        self.assertFalse(result["records"])
+
+    def test_batch_uncertain_transfer_requires_discovery(self):
+        from lib.harness.dispatch import project_recovery
+
+        flags = self.batch([dict(request_id=self.f.request, owner_sha256=self.fixture.index.parent.name)])
+        self.message(self.command(*flags)["user_message"])
+        transfer = project_recovery._continue
+
+        def lost_reply(*args, **kwargs):
+            transfer(*args, **kwargs)
+            raise OSError("fixture lost continuation reply")
+
+        with patch.object(project_recovery, "_continue", side_effect=lost_reply):
+            result = self.command(*flags, "--apply")
+        self.assertEqual([], result["retry_targets"])
+        self.assertEqual("discover", result["retained"][0]["next_action"])
+        self.assertEqual(slots.records.digest(self.pm.encode()),
+                         project_recovery._rows(self.f.root, None, self.f.request)[0]["owner"])
+
+    def test_release_batch_shared_record_and_unknown_stop(self):
+        self.case.read()
+        scope = self.siblings()
+        for name in ("api", "second"):
+            self.fixture.prepare(scope(name), slots.capacity())
+        targets = [dict(request_id="siblings", task_id=t, owner_sha256=self.fixture.index.parent.name)
+                   for t in ("api", "second")]
+        flags = self.batch([dict(request_id=self.f.request), *targets], "release")
+        preview = self.command(*flags)
+        self.assertEqual(2, len(preview["records"]))
+        self.message(preview["user_message"])
+        result = self.command(*flags, "--apply")
+        self.assertEqual("partial", result["status"], result)
+        self.assertEqual([dict(request_id=self.f.request)], result["retry_targets"])
+        self.assertFalse(resource_ledger.inspect(self.f.root, "siblings")["leases"])
+        self.assertTrue(resource_ledger.inspect(self.f.root, self.f.request)["leases"])
+
     def test_release_scope_and_replay(self):
         self.fixture.prepare(self.fixture.pending("second"), slots.capacity())
         flags = ("--mode", "release", "--all-project")

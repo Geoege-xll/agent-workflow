@@ -23,6 +23,8 @@ Use `--display concise` to omit duplicate fields and `--request-id` to trace an 
 An empty current PM view says nothing about other sessions. Check [read-only project discovery](references/runtime-records.md#resume-the-current-pm-session) before declaring the project idle.
 Route 全部释放 and 全部释放并继续 through [project recovery](references/runtime-records.md#project-recovery)
 as the current native PM. These cover this host and project including the current session.
+For several named requests or tasks, use one `--targets` release preview and one confirmation.
+Do not preview each separately or widen the scope to the whole project.
 Keep 全部清理, 安全释放并续办 and 强制解绑 scoped to their existing recovery actions.
 Use this view as the single current handoff. Keep attempts and batch receipts in Harness.
 Use [`evidence-view`](references/runtime-records.md#request-evidence) for original evidence.
@@ -58,8 +60,8 @@ JSON on the normal path. For a blocker or maintenance consult only the relevant 
   `resume-execution` with current capacity before waking that Writer again.
 - **Full recovery.** In [`qa_checkpoints`](references/runtime-records.md#resume-the-current-pm-session)
   prioritize [ready groups](references/runtime-records.md#ordinary-full-batches) on `provide_exact_batch_scope`.
-  Dispatch a distinct Reviewer for each returned `qa.target` while unrelated work and approved additions
-  proceed. Require final integration review of the complete current request. Verify each native result
+  Dispatch eligible disjoint batches in parallel within capacity before waiting. Use a distinct Reviewer
+  per `qa.target`. Continue unrelated work, approved additions and rework. Require final integration review of the complete current request. Verify each native result
   before handoff. PM tests cannot establish independent QA PASS.
   When Codex cannot proceed, include the current `blocker_report` or `blocker_report_en` verbatim
   on its own line in the final answer. Explain the cause and next step separately. Skip an unchanged

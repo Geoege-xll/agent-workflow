@@ -804,14 +804,20 @@ def recover_slot(root, slot, *, shared):
             finish(conn, path, _sidecar_sha(file), sidecar=True, root=root)
 
 
-def reconcile(root):
+def reconcile(root, *, requests=None):
     """崩溃恢复仅访问未提交的发布，目录锁排除仍在替换的进程。"""
     from lib.harness.dispatch.pool_records import record_storage
 
     if not available(root):
         return
     with connect(root) as conn:
-        pending = [(row["path"], json.loads(row["planned"])) for row in conn.execute("SELECT * FROM pending")]
+        # 定向释放只恢复目标登记与同请求尚未完成的新登记。其余未决发布继续参与占用冲突检查。
+        pending = []
+        for row in conn.execute("SELECT * FROM pending"):
+            plan = json.loads(row["planned"])
+            if (requests is None or requests.intersection(plan["requests"]) or
+                    any(r[0] in requests for r in conn.execute("SELECT request FROM requests WHERE path=?", (row["path"],)))):
+                pending.append((row["path"], plan))
     for path, plan in pending:
         try:
             if "sidecar" in plan:

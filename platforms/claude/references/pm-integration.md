@@ -7,9 +7,15 @@ Recover registered work with the SessionStart `resume-view` command under the or
 project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only the relevant section
 for missing rules, failures or maintenance. Keep the same verified package.
 
+For multiple named requests or tasks, follow [project recovery](../../shared/skills/xy-workflow/references/runtime-records.md#project-recovery).
+Preview one `--targets` selection, show its full scope and apply once after the next matching
+native confirmation. Never split previews or substitute `--all-project`. Recheck only unresolved work.
+
 On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
-Send the exact eligible group to its own independent Reviewer while approved additions proceed.
-Use current armed Claude completion evidence for each settlement. Keep that ID for batch rework. Use the unique request Reviewer for complete
+Check all `batch_candidates`. Dispatch each eligible disjoint `qa.target` to a distinct Reviewer
+in parallel within capacity before waiting. Refresh the original SHA after each freeze or claim.
+Continue unrelated development, approved additions and rework.
+Use current armed Claude completion evidence for each settlement. Keep each original Reviewer ID for batch rework. Use the unique request Reviewer for complete
 final integration. Automatic Codex execution release does not apply to Claude Code.
 
 For business dispatch follow the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). Use the verified plugin's actual plugin-qualified `subagent_type` as the invocation identity. Query `*` for a generic entry. Only official model aliases are accepted. For inherit, omit the override. Effort requires both an observed client version >= 2.1.292 and support in the current Agent schema. If either is missing, a configured effort explicitly blocks this dispatch. Do not change permissions or start a service.

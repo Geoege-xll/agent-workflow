@@ -83,6 +83,12 @@ def batch_progress(root, snap, qa, *, pending, observation=None):
                    "status": "failed" if task["state"] == "FAILED" else "pending"}
             if observation:
                 row.update(_pending(task, observation(snap, task)))
+                # 冻结仅确定范围。首领必须再核对容量；返工仍受原身份和交付检查约束。
+                if not task.get("withdrawal") and not task.get("agent_retired"):
+                    if row["phase"] in {"pending", "admission"} and not task.get("agent_ref"):
+                        row.update(_step("qa_dispatch_pending", "check_qa_admission", "independent_qa"))
+                    elif row["phase"] == "blocked" and batches.rework_frozen(task) and task.get("agent_ref"):
+                        row.update(_step("qa_dispatch_pending", "inspect_original_reviewer", "independent_qa"))
             reviews.append(row)
     if reviews:
         progress["batch_reviews"] = reviews
@@ -262,8 +268,12 @@ def _report_lines(checkpoint, entries, number):
         zh, en = f"第 {ordinal} 项请求", f"Request {ordinal}"
     if number > 1:
         zh, en = f"{zh}（第 {number} 次更新）", f"{en} (update {number})"
-    reason, detail = _BLOCKERS.get(checkpoint["phase"], (
-        "独立 QA 尚未完成，仍需核对审核前提。", "Independent QA is waiting for the review prerequisites."))
+    if checkpoint.get("batch_candidates"):
+        reason, detail = ("独立 QA 尚未完成，已有可并行核验的候选批次。",
+                          "Independent QA is incomplete. Check eligible batches for parallel review.")
+    else:
+        reason, detail = _BLOCKERS.get(checkpoint["phase"], (
+            "独立 QA 尚未完成，仍需核对审核前提。", "Independent QA is waiting for the review prerequisites."))
     return f"{zh}，{reason}", f"{en} — {detail}"
 
 

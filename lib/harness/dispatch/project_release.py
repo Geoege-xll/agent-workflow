@@ -11,6 +11,41 @@ from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch.pool_control import _digest
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.safe_text import read_file
+
+
+def _targets(args):
+    """单选与批量共用字段校验。请求级选择与其子任务不能同时出现。"""
+    single = (args.request_id, args.owner_sha256, args.task_id)
+    if (args.confirm_sha256 is not None or sum((args.all_project, args.targets is not None,
+                                               args.request_id is not None)) != 1
+            or args.request_id is None and any(value is not None for value in single)):
+        raise TaskGraphError("choose --all-project, --targets or --request-id [--task-id] [--owner-sha256]")
+    if args.all_project:
+        return [(None, None, None)]
+    if args.targets is None:
+        entries = [{key: value for key, value in zip(("request_id", "owner_sha256", "task_id"), single)
+                    if value is not None}]
+    else:
+        body = read_file(admission_cli._absolute(args.targets))
+        entries = records.decode(body) if body else None
+        if not isinstance(entries, list) or not entries:
+            raise TaskGraphError("targets requires a nonempty array")
+    targets = []
+    seen = {}
+    for entry in entries:
+        if (not isinstance(entry, dict) or "request_id" not in entry or
+                entry.keys() - {"request_id", "task_id", "owner_sha256"}):
+            raise TaskGraphError("invalid release target")
+        request = pool_index.checked_text(entry["request_id"], "request-id", 256)
+        owner = admission_cli._sha(entry["owner_sha256"]) if "owner_sha256" in entry else None
+        task = pool_index.checked_text(entry["task_id"], "task-id", 256) if "task_id" in entry else None
+        names = seen.setdefault(request, set())
+        if names and (task is None or None in names or task in names):
+            raise TaskGraphError("duplicate or overlapping release targets")
+        names.add(task)
+        targets.append((request, owner, task))
+    return sorted(targets, key=lambda t: (t[0], t[2]))
 
 
 def _inventory(conn, request, owner):
@@ -118,6 +153,7 @@ def _impact(root, host, row, resources, selected, pending):
                         fenced = ledger.fenced(conn, owner, path, selected, item["baseline"])
                 # prepare-only 不改原件或账本。私有索引变更与直令同秒时也退回精确预览。
                 return dict(action="release", item=item, partial=partial, history=history, fenced=fenced,
+                            task_order=[t["id"] for t in snap.tasks] if selected else [],
                             preparations=sorted(preparations), intent_at=int(index.stat().st_ctime) if preparations else 0)
             reason = blocked[0]["reason"] if blocked else "historical_binding"
     except pool_index.PMIndexBusy:
@@ -157,7 +193,16 @@ def _snapshot(root, host, request, owner, selected):
                     if len(bound) == 1 and bound[0] in row["requests"]:
                         row["request"] = bound[0]
         resources = {r["path"]: _resources(conn, r["path"]) for r in rows}
-        pending = [dict(r) for r in conn.execute("SELECT * FROM pending ORDER BY path")]
+        # 无关原件的在途发布不属于本次授权；同请求新增的未提交登记仍改变快照。
+        pending = []
+        pending_slots = set()
+        for candidate in conn.execute("SELECT * FROM pending ORDER BY path"):
+            publication = records.decode(candidate["planned"])
+            # 同一 PM 索引尚未提交时共享锁不能读取它，避免误判为损坏原件并隔离。
+            if "sidecar" in publication:
+                pending_slots.add(publication["owner"])
+            if not request or candidate["path"] in resources or request in publication["requests"]:
+                pending.append(dict(candidate))
         isolated = []
         for r in conn.execute("""SELECT * FROM registrations WHERE disposition='abandoned'
                 AND (? IS NULL OR owner=?) AND path IN (SELECT path FROM leases) ORDER BY path""", (owner, owner)):
@@ -168,7 +213,8 @@ def _snapshot(root, host, request, owner, selected):
     plan = []
     for row in rows:
         path = row["path"]
-        impact = _impact(root, host, row, resources[path], selected, any(p["path"] == path for p in pending))
+        busy = row["owner"] in pending_slots or any(p["path"] == path for p in pending)
+        impact = _impact(root, host, row, resources[path], selected, busy)
         if impact is not None:
             if selected and impact["action"] in ("release", "parked") and len(rows) > 1:
                 impact["partial"] = True
@@ -179,7 +225,41 @@ def _snapshot(root, host, request, owner, selected):
         plan.append(row)
     if selected and len(plan) != 1:
         raise TaskGraphError("task release requires exactly one registered task")
+    if selected:
+        plan[0]["selected"] = [selected]
     return plan, pending
+
+
+def _plan(root, host, targets, actor, continuing, *, batch):
+    by_path, pending = {}, {}
+    for request, owner, name in targets:
+        rows, unfinished = _snapshot(root, host, request, owner, name)
+        pending.update((r["path"], r) for r in unfinished)
+        if batch and not rows:
+            raise TaskGraphError("release target has no matching registration; check request and owner")
+        for row in rows:
+            if name and continuing and row["owner"] != actor and row.get("partial"):
+                row.update(action="blocked", reason="request_transfer_requires_full_scope")
+            if not continuing and row["action"] == "parked":
+                continue
+            previous = by_path.get(row["path"])
+            if previous is None:
+                by_path[row["path"]] = row
+                continue
+            # 同一原件不能连续按旧摘要发布两次。仅合并同一代中可一起发布的活动任务。
+            if not name or not previous.get("selected") or previous["request"] != request:
+                raise TaskGraphError("overlapping release records")
+            previous["selected"].append(name)
+            if (previous["action"] != "release" or row["action"] != "release"
+                    or not previous["item"]["tasks"] or not row["item"]["tasks"]):
+                previous.update(action="blocked", reason="review_tasks_separately")
+                continue
+            if (recovery._transfer_identity(previous["item"]) != recovery._transfer_identity(row["item"])
+                    or previous["resources"] != row["resources"]):
+                raise TaskGraphError("release record changed during preview")
+            previous["item"]["tasks"].extend(row["item"]["tasks"])
+            previous["item"]["tasks"].sort(key=lambda t: previous["task_order"].index(t["task_id"]))
+    return list(by_path.values()), list(pending.values())
 
 
 def _isolate(root, row, approval, recheck):
@@ -230,6 +310,8 @@ def _summary(row):
                   preparations=row.get("preparations", []), protected=row.get("protected", []))
     if "reason" in row:
         result["reason"] = row["reason"]
+    if "selected" in row:
+        result["selected_tasks"] = row["selected"]
     if "requests" in row:
         result["request_ids"] = row["requests"]
     if row.get("partial"):
@@ -285,104 +367,159 @@ def _pending(root, row, name, recheck, *, readmit=False):
                 ledger._event(conn, "readmit", path, {"task": name, "before": before})
 
 
-def _apply(root, host, actor, args, plan, approval, recheck):
-    retained, continued, released = [], [], []
-    for request in dict.fromkeys(r["request"] for r in plan):
-        group = [r for r in plan if r["request"] == request]
-        ready = {}
-        parking = recovery._parking(root, host, request)
-        for row in group:
-            path = row["path"]
-            summary = _summary(row)
-            if row["action"] == "recheck":
-                _revisit(root, host, row, args.task_id, recheck)
-                if row["protected"]:
-                    retained.append(dict(summary, management_revoked=True, file_protection=True,
-                                         next_action="verify_isolation"))
-                if row["proofs"]:
-                    released.append(dict(summary, released_tasks=sorted(row["proofs"]),
-                                         next_action="review_original_then_register_new_record"))
-                continue
-            if row["action"] == "blocked":
-                retained.append(summary)
-                continue
-            if row["action"] == "isolate":
-                _isolate(root, row, approval, recheck)
-                summary.update(management_revoked=True, next_action="review_original_then_register_new_record",
-                               protected=row["protected"])
-                if row["protected"]:
-                    retained.append(dict(summary, file_protection=True, next_action="verify_isolation"))
+def _apply_request(root, host, actor, mode, request, group, approval, recheck, released, retained, continued):
+    ready = {}
+    parking = recovery._parking(root, host, request)
+    for row in group:
+        path = row["path"]
+        summary = _summary(row)
+        selected = row["selected"][0] if row.get("selected") else None
+        if row["action"] == "recheck":
+            _revisit(root, host, row, selected, recheck)
+            if row["protected"]:
+                retained.append(dict(summary, management_revoked=True, file_protection=True,
+                                     next_action="verify_isolation"))
+            if row["proofs"]:
+                released.append(dict(summary, released_tasks=sorted(row["proofs"]),
+                                     next_action="review_original_then_register_new_record"))
+            continue
+        if row["action"] == "blocked":
+            retained.append(summary)
+            continue
+        if row["action"] == "isolate":
+            _isolate(root, row, approval, recheck)
+            summary.update(management_revoked=True, next_action="review_original_then_register_new_record",
+                           protected=row["protected"])
+            if row["protected"]:
+                retained.append(dict(summary, file_protection=True, next_action="verify_isolation"))
+            released.append(summary)
+            continue
+        if row["action"] == "parked":
+            ready[path] = recovery._transfer_identity(row["item"])
+            continue
+        item = row["item"]
+        same = selected and mode == "release-continue" and row["owner"] == actor
+        if item["tasks"]:
+            published = recovery._publish(root, host, actor, item,
+                dict(approval, reassign=bool(same), partial=row["partial"]), recheck)
+            row["item"] = published
+            summary["sha256"] = published["sha256"]
+            for t in item["tasks"]:
+                if t["reason"] == "stop_unverified":
+                    retained.append(dict(request_id=request, task_id=t["task_id"], reason=t["reason"],
+                        file_protection=True, management_revoked=True, next_action="recheck_project_recovery"))
+            if same and not any(t["reason"] == "stop_unverified" for t in item["tasks"]):
+                continued.append(dict(request_id=request, record=path, sha256=published["sha256"],
+                                      next_action="prepare-agent"))
+            if same or row["partial"] or any(t["reason"] == "stop_unverified" for t in item["tasks"]):
                 released.append(summary)
                 continue
-            if row["action"] == "parked":
-                ready[path] = recovery._transfer_identity(row["item"])
-                continue
-            item = row["item"]
-            same = args.task_id and args.mode == "release-continue" and row["owner"] == actor
-            if item["tasks"]:
-                published = recovery._publish(root, host, actor, item,
-                    dict(approval, reassign=bool(same), partial=row["partial"]), recheck)
-                summary["sha256"] = published["sha256"]
-                for t in item["tasks"]:
-                    if t["reason"] == "stop_unverified":
-                        retained.append(dict(request_id=request, task_id=t["task_id"], reason=t["reason"],
-                            file_protection=True, management_revoked=True, next_action="recheck_project_recovery"))
-                if same and not any(t["reason"] == "stop_unverified" for t in item["tasks"]):
-                    continued.append(dict(request_id=request, record=path, sha256=published["sha256"],
-                                          next_action="prepare-agent"))
-                if same or row["partial"] or any(t["reason"] == "stop_unverified" for t in item["tasks"]):
-                    released.append(summary)
-                    continue
-                if published["parked"]:
-                    row["owner"] = parking
-                item = published
-            elif args.task_id:
-                if same and row["fenced"]:
-                    _pending(root, row, args.task_id, recheck, readmit=True)
-                    continued.append(dict(request_id=request, record=path, sha256=row["sha"],
-                                          next_action="prepare-agent"))
-                elif args.task_id in row["preparations"]:
-                    _pending(root, row, args.task_id, recheck)
-                    released.append(dict(summary, next_action="check_admission"))
-                elif not (row["fenced"] and args.mode == "release-continue"):
-                    retained.append(dict(summary, reason="no_active_claim"))
-                else:
-                    ready[path] = recovery._transfer_identity(item)
-                continue
-            released.append(summary)
-            ready[path] = recovery._transfer_identity(item)
-        if not ready:
+            if published["parked"]:
+                row["owner"] = parking
+            item = published
+        elif selected:
+            if same and row["fenced"]:
+                _pending(root, row, selected, recheck, readmit=True)
+                continued.append(dict(request_id=request, record=path, sha256=row["sha"],
+                                      next_action="prepare-agent"))
+            elif selected in row["preparations"]:
+                _pending(root, row, selected, recheck)
+                released.append(dict(summary, next_action="check_admission"))
+            elif not (row["fenced"] and mode == "release-continue"):
+                retained.append(dict(summary, reason="no_active_claim"))
+            else:
+                ready[path] = recovery._transfer_identity(item)
             continue
-        if any(r["path"] not in ready and r["action"] not in ("recheck", "isolate") for r in group):
-            retained.append(dict(request_id=request, reason="unresolved_request_siblings",
-                                 next_action="recheck_project_recovery"))
-            continue
-        # 只有本次已复核的整份登记可移交。续办不复制旧索引中的准备、凭据和 PM 授权。
-        if any(r["owner"] != parking for r in group if r["path"] in ready):
-            moved = recovery._continue(root, host, parking, request, approved=ready, recheck=recheck)
-            ready = {item["record"]: recovery._transfer_identity(item) for item in moved}
-        if args.mode == "release-continue":
-            continued.extend(dict(request_id=request, record=t["record"], sha256=t["sha256"],
-                                  next_action="resume-view") for t in recovery._continue(
-                                      root, host, actor, request, approved=ready, recheck=recheck))
+        released.append(summary)
+        ready[path] = recovery._transfer_identity(item)
+    if not ready:
+        return
+    if any(r["path"] not in ready and r["action"] not in ("recheck", "isolate") for r in group):
+        retained.append(dict(request_id=request, reason="unresolved_request_siblings",
+                             next_action="recheck_project_recovery"))
+        return
+    # 只有本次已复核的整份登记可移交。续办不复制旧索引中的准备、凭据和 PM 授权。
+    if any(r["owner"] != parking for r in group if r["path"] in ready):
+        moved = recovery._continue(root, host, parking, request, approved=ready, recheck=recheck)
+        ready = {item["record"]: recovery._transfer_identity(item) for item in moved}
+        parked = {item["record"]: item for item in moved}
+        for row in group:
+            if row["path"] in parked:
+                row["item"] = parked[row["path"]]
+    if mode == "release-continue":
+        continued.extend(dict(request_id=request, record=t["record"], sha256=t["sha256"],
+                              next_action="resume-view") for t in recovery._continue(
+                                  root, host, actor, request, approved=ready, recheck=recheck))
+
+
+def _retry_owner(root, host, request, group):
+    # 仅信任此次预览或已返回的发布、停放结果。异常有可能发生在提交后返回前，
+    # 此时不能仅凭请求名追随新的归属，也不能删除原选择中的 owner 限制。
+    expected = {r["path"]: r["item"] for r in group if "item" in r}
+    if len(expected) != len(group) or len({item["owner"] for item in expected.values()}) != 1:
+        return None
+    owner = group[0]["item"]["owner"]
+    try:
+        with pool_index._locked_slot(root, owner, shared=True) as slot:
+            rows = recovery._rows(root, None, request)
+            if {r["path"] for r in rows} != expected.keys():
+                return None
+            for row in rows:
+                if row["owner"] != owner:
+                    return None
+                current, _ = recovery._inspect(root, host, row, *slot, [], None, selected=set(), release=True)
+                if recovery._transfer_identity(current) != recovery._transfer_identity(expected[row["path"]]):
+                    return None
+    except task_delivery.ERRORS:
+        return None
+    return owner
+
+
+def _apply(root, host, actor, args, plan, approval, recheck, targets):
+    retained, continued, released = [], [], []
+    groups = {}
+    retry_owners = {}
+    for row in plan:
+        groups.setdefault(row["request"], []).append(row)
+    for request, group in groups.items():
+        # 不跨请求回滚。执行时仍逐次核对原生事件；若确认已变，不再尝试任何剩余发布。
+        try:
+            _apply_request(root, host, actor, args.mode, request, group, approval, recheck,
+                           released, retained, continued)
+        except (TaskGraphError, OSError) as exc:
+            if args.targets is None:
+                raise
+            recheck()
+            # 原件替换后可能仍待账本结算，不能推断它已成功、已失败或已经停写。
+            reason = "pm_busy" if isinstance(exc, pool_index.PMIndexBusy) else "publication_unverified"
+            retry_owners[request] = _retry_owner(root, host, request, group)
+            retained.append(dict(request_id=request, reason=reason, error_type=type(exc).__name__,
+                                 next_action="recheck_project_recovery" if retry_owners[request] else "discover"))
     status = "continued" if continued else "released"
     if retained:
         status = "partial" if released or continued else "blocked"
-    return dict(status=status, records=released, retained=retained, continued=continued, qa_accepted=False)
+    result = dict(status=status, records=released, retained=retained, continued=continued, qa_accepted=False)
+    if args.targets is not None:
+        # 只返回原选择中的未解决项；原 PM 和任务约束不因续办失败而扩大。
+        result["retry_targets"] = []
+        for request, owner, task in targets:
+            if request in retry_owners and not retry_owners[request]:
+                continue
+            if any(r["request_id"] == request and
+                   (not task or task in r.get("selected_tasks", [r.get("task_id", task)])) for r in retained):
+                target = dict(request_id=request)
+                if owner is not None:
+                    target["owner_sha256"] = retry_owners.get(request, owner)
+                if task is not None:
+                    target["task_id"] = task
+                result["retry_targets"].append(target)
+    return result
 
 
 def run(root, args, host):
     """先按当前原生 PM 的事件预览，核对用户授权及完整影响后才释放。"""
-    request, owner, selected = args.request_id, args.owner_sha256, args.task_id
-    if (args.targets is not None or args.confirm_sha256 is not None or args.all_project == (request is not None)
-            or args.all_project and (owner is not None or selected is not None)):
-        raise TaskGraphError("choose --all-project or --request-id [--task-id] [--owner-sha256]")
-    if request is not None:
-        pool_index.checked_text(request, "request-id", 256)
-    if owner is not None:
-        admission_cli._sha(owner)
-    if selected is not None:
-        pool_index.checked_text(selected, "task-id", 256)
+    targets = _targets(args)
+    batch = args.targets is not None
     actor = records.digest(args.pm_id.encode())
     continuing = args.mode == "release-continue"
     message = "确认释放并续办" if continuing else "确认释放"
@@ -397,22 +534,17 @@ def run(root, args, host):
         if args.apply:
             raise TaskGraphError("no release snapshot")
         return dict(status="empty", records=[], retained=[], continued=[], qa_accepted=False)
-    ledger.reconcile(root)
-    plan, pending = _snapshot(root, host, request, owner, selected)
-    if selected and continuing:
-        for row in plan:
-            if row.get("partial") and row["owner"] != actor:
-                row.update(action="blocked", reason="request_transfer_requires_full_scope")
-    if not continuing:
-        plan = [row for row in plan if row["action"] != "parked"]
+    ledger.reconcile(root, requests=None if args.all_project else {t[0] for t in targets})
+    plan, pending = _plan(root, host, targets, actor, continuing, batch=batch)
     if not plan:
         if args.apply:
             raise TaskGraphError("stale or already applied release")
         return dict(status="blocked" if pending else "empty", records=[], continued=[], qa_accepted=False,
                     retained=[dict(reason="pending_publication")] if pending else [])
-    digest = _digest([ledger._identity(root), host, actor, args.mode, request, owner, selected, plan, pending])
+    digest = _digest([ledger._identity(root), host, actor, args.mode, batch, targets, plan, pending])
     # 唯一的无额外用户确认分支：本人指定一项、已核实原生最新终态、仅原任务重新准入。
-    automatic = (not args.apply and continuing and selected and len(plan) == 1 and plan[0]["owner"] == actor
+    automatic = (not args.apply and continuing and args.task_id and plan[0]["action"] == "release"
+                 and len(plan) == 1 and plan[0]["owner"] == actor
                  and [t["reason"] for t in plan[0].get("item", {}).get("tasks", [])] == ["terminal"])
     if not automatic:
         if event["direct"]:
@@ -441,4 +573,4 @@ def run(root, args, host):
                             (key, actor, ledger.encode(digest))).rowcount != 1:
                 raise TaskGraphError("release instruction already used")
     approval = dict(snapshot=digest, user_event=event["current"], release=True, detach=True)
-    return _apply(root, host, actor, args, plan, approval, recheck)
+    return _apply(root, host, actor, args, plan, approval, recheck, targets)

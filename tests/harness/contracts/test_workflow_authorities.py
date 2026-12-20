@@ -910,7 +910,7 @@ class ControlledDocumentAccessContractTest(unittest.TestCase):
 
 
 class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
-    """The main session owns assessment, planning and dispatch with one independent reviewer."""
+    """The main session owns assessment, planning and dispatch with one independent reviewer per QA task."""
 
     def test_v2_execution_contract_rejects_retired_grade_and_missing_identity_policy(self) -> None:
         """入口检查必须拒绝旧执行格式，不能靠保留旧文案让schema 2检查继续通过。"""
@@ -1275,7 +1275,8 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
                     self.assertIn(anchor, text)
 
         role = self._text("roles/xy-qa.md")
-        self.assertIn("exactly one reviewer", role)
+        self.assertIn("exactly one reviewer per QA task", role)
+        self.assertIn("exactly one independent integration QA", role)
         self.assertIn("review method findings are advisory evidence", role)
         self.assertIn("must not dispatch a nested reviewer", role)
 

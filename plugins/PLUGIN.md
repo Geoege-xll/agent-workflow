@@ -4,7 +4,9 @@
 
 ## 载荷与职责
 
-在 Codex 和 Claude Code 的普通 Full 请求中，已完成自查且依赖就绪的功能可分批交给各自的独立 QA。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
+在 Codex 和 Claude Code 的普通 Full 请求中，PM 按功能分批，先为容量内已完成自查、依赖就绪且互不冲突的各批派齐独立 QA，再等待结果。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
+
+Codex 和 Claude Code 支持一次选择多个请求或任务。PM 用 `--targets` 合并[释放预览](platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)，展示影响后由用户一次确认。部分完成时只核对未解决项，保留停写证据不足的文件保护。
 
 主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读综合 QA。Claude Code 遇到异常保留原件并按原流程恢复。
 

@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     project.add_argument("--request-id")
     project.add_argument("--owner-sha256", help="与 request-id 和 task-id 同时指定，限定一项原领取")
     project.add_argument("--task-id")
-    project.add_argument("--targets", help="绝对 JSON 文件，每项限定 owner_sha256、request_id、task_id")
+    project.add_argument("--targets", help="绝对 JSON 数组文件，每项含 request_id；release/release-continue 可省略 task_id 和 owner_sha256，cleanup/detach 须提供三项")
     approval = project.add_mutually_exclusive_group()
     approval.add_argument("--apply", action="store_true", help="按当前 PM 最新预览核验原生用户明确授权")
     approval.add_argument("--confirm-sha256", help=argparse.SUPPRESS)

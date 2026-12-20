@@ -583,6 +583,8 @@ def preflight_standards(root, pm_id, original, pack, explicit):
 
 def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capacity, handoff, ceiling, files,
               observe_host_event=False):
+    from lib.harness.dispatch.qa_checkpoint import batch_progress
+
     snap, qa, wait = _qa_task(root, entries["records"], writer_snap, writer)
     if wait:
         if wait == "light_qa_not_required":
@@ -620,7 +622,8 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
         selected = batches.reviewer_for(snap.source, qa, checkpoint, root=root, record_path=original)
         if selected is None:
             return observed({"status": "waiting", "reason": "batch_already_reviewed",
-                             "next_action": "continue_request_review"})
+                             "next_action": "continue_request_review",
+                             **batch_progress(root, snap, qa, pending=False)})
         if selected is qa:
             # 显式选择降级父批也要在冻结前检查相交子批，不能等到签回时才发现死锁。
             integrated = batches.require_current(snap.source, qa, root, original, pm_id)
@@ -631,8 +634,6 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
         if active(qa) and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired):
             raise TaskGraphError("cannot replace an active QA batch")
     elif not light:
-        from lib.harness.dispatch.qa_checkpoint import batch_progress
-
         if qa.get("qa_batch") and writer["id"] not in qa["qa_batch"]["writer_ids"]:
             return observed({"status": "waiting", "reason": "qa_batch_in_review", "next_action": "continue_original_reviewer",
                              **batch_progress(root, snap, qa, pending=True)})
@@ -706,6 +707,14 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
     if snap.descriptor["path"] == writer_snap.descriptor["path"]:
         writer_snap = snap
     result = _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint, capacity, handoff)
+    if explicit_batch:
+        # 用冻结后的原件重新排除已占用闭包。当前批次的准入或续办指令保持原义，
+        # 其他候选可立即按最新 SHA 分别冻结，不必等待本批审完。
+        parent_id = qa.get("qa_batch_parent", qa["id"])
+        parent = next(item for item in snap.tasks if item["id"] == parent_id)
+        progress = batch_progress(root, snap, parent, pending=False)
+        if progress.get("batch_candidates"):
+            result.update(batch_candidates=progress["batch_candidates"], parallel_next_action=progress["next_action"])
     if integrated and checkpoint["kind"] == "request":
         # 综合 QA 仍接收完整的交付清单与范围；仅附经本次原件复核的批次证据供复用。
         # 不修改历史任务包协议，也不允许外部提供的复用清单替代签回时重新核验。

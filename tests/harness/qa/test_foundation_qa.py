@@ -23,6 +23,13 @@ from lib.documents.validate_project_docs import builtin_standard_rule_catalog
 REPO = Path(__file__).resolve().parents[3]
 
 
+def setUpModule():
+    # 本组验证源码图和源码 CLI，不能把外层签收包的物理根传给另一份源码。
+    # 仅在夹具内隔离并恢复，插件本身仍须逐次校验实体根。
+    unittest.enterModuleContext(patch.dict(os.environ))
+    os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
+
+
 @contextmanager
 def working_root(root):
     """生产入口按真实cwd确定项目，夹具也沿用相同路径，不注入中央桥环境。"""

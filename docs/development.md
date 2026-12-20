@@ -259,7 +259,9 @@ Codex 原 PM 调用 `recover`、`prepare-agent`、`claim` 等入口时，Harness
 
 在 `host-event writer` 或 `resume-view` 的检查点看到 `provide_exact_batch_scope` 时，核对 `batch_candidates` 中的 Writer、依赖和已有批次。选取已经交付且可以单独核验的功能组，按该组实际修改提供范围证据。对 `writer-to-qa` 使用原有的 `--scope` 和 `--scope-sha256`，在范围文件中加入 `batch_writer_ids`。例如先审商品模块时，可将它设为 `["catalog"]`。范围还要覆盖依赖闭包中实际参与交付的 Writer，保留原 `scope_ref.repositories` 和适用的 `diffs`。不得混入其他请求的任务、未验证的交付或与本批无关的文件。
 
-普通 Full 的分批入口适用于没有 Foundation 阶段和隔离集成工作树的任务图。每批使用返回的 QA 任务 ID，以 `qa-ready --task-id` 核对该批，领取并绑定新的独立实例。不同批次可以并行。QA 核实冻结范围并交回正式结果，原 PM 用 `settle-qa-result` 核验。批次回执不替代请求级独立 QA。查看 `qa_checkpoints` 的 `batch_reviews`，仅使用仍然有效的结果。若返回 `recheck_required`，先确认具体变化及需复验的范围。失败沿用原开发者返工、原 Reviewer 复验的处理方式。
+普通 Full 的分批入口适用于没有 Foundation 阶段和隔离集成工作树的任务图。每批使用返回的 QA 任务 ID，以 `qa-ready --task-id` 核对该批，按返回的 `qa.target` 领取或续办。`qa.next_action` 和 `qa.claim_blockers` 只指当前批。若同时返回 `qa.parallel_next_action=provide_exact_batch_scope`，继续检查 `qa.batch_candidates`。恢复或收到 Stop 提醒后，核对 `resume-view` 中各项 `qa_checkpoints` 的 `next_action` 和完整候选列表。
+
+逐组更新同一原件，每次冻结或领取后刷新摘要和候选列表。核对领取条件、文件保护及剩余名额，先为所有可并行的独立组派齐各自的只读 QA，再等结果。按可单独验收的功能分组，避免按文件拆批。某组等待或返工期间，其他就绪组和无关开发照常推进。QA 核实冻结范围并交回正式结果，原 PM 用 `settle-qa-result` 核验。批次回执不替代请求级独立 QA。查看 `qa_checkpoints` 的 `batch_reviews`，仅使用仍然有效的结果。若返回 `recheck_required`，先确认具体变化及需复验的范围。失败沿用原开发者返工、原 Reviewer 复验的处理方式。
 
 在审期间追加工作仍经 `replan` 预检、提交并以新摘要登记，独立追加不扩大原来的签收范围。若原包按完整请求冻结，新增独立工作后原包仍可显示 `kind: request`，该次回执按 `stage: batch` 结算。最终验收使用全量范围，省略 `batch_writer_ids`，检查全部有效交付、跨模块影响和集成证据。只有本请求当前正式验收通过才能结算交付。
 
@@ -376,7 +378,7 @@ bash scripts/test_workflow.sh current
 
 业务项目使用自己所选 adapter 的 `docs.*` 路径。本仓库的 [PROJECT 模板](../templates/docs/PROJECT.md)和[规范索引模板](../templates/docs/STANDARDS.md)供项目接入使用。模板不能提供本项目的基线或批准依据。派发给独立开发者和 QA 时，文档读取按[受控文档合同](../platforms/shared/skills/xy-workflow/references/dispatch.md)执行。
 
-生产职责实例完成必要验证后交请求级唯一独立 QA。返工由原职责作者处理，增量复核沿用原 Reviewer。QA 通过后的顺序仍为受控文档投影、PM 提交评估、记忆收口、最终报告。PM 根据已有授权决定 Git 操作与发布范围。候选附件、独立组件预发行、插件公开市场、源码合并和本机安装分别记录。
+生产职责实例完成必要验证后，普通 Full 可按就绪范围分批验收。Full 最终交请求级唯一独立综合 QA。返工由原职责作者处理，增量复核沿用原 Reviewer。QA 通过后的顺序仍为受控文档投影、PM 提交评估、记忆收口、最终报告。PM 根据已有授权决定 Git 操作与发布范围。候选附件、独立组件预发行、插件公开市场、源码合并和本机安装分别记录。
 
 旧渠道与旧计划执行记录可从 Git 追溯。当前导航不保留退役 TUI、旧项目绑定式运行时或旧同步说明；有效的确认、PM 调度、原型、QA、交付、主题文档与 notes 归属要求已归入使用手册和文档指南，执行权威仍由产品与 Skill 源维护。
 

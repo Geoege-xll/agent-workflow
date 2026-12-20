@@ -235,7 +235,16 @@ class PluginWorkflowContractTest(unittest.TestCase):
                                             "--pm-id", env["pm_id"], "--mode", mode,
                                             "--all-project", "--request-id", "single"], **execution)
                     self.assertEqual(2, mixed.returncode, mixed.stderr)
+                    self.assertIn("--targets", json.loads(mixed.stderr)["error"])
                     self.assertIn("--all-project", json.loads(mixed.stderr)["error"])
+                    selection = project / "selection.json"
+                    selection.write_text(json.dumps([{"request_id": "single"},
+                                                     {"request_id": "single", "task_id": "api"}]))
+                    overlap = subprocess.run([*helper, "project-recovery", "--root", project,
+                                              "--pm-id", env["pm_id"], "--mode", mode,
+                                              "--targets", selection], **execution)
+                    self.assertEqual(2, overlap.returncode, overlap.stderr)
+                    self.assertIn("overlapping", json.loads(overlap.stderr)["error"])
                     self.assertEqual(body, original.read_bytes())
 
     def test_selected_skill_consumers_preserve_native_workflow_boundaries(self):
@@ -718,7 +727,11 @@ class PluginWorkflowContractTest(unittest.TestCase):
     def test_packaged_agy_pool_claim_requires_current_frozen_ordinary_full_scope(self):
         project = self.root / "agy-qa-claim"
         project.mkdir()
-        with working_root(project):
+        # AGY 默认从系统账户解析存储根，临时 HOME 不能隔离领取。让同一用例
+        # 内的 scratch、更新与各次登记只访问这个预建测试池。
+        pool = self.root / "agy-qa-pool"
+        pool.mkdir(mode=0o700)
+        with patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(pool)), working_root(project):
             current = qa_graph(project)
             current["tasks"][2].pop("foundation_task_id")
             current["tasks"][1]["state"] = "BUILD_VERIFIED"
@@ -757,9 +770,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
                          "commit", "-m", "fixture baseline")
             base = delivery.head(project)
             feature.write_bytes(b"feature-v2")
-            patch = delivery.diff_bytes(project, base)
+            feature_diff = delivery.diff_bytes(project, base)
             frozen = {"repositories": [{"path": ".", "base_revision": base, "head_revision": base,
-                                         "diff_fingerprint": records.digest(patch),
+                                         "diff_fingerprint": records.digest(feature_diff),
                                          "changed_paths": ["src/feature.py"]}]}
             freeze = json.dumps({"tasks": {qa["id"]: {"freeze_qa_scope": frozen}}})
             result = self.helper("antigravity", project, "update", "--root", project, "--input", original,

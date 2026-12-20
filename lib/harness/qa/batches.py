@@ -263,8 +263,15 @@ def current(graph, qa, receipt, *, root, record_path):
         return False
 
 
+def rework_frozen(task):
+    """重冻后到原审核人续办前仍保留 FAILED；新指纹只用于调度去重，不证明验收。"""
+    return bool(task["state"] == "FAILED" and task.get("qa_result_scope")
+                and task.get("qa_scope_fingerprint") and task["qa_scope_fingerprint"] != task["qa_result_scope"])
+
+
 def candidates(graph, qa, reviewed, *, root):
     """只提示有实际自查交付的组。候选不授予领取、冻结或验收权限。"""
+    from lib.harness.dispatch.qa_settlement import has_reworked_writer
     from lib.harness.dispatch.writer_to_qa import BUILD_PREFIX
     from lib.harness.qa import foundation
     from lib.harness.task_graph.writer_prerequisites import writer_blockers
@@ -278,13 +285,24 @@ def candidates(graph, qa, reviewed, *, root):
     passed = {key for row in reviewed if row["status"] == "passed" for key in row["writer_ids"]}
     frozen = set(qa.get("qa_batch", {}).get("writer_ids", []))
     failed = failed_parent_scope(qa)
-    busy = {key for item in reviewers(graph, qa) for key in item.get("qa_batch", {}).get("writer_ids", [])}
+    children = reviewers(graph, qa)
+    busy = {key for item in children for key in item.get("qa_batch", {}).get("writer_ids", [])}
     eligible = {task["id"] for task in graph["tasks"] if task["task_type"] == "writer"
                 and task["state"] == "BUILD_VERIFIED" and task.get("agent_ref") and task.get("claim_basis_sha256")
                 and any(value.startswith(BUILD_PREFIX) for value in task["acceptance_evidence"])
                 and not writer_blockers(graph, task, root, review_request=qa["request_id"])}
     local = {task["id"] for task in graph["tasks"] if task["request_id"] == qa["request_id"]}
     results = []
+    # FAIL 保留冻结闭包和原审核人，不能把返工后的 Writer 当新组分出去。
+    # 仅在原失败回执对应的修订已交付后提示原组复验，冻结时仍要验证私有封存。
+    for child in children:
+        if (child["state"] != "FAILED" or rework_frozen(child) or not child.get("agent_ref") or child.get("agent_retired")
+                or child.get("withdrawal") or not child.get("qa_failed_pack_fingerprint")):
+            continue
+        ids = set(child["qa_batch"]["writer_ids"])
+        if (ids <= eligible and (ids.isdisjoint(frozen) or ids <= failed)
+                and has_reworked_writer(graph, child)):
+            results.append({"batch_writer_ids": sorted(local & ids), "writer_ids": sorted(ids)})
     # 过期的整组必须按原闭包复审，不能与后来就绪的下游合并成另一个身份。
     for row in reviewed:
         if row["status"] != "recheck_required" or row["task_id"] == qa["id"]:
@@ -297,10 +315,8 @@ def candidates(graph, qa, reviewed, *, root):
         return results
     # 只有原子批复验可以进入失败父批的冻结区域。即使其余子批已通过，
     # 真正的父批复审仍须等待与它相交的每一组，并以原闭包整体重新提交。
-    if failed and failed <= eligible - busy:
-        from lib.harness.dispatch.qa_settlement import has_reworked_writer
-        if has_reworked_writer(graph, qa):
-            results.append({"batch_writer_ids": sorted(local & failed), "writer_ids": sorted(failed)})
+    if failed and not rework_frozen(qa) and failed <= eligible - busy and has_reworked_writer(graph, qa):
+        results.append({"batch_writer_ids": sorted(local & failed), "writer_ids": sorted(failed)})
     busy.update(frozen)
 
     # 从每个就绪的本地 Writer 出发合并相交闭包。一个新 Writer 可能同时依赖

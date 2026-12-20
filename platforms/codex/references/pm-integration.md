@@ -7,9 +7,15 @@ Use the current supplied instruction first. Recover registered work with `resume
 the original PM and project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only
 the relevant section for a missing rule, failure or maintenance.
 
+For multiple named requests or tasks, follow [project recovery](../../shared/skills/xy-workflow/references/runtime-records.md#project-recovery).
+Preview one `--targets` selection, show its full scope and apply once after the next matching
+native confirmation. Never split previews or substitute `--all-project`. Recheck only unresolved work.
+
 On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
-Send the exact eligible group to its own independent Reviewer as soon as admission allows.
-Keep approved independent additions moving. Keep that ID for batch rework. Use the unique request Reviewer for complete final integration.
+Check all `batch_candidates`. Dispatch each eligible disjoint `qa.target` to a distinct Reviewer
+in parallel within capacity before waiting. Refresh the original SHA after each freeze or claim.
+Continue unrelated development, approved additions and rework.
+Keep each original Reviewer ID for batch rework. Use the unique request Reviewer for complete final integration.
 
 Business dispatch follows the shared [read-only preference contract](../../shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences). For an internal role, use its verified native selector to resolve preferences. Map model and reasoning_effort only when the actual schema exposes those fields. Omit the model for inherit and omit effort when unconfigured. A configured unsupported field blocks this dispatch. A full native definition may take precedence. The explicit maintenance branch skips business preference lookup.
 

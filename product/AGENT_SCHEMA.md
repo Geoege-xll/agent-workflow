@@ -166,10 +166,10 @@ qa_scope: request    # Current request dependency closure, not the entire projec
 # agent_ref: {host: codex, agent_id: <actual-native-id>}
 ```
 
-For ordinary Full without worktree integration, the optional `batch_writer_ids` in a
+For ordinary Full without Foundation or worktree integration, the optional `batch_writer_ids` in a
 `freeze_qa_scope` operand selects distinct same-request Writers. Supply `scope_ref` covering their
 complete Writer dependency closure. Use `writer-to-qa` with these fields on Codex and Claude Code.
-Harness assigns a separate QA task for the batch. Its `qa_batch_parent` identifies the unique
+Harness assigns a separate QA task for the batch. Disjoint closures can run concurrently within capacity. Its `qa_batch_parent` identifies the unique
 integration QA task. Use the returned `qa.target` including its exact `task_id` throughout
 dispatch and settlement. Harness derives `qa_batch` and exports the checkpoint as
 `qa_checkpoint: {kind: batch, writer_ids: [...]}`. The graph retains `qa_scope: request`.
@@ -427,7 +427,7 @@ Isolated writers carry `execution_workspace` with canonical root/base_revision/h
 `worktree_integrations` is keyed by request ID and binds integration root/target_branch/target_base/
 head_revision/verification. The same DAG validates these fields and keeps ordinary tasks unchanged.
 
-The PM also records the review method used by the single `xy-qa` reviewer in the request QA
+The PM also records the review method used by each assigned `xy-qa` reviewer in that task’s QA
 handoff. This is runtime routing evidence, not permission for `xy-qa` to delegate:
 
 ```yaml

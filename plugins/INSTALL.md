@@ -132,7 +132,7 @@ Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。不�
 
 ## 0.3.29 的恢复与验收
 
-Codex 与 Claude Code 通过 `prepare-agent` 准备新实例。旧绑定仍使用原包和原实例。切换前先完成在办任务，核对角色模板和宿主实际加载情况。新包的[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)仅用于原实例已签收的同版任务。普通 Full 的独立批次各自保留原审核人，最终由唯一综合 QA 验收。
+Codex 与 Claude Code 通过 `prepare-agent` 准备新实例。旧绑定仍使用原包和原实例。切换前先完成在办任务，核对角色模板和宿主实际加载情况。新包的[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)仅用于原实例已签收的同版任务。普通 Full 可并行验收独立批次，复验各自保留原审核人，最终由唯一综合 QA 验收。
 
 原 PM 使用 `resume-view --display concise` 查看现行任务。按 `--request-id` 可追溯已退出请求的报告。恢复建议不会释放占用，执行前仍要核对原件、身份和宿主状态。安装、重载或恢复均不授权 PM 接手。只有 Codex 支持核销特定启动异常后按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。独立 QA 可用 `check-verification --writer-evidence --summary` 定位本轮缺口，仍须复核原始日志。
 

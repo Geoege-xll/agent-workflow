@@ -8,7 +8,7 @@ policy; ordinary explanatory closeout alone is no reason to rerun. Actual input 
 affected conclusions. Mandatory CI/Hooks and worktree-candidate integration checks retain their requirements.
 After minimum verification, Light assesses independent audit, documentation and memory by actual risk;
 do not create a Full graph, plan or empty closeout record to apply this section. Full still requires its
-single valid QA PASS. Both levels default to native implementers; a PM exception needs explicit authority.
+single valid final integration QA PASS. Both levels default to native implementers; a PM exception needs explicit authority.
 Final feedback states only actual verification scope, results and relevant limits, accurately distinguishing
 scoped success from full-suite success. Complete commands, logs and reuse provenance remain in existing
 evidence references, without a new report/approval step. Read-only audits do not enter this implementation
@@ -166,7 +166,7 @@ with its original locators. Its delivery state records the host's evidence of re
 
 ## Release accepted native instances
 
-After the feedback window ends without rework, the PM checks the Writer's build and run, applicable independent QA and actual delivery against this request's original registration. Full production delivery requires a valid request-level PASS from the current single Reviewer. Close independent read-only, evidence or prototype requests under their existing acceptance rules. Preserve deliverables and necessary evidence first. In particular, ensure AGY temporary-worktree artifacts survive outside the worktree before a native kill.
+After the feedback window ends without rework, the PM checks the Writer's build and run, applicable independent QA and actual delivery against this request's original registration. Full production delivery requires a valid request-level PASS from the current integration Reviewer. Close independent read-only, evidence or prototype requests under their existing acceptance rules. Preserve deliverables and necessary evidence first. In particular, ensure AGY temporary-worktree artifacts survive outside the worktree before a native kill.
 
 Use the same package's helper to run `lib/task_pool_cli.py closeout --root <project> --pm-id <current-pm> --request-id <request> --preservation <evidence-refs.json>` for a read-only list of eligible instances. The preservation list contains absolute file paths and byte SHA-256 values for the actual results, verification and necessary evidence. Each entry has the form `{"path":"<actual-file>","sha256":"<current-byte-sha256>"}`. Preserve temporary-worktree originals outside that worktree first. Keep the current originals and reservations while a task is unaccepted, a Reviewer awaits rework, work is pending or evidence is missing.
 

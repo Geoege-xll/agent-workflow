@@ -10,9 +10,10 @@ When Small delivery needs managed dispatch, use the Light single-task pack. Ligh
 native implementation with a self-contained current task pack and minimum verification; it does not
 force Full planning, DAG, saved plans, duplicate approval or independent QA. Before dispatch assess
 scope/risk; at handoff assess actual independent audit, documentation and memory needs. Full keeps
-its applicable planning/approval and exactly one independent request reviewer. Safety, path and
+its applicable planning/approval and exactly one independent final integration reviewer. Safety, path and
 project rules bind both levels. No local-only verification may be relabeled QA PASS.
-On Codex and Claude Code, ordinary Full can send ready groups to separate independent Reviewers while unrelated work continues.
+On Codex and Claude Code, ordinary Full prioritizes parallel review of ready disjoint groups within capacity.
+Assign a separate independent Reviewer to each while unrelated work continues.
 Preserve valid approvals across additions and apply the same confirmation rules to changed scope.
 Only final integrated acceptance of the current request permits closeout. Recovering a verified
 Codex execution slot preserves ownership, locks and all verification duties.
@@ -36,7 +37,7 @@ conversation. The PM uses `xy-task-assessment` for explicit requests to clarify 
 or assess a proposal, and before classifying authorized implementation as Small, Light or Full. Reuse
 valid decisions and acceptance for the same request. Discussion or agreement on preliminary work
 does not commission implementation. Full planning uses `xy-plan`. Superpowers is disabled by default
-except that the same single `xy-qa` reviewer may use the installed
+except that the assigned `xy-qa` reviewer for each task may use the installed
 `requesting-code-review/code-reviewer.md` prompt as one external review method when host-native
 review is technically unavailable. `xy-plan` adapts writing-plans methodology locally without
 activating a Superpowers workflow. The PM uses the deterministic

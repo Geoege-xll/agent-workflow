@@ -125,7 +125,8 @@ of native closure. Recheck actual capacity for pending audits. Keep this separat
    Writer-barrier query. Only `task_type: writer` tasks participate in that barrier; `evidence`, `read_only`,
    and `qa` tasks do not create a circular wait. Use the reported next action to claim or continue the
    assigned read-only `xy-qa` Reviewer under the existing rules. On `provide_exact_batch_scope`,
-   [send the ready group first](runtime-records.md#ordinary-full-batches). Keep the complete
+   [dispatch all eligible disjoint groups](runtime-records.md#ordinary-full-batches) in parallel
+   within capacity before waiting. Keep the complete
    request checkpoint mandatory for final integration.
    The Reviewer can [locate reusable runs](runtime-records.md#review-writer-evidence) by Writer
    and check, then independently inspect the current source, original logs and any missing inputs.

@@ -22,7 +22,7 @@ class BatchReviewTest(unittest.TestCase):
         self.reviewer = "/root/qa"
         self.thread = str(uuid4())
 
-    def start(self, *, second=True, batch=True, claude=False):
+    def start(self, *, second=True, batch=True, claude=False, defer_review=False):
         f = self.f
         if claude:
             f.host, f.agent, f.pm = "claude", "fixture-writer", "claude:" + f.owner
@@ -41,15 +41,19 @@ class BatchReviewTest(unittest.TestCase):
         f.scope = f.write("first-scope.json", self.first)
         if claude:
             self.claude_completed("## Build-verify\nWriter verification SHA-256: " + f.verification["sha256"])
-        if batch and second and not claude:
+        if defer_review:
+            self.assertTrue(f.advance(codex_rollout=None if claude else f.rollout(), scope=None)["writer"]["registered"])
+            return
+        if batch and second:
             result = host_events.observe(f.root, f.pm, f.target, "writer", expected=f.sha, verification=f.verification,
-                                         codex_rollout=f.rollout())
+                                         codex_rollout=None if claude else f.rollout())
             self.assertEqual("writer_or_integration_barrier", result["qa"]["reason"], result)
             checkpoint = self.checkpoint()
             self.assertEqual(checkpoint["next_action"], result["next_action"])
             self.assertEqual(checkpoint["batch_candidates"], result["qa"]["batch_candidates"])
             self.assertEqual("provide_exact_batch_scope", checkpoint["next_action"], checkpoint)
             self.assertEqual(["api"], checkpoint["batch_candidates"][0]["batch_writer_ids"])
+            self.assertIn("batch_candidates", task_pool.qa_reminder(f.root, f.pm))
             before = f.sha
             for ids in ([], ["api", "second"], ["foreign"], ["api", "api"]):
                 bad = f.write("bad.json", {"batch_writer_ids": ids, "scope_ref": self.first})
@@ -129,7 +133,7 @@ class BatchReviewTest(unittest.TestCase):
         f.update({"replan": {"request_id": f.request, "source": "approved independent addition", "add_writers": [added]}})
         task_pool.register(f.root, f.pm, str(f.original), f.sha, None)
 
-    def second_writer(self, key="two"):
+    def second_writer(self, key="two", *, defer_scope=False):
         f = self.f
         f.target = {**f.target, "task_id": key}
         claim = task_pool.operate(f.root, f.pm, "claim", fixture.CAPACITY, target=f.target, expected=f.sha)
@@ -146,7 +150,25 @@ class BatchReviewTest(unittest.TestCase):
         self.runs[key] = receipt["checks"][0]["run_evidence"]
         f.verification = f.write(key + "-verification.json", receipt)
         f.scope = f.write(key + "-full-scope.json", {"repositories": [scope(f.root, self.base, head(f.root))]})
-        return f.advance(codex_rollout=f.rollout())
+        return f.advance(codex_rollout=f.rollout(), scope=None if defer_scope else f.scope)
+
+    def test_ready_handoff_preserves_other_parallel_choices(self):
+        self.start(second=False, defer_review=True)
+        self.append("two")
+        f = self.f
+        before = head(f.root)
+        choices = self.second_writer(defer_scope=True)["qa"]["batch_candidates"]
+        self.assertEqual([["api"], ["two"]], [item["batch_writer_ids"] for item in choices])
+        second = f.write("two-only.json", {"batch_writer_ids": ["two"],
+                         "scope_ref": {"repositories": [scope(f.root, before, head(f.root))]}})
+        ready = f.advance(scope=second, capacity=fixture.CAPACITY)["qa"]
+        self.assertEqual("claim_reviewer", ready["next_action"])
+        self.assertEqual("provide_exact_batch_scope", ready["parallel_next_action"])
+        self.assertEqual(choices[:1], ready.get("batch_candidates"))
+        checkpoint = self.checkpoint()
+        self.assertEqual(ready["batch_candidates"], checkpoint["batch_candidates"])
+        self.assertEqual("check_qa_admission", checkpoint["batch_reviews"][0]["next_action"])
+        self.assertIn("batch_candidates", task_pool.qa_reminder(f.root, f.pm))
 
     def resume(self):
         f = self.f
@@ -236,12 +258,21 @@ class BatchReviewTest(unittest.TestCase):
     def test_only_reviewed_writer_can_be_returned_for_rework(self):
         self.start()
         result = self.settle(self.review("failed", fail=True))
+        self.assertNotIn("batch_candidates", self.checkpoint())
         self.repair_api(result)
         f = self.f
+        pending = f.advance(codex_rollout=f.rollout(), scope=None)["qa"]
+        self.assertEqual("provide_exact_batch_scope", pending["next_action"])
+        self.assertEqual([["api"]], [item["batch_writer_ids"] for item in pending["batch_candidates"]])
+        self.assertEqual(pending["batch_candidates"], self.checkpoint()["batch_candidates"])
         f.scope = f.write("revised-scope.json", {"batch_writer_ids": ["api"],
                           "scope_ref": {"repositories": [scope(f.root, self.base, head(f.root))]}})
         ready = f.advance(codex_rollout=f.rollout())
         self.assertEqual("continue_original_reviewer", ready["qa"]["next_action"], ready)
+        self.assertNotIn("batch_candidates", ready["qa"])
+        checkpoint = self.checkpoint()
+        self.assertNotIn("batch_candidates", checkpoint)
+        self.assertEqual("inspect_original_reviewer", checkpoint["batch_reviews"][0]["next_action"])
         self.resume()
         rereview = self.settle(self.review("corrected"))
         self.assertEqual(("batch", "DECLARED"), (rereview.get("stage"), rereview["state"]), rereview)

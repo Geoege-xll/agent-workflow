@@ -34,7 +34,7 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
     owner = pm.partition(":")[2]
     path = host_events._prepared_parent(host, owner)
     stamp = native_evidence._stamp(path.lstat())
-    latest = turn = previous = timestamp = None
+    latest = turn = previous = timestamp = mirror = None
     verified_pm = False
     current = _digest([owner, str(path), stamp[0]])
 
@@ -44,8 +44,18 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
         # 只记用户事件序列。工具输出、助手答复或重复读取不产生新的批准。
         previous, current = current, _digest([current, number, row])
 
+    def codex_input(number, row, kind):
+        nonlocal mirror
+        # 同一回合可同时记录 UserMessage 和兼容事件 user_message。仅相邻、已独立
+        # 验证、原文完全一致的异构对复用首条事件身份，迟到的副本不能再消费一次。
+        if turn and latest and mirror and mirror[0] != kind and mirror[1] == latest:
+            mirror = None
+            return
+        user_event(number, row)
+        mirror = (kind, latest) if turn and isinstance(latest, str) else None
+
     def observe(number, row):
-        nonlocal latest, turn, verified_pm
+        nonlocal latest, turn, verified_pm, mirror
         if host == "codex":
             if number == 0:
                 meta = native.codex_session_metadata(row, owner, root)
@@ -56,25 +66,29 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
                 raise TaskGraphError("ambiguous PM identity")
             item = row.get("payload")
             if row.get("type") != "event_msg" or not isinstance(item, dict):
+                if row.get("type") == "response_item" and isinstance(item, dict) and item.get("role") != "user":
+                    mirror = None
                 return
             kind = item.get("type")
+            if kind not in ("user_message", "item_started", "item_completed"):
+                mirror = None
             if kind == "task_started":
                 turn = item.get("turn_id")
                 latest = None
             elif kind == "user_message":
-                user_event(number, row)
                 latest = None
                 if (item.get("thread_id", owner) == owner and not item.get("images")
+                        and item.get("turn_id", turn) == turn
                         and not any(item.get(k) or row.get(k) for k in ("source", "sender", "agent_id", "origin", "is_meta"))
                         and not item.get("local_images") and not item.get("text_elements")):
                     latest = item.get("message")
+                codex_input(number, row, kind)
             elif kind in ("item_started", "item_completed") and isinstance(item.get("item"), dict):
                 user = item["item"]
                 if user.get("type") != "UserMessage":
+                    mirror = None
                     return
                 latest = None
-                if kind == "item_completed":
-                    user_event(number, row)
                 content = user.get("content")
                 if (kind == "item_completed" and item.get("thread_id") == owner and user.get("id")
                         and not any(obj.get(k) for obj in (row, item, user) for k in ("source", "sender", "agent_id", "origin", "is_meta"))
@@ -82,6 +96,8 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
                         and isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
                         and content[0].get("type") == "text" and not content[0].get("text_elements")):
                     latest = content[0].get("text")
+                if kind == "item_completed":
+                    codex_input(number, row, kind)
         elif identity_only and row.get("type") == "assistant":
             # Claude 的恢复入口可能尚无用户消息。仅核对同一系统主会话的原生记录；
             # 此分支绝不供授权、预览或首次撤销使用。
@@ -114,7 +130,6 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
         stream.seek(-1, 2)
         if stream.read() != b"\n" or native_evidence._stamp(path.lstat()) != stamp:
             raise TaskGraphError("await a stable PM user event")
-    # 宿主可能保留粘贴时的行结束符。仅精确匹配这三种原文，审计与最终复核仍绑定原字节。
     if identity_only:
         if not verified_pm or expected is not None:
             raise TaskGraphError("verified native PM identity required")
@@ -123,6 +138,10 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
         raise TaskGraphError("current native user confirmation required for this exact scope and snapshot")
     text = latest.removesuffix("\r\n") if latest.endswith("\r\n") else latest.removesuffix("\n")
     direct = text in directives
+    # 只兼容释放预览的确认语。直接指令及旧清理、解绑、挂载授权不扩大匹配。
+    # 仅比较时去掉首尾空白和一层完整加粗，不改日志原文和防重放身份。
+    if expected in ("确认释放", "确认释放并续办") and latest.strip() in (expected, f"**{expected}**"):
+        text = expected
     if not direct and expected is not None and text not in (expected if isinstance(expected, tuple) else (expected,)):
         verb, *names = text.split(" ")
         if (not targets or verb != ("强制解绑" if detach else "释放")
@@ -891,19 +910,28 @@ def _authorization(root, actor, digest, event, apply):
     # 每个项目内每位 PM 只保留最后一次预览的摘要。原生事件必须严格后于
     # 该预览，前缀和日志节点都不变；相同文本的历史输入不能授权新范围。
     key = "preview:" + actor
+    conflict = ("conflicting previews: wait for a new native user request, then preview one plan "
+                "(combine selected releases with --targets) before asking for confirmation")
     with ledger.connect(root, write=not apply) as conn:
-        if not apply:
-            last = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?", (key, actor)).fetchone()
-            prior = records.decode(last["receipt"]) if last else None
-            if prior and prior[1] == event["current"] and prior[0] != digest:
-                # 同一条用户输入下出现不同范围，简短同意不能区分两张预览。
-                digest = None
-            conn.execute("INSERT OR REPLACE INTO operations VALUES(?,?,?)",
-                         (key, actor, ledger.encode([digest, event["current"]])))
-            return
         row = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?", (key, actor)).fetchone()
-        if not row or records.decode(row["receipt"]) != [digest, event["previous"]]:
-            raise TaskGraphError("stale scope or missing fresh native user confirmation")
+        prior = records.decode(row["receipt"]) if row else None
+        if row and (not isinstance(prior, list) or len(prior) != 2):
+            raise TaskGraphError("invalid recovery preview receipt")
+        if apply:
+            if not prior or prior[1] != event["previous"]:
+                raise TaskGraphError("missing fresh native user confirmation: preview once and confirm in the next input")
+            if prior[0] is None:
+                raise TaskGraphError(conflict)
+            if prior[0] != digest:
+                raise TaskGraphError("scope or snapshot changed: verify the original selection or preview again")
+            return
+        if prior and prior[1] == event["current"] and prior[0] != digest:
+            digest = None
+        conn.execute("INSERT OR REPLACE INTO operations VALUES(?,?,?)",
+                     (key, actor, ledger.encode([digest, event["current"]])))
+    # 必须先提交作废标记再报错，否则事务回滚会使第一份预览仍能被同一句话批准。
+    if digest is None:
+        raise TaskGraphError(conflict)
 
 
 def review_mount(root, pm, actor, snap, candidates, confirmation):

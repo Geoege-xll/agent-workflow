@@ -395,7 +395,7 @@ unsupported host cannot qualify. Keep all original gates, scope, dependencies, l
    neither `--patch` nor `--source`. Require `returned` before ordinary redispatch or revision.
    On refusal preserve the original and report the blocker. Never carry authorization forward.
 4. Hand off all changes and open checks to the native Writer. Require actual Writer self-review,
-   build and runnable verification and, for Full, the single independent read-only QA verdict.
+   build and runnable verification and, for Full, the single final independent read-only integration QA verdict.
    PM execution supplies no native binding, verification or acceptance.
 
 ### Existing entry for an explicit list of original records
@@ -433,7 +433,8 @@ After registration, the existing `task_graph_cli.py update` rechecks current mem
 
 Within the same physical project and request, the complete explicit record inventory may declare only
 one integration QA task, including failed, passed and retired history. Harness derives separate tasks
-for [ordinary Full batches](runtime-records.md#ordinary-full-batches). Rework retains each task and its original Reviewer.
+for [ordinary Full batches](runtime-records.md#ordinary-full-batches). Dispatch disjoint ready batches
+in parallel within capacity before waiting. Rework retains each task and its original Reviewer.
 A missing/cancelled/retired QA instance returns to PM for request recovery/acceptance handling; ordinary
 non-QA replacement rules cannot create a duplicate Reviewer or replace its immutable identity.
 

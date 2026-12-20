@@ -28,9 +28,15 @@ class PMDispatchContractTest(unittest.TestCase):
                 route = (root / entry).read_text(encoding="utf-8")
                 self.assertIn("product/WORKFLOW.md#implementation-ownership", route)
                 self.assertIn("failure blocking recovery plus explicit user authorization", route)
-                self.assertIn("one independent read-only QA", route)
+                self.assertIn("one independent read-only QA for final integration", route)
                 self.assertNotIn("unless the user explicitly assigns the scope to the PM", route)
                 integration = (root / f"platforms/{host}/references/pm-integration.md").read_text(encoding="utf-8")
+                # 两端短提示、宿主说明和实际发现的 Skill 均须在等待前派齐可并行批次。
+                skill = (root / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
+                for instructions in (route, integration, skill):
+                    self.assertIn("provide_exact_batch_scope", instructions)
+                    self.assertIn("in parallel within capacity before waiting", instructions)
+                self.assertIn("batch_candidates", integration)
                 if host == "codex":
                     self.assertIn("dispatch.md#limited-pm-execution", integration)
                     self.assertIn("pm-return", integration)
@@ -45,6 +51,9 @@ class PMDispatchContractTest(unittest.TestCase):
                 dispatch = "platforms/shared/skills/xy-workflow/references/dispatch.md"
                 for name, terms in (
                     ("runtime-records.md", ("qa.target", "qa-ready --input GRAPH --task-id", "qa_batch_parent",
+                                            "batch_writer_ids", "qa.claim_blockers", "continue_original_reviewer",
+                                            "qa.parallel_next_action=provide_exact_batch_scope", "qa.batch_candidates",
+                                            "bind_original_reviewer_claim", "await_claim_conditions",
                                             "--expect-turn-id", "recheck_args", "--writer-evidence",
                                             "evidence-view", "--evidence-sha256", "--artifact",
                                             "AWF_VERIFICATION_ARTIFACT_DIR")),

@@ -1782,8 +1782,12 @@ def qa_reminder(root: Path, pm_id: str, *, codex_stop=None, entry: Path | None =
     if len(requests) == 1 and qa_checkpoint.request_name(requests[0]):
         arguments.extend(["--request-id", requests[0]])
     command = " ".join(arguments)
+    parallel = ""
+    if any(item["request_id"] in requests and item.get("batch_candidates") for item in view["qa_checkpoints"]):
+        parallel = ("Check all batch_candidates. Prioritize disjoint approved reviews in parallel within capacity. "
+                    "Reuse original reviewers for rechecks and continue unrelated authorized work. ")
     if pm_id.startswith("codex:"):
-        return (f"Use SessionStart’s `{command}`. Follow qa_checkpoints.next_action within approval. "
+        return (f"Use SessionStart’s `{command}`. Follow qa_checkpoints.next_action within approval. {parallel}"
                 "Respect pauses and withdrawals. Check original evidence once. If unavailable, preserve occupancy, "
                 "report the blocker without retrying, and include the current blocker_report or blocker_report_en "
                 "on its own line when available. Only verified independent QA proves acceptance.")
@@ -1795,7 +1799,7 @@ def qa_reminder(root: Path, pm_id: str, *, codex_stop=None, entry: Path | None =
         command = session_command(entry, "claude", pm_id, "--project", str(root), *arguments)
     return (f"From the original SessionStart project root, check pending Full work with `{command}`. "
             "Do not delegate this check to another agent. If you lack permission or tools, report the blocker directly. "
-            "Read qa_checkpoints and the exact original "
+            f"{parallel}Read qa_checkpoints and the exact original "
             "Writer and Reviewer identities. Verify native results before recording any handoff. Only the current "
             "independent request QA receipt proves acceptance. Stop supplies no evidence or dispatch authority. "
             "Respect pauses and withdrawals. Keep unresolved occupancy and report a blocker without repeated retries.")

@@ -22,6 +22,7 @@ Both paths require first issuance for the current claim before same-ID delivery 
 On uncertainty recover the original claim. Never select an idle ID manually, revive a retired
 instance, replay an old credential or share one instance across concurrent tasks.
 Keep credentials on private stdin. Preserve independent read-only QA.
+For ordinary Full, send ready disjoint batches to separate background Reviewers within capacity before waiting.
 Delegate investigation, implementation and self-checks to the native roles. Never take over a
 Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check
 the single integration Reviewer's evidence and verdict before projection and delivery.

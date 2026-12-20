@@ -40,6 +40,21 @@ Claude Code PM. Keep its identity and session arguments. Select the mode and sco
 | 全部释放 | `project-recovery --mode release --all-project` |
 | 全部释放并继续 | `project-recovery --mode release-continue --all-project` |
 | One request or task | Replace `--all-project` with `--request-id REQUEST [--task-id TASK]`. Narrow by `--owner-sha256 OWNER` if needed. |
+| Several requests or tasks | Replace `--all-project` with `--targets /absolute/selection.json`. |
+
+For either release mode, put all named work in **one** JSON array, for example
+`[{"request_id":"A"},{"request_id":"B","task_id":"api"}]`.
+Each entry requires `request_id`. Only `task_id` and `owner_sha256` are optional. Omit unused
+keys. Never mix a whole request with its tasks, duplicate selections or add other scope flags.
+Order does not matter. Preview once without `--apply`. Show the single combined plan, including
+blocked work. One confirmation covers that snapshot only. Never loop over individual previews.
+Different previews under the same native input invalidate each other. On `conflicting previews`,
+stop and explain. After a new user request, preview one combined selection. A changed snapshot
+or intervening user input requires a fresh preview and confirmation. For these two release modes,
+the confirmation alone may have surrounding whitespace or one pair of Markdown bold markers
+(`**确认释放**` or `**确认释放并续办**`). No quotes, attachments or additional text.
+After partial success, recheck protection and current state for `retry_targets` only. Preview
+only outstanding work before retrying. Do not repeat completed releases.
 
 `--all-project` includes the current PM and other PMs on this host and physical project. Never
 expand a named selection. For an exact, fresh native user instruction matching the whole-project
@@ -757,18 +772,17 @@ continue with the established claim, native creation, durable binding and curren
 
 ### Ordinary Full batches
 
-On Codex or Claude Code, when `writer-to-qa` or a `resume-view` checkpoint returns
-`provide_exact_batch_scope`, prioritize a ready group even while other Writers are pending.
-Process all currently admissible disjoint groups within host capacity. Re-read the current
-graph SHA after each freeze or claim. Dispatch the next group without waiting for earlier
-reviews to finish, including when the last independent Writer is ready. Keep the integration
-Reviewer unclaimed until the complete scope is ready. Do not fold disjoint additions into
-an active review. A failed group needs its own rework and blocks final acceptance.
-Choose a `batch_candidates` row. Use its `batch_writer_ids` as selectors and check the entire
+For Codex and Claude Code ordinary Full without Foundation or isolated integration, inspect all
+`qa_checkpoints` in `resume-view`. On `provide_exact_batch_scope`, dispatch eligible disjoint groups
+in parallel within capacity before waiting, even while other Writers are pending. Group by independently
+verifiable behavior and its dependencies. Never split mechanically by file or start
+overlapping reviews. Keep the integration Reviewer unclaimed until the complete scope is ready.
+
+For each `batch_candidates` row, use its `batch_writer_ids` as selectors and check the entire
 `writer_ids` closure, including transitive prerequisites. Verify current approvals, original
 Writer receipts, actual changed files and inputs. Candidates confer no authority.
 
-For an ordinary Full graph without Foundation or isolated integration, repeat
+For a group with a verified independent scope, repeat
 [`writer-to-qa`](#writer-to-qa-readiness) for a verified Writer in that group with the latest
 graph SHA. Supply `--scope PATH --scope-sha256 SHA` for an operand like this, using real values:
 
@@ -785,12 +799,21 @@ Harness derives a separate batch QA task. Its `qa_batch_parent` references the u
 QA task. Check `qa-ready --input GRAPH --task-id BATCH_TASK_ID` for that exact group. Omitting
 `--task-id` checks final request readiness. Use the returned `qa.target` verbatim for preparation, binding,
 delivery and settlement. Never assume a fixed QA ID or supply your own batch task.
-On `claim_reviewer`, [prepare](dispatch.md#prepare-a-codex-or-claude-agent), create, bind and deliver
-to a fresh independent read-only Reviewer for that task.
+Read `qa.next_action` and `qa.claim_blockers` for that target only. On `claim_reviewer`,
+[prepare](dispatch.md#prepare-a-codex-or-claude-agent) its own independent read-only Reviewer.
+Follow [managed serial reuse](dispatch.md#managed-serial-reuse) or fresh creation as returned.
+Concurrent batches require separate active instances. On `bind_original_reviewer_claim`, recover
+the original claim. On `await_claim_conditions`, keep this target pending and check the next group.
 On `continue_original_reviewer`, check the existing assignment first. If a new checkpoint
 is ready, readmit the same ID with current capacity and refresh the complete delivery.
-Keep disjoint batches moving within capacity. Never replace an active scope, duplicate its review
-or start an overlapping batch. Continue independent development.
+Serialize changes to the same original. Refresh the graph SHA, remaining candidates and available
+capacity after each freeze or claim. When a ready `writer-to-qa` handoff also returns
+`qa.parallel_next_action=provide_exact_batch_scope`, inspect all remaining `qa.batch_candidates`.
+On recovery or a Stop reminder, check each `qa_checkpoints` entry’s `next_action` and full
+`batch_candidates` list in `resume-view`.
+Dispatch the next eligible group without waiting for earlier verdicts, including when the last
+independent Writer becomes ready. Preserve active scopes and locks. Revisit deferred groups on
+capacity or scope changes. Keep unrelated development and bounded rework moving.
 
 For authorized independent additions, [preflight and submit the replan](#preflight-a-replan-patch)
 on the original, register the new SHA and dispatch eligible Writers without waiting for QA.
@@ -803,7 +826,8 @@ to `DECLARED` and preserves its ID. Match `batch_reviews` by `task_id`, `agent_r
 resolve `failed` reviews before integration. Reuse current `passed` evidence and send affected
 `recheck_required` groups back to their original Reviewer. Return bounded rework to the same batch Reviewer after a FAIL.
 On `batch_already_reviewed` or `continue_request_review`, refresh outstanding work. Once all
-Writers are verified, use the **complete** current scope without `batch_writer_ids` and dispatch or resume
+Writers are verified and all existing batches have current PASS receipts, use the **complete**
+current scope without `batch_writer_ids` and dispatch or resume
 the unique request Reviewer for integration. Require final `QA_PASSED` with a current `request_receipt`
 before closeout. Intermediate results never authorize final reporting through `batch-reports`.
 
@@ -1352,10 +1376,11 @@ resend solely to add the ID. QA handoff still binds its current complete QA pack
 only same-value idempotent writes are allowed, without overwrite/clear. Only Harness may link sequential tasks through a verified predecessor claim. Never share an active ID. A valid ID shape proves neither actual
 liveness, role, approval nor completion.
 
-Request QA uses at most one task across the same physical project's explicit records for that request,
-including failed/passed/retired history. Delta review uses that same task and original immutable identity.
+Final integration QA uses at most one task across the same physical project's explicit records for that request,
+including failed/passed/retired history. Only Harness derives additional [batch tasks](#ordinary-full-batches).
+Delta review uses the affected task and its original immutable identity.
 Missing/cancelled/retired Reviewer state returns to PM for explicit request recovery/acceptance handling;
-it does not authorize a second QA task, automatic replacement or identity rebinding.
+it does not authorize a duplicate QA task, automatic replacement or identity rebinding.
 
 `agent_retired` is an optional bool, default false. It may move only from absent/false to true, irreversibly.
 Retirement prevents misdispatch; it cannot change an executing task's state or release path/semantic locks,

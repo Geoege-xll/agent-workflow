@@ -12,7 +12,7 @@ Check all `qa_checkpoint.writer_ids` in the delivered scope, including prerequis
 `kind: batch`, review the exact frozen diff, authority, self-reviews and original evidence.
 Keep independent additions outside this signed delivery. Return the formal result to the PM.
 When scope grows during a frozen request review even its PASS can settle only as a batch.
-Each generated batch task has its own read-only Reviewer. Preserve its original ID for rework.
+Disjoint batches may run in parallel. Each generated batch task has its own read-only Reviewer. Preserve its original ID for rework.
 Only the unique request Reviewer performs final review. At that stage verify the complete current
 closure, interactions and integration, reusing still-valid evidence and rechecking affected inputs.
 Never combine partial verdicts into final acceptance.

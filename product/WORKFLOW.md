@@ -885,8 +885,8 @@ visual_approved
 
 The Foundation audit is an automatic infrastructure prerequisite and QA checkpoint for a new
 project's UI foundation; it is not a business confirmation or a task-scoped confirmation exception.
-It is not the default local QA pattern for ordinary feature modules. Ordinary requests still run one unified QA
-after relevant writers complete under `qa_scope: request`.
+It is not the default local QA pattern for ordinary feature modules. Ordinary Full can run parallel batch reviews on Codex and Claude Code before the single
+final integration review under `qa_scope: request`.
 
 For this new-project Foundation case only, declare immutable `foundation_task_id` on the request's
 single Full QA node, pointing to its Full `production_ui` Foundation writer. Every subsequent production
@@ -1266,11 +1266,14 @@ Every implementer in this Full loop must complete `$xy-build-verify` before deli
 The PM, implementers, and QA share scope and stop rules from installed `xy-build-verify/references/verification-scope.md`: choose minimum sufficient verification, justify full/repeated runs with actual evidence, and reuse valid results. Fill gaps by actual test nodes/subscenarios; negative controls or repaired failing branches do not automatically invalidate other valid coverage. Check minimum entries for mixed commands, concrete indivisibility reasons, and expected-red boundaries under that policy without adding a fixed test checklist. Use the original Task Pack's Validation, input/output contracts, and acceptance_evidence to explain three judgments: the real coverage gap filled by a new test; added coverage, concrete risk, or invalidated evidence addressed by another execution; and new localization, a testable hypothesis, or effective repair progress plus expected evidence for continued failing rework. Without progress, stop the current repeated failing path early and return it to the PM; this is not a pass and does not reset or stack existing limits. Where repository dependencies can be enumerated, the PM may include exact file inputs in the existing verification command object and compare them with the original run. Distinguish checks mandatory on every revision from acceptance coverage that can reuse a valid run. Detailed applicability remains in that policy. Production delivery retains real successful affected-target build/compile and minimum runnable evidence. After mandatory checks pass, proceed to existing QA/closeout below rather than starting another test round at each role handoff or commit.
 The PM checks `qa-ready` for the current checkpoint. Only `task_type: writer` participates in
 the Writer barrier. Section 6 retains the fixed Foundation checkpoint. For ordinary Full in one
-tree, prioritize [batch review](../platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
-on `provide_exact_batch_scope`. Freeze the exact changes for the selected Writers and all their
+tree on Codex and Claude Code, prioritize [batch review](../platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
+on `provide_exact_batch_scope`. Group by independently testable behavior and dependencies, never
+mechanically by file. Dispatch all eligible disjoint groups within capacity before waiting for results.
+Serialize updates to the same original and refresh its SHA and current blockers between assignments.
+Freeze the exact changes for the selected Writers and all their
 Writer prerequisites. Dispatch an independent `xy-qa` for the returned `qa.target` on first assignment.
 Keep the same task and native ID for rework of that batch.
-Keep unrelated development and approved additions moving while review runs.
+Keep unrelated development, approved additions and bounded rework moving while review runs.
 
 Use the same original for independent additions. Preserve applicable requirements, solution and
 page confirmations. Resolve changed decisions before dependent work. Preserve the active review
