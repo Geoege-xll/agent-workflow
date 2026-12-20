@@ -22,7 +22,8 @@ class ExecutionContractTest(unittest.TestCase):
             # 复用执行槽的受管签发夹具，只有实体包的校验在真实双端打包用例中独立覆盖。
             with state_contract.upgrade_guard(lambda *args: None) as result:
                 self.assertEqual(result["registrations"], 1)
-                self.assertEqual((occupied, 1, 0), (result["occupied_executions"], result["leases"],
+                # 本夹具使用 v2 完成回执，执行位和写租约同时归还，续办时同时重新取得。
+                self.assertEqual((occupied, occupied, 0), (result["occupied_executions"], result["leases"],
                                                    result["missing_acceptance_slots"]))
 
         marker = case.grant.with_suffix(".issued")

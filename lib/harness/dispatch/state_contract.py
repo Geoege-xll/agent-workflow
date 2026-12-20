@@ -9,6 +9,8 @@ from pathlib import Path
 # 0.3.29 已持久化同一格式。基线登记是必需证据，不能只凭 user_version 推断存在。
 # 持久格式未变，单独声明本包支持宿主隔离，防止新入口激活仍读旧共享池的历史代码。
 HOST_SCOPED = True
+CLEANUP_INVENTORY = True
+DETACHED_ORIGINS = True
 STATE_VERSION = 1
 LEDGER_VERSION = 1
 INDEX_VERSION = 1
@@ -107,7 +109,7 @@ def _delivery(root, index, target, ref, claim, role, source, slot, summary, *, d
         return
 
     if slot is not None and ref["host"] == "codex":
-        # 归还后旧实例仍占文件租约。复用恢复入口核对回执签名、原领取、实例、
+        # 回执版本决定是否归还写租约。复用恢复入口核对回执签名、原领取、实例、
         # operations 的代次和摘要，再核对签名正文对应的实际槽位。只读，不恢复执行。
         receipt = execution_slots._receipt(index, target, ref, grant=grant)
         expected_slot = "bound" if receipt is None else ("resumed" if receipt["resumed"] else "released")
@@ -131,17 +133,19 @@ def _source(root, index, entry, path, task, slot, verify_source, summary, *, det
     if detached is not None and (not preparation or claim["prior_state"] != task.get("claim_prior_state")):
         raise TaskGraphError("missing detached writer preparation or changed prior state")
     if host == "codex":
-        from plugins.source_pack import codex_worker_source
-
         body = task_pool._private_body(task_pool._codex_worker_receipt(index, target))
         if not body or not task_pool.codex_ack_required(claim):
             raise TaskGraphError("missing original Codex source seal")
         seal = records.decode(body)
         package = Path(seal["source"]["root"])
         sha = seal["source"]["manifest_sha256"]
-        verify_source(package, host, sha)
+        proof = verify_source(package, host, sha)
+        if proof is None:
+            # 只核验、不返回证明的调用方必须仍有完整物理来源，不能回退到池内自报。
+            from plugins.source_pack import codex_worker_source
+            proof = codex_worker_source(package)
         if (type(seal.get("schema_version")) is not int or seal != {
-                "schema_version": 1, "claim": claim, "role": task["role"], "source": codex_worker_source(package)}):
+                "schema_version": 1, "claim": claim, "role": task["role"], "source": proof}):
             raise TaskGraphError("invalid original Codex source seal")
     else:
         if preparation is None:
@@ -149,19 +153,20 @@ def _source(root, index, entry, path, task, slot, verify_source, summary, *, det
         else:
             launch = preparation["launch"]
             package, sha = Path(launch["package"]), launch["sources_sha256"]
-        verify_source(package, host, sha)
+        proof = verify_source(package, host, sha)
     if preparation is not None:
         launch = preparation["launch"]
         if (launch["host"], launch["role"], launch["package"], launch["sources_sha256"]) != (
                 host, task["role"], str(package), sha):
             raise TaskGraphError("original preparation has a different package or role")
-    # 在宿主运行时目录以外的在办来源仍依赖原固定物理入口，不能直接清空安装缓存。
+    # 仅统计首次领取来自宿主入口的数量。核验依据由运行时与活动指针一同持久化。
     if not package.is_relative_to(pool_storage.state_home().parent / "runtime"):
         summary["fixed_entry_claims"] += 1
     if (ref := task.get("agent_ref")) is not None:
         if ref["host"] != host:
             raise TaskGraphError("bound native host changed")
-        version = records.decode(task_pool.read_file(package / "sources.json"))["plugin_version"]
+        version = (records.decode(task_pool.read_file(package / "sources.json"))["plugin_version"]
+                   if proof is None else proof["version"])
         source = {"source_root": str(package), "source_sha256": sha, "plugin_version": version}
         _delivery(root, index, target, ref, claim, task["role"], source, slot, summary, detached=detached)
 
@@ -256,7 +261,7 @@ def upgrade_guard(verify_source, *, expected_home=None):
                     raise RuntimeError("invalid project pool key")
                 stack.enter_context(pool_storage.state_directory(project, create=False))
                 stack.enter_context(directory_lock(project, "pm-task-pool-init", shared=True))
-                root, conn, rows = stack.enter_context(resource_ledger.upgrade_inventory(project))
+                root, conn, rows = stack.enter_context(resource_ledger.upgrade_inventory(project, summary=summary))
                 for owner, group in groupby(rows, key=lambda row: row["owner"]):
                     selected = list(group)
                     location = f"{root} / PM {owner}"

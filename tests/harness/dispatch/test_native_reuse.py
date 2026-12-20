@@ -293,7 +293,8 @@ class SerialBatchTest(unittest.TestCase):
         # 缺失清单不能代表不支持一次性签收槽。
         package = f.root.parent / "claude-fixture"
         package.mkdir()
-        manifest = b'{"payload_sha256":{}}'
+        manifest = b'{"plugin_version":"fixture","payload_sha256":{}}'
+        self.enterContext(patch.object(task_delivery, "PACKAGE", package))
         (package / "sources.json").write_bytes(manifest)
         digest = batch.fixture.records.digest(manifest)
         launch = {"role": "xy-qa", "host": "claude", "native_arguments": {}, "package": str(package),

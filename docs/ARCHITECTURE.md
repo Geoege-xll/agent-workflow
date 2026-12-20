@@ -39,7 +39,7 @@ Codex 采用宿主注入的 `PLUGIN_DATA`，Claude Code 采用 `CLAUDE_PLUGIN_DA
 
 ### PM 与任务交接
 
-正常情况下，专业 Agent 执行修改和自查，独立 QA 作出验收判断。PM 通过[任务图](../lib/harness/task_graph/pm_exception.py)核实临时接手的前提、授权范围及归还条件。[执行名额管理](../lib/harness/dispatch/execution_slots.py)单独核对宿主回合和签收，归还名额不解除文件保护。独立 QA 通过[验证证据检查](../lib/harness/qa/verification_evidence.py)区分可复用的原始验证与需要补测的项目。
+正常情况下，专业 Agent 执行修改和自查，独立 QA 作出验收判断。PM 通过[任务图](../lib/harness/task_graph/pm_exception.py)核实临时接手的前提、授权范围及归还条件。独立 QA 通过[验证证据检查](../lib/harness/qa/verification_evidence.py)区分可复用的原始验证与需要补测的项目。
 
 [工作流定义](../product/WORKFLOW.md)说明谁负责需求确认、实现与验收。[任务图命令](../lib/task_graph_cli.py)导出单任务所需的上下文。[图模型](../lib/harness/task_graph/model.py)计算依赖、容量和 QA 就绪，[快照读取](../lib/harness/task_graph/snapshot.py)将经过规范及页面约束校验的输入转为任务对象，独立 QA 通过[验收交接命令](../lib/delivery/qa_handoff_cli.py)校验正式回执。
 
@@ -49,7 +49,7 @@ PM 统一向用户提方案。[业务确认规则](../product/WORKFLOW.md#busine
 
 普通 Full 请求可在全部开发完成前，把独立就绪的功能组分别交给不同 QA 并行验收。同一批次返工沿用原 Reviewer，最终验收另有请求级 QA。[批次选择与复核](../lib/harness/qa/batches.py)按原任务依赖计算验收范围，[追加入口](../lib/harness/feedback/replan.py)保留在审范围，[验收结算](../lib/harness/dispatch/qa_settlement.py)分别处理批次和最终结果。[恢复视图](../lib/harness/dispatch/qa_checkpoint.py)标明可先验及待复验范围。跨模块集成仍需本请求的最终独立验收。
 
-[执行名额管理](../lib/harness/dispatch/execution_slots.py)在 Codex 派发和恢复时核实当前回合。已有证据能证明结束的执行可归还名额。未签收、仍在执行或终态不明时保留占用。只读查询不会修改名额或验收状态。
+任务原件记录需求、修订、批准和验收。原生绑定只授权当前实例接收对应的任务包。执行名额控制并发，写租约保护路径和语义资源。查询这些状态不会改变授权。撤销管理权后，[项目恢复](../lib/harness/dispatch/project_recovery.py)仍按原登记定位隔离中的租约，逐任务核实停写。不能核实的部分继续受保护，历史 QA 结论随原件保留。
 
 对可能包含独立交付或共享依赖的实施请求，主会话用[任务评估 Skill](../platforms/shared/skills/xy-task-assessment/SKILL.md)核对实际消费者、写入归属及可验证结果。Full 规划将这份判断写入[任务与依赖](../platforms/shared/skills/xy-plan/SKILL.md)。[派发准入算法](../lib/harness/dispatch/admission.py)只计算已登记候选、资源冲突与等待原因；[CLI](../lib/dispatch_admission_cli.py)读取原件、投影实际文件系统身份并展示结果，领取、原生绑定和结算沿用现有任务池。宿主空位影响本次可领取的数量，工作间的依赖由交付契约决定。
 
@@ -61,7 +61,7 @@ Codex 和 Claude Code 的[原生事件核验](../lib/harness/dispatch/host_event
 
 Codex 交接失败后，原 PM 按[任务池的签收状态](development.md#原生绑定与首次交付)处理。未签收时可在原实例重试。若实例已结束，原 PM 可通过[未签收核销入口](../lib/harness/dispatch/delivery_recovery.py)核对原领取、原生绑定、最新终态和影响，凭预览摘要提交撤回。签收和核销共用任务池锁，先提交的一方生效。
 
-已签收的 Codex Writer 由[执行名额模块](../lib/harness/dispatch/execution_slots.py)依据原绑定、签收版本和最新原生回合核实终态。归还名额只改变准入计数，原任务仍持有路径和语义锁。续派与新领取共用容量检查，宿主开始下一回合前持续预留名额。见[六项领取与并发续派回归](../tests/harness/dispatch/test_execution_slots.py)。
+已签收的 Codex Writer 由[执行名额模块](../lib/harness/dispatch/execution_slots.py)核验原绑定、签收版本和最新回合。确认结束后可归还执行名额和写租约，保留绑定与验收义务。原实例续派前须通过容量和冲突检查，原子取回名额与写租约。Claude Code 沿用本端完成证据和正式结算。见[六项领取与并发续派回归](../tests/harness/dispatch/test_execution_slots.py)。
 
 [恢复视图](../lib/harness/dispatch/task_pool.py)汇总任务进度，[Full 验收检查点](../lib/harness/dispatch/qa_checkpoint.py)从原请求和依赖关系定位缺项。写入仍由[实施交接](../lib/harness/dispatch/writer_to_qa.py)登记当前 Writer 的验证证据，由[独立 QA 结算](../lib/harness/dispatch/qa_settlement.py)核验原 Reviewer 对本次范围的正式回执。
 
@@ -97,7 +97,7 @@ Codex 使用宿主提供的 `PLUGIN_DATA`，Claude Code 使用 `CLAUDE_PLUGIN_DA
 
 | 根内位置 | 保存内容与权威 | 读写入口与隔离边界 |
 | --- | --- | --- |
-| `runtime/` | 本端生效指针、候选清单和按摘要保留的本端程序。 | [运行时存储](../plugins/runtime_store.py)只核验本端原件并原子切换。运行中领取仍核对原包。 |
+| `runtime/` | 本端生效指针、候选清单和按摘要保留的本端程序。 | [运行时存储](../plugins/runtime_store.py)只核验本端原件并原子切换。在办领取的原路径、版本、清单及启动资源摘要随指针保存。后续仅由生效包执行，原领取、签收和租约各自独立核验。 |
 | `task-pools/` | 恢复登记、任务权威原件或经验证的恢复信息、活动占用和必要回执。 | [PM 任务池](../lib/task_pool_cli.py)负责登记、恢复和结算。按物理项目和带宿主的 PM 会话身份隔离；读取原件时复核身份、摘要、批准、锁和当前状态。 |
 | `templates/prototype/` | 正式包的配对 `page.html` 与基础 `prototype.css`。 | [受管资源入口](../plugins/source_pack.py)从实际包核验并发布。共用设计入口按版本、成对字节摘要及当前来源定位，已有项目 CSS 优先。 |
 | `prototype-reviews/` | 用户级不可变原型评审包及支持已发链接和回执的资料。 | [评审保存与核验](../lib/documents/prototype_review.py)按物理项目、请求、评审身份及来源字节定位。旧绝对链接和短引用仍依原项目与原包验证。 |

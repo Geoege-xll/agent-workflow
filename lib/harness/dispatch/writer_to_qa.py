@@ -181,21 +181,45 @@ def _verification(root, original, snap, task, identity, reference, handoff, *, r
             verify_evidence(observed["output"])
             if records.record_path(output).stat().st_size == 0:
                 raise TaskGraphError("Writer verification output must contain the original non-empty log")
+    unresolved = []
     if not failures:
         index = task_pool._project_pool(root) / records.digest(identity["pm_id"].encode()) / "index.json"
         if "outcome" in data:
             writer_outcome.verify_delivery(root, index, workspace, task, data)
         else:
             verification_inputs.verify_writer_scope(workspace, task, data["files"], checks)
-            writer_outcome.verify_changes(index, workspace, task, identity, data)
+            unresolved = writer_outcome.verify_changes(index, workspace, task, identity, data, accepted=pack["task"])
+            if unresolved and replay:
+                check_history(_read_seal(index, identity), reference, data, unresolved=unresolved)
+                unresolved = []
         from lib.harness.qa.acceptance import writer_review
         writer_review(pack, data, runs)
         if not replay:
             from lib.documents.project_reading import verify
             verify(root, pack, data["self_review"])
     return {"verification": reference, "task_pack": data["task_pack"], "files": data["files"], "checks": checks,
+            **({"historical_paths": unresolved} if unresolved else {}),
             **({"outcome": data["outcome"]} if "outcome" in data else {}),
             **({"failures": failures} if failures else {})}
+
+
+def check_history(seal, reference, data, *, unresolved=None):
+    """按私有封存复核授权和原证据，返回收口应保全的路径，不用今天的工作树倒推历史。"""
+    from lib.harness.dispatch.pool_control import _digest
+
+    entry = records.decode(seal["entry"].removeprefix(BUILD_PREFIX))
+    history = entry.get("historical_review", {}).copy()
+    digest = history.pop("snapshot", None)
+    if (not history.pop("user_event", None) or _digest(history) != digest
+            or history.get("identity_sha256") != _digest(seal["identity"])
+            or history.get("record_sha256") != seal["previous_sha256"]
+            or not history.get("historical_paths")
+            or unresolved is not None and history["historical_paths"] != unresolved
+            or history.get("delivered_paths") != sorted(data["files"])
+            or history.get("verification_sha256") != _digest(reference)
+            or history.get("pack_sha256") != data["task_pack"]["sha256"]):
+        raise TaskGraphError("historical Writer review differs from its original authorization")
+    return [verify_evidence(proof) for proof in (history["scope"], *history["diffs"].values())]
 
 
 def _native(root, pm_id, index, data, target, task, workspace, host, verification, codex_rollout, agy_inbox):
@@ -272,6 +296,8 @@ def verify_publication(root, original, previous, current, before_sha, after_sha)
         # 允许补记普通证据。不能另附一行伪造的代码收据来遮住已封存的无变更结论。
         old, new = ([item for item in row.get("acceptance_evidence", []) if item.startswith(BUILD_PREFIX)]
                     for row in (task, updated[task["id"]]))
+        if old != new and any("historical_review" in records.decode(item[len(BUILD_PREFIX):]) for item in old):
+            raise TaskGraphError("historical Writer review requires a new verified delivery")
         if old != new and writer_outcome.review_rows([task, updated[task["id"]]]):
             raise TaskGraphError("sealed Writer outcomes require a new verified delivery")
     completing = [task for task in prior if task["task_type"] == "writer" and task.get("surface_kind") != "design_ui"
@@ -313,7 +339,9 @@ def verify_publication(root, original, previous, current, before_sha, after_sha)
         else:
             execution = Path(snap.descriptor["execution_roots"][task["id"]])
             _file_fingerprints(receipt["files"], execution, task["owned_paths"])
-            writer_outcome.verify_changes(index, execution, task, seal["identity"], receipt)
+            unresolved = writer_outcome.verify_changes(index, execution, task, seal["identity"], receipt)
+            if unresolved:
+                check_history(seal, entry["verification"], receipt, unresolved=unresolved)
 
 
 def _failure_path(index, identity):
@@ -667,13 +695,16 @@ def _qa_phase(root, pm_id, entries, writer_snap, writer, *, scope, wanted, capac
         if outcomes:
             desired = {**desired, "writer_outcomes": outcomes}
         _verify_scope_files(desired, writer, files)
+        writer_outcome.require_cumulative_scope(desired, writers,
+                                                frozen=qa.get("qa_scope_ref") if qa["state"] == "FAILED" else None)
         if checkpoint["kind"] == "batch" or qa.get("qa_batch_receipts") or batches.reviewers(snap.source, qa):
             verify_batch_writers(root, original, pm_id, qa, desired, writers)
         replacing = explicit_batch and (qa.get("qa_batch") != checkpoint or qa.get("qa_scope_ref") != desired)
         # 正式综合 FAIL 后先复验失效的子批，再核对整个新差异。降级后的原综合包
         # 只能用显式批次选择器按原闭包复审，不能借普通冻结清掉 qa_batch。
         if (qa["state"] == "FAILED" and foundation.is_ordinary_reviewer(qa) and checkpoint["kind"] == "request"
-                and qa.get("qa_scope_ref") != desired and (integrated or qa.get("qa_batch_receipts"))):
+                and qa.get("qa_scope_ref") != desired and (integrated or qa.get("qa_batch_receipts")
+                    or any(writer_outcome.historical_delivery(item) for item in writers))):
             from lib.harness.dispatch.qa_settlement import require_review_rework
             require_review_rework(root, pm_id, target, snap.source, qa, writers)
             replacing = True
@@ -771,8 +802,35 @@ def _publish_pack(root, entries, writer_snap, snap, qa, target, pack, checkpoint
             "claim_blockers": reasons, "record_sha256": snap.descriptor["sha256"], "pack": _reference(path, body)}
 
 
+@local_objects_only()
+def _history_scope(root, task, scope, evidence, handoff):
+    """按仓库复核累计差异和当前实物。历史提交范围不能冒充已变化的工作区。"""
+    if scope is None:
+        raise TaskGraphError("historical Writer review requires the exact cumulative --scope")
+    planned = records.decode(_evidence(scope, records.read_record, "historical QA scope"))
+    desired = planned.get("scope_ref", planned) if isinstance(planned, dict) else planned
+    _verify_scope_files(desired, task, evidence["files"])
+    scratch = handoff.current_base(root) / validated_scratch_slot(task["request_id"])
+    _scope_operation(root, desired, planned, scratch)
+    for repo in desired["repositories"]:
+        location = root / repo["path"]
+        selected = set(repo["changed_paths"]) & evidence["files"].keys()
+        for directory in {(root / name).parent for name in selected}:
+            if writer_outcome.repository_root(root, directory) != location:
+                raise TaskGraphError("historical Writer path belongs to a different repository")
+        if selected and repo["path"] not in planned.get("diffs", {}) and repo["base_revision"] != repo["head_revision"]:
+            paths = [(root / name).relative_to(location).as_posix() for name in sorted(selected)]
+            # 对提交区间额外核对当前工作区。Git diff 会漏掉删除后又出现的未跟踪同名文件。
+            if (git(location, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                    "-z", repo["head_revision"], "--", *paths)
+                    or git(location, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *paths)):
+                raise TaskGraphError("historical Writer commit differs from the current worktree")
+    return desired["repositories"], planned.get("diffs", {})
+
+
 def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=None, agy_inbox=None,
-            scope=None, standards=None, capacity=None, installed=None, observe_host_event=False):
+            scope=None, standards=None, capacity=None, installed=None, observe_host_event=False,
+            preview_history=False, apply_history=False):
     """Resume at the last committed boundary; never claim, bind or accept a Reviewer."""
     host, _ = closeout_host(pm_id, installed)
     expected = dispatch._sha(expected)
@@ -804,6 +862,9 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
                 raise TaskGraphError("Writer completion requires current applicable approvals")
             identity = _delivery_identity(root, pm_id, target, task)
             replay = task["state"] == "BUILD_VERIFIED"
+            reviewing = preview_history or apply_history
+            if reviewing and (replay or observe_host_event or preview_history and apply_history):
+                raise TaskGraphError("historical review requires one explicit pending Writer handoff")
             failure = _read_failure(index, identity) if observe_host_event and not replay else None
             ceiling = expected == snap.descriptor["sha256"]
             if replay:
@@ -836,6 +897,8 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
                     verification = failure["verification"]
             evidence = _verification(root, original, snap, task, identity, verification, handoff, replay=replay,
                                      allow_failure=observe_host_event and not replay)
+            if reviewing and not evidence.get("historical_paths"):
+                raise TaskGraphError("no unresolved historical paths; use the ordinary Writer handoff")
             if "outcome" in evidence:
                 response["writer"]["outcome"] = evidence["outcome"]["kind"]
             if not replay:
@@ -866,6 +929,31 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
                     response["writer"].update(status="failed", reason="writer_verification_failed", failures=failures,
                                               evidence=verification, native=native_result, next_action="review_writer_failure")
                     return {**response, "record_sha256": snap.descriptor["sha256"]}
+                if evidence.get("historical_paths"):
+                    from lib.harness.dispatch import project_recovery
+                    from lib.harness.dispatch.pool_control import _digest
+
+                    _, reviewer, wait = _qa_task(root, entries, snap, task)
+                    if wait or not foundation.is_ordinary_reviewer(reviewer):
+                        raise TaskGraphError("historical review requires the original independent Full Reviewer")
+                    if not reviewing:
+                        response["writer"].update(
+                            status="blocked", next_action="preview_historical_writer_delivery",
+                            historical_paths=evidence["historical_paths"],
+                            reason="Unproven pre-registration changes in a revised ordinary Full Writer. "
+                                   "Original Codex or Claude PM: retain all files, reuse the verified handoff via "
+                                   "writer-to-qa --preview-history --scope PATH --scope-sha256 SHA. "
+                                   "Include every repository and untracked file. Independent QA remains mandatory.")
+                        return {**response, "record_sha256": expected}
+                    repositories, diffs = _history_scope(root, task, scope, evidence, handoff)
+                    decision = project_recovery.review_history(root, pm_id, host, data["pm"], dict(
+                        identity_sha256=_digest(identity), record_sha256=expected, verification_sha256=_digest(verification),
+                        pack_sha256=evidence["task_pack"]["sha256"],
+                        historical_paths=evidence.pop("historical_paths"), delivered_paths=sorted(evidence["files"]),
+                        scope=scope, repositories=repositories, diffs=diffs, reviewer=reviewer["id"]), apply=apply_history)
+                    if preview_history:
+                        return {**response, **decision, "record_sha256": expected}
+                    evidence["historical_review"] = decision
                 entry = BUILD_PREFIX + _encoded({**evidence, "native_result": native_result}).decode("utf-8").rstrip("\n")
                 operation = {"set": {"state": "BUILD_VERIFIED"}, "append": {"acceptance_evidence": [entry]}}
                 if task.get("task_revision") is not None:

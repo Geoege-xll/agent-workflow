@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 from functools import cache
 import hashlib
@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import stat
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -210,13 +211,17 @@ def _installed(store, pin, host):
 
 
 def _publish(store, pin, old, entries, host):
-    # 原子替换只提交本端。旧目录永久按摘要保留，已进入旧包的命令不跟随切换。
+    # 切换本身绝不清理。旧目录保留到升级确认、备份及引用复核都通过为止。
     previous = old["active"] if old else None
     if previous == pin:
         previous = old["previous"]
     history = old["retained"] if old else []
     value = {"host": host, "active": pin, "previous": previous, "entries": entries,
              "retained": sorted(set(history) | {pin})}
+    return _write_pointer(store, value)
+
+
+def _write_pointer(store, value):
     with tempfile.TemporaryDirectory(dir=store) as tmp:
         pointer = Path(tmp) / "active.json"
         with pointer.open("x") as stream:
@@ -232,12 +237,16 @@ def _publish(store, pin, old, entries, host):
 
 
 @contextmanager
-def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, origins=None):
+def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, origins=None, cleanup=False):
     # 此入口可能是单独分发的脚本，禁止从当前工程、调用者的 PYTHONPATH 或旧安装导入。
     # 只执行按本宿主摘要核验后的候选协议。旧共享运行时不能作为本端回滚目标。
     root = directory / host
     _require((root / CONTRACT).is_file(), "候选缺少支持的任务池状态协议")
     contract = runpy.run_path(str(root / CONTRACT))
+    if cleanup or any(key.startswith("origin:") for key in entries):
+        _require(contract.get("DETACHED_ORIGINS") is True, "候选不支持独立来源证明，保留当前指针")
+    if cleanup:
+        _require(contract.get("CLEANUP_INVENTORY") is True, "当前包无法核对隔离保护，保留历史实体")
     _require(type(contract["STATE_VERSION"]) is int and contract["STATE_VERSION"] == 1
              and contract.get("HOST_SCOPED") is True, "不支持的任务池状态协议")
     pool = store.parent / "task-pools"
@@ -264,8 +273,11 @@ def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, orig
                      "原固定入口未经登记且不匹配首次接入的受信清单")
             _verify(package, candidate, host)
             entries[str(package)] = {"host": host, "sha256": sha}
-            return
-        _verify_reference(store, state, package, host, sha)
+        _require(contract.get("DETACHED_ORIGINS") is True, "在办来源要求候选支持独立来源证明")
+        proof = _verify_reference(store, state, package, host, sha)
+        # 与切换指针同次发布。路径可能被官方安装器复用，不能用新摘要覆盖同路径的旧证明。
+        entries[_proof_key(package, sha)] = _seal(host, proof)
+        return proof
 
     sys.meta_path.insert(0, loader)
     try:
@@ -285,7 +297,7 @@ def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, orig
 
 def _entry_identity(requested):
     # 已安装入口以自己的适配器、原生清单和摘要为准，不能用命令行改成对端。
-    # 独立源码工具没有宿主标记，必须显式给出宿主，且不能替固定入口登记。
+    # 独立源码工具没有宿主标记，必须显式给出宿主。原固定入口另按独立摘要核准。
     script = Path(__file__).absolute()
     entry = script.parents[1]
     markers = ("sources.json", "workflow-sources.json", "plugins/host-adapter.json",
@@ -302,7 +314,7 @@ def _entry_identity(requested):
     return host, entry, _digest(raw)
 
 
-def _activate(store, old, path, pin, identity, *, preview=False):
+def _activate(store, old, path, pin, identity, *, preview=False, roots=(), digests=()):
     host, entry, sha = identity
     _require(path.name == MANIFEST, "需要原始候选清单")
     body = _read(path, private=False)
@@ -311,6 +323,12 @@ def _activate(store, old, path, pin, identity, *, preview=False):
         # 新指针会把当前实体作为回滚目标。空池或仅有更早的领取时，池预检不会核验它。
         _installed(store, old["active"], host)
     entries = dict(old["entries"]) if old else {}
+    _require(len(roots) == len(digests) and len(set(roots)) == len(roots), "旧入口与独立摘要须逐一对应")
+    for root, digest in zip(roots, digests):
+        _require(root.is_absolute() and not root.is_relative_to(store) and SHA.fullmatch(digest),
+                 "旧入口物理路径或摘要无效")
+        _fixed_source(root, host, digest)
+        entries[str(root)] = {"host": host, "sha256": digest}
     if entry is not None and not entry.is_relative_to(store):
         entries[str(entry)] = {"host": host, "sha256": sha}
     target = store / pin
@@ -354,12 +372,33 @@ def resolve_runtime(root: Path) -> Path:
         raise RuntimeError("无法验证运行时来源或活动指针") from exc
 
 
-def verify_retained(root: Path, host: str, sha256: str) -> None:
+def _proof_key(root, sha):
+    # entries 原键均为物理绝对路径，保留独立命名空间以兼容旧入口的指针读取协议。
+    return "origin:" + _digest(os.fsencode(root) + b"\0" + sha.encode())
+
+
+def _seal(host, proof):
+    data = json.dumps([host, proof], sort_keys=True).encode()
+    return {"host": host, "proof": proof, "checksum": _digest(data)}
+
+
+def _fixed_source(root, host, sha):
+    sources = _object(_read(root / "sources.json"))
+    _verify(root, {"versions": {"workflow": sources["plugin_version"]},
+                   "runtime_sources_sha256": {host: sha}}, host)
+
+
+def verify_retained(root: Path, host: str, sha256: str) -> str:
+    """只读返回原领取的版本号。证据不完整时抛 RuntimeError，不授予执行权。"""
+    return retained_source(root, host, sha256)["version"]
+
+
+def retained_source(root: Path, host: str, sha256: str) -> dict:
     """仅供已领取任务复核原根与来源摘要，不选择新版本。失败时抛 RuntimeError。"""
     try:
         store = _store(host)
         state = _state(store, host)
-        _verify_reference(store, state, root, host, sha256)
+        return _verify_reference(store, state, root, host, sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RuntimeError("无法验证原任务运行时") from exc
 
@@ -367,6 +406,18 @@ def verify_retained(root: Path, host: str, sha256: str) -> None:
 def _verify_reference(store, state, root, host, sha256):
     _require(state and host in HOSTS and root.is_absolute() and SHA.fullmatch(sha256),
              "原任务运行时引用无效")
+    key = _proof_key(root, sha256)
+    resources = ("workflow-sources.json", "plugins/source_pack.py", "plugins/codex_worker.py",
+                 "lib/python_runtime.sh") if host == "codex" else ()
+    if key in state["entries"]:
+        row = state["entries"][key]
+        proof = row["proof"]
+        _require(row == _seal(host, proof) and set(proof) == {"root", "manifest_sha256", "version", "resources"}
+                 and proof["root"] == str(root) and proof["manifest_sha256"] == sha256
+                 and isinstance(proof["version"], str) and proof["version"]
+                 and set(proof["resources"]) == set(resources)
+                 and all(SHA.fullmatch(proof["resources"][name]) for name in resources), "原任务来源证明错误")
+        return proof
     if root.is_relative_to(store):
         _require(root.parent.parent == store and root.name == host and root.parent.name in state["retained"],
                  "原运行时未曾激活")
@@ -374,22 +425,29 @@ def _verify_reference(store, state, root, host, sha256):
     else:
         _require(state["entries"].get(str(root)) == {"host": host, "sha256": sha256},
                  "原固定入口未经登记")
-        sources = _object(_read(root / "sources.json"))
-        _verify(root, {"versions": {"workflow": sources["plugin_version"]},
-                       "runtime_sources_sha256": {host: sha256}}, host)
-    _require(_digest(_read(root / "sources.json")) == sha256, "原任务来源摘要错误")
+        _fixed_source(root, host, sha256)
+    body = _read(root / "sources.json")
+    _require(_digest(body) == sha256, "原任务来源摘要错误")
+    sources = _object(body)
+    return {"root": str(root), "version": sources["plugin_version"], "manifest_sha256": sha256,
+            "resources": {name: sources["payload_sha256"][name] for name in resources}}
 
 
 def run_hook(root: Path, script: str) -> None:
     """固定入口只选择一次运行时，向选中的 Hook 保留安装根和原始参数。"""
     _require(script in ("session_start.py", "result_closeout.py"), "未知宿主 Hook")
     selected = resolve_runtime(root)
-    sys.path.insert(0, str(selected))
+    fd = os.open(selected, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        runpy.run_path(str(selected / "hooks" / script), init_globals={"ENTRY": root},
-                       run_name="__runtime_hook__")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        sys.path.insert(0, str(selected))
+        try:
+            runpy.run_path(str(selected / "hooks" / script), init_globals={"ENTRY": root},
+                           run_name="__runtime_hook__")
+        finally:
+            sys.path.pop(0)
     finally:
-        sys.path.pop(0)
+        os.close(fd)
 
 
 def _inspect(identity, store, state):
@@ -404,9 +462,185 @@ def _inspect(identity, store, state):
             return None
         return {"path": str(store / pin / host), "version": _installed(store, pin, host), "sha256": pin}
 
+    # 上一代是可选回滚目标。它缺失或损坏时仍可核验生效实体，实际回滚单独严格校验。
+    try:
+        previous = build(state["previous"]) if state else None
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        previous = None
     return {"installed": installed, "active": build(state["active"]) if state else installed,
-            "previous": build(state["previous"]) if state else None,
+            "previous": previous,
             "retained": state["retained"] if state else []}
+
+
+def _backup(store, args, state):
+    # 双端共用一份离线回退归档。外部提供的是原候选清单摘要，不能只信 ZIP 内的校验文件。
+    path = args.backup.absolute()
+    pin = args.backup_sha256
+    _require(not path.is_relative_to(store.parent) and pin != state["active"]
+             and state["previous"] in (None, pin), "需提供独立的上一代回退包")
+    _physical(path, private=True)
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        _require(len(names) == len(set(names)), "回退归档含重复文件")
+        body = archive.read(MANIFEST)
+        for host in HOSTS:
+            manifest, _ = _parse_manifest(body, pin, host)
+        for row in manifest["artifacts"]:
+            info = archive.getinfo(row["path"])
+            _require(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG), "回退归档类型错误")
+            with archive.open(info) as stream:
+                _require(hashlib.file_digest(stream, "sha256").hexdigest() == row["sha256"],
+                         "回退归档摘要不符")
+
+
+def _process_output(*command):
+    # 只核对本用户进程。禁止将参数、工作目录、环境及工具诊断写入回执或错误输出。
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=10, env={"LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("无法核对在用进程") from None
+    _require(not result.returncode and result.stdout and not result.stderr, "进程信息不完整")
+    return result.stdout
+
+
+def _working_directories():
+    if sys.platform == "darwin":
+        raw = _process_output("/usr/sbin/lsof", "-nP", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn0")
+        result = {}
+        for field in raw.split(b"\0"):
+            field = field.lstrip(b"\n")
+            if field.startswith(b"p"):
+                pid = int(field[1:])
+            elif field.startswith(b"n"):
+                _require(field.startswith(b"n/"), "工作目录未知")
+                result[pid] = Path(os.fsdecode(field[1:]))
+    elif sys.platform.startswith("linux"):
+        result = {}
+        for pid in Path("/proc").iterdir():
+            try:
+                if pid.name.isdecimal() and pid.stat().st_uid == os.getuid():
+                    result[int(pid.name)] = (pid / "cwd").readlink()
+            except FileNotFoundError:
+                continue  # 进程已退出
+    else:
+        raise RuntimeError("当前平台无法核对工作目录")
+    _require(result.get(os.getpid()) == Path.cwd(), "工作目录清单不完整")
+    return result
+
+
+def _check_idle(directory):
+    # 部分既有 Worker 在业务锁前未持有包锁。独占锁之外还要排除直接脚本、
+    # cwd 引导以及切换到业务目录后已不能反推原根的相对调用。未知归属时保留。
+    paths = _working_directories()
+    if any(cwd.is_relative_to(directory) for cwd in paths.values()):
+        raise BlockingIOError
+    raw = _process_output("/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "pid=,args=")
+    seen = False
+    for row in raw.splitlines():
+        fields = row.split(None, 1)
+        _require(len(fields) == 2 and fields[0].isdigit(), "进程参数未知")
+        if int(fields[0]) == os.getpid():
+            seen = True
+            continue
+        args = fields[1]
+        # 仅匹配 Python 的脚本位置。验证器也可能把相对文件名作为 --changed-path 值传入。
+        relative = re.match(rb"(?i)^(?:.*?/)?python[0-9.]*\s+(?:(?:-[XW]\s+\S+|-[a-z]+)\s+)*"
+                            rb"(?!/)[^\s]*(?:source_pack|codex_worker|runtime_store)\.py(?:\s|$)", args)
+        if os.fsencode(directory) in args or b" codex-worker --role " in args or relative:
+            raise BlockingIOError
+    _require(seen, "进程清单不完整")
+
+
+def _removable(store, pin, host, stack):
+    # 仅允许删除本端完整、逐字节验证过的载荷。拒绝未知文件、额外空目录和挂载内容。
+    directory = store / pin
+    root = directory / host
+    _physical(directory, directory=True, private=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    _check_idle(directory)
+    _installed(store, pin, host)
+    files = {root / name for name in _object(_read(root / "sources.json"))["payload_sha256"]}
+    files.update({directory / MANIFEST, root / "sources.json"})
+    directories = {parent for path in files for parent in path.parents if parent.is_relative_to(directory)}
+    device = store.stat().st_dev
+    for folder in directories:
+        _physical(folder, directory=True, private=True)
+        _require(folder.stat().st_dev == device and all(
+            child in files or child in directories for child in folder.iterdir()), "运行时包含未知内容")
+    _require(os.path.samestat(os.fstat(fd), root.stat()), "运行时目录已替换")
+    # 绑定本次预览到实际节点，防止同名替换后删除未核准的另一份目录。
+    stamps = {path: _stamp(path) for path in files | directories}
+    return directory, files, directories, stamps
+
+
+def _stamp(path):
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _remove(directory, files, directories, stamps):
+    _require(all(_stamp(path) == stamp for path, stamp in stamps.items()), "清理范围已变化")
+    # 按 fd 自底向上清理，不经替换后的符号链接进入其他目录。新增节点让 rmdir 失败。
+    for folder, children, names, fd in os.fwalk(directory, topdown=False, follow_symlinks=False):
+        for name in names:
+            path = Path(folder) / name
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            _require(path in files and (info.st_dev, info.st_ino, info.st_ctime_ns) == stamps[path],
+                     "清理范围已变化")
+            os.unlink(name, dir_fd=fd)
+        for child in children:
+            _require(Path(folder) / child in directories, "清理目录已变化")
+            os.rmdir(child, dir_fd=fd)
+    directory.rmdir()
+
+
+def _verify_upgrade(args, identity, store, state):
+    host, entry, _ = identity
+    _require(state and state["active"] == args.sha256, "待确认的生效摘要不匹配")
+    _installed(store, args.sha256, host)
+    _backup(store, args, state)
+    entries = dict(state["entries"])
+    origins = set()
+    with ExitStack() as stack:
+        summary = stack.enter_context(_upgrade_guard(
+            store, store / args.sha256, state, entries, host, origins=origins, cleanup=True))
+        keep = {args.sha256: "active"}
+        candidates = {}
+        for pin in sorted(set(state["retained"]) - keep.keys()):
+            root = store / pin / host
+            if root == entry or str(root) in state["entries"]:
+                keep[pin] = "referenced"
+            else:
+                try:
+                    candidates[pin] = _removable(store, pin, host, stack)
+                except BlockingIOError:
+                    keep[pin] = "in_use"
+                except (OSError, ValueError, KeyError, RuntimeError, AttributeError, TypeError):
+                    keep[pin] = "unverified"
+        stamp = (store / "active.json").lstat()
+        plan = {**summary, "active": args.sha256, "backup": args.backup_sha256,
+                "keep": keep, "remove": sorted(candidates)}
+        nodes = sorted((str(path), stamp_value) for _, _, _, stamps in candidates.values()
+                       for path, stamp_value in stamps.items())
+        revision = _digest(json.dumps([str(store), state, plan, sorted(origins), nodes, stamp.st_dev,
+                                       stamp.st_ino, stamp.st_ctime_ns], sort_keys=True).encode())
+        if args.command == "preview-cleanup":
+            return {**plan, "status": "preview", "revision": revision}
+        _require(args.expect_revision == revision, "升级清理预览已失效")
+        if candidates or entries != state["entries"]:
+            # 先保存来源证明并撤销旧实体的寻址，再逐项删除白名单文件。中断只会遗留不可寻址的
+            # 缓存，不会把活动指针、回退目标或在办来源指向半删目录。未知残留不递归清空。
+            for directory, *_ in candidates.values():
+                _check_idle(directory)
+            previous = state["previous"]
+            _write_pointer(store, {**state, "retained": sorted(keep), "entries": entries,
+                                   "previous": previous if previous in keep else None})
+            for candidate in candidates.values():
+                _remove(*candidate)
+        return {**plan, "status": "verified"}
 
 
 def _change(args, identity):
@@ -415,7 +649,8 @@ def _change(args, identity):
     if args.command == "inspect" and not _exists(store):
         return _inspect(identity, store, None)
     if args.command == "preflight" and not _exists(store):
-        return _activate(store, None, args.manifest.absolute(), args.sha256, identity, preview=True)
+        return _activate(store, None, args.manifest.absolute(), args.sha256, identity, preview=True,
+                         roots=args.origin_root, digests=args.origin_sha256)
     # 锁定实体目录而非可替换的指针文件，避免并发写入者各锁不同 inode。
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -423,14 +658,17 @@ def _change(args, identity):
         old = _state(store, host)
         if args.command == "inspect":
             return _inspect(identity, store, old)
+        if args.command in ("preview-cleanup", "verify-upgrade"):
+            return _verify_upgrade(args, identity, store, old)
         if args.command in ("activate", "preflight"):
             return _activate(store, old, args.manifest.absolute(), args.sha256, identity,
-                             preview=args.command == "preflight")
+                             preview=args.command == "preflight", roots=args.origin_root, digests=args.origin_sha256)
         _require(old and old["previous"], "没有可回滚的运行时")
         expected = getattr(args, "expect_revision", None)
         preview = args.command == "preview-rollback"
         if preview or expected is not None:
             view = _inspect(identity, store, old)
+            _require(view["previous"], "回滚目标缺失或损坏")
         else:
             _installed(store, old["previous"], host)
         origins = set()
@@ -452,12 +690,21 @@ def _change(args, identity):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("activate", "preflight", "status", "rollback", "inspect", "preview-rollback"):
+    for name in ("activate", "preflight", "status", "rollback", "inspect", "preview-rollback",
+                 "preview-cleanup", "verify-upgrade"):
         command = commands.add_parser(name)
         command.add_argument("--host", choices=HOSTS, help="独立源码工具必填，安装入口只能使用本端")
         if name == "rollback":
             command.add_argument("--expect-revision")
+        if name in ("preview-cleanup", "verify-upgrade"):
+            command.add_argument("--sha256", required=True, help="已验证生效的候选清单 SHA-256")
+            command.add_argument("--backup", type=Path, required=True, help="独立双端回退归档 ZIP")
+            command.add_argument("--backup-sha256", required=True, help="回退包内原候选清单 SHA-256")
+            if name == "verify-upgrade":
+                command.add_argument("--expect-revision", required=True, help="确认升级并按预览自动清理")
         if name in ("activate", "preflight"):
+            command.add_argument("--origin-root", action="append", type=Path, default=[], help="已核准的原固定入口")
+            command.add_argument("--origin-sha256", action="append", default=[], help="对应原入口的独立 sources.json 摘要")
             command.add_argument("--manifest", type=Path, required=True)
             command.add_argument("--sha256", required=True, help="独立可信记录提供的候选清单 SHA-256")
     commands.add_parser("resolve").add_argument("--root", type=Path, required=True)
@@ -475,7 +722,8 @@ def main():
             result = {**state, "version": _installed(store, state["active"], host)} if state else {"active": None}
         else:
             result = _change(args, identity)
-        print(json.dumps(result if args.command in ("preflight", "inspect", "preview-rollback") else
+        print(json.dumps(result if args.command in ("preflight", "inspect", "preview-rollback",
+                                                   "preview-cleanup", "verify-upgrade") else
                          {key: val for key, val in result.items() if key in ("active", "previous", "version")}))
         return 0
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,

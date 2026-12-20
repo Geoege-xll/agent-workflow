@@ -39,6 +39,7 @@ def _baseline(workspace, task, *, checking, before=None):
     content = {"node": node_identity(workspace), "files": {}, "directories": {}, "repositories": {}}
     groups = {}
     roots = {}
+    absent_roots = {}
     ignored = []
     for raw in task["owned_paths"]:
         name = safe_relative_path(raw, "Writer baseline")
@@ -50,11 +51,17 @@ def _baseline(workspace, task, *, checking, before=None):
         if start not in roots:
             roots[start] = repository_root(workspace, start)
         parent = roots[start]
+        if before is not None:
+            before.setdefault("owners", {})[name] = [str(parent), node_identity(parent)] if parent else None
         if directory:
             content["directories"][name] = str(parent) if parent is not None else None
         else:
             content["files"][name] = value
         if parent is not None:
+            if not checking and not directory and value is None:
+                # 尚不存在的授权路径可能在首次登记前成为目录。只在首签时记录
+                # 所属仓库和物理身份，换发时不能根据已写入的文件倒推前像。
+                absent_roots[name] = [str(parent), node_identity(parent)]
             files, folders = groups.setdefault(parent, ([], []))
             (folders if directory else files).append(selected.relative_to(parent).as_posix())
     # 即便 Git 报告干净，工作区也可能有 CRLF、编码转换或不同执行位。
@@ -83,29 +90,57 @@ def _baseline(workspace, task, *, checking, before=None):
                 ignored.append((base / relative).relative_to(workspace).as_posix())
     if before is not None and not checking:
         before.update(node=content["node"], files=content["files"], directories=content["directories"], ignored=ignored)
+        if absent_roots:
+            before["absent_roots"] = absent_roots
     if ignored or None in content["directories"].values():
         return None
     return foundation._json_digest(content)
 
 
-def _continues_unsubmitted_work(task, facts, previous):
+def _continuous_paths(task, facts, previous):
     """追加合同不会重置同一 Writer 已经完成的改动。返工仍需独立的正式交付封存。"""
     from lib.harness.settlement.result import _evidence
 
     if not previous or not previous["accepted"] or task["workflow_level"] != "Full":
-        return False
+        return None
     old = previous["facts"]
     before = old.get("writer_files")
     current = facts["writer_files"]
     if (not before or old["identity"] != facts["identity"] or old["thread"] != facts["thread"]
             or (old["revision"][0] or 0) + 1 != task.get("task_revision")
-            or before["node"] != current["node"] or before["directories"] != current["directories"]
+            or before["node"] != current["node"] or not before["directories"].items() <= current["directories"].items()
             or _delivery(task)):
-        return False
-    # 原包与签收事实的摘要绑定。只比较写权限和执行根，不要求新版业务目标与原合同相同。
+        return None
+    # 原包与签收事实的摘要绑定。允许同一领取追加互不覆盖的新路径，不能缩减原权限后借用旧前像。
     prior = records.decode(_evidence(old["complete"], records.read_record, "accepted Writer task"))["task"]
-    return (not _delivery(prior) and all(prior.get(key) == task.get(key) for key in
-            ("request_id", "id", "agent_ref", "owned_paths", "execution_workspace")))
+    paths = set(prior["owned_paths"])
+    if (_delivery(prior) or not paths.issubset(task["owned_paths"])
+            or any(prior.get(key) != task.get(key) for key in ("request_id", "id", "agent_ref", "execution_workspace"))
+            or any(is_within(a, b) or is_within(b, a) for a in set(task["owned_paths"]) - paths for b in paths)
+            or any(current["owners"][name] != origin for name, origin in before.get("owners", {}).items())):
+        return None
+    # 保留原目录的完整约束。仅放行原来确实不存在且仍属原仓库的新增目录；
+    # 历史签收缺少仓库证据、文件替换为目录或引入嵌套仓库时均不推断连续性。
+    for name in (current["directories"].keys() - before["directories"].keys()) & paths:
+        parent = current["directories"][name]
+        if (not parent or name not in before["files"] or before["files"][name] is not None
+                or before.get("absent_roots", {}).get(name) != [parent, node_identity(Path(parent))]):
+            return None
+    return prior
+
+
+def _extend_files(previous, current, additions):
+    """只采纳新授权范围内本次签收的前像，原目录中修订前新增的文件仍须按新增处理。"""
+    def added(name):
+        return any(is_within(name, path) for path in additions)
+
+    combined = dict(previous)
+    for field in ("files", "directories", "owners", "absent_roots"):
+        fresh = {key: value for key, value in current.get(field, {}).items() if added(key)}
+        if fresh:
+            combined[field] = {**previous.get(field, {}), **fresh}
+    combined["ignored"] = [*previous["ignored"], *(path for path in current["ignored"] if added(path))]
+    return combined
 
 
 def capture_baseline(root, task, facts, previous):
@@ -122,10 +157,19 @@ def capture_baseline(root, task, facts, previous):
         before = {}
         facts["writer_baseline"] = _baseline(workspace, task, checking=False, before=before)
         facts["writer_files"] = before
-        if _continues_unsubmitted_work(task, facts, previous):
+        # 仅注明实际开始连续取证的修订号，不把旧签收缺失的首轮证据补写成零。
+        before["origin_revision"] = task.get("task_revision") or 0
+        if prior := _continuous_paths(task, facts, previous):
             # 非文件结论也必须与同一前像比较，防止追加时漏报已做的变更。
-            facts["writer_files"] = previous["facts"]["writer_files"]
-            facts["writer_baseline"] = previous["facts"]["writer_baseline"]
+            old = previous["facts"]
+            additions = set(task["owned_paths"]) - set(prior["owned_paths"])
+            facts["writer_files"] = _extend_files(old["writer_files"], before, additions)
+            facts["writer_files"].setdefault("origin_revision", old["revision"][0] or 0)
+            if not additions:
+                facts["writer_baseline"] = old["writer_baseline"]
+            elif not old["writer_baseline"] or old["writer_baseline"] != _baseline(workspace, prior, checking=True):
+                # 整体摘要不可拼接。只要原范围已变化，扩权后的新摘要就不能证明从未修改。
+                facts["writer_baseline"] = None
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         # 签收仍可完成，缺少可信前像不能据此声明未改或虚构一次删除。
         facts["writer_baseline"] = None
@@ -149,7 +193,11 @@ def _accepted_facts(index, task, pack_ref):
 def check_baseline(index, root, task, pack_ref):
     """只消费签发时承诺的本版前像，缺失或改变时保留原任务，绝不事后补采。"""
     facts = _accepted_facts(index, task, pack_ref)
-    if not facts or not facts.get("writer_baseline"):
+    if historical_delivery(task):
+        raise TaskGraphError("historical Writer rework requires the cumulative file delivery, not a non-file outcome")
+    if (not facts or not facts.get("writer_baseline") or
+            task.get("task_revision") and task["workflow_level"] == "Full" and not _delivery(task)
+            and facts.get("writer_files", {}).get("origin_revision") != 0):
         raise TaskGraphError("non-file outcome requires the accepted Writer baseline; verify the original delivery "
                              "or revise with exact owned paths before work")
     # 审查根可指向集成候选，签发时前像永远属于原 Writer 的物理执行根。
@@ -172,35 +220,86 @@ def _changed(before, name, current):
     return current is not None
 
 
-def verify_changes(index, workspace, task, identity, data):
-    """受管代码须逐项证明实际变化。只允许同一作者按上一轮私有交付证据重验旧文件。"""
+def verify_changes(index, workspace, task, identity, data, *, accepted=None):
+    """返回仍须授权独立审查的历史路径。它们不是本次新增变化，不能从累计交付中移除。"""
     from lib.harness.dispatch import writer_to_qa
     from lib.harness.settlement.result import _evidence
 
     facts = _accepted_facts(index, task, data["task_pack"])
     if facts is None:
-        return
+        return []
     before = facts.get("writer_files")
     if not before or "directories" not in before or before["node"] != node_identity(workspace):
         raise TaskGraphError("Writer file baseline unavailable; verify the execution workspace and exact owned paths")
-    for folder, repository in before["directories"].items():
-        if repository is not None and repository_root(workspace, workspace / folder) != Path(repository):
+    observed = {}
+    for name, origin in before.get("owners", {}).items():
+        selected = workspace / name
+        start = selected if selected.is_dir() else selected.parent
+        if start not in observed:
+            repository = repository_root(workspace, start)
+            observed[start] = [str(repository), node_identity(repository)] if repository else None
+        if observed[start] != origin:
             raise TaskGraphError("Writer repository differs from the accepted baseline")
+    for folder, repository in before["directories"].items():
+        if (folder not in before.get("owners", {}) and repository is not None
+                and repository_root(workspace, workspace / folder) != Path(repository)):
+            raise TaskGraphError("Writer repository differs from the accepted baseline")
+    # 签收后到发布前仍可出现新的嵌套仓库，逐项核对原缺失目录下实际交付的文件。
+    for folder, origin in before.get("absent_roots", {}).items():
+        for name in data["files"]:
+            if name != folder and is_within(name, folder):
+                repo = repository_root(workspace, (workspace / name).parent)
+                if not repo or [str(repo), node_identity(repo)] != origin:
+                    raise TaskGraphError("Writer repository differs from the accepted baseline")
     unchanged = {name for name, current in data["files"].items() if not _changed(before, name, current)}
-    if not unchanged:
-        return
+    # 即使返工清单中每项都是新差异，也必须保留此前送审的整组路径和原授权。
+    prior = historical_delivery(task)
+    if prior:
+        verification = prior["verification"]
+        original = records.decode(_evidence(verification, records.read_record, "historical Writer verification"))
+        authority = writer_to_qa.verification_identity(original)
+        if ({**authority, "task_revision": identity["task_revision"]} != identity
+                or not set(prior["files"]) <= data["files"].keys()):
+            raise TaskGraphError("historical Writer rework requires the original identity and full cumulative paths")
+        seal = writer_to_qa._read_seal(index, authority)
+        if (seal["entry"] not in task["acceptance_evidence"] or seal["verification"] != verification
+                or records.decode(seal["entry"].removeprefix(writer_to_qa.BUILD_PREFIX)) != prior):
+            raise TaskGraphError("historical Writer rework requires the original sealed authorization")
+        writer_to_qa.check_history(seal, verification, original)
+    if not unchanged and not prior:
+        return []
     revision = task.get("task_revision")
-    if revision:
+    # 重放时当前登记已经在原件内；是否首次交付按本次签收的原包判断。
+    sent = accepted if accepted is not None else records.decode(
+        _evidence(data["task_pack"], records.read_record, "accepted Writer task"))["task"]
+    # 最初的授权只记录当时的路径。返工可能新增路径，因此还要核对上一轮正式封存，
+    # 不能在本轮申报项全部变化时提前成功。重放首轮授权时原签收包中尚无交付。
+    cumulative = _cumulative_paths(sent) if prior else set()
+    if not unchanged and not cumulative:
+        return []
+    if not revision or before.get("origin_revision") == 0:
+        reason = "the accepted first baseline already covers these unchanged paths"
+    elif _delivery(sent):
         previous = {**identity, "task_revision": revision - 1 or None}
         seal = writer_to_qa._read_seal(index, previous)
-        if seal["entry"] in task["acceptance_evidence"]:
+        if seal["entry"] in sent["acceptance_evidence"]:
             verified = records.decode(_evidence(seal["verification"], records.read_record, "previous Writer delivery"))
+            if cumulative and (not verified["files"] or not (cumulative | verified["files"].keys()) <= data["files"].keys()):
+                raise TaskGraphError("historical Writer rework requires full cumulative paths from the prior delivery")
             if (all(verified.get(key) == value for key, value in previous.items())
                     and all(name in verified["files"] and verified["files"][name] == data["files"][name]
                             for name in unchanged)):
-                return
-    raise TaskGraphError("Writer requires actual changed files since the accepted baseline or a verified prior delivery; "
-                         "use --outcome no_change for unchanged scope")
+                return []
+        reason = "prior delivery does not prove the unchanged paths; verify the original sealed rework"
+    elif (task["workflow_level"] != "Full" or task["agent_ref"]["host"] not in {"codex", "claude"}
+          or task.get("execution_workspace")):
+        reason = "historical review only supports ordinary same-workspace Full Writers on Codex or Claude"
+    elif not all(check.get("run_evidence") for check in data["checks"]):
+        reason = "historical review requires original run-verification evidence for every command"
+    else:
+        return sorted(unchanged)
+    raise TaskGraphError(f"Writer requires actual changed files or a verified prior delivery: {reason}; "
+                         "check the exact cumulative diff before resubmitting")
 
 
 def validate(outcome):
@@ -256,17 +355,34 @@ def verify_delivery(root, index, workspace, task, data):
     check_baseline(index, workspace, task, data["task_pack"])
 
 
-def _delivery(writer):
+def _deliveries(writer):
     from lib.harness.dispatch.pool_records import BUILD_VERIFICATION_PREFIX
 
-    marker = next((text for text in reversed(writer.get("acceptance_evidence", []))
-                   if isinstance(text, str) and text.startswith(BUILD_VERIFICATION_PREFIX)), None)
-    if not marker:
-        return {}
-    entry = records.decode(marker[len(BUILD_VERIFICATION_PREFIX):])
-    if not isinstance(entry, dict):
-        raise TaskGraphError("invalid Writer verification receipt")
-    return entry
+    for text in reversed(writer.get("acceptance_evidence", [])):
+        if isinstance(text, str) and text.startswith(BUILD_VERIFICATION_PREFIX):
+            entry = records.decode(text[len(BUILD_VERIFICATION_PREFIX):])
+            if not isinstance(entry, dict):
+                raise TaskGraphError("invalid Writer verification receipt")
+            yield entry
+
+
+def _delivery(writer):
+    return next(_deliveries(writer), {})
+
+
+def historical_delivery(writer):
+    """只在首次登记前允许历史授权，普通返工不复制、不替换该原件。"""
+    return next((entry for entry in _deliveries(writer) if "historical_review" in entry), None)
+
+
+def _cumulative_paths(writer):
+    """只从历史授权那一轮起累计，覆盖旧版本曾允许中间轮缩减清单的情况。"""
+    required = set()
+    for delivery in _deliveries(writer):
+        required.update(delivery.get("files", {}))
+        if "historical_review" in delivery:
+            return required
+    return set()
 
 
 def review_rows(writers):
@@ -288,6 +404,35 @@ def review_rows(writers):
     return rows
 
 
+def require_cumulative_scope(scope, writers, *, frozen=None):
+    """最终冻结、批次和验收共用。即使由另一位作者触发，也不能仅审最近一次增量。"""
+    changed = {path: (repo["path"], repo["base_revision"]) for repo in scope["repositories"]
+               for path in repo["changed_paths"]}
+    for writer in writers:
+        if not writer.get("task_revision"):
+            continue
+        prior = historical_delivery(writer)
+        if not prior:
+            continue
+        files = set(_delivery(writer)["files"])
+        # 兼容旧版已经登记但未强制累计的中间修订。原授权至今的各轮都要包含在本轮，
+        # 新仓库首次进入失败审查后同样固定原基线，不扩大到其他 Writer 的路径。
+        required = _cumulative_paths(writer)
+        if not required <= files:
+            raise TaskGraphError("QA requires full cumulative paths from all historical Writer deliveries")
+        if frozen:
+            for repo in frozen["repositories"]:
+                for name in required.intersection(repo["changed_paths"]):
+                    if changed.get(name) != (repo["path"], repo["base_revision"]):
+                        raise TaskGraphError("QA requires the approved Git bases from the previous review")
+        approved = {name: (repo["path"], repo["base_revision"]) for repo in prior["historical_review"]["repositories"]
+                    for name in repo["changed_paths"] if name in prior["files"]}
+        affected = {name: base for name, base in changed.items()
+                    if any(is_within(name, owner) for owner in writer["owned_paths"])}
+        if set(approved) != set(prior["files"]) or set(affected) != files or not approved.items() <= affected.items():
+            raise TaskGraphError("QA requires the full historical Writer delivery against the approved Git bases")
+
+
 def verify_review(root, qa, writers):
     """复审与结算必须包含同一组结果。回读签名、原始日志及范围，不能仅凭图中的描述通过。"""
     from lib.harness.dispatch import task_pool, writer_to_qa
@@ -295,6 +440,8 @@ def verify_review(root, qa, writers):
     from lib.harness.settlement.result import _evidence
 
     scope = qa.get("qa_scope_ref", {})
+    if scope:
+        require_cumulative_scope(scope, writers)
     rows = scope.get("writer_outcomes", [])
     if writers and review_rows(writers) != rows:
         raise TaskGraphError("QA scope differs from current verified Writer outcomes")

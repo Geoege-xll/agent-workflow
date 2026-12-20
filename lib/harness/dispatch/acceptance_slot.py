@@ -21,7 +21,7 @@ class MissingSlot(TaskGraphError):
 
 
 def supported(source):
-    # 同版本的旧在办任务必须由原包读取。只按已核实的签发来源判断能力，不看当前安装版本。
+    # 新签发按当前读取器核验签收能力。已签发任务仍沿用原槽和协议。
     if not source.get("source_sha256"):
         return False
     from lib.runtime.safe_text import read_file

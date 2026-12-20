@@ -285,15 +285,15 @@ class ExecutionSlotsTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             execution_slots.require_resumed(self.index, self.f.target, case.ref)
 
-    def test_six_claims_four_finished_keep_paths_and_semantic_locks(self):
+    def test_six_claims_four_finished_only_active_keep_paths_and_semantic_locks(self):
         cases = [self.case, *(self.bind_sibling("worker-" + str(i)) for i in range(2, 7))]
         for case in cases:
             case.read()
         self.finish_together(cases[:4])
         originals = {case.f.original: case.f.original.read_bytes() for case in cases}
         waiting = [self.pending("queue-" + str(i)) for i in range(4)]
-        self.pending("occupied-path", path="src/one")
-        self.pending("occupied-lock", lock="api")
+        self.pending("occupied-path", path="src/worker-5")
+        self.pending("occupied-lock", lock="worker-6")
         self.assertFalse(self.view()["admission"]["candidates"])
         for case in cases[:4]:
             self.assertFalse(self.release(case)["execution_active"])
@@ -405,6 +405,7 @@ class ExecutionSlotsTest(unittest.TestCase):
         case.followup(inventory=False)
         self.release(case, error=True)
         case.read()
+        case.write(case.parent, case.parents[:-1])
         self.release(case, error=True)
         case.followup()
         self.invoke(["release-execution", *case.scope, "--expect-sha256", "0" * 64], error=True)
@@ -427,6 +428,38 @@ class ExecutionSlotsTest(unittest.TestCase):
                 self.assertEqual(1, self.view()["admission"]["active_writers"])
                 self.release(case, error=True)
                 path.write_bytes(original)
+
+    def test_previous_completed_answer_does_not_override_latest_turn_or_running_inventory(self):
+        case = self.case
+        case.read()
+        case.followup(inventory=False)
+        prior = case.children[-1]["payload"]["last_agent_message"]
+        case.followup()
+        output = case.parents[-1]["payload"]
+        inventory = json.loads(output["output"])
+        for status in ("running", {"completed": "unrelated"}):
+            inventory["agents"][-1]["agent_status"] = status
+            output["output"] = json.dumps(inventory)
+            case.write(case.parent, case.parents)
+            self.release(case, error=True)
+        inventory["agents"][-1]["agent_status"] = {"completed": prior}
+        output["output"] = json.dumps(inventory)
+        case.write(case.parent, case.parents)
+        self.assertEqual(case.children[-1]["payload"]["turn_id"], self.release(case)["execution_turn_id"])
+
+    def test_returned_lease_can_be_taken_but_cannot_be_resumed_through_conflict(self):
+        case = self.case
+        case.read()
+        case.followup(inventory=False)
+        receipt = self.release(case)
+        self.assertFalse(receipt["file_protection"])
+        contender = self.pending("contender", path="src/one")
+        self.assertEqual("prepared", self.prepare(contender, capacity())["status"])
+        failed = self.resume(case, receipt, *capacity(), error=True)
+        self.assertIn("occupancy conflict", failed["error"])
+        self.assertEqual(receipt["execution_sha256"], case.active_task()["execution_sha256"])
+        with self.assertRaises(TaskGraphError):
+            execution_slots.require_resumed(self.index, self.f.target, case.ref)
 
     def test_two_resumes_cannot_share_one_host_slot(self):
         cases = [self.case, self.bind_sibling("other")]

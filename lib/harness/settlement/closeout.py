@@ -618,7 +618,8 @@ def _build_references(value, original):
         yield evidence_path(build)
     else:
         fields = {"task_pack", "files", "checks"}
-        _object(build, fields | {"verification", "native_result"}, "Writer build receipt", optional={"outcome"})
+        _object(build, fields | {"verification", "native_result"}, "Writer build receipt",
+                optional={"outcome", "historical_review"})
         proof = build["verification"]
         data = records.decode(_evidence(proof, records.read_record, "Writer verification"))
         if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("project", "pm_id", "record")):
@@ -638,6 +639,9 @@ def _build_references(value, original):
         yield verify_evidence(build["task_pack"])
         for reference in pool_records._receipt_references(build["native_result"]):
             yield verify_evidence(reference)
+        # 历史授权与原生终态分开封存，保留用户核对过的范围及各仓库原补丁。
+        if "historical_review" in build:
+            yield from writer_to_qa.check_history(seal, proof, data)
     if not isinstance(data, dict) or not isinstance(data.get("checks"), list) or not data["checks"]:
         raise TaskGraphError("Writer build receipt requires original checks")
     for check in data["checks"]:

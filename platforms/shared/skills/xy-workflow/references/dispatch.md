@@ -133,7 +133,7 @@ pool() {
 - On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Keep audit responsibility with that Reviewer.
 - When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
 - Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, follow managed serial reuse and bind the verified ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
-- On Codex, when a pending handoff blocks capacity, first run unfiltered `list_agents`. For a Writer whose current pack is `read` and latest turn is complete, [release execution only](runtime-records.md#codex-writer-execution). Recheck admission with fresh host availability. Keep path and semantic locks through handoff.
+- On Codex, when a pending handoff blocks capacity, check `execution_recovery`. For a Writer whose current pack is `read` and latest turn is complete, [release verified resources](runtime-records.md#codex-writer-execution). Recheck admission with fresh host availability and current lease conflicts.
 - When a native result or blocker arrives, verify its attribution and current scope. For `read_only` and `evidence` use [pool settle-result](runtime-records.md#result-task-settlement) with request and task IDs. The pool resolves the actual accepted delivery. Handle ordinary receipt checks, acceptance, settlement and safe recovery internally. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
 - On main-session recovery, narrow `--query` using the user's description and current context. [Locate the current task state](runtime-records.md#task-pool-observation) and check the full receipt or original before using its title, task, current SHA or other facts. If multiple candidates imply different actions, have the user identify the work by description. Verify a missing, damaged or changed target first. Do not substitute an earlier state or another task with the same name.
 - After adding members to a registered original graph, run `register` again with its latest SHA so the new members participate in recovery and admission. Read ordinary progress and contract updates directly from the original. If returned `errors` identify an invalid original or binding, restore it before computing pool-wide resource availability.
@@ -295,12 +295,12 @@ original delivery. Never resend the startup message, relaunch or infer a credent
 
 **Codex.** Resume the exact `agent_ref.agent_id` with the returned `delivery_command` unchanged.
 Both named roles and native default run this complete command without redirects or credentials.
-The Harness verifies the pinned selector and entry, selects Python, checks the original package,
+The Harness verifies the pinned selector and entry, selects Python, checks the current reader and original source proof,
 and verifies the private grant and actual child thread under the original pool lock. Keep the
 same private state location and host-provided thread identity. Never set `CODEX_THREAD_ID`.
 Check `pool resume-view --request-id REQUEST` after a failure. For `delivery_status=issued`, fix
-the specific prerequisite and retry on the same instance. The original PM can retrieve the same
-unread command through `task-refresh`. A committed `read` survives lost stdout. Recover that same accepted version as described below. For abandoned, terminal first deliveries use only the original PM's
+the specific prerequisite and retry on the same instance. The original PM can retrieve a current command for the same
+unread grant through `task-refresh`. A committed `read` survives lost stdout. Recover that same accepted version as described below. For abandoned, terminal first deliveries use only the original PM's
 [undelivered review](../../../../codex/references/pm-integration.md#resolve-an-undelivered-bound-child).
 
 **Claude Code.** Send the physical project and original PM, request, task and actual child IDs over
@@ -315,6 +315,9 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 
 Only Claude Code may omit request and task IDs together for an unambiguous match. Both hosts
 require `status=verified`, the original source, matching native identity, role and revision.
+The original `source_root`, `source_sha256` and `plugin_version` identify the claim.
+Execute helpers and read resources from `reader_source_root` verified for the present delivery.
+Recheck the full instructions if `reader_source_sha256` changes, even at the same version.
 Read the entire returned schema 2 `task_pack` before work. Check approvals, applicable standards,
 UI authority and evidence under the [controlled reading contract](runtime-records.md#read-required-long-documents-completely).
 

@@ -43,15 +43,17 @@ class AutoRecoveryTest(unittest.TestCase):
                          tuple(row[k] for k in ("phase", "next_action", "active", "execution_active", "agent_ref")))
         first = f.invoke(["inspect", *f.pool])
         self.assertEqual("released", first["executions"][0]["slot"])
-        for key in ("paths", "locks"):
-            self.assertEqual(before["leases"][0][key], first["leases"][0][key])
+        self.assertEqual([], first["leases"])
         self.assertEqual(row, self.row())
         self.assertEqual(first, f.invoke(["inspect", *f.pool]))
         f.invoke([*row["resume_args"], *test_execution_slots.capacity(available=0)], error=True)
         resumed = f.invoke([*row["resume_args"], *test_execution_slots.capacity()])
         self.assertEqual(("followup_task", case.ref), (resumed["next_action"], resumed["agent_ref"]))
         self.assertTrue(self.row()["execution_pending"])
-        self.assertEqual("resumed", f.invoke(["inspect", *f.pool])["executions"][0]["slot"])
+        active = f.invoke(["inspect", *f.pool])
+        self.assertEqual("resumed", active["executions"][0]["slot"])
+        for key in ("paths", "locks"):
+            self.assertEqual(before["leases"][0][key], active["leases"][0][key])
         case.followup()
         new = self.row()
         self.assertNotEqual(row["execution_turn_id"], new["execution_turn_id"])
@@ -78,7 +80,7 @@ class AutoRecoveryTest(unittest.TestCase):
         self.assertEqual("RUNNING", f.f.writer()["state"])
         self.assertNotIn("resume_args", row)
 
-    def test_admission_reclaims_only_verified_writer_and_keeps_resource_conflicts(self):
+    def test_admission_reclaims_verified_writer_even_if_missing_from_inventory(self):
         f = self.pool
         unread, missing, finished = self.case, f.bind_sibling("unknown"), f.bind_sibling("done")
         missing.read()
@@ -99,15 +101,12 @@ class AutoRecoveryTest(unittest.TestCase):
         self.assertEqual("review_undelivered", rows[unread.f.request]["next_action"])
         self.assertEqual("settle-undelivered", rows[unread.f.request]["action_args"][0])
         self.assertTrue(rows[unread.f.request]["execution_active"])
-        self.assertTrue(rows["unknown"]["execution_active"])
-        self.assertIn("list_agents", rows["unknown"]["missing"])
-        self.assertEqual(self.recover, rows["unknown"]["recheck_args"])
+        self.assertFalse(rows["unknown"]["execution_active"])
+        self.assertFalse(rows["unknown"]["file_protection"])
         self.assertFalse(rows["done"]["execution_active"])
         admission = f.view()["admission"]
-        self.assertEqual(3, admission["active_writers"])
-        denied = {row["request_id"]: row["reasons"] for row in admission["waiting"] if row["task_id"] == "api"}
-        self.assertIn("path_conflict", denied["held-path"])
-        self.assertIn("semantic_lock_conflict", denied["held-lock"])
+        self.assertEqual(2, admission["active_writers"])
+        self.assertEqual({"held-path", "held-lock"}, {row["request_id"] for row in admission["candidates"]})
 
     def test_foreign_host_unmatched_pm_and_interrupted_turn_cannot_release(self):
         f, case = self.pool, self.case
@@ -192,7 +191,7 @@ class AutoRecoveryTest(unittest.TestCase):
         self.assertEqual("unmatched_queued_message", self.row()["terminal_blocker"])
         metadata["turn_id"] = turn
         case.write(case.child, case.children)
-        case.write(case.parent, case.parents[:-2])
+        case.write(case.parent, case.parents[:-3])
         self.assertEqual("incomplete_terminal_evidence", self.row()["terminal_blocker"])
         case.write(case.parent, case.parents)
         self.assertFalse(self.row()["execution_active"])

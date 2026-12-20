@@ -21,7 +21,9 @@
   checks `delivery_status`. Retry only while `issued` on this instance. A committed `read` survives
   lost output. After confirmation of `read`, recover output only with the original PM’s
   `task-refresh --recover-read` command for the same ID and revision. Require `recovered=true`.
-  Retain this source, full canonical role and identity for revisions.
+  Retain the original claim, role and identity for revisions. Use the verified
+  reader_source_root for execution. Recheck its full canonical role and applicable rules on change.
+  If a loaded bootstrap pin no longer matches the command, stop and report it to the original PM.
 - Return a blocked delivery's `reason`, `stage`, `retained_state`, `next_action` and `recovery`
   to the PM without private inputs. On `execution_not_resumed` stop. Only the original PM can
   readmit a released Writer with `resume-execution` before same-ID followup or further checks.

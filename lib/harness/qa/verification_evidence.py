@@ -255,23 +255,23 @@ def _scope(pack, workspace, snap, task):
             "files": {path: foundation._scoped_content(workspace, path) for path in paths}}
 
 
-def _environment(root, authority):
+def _environment(root, authority, *, replay=None):
     values = dict(os.environ)
     _, identity, _, _, task = authority
     installed = packaged_host()
     if installed in {"codex", "claude"}:
         from lib.harness.dispatch.task_delivery import claim_source
 
-        # 活动包只负责读取和调度。验证命令可读取插件资源，因此执行与复核都须使用
-        # 原任务领取时的实体根，不能删掉这个变量或直接沿用封存的整个环境摘要。
-        # 独立 QA 复用 Writer 日志时传入的是 Writer 的已核准身份，不借用 QA 的来源。
+        # 签收与验证都复核原领取。新命令始终在当前读取器环境执行，回查则只在内存中
+        # 按已封存执行记录还原该变量，逐项比较其他环境，不访问或运行历史目录。
         target = {key: identity[key] for key in ("record", "request_id", "task_id")}
         with pool_index.delivery_index(root, identity["pm_id"], shared=True) as (index, data):
             claim = task_pool._original_claim(data["records"], target, None, action="verification environment")
             if claim["previous_sha256"] != identity["claim_basis_sha256"]:
                 raise TaskGraphError("verification environment requires the same original claim")
             source = claim_source(index, target, claim, task, installed)
-        values["AGENT_WORKFLOW_PLUGIN_ROOT"] = source["source_root"]
+        if replay is not None:
+            values["AGENT_WORKFLOW_PLUGIN_ROOT"] = replay.get("reader_root", source["source_root"])
     for key in ("_", "PWD", "OLDPWD", "SHLVL", evidence_store.ARTIFACT_DIR):
         values.pop(key, None)
     # Writer 与独立 QA 的宿主线程不同，恢复时调用标识也会刷新。仅从检查子进程及其
@@ -434,6 +434,8 @@ def run(root, pm_id, original, agent_id, pack_ref, command, timeout, *, artifact
     receipt = {"schema_version": 1, "task_pack": pack_ref, "snapshot": before, "result": result,
                "diagnostic": diagnostic, "review": review,
                "captured_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
+    if packaged_host() in {"codex", "claude"}:
+        receipt["reader_root"] = environment["AGENT_WORKFLOW_PLUGIN_ROOT"]
     if isinstance(plan, dict) and "probe" in plan:
         from lib.harness.qa.acceptance import matched
         result["probe_matched"] = matched(plan, output_path, output["sha256"])
@@ -539,7 +541,7 @@ def _compare(root, pm_id, ref, authority, pack_ref, *, allow_writer=False, check
         with checkpoint("scope"):
             _check_writer_review_scope(reviewer_pack, workspace, snap, task, original_authority[4], data)
     with checkpoint("environment"):
-        environment_sha256 = foundation._json_digest(_environment(root, original_authority))
+        environment_sha256 = foundation._json_digest(_environment(root, original_authority, replay=data))
     current = _compare_snapshot(root, original_authority, data, environment_sha256, checkpoint=checkpoint)
     result = data["result"]
     return {**result, "evidence": ref, "reuse": "matched" if current["inputs"] is not None else "review_required"}

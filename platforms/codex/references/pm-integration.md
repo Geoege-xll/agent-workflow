@@ -71,20 +71,23 @@ It already requests the exact two-line reply. After first issuance, follow
 [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
 Send the returned `delivery_command` unchanged on that same ID for both named roles and default.
 The installed role pins the runtime selector and entry digests. The command checks both before
-execution, selects an isolated interpreter and checks the private original claim's physical package
-and manifest before importing the packaged Harness. Keep the original host-supplied thread ID and
+execution, selects an isolated interpreter and checks the private claim, child thread and
+current reader manifest before importing the packaged Harness. Keep the original host-supplied thread ID and
 pool environment. An explicitly isolated `AWF_TASK_POOL_STATE_HOME` must refer to the same private
 directory on both sides. Never construct an inline bootstrap, relay secrets or create a pipe.
 For confirmed `read` with lost stdout, use `task-refresh --recover-read` for that binding.
 This is a separate read-only retrieval. It uses the same fixed command shape with a digest
 bound to the accepted revision. Never replay the earlier acceptance command.
-Require the complete verified pack before business work. Preserve the original package, binding
-and permissions for all revisions. Another package at the same version cannot replace that source.
+Require the complete verified pack before business work. Preserve the claim, source proof,
+original task pack, binding and permissions for all revisions. When a reader changes, obtain
+a fresh command for the original instance using the appropriate issued or read operation.
+If the loaded bootstrap cannot accept the new pins, preserve the binding and report the host
+constraint. Never edit the command or substitute a different native instance.
 
-Reject a path-bound definition. Use the current verified user-level bootstrap and observe the actual host after any definition change. Preserve the physical package for each already bound Worker continuing under its original native ID. Use unfiltered `pool view` in each known PM slot before
-the host's update/removal. Treat `codex_source_retention.status=blocked` as a block to cleaning
-those sources. Unknown or unreadable originals require investigation or settlement first.
-The host owns cache lifecycle and can remove a resource independently of this check.
+Reject a path-bound definition. Use the current verified user-level bootstrap and observe the
+actual host after any definition change. Before removing a physical package, verify that the host's
+upgrade operation has retained the necessary original proofs. A PM pool view lists claims in
+that slot only. Use the host upgrade inventory for cleanup across all projects and PM slots.
 
 ## Handoff after a native approval
 
@@ -248,14 +251,12 @@ not report delivery acceptance or authorize another launch.
 
 ### Writer execution capacity
 
-After an abnormal turn call `list_agents` without filters after the latest completion. Run
-`recover` and inspect `execution_recovery`. Original PM recovery and `prepare-agent` or `claim`
-admission automatically reclaim only a verified latest completed turn with `delivery_status=read`,
-the original binding and a matching answer. Preserve uncertain and unread reservations.
-For an explicit release use [release-execution](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
-on its original claim. `active=true` keeps ownership and semantic locks. `execution_active=false`
-allows other nonconflicting admissions within observed host limits. Accept existing evidence
-normally. Never infer thread closure or task success.
+After an abnormal turn run `recover` and inspect `execution_recovery`. Require full `list_agents`
+for `settle-undelivered`. With `delivery_status=read`, recovery and admission can
+[return capacity and leases](../../shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
+on matching parent and child completion evidence. Preserve uncertain reservations.
+For `verify_isolation`, recheck the exact original owner, request and task. Never infer thread
+closure or task success.
 
 For an unsettled Writer, readmit before revising or continuing. If the PM accepted the released
 Writer directly and Full QA then failed, first submit [`rework_from_qa`](../../shared/skills/xy-workflow/references/runtime-records.md#writer-qa-rework)

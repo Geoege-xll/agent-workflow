@@ -2,7 +2,7 @@
 
 Apply this route in the main session. Maintenance requires an actual Skill invocation or a complete command from the current user.
 
-Codex and Claude Code PMs keep the verified installed root for each `source_pack.py` invocation. On resume or added work resolve resources again through that entry. Keep the original source and ID for bound workers.
+Codex and Claude Code PMs keep the verified installed root for each `source_pack.py` invocation. On resume or added work resolve resources again through that entry. Keep each bound Worker’s original source proof and ID. Use its verified current reader for execution.
 
 Resume one current request handoff through Harness. Keep attempts, logs and QA receipts there. Project only changed facts and essential references after acceptance. Never create round reports or save execution history to memory.
 

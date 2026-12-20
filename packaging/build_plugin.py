@@ -126,7 +126,7 @@ LIB_FILES = (
     "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
     "harness/dispatch/qa_checkpoint.py", "harness/dispatch/qa_settlement.py",
     "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
-    "harness/dispatch/state_contract.py",
+    "harness/dispatch/state_contract.py", "harness/dispatch/source_identity.py",
     "harness/dispatch/resource_ledger.py", "harness/dispatch/pool_control.py", "harness/dispatch/project_recovery.py",
     "harness/dispatch/project_release.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",

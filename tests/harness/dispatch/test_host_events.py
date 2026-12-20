@@ -61,6 +61,24 @@ def codex_startup_fixture(directory, *, owner, workspace, agent, acknowledgment,
 
 
 class HostEventsTest(unittest.TestCase):
+    def test_only_recovery_followups_classify_direct_peer_notifications(self):
+        path = "/root/worker"
+        def delivery(sender="/root/peer", kind="MESSAGE"):
+            header = f"Message Type: {kind}\nTask name: {path}\nSender: {sender}\nPayload:\n"
+            return {"author": sender, "recipient": path, "content": [
+                {"type": "input_text", "text": header},
+                {"type": "encrypted_content", "encrypted_content": "fixture"}]}
+
+        for flags in ({}, {"followup": True}, {"allow_peer": True}):
+            with self.assertRaises(ValueError):
+                host_events._codex_delivery(delivery(), path, **flags)
+        flags = {"followup": True, "allow_peer": True}
+        self.assertEqual("peer", host_events._codex_delivery(delivery(), path, **flags))
+        for invalid in (delivery(path), delivery("/root/peer/child"), delivery(kind="NEW_TASK"),
+                        dict(delivery(), recipient="/root/other"), dict(delivery(), author="/root/other")):
+            with self.assertRaises(ValueError):
+                host_events._codex_delivery(invalid, path, **flags)
+
     def fixture(self, case):
         fixture = case()
         fixture.setUp()

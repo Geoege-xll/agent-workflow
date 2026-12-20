@@ -226,10 +226,11 @@ def _pool_recovery_rows(root, data, *, loaded=None):
                 if source is not None:
                     item["source"] = source
                     try:
-                        manifest = Path(source["root"]) / "sources.json"
-                        body = read_file(manifest)
-                        item["source_status"] = ("manifest_verified" if body is not None and
-                                                 records.digest(body) == source["manifest_sha256"] else "unavailable")
+                        from lib.harness.dispatch import source_identity
+
+                        historical = source_identity.historical(Path(__file__).resolve().parents[3],
+                                                               source["root"], "codex", source["manifest_sha256"])
+                        item["source_status"] = "proof_verified" if historical else "manifest_verified"
                     except (ValueError, OSError, KeyError, TypeError):
                         item["source_status"] = "unavailable"
         else:

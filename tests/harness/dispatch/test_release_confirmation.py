@@ -48,6 +48,49 @@ class ReleaseConfirmationTest(unittest.TestCase):
                 stream.write(json.dumps(dict(type="event_msg", payload=payload)) + "\n")
         self.assertEqual("released", run(*self.flags, "--apply")["status"])
 
+    def test_codex_preview_and_confirmation_across_resumed_segments(self):
+        run = self.case.command
+        path = self.case.path
+        meta = path.read_text().splitlines()[0] + "\n"
+        resumed = path.with_name(path.stem + f"_{uuid4()}.jsonl")
+
+        def event(second, text):
+            return json.dumps(dict(timestamp=f"2026-12-05T13:00:{second}Z", type="event_msg",
+                                   payload=dict(type="user_message", message=text))) + "\n"
+
+        path.write_text(meta + event("01", "预览"))
+        resumed.write_text(meta)
+        text = run(*self.flags)["user_message"]
+        before = resource_ledger.inspect(self.root)
+        for body, error in (
+                (event("01", text), "ambiguous"),
+                (event("00", text) + event("02", text), "ambiguous"),
+                (event("02", "等等") + event("03", text), "fresh"),
+                (event("02", text) + event("03", "等等"), "native user confirmation")):
+            resumed.write_text(meta + body)
+            self.assertIn(error, run(*self.flags, "--apply", error=True)["error"])
+            self.assertEqual(before, resource_ledger.inspect(self.root))
+        resumed.write_text(meta + event("02", text))
+        os.utime(resumed, (1, 1))
+        self.assertEqual("released", run(*self.flags, "--apply")["status"])
+        run(*self.flags, "--apply", error=True)
+
+    def test_codex_duplicate_turn_cannot_replay_in_another_segment(self):
+        path = self.case.path
+        meta = path.read_text().splitlines()[0] + "\n"
+        turn = str(uuid4())
+
+        def segment(second, text):
+            return meta + "".join(json.dumps(dict(type="event_msg", timestamp=f"2026-12-05T13:00:{second}Z",
+                                                  payload=payload)) + "\n" for payload in (
+                dict(type="task_started", turn_id=turn), dict(type="user_message", message=text)))
+
+        path.write_text(segment("01", "预览"))
+        text = self.case.command(*self.flags)["user_message"]
+        path.with_name(path.stem + f"_{uuid4()}.jsonl").write_text(segment("02", text))
+        self.assertIn("ambiguous", self.case.command(*self.flags, "--apply", error=True)["error"])
+        self.assertTrue(resource_ledger.inspect(self.root)["leases"])
+
     def test_reject_quoted_mixed_and_intervening_inputs(self):
         run = self.case.command
         text = run(*self.flags)["user_message"]

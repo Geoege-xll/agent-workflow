@@ -1,17 +1,15 @@
 """当前项目显式释放。健康原件沿用 project-recovery，损坏原件只撤销账本授权。"""
 
 from contextlib import ExitStack
-from pathlib import Path
 
 from lib.harness.dispatch import (
     admission_cli, pool_index, pool_records, pool_storage, project_recovery as recovery,
-    resource_ledger as ledger, state_contract, task_delivery, task_pool,
+    resource_ledger as ledger, task_delivery, task_pool,
 )
 from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch.pool_control import _digest
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
-from lib.runtime.safe_text import read_file
 
 
 def _targets(args):
@@ -23,23 +21,9 @@ def _targets(args):
         raise TaskGraphError("choose --all-project, --targets or --request-id [--task-id] [--owner-sha256]")
     if args.all_project:
         return [(None, None, None)]
-    if args.targets is None:
-        entries = [{key: value for key, value in zip(("request_id", "owner_sha256", "task_id"), single)
-                    if value is not None}]
-    else:
-        body = read_file(admission_cli._absolute(args.targets))
-        entries = records.decode(body) if body else None
-        if not isinstance(entries, list) or not entries:
-            raise TaskGraphError("targets requires a nonempty array")
     targets = []
     seen = {}
-    for entry in entries:
-        if (not isinstance(entry, dict) or "request_id" not in entry or
-                entry.keys() - {"request_id", "task_id", "owner_sha256"}):
-            raise TaskGraphError("invalid release target")
-        request = pool_index.checked_text(entry["request_id"], "request-id", 256)
-        owner = admission_cli._sha(entry["owner_sha256"]) if "owner_sha256" in entry else None
-        task = pool_index.checked_text(entry["task_id"], "task-id", 256) if "task_id" in entry else None
+    for owner, request, task in recovery._selection(args):
         names = seen.setdefault(request, set())
         if names and (task is None or None in names or task in names):
             raise TaskGraphError("duplicate or overlapping release targets")
@@ -62,79 +46,18 @@ def _resources(conn, path):
             for table in ("executions", "leases")}
 
 
-def _boot(root, lease):
-    workspace = Path(lease["workspace"])
-    try:
-        if workspace.resolve(strict=True) == workspace and pool_storage.node_identity(workspace) == records.decode(lease["node"]):
-            return recovery._boot_identity(root, workspace)
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def _isolated_review(root, host, row, selected):
-    """隔离期间只按原登记和原签收复核。文件丢失、时间和用户自报都不能解除保护。"""
-    path, owner, detail = row["path"], row["owner"], row["detail"]
-    proofs = {}
-    for lease in row["resources"]["leases"]:
-        name = lease["task"]
-        if selected and name != selected:
-            continue
-        prior = detail["boot"].get(name)
-        current = _boot(root, lease)
-        if prior and current and current != prior:
-            proofs[name] = current
-            continue
-        try:
-            slot = pool_storage.project_pool(root) / admission_cli._sha(owner)
-            with pool_storage.state_directory(slot, create=False), pool_storage.pm_pool_lock(slot, shared=True):
-                index = slot / "index.json"
-                body = pool_storage.read_private_bytes(slot / ("recovery-index-" + detail["index_sha"] + ".json"))
-                if not body or records.digest(body) != detail["index_sha"]:
-                    continue
-                data = pool_index._decode_index(body, pool_index.index_scope(root, owner), selected={path})
-                entry = data["records"][path]
-                pool_records.verify_persisted_entry(root, path, entry)
-                snap = pool_records.snapshot(root, path, row["sha"], validate_snapshot=state_contract._validate_record)
-                pool_records.check_binding(entry, snap)
-                task, = [t for t in snap.tasks if t["id"] == name]
-                proof = recovery._candidate(root, host, index, data, snap, task, None, detach=True, historical=True)
-                if proof["reason"] in {"terminal", "unbound", "unissued", "unread"}:
-                    proofs[name] = _digest(proof)
-        except task_delivery.ERRORS:
-            continue
-    return proofs
-
-
-def _revisit(root, host, row, selected, recheck):
-    proofs = _isolated_review(root, host, row, selected)
-    if proofs != row["proofs"]:
-        raise TaskGraphError("isolation evidence changed")
-    if proofs:
-        recheck()
-        with ledger.connect(root, write=True) as conn:
-            path = row["path"]
-            if ledger.isolated(conn, path) != row["detail"]:
-                raise TaskGraphError("isolation generation changed")
-            for name in proofs:
-                conn.execute("DELETE FROM leases WHERE path=? AND task=?", (path, name))
-            conn.execute("UPDATE registrations SET generation=generation+1 WHERE path=?", (path,))
-            ledger._event(conn, "isolate", path, dict(row["detail"], protected=row["protected"], verified=proofs))
-
-
 def _impact(root, host, row, resources, selected, pending):
     path, owner, request = row["path"], row["owner"], row["request"]
     if pending or (row["members"] != 1 and "requests" not in row):
         return dict(action="blocked", reason="pending_publication" if pending else "shared_record")
     parked = owner == recovery._parking(root, host, request)
     blocked = []
-    safe = set()
+    item = None
     try:
         with pool_index._locked_slot(root, owner, shared=True) as (index, data):
             item, snap = recovery._inspect(root, host, row, index, data, blocked, None,
                 selected={selected} if selected else None, detach=True, release=True)
             preparations = data["records"][path].get("preparations", {})
-            safe = {t["task_id"] for t in item["tasks"] if t["reason"] in {"unbound", "read_only"}}
             if selected and not any(t["id"] == selected for t in snap.tasks):
                 return None
             partial = bool(selected and len(snap.tasks) > 1)
@@ -143,9 +66,10 @@ def _impact(root, host, row, resources, selected, pending):
             # 只处理当前签发。已提交独立结果、旧版 QA FAIL 等不允许直接更换原签收身份。
             history = [dict(task_id=t["id"], state=t["state"]) for t in snap.tasks if
                        not active(t) and not recovery._movable(t)]
-            if not item["tasks"] and any(b.get("management_revoked") for b in blocked):
+            if any(b.get("management_revoked") for b in blocked):
+                # 已解绑的任务仍依赖原件中的撤销前像，不能二次隔离切断其复核入口。
                 return dict(action="blocked", reason="recheck_project_recovery",
-                            protected=[b["task_id"] for b in blocked if b.get("management_revoked")])
+                            decisions={t["task_id"]: dict(detail=t["reason"]) for t in blocked})
             if not blocked and (selected or not history):
                 fenced = False
                 if selected and not item["tasks"]:
@@ -155,21 +79,29 @@ def _impact(root, host, row, resources, selected, pending):
                 return dict(action="release", item=item, partial=partial, history=history, fenced=fenced,
                             task_order=[t["id"] for t in snap.tasks] if selected else [],
                             preparations=sorted(preparations), intent_at=int(index.stat().st_ctime) if preparations else 0)
+            # 隔离后保留原 QA 的待审和失败状态；均不能成为新一代的验收结论。
+            history = [dict(task_id=t["id"], state=t["state"]) for t in snap.tasks if not active(t)]
             reason = blocked[0]["reason"] if blocked else "historical_binding"
     except pool_index.PMIndexBusy:
         return dict(action="blocked", reason="pm_busy")
     except task_delivery.ERRORS as exc:
         reason = str(exc) if isinstance(exc, recovery._Unverified) else "unavailable_or_changed"
-        history = []
+        item, history = None, []
     if selected or parked:
         return dict(action="blocked", reason=reason)
     # 原件损坏、旧签收缺失等情况下不修复、不重签原件。只读角色无写权限。
     # 未绑定 Writer 也可能由 PM 持有特许，不把 reserved 或 released 当作停写。
-    writers = {e["task"] for e in resources["executions"] if e["kind"] not in ("qa", "read_only", "evidence")}
-    protected = sorted(l["task"] for l in resources["leases"] if not l["task"] or l["task"] in writers - safe)
+    safe = {e["task"] for e in resources["executions"] if e["kind"] in ("qa", "read_only", "evidence")}
+    decisions = {t["task_id"]: dict(reason="stop_unverified", detail=t["reason"]) for t in blocked}
+    for task in item["tasks"] if item else ():
+        name = task["task_id"]
+        decisions[name] = task
+        if task["reason"] in {"terminal", "detached_terminal", "unbound", "read_only", "unread", "unissued"}:
+            safe.add(name)
+    protected = sorted(l["task"] for l in resources["leases"] if not l["task"] or l["task"] not in safe)
     index = pool_storage.project_pool(root) / admission_cli._sha(owner) / "index.json"
     original = pool_storage.read_private_bytes(index) if index.parent.exists() else None
-    return dict(action="isolate", reason=reason, protected=protected, history=history,
+    return dict(action="isolate", reason=reason, protected=protected, history=history, review=item, decisions=decisions,
                 index_sha=records.digest(original) if original is not None else None,
                 intent_at=int(index.stat().st_ctime) if original is not None else 0)
 
@@ -203,13 +135,7 @@ def _snapshot(root, host, request, owner, selected):
                 pending_slots.add(publication["owner"])
             if not request or candidate["path"] in resources or request in publication["requests"]:
                 pending.append(dict(candidate))
-        isolated = []
-        for r in conn.execute("""SELECT * FROM registrations WHERE disposition='abandoned'
-                AND (? IS NULL OR owner=?) AND path IN (SELECT path FROM leases) ORDER BY path""", (owner, owner)):
-            detail = ledger.isolated(conn, r["path"])
-            if detail and (not request or detail["request"] == request) and (not selected or selected in detail["protected"]):
-                isolated.append(dict(r, request=detail["request"], detail=detail, action="recheck",
-                                     resources=_resources(conn, r["path"])))
+        isolated = list(recovery._isolated_rows(conn, request, owner, selected))
     plan = []
     for row in rows:
         path = row["path"]
@@ -219,10 +145,7 @@ def _snapshot(root, host, request, owner, selected):
             if selected and impact["action"] in ("release", "parked") and len(rows) > 1:
                 impact["partial"] = True
             plan.append(dict(row, resources=resources[path], **impact))
-    for row in isolated:
-        row["proofs"] = _isolated_review(root, host, row, selected)
-        row["protected"] = sorted(set(row["detail"]["protected"]) - row["proofs"].keys())
-        plan.append(row)
+    plan.extend(isolated)
     if selected and len(plan) != 1:
         raise TaskGraphError("task release requires exactly one registered task")
     if selected:
@@ -250,6 +173,10 @@ def _plan(root, host, targets, actor, continuing, *, batch):
             if not name or not previous.get("selected") or previous["request"] != request:
                 raise TaskGraphError("overlapping release records")
             previous["selected"].append(name)
+            if previous["action"] == row["action"] == "recheck":
+                if previous["generation"] != row["generation"] or previous["detail"] != row["detail"]:
+                    raise TaskGraphError("isolation changed during preview")
+                continue
             if (previous["action"] != "release" or row["action"] != "release"
                     or not previous["item"]["tasks"] or not row["item"]["tasks"]):
                 previous.update(action="blocked", reason="review_tasks_separately")
@@ -259,10 +186,13 @@ def _plan(root, host, targets, actor, continuing, *, batch):
                 raise TaskGraphError("release record changed during preview")
             previous["item"]["tasks"].extend(row["item"]["tasks"])
             previous["item"]["tasks"].sort(key=lambda t: previous["task_order"].index(t["task_id"]))
+    for row in by_path.values():
+        if row["action"] == "recheck":
+            recovery._review_leases(root, host, row, row.get("selected"))
     return list(by_path.values()), list(pending.values())
 
 
-def _isolate(root, row, approval, recheck):
+def _isolate(root, host, row, approval, recheck):
     # 索引本身可能丢失或不可解析，仍获取原槽排他锁，防止与已在途的取包交错。
     # 槽不存在时 ledger.registered_owners 仍阻止普通入口按空槽重建。
     path, owner = row["path"], row["owner"]
@@ -284,8 +214,16 @@ def _isolate(root, row, approval, recheck):
                 pool_storage.store_bytes(backup, original)
             if pool_storage.read_private_bytes(backup) != original:
                 raise TaskGraphError("isolation index preimage changed")
-        boots = {r["task"]: _boot(root, r) for r in row["resources"]["leases"] if r["task"] in row["protected"]}
+        boots = {r["task"]: recovery._boot(root, r) for r in row["resources"]["leases"] if r["task"] in row["protected"]}
         recheck()
+        # 撤销只隔离无法移交的历史。已核验停写的 Writer 不因同图 QA 而继续持锁。
+        # 持原槽锁再次核对签收与最新回合，任一证明变化拒绝整个过期预览。
+        if row["review"]:
+            data = pool_index._decode_index(original, pool_index.index_scope(root, owner), selected={path})
+            current, _ = recovery._inspect(root, host, row, slot / "index.json", data, [], None,
+                                           detach=True, release=True)
+            if current != row["review"]:
+                raise TaskGraphError("stale isolation evidence")
         with ledger.connect(root, write=True) as conn:
             current = next((r for r in _inventory(conn, row["request"], owner) if r["path"] == path), None)
             if (not current or any(row[k] != v for k, v in current.items())
@@ -301,7 +239,8 @@ def _isolate(root, row, approval, recheck):
                             WHERE path=?""", (path,))
             ledger._event(conn, "isolate", path, dict(approval=approval, request=row["request"],
                 protected=row["protected"], boot=boots, resources=row["resources"], reason=row["reason"],
-                index_sha=index_sha, history=row["history"]))
+                index_sha=index_sha, history=row["history"],
+                verified={name: _digest(t) for name, t in row["decisions"].items() if name not in row["protected"]}))
 
 
 def _summary(row):
@@ -320,17 +259,18 @@ def _summary(row):
         result["next_action"] = "authorize_request_release_continue"
     elif row.get("fenced"):
         result["next_action"] = "confirm_task_readmission"
-    tasks = {t["task_id"]: t["reason"] for t in row.get("item", {}).get("tasks", [])}
+    decisions = row.get("decisions", {t["task_id"]: t for t in row.get("item", {}).get("tasks", [])})
     leases = {r["task"]: r for r in row["resources"]["leases"]}
+    entries = {r["task"]: r for r in row["resources"]["executions"]}
     result["tasks"] = []
-    for entry in row["resources"]["executions"]:
-        name = entry["task"]
-        lease = leases.get(name)
-        result["tasks"].append(dict(task_id=name, kind=entry["kind"], slot=entry["slot"],
-            reason=tasks.get(name, row.get("reason", "unchanged")),
-            file_protection=name in result["protected"] or tasks.get(name) == "stop_unverified",
-            paths=len(records.decode(lease["paths"])) if lease else 0,
-            locks=len(records.decode(lease["locks"])) if lease else 0))
+    for name in dict.fromkeys([*entries, *leases]):
+        if row.get("selected") and name not in row["selected"]:
+            continue
+        entry = entries.get(name, {})
+        task = recovery._task_summary(name, leases.get(name), decisions.get(name, {}), row)
+        result["tasks"].append(dict(task, kind=entry.get("kind", "lease"), slot=entry.get("slot")))
+    if row["action"] == "blocked":
+        result["protected"] = sorted(t["task_id"] for t in result["tasks"] if t["file_protection"])
     return result
 
 
@@ -375,10 +315,11 @@ def _apply_request(root, host, actor, mode, request, group, approval, recheck, r
         summary = _summary(row)
         selected = row["selected"][0] if row.get("selected") else None
         if row["action"] == "recheck":
-            _revisit(root, host, row, selected, recheck)
-            if row["protected"]:
+            recovery._revisit(root, host, row, recheck)
+            unresolved = sorted(row["decisions"].keys() - row["proofs"].keys())
+            if unresolved:
                 retained.append(dict(summary, management_revoked=True, file_protection=True,
-                                     next_action="verify_isolation"))
+                                     selected_tasks=unresolved, next_action="verify_isolation"))
             if row["proofs"]:
                 released.append(dict(summary, released_tasks=sorted(row["proofs"]),
                                      next_action="review_original_then_register_new_record"))
@@ -387,7 +328,7 @@ def _apply_request(root, host, actor, mode, request, group, approval, recheck, r
             retained.append(summary)
             continue
         if row["action"] == "isolate":
-            _isolate(root, row, approval, recheck)
+            _isolate(root, host, row, approval, recheck)
             summary.update(management_revoked=True, next_action="review_original_then_register_new_record",
                            protected=row["protected"])
             if row["protected"]:

@@ -23,11 +23,12 @@ Use the command unchanged. Do not select an interpreter, assemble scripts or sup
 
 Require `status=verified` and returned `plugin_data` matching --plugin-data.
 Read the complete `task_pack` and verify identity, source, role,
-scope and revision. Read the original package's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md`
+scope and revision. Keep source_root and source_sha256 as original claim evidence only.
+Require reader_source_root to match the command's physical root. Read that verified reader's `PLUGIN.md`, `platforms/codex/WORKER_CONSTRAINTS.md`
 and full canonical `roles/__XY_WORKFLOW_CODEX_ROLE__.md`. Use only that package for helpers,
-inspection, standards and Skills. On revisions keep the same source and native ID.
+inspection, standards and Skills. On revisions keep the original claim and native ID. Read current resources again when the reader changes.
 Only after verified delivery, use the returned `plugin_data` for authorized Worker checks:
-`bash <source_root>/lib/python_runtime.sh -B -X utf8 <source_root>/plugins/source_pack.py --worker-data '<plugin_data>' helper --project <project> lib/delivery/qa_handoff_cli.py <action> …`.
+`bash <reader_source_root>/lib/python_runtime.sh -B -X utf8 <reader_source_root>/plugins/source_pack.py --worker-data '<plugin_data>' helper --project <project> lib/delivery/qa_handoff_cli.py <action> …`.
 Use only run-verification, check-verification, compose or read-standards with the original
 task identity. Never use this option for startup, PM actions or a different binding.
 Report any gap before work. Retry only an unaccepted delivery on this same instance with

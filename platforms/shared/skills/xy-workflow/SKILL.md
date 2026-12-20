@@ -54,10 +54,10 @@ JSON on the normal path. For a blocker or maintenance consult only the relevant 
   For [private task-read](references/dispatch.md#deliver-current-task-pack), Codex runs the returned
   `delivery_command` on that same child. Claude Code uses its fresh `delivery_credential` via private
   stdin. Keep plaintext credentials and manual pack references out of messages.
-- **Codex Writer capacity.** After an abnormal turn, use unfiltered `list_agents` then `recover`.
+- **Codex Writer capacity.** After an abnormal turn, check `recover`.
   The original PM's recovery and admission automatically reclaim only [verified completed turns](references/runtime-records.md#codex-writer-execution)
-  with accepted delivery. Like `release-execution`, this keeps the claim and locks. Require
-  `resume-execution` with current capacity before waking that Writer again.
+  with accepted delivery. Check `file_protection` independently. Require `resume-execution`
+  to reserve capacity and write leases before waking that Writer again.
 - **Full recovery.** In [`qa_checkpoints`](references/runtime-records.md#resume-the-current-pm-session)
   prioritize [ready groups](references/runtime-records.md#ordinary-full-batches) on `provide_exact_batch_scope`.
   Dispatch eligible disjoint batches in parallel within capacity before waiting. Use a distinct Reviewer

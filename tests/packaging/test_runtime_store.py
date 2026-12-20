@@ -70,6 +70,23 @@ class RuntimeStoreTest(unittest.TestCase):
         self.assertIn("运行时操作失败", result.stderr)
         return result.stderr
 
+    def test_process_ownership_requires_observable_idle_state(self):
+        # cwd 引导不一定携带包路径，旧相对脚本切到项目后也不能靠当前 cwd 判断归属。
+        with patch.object(runtime_store, "_working_directories", return_value={100: self.store / "codex"}):
+            with self.assertRaises(BlockingIOError):
+                runtime_store._check_idle(self.store)
+        with patch.object(runtime_store, "_working_directories", return_value={100: self.base}):
+            unrelated = f"{os.getpid()} cli\n1234567 python /other/source_pack.py --changed-path plugins/runtime_store.py"
+            with patch.object(runtime_store, "_process_output", return_value=unrelated.encode()):
+                runtime_store._check_idle(self.store)
+            for command in (b"python plugins/source_pack.py --worker-data", b"python -c ... codex-worker --role xy-qa"):
+                with patch.object(runtime_store, "_process_output", return_value=b"1234567 " + command):
+                    with self.assertRaises(BlockingIOError):
+                        runtime_store._check_idle(self.store)
+            with patch.object(runtime_store, "_process_output", return_value=b""):
+                with self.assertRaises(RuntimeError):
+                    runtime_store._check_idle(self.store)
+
     def test_fixed_entry_without_peer_or_pool(self):
         manifest, pin = build_pair(self.base, hosts=("claude",))
         installed = self.base / "installed"
@@ -138,10 +155,20 @@ class RuntimeStoreTest(unittest.TestCase):
                 role.write_bytes(saved + b"changed")
                 self.assertIn("文件校验失败", call("preflight", route.first))
                 role.write_bytes(saved)
-                self.assertEqual(1, call("preflight", route.first, ok=True)["registrations"])
+                # 直接安装未激活时，允许新工具按独立记录核准旧固定入口，错误摘要仍拒绝。
+                args = ("--manifest", route.second, "--sha256", digest(route.second.read_bytes()),
+                        "--origin-root", route.fixed[host], "--origin-sha256")
+                self.command("preflight", *args, "0" * 64, host=host, env=fixture.env, ok=False)
+                origin_sha = digest((route.fixed[host] / "sources.json").read_bytes())
+                result = self.command("preflight", *args, origin_sha, host=host, env=fixture.env)
+                self.assertEqual(1, result["registrations"])
                 self.assertFalse(pointer.exists())
                 call("activate", route.first, ok=True)
-                self.assertEqual({str(route.fixed[host])}, set(json.loads(pointer.read_bytes())["entries"]))
+                entries = json.loads(pointer.read_bytes())["entries"]
+                self.assertIn(str(route.fixed[host]), entries)
+                proof, = [value["proof"] for key, value in entries.items() if key.startswith("origin:")]
+                self.assertEqual(proof["root"], str(route.fixed[host]))
+                self.assertEqual(len(proof["resources"]), 4 if host == "codex" else 0)
                 call("activate", route.second, ok=True)
                 unchanged = pointer.read_bytes()
                 grant = marker.with_suffix(".json")

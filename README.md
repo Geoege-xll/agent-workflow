@@ -2,7 +2,7 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话作为 PM 持续接收需求，按依赖和文件占用协调原生子代理，并组织原型确认、独立 QA 与交付。
 
-本源码为 **xy-workflow 0.3.32**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 0.4.0**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
 
 ## Agent 管理
 
@@ -19,7 +19,7 @@
 - **任务证据与项目知识分开保存。** Codex 和 Claude Code 用 Harness 续办当前请求、核对每次验证的原始日志和指定产物。清理临时目录前先核实原件。长期文档只更新变化的主题事实和必要依据，记忆默认不写入。已有材料保留原样，缺少登记时文档基线的旧任务沿原版本核对。[证据查询和恢复](platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
 - **统一派发。** Codex 和 Claude Code 用 `prepare-agent` 准备各类原生任务，按宿主实际可用名额调度，项目上限仅在用户明确设置时生效。领取、创建、绑定后才可签收。已签收但输出丢失时，按[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)在原实例只读取回同版任务包。
 - **分批验收和追加。** Codex 和 Claude Code 的普通 Full 请求可将已自查且前置条件满足的功能分批交给各自的独立 QA。其他功能和已获授权的独立追加可同时推进。沿用需求、方案及适用的原型确认，变更影响的部分需复验。同批返工沿用原实例，最终由唯一综合 QA 覆盖全部当前需求和集成结果。[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
-- **中断与续办。** Codex 原 PM 恢复或调度时，核实最新回合完成后可自动归还执行名额，保留原绑定和锁。Codex 和 Claude Code 都可以直接说「全部释放」或「全部释放并继续」，范围包括本端当前项目的所有会话。仍有写入风险时保留文件保护。[释放与续办](docs/usage.md#执行中断后怎样继续)
+- **中断与续办。** Codex 原 PM 恢复或调度时，核实签收和最新回合完成后可自动归还执行名额和写租约，保留原绑定。续派前须重新取得写入资格。Codex 和 Claude Code 都可以直接说「全部释放」或「全部释放并继续」，范围包括本端当前项目的所有会话。仍有写入风险时保留文件保护。[释放与续办](docs/usage.md#执行中断后怎样继续)
 - **调度与自查。** PM 负责需求、计划、派发、进度、证据核对、文档与交付。专业角色调查、实施和自查，Full 由一名独立只读 QA 完成综合验收。仅在插件或宿主异常、正常恢复不可用且用户明确授权本次范围时，才可能[局部接手](product/WORKFLOW.md#implementation-ownership)。当前只支持可验证的 Codex 启动异常。
 - **在办任务跨版本续办。** 使用[新版维护入口](plugins/INSTALL.md#用户级运行时)先核对在办任务和原始来源。切换和回滚都要检查持久数据。校验失败时保留当前版本及占用，无需清空任务池。
 - **并行独立验收。** 双端普通 Full 请求按功能及其依赖划分验收范围。PM 先为容量内就绪且互不冲突的各组派齐独立 QA，再等待结果。已通过的证据经核实后复用。所有批次和跨组影响仍须通过最终集成验收。

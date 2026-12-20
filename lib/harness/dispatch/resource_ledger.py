@@ -128,7 +128,7 @@ def _connection(folder, *, write=False, preflight=False):
 
 
 @contextmanager
-def upgrade_inventory(project):
+def upgrade_inventory(project, *, summary=None):
     """按物理池反查在办登记。保持只读事务至指针发布，绝不重放中断的发布。"""
     # Git 工作树准入以 common dir 单独加锁。它只有空的 .admission，没有 PM 槽。
     # 任何索引、残留基线或日志都不能按此例外跳过缺失的账本。
@@ -154,6 +154,9 @@ def upgrade_inventory(project):
                     WHERE disposition IS NULL OR disposition!='registered' OR settled!=0"""):
                 if table != "leases" or not isolated(conn, orphan["path"]):
                     raise TaskGraphError(f"orphan active {table} require recovery")
+                # 隔离记录允许切换，但来源无法从活跃登记枚举。清理须保守保留全部历史实体。
+                if summary is not None:
+                    summary["isolated_leases"] = summary.get("isolated_leases", 0) + 1
         rows = conn.execute("""SELECT path,owner,sha FROM registrations
                      WHERE disposition='registered' AND settled=0 ORDER BY owner,path""").fetchall()
         # 历史项目可能已离线或被移走。没有在办登记时不访问其工作树、原件、基线或实体。
@@ -170,7 +173,7 @@ def upgrade_inventory(project):
 
 
 def check_projection(conn, root, snap, *, summary=None):
-    """当前原件的资源投影必须与同一代登记完全相符。执行槽归还不等于释放租约。"""
+    """当前原件的资源投影必须与同一代登记完全相符。仅凭执行槽状态不能证明已归还租约。"""
     path = snap.descriptor["path"]
     plan = _project(root, snap.source, snap.descriptor["sha256"], conn, path)
     requests = sorted(row[0] for row in conn.execute("SELECT request FROM requests WHERE path=?", (path,)))
@@ -226,7 +229,7 @@ def _project(root, payload, sha, conn=None, path=None):
 
     tasks = dispatch.authoritative_tasks(payload)
     requests = set(request_scopes(payload))
-    held, running = [], []
+    held, running, paused = [], [], set()
     for task in tasks:
         requests.add(task["request_id"])
         if not active(task):
@@ -234,6 +237,12 @@ def _project(root, payload, sha, conn=None, path=None):
         workspace = dispatch.execution_root(payload, task, root)
         running.append([task["id"], task["request_id"], task["task_type"],
                         task.get("agent_ref"), task.get("claim_basis_sha256")])
+        # 任务仍在办。只有同一领取、同一实例的已提交归还才可从写入投影中剔除；
+        # 旧执行回执没有此事实，继续保护。先算外部占用再剔除，避免重建匿名租约。
+        if conn is not None and task.get("agent_ref") and task["task_type"] == "writer":
+            key = _execution_key(path, task["id"], task.get("claim_basis_sha256"), task["agent_ref"])
+            if (_last_execution(conn, key) or {}).get("lease_returned"):
+                paused.add(task["id"])
         paths = leased_paths(conn, path, task)
         if paths or task.get("semantic_locks"):
             held.append([task["id"], str(workspace), storage.node_identity(workspace),
@@ -242,7 +251,7 @@ def _project(root, payload, sha, conn=None, path=None):
     locks = sorted(set(payload.get("active_semantic_locks", [])) - {k for row in held for k in row[4]})
     if paths or locks:
         held.append(["", str(root), storage.node_identity(root), paths, locks])
-    return dict(sha=sha, requests=sorted(requests), executions=running, leases=held)
+    return dict(sha=sha, requests=sorted(requests), executions=running, leases=[row for row in held if row[0] not in paused])
 
 
 def _overlap(wanted, held):
@@ -266,7 +275,7 @@ def _overlap(wanted, held):
     return False
 
 
-def _check(conn, owner, path, requests, wanted):
+def _check(conn, owner, path, requests, wanted, *, include_current=False):
     # 不读取其它 PM 的原件、历史 QA、角色或规范。请求去重也覆盖无任务的范围声明。
     for request in requests:
         hit = conn.execute("""SELECT r.path FROM requests q JOIN registrations r ON r.path=q.path
@@ -280,7 +289,7 @@ def _check(conn, owner, path, requests, wanted):
         if set(requests).intersection(plan["requests"]) or _overlap(wanted, plan["leases"]):
             raise TaskGraphError("pending original publication overlaps request or resources")
     if any(p[3] or p[4] for p in wanted):
-        for row in conn.execute("SELECT * FROM leases WHERE path<>?", (path,)):
+        for row in conn.execute("SELECT * FROM leases WHERE path<>? OR ?", (path, include_current)):
             other = [row["task"], row["workspace"], json.loads(row["node"]),
                      json.loads(row["paths"]), json.loads(row["locks"])]
             if _overlap(wanted, [other]):
@@ -425,7 +434,13 @@ def _last_execution(conn, key):
         return None
     from lib.harness.dispatch import admission_cli as dispatch
 
-    operation = dispatch._object(records.decode(row[0]), {"slot", "digest"}, "execution operation")
+    operation = records.decode(row[0])
+    fields = {"slot", "digest"}
+    if isinstance(operation, dict) and "lease_returned" in operation:
+        if operation["lease_returned"] is not True or operation.get("slot") != "released":
+            raise TaskGraphError("invalid lease return")
+        fields.add("lease_returned")
+    dispatch._object(operation, fields, "execution operation")
     if operation["slot"] not in ("released", "resumed"):
         raise TaskGraphError("invalid execution operation state")
     dispatch._sha(operation["digest"])
@@ -707,8 +722,16 @@ def finish(conn, path, current, *, sidecar=False, root=None):
             for table in ("requests", "registrations"):
                 conn.execute(f"DELETE FROM {table} WHERE path=?", (path,))
         elif plan["action"] == "execution":
+            operation = {"slot": plan["slot"], "digest": current}
+            # 与执行名额同一提交点。侧车尚未发布时旧租约仍在，恢复中断也只消费一次。
+            if plan.get("lease_returned"):
+                conn.execute("DELETE FROM leases WHERE path=? AND task=?", (path, plan["task"]))
+                operation["lease_returned"] = True
+            for task, workspace, node, names, locks in plan["leases"]:
+                conn.execute("INSERT INTO leases VALUES(?,?,?,?,?,?)",
+                             (path, task, workspace, encode(node), encode(names), encode(locks)))
             conn.execute("INSERT OR REPLACE INTO operations VALUES(?,?,?)",
-                         (plan["key"], plan["owner"], encode({"slot": plan["slot"], "digest": current})))
+                         (plan["key"], plan["owner"], encode(operation)))
             conn.execute("UPDATE executions SET slot=?, observed=? WHERE path=? AND task=?",
                          (plan["slot"], int(time.time()), path, plan["task"]))
             conn.execute("UPDATE registrations SET generation=generation+1 WHERE path=?", (path,))
@@ -894,7 +917,7 @@ def detached_execution(conn, owner, target, basis, instance, digest):
         raise TaskGraphError("original detached execution changed")
 
 
-def execution_state(conn, owner, target, basis, instance, digest, *, sha=None):
+def execution_state(conn, owner, target, basis, instance, digest, *, sha=None, lease_returned=None):
     path, task = target["record"], target["task_id"]
     key = _execution_key(path, task, basis, instance)
     latest = _last_execution(conn, key)
@@ -903,13 +926,14 @@ def execution_state(conn, owner, target, basis, instance, digest, *, sha=None):
         (path, task, basis, encode(instance), owner)).fetchone()
     if (not row or (sha and row["sha"] != sha)
             or row["slot"] != (latest["slot"] if latest else "bound")
+            or lease_returned is not None and lease_returned != (latest or {}).get("lease_returned", False)
             or digest != (latest["digest"] if latest else "absent")):
         raise TaskGraphError("execution does not match the registered generation and receipt")
     return key, row["slot"]
 
 
-def execution(root, file, target, receipt, sha, sealed):
-    """已验证的回执与 SQL 代次同步提交。归还执行名额不会解除文件租约。"""
+def execution(root, file, target, receipt, sha, sealed, *, resume_lease=None):
+    """已验证的回执与 SQL 代次同步提交。恢复计划在同一写事务内仲裁并预留租约。"""
     path = target["record"]
     slot = "resumed" if receipt["resumed"] else "released"
     with connect(root, write=True) as conn:
@@ -917,8 +941,18 @@ def execution(root, file, target, receipt, sha, sealed):
                                      receipt["agent_ref"], _sidecar_sha(file), sha=sha)
         if (slot == "resumed") != (prior == "released"):
             raise TaskGraphError("execution transition requires the previous signed turn")
+        leases = []
+        if slot == "resumed" and _last_execution(conn, key).get("lease_returned"):
+            if not resume_lease or resume_lease[0] != target["task_id"]:
+                raise TaskGraphError("resume requires the current Writer resources")
+            if resume_lease[3] or resume_lease[4]:
+                leases.append(resume_lease)
+        # 跨 PM 和同 PM 都必须先预占。pending 与实际租约由同一事务交替保护，
+        # 即使原件不变也不能让其他领取插入到冲突检查和续派之间。
+        _check(conn, file.parent.name, path, (), leases, include_current=True)
         _stage(conn, path, file, sealed, dict(action="execution", task=target["task_id"], sha=sha,
-                slot=slot, key=key, proof=receipt["execution_sha256"], requests=[], leases=[]))
+                slot=slot, key=key, proof=receipt["execution_sha256"], requests=[], leases=leases,
+                lease_returned=slot == "released" and receipt["schema_version"] == 2))
     _complete(root, path, file, lambda: storage.save_json(file, sealed))
 
 

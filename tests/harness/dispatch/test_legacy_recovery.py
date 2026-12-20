@@ -1,5 +1,6 @@
 """精确维护旧领取。用真实隔离池，宿主事件由原生格式夹具提供。"""
 
+from copy import deepcopy
 from datetime import datetime, timezone
 import time
 import json
@@ -380,6 +381,125 @@ class LegacyRecoveryTest(unittest.TestCase):
         with patch.dict(os.environ, CODEX_THREAD_ID=self.base.owner):
             return self.case.invoke(["inspect-recovery", "--root", str(self.f.root),
                                      "--pm-id", self.base.pm, *scope])
+
+    def test_segmented_pm_rechecks_isolated_writers_by_original_binding(self):
+        piece, payroll = self.base.mixed_writers()
+        original = self.f.original.read_bytes()
+        flags = ["--mode", "release-continue", "--request-id", self.f.request]
+        self.base.message(self.command(*flags)["user_message"])
+        self.assertEqual("partial", self.command(*flags, "--apply")["status"])
+        before = resource_ledger.inspect(self.f.root)
+        self.assertFalse(before["executions"] or before["pending"])
+        self.assertEqual({"piece": 13, "payroll": 6},
+                         {r["task"]: len(r["paths"]) for r in before["leases"]})
+
+        # 原 PM 首绑段保持原样，后续联系和完成事件只在续段。当前 PM 的续段没有用户输入，
+        # 只能证明身份，不能替代原 PM 的停写证据或产生新的释放授权。
+        parent = self.f.native / f"rollout-2026-12-31T23-00-00-{self.f.owner}.jsonl"
+        actor = self.f.native / f"rollout-2026-12-31T23-00-00-{self.base.owner}.jsonl"
+        continued = [self.case.parents[0]]
+
+        def complete(writer):
+            start = len(self.case.parents)
+            # 同一原 PM 的两条历史。含首轮共 14 / 4 轮，父端分别 74 / 24 次联系。
+            # 收件日志中的 8 条同级通知不计入 74 次派发和互动。
+            counts = [6] * 12 + [2] if writer is piece else [10, 11, 3]
+            for number, count in enumerate(counts, 2):
+                writer.followup(inventory=False)
+                end = writer.parents.pop()
+                tail = writer.children[-5:]
+                del writer.children[-5:]
+                for _ in range(count - 1):
+                    writer.contact("followup_task" if writer is payroll and number == 4 else "send_message")
+                if number == 7:
+                    for n in range(8):
+                        entry = deepcopy(writer.children[-1 - n])
+                        item = entry["payload"]
+                        item.update(author=payroll.agent, id=f"amsg_peer_{n}",
+                                    internal_chat_message_metadata_passthrough={"turn_id": tail[-1]["payload"]["turn_id"]})
+                        header = item["content"][0]
+                        header["text"] = header["text"].replace("Sender: /root", "Sender: " + payroll.agent)
+                        writer.children.append(entry)
+                writer.children.extend(tail)
+                writer.parents.append(end)
+            writer.write(writer.child, writer.children)
+            for row in writer.parents[start:]:
+                if item := row["payload"].get("item"):
+                    item.update(agent_path=writer.agent, agent_thread_id=writer.startup["thread_id"])
+            writer.parents.extend([
+                {"type": "response_item", "payload": {"type": "function_call", "namespace": "collaboration",
+                    "name": "list_agents", "arguments": "{}"}},
+                {"type": "response_item", "payload": {"type": "function_call_output",
+                    "output": json.dumps({"agents": [{"agent_name": "/root"}]})}},
+            ])
+            # 每次查询宿主列表都是独立调用，避免夹具的固定调用 ID 与上次重复。
+            for entry in self.case.parents[-2:]:
+                entry["payload"]["call_id"] = "call_inventory_" + writer.startup["thread_id"].replace("-", "")
+            continued.extend(self.case.parents[start:])
+            del self.case.parents[start:]
+            self.case.write(self.case.parent, self.case.parents)
+            self.case.write(parent, continued)
+
+        complete(payroll)
+        scope = self.scope(task="payroll")
+        eligible = self.inspect(*scope)
+        self.assertEqual("eligible", eligible["status"], eligible)
+        actor.write_text(self.base.path.read_text().splitlines()[0] + "\n")
+        discover = ["--discover", "--request-id", self.f.request]
+        row, = self.inspect(*discover)["released"]
+        self.assertEqual(["payroll", "piece"], row["protected"])
+        self.assertEqual(self.owner, row["owner_sha256"])
+        check = ["--mode", "recheck"]
+        self.assertEqual(eligible, self.inspect(*scope))
+        self.assertEqual("blocked", self.command(*check, *self.scope(task="piece"))["status"])
+
+        # 已核实的完成事件不能盖过更晚的未配对续派，也不能绕过首绑段的原字节校验。
+        followup = continued[1]
+        later = dict(followup, payload=dict(followup["payload"], call_id="call_later_dispatch"))
+        self.case.write(parent, [*continued, later])
+        self.assertEqual("blocked", self.command(*check, *scope)["status"])
+        # 最后一轮三次 NEW_TASK 必须逐条对应三个不同的调用、目标和结果。
+        last = len(continued) - 7
+        for index, field, value in ((last, "call_id", continued[last - 4]["payload"]["call_id"]),
+                                    (last + 2, "item", dict(continued[last + 2]["payload"]["item"],
+                                                           agent_thread_id=piece.startup["thread_id"])),
+                                    (last + 3, "output", "unexpected")):
+            broken = deepcopy(continued)
+            broken[index]["payload"][field] = value
+            self.case.write(parent, broken)
+            self.assertEqual("blocked", self.command(*check, *scope)["status"])
+        self.case.write(parent, continued[:last] + continued[last + 4:])
+        self.assertEqual("blocked", self.command(*check, *scope)["status"])
+        self.case.write(parent, continued)
+        first = self.case.parent.read_bytes()
+        self.case.parent.write_bytes(b" " + first)
+        self.assertEqual("blocked", self.command(*check, *scope)["status"])
+        self.case.parent.write_bytes(first)
+        self.assertEqual(before, resource_ledger.inspect(self.f.root))
+        released = self.command(*check, *scope)
+        self.assertEqual("cleaned", released["status"], released)
+        self.assertEqual(6, released["automatic"][0]["tasks"][0]["paths"])
+        self.assertEqual(["piece"], self.inspect(*discover)["released"][0]["protected"])
+        remaining, = resource_ledger.inspect(self.f.root)["leases"]
+        self.assertEqual(("piece", 13), (remaining["task"], len(remaining["paths"])))
+        self.assertEqual("blocked", self.command(*check, *scope)["status"])
+        complete(piece)
+        peer = next(n for n, r in enumerate(piece.children) if r["payload"].get("author") == payroll.agent)
+        for sender, kind, reason in (("/root/unknown", "MESSAGE", "peer_source_mismatch"),
+                                     (payroll.agent, "NEW_TASK", "message_route_mismatch")):
+            rows = deepcopy(piece.children)
+            item = rows[peer]["payload"]
+            item["author"] = sender
+            header = item["content"][0]
+            header["text"] = header["text"].replace(payroll.agent, sender).replace("MESSAGE", kind)
+            piece.write(piece.child, rows)
+            blocked = self.command(*check, *self.scope(task="piece"))
+            self.assertEqual(reason, blocked["retained"][0]["detail"])
+        piece.write(piece.child, piece.children)
+        result = self.command(*check, *self.scope(task="piece"))
+        self.assertEqual("cleaned", result["status"], result)
+        self.assertFalse(result["qa_accepted"] or resource_ledger.inspect(self.f.root)["leases"])
+        self.assertEqual(original, self.f.original.read_bytes())
 
     def test_orphan_requires_signed_post_startup_completion_and_stable_child(self):
         self.case.read()

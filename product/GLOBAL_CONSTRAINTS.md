@@ -15,8 +15,9 @@ project rules bind both levels. No local-only verification may be relabeled QA P
 On Codex and Claude Code, ordinary Full prioritizes parallel review of ready disjoint groups within capacity.
 Assign a separate independent Reviewer to each while unrelated work continues.
 Preserve valid approvals across additions and apply the same confirmation rules to changed scope.
-Only final integrated acceptance of the current request permits closeout. Recovering a verified
-Codex execution slot preserves ownership, locks and all verification duties.
+Only final integrated acceptance of the current request permits closeout. Returning verified
+Codex capacity and write leases preserves the binding and verification duties. Require readmission
+before further writes. Keep unresolved writes protected.
 
 The PM owns coordination and project documentation. Assign investigation, implementation,
 self-review and integration checks to the authorized native roles. Workflow instructions and Skills

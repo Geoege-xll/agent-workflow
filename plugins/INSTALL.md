@@ -1,13 +1,13 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.3.32`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.4.0`。插件与 Native Agent Config 共用版本。此候选尚未发布，请先使用[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。下文远程安装命令只适用于发布后已核实的正式分支。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
 
 ## 前置条件
 
-升级前保留在办任务绑定的物理包、任务池和原始证据。新请求登记时 Harness 才能记录文档基线。旧请求缺少该基线时，沿原版本核实并完成交接，不能用现在的项目文件补作登记时快照。无需搬迁历史文档或批量导入记忆。
+首次迁离前保留在办任务绑定的物理包。迁离后仍须保留任务池、来源证明和原始证据。新请求登记时 Harness 才能记录文档基线。旧请求缺少该基线时，沿原版本核实并完成交接，不能用现在的项目文件补作登记时快照。无需搬迁历史文档或批量导入记忆。
 
 已有对应宿主的官方客户端、Python 3.11+ 和 Bash。helper 使用包内解释器选择器发现现有 Python，不安装软件或改变 PATH。模型运行需完成宿主登录与实际权限确认；普通工作流不要求配置组件、配置 HTTP 服务或 MCP。三端的工具授权、沙箱和审批由各宿主管理，插件只在自身的任务派发和验收中核对任务原件。
 
@@ -111,7 +111,7 @@ bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source
 
 resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapter，不创建文件、不改配置、不启动模型或配置服务。资源可读、安装成功和状态列表均不代表新会话实际进入 PM，默认 PM 与原生子代理运行需要独立的真实宿主证据。
 
-## 0.3.30 的日常命令与授权
+## 日常命令与授权
 
 在项目根目录使用 SessionStart 给出的固定入口。Codex 使用当前宿主线程，Claude Code 沿用会话给出的 `--pm-id claude:…`。下面的示例省略了宿主给出的绝对路径，实际调用时保留该路径，不从业务仓库寻找同名脚本。
 
@@ -130,13 +130,13 @@ Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。不�
 
 若宿主拒绝授权，停止当前写入并保留原领取。授权范围变化后先查看原登记和签收状态，避免重复领取或重放已经成功的写入。更换项目、宿主不支持会话授权或访问范围发生变化时，可能需要重新授权。需求确认和方案确认沿用原流程。
 
-## 0.3.29 的恢复与验收
+## 恢复与验收
 
-Codex 与 Claude Code 通过 `prepare-agent` 准备新实例。旧绑定仍使用原包和原实例。切换前先完成在办任务，核对角色模板和宿主实际加载情况。新包的[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)仅用于原实例已签收的同版任务。普通 Full 可并行验收独立批次，复验各自保留原审核人，最终由唯一综合 QA 验收。
+Codex 与 Claude Code 通过 `prepare-agent` 准备新实例。切换前用新版工具核验旧实体，核对角色模板和宿主实际加载情况。迁离后由本端生效包执行，沿用原实例、原领取身份及已核验的来源证明。[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)仍要求核验原签收及对应修订。普通 Full 可并行验收独立批次，复验各自保留原审核人，最终由唯一综合 QA 验收。
 
 原 PM 使用 `resume-view --display concise` 查看现行任务。按 `--request-id` 可追溯已退出请求的报告。恢复建议不会释放占用，执行前仍要核对原件、身份和宿主状态。安装、重载或恢复均不授权 PM 接手。只有 Codex 支持核销特定启动异常后按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。独立 QA 可用 `check-verification --writer-evidence --summary` 定位本轮缺口，仍须复核原始日志。
 
-## 0.3.30 的宿主独立任务池
+## 宿主独立任务池
 
 Codex 以宿主提供的 `PLUGIN_DATA` 为数据根，Claude Code 使用 `CLAUDE_PLUGIN_DATA`。每个宿主独立维护以下数据。
 
@@ -146,14 +146,14 @@ Codex 以宿主提供的 `PLUGIN_DATA` 为数据根，Claude Code 使用 `CLAUDE
 
 两端不共享文件锁、任务池或调度服务。需要同时写入同一代码库时，请分别使用不同工作树。任务应在原宿主和原会话下完成。不要把两端数据目录指向同一位置。升级不会读取或迁移旧共享池。卸载前请先核对本端在办事项，宿主可能随卸载删除插件数据。
 
-用当前项目的 `lib/task_pool_cli.py inspect` 查看执行名额、租约和未完成发布。一个实例归还名额后，仍可能保留文件占用。超出复核时间、会话离线、日志缺失均不能证明已经停止。中断后用原 PM 的 `recover` 核对原件与回执，不要手工修改账本。接管与放弃的条件见[任务池维护](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-resource-maintenance)。
+用当前项目的 `lib/task_pool_cli.py inspect` 查看执行名额、租约和未完成发布。查看具体租约确认文件保护，尤其是隔离任务和只归还名额的旧回执。超出复核时间、会话离线、日志缺失均不能证明已经停止。中断后用原 PM 的 `recover` 核对原件与回执，不要手工修改账本。接管与放弃的条件见[任务池维护](platforms/shared/skills/xy-workflow/references/runtime-records.md#project-resource-maintenance)。
 
 ## 用户级运行时
 
 在目标宿主的插件环境内执行维护。使用本端实际数据根和已核验的物理插件根 `P`，不要猜测目录、创建共享指针或自行授予权限。缺少宿主数据目录时，请先检查当前插件来源和 SessionStart。
 
 1. 核对候选清单路径及其独立 SHA-256，分别记为 `M` 和 `S`。预检通过且已批准切换时才可激活。
-2. 只在目标宿主执行下列步骤。
+2. 只在目标宿主执行下列步骤。首次迁离须在宿主替换旧缓存前，使用经核验的新版工具预检和激活。若使用独立源码工具，以下命令中的 `P` 指新版源码根，每条维护命令附 `--host codex` 或 `--host claude`。若本端曾直接从未登记的旧固定入口领取，预检和激活均附 `--origin-root "$OLD_ROOT" --origin-sha256 "$OLD_SOURCE"`，多份按对应顺序重复。摘要取自独立可信记录中的旧 `sources.json` SHA-256，不能仅按池内路径自认来源。
 
 ```bash
 bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" preflight --manifest "$M" --sha256 "$S"
@@ -161,18 +161,30 @@ bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" acti
 bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" status
 ```
 
-若提示发布未完成，请由原 PM 用当前版本恢复发布。若缺少任务原件、已登记的基线或原实体，保留旧指针并从可信原件核实。只有旧格式的文件而没有对应登记时，不得按当前工作树补签。若有并发写入，在安全节点重新预检。预检本身不改写业务任务。
+若提示发布未完成，请由原 PM 用当前版本恢复发布。若缺少任务原件、已登记的基线或尚未核验的原实体，保留旧指针并从可信原件核实。只有旧格式的文件而没有对应登记时，不得按当前工作树补签。若有并发写入，在安全节点重新预检。预检本身不改写业务任务。
 
-3. 核对 `active` 与 `S` 一致，并在本端核对返回的资源路径和摘要。已加载新版入口的 PM 每次仍调用固定 `P`，不保存输出目录作为下一次的入口。运行中的命令继续完成。新调用、恢复和追加使用生效实体，已领取任务保留原来源、绑定和授权。切换无需清空任务池，也不会替宿主重载原生角色或授予权限。
-4. 如需退回已验证的上一版，在 `status` 有 `previous` 时执行下列命令并再次核对状态和资源。校验失败时保留原件与占用，检查可信安装及候选。不要删除指针或绕开来源检查。
+3. 核对 `active` 与 `S` 一致，并在本端核对返回的资源路径和摘要。激活会将本端在办来源的路径、版本、摘要和 Codex 启动资源摘要随指针原子保存。然后通过官方客户端安装并刷新入口，重新取得当前物理根 `P`。由原 PM 用 `read source`、`resume-view` 和 `inspect` 复核生效来源、原请求、签收及资源占用。运行中的命令继续完成。新调用、恢复和追加使用生效实体，已领取任务保留原来源、绑定和授权。切换无需清空任务池，也不会替宿主重载原生角色或授予权限。
+4. 若 `status` 有 `previous`，先用 `preview-rollback` 让上一包核验当前任务池。检查目标、在办任务和 `other_origins`。旧包无法核实新的租约状态或签收证据时，保留当前指针、原件和保护，在当前版本核实并结算相关任务。不要清池或修改回执。预览通过且已明确批准回退后，将返回的 `revision` 记为 `R`，执行回退并复查状态和资源。预览失效时重新核对。
 
 ```bash
-bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" rollback
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" preview-rollback
+# 核实以上预览并取得授权后单独执行
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" rollback --expect-revision "$R"
 ```
+
+5. 升级前在插件数据目录外保留一份独立回退 ZIP（`B`），根目录含上一代 `candidate-manifest.json` 和清单列出的全部原路径归档。以独立记录的上一代**清单**摘要为 `OLD`。升级后的实际业务复验通过、旧命令已结束，再用新版物理入口预览。宿主插件缓存仍由宿主管理。未激活运行时的宿主无需创建指针或执行以下步骤。
+
+```bash
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" preview-cleanup --sha256 "$S" --backup "$B" --backup-sha256 "$OLD"
+# 核对 keep 和 remove，获得本次清理授权后将预览的 revision 记为 R
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" verify-upgrade --sha256 "$S" --backup "$B" --backup-sha256 "$OLD" --expect-revision "$R"
+```
+
+`verify-upgrade` 在同一宿主锁内复查活动摘要、回退归档、任务原件及来源，自动删除预览中已核验且无进程占用的完整旧运行时。业务验收由原 PM 核对，命令只确认技术核验与清理结果。切换版本后需重新预览。在办领取和隔离保护以原件、签收和本端来源证明核验，保留全部证据和租约。清理前停止使用旧入口，等待旧命令退出。除目录锁外，预览和执行还检查当前用户进程的路径与工作目录。占用或无法归属的旧命令会使对应包留在 `keep`，进程核对受限或内容异常时同样保留。核实停用后重新预览。固定入口、未登记目录、会话、任务证据均不纳入删除范围。被移除的上一代不再显示为 `previous`，回退时从独立归档解出候选，用原清单与 `OLD` 重走预检及激活。归档完整仅证明可还原载荷，缺少独立来源证明协议的旧包无法接管已迁离来源的任务池。中断可能留下已退出索引的缓存，不要强制递归删除。
 
 ## 更新、旧来源与卸载
 
-先收尾或交接活动任务，再更新插件。Codex PM 可在每个相关 PM 槽使用现有、未过滤的 `pool view` 检查 `codex_source_retention`。如果回执为 `blocked`，保留对应的原始物理包和任务原件，先处理未知来源或仍在占用的任务。已绑定会话续办使用原包及原生 ID，插件不复制整个历史缓存。Codex 自己管理自动回收，工作流无法拦住宿主自动清除。保留官方登录、权限和 Hook 信任流程，更新后检查实际来源、版本、启用状态并开始新会话。
+在办任务先按上节完成来源核验及激活，再替换官方插件。首次激活前必须能验证相关旧包。旧缓存被移除后，使用新入口和原生 ID 续办，仍需原领取、原交付及授权证据。保留官方登录、权限和 Hook 信任流程，更新后检查实际来源、版本、启用状态并开始新会话。
 
 - Codex：`codex plugin marketplace upgrade xy-workflow` 刷新 Git 市场快照。该命令的帮助只承诺刷新来源，不据此宣布已安装插件更新完成；随后检查 `codex plugin list --json`，按当前客户端提供的插件安装/更新流程处理实际版本。不要编造 `codex plugin update`。
 - Claude：先执行 `claude plugin marketplace update xy-workflow` 刷新目录，再执行 `claude plugin update xy-workflow@xy-workflow --scope user` 更新已安装插件；完成后重启会话。市场刷新与插件更新是不同操作。

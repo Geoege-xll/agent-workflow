@@ -147,7 +147,7 @@ Harness 在原请求扩员登记、领取和交付时沿用初次登记的文档
 
 ## 任务池持久恢复
 
-新 PM 使用当前 SessionStart 给出的物理入口和本次会话参数，在 `write` 下执行 `project-recovery`。入口校验宿主当前会话身份。无参数时检查本端本项目的其他 PM。能证明启动许可尚未发出的领取可自动撤回。已签收的 Codex Writer 有可信终态时可自动归还执行名额，文件保护继续有效。
+新 PM 使用当前 SessionStart 给出的物理入口和本次会话参数，在 `write` 下执行 `project-recovery`。入口校验宿主当前会话身份。无参数时检查本端本项目的其他 PM。能证明启动许可尚未发出的领取可自动撤回。
 
 检查 `automatic`、`retained` 和 `released`。收到 `preview` 时先展示所涉原件、任务、路径和原因，核对是否停写。用户在同一会话发送返回的完整 `user_message` 后，保持原选项并加 `--apply`。新消息、原件或执行证据变化后须重新检查。每份原件单独提交，中断后重新扫描剩余项。
 
@@ -155,9 +155,11 @@ Harness 在原请求扩员登记、领取和交付时沿用初次登记的文档
 
 对 `parked` 请求使用 `project-recovery --mode continue --request-id REQUEST`。若显示 `check_siblings`，先处理同一原件中仍受保护的绑定。转入当前 PM 后重新读取 `resume-view`，使用当前摘要和常规 `prepare-agent` 流程。旧身份、签收和验收结论不能替代新执行的凭据。参见[随包操作说明](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)。
 
+对于 `released` 中仍有 `protected` 的隔离记录，按[项目恢复](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)用原 owner 摘要、请求和任务精确查询。只读 `inspect-recovery` 返回 `eligible` 时租约仍在。写入口 `project-recovery --mode recheck` 仅复核已授权的撤销，核实原件、封存证据和登记代次后按任务回收。核对 `automatic`、`retained` 和最新 `inspect`。出现 `stop_unverified` 时记录原因和剩余保护，勿重复申请释放或手改登记。
+
 默认恢复视图只列当前登记。查已退出请求的历史交付时加 `--request-id`。需要减少重复字段时用 `--display concise`，结合相同任务的执行行读取检查点。同一查询保留了完整结果时，才可带上一次的 `--known-fingerprint`。
 
-原 PM 看到 Writer 已结束时，先区分是否已签收。已核实终态且已签收的回合可以按返回的 `action_args` 复核并归还执行名额，原任务的文件保护仍按交付状态保留。没有签收的实例要先审查原始启动和实际影响，再预览核销。每次执行后都用返回的查询参数刷新。只凭列表中看不到实例、工具退出码或上轮成功记录均不得释放。
+原 PM 看到 Writer 已结束时，先区分是否已签收。已签收的 Codex 回合按[执行名额](#codex-writer-执行名额)核实终态和写租约。没有签收的实例要先审查原始启动和实际影响，再预览核销。每次执行后都用返回的查询参数刷新。只凭列表中看不到实例、工具退出码或上轮成功记录均不得释放。
 
 Codex 与 Claude Code 的正式任务池分别位于 `$PLUGIN_DATA/task-pools/` 与 `$CLAUDE_PLUGIN_DATA/task-pools/`。项目以物理路径定位并核对文件系统节点。PM 槽绑定宿主和会话。不同宿主对同一工作区独立运行，不能跨端复用领取或据另一端的空池判定文件空闲。隔离验证分别传入两个真实宿主的专用目录，检查另一端的目录和旧共享池均无变化。
 
@@ -197,7 +199,7 @@ Codex 的 PM 在领取具名角色前，先确认宿主提供该角色，再用�
 
 签收时优先原子写入本宿主的私有回执。沙箱明确拒写且原授权仍未读时，原实例只在预留的一次性槽提交证明。Codex 父会话 Stop、Claude SubagentStop 或父会话 Stop 核验原绑定、原包和当前修订后归档。具有原会话身份的 `recover` 也会保全待归档的证明。只读查询和切换预检均不归档。若在首次成功归档前系统已经清除临时槽，无法判定当时是否签收，保留原登记、占用和文件保护，不要重签或核销。
 
-运行时预检中的 `missing_acceptance_slots` 统计签收证明缺失且其他原始证据仍通过核验的任务。它们的 `delivery_status` 保持 `unavailable`。预检仍会拒绝损坏的现存证明、来源、回执或原件。`occupied_executions` 与 `leases` 分别统计执行占用和保护租约，归还执行名额并不解除租约。`fixed_entry_claims` 非零时仍有任务依赖原固定物理入口，勿覆盖或清除对应宿主缓存。
+运行时预检中的 `missing_acceptance_slots` 统计签收证明缺失且其他原始证据仍通过核验的任务。它们的 `delivery_status` 保持 `unavailable`。预检仍会拒绝损坏的现存证明、来源、回执或原件。`occupied_executions` 与 `leases` 分别统计执行占用和保护租约。`fixed_entry_claims` 非零时仍有任务依赖原固定物理入口，勿覆盖或清除对应宿主缓存。
 
 若同一请求的新成员已写入原图但尚未显式登记，预检只统计无执行痕迹的待办声明（`unregistered_members`）。原 PM 仍须核对当前原件摘要并显式登记后才能派发。旧成员身份变化、新成员已有领取或执行证据、账本投影不一致时，切换仍会被阻断。
 
@@ -219,15 +221,15 @@ Codex 的 PM 在领取具名角色前，先确认宿主提供该角色，再用�
 
 ### Codex Writer 执行名额
 
-Codex 原 PM 调用 `recover`、`prepare-agent`、`claim` 等入口时，Harness 会复核原签收和最新宿主回合。只读查询不修改占用。Claude Code 目前保留原有恢复流程。原 PM 调用未过滤的 `list_agents` 取得完整观察后再执行恢复。读取 `recover` 的 `execution_recovery` 时，先区分有验证回执的交付、需要原实例续办的异常和未签收的终态，再按返回的动作与必要参数处理。已归还名额的任务仍持有文件和语义锁。正常交付继续核实回执。发生工具错误时，应核对原实例及权限，重新准入后续办。未签收的终态需要影响审查和正式核销。单独的中断事件或列表中未列出实例都不能证明执行已经结束。
+Codex 原 PM 调用 `recover`、`prepare-agent`、`claim` 时，Harness 会复核签收和最新宿主回合。只读查询不修改占用。根据 `execution_recovery` 核验已有交付、重新准入或审查未签收的终态。Claude Code 沿用本端结算流程。
 
 开发、QA 和设计的临时交接副本随领取登记。请求完成验收且全部相关实例有可信终态后，按登记位置和文件身份回收副本，并复查同一 PM 下满足条件的游标。缺少定位、内容变化或状态未知时保留现场。领取原件、任务包、验证证据和回执继续保留。
 
 同端切换构建前，维护入口校验将成为回滚点的当前包。当前包损坏时停止升级，仍可通过 `rollback` 恢复到校验通过的上一包。升级不会替换在办领取固定的来源。
 
-`active` 表示任务仍持有资源，`execution_active` 表示准入时仍计入执行名额。两者都不能证明宿主正在运行。若名额已满，原 PM 先在最新回合结束后调用不带筛选的 `list_agents`，核对原实例及其最终回复。对 `RUNNING`、`delivery_status=read` 且尚待验收的 Writer，按原领取的定位和当前原件 SHA 调用 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)。启动不明、未签收或终态证据过期时保留占用。
+`active` 表示领取仍待结算，`execution_active` 表示准入时仍计入执行名额。两者都不能证明宿主正在运行。已签收且父子原生日志可核实最新回合时，无需为归还名额额外调用 `list_agents`。列表缺席本身不能证明停写，若列表仍显示运行中或身份冲突，保留保护。对 `RUNNING`、`delivery_status=read` 且尚待验收的 Writer，按原领取的定位和当前原件 SHA 调用 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)。启动不明、未签收或终态证据过期时保留占用。
 
-`execution_released` 保持 `active=true`、`execution_active=false`。原 PM 可直接验收已有交付。若六个名额中四个已归还，按最新宿主余量重新查询 `view` 后，最多可派四个无冲突任务。原任务的路径和语义锁继续有效。
+`execution_released` 保持 `active=true`、`execution_active=false`。新回执 `file_protection=false` 表明路径和语义租约已归还。旧回执只归还名额时仍有保护，按 `inspect` 核实。原 PM 可直接核验已有交付。续派前检查文件和依赖是否变化，`resume-execution` 复核最新回合、容量和资源冲突后原子取回名额与写租约。冲突时不得唤醒原实例。
 
 对仍待交付的 Writer，普通修订或续派前先重新准入。若原 PM 直接验收后 Full QA 给出正式 FAIL，先在 `BUILD_VERIFIED` 提交 [`rework_from_qa`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#writer-qa-rework)。返工修订进入 `DECLARED` 后，按原依赖、批准和资源约束让原实例回到 `RUNNING`，再重新准入。
 

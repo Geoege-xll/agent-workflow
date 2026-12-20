@@ -249,7 +249,7 @@ def _worker_source_anchor(source):
 
 
 def _codex_worker(args, source, project_node, reject) -> int:
-    """仅由固定引导调用，校验整个原包后才能加载原池读取器。"""
+    """仅由固定引导调用，校验当前执行包后才能加载原池读取器。"""
     if _AnchoredWorkerImports.namespaces.intersection(sys.modules):
         return reject(command=True)
     try:
@@ -277,7 +277,7 @@ def _codex_worker(args, source, project_node, reject) -> int:
         print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
         return 2
     result["worker_helper"] = (
-        "On this bound instance use the original source_root/plugins/source_pack.py --worker-data "
+        "On this bound instance use the verified reader_source_root/plugins/source_pack.py --worker-data "
         "<exact plugin_data> helper --project <original project> lib/delivery/qa_handoff_cli.py "
         "with the original PM, agent, request and task IDs. Never set host variables."
     )
@@ -499,7 +499,7 @@ def _bound_data(host: str, raw: str, resolver: dict) -> Path:
 
 def _worker_arguments(argv: list[str]) -> list[str]:
     # 子实例不是 PM。新 Shell 仅能将签发时给出的本端目录交给原签收、验证入口。
-    # 不用此参数选择或执行活动运行时，更不能进入任意 helper、PM 操作或手工包模式。
+    # 只允许使用活动读取器，不能进入任意 helper、PM 操作或手工包模式。
     if len(argv) < 7 or argv[2:4] != ["helper", "--project"]:
         raise ValueError("expected bound Worker helper")
     data, project, helper, action = argv[1], argv[4], argv[5], argv[6]
@@ -606,7 +606,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         if argv[:1] == ["--worker-data"]:
-            return _dispatch(_worker_arguments(argv))
+            arguments = _worker_arguments(argv)
+            # 不允许 --worker-data 将 helper 重定向到另一个可执行包。升级后先恢复当前命令。
+            if _resolve_runtime() != ROOT:
+                raise ValueError("Worker helper requires the current reader")
+            return _dispatch(arguments)
         argv = _restore_session(argv)
         current = _resolve_runtime()
         if current != ROOT:
@@ -629,6 +633,26 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(argv: list[str]) -> int:
+    # 在进入业务命令、可能生成新领取前钉住当前物理包。旧入口跨 exec 也会经过这里。
+    # 清理拿不到独占锁时保留该包，切换活动指针本身不受影响。
+    if SESSION_ENTRY == ROOT:
+        return _run_command(argv)
+    import fcntl
+    try:
+        fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if not os.path.samestat(os.fstat(fd), ROOT.stat()):
+                raise ValueError("运行时已切换，请从固定入口重试")
+            return _run_command(argv)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        print("[ERROR] " + str(exc), file=sys.stderr)
+        return 2
+
+
+def _run_command(argv: list[str]) -> int:
     sys.path.insert(0, str(ROOT))
     try:
         if argv and argv[0] in ("prototype-templates", "document-resources"):

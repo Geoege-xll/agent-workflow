@@ -1,15 +1,20 @@
 """在隔离 HOME 内测试固定宿主入口、真实包和原池跨切换续办。"""
 
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from uuid import uuid4
+import zipfile
 
+from plugins import runtime_store
 from tests.harness.dispatch import test_plugin_task_pool as pool
 
 
@@ -88,6 +93,54 @@ class RuntimeRoutingTest(unittest.TestCase):
         receipt = self.cli(host, "source_pack.py", "resource", "product/WORKFLOW.md")
         self.assertEqual(Path(receipt["path"]), selected / host / "product/WORKFLOW.md")
 
+    def confirm_upgrade(self, host, current, previous, *, worker=None):
+        backup = self.root / "rollback.zip"
+        pin = previous.name
+        if not backup.exists():
+            with zipfile.ZipFile(backup, "w") as archive:
+                archive.write(self.second, self.second.name)
+                for row in json.loads(self.second.read_bytes())["artifacts"]:
+                    archive.write(self.second.parent / row["path"], row["path"])
+        args = ("--sha256", current.name, "--backup", backup, "--backup-sha256", pin)
+
+        def preview():
+            return self.cli(host, "runtime_store.py", "preview-cleanup", *args)
+
+        pointer = current.parent / "active.json"
+        before = pointer.read_bytes()
+        if worker is not None:
+            self.assertIsNone(worker.poll())
+            self.assertEqual(preview()["keep"][pin], "in_use")
+            self.assertIsNone(worker.poll())
+            worker.communicate(timeout=30)  # EOF，不提供签收凭据
+            self.assertEqual(2, worker.returncode)
+        plan = preview()
+        self.assertEqual(pointer.read_bytes(), before)
+        self.assertTrue(previous.exists())
+        self.assertEqual(plan["remove"], [pin])
+        unknown = previous / "evidence"
+        unknown.write_text("keep")
+        self.assertEqual(preview()["keep"][pin], "unverified")
+        stale = subprocess.run([sys.executable, "-IB", self.fixed[host] / "plugins/runtime_store.py",
+                                "verify-upgrade", *args, "--expect-revision", plan["revision"]],
+                               env=self.fixture.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertIn("预览已失效", stale.stderr)
+        self.assertEqual(unknown.read_text(), "keep")
+        unknown.unlink()
+        fd = os.open(previous / host, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            self.assertEqual(preview()["keep"][pin], "in_use")
+        finally:
+            os.close(fd)
+        plan = preview()
+        result = self.cli(host, "runtime_store.py", "verify-upgrade", *args, "--expect-revision", plan["revision"])
+        self.assertEqual(result["status"], "verified")
+        self.assertFalse(previous.exists())
+        self.assertIsNone(json.loads(pointer.read_bytes())["previous"])
+        self.resource(host, current)
+
     def test_switch_and_rollback_with_original_claims(self):
         fixture = self.fixture
         # Claude 已签发但还没签收。Codex 仅完成领取，绑定仍须验证原准备和真实格式的日志。
@@ -114,19 +167,32 @@ class RuntimeRoutingTest(unittest.TestCase):
             self.assertEqual(role.read_bytes(), (current / "codex/native-agent-templates/codex" / role.name).read_bytes())
 
         credential = bound["delivery_credential"]
-        original = self.fixed["claude"] / "roles/xy-backend.md"
-        body = original.read_bytes()
+        # 模拟官方入口整体替换，旧物理路径不再可读。私有来源证明损坏时仍不得取包。
+        originals = dict(self.fixed)
+        for host, entry in originals.items():
+            entry.rename(entry.with_suffix(".removed"))
+            self.fixed[host] = self.root / ("new-" + host)
+            self.fixed[host].mkdir()
+            row, = [item for item in json.loads(self.second.read_bytes())["artifacts"] if item["host"] == host]
+            pool.builder.unpack_archive(self.second.parent / row["path"], self.fixed[host])
+            fixture.plugins[host] = self.fixed[host]
+        pointer = first_claude.parent / "active.json"
+        saved = pointer.read_bytes()
+        state = json.loads(saved)
+        proof, = [value["proof"] for key, value in state["entries"].items() if key.startswith("origin:")]
+        proof["version"] = "9.9.9"
+        pointer.write_text(json.dumps(state))
         before = pool.digest(claude)
-        original.write_bytes(body + b"changed")
         refused = fixture.invoke("claude", pool.POOL, "task-read", "--root", fixture.project,
                                  "--pm-id", fixture.pm_ids["claude"], "--agent-id", bound["agent_ref"]["agent_id"],
                                  "--request-id", "issued", "--task-id", bound["target"]["task_id"],
                                  credential=credential, code=2)
         self.assertEqual(refused["status"], "blocked")
         self.assertEqual(pool.digest(claude), before)
-        original.write_bytes(body)
+        pointer.write_bytes(saved)
         received = fixture.writer_call(bound, credential, "task-read")
-        self.assertEqual(received["source_root"], str(self.fixed["claude"]))
+        self.assertEqual(received["source_root"], str(originals["claude"]))
+        self.assertEqual(received["reader_source_root"], str(first_claude / "claude"))
         fixture.verify_writer(bound, credential, received)
 
         # 原生日志夹具仅重定向账户目录，按实际生效包执行 host-event。
@@ -136,7 +202,8 @@ class RuntimeRoutingTest(unittest.TestCase):
         created = fixture.creation("codex", claim, "xy-backend")
         self.assertEqual(created["delivery_status"], "issued")
         accepted = fixture.writer_call(created, None, "task-read")
-        self.assertEqual(accepted["source_root"], str(self.fixed["codex"]))
+        self.assertEqual(accepted["source_root"], str(originals["codex"]))
+        self.assertEqual(accepted["reader_source_root"], str(current / "codex"))
         proof, message = fixture.verify_writer(created, None, accepted)
         fixture.publish_writer(created, proof, message)
 
@@ -156,22 +223,30 @@ class RuntimeRoutingTest(unittest.TestCase):
         self.cli("codex", "runtime_store.py", "rollback")
         self.resource("codex", first_codex)
         self.resource("claude", updated_claude)
-        self.cli("claude", "runtime_store.py", "rollback")
+        self.confirm_upgrade("codex", first_codex, current)
+        # 真实旧 Worker 入口直接从活动根启动，进入项目目录后在领取锁前等待读取 stdin。
+        # 此时可切换生效根，但旧命令仍需要旧目录。退出后同一目录才应进入清理计划。
+        command = [sys.executable, "-IB", updated_claude / "claude/plugins/source_pack.py",
+                   "--worker-data", fixture.data_root("claude"), "helper", "--project", fixture.project,
+                   pool.POOL, "task-read", "--root", fixture.project, "--pm-id", fixture.pm_ids["claude"],
+                   "--agent-id", str(uuid4()), "--request-id", "stepwise", "--task-id", held["target"]["task_id"]]
+        with subprocess.Popen(command, cwd=fixture.workspace, env=fixture.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+            deadline = time.monotonic() + 30
+            while runtime_store._working_directories().get(worker.pid) != fixture.project:
+                self.assertIsNone(worker.poll(), "worker exited before reading stdin")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.1)
+            self.cli("claude", "runtime_store.py", "rollback")
+            self.confirm_upgrade("claude", first_claude, updated_claude, worker=worker)
         self.resource("claude", first_claude)
         self.resource("codex", first_codex)
         self.assertFalse((fixture.workspace / ".xy-workflow/runtime").exists())
-        role = updated_claude / "claude/roles/xy-backend.md"
-        body = role.read_bytes()
-        role.write_bytes(body + b"changed")
-        fields = ("--root", fixture.project, "--pm-id", fixture.pm_ids["claude"],
-                  "--claim-sha256", held["previous_sha256"], "--record", pending,
-                  "--request-id", "stepwise", "--task-id", held["target"]["task_id"])
-        # 未提交原生日志的 creation 查询以状态字段报告阻断，查询本身仍正常返回。
-        denied = fixture.invoke("claude", pool.POOL, "host-event", "creation", *fields)
-        self.assertEqual(denied["status"], "blocked")
         self.assertEqual(before, pool.digest(pending))
         self.assertTrue(fixture.locate("claude", "stepwise")["active"])
-        role.write_bytes(body)
+        self.assertEqual("compatible", self.cli(
+            "claude", "runtime_store.py", "preflight", "--manifest", self.first,
+            "--sha256", first_claude.name)["status"])
         fixture.plugins["claude"] = first_claude / "claude"
         resumed = fixture.creation("claude", held, "xy-backend")
         fixture.plugins["claude"] = self.fixed["claude"]

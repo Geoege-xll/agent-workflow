@@ -9,7 +9,8 @@ for missing rules, failures or maintenance. Keep the same verified package.
 
 For multiple named requests or tasks, follow [project recovery](../../shared/skills/xy-workflow/references/runtime-records.md#project-recovery).
 Preview one `--targets` selection, show its full scope and apply once after the next matching
-native confirmation. Never split previews or substitute `--all-project`. Recheck only unresolved work.
+native confirmation. Never split previews or substitute `--all-project`. For `verify_isolation`, inspect and recheck
+only the protected tasks with the original owner, request and task selectors.
 
 On `provide_exact_batch_scope`, prioritize [ordinary Full batches](../../shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches).
 Check all `batch_candidates`. Dispatch each eligible disjoint `qa.target` to a distinct Reviewer

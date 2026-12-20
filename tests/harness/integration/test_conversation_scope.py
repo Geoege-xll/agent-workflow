@@ -50,6 +50,38 @@ def lifecycle_original(request, owned_path):
     return source
 
 
+class ContinuousIntakeTest(unittest.TestCase):
+    def test_hundred_additions_preserve_review_and_project_boundary(self):
+        from lib.harness.dispatch import task_pool
+        from lib.harness.task_graph import cli
+        from tests.harness.dispatch.test_batch_review import BatchReviewTest
+
+        review = BatchReviewTest()
+        self.addCleanup(review.doCleanups)
+        review.setUp()
+        review.start(second=False)
+        fixture = review.f
+        neighbor = fixture.root.parent / "neighbor"
+        neighbor.mkdir()
+        (neighbor / "project.yaml").write_text(ADAPTER)
+
+        # 在一个已签收的批次旁逐次扩员并重新登记；不将一百名成员合并成一次更新。
+        additions = [f"feature-{number:03}" for number in range(100)]
+        for key in additions:
+            review.append(key)
+        current = fixture.load()
+        self.assertEqual(review.pack, cli.export_current_task_pack(
+            current, review.qa["task_id"], root=fixture.root, record_path=fixture.original))
+        self.assertCountEqual(additions, review.checkpoint()["pending_writer_ids"])
+        self.assertFalse(task_pool.resume_view(neighbor, fixture.pm)["in_flight"])
+        result = review.settle(review.review("original-batch"))
+        self.assertEqual(("settled", "batch"), (result["status"], result["stage"]))
+        checkpoint = review.checkpoint()
+        self.assertCountEqual(additions, checkpoint["pending_writer_ids"])
+        self.assertEqual(["passed"], [row["status"] for row in checkpoint["batch_reviews"]])
+        self.assertFalse(cli._execute("qa-ready", fixture.load(), root=fixture.root)["qa_ready"])
+
+
 class ConversationScopeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

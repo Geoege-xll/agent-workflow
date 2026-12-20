@@ -140,18 +140,22 @@ class ProjectRecoveryTest(unittest.TestCase):
         self.assertTrue(resource_ledger.inspect(self.f.root)["leases"])
         self.assertEqual(self.case.initial, self.f.sha)
 
-    def test_verified_turn_only_automatically_releases_execution(self):
+    def test_verified_turn_returns_resources_without_revoking_task(self):
         self.case.read()
         self.fixture.finish_together([self.case])
         result = self.command()
         self.assertTrue(result["automatic"], result)
         self.assertEqual("terminal", result["records"][0]["tasks"][0]["reason"])
         self.assertEqual("released", resource_ledger.inspect(self.f.root)["executions"][0]["slot"])
-        self.assertTrue(resource_ledger.inspect(self.f.root)["leases"])
+        self.assertFalse(resource_ledger.inspect(self.f.root)["leases"])
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.owner):
+            view = self.case.invoke(["inspect-recovery", "--root", str(self.f.root), "--pm-id", self.pm, "--discover"])
+        writer = next(t for t in view["records"][0]["tasks"] if t["task_id"] == "api")
+        self.assertFalse(writer["file_protection"] or writer["management_revoked"])
         self.message(result["user_message"])
         self.case.followup()
         self.command("--confirm-sha256", result["confirm_sha256"], error=True)
-        self.assertTrue(resource_ledger.inspect(self.f.root)["leases"])
+        self.assertEqual("RUNNING", self.f.writer()["state"])
 
     def test_claude_old_session_locator_cannot_authorize_recovery(self):
         from lib.harness.dispatch import host_events, pool_cli, project_recovery
@@ -194,6 +198,22 @@ class ProjectRecoveryTest(unittest.TestCase):
         self.path.write_text(self.path.read_text().replace(str(self.f.root), str(self.f.root.parent)))
         self.command(error=True)
         self.assertEqual(self.case.initial, self.f.sha)
+
+    def test_discovery_checks_each_segment_identity_without_requiring_a_user_event(self):
+        args = ["inspect-recovery", "--root", str(self.f.root), "--pm-id", self.pm, "--discover"]
+        meta = dict(id=self.owner, cwd=str(self.f.root))
+        self.path.write_text(json.dumps(dict(type="session_meta", payload=meta)) + "\n")
+        resumed = self.path.with_name(self.path.stem + f"_{uuid4()}.jsonl")
+        before = resource_ledger.inspect(self.f.root)
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.owner):
+            for change in (dict(id=str(uuid4())), dict(cwd=str(self.f.root.parent)), dict(source={"subagent": {}})):
+                resumed.write_text(json.dumps(dict(type="session_meta", payload=meta | change)) + "\n")
+                self.case.invoke(args, error=True)
+                self.command(error=True)
+            resumed.write_bytes(self.path.read_bytes())
+            self.assertEqual("observed", self.case.invoke(args)["status"])
+            self.assertIn("native user confirmation", self.command(error=True)["error"])
+        self.assertEqual(before, resource_ledger.inspect(self.f.root))
 
     def test_unissued_interruption_and_automatic_release(self):
         from lib.harness.dispatch import host_events
@@ -297,6 +317,31 @@ class ProjectRecoveryTest(unittest.TestCase):
         result = self.case.invoke([*args, "--apply"])
         self.assertEqual("continued", result["status"], result)
 
+    def assert_blocked_lease(self, row, before, reason):
+        lease, = [r for r in before["leases"] if r["task"] == "api"]
+        self.assertEqual(["api"], row["protected"])
+        task, = row["tasks"]
+        self.assertEqual(("api", True, reason, len(lease["paths"]), len(lease["locks"])),
+                         (task["task_id"], task["file_protection"], task["reason"], task["paths"], task["locks"]))
+
+    def test_busy_release_reports_only_selected_lease(self):
+        from lib.harness.dispatch import pool_index
+
+        scope = self.siblings()
+        for name in ("api", "second"):
+            self.fixture.prepare(scope(name), slots.capacity())
+        before = resource_ledger.inspect(self.f.root, "siblings")
+        self.assertEqual(2, len(before["leases"]))
+        flags = ("--mode", "release", "--request-id", "siblings", "--task-id", "api")
+        with patch.object(pool_index, "_locked_slot", side_effect=pool_index.PMIndexBusy):
+            preview = self.command(*flags)
+            self.message(preview["user_message"])
+            result = self.command(*flags, "--apply")
+        self.assertEqual("blocked", result["status"])
+        for row in (preview["records"][0], result["retained"][0]):
+            self.assert_blocked_lease(row, before, "pm_busy")
+        self.assertEqual(before, resource_ledger.inspect(self.f.root, "siblings"))
+
     def test_task_scope_excludes_declared_siblings_and_readmits_beside_new_writer(self):
         scope = self.siblings()
         self.fixture.prepare(scope("api"), slots.capacity())
@@ -307,6 +352,8 @@ class ProjectRecoveryTest(unittest.TestCase):
         self.message(preview["user_message"])
         result = self.command("--mode", "release-continue", *target, "--apply")
         self.assertEqual("blocked", result["status"], result)
+        for row in (preview["records"][0], result["retained"][0]):
+            self.assert_blocked_lease(row, before, "request_transfer_requires_full_scope")
         self.assertEqual(before, resource_ledger.inspect(self.f.root, "siblings"))
         self.message("只释放 api")
         self.message(self.command("--mode", "release", *target)["user_message"])
@@ -429,7 +476,8 @@ class ProjectRecoveryTest(unittest.TestCase):
         # 与旧实例签收/重取同一把锁。抢锁失败不能把未知状态解释为已停止。
         with task_pool._index(self.f.root, self.f.pm, create=False, shared=True):
             self.command(*args, error=True)
-            self.assertTrue(resource_ledger.inspect(self.f.root)["leases"])
+            self.assertEqual("RUNNING", self.f.writer()["state"])
+            self.assertEqual("released", resource_ledger.inspect(self.f.root)["executions"][0]["slot"])
         result = self.command(*args)
         self.assertEqual("terminal", result["records"][0]["tasks"][0]["reason"])
         self.assertFalse(resource_ledger.inspect(self.f.root)["leases"])
@@ -717,6 +765,125 @@ class ProjectRecoveryTest(unittest.TestCase):
         result = self.command(*flags, "--apply")
         self.assertEqual("released", result["status"], result)
         self.assertFalse(resource_ledger.inspect(self.f.root)["leases"])
+
+    def mixed_writers(self, *, failed=True):
+        # 用真实签发、签收和失败结算建立历史，再按同一请求追加两项；仅原生日志是夹具。
+        _, run = self.fixture.verified_turn()
+        with (patch.object(task_delivery, "packaged_host", return_value=None),
+              patch.object(slots.pool_cli, "packaged_host", return_value=None)):
+            if failed:
+                self.assertEqual("FAILED", self.fixture.failed_review(run)["state"])
+            from tests.harness.dispatch.test_batch_review import BatchReviewTest
+
+            f = self.f
+            BatchReviewTest.append(self, "two")
+            self.base, self.runs = slots.head(f.root), {}
+            f.standards = None
+            scratch = slots.project_scratch_name(f.root)
+            with (slots.chdir(f.root), patch("lib.hosts.factory.packaged_host", return_value=None),
+                  patch("lib.hosts.handoff.project_scratch_name", return_value=scratch),
+                  patch("lib.harness.dispatch.pool_records.project_scratch_name", return_value=scratch)):
+                result = BatchReviewTest.second_writer(self, defer_scope=True)
+            self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
+        writers = []
+        for name, size in (("piece", 13), ("payroll", 6)):
+            task = slots.test_writer_qa_handoff.writer_graph(f.root)[0]["tasks"][0]
+            task.update(id=name, agent_alias="root-backend-" + name, semantic_locks=[],
+                        owned_paths=[f"src/{name}-{n}" for n in range(size)])
+            for doc in task["controlled_document_access"]["documents"]:
+                doc["applies_to"] = task["owned_paths"]
+            writers.append(task)
+        f.update({"replan": {"request_id": f.request, "source": "approved addition", "add_writers": writers}})
+        task_pool.register(f.root, f.pm, str(f.original), f.sha, None)
+        cases = []
+        self.fixture.launch["native_arguments"]["model"] = "independent"
+        for task in writers:
+            name = task["id"]
+            target = [*self.fixture.pool, "--record", str(f.original), "--expect-sha256", f.sha,
+                      "--request-id", f.request, "--task-id", name]
+            with patch.object(self.fixture, "pending", return_value=target):
+                case = self.fixture.bind_sibling(f.request)
+            with patch.dict(os.environ, CODEX_THREAD_ID=case.startup["thread_id"]):
+                result = task_delivery.read_task(f.root, f.pm, case.agent, f.request, name, None,
+                                                 installed="codex", role="xy-backend", delivery_sha256=case.delivery)
+                self.assertEqual("verified", result["status"])
+            cases.append(case)
+        return cases
+
+    def test_mixed_history_recheck_by_lease_and_new_generation(self):
+        from lib.harness.task_graph import records
+
+        piece, payroll = self.mixed_writers()
+        f = self.f
+        before = f.original.read_bytes()
+        flags = ("--mode", "release-continue", "--request-id", f.request)
+        self.message(self.command(*flags)["user_message"])
+        result = self.command(*flags, "--apply")
+        self.assertEqual("partial", result["status"], result)
+        self.assertEqual(["payroll", "piece"], result["retained"][0]["protected"])
+        self.assertCountEqual(["BUILD_VERIFIED", "BUILD_VERIFIED", "FAILED"],
+                              [t["state"] for t in result["retained"][0]["history"]])
+        self.assertFalse(resource_ledger.inspect(f.root)["executions"])
+        self.fixture.finish_together([payroll])
+        self.case.parent.unlink()
+        scope = ["--request-id", f.request, "--owner-sha256", records.digest(f.pm.encode()), "--task-id"]
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.owner):
+            view = ["inspect-recovery", "--root", str(f.root), "--pm-id", self.pm, *scope]
+            eligible = self.case.invoke([*view, "payroll"])
+            blocked = self.case.invoke([*view, "piece"])
+        self.assertEqual("eligible", eligible["status"], eligible)
+        self.assertEqual(6, eligible["records"][0]["tasks"][0]["paths"])
+        self.assertEqual(13, blocked["retained"][0]["paths"])
+        self.assertIn("detail", blocked["retained"][0])
+        self.assertNotIn(str(f.root), json.dumps(blocked))
+        self.assertEqual(2, len(resource_ledger.inspect(f.root)["leases"]))
+        terminal = payroll.child.read_bytes()
+        payroll.child.unlink()
+        check = ["--mode", "recheck", *scope]
+        self.assertEqual("child_rollout_missing", self.command(*check, "payroll")["retained"][0]["detail"])
+        payroll.child.write_bytes(terminal)
+        self.assertEqual("cleaned", self.command(*check, "payroll")["status"])
+        self.assertEqual("blocked", self.command(*check, "payroll")["status"])
+        self.assertEqual(["piece"], [r["task"] for r in resource_ledger.inspect(f.root)["leases"]])
+        self.fixture.finish_together([piece])
+        self.case.parent.unlink()
+        self.assertEqual("cleaned", self.command(*check, "piece")["status"])
+        self.assertFalse(resource_ledger.inspect(f.root)["leases"])
+        self.assertEqual(before, f.original.read_bytes())
+        source = slots.test_writer_qa_handoff.writer_graph(f.root)[0]
+        original = f.root / "next.json"
+        original.write_text(json.dumps(source))
+        with patch.dict(os.environ, CODEX_THREAD_ID=self.owner):
+            self.case.invoke(["register", "--root", str(f.root), "--pm-id", self.pm, "--record", str(original)])
+        self.assertEqual(before, f.original.read_bytes())
+
+    def test_mixed_history_initial_release_keeps_only_unknown_writer(self):
+        piece, payroll = self.mixed_writers(failed=False)
+        self.fixture.finish_together([payroll])
+        before = self.f.original.read_bytes()
+        flags = ("--mode", "release", "--request-id", self.f.request)
+        preview = self.command(*flags)
+        self.assertEqual(["piece"], preview["records"][0]["protected"], preview)
+        self.assertIn(dict(task_id="qa", state="DECLARED"), preview["records"][0]["history"])
+        self.message(preview["user_message"])
+        result = self.command(*flags, "--apply")
+        self.assertFalse(result["qa_accepted"])
+        self.assertEqual(["piece"], [r["task"] for r in resource_ledger.inspect(self.f.root)["leases"]])
+        self.assertEqual(before, self.f.original.read_bytes())
+        start = len(piece.parents)
+        piece.followup()
+        for row in piece.parents[start:]:
+            if item := row["payload"].get("item"):
+                item.update(agent_path=piece.agent, agent_thread_id=piece.startup["thread_id"])
+        piece.write(piece.parent, piece.parents)
+        self.message("复查")
+        preview = self.command(*flags)
+        task, = preview["records"][0]["tasks"]
+        self.assertEqual(("piece", 13, "terminal"), (task["task_id"], task["paths"], task["reason"]))
+        self.message(preview["user_message"])
+        piece.child.unlink()
+        self.command(*flags, "--apply", error=True)
+        self.assertTrue(resource_ledger.inspect(self.f.root)["leases"])
 
     def test_release_failed_qa_is_history_not_current_acceptance(self):
         _, run = self.fixture.verified_turn()

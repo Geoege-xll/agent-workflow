@@ -1,10 +1,10 @@
-# xy-workflow 0.3.32
+# xy-workflow 0.4.0
 
-本包为 `xy-workflow 0.3.32`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.0`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-在 Codex 和 Claude Code 的普通 Full 请求中，PM 按功能分批，先为容量内已完成自查、依赖就绪且互不冲突的各批派齐独立 QA，再等待结果。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅自动归还已签收且最新回合确证完成的执行名额。原绑定和文件保护继续有效。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
+在 Codex 和 Claude Code 的普通 Full 请求中，PM 按功能分批，先为容量内已完成自查、依赖就绪且互不冲突的各批派齐独立 QA，再等待结果。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅在核实签收和当前回合完成后自动归还执行名额与写租约。续派原实例须重新准入。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
 
 Codex 和 Claude Code 支持一次选择多个请求或任务。PM 用 `--targets` 合并[释放预览](platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)，展示影响后由用户一次确认。部分完成时只核对未解决项，保留停写证据不足的文件保护。
 
@@ -62,7 +62,7 @@ Specialist，新 API／迁移才读 What's New；本机资源不随插件复制�
 
 独立配置核心位于 `native_config/`，由自身构建器交付，插件不导入服务、不包含网页、独立 ZIP 或模型 MCP。首次组件准备需要明确确认并校验真实发行包；维护失败不阻断普通工作流。插件缓存角色只读，原生文件与调用偏好分开管理。
 
-Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用私有池中原始领取绑定的确切包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。已绑定任务继续使用自己的原始来源和 native ID。
+Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用本端生效包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。迁离前先核验原物理包，迁离后由生效包执行，仍逐项核验原领取、来源证明和 native ID。旧命令全部退出且进程占用核查通过后才可清理旧运行时。
 
 `xy-config doctor` 报告实际来源和逐角色诊断。只认可当前模板，已存在的模型、推理、自定义额外字段和项目定义受保护。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
 
@@ -115,7 +115,7 @@ Codex 包只生成 `.codex-plugin/plugin.json`。客户端官方 Hook 审阅和�
 
 宿主入口、发现、安装、真实模型响应与完整工作流收口按各自证据分层判定。历史运行范围、失败及安装记录见[原生验收记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/archive/plugin-v3-native-acceptance.md)、[远程安装记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/archive/plugin-remote-install.md)及[发行主题](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md)。每个新包从 `runtime_verified:false` 开始，不能因构建、静态验证或安装回执宣称完整原生运行通过。
 
-运行时切换保留历史实体。宿主自行替换或回收插件缓存时，仍须保护在用的原始物理包，先收尾或交接。组件发行、插件 Git 分发与官方公开目录分别判定；本机安装不代表全局替换所有用户或业务项目。
+运行时切换保留历史实体。业务复验通过、已核对独立回退包并确认清理范围后，用[升级核验](INSTALL.md#用户级运行时)清理无进程占用且已核验的本端旧实体。首次切换须在宿主替换旧缓存前用新版工具激活，持久化在办来源证明。组件发行、插件 Git 分发与官方公开目录分别判定；本机安装不代表全局替换所有用户或业务项目。
 
 ## 已采用的官方格式依据
 

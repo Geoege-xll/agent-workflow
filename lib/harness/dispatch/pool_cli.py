@@ -406,6 +406,9 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     finish.add_argument("--verification-exit-code", required=True, type=int)
     writer_qa = sub.add_parser("writer-to-qa", parents=[common], help="核对原生 Writer 交付并推进当前 QA 就绪")
     _result_args(writer_qa, WRITER_EVIDENCE, capacity=True)
+    history = writer_qa.add_mutually_exclusive_group()
+    history.add_argument("--preview-history", action="store_true", help="预览本次完整历史差异，每次只预览一位 Writer")
+    history.add_argument("--apply-history", action="store_true", help="原生用户确认后复核原预览，仍需独立 QA")
     settle_qa = sub.add_parser("settle-qa-result", parents=[common], help="Publish the current native Review result")
     _result_args(settle_qa, ("task-pack", "handoff"))
     _settlement_args(sub.add_parser(
@@ -590,6 +593,7 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
 
             result = advance(root, args.pm_id, _target(args), args.expect_sha256,
                              **_result_evidence(args, WRITER_EVIDENCE), capacity=_capacity(args),
+                             preview_history=args.preview_history, apply_history=args.apply_history,
                              installed=packaged_host())
         elif args.command == "settle-result":
             from lib.harness.settlement.result_entry import settle, reviewed_arguments

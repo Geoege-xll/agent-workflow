@@ -36,7 +36,7 @@ def add_arguments(parser):
     parser.add_argument("--confirm-sha256", help="核对预览后传回 confirm_sha256，提交前再次验真")
 
 
-def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=False):
+def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=False, completed=None, peers=None):
     thread = startup["thread_id"]
     if str(path) != startup["source"]:
         raise TaskGraphError("undelivered review requires the original bound child rollout")
@@ -50,10 +50,12 @@ def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=F
     # 工具退出码（包括 127）或一条孤立的完成消息解释为最后一次交接已结束。
     turn = None
     seen = set()
+    messages = set()
     received = answered = False
+    deliveries = 0
 
     def project(number, row):
-        nonlocal turn, received, answered
+        nonlocal turn, received, answered, deliveries
         if number and row.get("type") == "session_meta":
             raise TaskGraphError("unexpected second Codex child identity")
         item = row.get("payload")
@@ -75,21 +77,42 @@ def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=F
             elif kind == "task_complete":
                 if not turn or item.get("turn_id") != turn or not received or not answered:
                     raise TaskGraphError("Codex completion lacks its corresponding delivery turn")
+                if completed is not None and isinstance(item.get("last_agent_message"), str):
+                    completed.add(records.digest(item["last_agent_message"].encode()))
                 turn = None
                 return ("completed", item["turn_id"])
         elif row.get("type") == "response_item":
             if kind == "agent_message":
                 if not turn or answered:
                     raise TaskGraphError("Codex child received a later or unpaired message")
-                mode = host_events._codex_delivery(item, agent, followup=len(seen) > 1)
+                try:
+                    mode = host_events._codex_delivery(item, agent, followup=len(seen) > 1,
+                                                       allow_peer=peers is not None and len(seen) > 1)
+                except TaskGraphError as exc:
+                    raise TerminalEvidenceError("message_route_mismatch", "invalid native Codex delivery") from exc
                 metadata = item.get("internal_chat_message_metadata_passthrough", {})
                 if not isinstance(metadata, dict) or metadata.get("turn_id", turn) != turn:
                     raise TerminalEvidenceError("message_turn_mismatch", "Codex message belongs to a different turn")
-                # 空闲期间排队的 MESSAGE 可先于唤醒实例的 NEW_TASK 到达。消息本身
-                # 不授予续派，仍须在最终答复前收到唯一 NEW_TASK，并逐项核对父端顺序。
+                deliveries += 1
+                if deliveries > 1024:
+                    raise TerminalEvidenceError("message_limit", "Codex deliveries exceed observation limit")
+                identifier = item.get("id")
+                if identifier is not None:
+                    if not isinstance(identifier, str) or not identifier or identifier in messages:
+                        reason = "duplicate_new_task" if mode == "delivery" else "duplicate_message"
+                        raise TerminalEvidenceError(reason, "require distinct native Codex deliveries")
+                    messages.add(identifier)
+                # 同级通知只在已绑定子线程的有效续派轮内核对。保留来源供原父段核实，
+                # 不占用父端调用、不唤醒实例，也不能替代本轮至少一次正式续派。
+                if mode == "peer":
+                    if metadata.get("turn_id") != turn:
+                        raise TerminalEvidenceError("message_turn_mismatch", "peer message requires its native turn")
+                    peers.setdefault(turn, set()).add(item["author"])
+                    return None
                 if mode == "delivery":
-                    if received:
-                        raise TerminalEvidenceError("duplicate_new_task", "each Codex followup requires one original NEW_TASK delivery")
+                    # 无父段时无法对多次续派逐项举证。首轮和孤儿分支仍严格限制一次。
+                    if received and (len(seen) == 1 or recovery):
+                        raise TerminalEvidenceError("duplicate_new_task", "missing independent parent dispatch proof")
                     received = True
                 elif len(seen) == 1 and not received:
                     raise TaskGraphError("Codex startup requires its original NEW_TASK delivery")
@@ -114,7 +137,7 @@ def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=F
     return final, {**proof, "source_sha256": digest, "thread_id": thread}, events
 
 
-def _inventory(output, agent, thread, final):
+def _inventory(output, agent, thread, final, *, completed=None):
     result = records.decode(output.encode()) if isinstance(output, str) else None
     rows = result.get("agents") if isinstance(result, dict) else None
     if (not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("agent_name"), str)
@@ -122,21 +145,31 @@ def _inventory(output, agent, thread, final):
             or sum(row["agent_name"] == "/root" for row in rows) != 1):
         raise TaskGraphError("terminal review requires the original PM's full list_agents result")
     selected = [row for row in rows if row["agent_name"] == agent or row.get("agent_thread_id") == thread]
+    # 已签收且父子终态完整时，列表缺席不推翻完成事件。仍在运行、身份冲突或
+    # 无法识别的状态均不能忽略。未签收的撤回仍须逐字核对完整列表和答复。
+    if completed is not None and not selected:
+        return
     if (len(selected) != 1 or selected[0]["agent_name"] != agent or selected[0].get("agent_thread_id", thread) != thread
-            or selected[0].get("agent_status") != {"completed": final}):
+            or not isinstance(status := selected[0].get("agent_status"), dict)
+            or set(status) != {"completed"} or not isinstance(status["completed"], str)
+            or status["completed"] != final and (completed is None or records.digest(status["completed"].encode()) not in completed)):
         raise TerminalEvidenceError("inventory_mismatch", "list_agents must confirm the exact child's latest completed answer")
 
 
-def _terminal(parents, owner, agent, creation, final, events):
+def _terminal(parents, owner, agent, creation, final, events, *, completed=None, peers):
     """只保留原生事件的摘要。PM 的其它工具、兄弟任务与新增日志不属于确认内容。"""
     thread, spawn = creation["startup"]["thread_id"], creation["call_id"]
     short = agent.rsplit("/", 1)[-1]
     completions = {"subagent-completed-" + turn for (kind, turn), _ in events if kind == "completed"}
+    # 复用同一次原父日志投影，仅关注收件线程实际收到的同级作者。
+    authors = set().union(*peers.values())
+    siblings = {}
     contacts = {}
     finished = set()
     seen = set()
     started = False
     position = queued = 0
+    require_inventory = completed is None
     inventory = None
 
     def project(number, row):
@@ -149,6 +182,15 @@ def _terminal(parents, owner, agent, creation, final, events):
             if not isinstance(activity, dict) or activity.get("type") != "SubAgentActivity":
                 return None
             key = activity.get("id")
+            author = activity.get("agent_path")
+            if activity.get("kind") == "started" and isinstance(author, str) and author in authors:
+                sibling = activity.get("agent_thread_id")
+                if (item.get("thread_id") != owner or not isinstance(sibling, str)
+                        or not host_events.SESSION_UUID.fullmatch(sibling) or sibling in (thread, owner)
+                        or author in siblings or sibling in siblings.values()
+                        or not isinstance(key, str) or not host_events.CALL_ID.fullmatch(key)):
+                    raise TerminalEvidenceError("peer_source_mismatch", "ambiguous Codex peer start")
+                siblings[author] = sibling
             seen.add(key)
             if (activity.get("agent_path") != agent and activity.get("agent_thread_id") != thread
                     and key != spawn and key not in contacts and key not in finished and key not in completions):
@@ -162,6 +204,8 @@ def _terminal(parents, owner, agent, creation, final, events):
             if kind == "completed" and started and position < len(events) and not contacts:
                 (method, turn), _ = events[position]
                 if method == kind and key == "subagent-completed-" + turn:
+                    if turn in peers and not peers[turn].issubset(siblings):
+                        raise TerminalEvidenceError("peer_source_mismatch", "missing Codex sibling start before completion")
                     position += 1 + queued
                     queued = 0
                     return (kind, turn)
@@ -183,8 +227,8 @@ def _terminal(parents, owner, agent, creation, final, events):
                 raise TaskGraphError("ambiguous Codex contact result")
             method = contacts.pop(key)
             if method == "list_agents":
-                _inventory(item.get("output"), agent, thread, final)
-                if inventory is None:
+                _inventory(item.get("output"), agent, thread, final, completed=completed)
+                if require_inventory and inventory is None:
                     inventory = key
                     return ("inventory_result", key)
                 return None
@@ -217,15 +261,15 @@ def _terminal(parents, owner, agent, creation, final, events):
         elif method != "list_agents" or args or position != len(events):
             return None
         if not isinstance(key, str) or not host_events.CALL_ID.fullmatch(key) or duplicate:
-            raise TaskGraphError("Codex contact lacks a unique native call ID")
+            raise TerminalEvidenceError("duplicate_contact", "Codex contact lacks a unique native call ID")
         contacts[key] = method
-        if method != "list_agents" or inventory is None:
+        if method != "list_agents" or require_inventory and inventory is None:
             return (method, key)
         return None
 
     observed = [[str(path), kind, key, sha] for path in parents.paths
                 for (kind, key), sha in parents.events(path, project, limit=4096)]
-    if position != len(events) or contacts or not inventory:
+    if position != len(events) or contacts or require_inventory and not inventory:
         raise TerminalEvidenceError("incomplete_terminal_evidence", "verify every Codex followup and run list_agents after the latest completion")
     return {"inventory_call_id": inventory, "parent_events": observed,
             "child_events_sha256": [sha for _, sha in events]}
@@ -248,7 +292,7 @@ def _unread(root, pm_id, index, data, claim, task, ref):
             source.get("preparation", {}).get("launch", {}).get("native_arguments"))
 
 
-def _observe(root, owner, args, index, claim, snap, task, delivery, launch, *, parents=None):
+def _observe(root, owner, args, index, claim, snap, task, delivery, launch, *, parents=None, require_inventory=True):
     marker = host_events._dispatch_marker(root, args.pm_id, claim, task)
     fields = host_events._codex_launch_fields(task["agent_alias"], marker, launch)
     workspace = Path(snap.descriptor["execution_roots"][task["id"]])
@@ -269,9 +313,11 @@ def _observe(root, owner, args, index, claim, snap, task, delivery, launch, *, p
             if refused or agent != args.agent_id or creation["startup"]["thread_id"] != delivery["thread_id"]:
                 raise TaskGraphError("Codex creation does not match the original bound delivery")
             parents.binding(creation)
+            completed = None if require_inventory else set()
+            peers = {}
             final, child, events = _child(args.codex_rollout, owner, agent, workspace, creation["startup"],
-                                           fields["startup_acknowledgment"])
-            terminal = _terminal(parents, owner, agent, creation, final, events)
+                                           fields["startup_acknowledgment"], completed=completed, peers=peers)
+            terminal = _terminal(parents, owner, agent, creation, final, events, completed=completed, peers=peers)
             parents.check_complete(host_events._codex_parent_rollouts(owner, path))
             # 标记仅供恢复时选择核验成果或续办，不改变既有证明摘要，也不代表验收通过。
             proof = {"creation": creation, "child": child, "terminal": terminal}

@@ -263,14 +263,22 @@ def _record_startup_final(row, finals):
     finals[source] = identifier
 
 
-def _codex_delivery(item, path, *, followup=False):
-    suffix = f"\nTask name: {path}\nSender: /root\nPayload:\n"
+def _codex_delivery(item, path, *, followup=False, allow_peer=False):
+    # 仅停写复查可识别同级通知。这里只校验接收端路由，发送方须另行取证，
+    # 不允许同级 NEW_TASK、发给自己或将普通消息当作 PM 续派。
+    author = item.get("author")
+    peer = author != "/root"
+    if peer:
+        validate_reference({"host": "codex", "agent_id": author})
+        if not (followup and allow_peer and author != path and re.fullmatch(r"/root/[a-z0-9_]+", author)):
+            raise TaskGraphError("Codex startup delivery does not match the original PM and child")
+    suffix = f"\nTask name: {path}\nSender: {author}\nPayload:\n"
     content = item.get("content")
-    if (item.get("author") != "/root" or item.get("recipient") != path
+    if (item.get("recipient") != path
             or not isinstance(content, list) or len(content) < 2):
         raise TaskGraphError("Codex startup delivery does not match the original PM and child")
     message = content[0] == {"type": "input_text", "text": "Message Type: MESSAGE" + suffix}
-    if not message and content[0] != {"type": "input_text", "text": "Message Type: NEW_TASK" + suffix}:
+    if not message and (peer or content[0] != {"type": "input_text", "text": "Message Type: NEW_TASK" + suffix}):
         raise TaskGraphError("Codex startup delivery does not match the original PM and child")
     if message or followup:
         # 续派正文不可解密比较。另在原父日志核对实际调用、接收实例、活动与空结果。
@@ -279,6 +287,8 @@ def _codex_delivery(item, path, *, followup=False):
                 or body["type"] != "encrypted_content" or not isinstance(body["encrypted_content"], str)
                 or not body["encrypted_content"].strip()):
             raise TaskGraphError("Codex startup MESSAGE lacks its original native payload")
+    if peer:
+        return "peer"
     return "message" if message else "delivery"
 
 
@@ -499,6 +509,21 @@ _BOOTSTRAP_RESOURCES = {
 }
 
 
+def _historical_codex_source(source):
+    # 源码离线检验没有本端运行时，继续校验实际提供的物理包。已安装入口只认本端证明。
+    if not (PACKAGE / "sources.json").exists() and (PACKAGE / "packaging/build_plugin.py").is_file():
+        return False
+    from lib.harness.dispatch import source_identity
+
+    historical = source_identity.historical(PACKAGE, source["root"], "codex",
+                                             dispatch._sha(source["manifest_sha256"]))
+    if historical is None:
+        return False
+    if historical != source:
+        raise TaskGraphError("original Codex source differs from retained proof")
+    return True
+
+
 def _original_named_writer_source(index, receipt, role, *, retained_anchor=None):
     """核对原领取的具名 Writer 来源，绝不导入、执行或替换原实体包。"""
     preparation = task_pool.read_writer_preparation(index, receipt)
@@ -522,6 +547,8 @@ def _original_named_writer_source(index, receipt, role, *, retained_anchor=None)
     if retained_anchor is not None and (source["root"], source["manifest_sha256"]) != retained_anchor:
         raise TaskGraphError("retained original Codex package does not match the sealed root and SHA-256")
     dispatch._sha(launch.get("role_definition_sha256"))
+    if _historical_codex_source(source):
+        return {"preparation": preparation, "source_seal": seal}
     old = dispatch._absolute(source["root"], directory=True)
     if str(old) != source["root"]:
         raise TaskGraphError("original Codex package path is not canonical")
@@ -562,15 +589,16 @@ def _original_startup_source(index, receipt, task):
                 or not isinstance(seal.get("source"), dict)):
             raise TaskGraphError("startup recovery requires the original Codex claim and source seal")
         source = seal["source"]
-        package = dispatch._absolute(source.get("root"), directory=True)
-        manifest = read_file(package / "sources.json")
-        if str(package) != source["root"] or manifest is None or records.digest(manifest) != dispatch._sha(source.get("manifest_sha256")):
-            raise TaskGraphError("startup recovery original Codex package manifest changed")
-        provenance = records.decode(manifest)
-        packaged_host(package, provenance=provenance, expected="codex", resources=tuple(sorted(_BOOTSTRAP_RESOURCES)))
-        if (source.get("version") != provenance["plugin_version"] or source.get("resources") !=
-                {name: provenance["payload_sha256"][name] for name in _BOOTSTRAP_RESOURCES}):
-            raise TaskGraphError("startup recovery original Codex source resources changed")
+        if not _historical_codex_source(source):
+            package = dispatch._absolute(source.get("root"), directory=True)
+            manifest = read_file(package / "sources.json")
+            if str(package) != source["root"] or manifest is None or records.digest(manifest) != dispatch._sha(source.get("manifest_sha256")):
+                raise TaskGraphError("startup recovery original Codex package manifest changed")
+            provenance = records.decode(manifest)
+            packaged_host(package, provenance=provenance, expected="codex", resources=tuple(sorted(_BOOTSTRAP_RESOURCES)))
+            if (source.get("version") != provenance["plugin_version"] or source.get("resources") !=
+                    {name: provenance["payload_sha256"][name] for name in _BOOTSTRAP_RESOURCES}):
+                raise TaskGraphError("startup recovery original Codex source resources changed")
         if receipt.get("dispatch_marker") == task_pool.CODEX_ACK:
             return {"source_seal": seal}
         preparation = task_pool.read_writer_preparation(index, receipt)
@@ -1379,12 +1407,12 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         preparation = task_pool.read_writer_preparation(index, receipt)
         if lookup and preparation is None:
             raise TaskGraphError("stepwise creation requires the original parent log and its call ID")
-        original_package = PACKAGE
+        original_source = None
         if host in {"codex", "claude"} and packaged_host() is not None:
             from lib.harness.dispatch.task_delivery import claim_source
 
-            # 发布绑定前按本次领取留存的原包复查角色。不可先写入绑定再发现无法签发。
-            original_package = Path(claim_source(index, target, receipt, task, host)["source_root"])
+            # 发布绑定前核对领取来源。角色和命令由当前可信读取器复核。
+            original_source = claim_source(index, target, receipt, task, host)
         codex_fields = {}
         if host == "codex":
             arguments = (preparation["launch"].get("native_arguments") if preparation is not None
@@ -1413,9 +1441,11 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         if preparation is not None:
             # prepare-agent 的首绑还核对该原领取冻结的 selector 与参数。
             launch = preparation["launch"]
-            manifest = read_file(original_package / "sources.json")
-            if (launch.get("package") != str(original_package) or manifest is None
-                    or launch.get("sources_sha256") != records.digest(manifest)
+            if original_source is None:
+                from lib.harness.dispatch.source_identity import reader
+                original_source = reader(PACKAGE)
+            if (launch.get("package") != original_source["source_root"]
+                    or launch.get("sources_sha256") != original_source["source_sha256"]
                     or launch.get("host") != host or launch.get("role") != role
                     or not task.get("agent_ref") and not _prepared_revision(preparation, task)
                     or not isinstance(launch.get("native_arguments"), dict)):
@@ -1464,7 +1494,7 @@ def _creation(root, pm_id, target, *, host, owner, claim_sha256, agent_id, defin
         if policy.native_creation_host == "codex" and reference is not None and current.get("agent_ref") is None:
             execution = dispatch.execution_root(snap.source, current, root)
             current_role = require_codex_dispatch_role(root, pm_id, current["role"], execution=execution,
-                                                       package=original_package)
+                                                       package=PACKAGE)
             if preparation is not None and current_role["definition_sha256"] != preparation["launch"].get(
                     "role_definition_sha256"):
                 raise TaskGraphError("Codex user role changed after Writer preparation")
@@ -1800,16 +1830,23 @@ def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, de
         claim_sha = dispatch._sha(expected)
         target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
         result["target"] = target
-        package = PACKAGE
+        original = None
         if retry:
             from lib.harness.dispatch.task_delivery import claim_source
 
             with task_pool._index(root, pm_id, create=False, lock_deadline=time.monotonic() + LOCK_SECONDS) as (index, data):
                 target["record"] = task_pool._required_name(data["records"], target["record"])
                 claim, _, task = _creation_task(root, target, claim_sha, data)
-                package = Path(claim_source(index, target, claim, task, packaged_host())["source_root"])
+                original = claim_source(index, target, claim, task, packaged_host())
+            # 恢复可提交原摘要或当前摘要。实际能力、偏好和角色仍用当前实体复核。
+            if source_sha == original["source_sha256"]:
+                from lib.harness.dispatch.source_identity import reader
+                source_sha = reader(PACKAGE)["source_sha256"]
         launch = _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields,
-                                claude_version, package=package)
+                                claude_version, package=PACKAGE)
+        if original is not None:
+            # _claim_state 仍逐字段匹配原准备，不改动原 SHA 或启动许可。
+            launch.update(package=original["source_root"], sources_sha256=original["source_sha256"])
         policy = dispatch_policy(pm_id)
         if resume_unissued:
             if not task_pool.current_native_pm(root, pm_id, policy.native_creation_host):

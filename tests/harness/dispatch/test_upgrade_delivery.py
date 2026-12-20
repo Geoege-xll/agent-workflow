@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -44,6 +45,7 @@ class UpgradeDeliveryTest(unittest.TestCase):
                 manifest = supplied
                 self.upgrade = self.route.first
         self.old = {host: self.activate(host, manifest) for host in self.route.fixed}
+        self.origins = {host: pool.digest(path / "sources.json") for host, path in self.old.items()}
         self.host.plugins.update(self.old)
 
     def activate(self, host, manifest):
@@ -68,7 +70,9 @@ class UpgradeDeliveryTest(unittest.TestCase):
         self.assertEqual("verified", accepted["status"])
         self.assertEqual(bound["agent_ref"], accepted["agent_ref"])
         self.assertEqual(str(self.old[host]), accepted["source_root"])
-        self.assertEqual(pool.digest(self.old[host] / "sources.json"), accepted["source_sha256"])
+        self.assertEqual(self.origins[host], accepted["source_sha256"])
+        self.assertEqual(str(self.host.plugins[host]), accepted["reader_source_root"])
+        self.assertEqual(pool.digest(self.host.plugins[host] / "sources.json"), accepted["reader_source_sha256"])
         return accepted
 
     def observe(self, bound, message):
@@ -127,18 +131,16 @@ class UpgradeDeliveryTest(unittest.TestCase):
                     "--request-id", reviewer["target"]["request_id"], "--task-id", "qa")
         credential = reviewer["delivery_credential"]
         before = pool.digest(record)
-        # 同名的当前运行时不能替代损坏的旧包。失败不能消耗原签收或改动登记原件。
-        role = self.old["claude"] / "roles/xy-qa.md"
-        source = role.read_bytes()
-        try:
-            role.write_bytes(source + b"changed")
-            denied = self.host.invoke("claude", pool.POOL, "task-read", "--root", self.host.project, *identity,
-                                      credential=credential, code=2)
-            self.assertEqual("blocked", denied["status"])
-            self.assertEqual(before, pool.digest(record))
-        finally:
-            role.write_bytes(source)
+        # 原入口已不存在，错误凭据仍不能消费 QA 签收。
+        denied = self.host.invoke("claude", pool.POOL, "task-read", "--root", self.host.project, *identity,
+                                  credential="not-the-original", code=2)
+        self.assertEqual("blocked", denied["status"])
+        self.assertEqual(before, pool.digest(record))
         received = self.accept(reviewer)
+        self.assertIn(str(self.host.plugins["claude"]), received["qa_guidance"]["compose"])
+        recovered = self.host.writer_call(reviewer, credential, "task-read", "--recover-read")
+        self.assertTrue(recovered["recovered"])
+        self.assertEqual(received["pack_sha256"], recovered["pack_sha256"])
         helper = "lib/delivery/qa_handoff_cli.py"
         check = ("check-verification", *identity, "--input", run["path"], "--evidence-sha256", run["sha256"])
         # 只允许由原领取证明的读包路径发生变化。业务变量变化仍会使旧证据失效。
@@ -177,9 +179,9 @@ class UpgradeDeliveryTest(unittest.TestCase):
         record = self.host.project / "review.json"
         reviewer, run = self.start_review(record)
         api = self.host.register("codex", "pending", "pending", runnable=True, pending_registration=True)
-        # 验证实际子进程看到领取时的根，防止只在重算摘要时覆盖变量而仍执行新版资源。
+        # 验证子进程看到实际执行根，避免复查摘要正确但仍加载历史代码。
         graph = json.loads(api.read_bytes())
-        package = shlex.quote(str(self.old["codex"]))
+        package = shlex.quote(str(self.data["codex"] / "runtime" / pool.digest(self.upgrade) / "codex"))
         graph["tasks"][0]["verification_commands"] = [
             f'test "$AGENT_WORKFLOW_PLUGIN_ROOT" = {package} && bash src/pending.sh']
         api.write_text(json.dumps(graph))
@@ -193,8 +195,36 @@ class UpgradeDeliveryTest(unittest.TestCase):
             if host == "codex":
                 self.route.resource("claude", self.old["claude"].parent)
         self.assertEqual(before, (pool.digest(api), pool.digest(record)))
-        # 用旧命令签收，再由新包验证、登记。原领取、实例和已发布的原包不能由新包代发。
-        proof, message = self.host.verify_writer(writer, None, self.accept(writer))
+        # 只删除本夹具拥有的临时旧构建。读取器只能通过原 PM 重取，不能重签任务。
+        for old in self.old.values():
+            shutil.rmtree(old.parent)
+        refreshed = self.host.writer_call(writer, None, "task-refresh")
+        command = refreshed["delivery_command"]
+        self.assertIn(str(self.host.plugins["codex"]), command)
+        self.assertEqual(shlex.split(writer["delivery_command"])[-1], shlex.split(command)[-1])
+        denied = subprocess.run(shlex.split(command), env=self.host.env, capture_output=True, timeout=30)
+        self.assertEqual(2, denied.returncode)
+        self.assertEqual(before, (pool.digest(api), pool.digest(record)))
+        writer["delivery_command"] = command
+        accepted = self.accept(writer)
+        recovery = self.host.writer_call(writer, None, "task-refresh", "--recover-read")
+        recovered = self.host.writer_call(writer, recovery["delivery_command"], "task-read")
+        self.assertTrue(recovered["recovered"])
+        self.assertEqual(accepted["pack_sha256"], recovered["pack_sha256"])
+        self.assertEqual(before, (pool.digest(api), pool.digest(record)))
+        # 同一实例修订后仍指向原领取，新签收须有自己的授权和回执。
+        self.host.update("codex", {**writer["target"], "sha256": before[0]},
+                         {"revise": {"set": {"goal": "deliver revised pending script",
+                                            "controlled_document_projection": pool.no_document_change()},
+                                     "source": "user:fixture-revise"}})
+        revised = self.host.writer_call(writer, None, "task-refresh")
+        self.assertNotEqual(command, revised["delivery_command"])
+        writer["delivery_command"] = revised["delivery_command"]
+        received = self.accept(writer)
+        self.assertEqual(1, received["task_pack"]["task"]["task_revision"])
+        self.assertNotEqual(accepted["pack_sha256"], received["pack_sha256"])
+        self.host.writer_call(writer, None, "task-ack", "--revision", "1", "--ack-source", "native:fixture-upgrade")
+        proof, message = self.host.verify_writer(writer, None, received)
         self.host.publish_writer(writer, proof, message)
         self.review(reviewer, run, record)
         print(f"Upgrade {self.old['codex'].parent.name} -> {current.parent.name} | Codex Writer BUILD_VERIFIED | Claude QA QA_PASSED")

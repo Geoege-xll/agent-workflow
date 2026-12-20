@@ -159,7 +159,7 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                 references.add(identity)
             if active(task):
                 # 只有池内核过原件的已签收 Writer 可归还计算名额。原件仍 RUNNING，
-                # 所有路径、语义锁、唯一实例及交付约束继续生效，包括其他请求的互斥。
+                # 实例及交付约束仍有效。仅明确归还的路径和语义锁可由其他任务取得。
                 slot = (executions or {}).get((record.path, task["id"]), {})
                 if slot.get("execution_active", True):
                     threads += 1
@@ -172,8 +172,9 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                             and ("agent_ref" not in task or slot.get("execution_pending"))):
                         reservations.append({"request_id": task["request_id"], "task_id": task["id"],
                                              "kind": "unbound" if "agent_ref" not in task else "pending_resume"})
-                paths.extend(record.owned_resources(task))
-                locks.update((scope, item) for item in task.get("semantic_locks", ()))
+                if slot.get("file_protection", True):
+                    paths.extend(record.owned_resources(task))
+                    locks.update((scope, item) for item in task.get("semantic_locks", ()))
     # 宿主“剩余”已经扣除了已创建实例，却还看不见未绑定的领取。将领取再次
     # 视作项目槽位之外的宿主预留，防止同一原生空槽被连续 claim 重复使用。
     # 宿主创建成功但绑定失败时仍保留这份预留，直到 PM 核实并补绑定/明确释放。

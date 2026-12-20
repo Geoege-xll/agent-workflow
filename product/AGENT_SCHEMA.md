@@ -510,7 +510,8 @@ the bound native agent. See the [record operations](../platforms/shared/skills/x
   available, record `capacity_delay`; never disguise it as a new semantic dependency.
 - `RUNNING` records a claim. A native start requires separate evidence. For a Codex Writer awaiting
   handoff, [execution release](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution)
-  keeps `active=true` and locks while `execution_active=false`. These are pool observations.
+  keeps `active=true` while `execution_active=false`. Check `file_protection` separately.
+  Neither the claim nor its binding grants further writes without readmission.
 - `BUILD_VERIFIED` records verified Writer delivery with the evidence required for its outcome.
 - `QA`: unified QA is running on the current checkpoint's dependency closure. The QA barrier includes
   only `task_type: writer`; read-only, evidence, and QA tasks cannot make it wait on itself.

@@ -12,14 +12,13 @@ import shlex
 import subprocess
 import time
 
-from lib.harness.dispatch import acceptance_slot, admission_cli as dispatch, managed_delivery, pool_index, pool_storage, task_pool
+from lib.harness.dispatch import acceptance_slot, admission_cli as dispatch, managed_delivery, pool_index, pool_storage, source_identity, task_pool
 from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.settlement.closeout import closeout_host, evidence_path
 from lib.harness.task_graph import cli, records, shared_solution_records as solutions
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts.factory import handoff_policy, packaged_host
 from lib.hosts.handoff import validated_scratch_slot
-from lib.runtime.safe_text import read_file
 
 
 PACKAGE = Path(__file__).resolve().parents[3]
@@ -237,53 +236,44 @@ def delivery_progress(index, target, task) -> tuple[str, bool]:
 
 
 def claim_source(index, target, claim, task, installed, *, issued=None):
-    """只用池内原领取、准备证明及原授权确定来源。跨代只读旧字节，不导入旧包。"""
+    """只用池内原领取、准备证明及原授权确定来源。跨代只读历史证明，不导入旧包。"""
     if task.get("native_creation_host") != installed or packaged_host() != installed:
         raise TaskGraphError(DENIED)
     if installed is None:
         return {"source_root": str(PACKAGE), "source_sha256": None, "plugin_version": None}
-    manifest = read_file(PACKAGE / "sources.json")
-    if manifest is None or os.environ.get("AGENT_WORKFLOW_PLUGIN_ROOT") != str(PACKAGE):
+    if os.environ.get("AGENT_WORKFLOW_PLUGIN_ROOT") != str(PACKAGE):
         raise TaskGraphError(DENIED)
-    package, sha = PACKAGE, records.digest(manifest)
     preparation = task_pool.read_writer_preparation(index, claim)
-    if preparation is not None:
-        launch = preparation["launch"]
-        if launch["host"] != installed or launch["role"] != task["role"]:
-            raise TaskGraphError(DENIED)
-        package, sha = Path(launch["package"]), dispatch._sha(launch["sources_sha256"])
-    elif installed == "claude":
-        package, sha = task_pool.read_claude_source(index, claim, task["role"])
-    elif issued is not None:
-        package, sha = Path(issued["source_root"]), dispatch._sha(issued["source_sha256"])
     if installed == "codex":
         body = task_pool._private_body(task_pool._codex_worker_receipt(index, target))
         if not body or not task_pool.codex_ack_required(claim):
             raise TaskGraphError(DENIED)
         seal = records.decode(body)
-        if preparation is None and issued is None:
-            package, sha = Path(seal["source"]["root"]), dispatch._sha(seal["source"]["manifest_sha256"])
-    if package != PACKAGE:
-        from plugins.runtime_store import verify_retained
-
-        # 单凭另一目录下内部自洽的 sources.json 不能取得签发权或成为读取器。
-        try:
-            verify_retained(PACKAGE, installed, records.digest(manifest))
-            verify_retained(package, installed, sha)
-        except RuntimeError as exc:
-            raise TaskGraphError(DENIED) from exc
-        manifest = read_file(package / "sources.json")
-    if manifest is None or records.digest(manifest) != sha:
-        raise TaskGraphError(DENIED)
-    metadata = records.decode(manifest)
+        root, sha = seal["source"]["root"], dispatch._sha(seal["source"]["manifest_sha256"])
+    elif preparation is not None:
+        launch = preparation["launch"]
+        root, sha = launch["package"], dispatch._sha(launch["sources_sha256"])
+    else:
+        package, sha = task_pool.read_claude_source(index, claim, task["role"])
+        root = str(package)
+    if preparation is not None:
+        launch = preparation["launch"]
+        if (launch["host"], launch["role"], launch["package"], launch["sources_sha256"]) != (
+                installed, task["role"], root, sha):
+            raise TaskGraphError(DENIED)
+    historical = source_identity.historical(PACKAGE, root, installed, sha)
     if installed == "codex":
         from plugins.source_pack import codex_worker_source
 
-        source = codex_worker_source(package)
+        source = historical or codex_worker_source(PACKAGE)
         if (not source or source["manifest_sha256"] != sha or type(seal.get("schema_version")) is not int
                 or seal != {"schema_version": 1, "claim": claim, "role": task["role"], "source": source}):
             raise TaskGraphError(DENIED)
-    return {"source_root": str(package), "source_sha256": sha, "plugin_version": metadata["plugin_version"]}
+    original = ({"source_root": root, "source_sha256": sha, "plugin_version": historical["version"]}
+                if historical else source_identity.reader(PACKAGE))
+    if issued is not None and original != issued:
+        raise TaskGraphError(DENIED)
+    return original
 
 
 def _project(root, pm_id, index, data, target, ref, installed, *, observed_run=None, issued=None):
@@ -440,7 +430,7 @@ def _issue(root, pm_id, index, data, target, ref, installed, thread, previous, *
             if acceptance_slot.proof(facts) is not None:
                 raise TaskGraphError(DENIED)
     elif (installed in {"codex", "claude"} and (not previous or previous["facts"]["revision"] != revision)
-          and acceptance_slot.supported(identity["source"])):
+          and identity["source"].get("source_sha256") and acceptance_slot.supported(source_identity.reader(PACKAGE))):
         facts["acceptance_slot"] = acceptance_slot.reserve(root, facts)
     grant = {"facts": facts, "commitment": _commitment(_proof(credential, facts), facts), "accepted": None}
     if "acceptance_slot" in facts:
@@ -788,10 +778,10 @@ def _locked_grant(root, pm_id, ref, credential, *, managed, read_only):
             return
 
 
-def _qa_guidance(root, pm_id, facts, task, installed):
+def _qa_guidance(root, pm_id, facts, task, installed, *, reader=None):
     """只投影本次签收已核实的公开定位字段。命令仍须逐次通过原实例和原包校验。"""
     identity = facts["identity"]
-    package = Path(identity["source"]["source_root"])
+    package = Path((reader or identity["source"])["source_root"])
     prefix = ["bash", str(package / "lib/python_runtime.sh"), "-B", "-X", "utf8"]
     helper = "lib/delivery/qa_handoff_cli.py"
     if installed in {"codex", "claude"}:
@@ -875,9 +865,10 @@ def read_task(root, pm_id, agent_id, request_id, task_id, credential, *, install
                 if grant["accepted"] is None:
                     raise DeliveryError("not_read")
                 return Path(target["record"]), facts["formal" if verification == "compose" else "complete"]
-            guidance = {}
+            reader = source_identity.reader(PACKAGE) if identity["source"].get("source_sha256") else None
+            guidance = {"reader_" + key: value for key, value in (reader or {}).items()}
             if identity["role"] == "xy-qa" and pack["task"]["task_type"] == "qa":
-                guidance["qa_guidance"] = _qa_guidance(root, pm_id, facts, pack["task"], installed)
+                guidance["qa_guidance"] = _qa_guidance(root, pm_id, facts, pack["task"], installed, reader=reader)
             if recover_read:
                 if grant["accepted"] is None:
                     raise DeliveryError("not_read")

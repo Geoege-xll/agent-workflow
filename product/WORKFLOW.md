@@ -974,15 +974,16 @@ unchanged unbound claim only for `definitely_not_created`; `unknown` retains it 
 original creation result. Never automatically retry an uncertain creation or infer native idempotence.
 
 On Codex, distinguish unsettled ownership (`active`) from execution occupancy (`execution_active`).
-The original Codex PM checks unfiltered `list_agents` after the latest completed turn. On
+The original Codex PM retains full `list_agents` evidence for undelivered withdrawal. On
 `recover` or admission through `prepare-agent` or `claim`, Harness automatically returns the
 execution slot only after verifying that turn, binding and accepted current Writer delivery.
 Views remain read-only. For an explicit release of a verified turn use
 [`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution).
-It preserves `RUNNING`, the binding, paths, semantic locks and all delivery checks. The PM may
-accept existing evidence directly. Before further execution on that instance, `resume-execution`
-must admit it with the latest execution receipt and current capacity. Preserve the reservation
-until the host starts the new turn. Unknown or stale evidence keeps capacity occupied.
+A verified release can return both capacity and write leases while preserving `RUNNING`, the
+binding and all delivery checks. Check `file_protection` independently. The PM may accept valid
+existing evidence. Recheck changed inputs before further work. `resume-execution` must reclaim
+capacity and write leases atomically using the current receipt and resource checks. Never wake
+the Writer after a conflict. Keep unknown turns reserved.
 
 Each request retains its own approvals, complete pack, execution-resource authority and QA. The current
 helper accepts only the current verified plugin/source pack and rejects every old `runtime_binding`,

@@ -34,13 +34,16 @@ class WriterOutcomeTest(unittest.TestCase):
         task_pool.bind(f.root, f.pm, claim, {"host": f.host, "agent_id": f.agent})
         return f.read_delivery(target, f.agent)
 
-    def submit(self, name, receipt, *, diff=None):
+    def submit(self, name, receipt, *, diff=None, host_event=False, history=None):
         f = self.f
         from tests.harness.qa.acceptance_fixtures import self_check
         if receipt.get("checks") and "run_evidence" in receipt["checks"][0]:
             receipt["self_review"] = self_check(records.decode(records.read_record(Path(receipt["task_pack"]["path"]))), receipt)
         proof = f.write(f"{name}-outcome-{receipt.get('task_revision') or 0}.json", receipt)
-        args = ["writer-to-qa", "--root", str(f.root), "--pm-id", f.pm, "--record", str(f.original),
+        entry = ["host-event", "writer"] if host_event else ["writer-to-qa"]
+        if history:
+            entry.append(history)
+        args = [*entry, "--root", str(f.root), "--pm-id", f.pm, "--record", str(f.original),
                 "--request-id", f.request, "--task-id", name, "--expect-sha256", f.sha,
                 "--codex-rollout", str(f.rollout(verification=proof))]
         for field, ref in (("verification", proof), ("standards", f.standards), ("scope", diff)):
@@ -54,7 +57,15 @@ class WriterOutcomeTest(unittest.TestCase):
 
     def independent_review(self, paths, runs, *, finding=None):
         f = self.f
-        token, accepted = self.bind("qa")
+        if hasattr(self, "reviewer"):
+            f.agent, f.child, previous = self.reviewer
+            f.update({"tasks": {"qa": {"set": {"state": "RUNNING"}}}})
+            args = f.root, f.pm, f.agent, f.request, "qa"
+            token = task_delivery.refresh(*args, previous, installed=None)["delivery_credential"]
+            accepted = task_delivery.read_task(*args, token, installed=None)
+        else:
+            token, accepted = self.bind("qa")
+        self.reviewer = f.agent, f.child, token
         pack = accepted["task_pack"]
         verdict = "FAIL" if finding else "PASS"
         if "writer_outcomes" in pack["task"]["qa_scope_ref"]:
@@ -73,7 +84,7 @@ class WriterOutcomeTest(unittest.TestCase):
                              "evidence_refs": [item["path"] for item in runs]}]})
         formal = f.delivery_cli("qa", token, "compose", "--input", decisions["path"])
         self.assertEqual(accepted["settlement_pack_sha256"], formal["handoff_ref"]["task_pack_sha256"])
-        proof = f.write("review.json", formal)
+        proof = f.write(f"review-{f.sha}.json", formal)
         path = f.rollout(verification=proof)
         path.write_text(path.read_text().replace("## Build-verify\\nWriter verification SHA-256: ",
                                                  f"[Audit result] {verdict}\\nQA handoff SHA-256: "))
@@ -421,7 +432,64 @@ class WriterOutcomeTest(unittest.TestCase):
                 self.assertEqual("BUILD_VERIFIED", result["writer"]["state"], result)
                 self.assertEqual("not_required" if light else "ready", result["qa"]["status"], result)
 
+    def test_revision_before_first_registration(self):
+        for host_event in (False, True):
+            with self.subTest(host_event=host_event):
+                case = WriterOutcomeTest()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                case.verify_new_directory_revision(host_event)
+
+    def verify_new_directory_revision(self, host_event):
+        f = self.f
+        name = "src/new/generated"
+        command = "cat " + name
+        f.start(checks=[command], owned=["src/one", "src/new"])
+        token, _ = f.read_delivery(f.target, f.agent)
+        base = head(f.root)
+        (f.root / "src/new").mkdir()
+        (f.root / name).write_text("created before first registration\n")
+        git(f.root, "add", "--", name)
+        git(f.root, "commit", "-m", "generated file")
+        diff = f.write("delta.json", {"repositories": [scope(f.root, base, head(f.root))]})
+        options = ["run-verification", "--check-command", command, "--changed-path", name]
+        old = f.delivery_cli("api", token, *options)["writer_verification"]
+        fields = {"controlled_document_projection": fixtures.no_document_change(), "goal": "Recheck generated file"}
+        f.update({"tasks": {"api": {"revise": {"set": fields, "source": "user:append"}}}})
+        args = f.root, f.pm, f.agent, f.request, "api"
+        renewed = task_delivery.refresh(*args, token, installed=None)["delivery_credential"]
+        task_delivery.read_task(*args, renewed, installed=None)
+        before = f.sha
+        unacknowledged = self.submit("api", dict(old, task_revision=1), host_event=host_event)
+        self.assertIn("acknowledgment", unacknowledged["writer"]["reason"])
+        self.assertEqual(before, f.sha)
+        task_delivery.acknowledge(*args, renewed, 1, "fixture:revision", installed=None)
+        current = f.delivery_cli("api", renewed, *options)["writer_verification"]
+        before = f.sha
+        for invalid in (old, dict(current, agent_ref={"host": "codex", "agent_id": "/root/other"}),
+                        dict(current, checks=old["checks"]), dict(current, files={**current["files"], "outside": None})):
+            rejected = self.submit("api", invalid, host_event=host_event)
+            self.assertEqual(("RUNNING", before), (rejected["writer"]["state"], f.sha))
+        if host_event:
+            # 换发后在原缺失路径下出现独立仓库，即使文件字节和执行位相同也不能登记。
+            git(f.root / "src/new", "init", "-b", "main")
+            rejected = self.submit("api", current, host_event=True)
+            self.assertEqual(("RUNNING", before), (rejected["writer"]["state"], f.sha))
+            (f.root / "src/new/.git").rename(f.root.parent / "nested-git")
+        verified = self.submit("api", current, diff=diff, host_event=host_event)
+        self.assertEqual("BUILD_VERIFIED", verified["writer"]["state"], verified)
+        self.assertEqual(1, f.writer()["revision_result"]["revision"])
+        self.assertEqual("ready", verified["qa"]["status"], verified)
+
     def test_revision_can_reverify_only_a_previous_sealed_delivery(self):
+        for host_event in (False, True):
+            with self.subTest(host_event=host_event):
+                case = WriterOutcomeTest()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                case.verify_sealed_revision(host_event)
+
+    def verify_sealed_revision(self, host_event):
         f = self.f
         command = "cat src/one"
         f.start(checks=[command], owned=["src/one", "src/never.py"])
@@ -451,8 +519,9 @@ class WriterOutcomeTest(unittest.TestCase):
         proof = current["writer_verification"]
         forged = deepcopy(proof)
         forged["files"]["src/never.py"] = None
-        self.assertEqual("RUNNING", self.submit("api", forged)["writer"]["state"])
-        verified = self.submit("api", proof, diff=diff)
+        self.assertEqual("RUNNING", self.submit("api", forged, host_event=host_event)["writer"]["state"])
+        self.assertEqual("RUNNING", self.submit("api", first["writer_verification"], host_event=host_event)["writer"]["state"])
+        verified = self.submit("api", proof, diff=diff, host_event=host_event)
         self.assertEqual("BUILD_VERIFIED", verified["writer"]["state"], verified)
 
     def test_check_verification_redacts_failures_and_preserves_the_original_execution(self):

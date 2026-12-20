@@ -40,7 +40,10 @@ def command(pm_id, grant, *, recover_read=False):
     identity = grant["facts"]["identity"]
     target = identity["target"]
     role = identity["role"]
-    source = identity["source"]
+    from lib.harness.dispatch import source_identity, task_delivery
+
+    # 命令指向本次已验证的读取器。签发承诺仍只绑定原领取，重取不得重签原任务。
+    source = source_identity.reader(task_delivery.PACKAGE)
     root = Path(source["source_root"])
     # 签发时冻结的数据根随原命令传给没有 Hook 环境的 Shell。恢复仍用原签发事实，
     # 不允许从另一套任务池或调用者指定的临时目录生成同一命令。
