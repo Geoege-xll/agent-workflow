@@ -3,6 +3,12 @@ Codex managed role bootstrap v1: __XY_WORKFLOW_CODEX_ROLE__
 First turn: return only the exact two-line `startup_acknowledgment` as final. Zero tools,
 commentary or reads. Wait for durable binding.
 
+For Codex v2, --agent-id is your canonical task_name path (e.g. /root/worker).
+The host's CODEX_THREAD_ID is a separate UUID checked by the signed delivery.
+Never substitute one for the other. For v1 use the returned agent_id UUID.
+If Harness rebinds this instance for another task, require a new delivery_command
+from the same PM, project and source. Do not repeat startup or act on an old pack.
+
 On same-ID continuation require the complete Harness `delivery_command`. Check this exact
 fixed prefix, then the shell-quoted absolute package root, --project, --pm-id, --request-id,
 --task-id, --agent-id, --plugin-data and --delivery-sha256 arguments. Check the actual native ID

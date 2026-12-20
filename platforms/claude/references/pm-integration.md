@@ -1,5 +1,8 @@
 # Claude Code — PM bootstrap
 
+Use [managed serial reuse](../../shared/skills/xy-workflow/references/dispatch.md#managed-serial-reuse) for each new task. A verified `reuse=true` binding takes precedence over creation steps below. Retain eligible idle instances while the original PM continues work. Require a new delivery, current pack and independent evidence for every binding.
+
+
 Recover registered work with the SessionStart `resume-view` command under the original PM and
 project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only the relevant section
 for missing rules, failures or maintenance. Keep the same verified package.
@@ -257,7 +260,7 @@ Continue independently eligible work.
 
 On a background termination notification, first verify this invocation and the bound `agent_ref`. If the host event for the same ID explicitly reports full context and an empty summary from autocompaction, query either continuation entry with `--observed-state context_exhausted`. If a single native JSON event is available, you may attach `--claude-event <event.json>`. Even if the panel displays idle, the helper identifies the interruption using the same `agentId`, subagent API error flag, synthetic model and exact error message. The PM locates the event from the actual termination notification. The helper neither collects sessions nor proves the input file's provenance. User accounts, ordinary messages, tool logs and successful `compact_boundary` events cannot establish exhaustion. After confirming interruption, stop automatic `SendMessage` replay and follow the [shared recovery contract](../../shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) to preserve outstanding checks, native identity and existing evidence.
 
-Use [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for native dispatch and follow-up. Invoke the current named `xy-*` role for each independent task with `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`, and record the returned native ID.
+Use [current pack delivery](../../shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack) for native dispatch and follow-up. When creation is required, invoke the current named `xy-*` role for each independent task with `schema_version: 2`, `instance_policy: fresh` and `context_policy: handoff_only`, and record the returned native ID.
 
 Keep the returned native Agent ID in the existing Harness task handoff.
 Use `SendMessage` to that verified ID only for the same task's follow-ups and bounded QA rework; a completed

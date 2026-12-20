@@ -207,7 +207,13 @@ class ExecutionSlotsTest(unittest.TestCase):
             "path_groups": [{"paths": ["src/one"], "rule_ids": rules, "reason": "actual change"}],
             "rule_groups": [{"rule_ids": rules, "severity": "hard", "disposition": "pass",
                              "evidence_refs": [run["path"]]}]})
-        formal = f.delivery_cli("qa", token, "compose", "--input", decisions["path"])
+        # 该 Reviewer 使用源码入口签发和签收。compose 在调用时从 factory 取宿主，
+        # 不沿用外层 Codex 身份，但签发与回读必须定位同一项目的原始交接目录。
+        scratch = project_scratch_name(f.root)
+        with (chdir(f.root), patch("lib.hosts.factory.packaged_host", return_value=None),
+              patch("lib.hosts.handoff.project_scratch_name", return_value=scratch),
+              patch("lib.harness.dispatch.pool_records.project_scratch_name", return_value=scratch)):
+            formal = f.delivery_cli("qa", token, "compose", "--input", decisions["path"])
         proof = f.write("review.json", formal)
         rollout = f.rollout(verification=proof)
         rollout.write_text(rollout.read_text().replace("## Build-verify\\nWriter verification SHA-256: ",

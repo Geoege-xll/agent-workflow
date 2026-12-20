@@ -281,6 +281,16 @@ def locked_index(root: Path, pm_id: str, *, create: bool, lock_deadline: float |
 
         closeout_host(pm_id, host)
     key = records.digest(pm_id.encode("utf-8"))
+    with _locked_slot(root, key, create=create, lock_deadline=lock_deadline, shared=shared,
+                      unregistered=unregistered) as locked:
+        yield locked
+
+
+@contextmanager
+def _locked_slot(root, key, *, create=False, lock_deadline=None, shared=False, unregistered=None):
+    """维护入口只能用账本中已核实的物理键。键只定位存储，不代表原 PM 授权。"""
+    if not PM_SLOT_RE.fullmatch(key) or create and shared:
+        raise TaskGraphError("invalid project pool slot")
     file = project_pool(root) / key / "index.json"
     scope = index_scope(root, key)
     from lib.harness.dispatch import resource_ledger

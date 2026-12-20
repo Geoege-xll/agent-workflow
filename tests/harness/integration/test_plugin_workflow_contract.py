@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from lib.harness.task_graph import records
@@ -75,6 +77,9 @@ def visual_request(route: str, project: Path | None = None) -> tuple[dict, str]:
 class PluginWorkflowContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # 源码侧图校验与解包后的物理入口分别取证，禁止继承外层验证器的插件根。
+        cls.enterClassContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         cls.temporary = tempfile.TemporaryDirectory(prefix="awf-plugin-contract-")
         cls.root = Path(cls.temporary.name).resolve()
         cls.installed = {}
@@ -437,10 +442,21 @@ class PluginWorkflowContractTest(unittest.TestCase):
                                   else "plugins/plugin-context.md")
                 physical = "platforms/antigravity/plugin-context.md" if host == "antigravity" else adapter_source
                 envelope = (PACK / physical).read_bytes()
+                if host == "claude":
+                    pm = (root / "agents/pm.md").read_text(encoding="utf-8")
+                    self.assertRegex(" ".join(pm.split()), r"prepare-agent.*status=bound.*reuse=true.*"
+                                     r"next_action=SendMessage.*arm-claude-observation.*agent_ref")
                 for role in ROLE_SKILLS:
                     original = (PACK / "roles" / (role + ".md")).read_bytes()
                     self.assertEqual(original, (root / "roles" / (role + ".md")).read_bytes())
-                    if host != "codex":
+                    if host == "codex":
+                        # 所有命名角色都必须在首签前知道两类身份。绑定后才加载的角色原文无法补救。
+                        template = root / "native-agent-templates/codex" / (role + ".toml")
+                        bootstrap = tomllib.loads(template.read_text(encoding="utf-8"))["developer_instructions"]
+                        self.assertRegex(bootstrap, r"v2.*--agent-id.*task_name.*path")
+                        self.assertRegex(bootstrap, r"CODEX_THREAD_ID.*separate UUID")
+                        self.assertIn("Never set CODEX_THREAD_ID", bootstrap)
+                    else:
                         _, body = builder.split_frontmatter(original)
                         native = (root / "agents" / (role + ".md")).read_bytes()
                         self.assertTrue(native.endswith(body))

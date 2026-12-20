@@ -61,9 +61,13 @@ def _codex_sessions():
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex" / "sessions"
 
 
-def codex_rollout_thread(path):
+def codex_rollout_thread(path, *, recovery=False):
     """Return the logical UUID of an original dated path, or None for an unrecognized name."""
     home = _codex_sessions()
+    if recovery and path.parent == home.parent / "archived_sessions":
+        # 归档目录由宿主平铺。只在撤销核查时识别原文件名，绝不为签收或验收换源。
+        match = ROLLOUT.fullmatch("0000/00/00/" + path.name)
+        return match["thread"] if match else None
     if not path.is_relative_to(home):
         raise TaskGraphError("supply the original Codex rollout in the system account session store")
     match = ROLLOUT.fullmatch(path.relative_to(home).as_posix())
@@ -114,11 +118,11 @@ def _uuid_message(event, thread, turn):
     return item["id"], "".join(part["text"] for part in parts)
 
 
-def codex_completed_turn(path, owner, agent, workspace):
+def codex_completed_turn(path, owner, agent, workspace, *, recovery=False):
     """Read the latest bound child's completed turn from the physical native store."""
     if path is None:
         raise NativeResultPending("await the original Codex child rollout")
-    thread = codex_rollout_thread(path)
+    thread = codex_rollout_thread(path, recovery=recovery)
     if thread is None:
         raise TaskGraphError("Codex result requires a physical dated child rollout")
     with open_file(path) as stream:
@@ -130,6 +134,7 @@ def codex_completed_turn(path, owner, agent, workspace):
         turn, final, completion = None, None, None
         uuid_only = False
         mirror, answered, invalid = None, False, False
+        progress, pending = set(), set()
         while (offset := stream.tell()) < before.st_size:
             record = read_record(stream, before.st_size - offset, source="child")
             if record is None:
@@ -150,11 +155,13 @@ def codex_completed_turn(path, owner, agent, workspace):
                 if kind == "task_started":
                     turn, final, completion = event.get("turn_id"), None, None
                     mirror, answered, invalid = None, False, False
+                    progress.clear()
+                    pending.clear()
                 elif (uuid_only and kind == "item_completed" and isinstance(event.get("item"), dict)
                       and event["item"].get("type") == "AgentMessage"):
                     invalid |= mirror is not None or answered
                     mirror = _uuid_message(event, thread, turn)
-                    invalid |= mirror is None
+                    invalid |= mirror is None or bool(pending) or mirror[0] in progress
                     completion = None
                 elif kind == "task_complete" and event.get("error") is not None:
                     # A matching final can precede a failed completion. Require a new turn.
@@ -167,6 +174,24 @@ def codex_completed_turn(path, owner, agent, workspace):
                     turn, final, completion = None, None, None
                 elif kind == "task_complete" and isinstance(turn, str) and turn and event.get("turn_id") == turn:
                     completion = record.sha256 if final == event.get("last_agent_message") else None
+            elif (uuid_only and data.get("type") == "response_item"
+                  and kind in {"function_call", "function_call_output"} and (answered or pending)):
+                # UUID 宿主会在工具调用前发送无 phase 的进度。仅完整同轮调用与回包
+                # 可以结束这一对进度镜像，之后仍要求全新消息与 task_complete 匹配。
+                metadata = event.get("internal_chat_message_metadata_passthrough")
+                call = event.get("call_id")
+                invalid |= (not isinstance(metadata, dict) or metadata.get("turn_id") != turn
+                            or not isinstance(call, str) or not call or completion is not None)
+                completion = None
+                if kind == "function_call" and isinstance(call, str):
+                    invalid |= event.get("status") != "completed" or call in pending
+                    pending.add(call)
+                    if mirror:
+                        progress.add(mirror[0])
+                    mirror, answered, final = None, False, None
+                elif isinstance(call, str):
+                    invalid |= call not in pending
+                    pending.discard(call)
             elif (data.get("type") == "response_item" and kind == "message" and event.get("role") == "assistant"
                   and (uuid_only or event.get("phase") == "final_answer")):
                 final, completion = _final_text(event), None

@@ -14,6 +14,14 @@ from lib.harness.task_graph import cli, records
 from lib.harness.task_graph.model import TaskGraphError
 
 
+class TerminalEvidenceError(TaskGraphError):
+    """只向当前 PM 返回固定错误码，不包含消息、日志路径或子线程标识。"""
+
+    def __init__(self, reason, detail):
+        self.reason = reason
+        super().__init__(f"{reason}: {detail}")
+
+
 def add_arguments(parser):
     """与任务池共用 --root 和 --pm-id。确认必须重交相同的原件和影响审查。"""
     for name in ("record", "request-id", "task-id", "agent-id"):
@@ -28,13 +36,13 @@ def add_arguments(parser):
     parser.add_argument("--confirm-sha256", help="核对预览后传回 confirm_sha256，提交前再次验真")
 
 
-def _child(path, owner, agent, workspace, startup, acknowledgment):
+def _child(path, owner, agent, workspace, startup, acknowledgment, *, recovery=False):
     thread = startup["thread_id"]
     if str(path) != startup["source"]:
         raise TaskGraphError("undelivered review requires the original bound child rollout")
-    host_events._unique_codex_rollout(path, thread)
+    host_events._unique_codex_rollout(path, thread, recovery=recovery)
     digest = host_events._rollout_digest(path).hex()
-    final, proof = native.codex_completed_turn(path, owner, agent, workspace)
+    final, proof = native.codex_completed_turn(path, owner, agent, workspace, recovery=recovery)
     if not final or final == acknowledgment or proof["turn_id"] == startup["turn_id"]:
         raise TaskGraphError("a startup acknowledgment cannot establish a terminal followup")
 
@@ -74,13 +82,25 @@ def _child(path, owner, agent, workspace, startup, acknowledgment):
                 if not turn or answered:
                     raise TaskGraphError("Codex child received a later or unpaired message")
                 mode = host_events._codex_delivery(item, agent, followup=len(seen) > 1)
-                if (mode == "delivery") == received:
-                    raise TaskGraphError("each Codex followup requires one original NEW_TASK delivery")
-                received = True
+                metadata = item.get("internal_chat_message_metadata_passthrough", {})
+                if not isinstance(metadata, dict) or metadata.get("turn_id", turn) != turn:
+                    raise TerminalEvidenceError("message_turn_mismatch", "Codex message belongs to a different turn")
+                # 空闲期间排队的 MESSAGE 可先于唤醒实例的 NEW_TASK 到达。消息本身
+                # 不授予续派，仍须在最终答复前收到唯一 NEW_TASK，并逐项核对父端顺序。
+                if mode == "delivery":
+                    if received:
+                        raise TerminalEvidenceError("duplicate_new_task", "each Codex followup requires one original NEW_TASK delivery")
+                    received = True
+                elif len(seen) == 1 and not received:
+                    raise TaskGraphError("Codex startup requires its original NEW_TASK delivery")
                 if len(seen) > 1:
-                    return ("followup_task" if mode == "delivery" else "send_message", None)
+                    if mode == "delivery":
+                        return ("followup_task", None)
+                    return ("send_message", metadata.get("turn_id") if not received else None)
             elif kind == "message" and item.get("role") == "assistant" and item.get("phase") == "final_answer":
-                if not received or not turn or answered:
+                if turn and not received:
+                    raise TerminalEvidenceError("missing_new_task", "MESSAGE cannot authorize a Codex followup")
+                if not turn or answered:
                     raise TaskGraphError("ambiguous Codex child final answer")
                 answered = True
             elif turn is None and seen:
@@ -104,7 +124,7 @@ def _inventory(output, agent, thread, final):
     selected = [row for row in rows if row["agent_name"] == agent or row.get("agent_thread_id") == thread]
     if (len(selected) != 1 or selected[0]["agent_name"] != agent or selected[0].get("agent_thread_id", thread) != thread
             or selected[0].get("agent_status") != {"completed": final}):
-        raise TaskGraphError("list_agents must confirm the exact child's latest completed answer")
+        raise TerminalEvidenceError("inventory_mismatch", "list_agents must confirm the exact child's latest completed answer")
 
 
 def _terminal(parents, owner, agent, creation, final, events):
@@ -116,11 +136,11 @@ def _terminal(parents, owner, agent, creation, final, events):
     finished = set()
     seen = set()
     started = False
-    position = 0
+    position = queued = 0
     inventory = None
 
     def project(number, row):
-        nonlocal started, position, inventory
+        nonlocal started, position, queued, inventory
         item = row.get("payload")
         if not isinstance(item, dict):
             return None
@@ -142,12 +162,13 @@ def _terminal(parents, owner, agent, creation, final, events):
             if kind == "completed" and started and position < len(events) and not contacts:
                 (method, turn), _ = events[position]
                 if method == kind and key == "subagent-completed-" + turn:
-                    position += 1
+                    position += 1 + queued
+                    queued = 0
                     return (kind, turn)
             if kind == "interacted" and contacts.get(key) in ("followup_task", "send_message"):
                 contacts[key] = "interacted"
                 return (kind, key)
-            raise TaskGraphError("unexpected or later activity for the bound Codex child")
+            raise TerminalEvidenceError("parent_activity_mismatch", "unexpected or later activity for the bound Codex child")
         if row.get("type") != "response_item":
             return None
         key = item.get("call_id")
@@ -168,8 +189,11 @@ def _terminal(parents, owner, agent, creation, final, events):
                     return ("inventory_result", key)
                 return None
             if method != "interacted" or item.get("output") != "":
-                raise TaskGraphError("Codex followup lacks its unique interaction and empty result")
-            position += 1
+                raise TerminalEvidenceError("contact_result_mismatch", "Codex followup lacks its unique interaction and empty result")
+            if events[position][0][0] == "completed":
+                queued += 1
+            else:
+                position += 1
             return ("result", key)
         if (item.get("type"), item.get("namespace")) != ("function_call", "collaboration"):
             return None
@@ -178,10 +202,18 @@ def _terminal(parents, owner, agent, creation, final, events):
         if method == "spawn_agent" and args.get("task_name") == short and key != spawn:
             raise TaskGraphError("another Codex creation reused the bound child name")
         if args.get("target") in (agent, short, thread):
-            if (not started or contacts or position == len(events) or events[position][0][0] != method
+            # 父 PM 在看到上一轮完成前可能已发送消息。仅允许越过相邻的一次非首轮
+            # 完成，且必须是下一轮有 turn_id 的 NEW_TASK 前缀，逐条核对互动和结果。
+            match = position
+            if (method == "send_message" and 0 < position < len(events)
+                    and events[position][0][0] == "completed"):
+                match += 1 + queued
+                if match >= len(events) or events[match][0][0] != method or not events[match][0][1]:
+                    raise TerminalEvidenceError("unmatched_queued_message", "verify the adjacent Codex turn and queued MESSAGE")
+            if (not started or contacts or match >= len(events) or events[match][0][0] != method
                     or method not in ("followup_task", "send_message") or set(args) != {"target", "message"}
                     or not isinstance(args["message"], str) or not args["message"].strip()):
-                raise TaskGraphError("unmatched or later parent dispatch to the bound Codex child")
+                raise TerminalEvidenceError("parent_contact_mismatch", "unmatched or later parent dispatch to the bound Codex child")
         elif method != "list_agents" or args or position != len(events):
             return None
         if not isinstance(key, str) or not host_events.CALL_ID.fullmatch(key) or duplicate:
@@ -194,7 +226,7 @@ def _terminal(parents, owner, agent, creation, final, events):
     observed = [[str(path), kind, key, sha] for path in parents.paths
                 for (kind, key), sha in parents.events(path, project, limit=4096)]
     if position != len(events) or contacts or not inventory:
-        raise TaskGraphError("verify every Codex followup and run list_agents after the latest completion")
+        raise TerminalEvidenceError("incomplete_terminal_evidence", "verify every Codex followup and run list_agents after the latest completion")
     return {"inventory_call_id": inventory, "parent_events": observed,
             "child_events_sha256": [sha for _, sha in events]}
 

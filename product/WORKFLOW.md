@@ -101,8 +101,8 @@ When execution records exist, retain `request_scope` under the Task Pack contrac
 ### Standalone read-only audit
 
 A request to inspect existing work and deliver findings follows the standalone audit route regardless
-of complexity. Even for one bounded stream, the PM registers and claims the original, creates a fresh
-native read-only reviewer and immediately binds the actual returned ID to the claim before substantive
+of complexity. Even for one bounded stream, the PM registers and claims the original, dispatches an independent
+native read-only reviewer and binds the verified ID to the claim before substantive
 investigation or test execution. The PM discusses and maps scope, reads current authoritative status,
 checks authorization and receipts, and schedules and settles work. The Reviewer owns investigation
 and testing. A temporary Writer exception cannot transfer audit authority to the PM.
@@ -117,7 +117,7 @@ If prior direct PM work has unfinished checks that now need delegation, include 
 remaining checks in the applicable read-only original.
 
 Register each independent stream's read-only original in the same PM pool. Within actual native capacity,
-claim each eligible task, create its fresh native reviewer and immediately bind the returned ID to the claim.
+claim each eligible task, dispatch its independent native reviewer and immediately bind the verified ID to the claim.
 Keep the original registered and the audit pending when capacity, permissions or native capability blocks
 dispatch. The reviewer remains responsible for substantive audit work. Reassess after valid settlement or a
 change that clears the blocker, and dispatch as soon as the pool admits the task and the host has a slot.
@@ -362,7 +362,7 @@ For a Small request the user gives the precise instruction and work starts, then
 - Temporary PM execution requires **both** a verified plugin or host failure that prevents normal recovery **and** explicit user authorization for the current task, revision and exact files. A user designation alone, routine approval to start, missing capacity, delay or an implementation failure is insufficient. Try ordinary recovery first, preserve occupancy on uncertainty and continue independent work.
 - Only the original Codex PM can use [limited PM execution](../platforms/shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution) after a verified startup release and a continuing role-definition failure. Without a successful `pm-takeover` receipt, keep work pending. Stop on recovery, withdrawal, changed scope or completion of the authorized portion. Use `pm-return` before redispatch or revision. Permission cannot carry into another task or revision, even in the same request.
 - Preserve requirements, solution and prototype decisions, applicable standards, permissions, locks and all delivery gates. The native Writer still checks the resulting files and supplies build, runnable and self-review evidence. Final Full acceptance belongs to exactly one independent read-only QA Reviewer. Neither PM edits nor PM checks can supply either receipt. A document suffix or a mechanical edit does not broaden write authority.
-- During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. Reuse an available original instance only for continuous work or short rework on the same task; independent tasks require new instances. Summaries cannot create authority, lower the original level, or restart valid results.
+- During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. Keep the original instance for continuous work and rework. Independent tasks require separate authorization under the managed dispatch contract. Summaries cannot create authority, lower the original level, or restart valid results.
 
 <a id="agent-instance-lifecycle"></a>
 
@@ -370,12 +370,12 @@ For a Small request the user gives the precise instruction and work starts, then
 
 - `agent_alias` stably binds a normalized project-relative `module` root and canonical `role`, allowing multiple independent responsibility slots for the same module/role; it grants no path, tool, or approval authority. A static role nickname is not an actual execution identity. Retain aliases over time, creating instances only as the current independent delivery unit needs them; do not warm all aliases or dispatch merely to fill the host limit.
 - New tasks use `module-role[-responsibility]`. Use lowercase project-relative module paths with alphanumeric segments joined by hyphens. The root module `.` becomes `root`. If a module path cannot form a usable name or multiple modules yield the same default alias, Full `init` generates a stable name from the digest of the actual module path. Omit the `xy-` role prefix. Add a stable responsibility suffix only when the same role in the same module has several distinct responsibilities, for example `orders-backend`, `orders-backend-refunds`, `root-qa`. Do not include the user's project name. Continuations of an existing task and repeat reviews by the same Reviewer retain the original alias and bound native ID.
-- Every independent task uses a new native instance and ID with `instance_policy: fresh` and `context_policy: handoff_only`. Different tasks in the same graph cannot reuse a native identity, and completed tasks do not revive. Continuous implementation and short rework on the same task may reuse its instance; the original Reviewer in the same QA round checks findings, deltas, and affected contracts without repeating a still-valid full audit. For a non-QA task whose native instance becomes invalid, preserve historical `agent_ref`; the PM verifies recovery boundaries and expresses any necessary replacement as a new task, without replacing/clearing old references or reusing old PASS. Request QA remains the same task and original Reviewer; an unavailable Reviewer returns to PM for explicit request recovery/acceptance handling, never automatic replacement, a duplicate reviewer for the same scope or identity rebinding.
+- Each task requires a separate claim, binding, complete current pack and acceptance. Codex and Claude Code use [managed serial reuse](../platforms/shared/skills/xy-workflow/references/dispatch.md#managed-serial-reuse) before creating an instance. Keep `instance_policy: fresh` for initial creation and `context_policy: handoff_only` throughout. Completed results never authorize new work. Continuous implementation and short rework on the same task may reuse its instance; the original Reviewer in the same QA round checks findings, deltas, and affected contracts without repeating a still-valid full audit. For a non-QA task whose native instance becomes invalid, preserve historical `agent_ref`; the PM verifies recovery boundaries and expresses any necessary replacement as a new task, without replacing/clearing old references or reusing old PASS. Request QA remains the same task and original Reviewer; an unavailable Reviewer returns to PM for explicit request recovery/acceptance handling, never automatic replacement, a duplicate reviewer for the same scope or identity rebinding.
 - **No new implementer or QA may inherit or copy complete PM or sibling conversations, or use a fork that copies parent history.** Hand off only the current self-contained task pack: goal and exact scope, current code/workspace evidence, applicable standards and reading entry points, trusted authorization sources, acceptance and necessary evidence, and unresolved matters. A Full task pack may include scope and evidence needed to review the current request, never complete sibling tasks, conversations, or unrelated state. The receiver independently reads the complete current pack and required standards under the reading/reuse rules above; summaries, field declarations, fingerprints, or another Agent's reading prove neither its own reading nor actual host isolation.
-- Within the same project and `request_id`, declare at most one integration `task_type: qa` task across the complete explicit record inventory, including failed, passed and retired history. Only Harness may generate additional batch QA tasks for ordinary Full on Codex and Claude Code. Each receives its own fresh read-only instance. Original-Reviewer rework uses the same affected task and immutable native identity; independent requests retain independent QA. This does not require QA for Light when its actual risk does not require an audit.
-- `agent_ref` accepts only `{host, agent_id}`. The PM binds it once after checking the actual dispatch result, without replacement or clearing. A native ID proves neither liveness, role, approval, nor completion; a new task using the same alias still needs a new ID and context. `resume`/`compact` has no reliable context-clearing contract and cannot be described as `prepareForReuse` or reset history.
+- Within the same project and `request_id`, declare at most one integration `task_type: qa` task across the complete explicit record inventory, including failed, passed and retired history. Only Harness may generate additional batch QA tasks for ordinary Full on Codex and Claude Code. Each requires an independent read-only binding and a separate receipt. Original-Reviewer rework uses the same affected task and immutable native identity; independent requests retain independent QA. This does not require QA for Light when its actual risk does not require an audit.
+- `agent_ref` accepts only `{host, agent_id}`. The PM binds it once after checking the actual dispatch result, without replacement or clearing. A native ID proves neither liveness, role, approval, nor completion; only Harness may authorize serial use of the same native ID, regardless of alias. `resume`/`compact` has no reliable context-clearing contract and cannot be described as `prepareForReuse` or reset history.
 - Retain necessary instances during the current delivery unit's feedback window and reserve capacity for later QA/integration. Observe running counts, open-thread counts, and platform limits using actual host definitions, without assuming they are identical. Under capacity pressure, handle accepted instances with sufficient handoff first; do not apply simple LRU eviction to running instances, undelivered evidence, or necessary reviewers, and do not add an Agent pool or second state machine.
-- After PM acceptance, necessary verification/QA, and safe preservation of results and required complete logs, use the currently exposed and authorized native termination capability. If unavailable or failing, record `agent_retired: true` in the existing task, prevent accidental redispatch, and truthfully record that native termination is unconfirmed. Retirement is irreversible and **does not release path or semantic locks for still-running tasks**. Transfer only after confirming execution has stopped and the original task state satisfies existing lock rules. Retirement does not mean physical destruction, cleared memory, or deleted history; do not claim unconfirmed host capacity has been released.
+- Keep verified idle instances available for eligible serial work while the PM continues. At final closeout, after PM acceptance, necessary verification/QA, and safe preservation of results and required complete logs, use the currently exposed and authorized native termination capability. If unavailable or failing, record `agent_retired: true` in the existing task, prevent accidental redispatch, and truthfully record that native termination is unconfirmed. Retirement is irreversible and **does not release path or semantic locks for still-running tasks**. Transfer only after confirming execution has stopped and the original task state satisfies existing lock rules. Retirement does not mean physical destruction, cleared memory, or deleted history; do not claim unconfirmed host capacity has been released.
 - Preserve existing recovery boundaries for cancelled, abnormal, invalid, or unknown states; do not automatically revive, reexecute, or delete results. Before AGY native termination/kill, protect untransferred temporary-worktree changes and unique logs; preserve necessary evidence before reclamation. Scratch cleanup must not delete unique evidence still referenced by tasks, QA, plans, or recovery.
 
 This section is the cross-host authority; read only the current host's `pm-integration.md` for concrete calls. Do not add a runner, daemon, default team mode, or another scheduler, or promise better cache hits, cost, or hallucination rates.
@@ -935,8 +935,8 @@ semantic locks and available results with current explicit records. Route in-fli
 Choose the applicable relationship:
 
 - Independent work gets its own Light pack or Full request graph, authorization, execution-resource
-  authority, verification and applicable request QA; when ready and resources permit, dispatch a fresh
-  instance. Current source-pack/plugin resources follow the verified installation authority without
+  authority, verification and applicable request QA; when ready and resources permit, use managed
+  dispatch. Current source-pack/plugin resources follow the verified installation authority without
   fabricating or importing a central binding.
 - Reuse a delivered result only after checking its actual inputs, acceptance and provenance still fit;
   do not treat reuse of an artifact as reuse of its worker identity or old approval for a new request.
@@ -1035,6 +1035,13 @@ physical project. Follow the current phase, missing evidence and `next_action`. 
 reference sections for exceptions or maintenance. Ordinary recovery, delivery and settlement require
 no helper source inspection, private storage search or hand-built internal JSON. An unissued preparation
 may be cancelled by its original PM. An issued or uncertain launch retains occupancy until verified.
+A new PM discovers other pending registrations using `read inspect-recovery --discover`.
+For same-host project continuation, explicit 全部清理, 安全释放并续办 or 强制解绑 after session loss, use
+[project recovery](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)
+as the current Codex or Claude Code PM. Automatic release needs positive evidence. Exception
+recovery uses one fresh native user decision for the verified scope. Keep snapshot digests internal.
+Explicit detachment revokes management and returns scheduling capacity. Unresolved writes retain file and semantic protection. Recheck the existing revocation without requesting approval again. Never copy
+authority, infer acceptance or bypass independent review.
 
 On Codex and Claude Code [prepare each managed Agent](../platforms/shared/skills/xy-workflow/references/dispatch.md#prepare-a-codex-or-claude-agent)
 with `prepare-agent` using the actual role, source, host availability and authorized target.
@@ -1260,7 +1267,7 @@ The PM checks `qa-ready` for the current checkpoint. Only `task_type: writer` pa
 the Writer barrier. Section 6 retains the fixed Foundation checkpoint. For ordinary Full in one
 tree, prioritize [batch review](../platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
 on `provide_exact_batch_scope`. Freeze the exact changes for the selected Writers and all their
-Writer prerequisites. Dispatch a fresh independent `xy-qa` for the returned `qa.target` on first assignment.
+Writer prerequisites. Dispatch an independent `xy-qa` for the returned `qa.target` on first assignment.
 Keep the same task and native ID for rework of that batch.
 Keep unrelated development and approved additions moving while review runs.
 

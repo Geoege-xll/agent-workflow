@@ -186,7 +186,7 @@ def settle(root, pm_id, request_id, task_id, *, record=None, agent_id=None, expe
             if task["state"] != "RUNNING" or task.get("agent_retired"):
                 raise TaskGraphError("requires the active RUNNING result task")
             task_intent.check_delivery(payload, task)
-            delivered = task_delivery.accepted_pack(root, pm_id, index, data, target, task, installed)
+            delivered = task_delivery.accepted_pack(root, pm_id, index, data, target, task, installed, archive=confirm is not None)
             if delivered:
                 if any(item is not None for item in (receipt, task_pack, pack_sha)):
                     raise TaskGraphError("task-read delivery is already pinned; omit all manual task pack options")
@@ -211,6 +211,15 @@ def settle(root, pm_id, request_id, task_id, *, record=None, agent_id=None, expe
                         "next_action": "supply_current_delivery_and_evidence"}
 
             proof = _proof(task, target, pack, completion, results, checks, retire)
+            if installed in {"codex", "claude"} and delivered:
+                from lib.harness.dispatch import native_reuse
+                prior = native_reuse.reservation(index, data, snap, task)
+                if prior:
+                    grant = task_delivery._read(index, ref)
+                    workspace = Path(snap.descriptor["execution_roots"][task["id"]])
+                    event = native_reuse.result_terminal(pm_id, workspace, ref, grant, proof["completion"]["evidence"])
+                    if event["turn"] == prior["terminal"]["turn"]:
+                        raise TaskGraphError("previous native turn cannot settle a new delivery")
             operation = {"settle": proof}
             if task.get("task_revision") is not None:
                 operation["revision_result"] = {"revision": task["task_revision"], "agent_ref": ref, "source": results[0]}

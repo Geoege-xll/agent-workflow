@@ -141,7 +141,8 @@ def historical_fail_operation(patch: dict | None):
 def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
             task_update: dict | None = None, bound_export: dict | None = None,
             policy: DispatchPolicy = DEFAULT_DISPATCH,
-            recheck_pm_approval: Callable[[], None] | None = None) -> bool:
+            recheck_pm_approval: Callable[[], None] | None = None,
+            recovery=None) -> bool:
     """持协作锁核对旧指纹，再以原子替换发布；读者只见完整旧文件或新文件。
 
     不移走正式文件、不创建硬链接或常驻锁文件。PM 是该记录的单一写入者；
@@ -288,7 +289,7 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
             if read_file(path) != before or (identity is not None and _identity(path) != identity):
                 raise TaskGraphError(f"record changed before publication: {path}")
             from lib.harness.dispatch import resource_ledger
-            with resource_ledger.publication(root, logical, path, before, body, export=task_update is None):
+            with resource_ledger.publication(root, logical, path, before, body, export=task_update is None, recovery=recovery):
                 # 验证及等待发布锁期间也可能恢复出新分段。只在即将替换原件时
                 # 核对接手授权依据，变化则保留原件并沿原有账本路径撤销预留。
                 if recheck_pm_approval is not None:
@@ -584,7 +585,7 @@ def preview_replan(payload, patch, root, validate, *, record_sha, original_path)
 
 def update(payload: dict[str, Any], patch: Any, root: Path | None,
            validate: Callable[[str, dict[str, Any]], dict[str, Any]], *,
-           record_sha: str | None = None, original_path: Path | None = None) -> dict[str, Any]:
+           record_sha: str | None = None, original_path: Path | None = None, native_predecessor=None) -> dict[str, Any]:
     """只记录 PM 明示的任务修订或对当前方案的用户批准，不推导依赖、角色与 QA 策略。"""
     patch = _object(patch, "update patch")
     changes = patch.get("tasks", {})
@@ -844,6 +845,8 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             if field == "agent_ref":
                 # 在套用状态变更之前检查旧记录，身份不是新派发或完成态的凭据。
                 check_binding(old[task_id], value)
+                if native_predecessor is not None:
+                    task["native_predecessor"] = native_predecessor
             if field in APPEND_FIELDS and not isinstance(value, list):
                 raise TaskGraphError(f"set {field} requires an array")
         if "solution_decisions" in fields:

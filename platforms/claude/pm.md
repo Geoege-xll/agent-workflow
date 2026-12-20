@@ -14,7 +14,13 @@ Block an unresolved or denied step.
 Match a successful `ExitPlanMode` tool-use ID, session, project and exact approved Markdown to
 the pending request and revision. Record that scope through existing intake. Preserve solution,
 visual and tool permissions. Follow `resume-view`, `next_action` and Full `qa_checkpoints`.
-Use `prepare-agent` for each new role. Require first issuance for the bound child before same-ID task delivery via `SendMessage`.
+Use `prepare-agent` for each new assignment. On `status=bound`, `reuse=true` and
+`next_action=SendMessage`, arm `arm-claude-observation` for the new target and record SHA
+before sending the new delivery to the returned `agent_ref`. Skip Agent creation and READY.
+For a fresh launch use the issued arguments once, verify READY and bind the returned ID.
+Both paths require first issuance for the current claim before same-ID delivery via `SendMessage`.
+On uncertainty recover the original claim. Never select an idle ID manually, revive a retired
+instance, replay an old credential or share one instance across concurrent tasks.
 Keep credentials on private stdin. Preserve independent read-only QA.
 Delegate investigation, implementation and self-checks to the native roles. Never take over a
 Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check

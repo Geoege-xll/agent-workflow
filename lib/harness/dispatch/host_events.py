@@ -14,7 +14,7 @@ import tomllib
 from lib.delivery import writer_native_receipts as native
 from lib.delivery.codex_rollout import MAX_CHILD, MAX_RECORD, read_record
 from lib.harness.dispatch import admission_cli as dispatch, codex_v1, task_pool
-from lib.harness.dispatch.admission import select_candidates
+from lib.harness.dispatch.admission import AdmissionDenied, select_candidates
 from lib.harness.dispatch.continuation import active, validate_reference
 from lib.harness.dispatch.native_evidence import ParentAdvanced, ParentRollouts
 from lib.harness.settlement.closeout import closeout_host
@@ -41,7 +41,11 @@ def _claude_projects():
 def _dispatch_marker(root, pm_id, receipt, task):
     # 调用 ID 只归属于宿主调用。任务标志另绑定物理项目、PM、原领取和当前修订，
     # 避免在两个尚未绑定的领取之间借用同一个合法子实例。
-    scope = task_pool._index_scope(root, records.digest(pm_id.encode("utf-8")))
+    return _slot_marker(root, records.digest(pm_id.encode("utf-8")), receipt, task)
+
+
+def _slot_marker(root, key, receipt, task):
+    scope = task_pool._index_scope(root, key)
     body = json.dumps([scope, receipt, task["role"], task.get("task_revision")], sort_keys=True).encode("ascii")
     return "xyh_" + records.digest(body)[:32]
 
@@ -408,6 +412,15 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
             or not isinstance(thread, str) or not re.fullmatch(native.CODEX_THREAD_ID, thread)):
         raise TaskGraphError("Codex start activity does not match the original PM and returned child")
     path = _codex_startup_rollout(thread, activity["timestamp"])
+    return _codex_handshake(root, execution_root, owner, role, agent, path, thread, expected,
+                            parents=parents, parent=parent, call_id=call_id, call_sha=call_sha,
+                            require_ack=require_ack, bound_replay=bound_replay, recovering=recovering,
+                            reviewed_message_sha=reviewed_message_sha)
+
+
+def _codex_handshake(root, execution_root, owner, role, agent, path, thread, expected, *,
+                     parents, parent, call_id, call_sha, require_ack, bound_replay,
+                     recovering=False, reviewed_message_sha=None):
     inherited, finals = {}, {}
     started = False
     strict = require_ack or not bound_replay
@@ -472,6 +485,8 @@ def _codex_startup(root, execution_root, owner, role, agent, activity, expected,
     if configuration is not None:
         evidence["configuration_update"] = configuration
     if inherited:
+        if parents is None:
+            raise TaskGraphError("inherited app results require the original Codex parent")
         evidence["inherited_app_evidence"] = _verify_codex_inherited_results(
             root, owner, parent, call_id, call_sha, inherited, parents=parents)
     if recovering:
@@ -615,8 +630,21 @@ def _check_child_segments(path, thread):
             raise TaskGraphError("Codex child has additional segmented activity before binding")
 
 
-def _unique_codex_rollout(path, thread):
-    if _child_rollouts(thread) != [path]:
+def recovery_rollouts(thread):
+    """仅在撤销时检查系统账户的归档，活动段和归档段并存时拒绝推测。"""
+    archive = native._codex_sessions().parent / "archived_sessions"
+    paths = _child_rollouts(thread)
+    try:
+        archive.lstat()
+    except FileNotFoundError:
+        return paths
+    if archive.resolve(strict=True) != archive or not archive.is_dir():
+        raise TaskGraphError("invalid Codex archive")
+    return paths + [p for p in archive.iterdir() if native.codex_rollout_thread(p, recovery=True) == thread]
+
+
+def _unique_codex_rollout(path, thread, *, recovery=False):
+    if (recovery_rollouts(thread) if recovery else _child_rollouts(thread)) != [path]:
         raise TaskGraphError("startup recovery requires unique original unsegmented Codex rollouts")
 
 
@@ -1712,8 +1740,9 @@ def _prepared_revision(proof, task):
     return all(proof.get(field) == task.get(field) for field in ("task_revision", "qa_review_revision"))
 
 
-def _claim_state(root, pm_id, target, claim_sha, launch):
-    with task_pool._index(root, pm_id, create=False) as (index, data):
+def _claim_state(root, pm_id, target, claim_sha, launch, *, previous=None, issue=False):
+    # 领取已经持久化，短暂争锁不能重做领取。只在读回和发布各自的锁边界有限等待。
+    with task_pool._index(root, pm_id, create=False, lock_deadline=time.monotonic() + LOCK_SECONDS) as (index, data):
         target = {**target, "record": task_pool._required_name(data["records"], target["record"])}
         claim, snap, task = _creation_task(root, target, claim_sha, data)
         proof = task_pool.read_writer_preparation(index, claim)
@@ -1722,6 +1751,12 @@ def _claim_state(root, pm_id, target, claim_sha, launch):
         state = _creation_state(root, pm_id, claim, snap, task, None, False, index)
         if state["status"] == "waiting" and (task["state"] != "RUNNING" or not _prepared_revision(proof, task)):
             raise TaskGraphError("original Agent must still be running unbound at its prepared revision")
+        if previous is not None and previous != (claim, snap.descriptor["sha256"], state):
+            raise TaskGraphError("original changed during Agent preparation; inspect the current claim")
+        if proof.get("reuse"):
+            state["reuse"] = proof["reuse"]
+        elif issue:
+            task_pool.consume_launch_permit(root, index, claim, snap, proof)
         return claim, snap, task, state
 
 
@@ -1739,7 +1774,8 @@ def _pack(root, pm_id, claim, snap, task, marker, host):
     scratch = records.scratch_workspace(root, target["request_id"], handoff=handoff)["scratch_dir"]
     destination = Path(scratch) / f"{marker}-pre-bind.json"
     try:
-        task_pool.write_observation_receipt(root, pm_id, target["request_id"], str(destination), body, handoff=handoff)
+        task_pool.write_observation_receipt(root, pm_id, target["request_id"], str(destination), body,
+                                            handoff=handoff, lock_deadline=time.monotonic() + LOCK_SECONDS)
     except FileExistsError:
         if read_file(destination) != body:
             raise TaskGraphError("existing pre-bind pack differs from the current original Agent projection") from None
@@ -1749,13 +1785,14 @@ def _pack(root, pm_id, claim, snap, task, marker, host):
 
 
 def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, definition, source_sha,
-            access, native_fields, claude_version, register, title, recover):
+            access, native_fields, claude_version, register, title, recover, resume_unissued=False):
     """Claim one admitted Agent or recover its original preparation without invoking a host."""
     result = {"target": target}
     phase = "preflight"
     next_action = "recheck_selected_original_and_native_facts"
     try:
-        if (title is not None and not register) or (recover and register):
+        retry = recover or resume_unissued
+        if (title is not None and not register) or (retry and register) or (recover and resume_unissued):
             raise TaskGraphError("use --title only with --register; recovery reuses the original registration")
         select_candidates((), capacity)
         for field in ("request_id", "task_id"):
@@ -1764,17 +1801,22 @@ def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, de
         target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
         result["target"] = target
         package = PACKAGE
-        if recover:
+        if retry:
             from lib.harness.dispatch.task_delivery import claim_source
 
-            with task_pool._index(root, pm_id, create=False) as (index, data):
+            with task_pool._index(root, pm_id, create=False, lock_deadline=time.monotonic() + LOCK_SECONDS) as (index, data):
                 target["record"] = task_pool._required_name(data["records"], target["record"])
                 claim, _, task = _creation_task(root, target, claim_sha, data)
                 package = Path(claim_source(index, target, claim, task, packaged_host())["source_root"])
         launch = _native_launch(root, pm_id, role, selector, definition, source_sha, access, native_fields,
                                 claude_version, package=package)
         policy = dispatch_policy(pm_id)
-        if not recover:
+        if resume_unissued:
+            if not task_pool.current_native_pm(root, pm_id, policy.native_creation_host):
+                raise TaskGraphError("first launch requires the original native PM")
+            if not capacity["host_available_subagents"]:
+                raise TaskGraphError("require fresh host capacity before first launch")
+        if not retry:
             snap = task_pool._snapshot(root, target["record"], claim_sha, validate_ready=False)
             task = task_pool._selected_task(snap, target)
             if task["role"] != role:
@@ -1798,6 +1840,9 @@ def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, de
         claim, snap, task, state = _claim_state(root, pm_id, target, claim_sha, launch)
         target = claim["target"]
         result = {"target": target, "claim_sha256": claim_sha, "record_sha256": snap.descriptor["sha256"]}
+        if state.get("reuse"):
+            from lib.harness.dispatch.native_reuse import deliver
+            return {**result, **deliver(root, pm_id, claim, policy, state["reuse"])}
         if state["status"] != "waiting":
             return {**result, "status": state["status"], "next_action": state["next_action"],
                     **({"agent_ref": state["agent_ref"]} if "agent_ref" in state else {})}
@@ -1805,31 +1850,21 @@ def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, de
         phase = "task_pack"
         marker = _dispatch_marker(root, pm_id, claim, task)
         pack = _pack(root, pm_id, claim, snap, task, marker, launch["host"])
-        current_claim, current, _, observed = _claim_state(root, pm_id, target, claim_sha, launch)
-        if claim != current_claim or current.descriptor["sha256"] != snap.descriptor["sha256"] or observed != state:
-            raise TaskGraphError("original changed during Agent preparation; inspect the current claim")
         native_arguments = launch["native_arguments"]
         if launch["host"] == "codex":
             launch_fields = _codex_launch_fields(task["agent_alias"], marker, native_arguments)
         else:
             launch_fields = {"native_arguments": {**native_arguments, "description": marker, "prompt": CLAUDE_STARTUP}}
+        _claim_state(root, pm_id, target, claim_sha, launch,
+                     previous=(claim, snap.descriptor["sha256"], state), issue=not recover)
         return {**result, "status": "prepared", "task_pack": pack, "dispatch_marker": marker,
                 **launch_fields,
                 "next_action": "verify_original_native_call" if recover else "invoke_native_once"}
     except (ValueError, OSError) as exc:
         blocked = {**result, "status": "blocked", "phase": phase, "reason": str(exc)[:700],
                    "next_action": next_action}
-        if phase == "claim" and str(exc) == "target is not an admitted spawn candidate":
-            # 仅在拒绝后补充同池的只读诊断。正常路径通过一次权威准入领取。
-            try:
-                view = task_pool.view(root, pm_id, path=target["record"], query=None, capacity=capacity)
-                if any(row["sha256"] == expected for row in view["tasks"]):
-                    for row in (view["admission"] or {}).get("waiting", ()):
-                        if all(row[field] == target[field] for field in target):
-                            blocked["admission_reasons"] = row["reasons"]
-                            break
-            except (ValueError, OSError):
-                pass  # 原拒绝仍可定位，此处的补充诊断可能已经因并发而失效。
+        if isinstance(exc, AdmissionDenied):
+            blocked.update(exc.details)
         return blocked
 
 

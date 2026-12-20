@@ -15,12 +15,12 @@ import stat
 import time
 
 from lib.harness.dispatch import admission_cli as dispatch
-from lib.harness.dispatch import execution_slots
+from lib.harness.dispatch import execution_slots, native_reuse
 from lib.harness.qa import document_policy
 from lib.harness.task_graph import shared_solution_records as solutions
 from lib.harness.task_graph import records, task_intent
 from lib.harness.dispatch.continuation import active, check_binding as _check_agent_binding, validate_reference
-from lib.harness.dispatch.admission import select_candidates
+from lib.harness.dispatch.admission import AdmissionDenied, select_candidates
 from lib.harness.dispatch.pool_index import (
     MAX_RECORDS, MissingPoolIndex, SharedRequestScratch, _required_index, batch_report_storage, checked_text,
     execution_directory_registered,
@@ -358,7 +358,7 @@ def _bounded_projection(root, data, snapshots, errors, capacity, *, executions=N
     if not errors:
         if target is not None:
             _, checked, _ = dispatch._load(_manifest(root, snapshots, capacity))
-            result = select_candidates(checked, capacity, executions=executions, target=target)
+            result = select_candidates(checked, capacity, executions=executions, target=target, include_reservations=True)
             dispatch._recheck(checked)
             return result
         return (dispatch.admission("view", _manifest(root, snapshots, capacity), executions=executions)
@@ -393,7 +393,7 @@ def _bounded_projection(root, data, snapshots, errors, capacity, *, executions=N
                                    external_paths=tuple(row["external_paths"]),
                                    external_semantic_locks=tuple(row["external_locks"])))
     try:
-        result = select_candidates((*checked, *reserves), capacity, executions=executions, target=target)
+        result = select_candidates((*checked, *reserves), capacity, executions=executions, target=target, include_reservations=True)
     except TaskGraphError:
         return None
     unknown_records = {item.path for item in reserves}
@@ -1391,6 +1391,14 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
                     errors = unknown
                 observed = (_batch_outcomes(root, rows, request_id, historical=history)
                             if not reported_errors and not scope_errors else {})
+                basis = "settled_snapshot" if history else None
+                # 未退役的旧请求仍须先走实时核验。只有当前证书失配且所有登记原件
+                # 在同一锁内可读时，才按综合结算顺序解释历史。发布入口不使用此结果。
+                if (history is None and not errors and not observed
+                        and any(task["state"] == "QA_PASSED" for _, task in rows)
+                        and acceptance_snapshot.superseded(root, pm_id, index_file, current, snapshots, rows)):
+                    observed = _batch_outcomes(root, rows, request_id, historical=True)
+                    basis = "successor_snapshot"
                 if unknown and (absent or observed):
                     for error in unknown:
                         blockers.append({**locator, "record": error["record"], "reason": "request_scope_unknown",
@@ -1405,8 +1413,8 @@ def _resume_request(result, root, pm_id, index_file, request_id, entries, snapsh
                 checkpoint = _resume_tasks(result, root, pm_id, index_file, request_id, entries, related, rows,
                                            candidates, uncertain_outcomes=observed.keys() - candidates.keys(),
                                            uncertain_scope=bool(errors))
-                if checkpoint and history and checkpoint["phase"] == "qa_passed":
-                    checkpoint["acceptance_basis"] = "settled_snapshot"
+                if checkpoint and basis and checkpoint["phase"] == "qa_passed":
+                    checkpoint["acceptance_basis"] = basis
                 if pm_id.startswith("codex:") and checkpoint:
                     try:
                         qa_checkpoint.codex_report(root, index_file, current, related, checkpoint, executions,
@@ -1443,6 +1451,9 @@ def resume_view(root: Path, pm_id: str, *, request_id: str | None = None,
 def _execution_step(row, root, pm_id, executions, *, native, after_reclaim=False):
     row["execution_active"] = True
     row.update(executions.get((row["record"], row["task_id"]), {}))
+    if row.get("management_revoked"):
+        row.update(phase="stopping", next_action="recheck_project_recovery", missing=["native_stop"])
+        return
     if not row["execution_active"]:
         row.pop("release_entry", None)
         # 正式返工只有旧版验收封存，尚不能换发或签收新版。
@@ -1476,7 +1487,7 @@ def _resume_steps(result, root, pm_id, executions, *, native, concise):
                         writer.pop(field, None)
 
 
-def _peer_discovery(root, pm_id, installed):
+def current_native_pm(root, pm_id, installed, *, require_session_env=False):
     from lib.harness.dispatch import harness_cli
     from lib.hosts.factory import packaged_host
 
@@ -1485,11 +1496,12 @@ def _peer_discovery(root, pm_id, installed):
     if os.environ.get("CODEX_THREAD_ID" if installed == "codex" else "CLAUDE_CODE_SESSION_ID"):
         harness_cli._identity(installed, pm_id)
         return True
-    if installed == "claude":
+    if installed == "claude" and not require_session_env:
         # Claude 工具可能缺少会话环境；只有该物理项目的原 SessionStart 定位记录可以补足。
-        from plugins.source_pack import session_data
+        from plugins.source_pack import SESSION_ENTRY, session_data
         try:
-            session_data(Path(__file__).resolve().parents[3], installed, pm_id, root, publish=False)
+            # SessionStart 由固定物理入口发布。执行包可能随同端升级切换，但记录仍须逐字节核验原入口。
+            session_data(SESSION_ENTRY, installed, pm_id, root, publish=False)
             harness_cli._identity(installed, pm_id)
             return True
         except (OSError, ValueError):
@@ -1512,7 +1524,7 @@ def _resume_view(root, pm_id, *, request_id=None, known_fingerprint=None, instal
         header["display"] = "concise"
     result = {"in_flight": [], "accepted": [], "pending_reporting": [], "confirmed_reports": [], "blockers": [],
               "intake": [], "qa_checkpoints": []}
-    discover = request_id is None and stop_answer is None and _peer_discovery(root, pm_id, installed)
+    discover = request_id is None and stop_answer is None and current_native_pm(root, pm_id, installed)
     if request_id is None and stop_answer is None and installed in NATIVE_CREATION_HOSTS:
         result["scope"] = "current_pm"
     pm_key = records.digest(pm_id.encode("utf-8"))
@@ -1867,6 +1879,10 @@ def claude_tool_status(root: Path, pm_id: str, reference: dict, role: str, cwd: 
     matches = [(snap, task) for snap in snapshots for task in snap.tasks if task.get("agent_ref") == reference]
     if not matches:
         return "no_match"
+    if len(matches) > 1:
+        matches = [(snap, task) for snap, task in matches if active(task)]
+        if not matches:
+            return "inactive"
     if len(matches) != 1:
         raise TaskGraphError("Claude native binding is ambiguous")
     snap, task = matches[0]
@@ -1937,7 +1953,7 @@ def arm_claude_observation(root, pm_id, target, expected):
     closeout_host(pm_id, "claude")
     target = {**target, "record": str(dispatch.record_locator(target["record"], root=root))}
     with _index(root, pm_id, create=False) as (index, data):
-        _, task = _claude_observation_task(root, data, target, dispatch._sha(expected))
+        current_snap, task = _claude_observation_task(root, data, target, dispatch._sha(expected))
         if not task.get("agent_ref") and not (task["state"] == "RUNNING" and task.get("claim_basis_sha256")):
             raise TaskGraphError("Claude observation requires a bound task or one current unbound claim")
         slot = validated_scratch_slot(target["request_id"])
@@ -1958,6 +1974,8 @@ def arm_claude_observation(root, pm_id, target, expected):
         facts = {"batch_id": batch, "target": target, "project": str(root), "project_node": _node(root),
                  "scratch_node": scratch_node, "pm_id": pm_id, "run": run,
                  "after_ingress": _claude_inbox(index.parent)["last"]}
+        if task.get("agent_ref") and native_reuse.reservation(index, data, current_snap, task):
+            facts["resumed_agent"] = task["agent_ref"]["agent_id"]
         batches[key] = {"facts": facts, "sequence": 0, "launch": None, "completion": None,
                         "inventory": None, "conflict": False}
         _save(index.with_name(CLAUDE_OBSERVER_FILE), observer)
@@ -2205,8 +2223,22 @@ def _apply_claude_projection(root, pm_id, data, batches, projection, number):
         if (name == "SubagentStop" and not cwd.is_relative_to(root)
                 and not cwd.is_relative_to(Path(snap.descriptor["execution_roots"][task["id"]]))):
             continue
+        if (name == "SubagentStop" and facts.get("resumed_agent") and not active(task)):
+            continue
         if _claude_run(task) == facts["run"]:
             candidates.append((state, (task.get("agent_ref") or {}).get("agent_id")))
+    # SendMessage 不会生成第二次 Agent 调用。仅将同一身份的新 Stop 投给本次
+    # 预约后另行开启的批次，历史批次保留原终态，不能复写为本次结果。
+    resumed = {state["facts"]["resumed_agent"]: state for state, bound in candidates
+               if state["facts"].get("resumed_agent") == bound and bound}
+    if name == "SubagentStop" and (state := resumed.get(projection["agent_id"])):
+        previous = state["completion"]
+        if previous and _claude_result_markers(previous) != _claude_result_markers(projection):
+            state["conflict"] = True
+        elif not previous:
+            state["completion"] = _claude_projected_event(state, projection)
+        state["inventory"] = None
+        return
     if name == "PostToolUse":
         result = projection["tool_response"]
         matched = [state for state, agent in candidates if agent == result["agentId"]]
@@ -2379,11 +2411,13 @@ def claude_qa_completion(root, pm_id, index, data, target, task, expected):
     return _claude_delivery_completion(root, pm_id, index, data, target, task, "qa", expected)
 
 
-def _claude_delivery_event(root, pm_id, index, data, target, task):
+def _claude_delivery_event(root, pm_id, index, data, target, task, *, read_only=False):
     from lib.delivery.writer_native_receipts import NativeResultPending
     from lib.harness.settlement.closeout import _claude_event, claude_notification_matches
 
-    _drain_claude_inbox(root, pm_id, index, data)
+    # 维护者不能替旧 PM 消费或持久化收件箱。未对账的事件由下方游标守卫保留。
+    if not read_only:
+        _drain_claude_inbox(root, pm_id, index, data)
     observer = _claude_observer_state(index)
     state = observer["batches"].get(_claude_batch_key(target))
     current = state is not None and state["facts"]["run"] == _claude_run(task)
@@ -2632,6 +2666,19 @@ def _record_closeout(root, pm_id, target, expected, observation, *, installed):
             # 清理证据未获证或已过期，保留原状态及后续登记机会。
             return {"updated": False, "sha256": expected, "status": "deferred", "agent_ref": reference,
                     "cleanup": {"status": "deferred", "reason": reason}}
+        # 独立设计交付不经过 Writer→QA。原 PM 核实终态后、退役与清理之前归档当前设计签收。
+        if task.get("surface_kind") == "design_ui" and installed in {"codex", "claude"}:
+            from lib.harness.dispatch import task_delivery
+            grant = task_delivery._read(index, reference)
+            if grant and "acceptance_slot" in grant["facts"]:
+                facts = grant["facts"]
+                claim = _original_claim(data["records"], target, None, action="design closeout")
+                if (facts["identity"]["target"] != target or facts["identity"]["claim"] != claim
+                        or facts["identity"]["agent_ref"] != reference or facts["identity"]["role"] != task["role"]
+                        or facts["revision"] != [task.get("task_revision"), task.get("qa_review_revision")]
+                        or installed == "codex" and os.environ.get("CODEX_THREAD_ID") != pm_id.partition(":")[2]):
+                    raise TaskGraphError("design acceptance differs from the original binding")
+                task_delivery.archive_acceptance(index, reference, grant)
         body = records.read_record(path)
         patch = {"tasks": {target["task_id"]: {"set": {"agent_retired": True}}}}
         updated = publish_task_update(path, root, records.decode(body), body, expected, patch,
@@ -2678,7 +2725,7 @@ def _completed_child(index, data, owner, snap, task, receipt, observed):
     from lib.harness.dispatch import host_events, task_delivery
 
     ref = task["agent_ref"]
-    grant = task_delivery._read(index, ref)
+    grant = task_delivery._read(index, ref, historical_claim=task.get("claim_basis_sha256"))
     if not grant or "authorization" not in grant or not grant["accepted"]:
         return False
     facts = grant["facts"]
@@ -3038,7 +3085,7 @@ def _original_claim(entries, target, supplied, *, action):
     return original
 
 
-def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadline=None, check_observation=None):
+def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadline=None, check_observation=None, reuse=None):
     from lib.harness.settlement.closeout import closeout_host
 
     validate_reference(reference)
@@ -3057,12 +3104,19 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadlin
                           for row in _pool_recovery_rows(root, data, loaded=(snapshots, errors))):
             raise TaskGraphError(f"binding requires every registered original: {errors}")
         selected = None
+        prepared = read_writer_preparation(index, receipt)
+        if (prepared or {}).get("reuse") != reuse or reuse and reuse["agent_ref"] != reference:
+            raise TaskGraphError("reserved native instance requires prepare-agent recovery")
         for snap in snapshots:
             for task in snap.tasks:
                 if (snap.descriptor["path"] == path and task["request_id"] == target["request_id"]
                         and task["id"] == target["task_id"]):
                     selected = task, snap.descriptor["sha256"]
-                elif task.get("agent_ref") == reference:
+                    if reuse and not task.get("agent_ref"):
+                        if (errors or native_reuse.choose(root, pm_id, index, data, snapshots, snap, task,
+                                                         prepared["launch"]) != reuse):
+                            raise TaskGraphError("reserved native completion changed; inspect the original")
+                elif task.get("agent_ref") == reference and (not reuse or active(task)):
                     raise TaskGraphError("native ID is already bound to another registered task")
         if selected is None:
             raise TaskGraphError("claim target does not identify a registered task")
@@ -3079,7 +3133,7 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadlin
         if creation_host := task.get("native_creation_host"):
             if creation_host != host:
                 raise TaskGraphError("current managed claim requires its original native host")
-            if task.get("agent_ref") is None and check_observation is None:
+            if task.get("agent_ref") is None and check_observation is None and not reuse:
                 raise TaskGraphError("current managed claim requires verified native creation via host-event creation")
         if check_observation is not None:
             check_observation(task)
@@ -3098,7 +3152,10 @@ def _bind_claim(root, pm_id, target, reference, policy, receipt, *, lock_deadlin
                              lambda: dispatch.execution_root(payload, task, root))
         if task.get("agent_ref") != reference:
             patch = {"tasks": {task["id"]: {"set": {"agent_ref": reference}}}}
-            updated = publish_task_update(Path(path), root, payload, body, sha, patch, pool_operation=True)
+            edge = reuse.get("history_tail", reuse) if reuse else None
+            predecessor = edge["claim"] if edge and edge["previous"]["record"] == path else None
+            updated = publish_task_update(Path(path), root, payload, body, sha, patch, pool_operation=True,
+                                          native_predecessor=predecessor)
             sha = dispatch._sha(updated["sha256"])
         return before, {"status": "bound", "target": target, "agent_ref": reference, "sha256": sha}
 
@@ -3260,7 +3317,8 @@ def recover(root: Path, pm_id: str, *, installed=None) -> dict:
     """Refresh the observations of originals registered in the durable PM slot."""
     resource_ledger.reconcile(root)
     native = execution_slots.can_reclaim(pm_id, installed)
-    observations = execution_slots.inspect_releases(root, pm_id, include_active=True) if native else {}
+    failures = {}
+    observations = execution_slots.inspect_releases(root, pm_id, include_active=True, failures=failures) if native else {}
     writers = []
     with _index(root, pm_id, create=False) as (file, data):
         snapshots, errors = _read_pool(root, data["records"])
@@ -3294,6 +3352,9 @@ def recover(root: Path, pm_id: str, *, installed=None) -> dict:
         # 复用只读视图的动作判定，未签收的原生终态也在池锁外核对，绝不自动核销。
         for row in writers:
             _execution_step(row, root, pm_id, executions, native=True, after_reclaim=True)
+            blocker = failures.get((row["record"], row["task_id"], row["sha256"]))
+            if blocker and row["next_action"] == "inspect_bound_agent":
+                row["terminal_blocker"] = blocker
         result["execution_recovery"] = writers
     return result
 
@@ -3455,6 +3516,22 @@ def _host_claim_receipt(task, claim):
 
 def _writer_preparation_path(index, sha):
     return index.with_name(f"writer-preparation-{sha}.json")
+
+
+def consume_launch_permit(root, index, claim, snap, proof):
+    """原 PM 排他池锁内，只有当前准备的未消费原件能首次发出启动许可。"""
+    digest = proof.get("pending_launch_sha256")
+    path = _writer_preparation_path(index, _writer_preparation_sha(claim)).with_suffix(".pending")
+    pending = _private_body(path) if digest else None
+    if not pending or records.digest(pending) != digest:
+        # 旧版没有此证明。丢失、已消费或被替换也不能证明尚未调用宿主。
+        raise TaskGraphError("launch already issued or unissued proof unavailable; verify original native call")
+    original = Path(claim["target"]["record"])
+    with records._publication_lock(record_storage(original, root=root)):
+        if records.digest(records.read_record(original, root=root)) != snap.descriptor["sha256"]:
+            raise TaskGraphError("original changed before launch authorization")
+        # 必须在返回许可之前持久消费。即使回包丢失，之后也只能核对原生调用。
+        _store_bytes(path, b"")
 
 
 def read_writer_preparation(index, claim):
@@ -3683,7 +3760,8 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             if selected and selected.descriptor["sha256"] == dispatch._sha(expected):
                 _selected_task(selected, target)
                 execution_slots.reclaim(root, pm_id, file, data, observations, installed=policy.native_creation_host)
-        executions = execution_slots.project(file, data, snapshots, observations) if command == "claim" else {}
+        executions = (execution_slots.project(file, data, snapshots, observations) if command == "claim" else
+                      {key: {"native_history": True} for key in native_reuse.history(file, data, snapshots)})
         if errors or prepare_only:
             if command == "release":
                 raise TaskGraphError(f"release requires the registered originals for this request: {errors}")
@@ -3691,8 +3769,9 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
                                              executions=executions, target=target)
             if command != "claim" or projection is None or target not in projection["candidates"]:
                 if not errors:
-                    raise TaskGraphError("target is not an admitted spawn candidate")
+                    raise AdmissionDenied(projection, target)
                 raise TaskGraphError(f"pool admission requires every registered original or a verified independent scope: {errors}")
+        reuse = None
         native_receipt = receipt
         startup = command == "release" and outcome == "created_unbound_terminal"
         startup_sha = None
@@ -3753,6 +3832,10 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
             if command == "claim":
                 task = _selected_task(selected_snapshot, target)
                 entry = entries[target["record"]]
+                with resource_ledger.connect(root) as conn:
+                    baseline = resource_ledger.bound_document(conn, data["pm"], target["record"], task["request_id"])
+                    if resource_ledger.fenced(conn, data["pm"], target["record"], task["id"], baseline):
+                        raise TaskGraphError("recovered task requires a new PM through project-recovery")
                 document_policy.check(root, data, target["record"], selected_snapshot.tasks, task["request_id"],
                                       selected_snapshot.source["standards_contract"])
                 if preparation_id is not None:
@@ -3775,6 +3858,10 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
                     if startup_recovery_readback(file, old, task) is None:
                         raise TaskGraphError("new claim requires the preserved original startup recovery")
                 _foreign_conflicts(root, data["pm"], task, selected_snapshot)
+                if policy.native_creation_host in {"codex", "claude"} and not errors and not prepare_only:
+                    reuse = native_reuse.choose(root, pm_id, file, data, snapshots, selected_snapshot, task, writer_launch)
+                    if reuse and writer_launch is None:
+                        raise TaskGraphError("compatible native instance requires prepare-agent")
                 if prepare_only:
                     execution_slots.recheck(executions, observations)
                     return _prepare_only(root, file, data, selected_snapshot, task, target, policy)
@@ -3802,13 +3889,21 @@ def operate(root: Path, pm_id: str, command: str, capacity: dict, *, target: dic
                     raise TaskGraphError("Agent preparation does not match the admitted original role")
                 # 先发布确切证明，再把其摘要写入同一个原领取回执。若丢失单独证明，
                 # 已发布的原领取仍能区分准备入口，不能退回旧分步规则。CAS 前中断也未授权创建。
+                # 导出前中断时，未发证明能与已返回但回包丢失的启动区分。一次性随机值
+                # 只写在本次私有准备中，池内原领取固定其摘要，不能用已知参数重建。
+                pending = secrets.token_hex(32).encode("ascii")
                 proof = {"schema_version": 1, "claim": prepared, "task_revision": task.get("task_revision"),
-                         "launch": writer_launch}
+                         "launch": writer_launch, "pending_launch_sha256": records.digest(pending)}
+                if reuse:
+                    proof["reuse"] = reuse
                 if task.get("qa_review_revision") is not None:
                     proof["qa_review_revision"] = task["qa_review_revision"]
                 body = json.dumps(proof, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 proof_sha = records.digest(body)
-                _store_bytes(_writer_preparation_path(file, proof_sha), body)
+                preparation = _writer_preparation_path(file, proof_sha)
+                _store_bytes(preparation, body)
+                if not reuse:
+                    _store_bytes(preparation.with_suffix(".pending"), pending)
                 prefix = CODEX_PREPARATION_MARKER if writer_launch["host"] == "codex" else WRITER_PREPARATION_MARKER
                 prepared = {**prepared, "dispatch_marker": prefix + proof_sha}
             elif policy.native_creation_host == "codex":

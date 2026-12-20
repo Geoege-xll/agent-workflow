@@ -145,6 +145,12 @@ Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-te
 
 ## 任务池持久恢复
 
+新 PM 使用当前 SessionStart 给出的物理入口和本次会话参数，在 `write` 下执行 `project-recovery`。入口校验宿主当前会话身份。无参数时检查本端本项目的其他 PM。能证明启动许可尚未发出的领取可自动撤回。已签收的 Codex Writer 有可信终态时可自动归还执行名额，文件保护继续有效。
+
+检查 `automatic`、`retained` 和 `released`。收到 `preview` 时先展示所涉原件、任务、路径和原因，核对是否停写。用户在同一会话发送返回的完整 `user_message` 后，保持原选项并传入 `--confirm-sha256` 和预览摘要。新消息、原件或执行证据变化后须重新检查。每份原件单独提交，中断后重新扫描剩余项。
+
+对 `parked` 请求使用 `project-recovery --mode continue --request-id REQUEST`。若显示 `check_siblings`，先处理同一原件中仍受保护的绑定。转入当前 PM 后重新读取 `resume-view`，使用当前摘要和常规 `prepare-agent` 流程。旧身份、签收和验收结论不能替代新执行的凭据。参见[随包操作说明](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)。
+
 默认恢复视图只列当前登记。查已退出请求的历史交付时加 `--request-id`。需要减少重复字段时用 `--display concise`，结合相同任务的执行行读取检查点。同一查询保留了完整结果时，才可带上一次的 `--known-fingerprint`。
 
 原 PM 看到 Writer 已结束时，先区分是否已签收。已核实终态且已签收的回合可以按返回的 `action_args` 复核并归还执行名额，原任务的文件保护仍按交付状态保留。没有签收的实例要先审查原始启动和实际影响，再预览核销。每次执行后都用返回的查询参数刷新。只凭列表中看不到实例、工具退出码或上轮成功记录均不得释放。

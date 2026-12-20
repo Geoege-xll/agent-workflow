@@ -1,6 +1,7 @@
 """单树 Full 的验收快照。只供恢复和 Stop 解释历史，不参与当前交付授权。"""
 
 import copy
+from dataclasses import dataclass
 from pathlib import Path
 
 from lib.documents.standard_paths import builtin_source_path
@@ -134,7 +135,7 @@ def _supplements(root, pm_id, rows, snap, pack, files):
     return not external
 
 
-def _verified_files(root, pm_id, original, writer):
+def _verified_files(root, pm_id, original, writer, *, publications=None, index=None):
     from lib.harness.dispatch.pool_records import BUILD_VERIFICATION_PREFIX
     from lib.harness.dispatch.writer_to_qa import _delivery_identity
 
@@ -150,6 +151,10 @@ def _verified_files(root, pm_id, original, writer):
     if any(data[key] != value for key, value in identity.items()):
         raise TaskGraphError("retired Writer verification identity changed")
     tuple(closeout._build_references(entry, original))
+    if publications is not None:
+        from lib.harness.dispatch import writer_to_qa
+        seal = writer_to_qa._read_seal(index, identity)
+        publications[writer["id"]] = seal["previous_sha256"], seal["writer_sha256"]
     return build["files"]
 
 
@@ -187,6 +192,10 @@ def _documents(source, qa, files):
 
 def settled(root, pm_id, index, rows):
     """在原 PM 锁内核对已退役请求。返回 None 走实时核验，证据失配返回 False。"""
+    return _snapshot(root, pm_id, index, rows, retired_only=True)
+
+
+def _snapshot(root, pm_id, index, rows, *, retired_only):
     from lib.harness.dispatch import qa_settlement
 
     reviewers = [(snap, task) for snap, task in rows if task["task_type"] == "qa" and "qa_batch_parent" not in task]
@@ -196,14 +205,20 @@ def settled(root, pm_id, index, rows):
     source = snap.source
     if (not foundation.is_full_reviewer(qa) or qa["state"] != "QA_PASSED"
             or qa["request_id"] in source.get("worktree_integrations", {})
-            or not all(task.get("agent_retired") for _, task in rows)):
+            or retired_only and not all(task.get("agent_retired") for _, task in rows)):
         return None
     try:
+        retired = [(other, task) for other, task in rows if task.get("agent_retired")]
         if (not qa.get("request_receipt")
-                or any(other.external_occupancy or task.get("withdrawal") or not task.get("agent_ref")
-                       or not closeout.retired(other, task, pm_id=pm_id) for other, task in rows)):
+                or any(other.external_occupancy or task.get("withdrawal") or not task.get("agent_ref") for other, task in rows)
+                or any(not closeout.retired(other, task, pm_id=pm_id) for other, task in retired)):
             return False
-        closeout.verify_preservation(rows, pm_id=pm_id)
+        if retired and len(retired) != len(rows):
+            return False
+        if not retired_only and closeout._work_blocker(rows):
+            return False
+        if retired:
+            closeout.verify_preservation(rows, pm_id=pm_id)
         original = Path(snap.descriptor["path"])
         seal, pack = qa_settlement.settled_pass(root, pm_id, index, original, qa, snap)
         writers = foundation.request_writers(source, qa, builtin_catalog=snap.historical_catalog)
@@ -229,7 +244,9 @@ def settled(root, pm_id, index, rows):
             return False
         # 跨请求前置 Writer 由冻结的传递闭包决定。仍按各自原 request_id 查交付，
         # 不要求其他请求已整体退役，也不能把其审核结果算成本次请求的 PASS。
-        deliveries = {w["id"]: _verified_files(root, pm_id, original, w) for w in writers}
+        publications = None if retired_only else {}
+        deliveries = {w["id"]: _verified_files(root, pm_id, original, w, publications=publications, index=index)
+                      for w in writers}
         if "accepted_files" in seal:
             files = seal["accepted_files"]
         elif not scope or pack.get("qa_supplemental_writers"):
@@ -240,7 +257,104 @@ def settled(root, pm_id, index, rows):
                 or not _supplements(root, pm_id, rows, snap, pack, files)):
             return False
         _verify_scope(source, qa, writers, pack, files, seal)
+        if not retired_only:
+            return _publication(root, index, snap, qa, writers, pack, files, seal, deliveries, publications)
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
         # 一项旧证据不可读只阻断所属请求。不得因当前源码碰巧相同而降级为历史通过。
+        return False
+
+
+@dataclass(frozen=True)
+class _Publication:
+    review: int
+    changes: dict[str, int]
+    files: dict
+
+
+def _publication(root, index, snap, qa, writers, pack, files, seal, deliveries, publications):
+    from lib.harness.dispatch import resource_ledger
+    from lib.harness.dispatch.document_projection import pending
+    from lib.harness.qa import batches, writer_outcome
+
+    # 仅解释单树普通综合审查的文件变动。规范、原型、投影和非文件结果仍走
+    # 实时校验。完整验收不能从某个批次、跨请求引用或仅有路径所有权推导。
+    if (not foundation.is_ordinary_reviewer(qa) or pack.get("qa_supplemental_writers")
+            or set(files) != set(foundation._frozen_scope_paths(qa["qa_scope_ref"]))
+            or pending(root, snap.source, qa) or snap.historical_catalog):
+        return None
+    for child in batches.reviewers(snap.source, qa):
+        if not batches.completed(child):
+            return None
+        # 综合检查点已绑定每个批次的最后一次回执。逐项核对原件字节，
+        # 不用要求旧批次仍与当前工作树一致的再次派发检查。
+        foundation._evidence_bytes(child["qa_batch_receipts"][-1], root=root)
+    projected = projection.verify_projection(snap.source, qa, root) if qa.get("qa_projection") else {}
+    current = dict(files)
+    for name, (_, after) in projected.items():
+        if name in current:
+            current[name] = [after, 0]
+    for name, values in foundation.request_authorities(qa, writers, pack["standards_contract"]).items():
+        try:
+            actual = foundation._authority_digest(root, name)
+        except FileNotFoundError:
+            actual = None
+        if values != {projected[name][0] if name in projected else actual}:
+            return None
+    foundation._prototype_authority(root, writers, pack, True)
+    writer_outcome.verify_review(root, qa, writers)
+    order = resource_ledger.publication_order(root, index.parent.name, snap)
+    review = order[seal["previous_sha256"], seal["published_sha256"]]
+    changes = {}
+    for writer in writers:
+        if writer["request_id"] != qa["request_id"]:
+            continue
+        sequence = order[publications[writer["id"]]]
+        if not 0 < sequence < review:
+            return None
+        for name, value in deliveries[writer["id"]].items():
+            if name in current and current[name] == value:
+                changes[name] = max(changes.get(name, 0), sequence)
+    return _Publication(review, changes, current)
+
+
+def superseded(root, pm_id, index, entries, snapshots, rows):
+    """仅供持锁恢复使用。原验收仍然属于原请求，不进入当前交付或依赖准入。"""
+    from lib.harness.dispatch import task_pool
+
+    prior = _snapshot(root, pm_id, index, rows, retired_only=False)
+    if not prior:
+        return False
+    try:
+        actual = {name: foundation._scoped_content(root, name) for name in prior.files}
+        drift = {name for name, value in prior.files.items() if value != actual[name]}
+        if not drift:
+            return False
+        candidates = []
+        request = rows[0][1]["request_id"]
+        for snap in snapshots:
+            for task in snap.tasks:
+                other = task["request_id"]
+                if (other == request or task["state"] != "QA_PASSED" or not foundation.is_ordinary_reviewer(task)
+                        or "qa_batch_parent" in task or "qa_scope_ref" not in task
+                        or not drift.intersection(foundation._frozen_scope_paths(task["qa_scope_ref"]))):
+                    continue
+                related = closeout.request_tasks(snapshots, other)
+                # 按请求过滤时只保证已锁住全部 Full 图；不得漏掉其它登记原件。
+                if (set(task_pool._request_entries(entries, other)) != {s.descriptor["path"] for s, _ in related}
+                        or task_pool._request_scope_errors(root, entries, snapshots, other)):
+                    return False
+                proof = _snapshot(root, pm_id, index, related, retired_only=False)
+                if not proof:
+                    return False
+                if proof.review > prior.review:
+                    candidates.append(proof)
+        # 对每项取最后一次正式审查，回退到较早的已审字节也不能冒充最新交付。
+        # 新 Writer 和新综合 PASS 都必须晚于原 PASS。不同请求可以各自覆盖部分文件。
+        for name in drift:
+            latest = max((p for p in candidates if name in p.files), key=lambda p: p.review, default=None)
+            if not latest or latest.changes.get(name, 0) <= prior.review or latest.files[name] != actual[name]:
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False

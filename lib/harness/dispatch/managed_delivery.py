@@ -84,7 +84,8 @@ def preparing(marker):
     raw = pool_storage.read_private_bytes(marker)
     state = records.decode(raw) if raw else None
     if isinstance(state, dict) and state.get("preparing") is True:
-        if set(state) != {"schema_version", "key", "initial", "preparing"} or state["schema_version"] != 2:
+        fields = {"schema_version", "key", "initial", "preparing"}
+        if set(state) not in (fields, fields | {"acceptance_slot"}) or state["schema_version"] != 2:
             raise TaskGraphError(ERROR)
         return state
     return None
@@ -95,6 +96,8 @@ def publish_first(file, grant, key, preparation):
     marker = file.with_suffix(".issued")
     authority = {"schema_version": 2, "key": key, "initial": grant["commitment"]}
     pending = {**authority, "preparing": True}
+    if "acceptance_slot" in grant["facts"]:
+        pending["acceptance_slot"] = grant["facts"]["acceptance_slot"]
     if preparation is None:
         pool_storage.save_json(marker, pending)
     elif preparation != pending:

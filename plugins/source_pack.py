@@ -22,6 +22,8 @@ if sys.version_info < (3, 11):
 # 入口仅信任自身物理位置。宿主传入的环境变量不能把本次调用重定向到另一个
 # 插件缓存；在 helper 子上下文中重新设置它，供共用精确内置资源读取器使用。
 ROOT = Path(__file__).resolve().parents[1]
+# 仅供已核验的固定入口跨 exec 转交 SessionStart 的原始物理位置，不从参数或环境选包。
+SESSION_ENTRY = ROOT
 PLAYWRIGHT_COMMAND = "xy-playwright"
 CENTRAL_ENV = (
     "AGENT_WORKFLOW_RUNTIME_BINDING", "AGENT_WORKFLOW_PROJECT_ROOT",
@@ -143,12 +145,20 @@ def verify(*, anchored_metadata: dict | None = None) -> dict:
     payload = metadata.get("payload_sha256")
     if not isinstance(payload, dict):
         raise ValueError("unsupported package payload provenance")
-    for relative, expected in _canonical_manifest_files(source).items():
-        if hashlib.sha256(_file(relative).read_bytes()).hexdigest() != expected:
-            raise ValueError("canonical source digest mismatch: " + relative)
-    for relative, expected in payload.items():
-        if hashlib.sha256(_file(relative).read_bytes()).hexdigest() != expected:
+    # 两份清单有大量交集。同次调用逐项比对声明，按路径只读一遍；不跨命令
+    # 缓存结果。第三方载荷由下面的 snapshot 同时验证闭包、权限、摘要与版本。
+    canonical = _canonical_manifest_files(source)
+    vendor = {}
+    for relative, expected in (payload | canonical).items():
+        if relative in payload and payload[relative] != expected:
             raise ValueError("package payload digest mismatch: " + relative)
+        if relative.startswith("third_party/selected-skills/"):
+            vendor[relative] = expected
+            continue
+        if hashlib.sha256(_file(relative).read_bytes()).hexdigest() != expected:
+            if relative not in canonical:
+                raise ValueError("package payload digest mismatch: " + relative)
+            raise ValueError("canonical source digest mismatch: " + relative)
     # 发行摘要不能代替外部依赖闭包：额外文件、链接与错误声明同样拒绝。
     if anchored_metadata is None:
         sys.path.insert(0, str(ROOT))
@@ -158,7 +168,14 @@ def verify(*, anchored_metadata: dict | None = None) -> dict:
     if metadata.get("plugin_name") != load_identity(ROOT)["plugin_name"]:
         raise ValueError("unsupported plugin package identity")
     packaged_host(ROOT, provenance=metadata)
-    snapshot(ROOT)
+    lock, _ = snapshot(ROOT)
+    for name, item in lock["dependencies"].items():
+        for path, record in item["files"].items():
+            relative = "third_party/selected-skills/" + name + "/" + path
+            if vendor.pop(relative, None) != record["sha256"]:
+                raise ValueError("package payload digest mismatch: " + relative)
+    if vendor:
+        raise ValueError("unexpected selected skill payload")
     return metadata
 
 
@@ -599,11 +616,12 @@ def main(argv: list[str] | None = None) -> int:
             bootstrap = (
                 "import sys; sys.path.insert(0,sys.argv[1]); "
                 "from plugins import source_pack as entry; "
-                "raise SystemExit(entry._dispatch(sys.argv[2:]))"
+                "entry.SESSION_ENTRY = entry.Path(sys.argv[2]); "
+                "raise SystemExit(entry._dispatch(sys.argv[3:]))"
             )
             os.execv(sys.executable, [sys.executable, "-ISB", "-X", "utf8", "-X",
                                      "pycache_prefix=/dev/null", "-c", bootstrap,
-                                     str(current), *argv])
+                                     str(current), str(ROOT), *argv])
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError, RecursionError) as exc:
         print("[ERROR] " + str(exc), file=sys.stderr)
         return 2

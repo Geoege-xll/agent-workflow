@@ -1,5 +1,8 @@
 ## Codex-only integration
 
+Use [managed serial reuse](../../shared/skills/xy-workflow/references/dispatch.md#managed-serial-reuse) for each new task. A verified `reuse=true` binding takes precedence over creation steps below. Retain eligible idle instances while the original PM continues work. Require a new delivery, current pack and independent evidence for every binding.
+
+
 Use the current supplied instruction first. Recover registered work with `resume-view` under
 the original PM and project. Match `next_action` and, for Full, `qa_checkpoints`. Consult only
 the relevant section for a missing rule, failure or maintenance.

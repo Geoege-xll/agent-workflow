@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,9 @@ def lifecycle_original(request, owned_path):
 class ConversationScopeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # 源码夹具不能借用启动验证器的安装根。发行包子进程仍通过自身入口定位物理来源。
+        cls.enterClassContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         temporary = tempfile.TemporaryDirectory(prefix="awf-conversation-scope-")
         cls.addClassCleanup(temporary.cleanup)
         cls.root = Path(temporary.name).resolve()
@@ -238,14 +242,15 @@ class ConversationScopeTest(unittest.TestCase):
                 audit = next((paragraph for paragraph in entry.split("\n\n")
                               if "**Read-only audit intake.**" in paragraph), "")
                 audit = " ".join(audit.split())
-                self.assertRegex(audit, r"one bounded audit.*register and claim.*create a fresh native read-only reviewer"
+                self.assertRegex(audit, r"one bounded audit.*register and claim.*dispatch an independent native read-only reviewer"
                                         r".*bind the returned ID before substantive investigation or tests")
-                self.assertIn("discussion, scope, authoritative status, dispatch and settlement", audit)
+                self.assertIn("Conversation-only discussion.", entry)
                 self.assertIn("Recover registered originals for additions", audit)
                 self.assertRegex(audit, r"capacity or permissions block dispatch.*keep the audit pending with its original"
                                         r".*apply the reporting rule")
 
                 workflow = (package / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
+                self.assertIn("The PM manages scope, dispatch, status and settlement", workflow)
                 self.assertRegex(workflow, r"user adds scope, recover any registered original.*before further investigation")
                 self.assertIn("register a separate original for each independent stream", workflow)
                 self.assertIn("A progress question uses verified facts for the current task", workflow)
@@ -588,13 +593,16 @@ class ConversationScopeTest(unittest.TestCase):
         self.assertIn("record_gates_dependencies_locks_or_qa", waiting["b"])
         self.assertIn("path_conflict", waiting["c"])
         self.assertIn("semantic_lock_conflict", waiting["c"])
-        self.assertIn("not an admitted spawn candidate", claim("c", code=2)["error"])
+        self.assertEqual(f"cross-PM task occupancy conflict: {paths['a']}", claim("c", code=2)["error"])
 
         # B 独立取得批准后仅更改 B 的原记录；持有旧摘要和重新查询后的第二次领取都必须拒绝。
         authorized_b = json.loads(paths["b"].read_bytes())
         authorized_b["approved_gates"] = ["requirements_approved"]
         paths["b"].write_text(json.dumps(authorized_b), encoding="utf-8")
         approved_sha = hashlib.sha256(paths["b"].read_bytes()).hexdigest()
+        # 仅修改夹具原件并不能更新资源账本。验证拒绝后由原 PM 按本次摘要重新登记。
+        self.assertIn("current registered original and owner", claim("b", approved_sha, code=2)["error"])
+        self.codex_pool("register", "--record", paths["b"], "--expect-sha256", approved_sha)
         receipt = claim("b", approved_sha)
         self.assertEqual({"record": str(paths["b"]), "request_id": "b", "task_id": "api"}, receipt["target"])
         claimed_b = paths["b"].read_bytes()
@@ -665,18 +673,33 @@ class ConversationScopeTest(unittest.TestCase):
                     "call_id": call_id, "output": json.dumps({"task_name": child})}}]
             with parent_log.open("a", encoding="utf-8") as stream:
                 stream.writelines(json.dumps(row) + "\n" for row in rows)
-            command = plugin_helper(package, self.project, "lib/task_pool_cli.py",
-                                    codex_roles=self.codex_roles, native_home=fixture_home)
-            observed = subprocess.run(
-                [*command, "host-event", "creation", "--root", str(self.project), "--pm-id", f"codex:{owner}",
-                 *map(str, creation), "--native-parent-log", str(parent_log), "--native-call-id", call_id],
-                cwd=self.neighbor, env=isolated_environment(self.workspace),
-                capture_output=True, text=True, timeout=30,
-            )
-            self.assertEqual(0, observed.returncode, observed.stdout + observed.stderr)
-            binding = json.loads(observed.stdout)
+            # 沿用打包测试的合成 PM 和隔离日志目录，避免继承真实会话或触碰系统日志。
+            from tests.harness.dispatch.test_plugin_task_pool import PackagedTaskPoolTest
+            fixture = PackagedTaskPoolTest()
+            fixture.plugins, fixture.project = self.packages, self.project
+            fixture.codex_roles, fixture.env = self.codex_roles, isolated_environment(self.workspace)
+            fixture.pm_ids = {"codex": f"codex:{owner}"}
+
+            def bind(*identity, code=0):
+                return fixture.pool_fixture(
+                    "codex", "host-event", "creation", "--root", self.project, "--pm-id", fixture.pm_ids["codex"],
+                    *creation, "--native-parent-log", parent_log, "--native-call-id", call_id,
+                    *identity, native_root=fixture_home / ".codex/sessions", code=code)
+
+            # v2 线程 UUID 属于宿主签收证据，不能替代工具返回的 task_name 抢占原领取。
+            thread = activity["payload"]["item"]["agent_thread_id"]
+            if slots == 1:
+                rejected = bind("--agent-id", thread, code=2)
+                self.assertEqual("blocked", rejected["status"])
+                self.assertIn("differs from the verified native result", rejected["reason"])
+                binding = bind("--agent-id", child)
+            else:
+                binding = bind()
             agent = {"host": "codex", "agent_id": child}
             self.assertEqual(("bound", agent), (binding["status"], binding["agent_ref"]))
+            issued = shlex.split(binding["delivery_command"])
+            self.assertEqual(child, issued[issued.index("--agent-id") + 1])
+            self.assertNotIn(thread, issued)
             return agent
 
         def dispatch(record, available):

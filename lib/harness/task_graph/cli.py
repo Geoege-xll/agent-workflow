@@ -848,7 +848,7 @@ def is_standalone_prototype(payload: dict) -> bool:
 
 
 def publish_task_update(path, root, payload, body, expected, patch, *, pool_operation=False,
-                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None):
+                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None, native_predecessor=None):
     """公开更新与持锁准入共用同一次原记录语义、校验与 CAS 发布。
 
     调用方提供刚读到的原字节，在持有项目/池锁的调用中也必须再次比对目标 SHA。
@@ -913,7 +913,8 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
     else:
         updated = records.update(payload, patch, root,
                                  lambda command, graph: _execute(command, graph, root=root, record_path=path),
-                                 record_sha=expected, original_path=path)
+                                 record_sha=expected, original_path=path,
+                                 native_predecessor=native_predecessor if pool_operation else None)
     if native_closeout is not None:
         if not pool_operation:
             raise TaskGraphError("native closeout metadata requires the registered task pool")

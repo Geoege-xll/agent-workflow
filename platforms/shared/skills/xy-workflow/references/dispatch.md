@@ -132,7 +132,7 @@ pool() {
 - Discuss B directly when discussion is all the user requests. Use read-only `view` for existing work. Only after the user commissions delivery and an original Light pack or Full graph exists, register that original with `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'`. Register existing active requests individually using the originals at hand. Keep the original paths through archival. Neither first registration nor a query grants implementation approval.
 - On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Keep audit responsibility with that Reviewer.
 - When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
-- Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, create its fresh native instance and bind the returned ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
+- Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, follow managed serial reuse and bind the verified ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
 - On Codex, when a pending handoff blocks capacity, first run unfiltered `list_agents`. For a Writer whose current pack is `read` and latest turn is complete, [release execution only](runtime-records.md#codex-writer-execution). Recheck admission with fresh host availability. Keep path and semantic locks through handoff.
 - When a native result or blocker arrives, verify its attribution and current scope. For `read_only` and `evidence` use [pool settle-result](runtime-records.md#result-task-settlement) with request and task IDs. The pool resolves the actual accepted delivery. Handle ordinary receipt checks, acceptance, settlement and safe recovery internally. Keep the reservation and completion unverified for malformed or unbound receipts. Follow the [interim communication criteria](implementation-and-qa.md#progress-and-worker-reports) if user involvement is needed or a current commitment materially changes.
 - On main-session recovery, narrow `--query` using the user's description and current context. [Locate the current task state](runtime-records.md#task-pool-observation) and check the full receipt or original before using its title, task, current SHA or other facts. If multiple candidates imply different actions, have the user identify the work by description. Verify a missing, damaged or changed target first. Do not substitute an earlier state or another task with the same name.
@@ -267,6 +267,14 @@ Run the packaged `lib/task_graph_cli.py validate --input "$record"` helper, take
 
 ### Deliver the current Task Pack
 
+### Managed serial reuse
+
+For Codex and Claude Code, use `prepare-agent` for every new task. Verify the host exposes the actual follow-up tool and check current capacity. The original PM pool checks an accepted delivery, same role, task type, physical workspace, package, effective launch options and latest native completion. Different requests require prior acceptance. A completed batch may serve another batch separately from final QA. Same-task revisions and rework retain the original binding. Keep idle eligible instances available during ongoing work. Never prewarm, transfer authority or assume context was cleared.
+
+* `status=bound`, `reuse=true`: check the target, agent_ref and current delivery. Skip spawn and startup acknowledgment. Send only the new Codex `delivery_command` via `followup_task` on the returned path or `send_input` on the UUID. On Claude arm the new observation first and use `SendMessage` to the same ID with its new private credential. Require the current verified pack and a separate settlement. Never reuse credentials or apply old results to new tasks.
+* `status=prepared`: use the normal one-time creation instructions below. Parallel work still requires separate active instances.
+* On a lost response use `prepare-agent --recover` with the original claim SHA. Recheck delivery before any follow-up. Missing capability, unknown execution, withdrawal or retirement blocks continuation. Do not issue another launch for a reserved task.
+
 Use `fresh` and `handoff_only` for independent work. Keep Antigravity's complete verbatim native
 Prompt. In Codex and Claude Code, use the following steps only for the original bound instance.
 
@@ -310,8 +318,14 @@ UI authority and evidence under the [controlled reading contract](runtime-record
 On a blocked read, check stderr for `reason`, `stage`, `retained_state`, `next_action` and
 `recovery`. Keep credentials private. `unchanged` describes this attempt only. For an unverified
 instance or credential, check the original binding and private delivery channel with the PM.
-If an acceptance write reports an I/O error after replacement, the Harness checks the exact
-signed receipt, syncs its directory once and checks again under the original lock. Only
+For current Codex and Claude packages the PM reserves a private single-use file in the request's
+system scratch directory at issuance. All roles (including QA, design and read-only investigations)
+write only the signed acceptance proof there under the pool lock. This grants no project writes.
+The PM archives the verified proof at the existing handoff, settlement, execution release or design
+closeout. Until then, preserve the original slot. Observation and recovery remain read-only.
+If the slot is missing, replaced or damaged, stop and preserve the binding. Never recreate it or
+request broad pool access. Older bound packages retain their original private receipt protocol.
+Verification logs, QA outputs and other writes still require their own authorized locations. Only
 `status=verified` permits work. On `acceptance_unknown` or lost output, the original PM checks `resume-view`. Preserve
 `already_read`. Retry first acceptance only for a confirmed `issued` delivery on that instance,
 including after `acceptance_not_committed`. For confirmed `read` with lost output, recover only
@@ -330,7 +344,8 @@ wait for the original PM to [readmit the Codex Writer](runtime-records.md#codex-
 For a changed revision the original PM runs
 `pool task-refresh --agent-id ID --request-id REQUEST --task-id TASK`. Codex returns the current
 command. Claude Code requires the previous credential on private stdin and can also refresh an
-incomplete read. Only the current grant remains valid. Deliver to the same child and verify
+incomplete read. For a current-package, unchanged revision, `issued` confirms that the original private
+input remains valid. No credential is returned. Only the current grant remains valid. Deliver to the same child and verify
 [revision acknowledgement](runtime-records.md#modify-withdraw-or-stop-a-task) through `task-ack`.
 Report any unresolved grant or identity mismatch. Never send a pack path, copy a digest or
 rebuild a pack from the current graph.

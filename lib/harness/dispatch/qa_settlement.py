@@ -284,7 +284,9 @@ def _claude_pass(proof, owner, agent, scope, expected):
             or task_pool._claude_completion_agent(completed) != agent):
         return False
     if "launch" not in proof:
-        return closeout._claude_agent_event(completed, owner, agent, "completed")
+        return (closeout._claude_agent_event(completed, owner, agent, "completed")
+                or completed.get("hook_event_name") == "SubagentStop" and completed.get("session_id") == owner
+                and completed.get("agent_id") == agent)
     launch = closeout._claude_event(proof["launch"])
     if (launch["scope"] != scope or launch["batch_id"] != proof["batch_id"]
             or not 0 < launch["sequence"] < completed["sequence"]
@@ -342,9 +344,10 @@ def settled_pass(root, pm_id, index, original, qa, snap):
         # Stop 扫描会话全文。若旧观察只记录关闭，则只能回到原始绑定日志验证。
         from lib.harness.settlement import closeout
         proof = seal["native"]
-        saved = snap.source[closeout.FIELD][qa["id"]]["native_evidence"]
+        # 尚未退役的旧请求没有关闭观察，必须重新核对原生完成行和原绑定。
+        saved = snap.source[closeout.FIELD][qa["id"]]["native_evidence"] if qa.get("agent_retired") else None
         expected = {"verdict": "PASS", "sha256": seal["proof"]["handoff"]["sha256"]}
-        if saved["sha256"] == proof["event_sha256"]:
+        if saved and saved["sha256"] == proof["event_sha256"]:
             event = records.decode(_artifact(saved, root, "QA terminal event")[1])
             if (event["type"] != "event_msg" or event["payload"]["type"] != "task_complete"
                     or event["payload"]["turn_id"] != proof["turn_id"]):
@@ -665,7 +668,7 @@ def settle(root, pm_id, target, expected, *, task_pack=None, handoff=None, codex
                 from lib.harness.dispatch.task_delivery import DeliveryError, accepted_pack
 
                 try:
-                    delivered = accepted_pack(root, pm_id, index, data, target, task, installed)
+                    delivered = accepted_pack(root, pm_id, index, data, target, task, installed, archive=True)
                 except DeliveryError as exc:
                     # 原 PM 在签收后遇到相同输入或原件问题时，沿用签收的脱敏恢复建议。
                     return {**result, **exc.diagnostic()}

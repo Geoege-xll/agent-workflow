@@ -923,7 +923,7 @@ class AdmissionTest(unittest.TestCase):
         command = plugin_helper(installed, self.project, "lib/dispatch_admission_cli.py")
         pool_state = self.workspace / "pool-state"
         pool_state.mkdir(mode=0o700)
-        self.environment["AWF_TASK_POOL_STATE_HOME"] = str(pool_state)
+        self.environment.update(AWF_TASK_POOL_STATE_HOME=str(pool_state), PLUGIN_DATA=str(pool_state / "codex"))
         def invoke(*arguments, environment=None):
             return subprocess.run([*command, *arguments, "--input", str(manifest)], cwd=self.project,
                                   env=self.environment if environment is None else environment,

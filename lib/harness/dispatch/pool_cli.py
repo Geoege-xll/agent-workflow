@@ -15,6 +15,7 @@ import sys
 from lib.harness.dispatch import delivery_recovery, execution_slots, pool_control, pool_storage, task_delivery, task_pool
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import HOSTS, validate_reference
+from lib.harness.dispatch.admission import AdmissionDenied
 from lib.harness.dispatch.admission_cli import _project_directory
 from lib.hosts.factory import dispatch_policy, handoff_policy, packaged_host
 from lib.runtime.safe_text import read_file
@@ -247,6 +248,22 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
     pool_control.arguments(sub, common)
+    project = sub.add_parser("project-recovery", parents=[common], help="同端当前项目安全清理，或按请求续办")
+    project.add_argument("--mode", choices=("cleanup", "continue", "inspect", "detach", "recheck"), default="cleanup")
+    project.add_argument("--request-id")
+    project.add_argument("--owner-sha256", help="与 request-id 和 task-id 同时指定，限定一项原领取")
+    project.add_argument("--task-id")
+    project.add_argument("--targets", help="绝对 JSON 文件，每项限定 owner_sha256、request_id、task_id")
+    approval = project.add_mutually_exclusive_group()
+    approval.add_argument("--apply", action="store_true", help="按当前 PM 最新预览核验原生用户明确授权")
+    approval.add_argument("--confirm-sha256", help=argparse.SUPPRESS)
+    # 只读入口独立解析，防止下游 --mode 重复参数或缩写将检查改成写操作。
+    audit = sub.add_parser("inspect-recovery", parents=[common], allow_abbrev=False,
+                           help="只读核验指定旧领取，不自动释放")
+    audit.set_defaults(mode="inspect", confirm_sha256=None)
+    audit.add_argument("--discover", action="store_true", help="只读列出同宿主本项目待办及原登记定位")
+    for field in ("owner-sha256", "request-id", "task-id"):
+        audit.add_argument("--" + field)
     recovery = sub.add_parser("settle-undelivered", parents=[common],
                               help="原 PM 复核首次交付未签收的 Codex 终态实例，预览并确认核销")
     delivery_recovery.add_arguments(recovery)
@@ -306,7 +323,9 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     prepare.add_argument("--expect-sha256", required=True, help="已观察的原件 SHA；恢复时用原领取的 previous_sha256")
     prepare.add_argument("--register", action="store_true")
     prepare.add_argument("--title")
-    prepare.add_argument("--recover", action="store_true", help="恢复原领取，先查原生调用，禁止重复创建")
+    retry = prepare.add_mutually_exclusive_group()
+    retry.add_argument("--resume-unissued", action="store_true", help="仅凭原领取未发证明首次发出启动许可")
+    retry.add_argument("--recover", action="store_true", help="恢复原领取，先查原生调用，禁止重复创建")
     prepare.add_argument("--role", required=True, choices=sorted({*ROLE_SKILLS, "default"}))
     prepare.add_argument("--selector", required=True, help="已核对的宿主调用身份")
     prepare.add_argument("--role-definition", type=Path, help="Codex 已观察到的具名角色定义的物理绝对路径")
@@ -455,6 +474,9 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
         root = _project_directory(args.root)
         if args.command in {"inspect", "takeover", "abandon"}:
             result = pool_control.maintain(root, args, installed=packaged_host())
+        elif args.command in {"project-recovery", "inspect-recovery"}:
+            from lib.harness.dispatch import project_recovery
+            result = project_recovery.run(root, args, packaged_host())
         elif args.command == "settle-undelivered":
             installed = packaged_host()
             result = delivery_recovery.settle(root, args, installed=installed)
@@ -488,7 +510,7 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
                              role=args.role, selector=args.selector, definition=args.role_definition,
                              source_sha=args.sources_sha256, access=args.native_access, native_fields=args.native_field,
                              claude_version=args.claude_version, register=args.register, title=args.title,
-                             recover=args.recover)
+                             recover=args.recover, resume_unissued=args.resume_unissued)
             if result["status"] == "blocked":
                 print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")), file=sys.stderr)
                 return 2
@@ -681,6 +703,9 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
             receipt = records.decode(records.read_record(args.receipt))
             result = task_pool.operate(root, args.pm_id, "release", _capacity(args), receipt=receipt,
                                        outcome=args.outcome, policy=dispatch_policy(args.pm_id))
+    except AdmissionDenied as exc:
+        print(json.dumps({"error": str(exc), **exc.details}, ensure_ascii=False), file=sys.stderr)
+        return 2
     except task_delivery.DeliveryError as exc:
         print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
         return 2

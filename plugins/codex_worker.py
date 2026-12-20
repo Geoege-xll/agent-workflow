@@ -70,7 +70,21 @@ def _claim_source(project, args):
         seal = private_json(fd, "codex-worker-" + key + ".json")
         ref = {"host": "codex", "agent_id": args.agent_id}
         delivery = digest(json.dumps(ref, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode())
-        grant = private_json(fd, "task-delivery-" + delivery + ".json")
+        stem = "task-delivery-" + delivery
+        try:
+            pointer = private_json(fd, stem + ".current")
+        except FileNotFoundError:
+            # 首次签发没有代次指针。下方仍须匹配本次命令摘要及领取，绝不扫描历史授权。
+            pass
+        else:
+            generation = pointer["generation"]
+            if set(pointer) != {"generation"} or not isinstance(generation, str):
+                raise ValueError("invalid delivery generation")
+            if generation != "original":
+                if len(generation) != 64 or any(c not in "0123456789abcdef" for c in generation):
+                    raise ValueError("invalid delivery generation")
+                stem += "-" + generation
+        grant = private_json(fd, stem + ".json")
     finally:
         os.close(fd)
     if (index["schema_version"] != 1 or index["project"] != str(project) or index["pm"] != pm

@@ -31,7 +31,7 @@ or completion; a Reviewer consults `Native review method` when a method gap aris
 host-selected identity and the [dispatch contract](../platforms/shared/skills/xy-workflow/references/dispatch.md)
 for current preferences and generic-role fallback. The main session is PM; Workers use
 `instance_policy: fresh` and `context_policy: handoff_only` with the complete current pack. Workers never fork PM or
-sibling history.
+sibling history. On Codex and Claude Code, use `prepare-agent` and follow the verified `reuse=true` binding before considering creation. Require a separate signed delivery for every task.
 
 Use `product/WORKFLOW.md#implementation-ownership` for scope. Workers investigate, implement and
 self-check. The PM coordinates and checks evidence, routing gaps to the owner. A PM execution

@@ -88,6 +88,26 @@ def _baseline(workspace, task, *, checking, before=None):
     return foundation._json_digest(content)
 
 
+def _continues_unsubmitted_work(task, facts, previous):
+    """追加合同不会重置同一 Writer 已经完成的改动。返工仍需独立的正式交付封存。"""
+    from lib.harness.settlement.result import _evidence
+
+    if not previous or not previous["accepted"] or task["workflow_level"] != "Full":
+        return False
+    old = previous["facts"]
+    before = old.get("writer_files")
+    current = facts["writer_files"]
+    if (not before or old["identity"] != facts["identity"] or old["thread"] != facts["thread"]
+            or (old["revision"][0] or 0) + 1 != task.get("task_revision")
+            or before["node"] != current["node"] or before["directories"] != current["directories"]
+            or _delivery(task)):
+        return False
+    # 原包与签收事实的摘要绑定。只比较写权限和执行根，不要求新版业务目标与原合同相同。
+    prior = records.decode(_evidence(old["complete"], records.read_record, "accepted Writer task"))["task"]
+    return (not _delivery(prior) and all(prior.get(key) == task.get(key) for key in
+            ("request_id", "id", "agent_ref", "owned_paths", "execution_workspace")))
+
+
 def capture_baseline(root, task, facts, previous):
     """签发方只为实现 Writer 增补私有承诺，同一版本重取时不得以当前内容覆盖前像。"""
     if task["task_type"] != "writer" or task.get("surface_kind") == "design_ui":
@@ -102,6 +122,10 @@ def capture_baseline(root, task, facts, previous):
         before = {}
         facts["writer_baseline"] = _baseline(workspace, task, checking=False, before=before)
         facts["writer_files"] = before
+        if _continues_unsubmitted_work(task, facts, previous):
+            # 非文件结论也必须与同一前像比较，防止追加时漏报已做的变更。
+            facts["writer_files"] = previous["facts"]["writer_files"]
+            facts["writer_baseline"] = previous["facts"]["writer_baseline"]
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         # 签收仍可完成，缺少可信前像不能据此声明未改或虚构一次删除。
         facts["writer_baseline"] = None
@@ -110,7 +134,7 @@ def capture_baseline(root, task, facts, previous):
 def _accepted_facts(index, task, pack_ref):
     from lib.harness.dispatch import task_delivery
 
-    grant = task_delivery._read(index, task["agent_ref"])
+    grant = task_delivery._read(index, task["agent_ref"], historical_claim=task.get("claim_basis_sha256"))
     if not grant and not task.get("native_creation_host"):
         # 源码直绑和 AGY 沿用自己的原生交付协议。
         return None

@@ -28,10 +28,13 @@ class AcceptanceSnapshotTest(unittest.TestCase):
             self.writer_check = f.run_delivery(command, "src/one")["checks"][0]
         else:
             f.start(reviewer_checks=["test -s src/one"])
+        self.complete_review(f, with_runs=with_runs, command=command if with_runs and not shared else None)
+
+    def complete_review(self, f, *, reviewer="/root/reviewer", with_runs=False, command=None):
         self.assertEqual("ready", f.advance(codex_rollout=f.rollout())["qa"]["status"])
         self.qa = {**f.target, "task_id": "qa"}
         claim = task_pool.operate(f.root, f.pm, "claim", fixtures.CAPACITY, target=self.qa, expected=f.sha)
-        f.agent, f.child = "/root/reviewer", str(uuid4())
+        f.agent, f.child = reviewer, str(uuid4())
         task_pool.bind(f.root, f.pm, claim, {"host": f.host, "agent_id": f.agent})
         pack = cli.export_current_task_pack(f.load(), "qa", root=f.root, record_path=f.original)
         proof = f.write("review-pack.json", pack)

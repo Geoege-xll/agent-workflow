@@ -16,7 +16,7 @@ PENDING = {"DECLARED", "READY", "BLOCKED"}
 CONTROL_OPS = {"claim", "release_claim", "withdraw", "confirm_stop", "confirm_uncreated", "revise", "ack_revision"}
 REVISION_FIELDS = {"controlled_document_projection", "goal", "input_contracts", "output_contracts", "acceptance_evidence", "verification_commands"}
 CLAIM_FIELDS = {"claim_basis_sha256", "claim_prior_state", "antigravity_claim", "native_creation_host",
-                "writer_projection"}
+                "writer_projection", "native_predecessor"}
 RECORD_FIELDS = CLAIM_FIELDS | {"pm_exception", "pm_return_sha256",
                                 "withdrawal", "task_revision", "revision_source", "revision_ack", "revision_result",
                                 "revision_history", "revision_change_sha256",
@@ -142,6 +142,11 @@ def validate_intent(task):
                 raise TaskGraphError("a claim can have only one native creation host")
             if "agent_ref" in task and validate_reference(task["agent_ref"])["host"] != host:
                 raise TaskGraphError("agent_ref requires the original native creation host")
+        if "native_predecessor" in task and (
+                not task.get("native_creation_host") or not task.get("agent_ref")
+                or not isinstance(task["native_predecessor"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", task["native_predecessor"])):
+            raise TaskGraphError("native predecessor requires an original managed binding")
         if "writer_projection" in task and (task["writer_projection"] != "forward_dependencies"
                 or "native_creation_host" not in task or task["task_type"] != "writer"
                 or task.get("workflow_level") != "Full"):

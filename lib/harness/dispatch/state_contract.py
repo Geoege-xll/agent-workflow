@@ -62,16 +62,16 @@ def _check_packs(root, facts):
         raise TaskGraphError("missing or changed original delivery task pack") from exc
 
 
-def _delivery(root, index, target, ref, claim, role, source, slot):
+def _delivery(root, index, target, ref, claim, role, source, slot, *, detached=None):
     from lib.harness.dispatch import execution_slots, pool_index, pool_storage, task_delivery
     from lib.harness.task_graph import records
     from lib.harness.task_graph.model import TaskGraphError
 
     # 两端首签顺序不同。只有标记与授权同时不存在才可能是尚未签发的绑定，
     # 任一半写、Codex preparing 或凭据丢失都必须留给原 PM 处理。
-    marker = task_delivery._file(index, ref).with_suffix(".issued")
+    marker = task_delivery._file(index, ref, historical_claim=claim["previous_sha256"]).with_suffix(".issued")
     raw = pool_storage.read_private_bytes(marker)
-    grant = task_delivery._read(index, ref)
+    grant = task_delivery._read(index, ref, historical_claim=claim["previous_sha256"])
     if (raw is None) != (grant is None):
         raise TaskGraphError("incomplete delivery marker and grant; recover the original issuance")
     if grant is not None:
@@ -89,6 +89,17 @@ def _delivery(root, index, target, ref, claim, role, source, slot):
             raise TaskGraphError("bound delivery differs from its original source or claim")
         _check_packs(root, facts)
 
+    if detached is not None:
+        # 已撤销管理权的任务仍受保护，不能按尚未签发的绑定放行，也不能恢复执行。
+        from lib.harness.dispatch import project_recovery
+
+        conn, revision = detached
+        if not grant or grant["accepted"] is None or grant["facts"]["revision"] != [revision, None]:
+            raise TaskGraphError("missing original accepted delivery for detached writer")
+        if ref["host"] == "codex":
+            project_recovery._detached_receipt(conn, index, target, ref, claim, grant)
+        return
+
     if slot is not None and ref["host"] == "codex":
         # 归还后旧实例仍占文件租约。复用恢复入口核对回执签名、原领取、实例、
         # operations 的代次和摘要，再核对签名正文对应的实际槽位。只读，不恢复执行。
@@ -98,7 +109,7 @@ def _delivery(root, index, target, ref, claim, role, source, slot):
             raise TaskGraphError("execution slot differs from its signed receipt")
 
 
-def _source(root, index, entry, path, task, slot, verify_source):
+def _source(root, index, entry, path, task, slot, verify_source, *, detached=None):
     from lib.harness.dispatch import task_pool
     from lib.harness.task_graph import records
     from lib.harness.task_graph.model import TaskGraphError
@@ -111,6 +122,8 @@ def _source(root, index, entry, path, task, slot, verify_source):
     if claim["previous_sha256"] != task.get("claim_basis_sha256"):
         raise TaskGraphError("claim does not match original task")
     preparation = task_pool.read_writer_preparation(index, claim)
+    if detached is not None and (not preparation or claim["prior_state"] != task.get("claim_prior_state")):
+        raise TaskGraphError("missing detached writer preparation or changed prior state")
     if host == "codex":
         from plugins.source_pack import codex_worker_source
 
@@ -141,11 +154,12 @@ def _source(root, index, entry, path, task, slot, verify_source):
             raise TaskGraphError("bound native host changed")
         version = records.decode(task_pool.read_file(package / "sources.json"))["plugin_version"]
         source = {"source_root": str(package), "source_sha256": sha, "plugin_version": version}
-        _delivery(root, index, target, ref, claim, task["role"], source, slot)
+        _delivery(root, index, target, ref, claim, task["role"], source, slot, detached=detached)
 
 
 def _check_record(root, conn, index, data, row, verify_source):
-    from lib.harness.dispatch import pool_records, resource_ledger
+    from lib.harness.dispatch import admission_cli, pool_records, pool_storage, project_recovery, resource_ledger
+    from lib.harness.task_graph.model import TaskGraphError
     from lib.harness.qa import document_policy
 
     path = row["path"]
@@ -158,7 +172,31 @@ def _check_record(root, conn, index, data, row, verify_source):
         # 使用交付方的原始双摘要、项目、工作树及请求绑定检查，不回填、不重签。
         document_policy._baseline(root, data, path, entry, request)
     for task in snap.tasks:
-        _source(root, index, entry, path, task, slots.get(task["id"]), verify_source)
+        slot = slots.get(task["id"])
+        detached = None
+        reason = task.get("withdrawal", {}).get("reason", "")
+        if task["state"] == "STOP_REQUESTED" and reason.startswith("detach:"):
+            if not resource_ledger.revoked(conn, data["pm"], path, task, row["sha"]):
+                raise TaskGraphError("missing detachment fence")
+            before = admission_cli._sha(reason.removeprefix("detach:"))
+            _, task = project_recovery._preimage(index, snap, task, before, hold=True)
+            if (task["state"] != "RUNNING" or not task.get("agent_ref") or task.get("agent_retired")
+                    or task.get("native_creation_host") not in ("codex", "claude")):
+                raise TaskGraphError("missing detached writer binding")
+            detached = conn, task.get("task_revision")
+        elif (slot is None and task["task_type"] == "writer" and task["state"] in ("DECLARED", "BLOCKED", "READY")
+              and task["state"] == task.get("claim_prior_state") and "agent_ref" not in task
+              and task.get("native_creation_host") in ("codex", "claude")
+              and task["id"] not in entry.get("claims", {})):
+            # 旧版释放后新槽没有领取权。核对本代封存和前像，不把来源痕迹当作当前领取。
+            owner, before = resource_ledger.released_preimage(conn, data["pm"], path, task)
+            if owner == data["pm"]:
+                raise TaskGraphError("missing original claim in releasing PM slot")
+            original = index.parent.parent / owner / index.name
+            with pool_storage.state_directory(original.parent, create=False):
+                project_recovery._preimage(original, snap, task, before, hold=False)
+            continue
+        _source(root, index, entry, path, task, slot, verify_source, detached=detached)
 
 
 @contextmanager

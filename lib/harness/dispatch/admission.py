@@ -15,6 +15,24 @@ from lib.harness.task_graph.solution_confirmation import decision_gates
 from lib.harness.task_graph.model import TaskGraphError
 
 
+RESERVATION_LIMIT = 8
+
+
+class AdmissionDenied(TaskGraphError):
+    """携带本次目标仲裁的只读依据，避免拒绝后重查把其它候选的预留算到当前目标。"""
+
+    def __init__(self, projection, target):
+        super().__init__("target is not an admitted spawn candidate")
+        self.details = {}
+        if projection:
+            for row in projection["waiting"]:
+                if all(row[key] == value for key, value in target.items()):
+                    self.details["admission_reasons"] = row["reasons"]
+                    if "thread_capacity" in row["reasons"] or "writer_capacity" in row["reasons"]:
+                        self.details["capacity_snapshot"] = projection["capacity_snapshot"]
+                    break
+
+
 @dataclass(frozen=True)
 class ResourceIdentity:
     """实际存在的每级节点身份，及从该节点到资源的名称语义后缀。
@@ -86,7 +104,7 @@ def available_slots(capacity, threads, writers, unbound_claims, pending_resumes)
 
 
 def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int], *,
-                      executions=None, target=None) -> dict[str, Any]:
+                      executions=None, target=None, include_reservations=False) -> dict[str, Any]:
     """投影共享线程、Writer、真实执行路径与项目级语义锁，逐项解释等待。
 
     本轮输入的 host_available_subagents 是 PM 的原生宿主观察，不能由记录证明。
@@ -94,6 +112,7 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
     Writer 上限只约束 Writer，不能阻止有线程名额的只读/QA 工作。
     """
     validate_capacity(capacity)
+    reservations = []
     paths: list[ResourceIdentity] = []
     locks: set[tuple[str, str]] = set()
     threads = writers = unbound_claims = pending_resumes = 0
@@ -133,7 +152,7 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                                          f"{task['request_id']} ({reviewers[request]}, {record.task_key(task)})")
                 reviewers[request] = record.task_key(task)
             reference = task.get("agent_ref")
-            if reference is not None:
+            if reference is not None and not (executions or {}).get((record.path, task["id"]), {}).get("native_history"):
                 identity = (reference["host"], reference["agent_id"])
                 if identity in references:
                     raise TaskGraphError("agent_ref is shared across authoritative records, including history")
@@ -147,6 +166,12 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
                     writers += task["task_type"] == "writer"
                     unbound_claims += "agent_ref" not in task
                     pending_resumes += slot.get("execution_pending", False)
+                    # 显式清单没有私有 PM 范围，只统计总数。原 PM 的池也只在采集时
+                    # 保留前几项定位，后续领取仍全部参与仲裁，不让长会话放大返回内容。
+                    if (include_reservations and target is not None and len(reservations) < RESERVATION_LIMIT
+                            and ("agent_ref" not in task or slot.get("execution_pending"))):
+                        reservations.append({"request_id": task["request_id"], "task_id": task["id"],
+                                             "kind": "unbound" if "agent_ref" not in task else "pending_resume"})
                 paths.extend(record.owned_resources(task))
                 locks.update((scope, item) for item in task.get("semantic_locks", ()))
     # 宿主“剩余”已经扣除了已创建实例，却还看不见未绑定的领取。将领取再次
@@ -202,5 +227,12 @@ def select_candidates(records: tuple[RecordView, ...], capacity: dict[str, int],
     return {"schema_version": 1, "candidates": candidates, "waiting": waiting,
             "active_subagents": threads, "active_writers": writers,
             "unbound_claims": unbound_claims, "pending_resumes": pending_resumes,
+            **({"capacity_snapshot": {**capacity, "active_subagents": threads, "active_writers": writers,
+                                      "unbound_claims": unbound_claims, "pending_resumes": pending_resumes,
+                                      "remaining_subagent_slots": observed_slots["thread_capacity"],
+                                      "remaining_writer_slots": observed_slots["writer_capacity"],
+                                      "reservations_omitted": unbound_claims + pending_resumes - len(reservations),
+                                      "reservations_truncated": unbound_claims + pending_resumes > len(reservations),
+                                      "reservations": reservations}} if target is not None else {}),
             "remaining_subagent_slots": thread_slots, "remaining_writer_slots": writer_slots,
             "limitations": "One PM must provide the complete explicit active-record inventory and fresh native capacity. Shared locks cannot discover omitted records or guarantee independent-PM scheduling. RUNNING means claimed, not proof of a started native agent."}

@@ -283,19 +283,27 @@ def _helper(payload: dict, root: Path, arguments: list[str], body: bytes) -> dic
 
 
 def _query(payload: dict, root: Path, command: str, *, record_path: Path | None = None, reviewer_id=None) -> dict:
-    if record_path is None or command != "ready":
-        args = [command] if reviewer_id is None else [command, "--task-id", reviewer_id]
-        result = _helper(payload, root, args, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-    else:
-        # 只有原件快照可以携带其定位重验 QA 回执。修改容量或任务角色后的
-        # 内存投影继续经 stdin，不把它们当成当前物理原件。
+    from lib.delivery.worktree_policy import WorktreePolicyError
+    from lib.harness.task_graph.cli import _execute
+
+    # 只读查询与 CLI 共用同一入口。仍逐次核对项目和实际 helper 来源，传入独立
+    # 快照，避免池锁内为每个任务启动解释器。写操作的 CAS 和发布锁不经过这里。
+    if command not in {"validate", "ready", "qa-ready"} or reviewer_id is not None and command != "qa-ready":
+        raise TaskGraphError("invalid read-only admission query")
+    _invocation(payload, root, [command])
+    original = None
+    if record_path is not None and command == "ready":
         original = record_locator(str(record_path), root=root)
         body = records.read_record(original, root=root)
         if json.dumps(records.decode(body), sort_keys=True) != json.dumps(payload, sort_keys=True):
             raise TaskGraphError("ready snapshot differs from the authoritative record")
-        result = _helper(payload, root, [command, "--input", str(original)], b"")
-        if records.read_record(original, root=root) != body:
-            raise TaskGraphError("record changed during ready query")
+    try:
+        result = _execute(command, copy.deepcopy(payload), root=root, record_path=original, reviewer_id=reviewer_id)
+    except (ValueError, OSError, WorktreePolicyError) as exc:
+        detail = json.dumps({"error": str(exc)}, ensure_ascii=False)
+        raise TaskGraphError(f"record helper rejected input (exit 2): {detail}") from exc
+    if original is not None and records.read_record(original, root=root) != body:
+        raise TaskGraphError("record changed during ready query")
     # 版本已验证不代表任意 helper 输出都满足当前协议；未知/旧能力失败关闭，
     # 不能把随意的 {validated:true} 或缺失结果当成原校验器提供的正向证据。
     if command == "validate" and result != {"status": "valid"}:
@@ -470,7 +478,7 @@ def claim_target(receipt: dict) -> dict:
     return target
 
 
-def _check_release_members(views, request_id):
+def _check_release_members(views, request_id, executions=None):
     """Check request ownership and duplicate identities affecting the original release."""
     scopes, reviewers, agents, relevant_agents = {}, [], Counter(), set()
     for view in views:
@@ -481,6 +489,8 @@ def _check_release_members(views, request_id):
                             {request_id: declared[request_id]} if request_id in declared else {})
         reviewers.extend((scope, request_id) for task in tasks if task["task_type"] == "qa" and "qa_batch_parent" not in task)
         for task in view.tasks:
+            if (executions or {}).get((view.path, task["id"]), {}).get("native_history"):
+                continue
             if ref := task.get("agent_ref"):
                 identity = (ref["host"], ref["agent_id"])
                 if task["request_id"] == request_id:
@@ -534,7 +544,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
                     not pool_operation or check_observation is None or prepare_release is None):
                 raise TaskGraphError("terminal startup recovery requires the registered native observation")
             target = claim_target(receipt)
-            _check_release_members(views, target["request_id"])
+            _check_release_members(views, target["request_id"], executions)
         elif receipt is not None or outcome is not None:
             raise TaskGraphError("claim accepts only target")
         _object(target, {"record", "request_id", "task_id"}, "target")
@@ -546,7 +556,8 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
         if command == "claim":
             policy.check_pool_claim()
-            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions, target=target)
+            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions,
+                                                            target=target, include_reservations=pool_operation)
             if task.get("role") == "default" and policy.native_creation_host != "codex":
                 raise TaskGraphError("default dispatch requires the verified Codex package")
             if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:
@@ -554,7 +565,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
             if prototype_claim and freeze_prototype is None:
                 raise TaskGraphError("standalone prototype claim requires the registered PM task pool")
             if target not in projection["candidates"]:
-                raise TaskGraphError("target is not an admitted spawn candidate")
+                raise admission_rules.AdmissionDenied(projection, target)
             policy.check_claim_target(root, sources[view.path], task, record_path=Path(view.path))
             # 旧 Light/Full 的首个共享领取会原子登记当前事项的显式成员。发布仍只改目标，
             # 登记之后，旧 update/task 也会看见相同成员，即使它们没有收到 manifest。
@@ -658,6 +669,9 @@ def main(argv: list[str] | None = None) -> int:
         receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
         from lib.hosts.factory import dispatch_policy
         result = admission(args.command, manifest, target, receipt, args.outcome, policy=dispatch_policy())
+    except admission_rules.AdmissionDenied as exc:
+        print(json.dumps({"error": str(exc), **exc.details}, ensure_ascii=False), file=sys.stderr)
+        return 2
     except (ValueError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

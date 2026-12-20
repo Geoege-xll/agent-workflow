@@ -131,12 +131,12 @@ def validate_reference(value: Any, label: str = "agent_ref") -> dict[str, str]:
 
 
 def validate_references(tasks: list[dict[str, Any]]) -> None:
-    """别名稳定对应模块/角色，不同任务不能复用同宿主原生ID，包括历史引用。
+    """同图仅允许池绑定时形成的单链，独立原件的历史还须在准入时核对私有回执。
 
     已完成历史引用只作追溯，不能据此证明另一个任务已获派发或角色授权。
     该不变量在整个更新结果上校验，避免多任务补丁或重入 RUNNING 绕过冲突。
     """
-    owners: dict[tuple[str, str], str] = {}
+    owners = {}
     aliases: dict[str, tuple[str, str]] = {}
     for task in tasks:
         validate_identity(task)
@@ -147,9 +147,23 @@ def validate_references(tasks: list[dict[str, Any]]) -> None:
             continue
         reference = validate_reference(task["agent_ref"], f"task {task.get('id')}.agent_ref")
         key = (reference["host"], reference["agent_id"])
-        if key in owners:
-            raise TaskGraphError(f"agent_ref is shared across tasks (including history): {owners[key]}, {task.get('id')}")
-        owners[key] = task.get("id", "")
+        owners.setdefault(key, []).append(task)
+    for group in owners.values():
+        if len(group) == 1:
+            continue
+        # 仅认可同类、同角色、同宿主的串行领取。禁止分叉、环、无主历史及同实例双占。
+        chain = {row.get("native_predecessor"): row for row in group}
+        row = chain.pop(None, None)
+        valid = len(chain) == len(group) - 1 and sum(map(active, group)) <= 1
+        for _ in group:
+            if (not row or row.get("native_creation_host") != row["agent_ref"]["host"]
+                    or not row.get("claim_basis_sha256") or row["role"] != group[0]["role"]
+                    or row["task_type"] != group[0]["task_type"]):
+                valid = False
+                break
+            row = chain.pop(row["claim_basis_sha256"], None)
+        if not valid or chain:
+            raise TaskGraphError("agent_ref is shared across tasks (including history)")
 
 
 def check_binding(before: dict[str, Any], reference: Any) -> None:

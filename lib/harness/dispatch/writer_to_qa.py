@@ -832,7 +832,7 @@ def advance(root, pm_id, target, expected, *, verification=None, codex_rollout=N
             if not replay:
                 from lib.harness.dispatch.task_delivery import accepted_pack
 
-                delivered = accepted_pack(root, pm_id, index, data, target, task, installed)
+                delivered = accepted_pack(root, pm_id, index, data, target, task, installed, archive=True)
                 if delivered is not None and evidence["task_pack"] != delivered:
                     raise TaskGraphError("Writer verification requires the exact task-read delivery")
                 execution = Path(snap.descriptor["execution_roots"][task["id"]])

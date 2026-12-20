@@ -229,7 +229,9 @@ class HarnessEntryTest(unittest.TestCase):
                 command = shlex.split(line)
                 self.assertEqual(str(root / "plugins/xy-harness"), command[2])
                 if host == "claude":
-                    self.assertEqual("observed", self.invoke(command)["status"])
+                    recovered = self.invoke(command)
+                    self.assertEqual("observed", recovered["status"])
+                    self.assertIn("other_pms", recovered)  # 由原 SessionStart 入口验证活动实体的 PM 权限
                 else:
                     self.assertIn("native PM", self.invoke(command, expected=2))
                     explicit = command[:6] + ["--pm-id", "codex:" + event["session_id"]] + command[6:]

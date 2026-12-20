@@ -121,6 +121,9 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
     return context + (
         " Keep the exact --session-data argument after read or write along with --pm-id. "
         "For every other PM command put that --session-data argument immediately after source_pack.py. "
+        "For project continuation use read inspect-recovery --discover then write project-recovery --mode continue --request-id REQUEST. "
+        "On explicit 全部清理 or 安全释放并续办 or 强制解绑, use project-recovery under the current PM. "
+        "Follow xy-workflow references/runtime-records.md#project-recovery. "
         "After binding, give the same child the official data root (parent of sessions) for "
         "source_pack.py --worker-data <root> helper --project <project> lib/task_pool_cli.py task-read. "
         "Keep the credential on private stdin. That child reuses returned plugin_data with --worker-data "

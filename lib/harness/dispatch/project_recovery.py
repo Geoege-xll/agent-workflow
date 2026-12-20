@@ -1,0 +1,1033 @@
+"""同端当前项目的旧领取。只按账本定位，不冒用原会话，不删除历史。"""
+
+from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import time
+from uuid import UUID
+
+from lib.delivery import writer_native_receipts as native
+from lib.harness.dispatch import (
+    admission_cli as dispatch, delivery_recovery, execution_slots, host_events, native_evidence, native_reuse,
+    pool_index, pool_records, pool_storage, resource_ledger as ledger, task_delivery, task_pool,
+)
+from lib.harness.dispatch.continuation import active
+from lib.harness.dispatch.pool_control import _digest
+from lib.harness.qa import document_policy
+from lib.harness.task_graph import records, shared_solution_records
+from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.platform_fs import directory_lock
+from lib.runtime.safe_text import open_file, read_file
+
+
+def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identity_only=False):
+    """仅采纳当前会话最后一条真实用户输入。工具结果、引用和其它项目没有决定权。"""
+    # 同项目历史 SessionStart 也可能完整有效。跨 PM 变更须另核验宿主给当前进程的会话身份。
+    if host not in ("codex", "claude") or not task_pool.current_native_pm(root, pm, host, require_session_env=True):
+        raise TaskGraphError("project recovery requires the current native PM")
+    owner = pm.partition(":")[2]
+    path = host_events._prepared_parent(host, owner)
+    stamp = native_evidence._stamp(path.lstat())
+    latest = turn = previous = timestamp = None
+    verified_pm = False
+    current = _digest([owner, str(path), stamp[0]])
+
+    def user_event(number, row):
+        nonlocal current, previous, timestamp
+        timestamp = row.get("timestamp")
+        # 只记用户事件序列。工具输出、助手答复或重复读取不产生新的批准。
+        previous, current = current, _digest([current, number, row])
+
+    def observe(number, row):
+        nonlocal latest, turn, verified_pm
+        if host == "codex":
+            if number == 0:
+                meta = native.codex_session_metadata(row, owner, root)
+                if not meta or isinstance(meta.get("source"), dict) and "subagent" in meta["source"]:
+                    raise TaskGraphError("require the current project PM rollout")
+                verified_pm = True
+            elif row.get("type") == "session_meta":
+                raise TaskGraphError("ambiguous PM identity")
+            item = row.get("payload")
+            if row.get("type") != "event_msg" or not isinstance(item, dict):
+                return
+            kind = item.get("type")
+            if kind == "task_started":
+                turn = item.get("turn_id")
+                latest = None
+            elif kind == "user_message":
+                user_event(number, row)
+                latest = None
+                if (item.get("thread_id", owner) == owner and not item.get("images")
+                        and not any(item.get(k) or row.get(k) for k in ("source", "sender", "agent_id", "origin", "is_meta"))
+                        and not item.get("local_images") and not item.get("text_elements")):
+                    latest = item.get("message")
+            elif kind in ("item_started", "item_completed") and isinstance(item.get("item"), dict):
+                user = item["item"]
+                if user.get("type") != "UserMessage":
+                    return
+                latest = None
+                if kind == "item_completed":
+                    user_event(number, row)
+                content = user.get("content")
+                if (kind == "item_completed" and item.get("thread_id") == owner and user.get("id")
+                        and not any(obj.get(k) for obj in (row, item, user) for k in ("source", "sender", "agent_id", "origin", "is_meta"))
+                        and item.get("turn_id") and item["turn_id"] == turn
+                        and isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+                        and content[0].get("type") == "text" and not content[0].get("text_elements")):
+                    latest = content[0].get("text")
+        elif identity_only and row.get("type") == "assistant":
+            # Claude 的恢复入口可能尚无用户消息。仅核对同一系统主会话的原生记录；
+            # 此分支绝不供授权、预览或首次撤销使用。
+            if (row.get("sessionId") == owner and row.get("cwd") == str(root)
+                    and row.get("isSidechain") is False and not row.get("agentId")
+                    and row.get("uuid") and row.get("message", {}).get("role") == "assistant"):
+                verified_pm = True
+        elif row.get("type") == "user":
+            message = row.get("message", {})
+            content = message.get("content")
+            if isinstance(content, list) and content and all(
+                    isinstance(item, dict) and item.get("type") == "tool_result" for item in content):
+                return
+            user_event(number, row)
+            latest = None
+            if (row.get("sessionId") == owner and row.get("cwd") == str(root)
+                    and row.get("isSidechain") is False and not row.get("agentId")
+                    and not row.get("isMeta") and not row.get("isCompactSummary")
+                    and not any(row.get(k) for k in ("sourceToolAssistantUUID", "origin", "source", "isSynthetic"))
+                    and message.get("role") == "user" and row.get("uuid")):
+                verified_pm = True
+                if isinstance(content, list) and len(content) == 1 and content[0].get("type") == "text":
+                    content = content[0].get("text")
+                latest = content if isinstance(content, str) else None
+
+    host_events._native_events(path, observe, source="child" if host == "codex" else "parent")
+    with open_file(path) as stream:
+        if stream is None or not stamp[1]:
+            raise TaskGraphError("missing current native PM session")
+        stream.seek(-1, 2)
+        if stream.read() != b"\n" or native_evidence._stamp(path.lstat()) != stamp:
+            raise TaskGraphError("await a stable PM user event")
+    # 宿主可能保留粘贴时的行结束符。仅精确匹配这三种原文，审计与最终复核仍绑定原字节。
+    if identity_only:
+        if not verified_pm or expected is not None:
+            raise TaskGraphError("verified native PM identity required")
+        return None
+    if not isinstance(latest, str) or not latest:
+        raise TaskGraphError("current native user confirmation required for this exact scope and snapshot")
+    text = latest.removesuffix("\r\n") if latest.endswith("\r\n") else latest.removesuffix("\n")
+    direct = False
+    if expected is not None and text not in (expected if isinstance(expected, tuple) else (expected,)):
+        verb, *names = text.split(" ")
+        if (not targets or verb != ("强制解绑" if detach else "释放")
+                or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", name) for name in names)
+                or len(set(names)) != len(names) or sorted(names) != sorted(t for _, _, t in targets)):
+            raise TaskGraphError("current native user confirmation required for this exact scope and snapshot")
+        direct = True
+    return dict(current=current, previous=previous, direct=direct, timestamp=timestamp)
+
+
+def _parking(root, host, request):
+    # 使用与 PM 身份不同的散列域。没有合法 HOST:UUID 能以恢复槽名义派发。
+    return _digest(["parked", host, ledger._identity(root), request])
+
+
+class _Unverified(TaskGraphError):
+    """固定诊断阶段，底层异常可能含有私有路径或原生日志。"""
+
+
+@contextmanager
+def _checking(reason):
+    try:
+        yield
+    except _Unverified:
+        raise
+    except delivery_recovery.TerminalEvidenceError as exc:
+        raise _Unverified(exc.reason) from exc
+    except task_delivery.ERRORS as exc:
+        raise _Unverified(reason) from exc
+
+
+def _orphan_terminal(root, index, marker, parent, owner, snap, task, grant, receipt):
+    # 只供显式撤销，绝不签发执行回执。父会话的消失不证明停写。独立核对私有
+    # 首绑锚、已验签的原交付与唯一子线程的完整握手、续派序列和最新完成回合。
+    # 仍有其他父段、已消费回合没有严格后继或子线程受中断时，不能降级到此分支。
+    anchor = native_evidence._read(native_evidence._binding_anchor(index, marker))
+    scope = dict(version=1, owner=owner, root=str(root), node=pool_storage.node_identity(root),
+                 marker=marker, parent=str(parent))
+    if (anchor["binding"] != scope or str(parent) not in anchor["prefixes"]
+            or host_events._child_rollouts(owner)):
+        raise TaskGraphError("ambiguous original parent segments")
+    dispatch._sha(anchor["evidence"])
+    thread = grant["facts"]["thread"]
+    if not isinstance(thread, str) or not host_events.SESSION_UUID.fullmatch(thread):
+        raise TaskGraphError("missing signed child thread")
+    children = host_events.recovery_rollouts(thread)
+    if len(children) != 1:
+        raise _Unverified("child_rollout_ambiguous" if children else "child_rollout_missing")
+    path, = children
+    host_events._unique_codex_rollout(path, thread, recovery=True)
+    digest = host_events._rollout_digest(path).hex()
+    workspace = Path(snap.descriptor["execution_roots"][task["id"]])
+    agent = task["agent_ref"]["agent_id"]
+    expected = host_events._codex_launch_fields(task["agent_alias"], marker)["startup_acknowledgment"]
+    with _checking("child_startup_unverified"):
+        startup = host_events._codex_handshake(root, workspace, owner, task["role"], agent, path, thread,
+            expected, parents=None, parent=parent, call_id=None, call_sha=None, require_ack=True, bound_replay=True)
+    with _checking("child_completion_unverified"):
+        _, child, events = delivery_recovery._child(path, owner, agent, workspace, startup, expected, recovery=True)
+    if (child["source_sha256"] != digest or host_events._rollout_digest(path).hex() != digest
+            or host_events._child_rollouts(owner)):
+        raise TaskGraphError("native evidence changed")
+    host_events._unique_codex_rollout(path, thread, recovery=True)
+    if receipt:
+        execution_slots.require_successor(receipt, child["turn_id"], [sha for _, sha in events])
+    return _digest([anchor, grant["commitment"], startup, child, events])
+
+
+def _uuid_terminal(root, index, marker, parent, owner, snap, task, claim, grant):
+    # Codex v1 仅有线程 UUID。先用原锚复验派发和首轮，再交叉核对原生子线程与
+    # 父会话最后一次 wait。send_input 的返回可以指向上一次答复，不能充当终态。
+    thread = grant["facts"]["thread"]
+    if thread != task["agent_ref"]["agent_id"] or not host_events.SESSION_UUID.fullmatch(thread):
+        raise TaskGraphError("wrong Codex UUID delivery")
+    workspace = Path(snap.descriptor["execution_roots"][task["id"]])
+    launch = task_pool.read_writer_preparation(index, claim)["launch"]["native_arguments"]
+    fields = host_events._codex_launch_fields(task["agent_alias"], marker, launch)
+    parents = host_events._observe_parents(root, owner, parent, None, index=index, marker=marker,
+                                           bound=True, read_only=True)
+    agent, refused, creation = host_events._native_creation_proof(
+        root, "codex", owner, parent, None, marker, task["role"], execution_root=workspace,
+        prepared_arguments=launch, codex_fields=fields, bound_agent=thread, require_ack=True,
+        parents=parents, allow_refresh=False, infer_agent=thread)
+    parents.binding(creation)
+    path, = host_events._child_rollouts(thread)
+    digest = host_events._rollout_digest(path).hex()
+    final, proof = native.codex_completed_turn(path, owner, thread, workspace)
+    if (agent != thread or refused or not final or final.startswith("## Native startup")
+            or str(path) != creation["startup"]["source"] or proof["turn_id"] == creation["startup"]["turn_id"]):
+        raise TaskGraphError("missing bound Codex UUID followup")
+    native_reuse._uuid_wait(owner, thread, {"answer": records.digest(final.encode())})
+    parents.check_complete(host_events._codex_parent_rollouts(owner, parent))
+    host_events._unique_codex_rollout(path, thread)
+    if host_events._rollout_digest(path).hex() != digest:
+        raise TaskGraphError("child changed during observation")
+    return _digest([creation, proof, digest, grant["commitment"]])
+
+
+def _detached_receipt(conn, index, target, ref, claim, grant):
+    raw = pool_storage.read_private_bytes(execution_slots._receipt_path(index, target))
+    ledger.detached_execution(conn, index.parent.name, target, claim["previous_sha256"], ref,
+                              records.digest(raw) if raw is not None else "absent")
+    return execution_slots._verified_receipt(index, target, ref, grant, raw)
+
+
+def _terminal(root, index, data, snap, task, claim, grant, host, auto, preparation, *, detached=False):
+    ref = task["agent_ref"]
+    target = claim["target"]
+    if host == "claude":
+        state = task_pool._claude_observer_state(index)["batches"][task_pool._claude_batch_key(target)]
+        pm = state["facts"]["pm_id"]
+    else:
+        with _checking("parent_binding_unverified"):
+            # 原生绑定属于首次派发的修订；只读诊断也不能按当前版本猜测创建标记。
+            original = {**task, "task_revision": preparation.get("task_revision")}
+            marker = host_events._slot_marker(root, data["pm"], claim, original)
+            parent = native_evidence.bound_parent(index, marker)
+            if not parent:
+                raise _Unverified("missing_parent_binding")
+            pm = "codex:" + native.codex_rollout_thread(Path(parent))
+    if records.digest(pm.encode()) != data["pm"]:
+        raise _Unverified("original_pm_mismatch")
+    if not detached:
+        with _checking("accepted_pack_unverified"):
+            task_delivery._verified(root, pm, index, data, target, ref, host, grant)
+    if host == "claude":
+        with _checking("claude_delivery_unverified"):
+            state, event, facts, _ = task_pool._claude_delivery_event(root, pm, index, data, target, task,
+                                                                     read_only=True)
+        with _checking("claude_terminal_unverified"):
+            proof = native_reuse._claude_final(pm.partition(":")[2], ref["agent_id"],
+                                               Path(snap.descriptor["execution_roots"][task["id"]]))
+        return _digest([proof, event, facts])
+    with _checking("execution_receipt_unverified"):
+        if detached:
+            with ledger.connect(root) as conn:
+                receipt = _detached_receipt(conn, index, target, ref, claim, grant)
+        else:
+            receipt = execution_slots._receipt(index, target, ref)
+    if detached:
+        with _checking("child_lookup_unverified"):
+            children = host_events.recovery_rollouts(grant["facts"]["thread"])
+            if len(children) != 1:
+                raise _Unverified("child_rollout_missing" if not children else "child_rollout_ambiguous")
+    try:
+        Path(parent).lstat()
+    except FileNotFoundError:
+        if receipt and not receipt["resumed"]:
+            raise _Unverified("missing_parent_for_execution_receipt")
+        with _checking("orphan_terminal_unverified"):
+            return _orphan_terminal(root, index, marker, Path(parent), pm.partition(":")[2], snap, task, grant, receipt)
+    if host_events.SESSION_UUID.fullmatch(ref["agent_id"]):
+        if receipt:
+            raise _Unverified("unexpected_uuid_execution_receipt")
+        with _checking("uuid_terminal_unverified"):
+            return _uuid_terminal(root, index, marker, Path(parent), pm.partition(":")[2], snap, task, claim, grant)
+    with _checking("codex_terminal_unverified"):
+        observed = execution_slots._observe_release(root, pm, index, claim, snap, task, grant, None)
+    if receipt is None and auto is not None:
+        # 原生完整终态只自动归还执行名额。原任务和文件保护须另行明确授权才撤销。
+        with _checking("execution_release_unverified"):
+            execution_slots._save(index, grant, observed.receipt, snap.descriptor["sha256"], observed)
+        auto.append(dict(target, reason="execution_only"))
+    elif receipt is not None and receipt != observed.receipt:
+        with _checking("execution_resumed_or_changed"):
+            execution_slots.require_successor(receipt, observed.receipt["turn_id"],
+                                              observed.proof["terminal"]["child_events_sha256"])
+    with _checking("terminal_evidence_changed"):
+        observed.recheck()
+    return observed.receipt["execution_sha256"]
+
+
+def _candidate(root, host, index, data, snap, task, auto, *, evidence=None, detach=False, historical=False):
+    path, name = snap.descriptor["path"], task["id"]
+    target = dict(record=path, request_id=task["request_id"], task_id=name)
+    if task["state"] != "RUNNING" or task["task_type"] != "writer":
+        raise _Unverified("not_running_writer")
+    if task.get("agent_retired"):
+        raise _Unverified("retired_agent")
+    if task.get("native_creation_host") != host:
+        raise _Unverified("creation_host_mismatch")
+    if task.get("pm_exception"):
+        raise _Unverified("pm_exception")
+    # 修订回执绑定原 agent_ref。仅显式解绑可将历史完整保存在前像，切断实时授权。
+    revised = bool(task.get("revision_history") or task.get("revision_ack"))
+    if evidence is not None:
+        evidence.update(revision_history=bool(task.get("revision_history")),
+                        revision_ack=bool(task.get("revision_ack")),
+                        predecessor=bool(task.get("native_predecessor")))
+    with _checking("original_claim_unverified"):
+        claim = task_pool._original_claim(data["records"], target, None, action="project recovery")
+        if (task.get("claim_basis_sha256") != claim["previous_sha256"]
+                or task.get("claim_prior_state") != claim["prior_state"]):
+            raise _Unverified("claim_basis_mismatch")
+    with _checking("preparation_unverified"):
+        proof = task_pool.read_writer_preparation(index, claim)
+        if not proof:
+            raise _Unverified("preparation_missing")
+        if evidence is not None:
+            evidence["reuse"] = bool(proof.get("reuse"))
+        if proof.get("reuse") or task.get("native_predecessor"):
+            raise _Unverified("reused_writer" if proof.get("reuse") else "native_predecessor")
+        if proof["launch"]["host"] != host or proof["launch"]["role"] != task["role"]:
+            raise _Unverified("preparation_identity_mismatch")
+        changed = not host_events._prepared_revision(proof, task)
+        if evidence is not None:
+            evidence["prepared_revision_changed"] = changed
+        check_revision = (not detach and evidence is None) or not task.get("agent_ref")
+        if changed and check_revision:
+            raise _Unverified("preparation_revision_mismatch")
+        if revised and check_revision:
+            raise _Unverified("revised_writer")
+    with _checking("original_source_unverified"):
+        source = task_delivery.claim_source(index, target, claim, task, host)
+    item = dict(task_id=name, paths=task.get("owned_paths", []), locks=task.get("semantic_locks", []),
+                claim_sha256=_digest(claim), prior_state=claim["prior_state"])
+    ref = task.get("agent_ref")
+    if not ref:
+        with _checking("launch_permit_unverified"):
+            pending = task_pool._writer_preparation_path(index, task_pool._writer_preparation_sha(claim))
+            body = pool_storage.read_private_bytes(pending.with_suffix(".pending"))
+        # 早期 v1 的私有准备正文没有一次性启动许可。原领取 marker 固定整份正文摘要，
+        # claim_source 另核验原包和角色。只接收确切旧字段和未绑定占用，绝不把新版
+        # 已登记的许可丢失当成旧版，也不能据此自动认定尚未启动。
+        if set(proof) == {"schema_version", "claim", "task_revision", "launch"} and body is None:
+            return dict(item, reason="unbound", legacy_preparation=True)
+        with _checking("launch_permit_unverified"):
+            permit = dispatch._sha(proof.get("pending_launch_sha256"))
+        if body and records.digest(body) == permit:
+            return dict(item, reason="unissued")
+        if body != b"":
+            raise _Unverified("launch_permit_unverified")
+        # 即使原生启动已发生，也从未有任务绑定。只撤销该领取，不宣称子进程已结束。
+        return dict(item, reason="unbound")
+    with _checking("original_grant_unverified"):
+        grant = task_delivery._read(index, ref)
+        facts = grant["facts"]
+        identity = facts["identity"]
+        if any(identity[k] != v for k, v in pool_index.index_scope(root, data["pm"]).items()):
+            raise _Unverified("delivery_scope_mismatch")
+        if identity["source"] != source:
+            raise _Unverified("delivery_source_mismatch")
+        if identity["target"] != target or identity["claim"] != claim:
+            raise _Unverified("delivery_claim_mismatch")
+        if identity["agent_ref"] != ref or identity["role"] != task["role"]:
+            raise _Unverified("delivery_agent_mismatch")
+        if host == "codex" and "authorization" not in grant:
+            raise _Unverified("unsigned_delivery")
+        if evidence is not None:
+            evidence["delivery"] = "read" if grant["accepted"] else "issued"
+            if host == "codex":
+                # 仅用原签发方签名且项目、来源、领取和实例均匹配的线程定位。
+                # 旧修订也可报告段数状态，但不能拿旧回合证明当前版本已完成。
+                evidence["initial_delivery"] = facts["sequence"] == 0
+                thread = facts["thread"]
+                if not isinstance(thread, str) or not host_events.SESSION_UUID.fullmatch(thread):
+                    raise _Unverified("invalid_signed_thread")
+                with _checking("child_lookup_unverified"):
+                    children = host_events.recovery_rollouts(thread)
+                evidence["child"] = "unique" if len(children) == 1 else "ambiguous" if children else "missing"
+        if facts["revision"] != [task.get("task_revision"), None]:
+            raise _Unverified("delivery_revision_mismatch")
+        refreshed = (detach or evidence is not None) and changed and grant["accepted"]
+        if host == "codex" and facts["sequence"] != 0 and not refreshed:
+            raise _Unverified("not_initial_delivery")
+        if evidence and grant["accepted"] and host == "codex" and evidence["child"] != "unique":
+            raise _Unverified("child_rollout_" + evidence["child"])
+    item.update(delivery=grant["commitment"])
+    if (changed or revised) and not detach:
+        if evidence is not None and grant["accepted"]:
+            with _checking("terminal_unverified"):
+                _terminal(root, index, data, snap, task, claim, grant, host, None, proof)
+            evidence["terminal_verified"] = True
+        raise _Unverified("revised_writer" if revised else "preparation_revision_mismatch")
+    if detach or grant["accepted"] is None:
+        # 解绑前及隔离后都按完整原件验签发包。即使宿主日志失联，原件、来源、
+        # 私有签收、实例与当前修订仍须完全匹配。这里绝不向旧实例返回历史包。
+        from lib.harness.task_graph.cli import export_current_task_pack
+        with _checking("unread_pack_unverified"):
+            pack = export_current_task_pack(snap.source, name, root=root, record_path=Path(path))
+            task_delivery._retained_packs(root, identity, pack, pack, facts)
+    if grant["accepted"] is None:
+        if host == "codex":
+            with _checking("unread_grant_unverified"):
+                task_delivery.unread_grant(index, ref)
+        elif "acceptance_slot" not in facts:
+            raise _Unverified("acceptance_slot_missing")
+        return dict(item, reason="unread")
+    try:
+        with _checking("terminal_unverified"):
+            terminal = _terminal(root, index, data, snap, task, claim, grant, host, auto, proof, detached=historical)
+    except _Unverified as exc:
+        if not detach or str(exc) == "accepted_pack_unverified":
+            raise
+        return dict(item, reason="stop_unverified", detail=str(exc))
+    return dict(item, reason="terminal", terminal_sha256=terminal)
+
+
+def _detach_task(task, before, hold):
+    # 原件前像完整留存；旧实例的签收与结果不可移植到新实例。业务修订号、
+    # 修订来源、旧需求和 QA 依据保留，重新领取必须产生自己的签收与验收。
+    for field in ("agent_ref", "revision_ack", "revision_result"):
+        task.pop(field, None)
+    for revision in task.get("revision_history", []):
+        revision.pop("ack", None)
+        revision.pop("result", None)
+    if hold:
+        # 旧版本也认识 STOP_REQUESTED。既不允许交付或再次绑定，也不将占用
+        # 误报为已释放；恢复时只依据本次封存的原件和当前原生终态。
+        task.update(state="STOP_REQUESTED", withdrawal=dict(prior_state="RUNNING", reason="detach:" + before))
+    else:
+        task.pop("withdrawal", None)
+        # 旧来源和签发标记只留在封存前像。保留领取基线防止 CAS 重放；新归属
+        # 没有原 PM 的签发权，不可在升级核验时从新槽查找旧包。
+        task.pop("native_creation_host", None)
+        task.pop("writer_projection", None)
+        task["state"] = task["claim_prior_state"]
+
+
+def _boot_identity(root, workspace):
+    """只认可本机 Darwin 数据卷和系统内核启动代次，跨卷、远程或未知来源拒绝。"""
+    import pwd
+
+    if sys.platform != "darwin":
+        return None
+    volume = pool_storage.node_identity(Path("/System/Volumes/Data"))[0]
+    locations = (Path(pwd.getpwuid(os.getuid()).pw_dir), root, workspace, pool_storage.project_pool(root))
+    if any(pool_storage.node_identity(p)[0] != volume for p in locations):
+        return None
+    # 不从环境查找程序，不接受外部参数、时间或 PM 提供的值。仅保存域分离摘要。
+    try:
+        value = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], env={},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=2, check=True).stdout.decode("ascii").strip()
+        session = UUID(value)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return _digest(["darwin-boot", volume, str(session)]) if session.version == 4 else None
+
+
+def _isolation(root, owner, snap, task, before, *, arm):
+    # 只能在核验原封存撤销及旧签收后建立观察点。与旧版 reserved 投影共存，
+    # 不能将更早的任意一次启动、另一领取或其他项目上的重启用于证明本次隔离。
+    path, name, request = snap.descriptor["path"], task["id"], task["request_id"]
+    workspace = Path(snap.descriptor["execution_roots"][name])
+    current = _boot_identity(root, workspace)
+    if not current:
+        return None, "kernel_identity_unavailable"
+    with ledger.connect(root, write=arm) as conn:
+        if not ledger.revoked(conn, owner, path, task, snap.descriptor["sha256"]):
+            raise _Unverified("missing_detachment_fence")
+        baseline = ledger.bound_document(conn, owner, path, request)
+        key = "stop:" + _digest([ledger._identity(root), owner, path, name, request, before, baseline,
+                                pool_storage.node_identity(workspace)])
+        if arm:
+            conn.execute("INSERT OR IGNORE INTO operations VALUES(?,?,?)", (key, owner, ledger.encode(current)))
+        row = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?", (key, owner)).fetchone()
+        if not row:
+            return None, "recheck_project_recovery"
+        first = dispatch._sha(records.decode(row[0]))
+        if current == first:
+            return None, "await_verified_kernel_restart"
+        return _digest([key, first, current]), "kernel_restart_verified"
+
+
+def _preimage(index, snap, task, before, *, hold):
+    name = task["id"]
+    body = pool_storage.read_private_bytes(index.with_name("recovery-" + before + ".json"))
+    if not body or records.digest(body) != before:
+        raise _Unverified("missing_detachment_original")
+    source = records.decode(body)
+    tasks = dispatch.authoritative_tasks(source)
+    original, = [t for t in tasks if t["id"] == name]
+    expected = deepcopy(original)
+    _detach_task(expected, before, hold)
+    if not hold:
+        # 旧包释放时留下这两项。只从封存前像还原，不能采信当前任务自报的来源。
+        for key in ("native_creation_host", "writer_projection"):
+            if key in original:
+                expected[key] = original[key]
+    if expected != task:
+        raise _Unverified("detachment_changed")
+    history = replace(snap, source=source, tasks=tasks, descriptor=dict(snap.descriptor, sha256=before))
+    return history, original
+
+
+def _review(root, host, index, data, snap, task, auto, *, evidence=None, detach=False):
+    reason = task.get("withdrawal", {}).get("reason", "")
+    if task["state"] != "STOP_REQUESTED" or not reason.startswith("detach:"):
+        return _candidate(root, host, index, data, snap, task, auto, evidence=evidence, detach=detach)
+    path, name = snap.descriptor["path"], task["id"]
+    with _checking("detachment_unverified"):
+        before = dispatch._sha(reason.removeprefix("detach:"))
+        with ledger.connect(root) as conn:
+            baseline = ledger.bound_document(conn, data["pm"], path, task["request_id"])
+            if not ledger.detached(conn, data["pm"], path, name, baseline, before):
+                raise _Unverified("missing_detachment_fence")
+        history, original = _preimage(index, snap, task, before, hold=True)
+        proof = _candidate(root, host, index, data, history, original, None, detach=True, historical=True)
+        if evidence is not None and proof.get("detail"):
+            evidence["terminal_detail"] = proof["detail"]
+        if proof.get("detail") == "child_rollout_missing" and host == "codex":
+            isolation, action = _isolation(root, data["pm"], snap, task, before, arm=False)
+            if isolation:
+                return dict(proof, reason="detached_terminal", original=before,
+                            terminal_sha256=isolation, detail=action)
+            if evidence is not None:
+                evidence["isolation"] = action
+        if proof["reason"] != "terminal":
+            raise _Unverified("stop_unverified")
+        return dict(proof, reason="detached_terminal", original=before)
+
+
+def _rows(root, actor, request):
+    with ledger.connect(root) as conn:
+        return [dict(row) for row in conn.execute("""
+            SELECT r.*,q.request FROM registrations r JOIN requests q USING(path)
+            WHERE owner<>? AND disposition='registered' AND settled=0 AND (? IS NULL OR request=?)
+            ORDER BY owner,path""", (actor, request, request))]
+
+
+def ledger_revoked(root, data, snap, task):
+    with ledger.connect(root) as conn:
+        return ledger.revoked(conn, data["pm"], snap.descriptor["path"], task, snap.descriptor["sha256"])
+
+
+def _inspect(root, host, row, index, data, retained, auto, *, selected=None, readonly=False, detach=False):
+    path, request = row["path"], row["request"]
+    with _checking("record_index_unverified"):
+        entry = pool_index.require_entry(data["records"], path)
+        pool_records.verify_persisted_entry(root, path, entry)
+    with _checking("original_record_unverified"):
+        snap = pool_records.snapshot(root, path, row["sha"])
+        pool_records.check_binding(entry, snap)
+    with ledger.connect(root) as conn:
+        with _checking("ledger_projection_unverified"):
+            ledger.check_projection(conn, root, snap)
+        if conn.execute("SELECT 1 FROM pending WHERE path=?", (path,)).fetchone():
+            raise _Unverified("pending_publication")
+        if conn.execute("SELECT 1 FROM requests WHERE path=? AND request<>?", (path, request)).fetchone():
+            raise _Unverified("shared_record")
+        with _checking("document_baseline_unverified"):
+            binding = ledger.bound_document(conn, row["owner"], path, request)
+            ledger.confirm_document(conn, root, row["owner"], path, request, binding)
+    footprint = pool_records.occupancy_footprint(snap)
+    if not footprint["bounded"] or footprint["external_paths"] or footprint["external_locks"]:
+        raise _Unverified("external_occupancy")
+    if entry.get("prototype_claim") or entry.get("preparations"):
+        raise _Unverified("other_preparations")
+    items = []
+    for task in snap.tasks:
+        if not active(task) or selected is not None and task["id"] not in selected:
+            continue
+        evidence = {} if readonly else None
+        try:
+            items.append(_review(root, host, index, data, snap, task, auto, evidence=evidence, detach=detach))
+        except task_delivery.ERRORS as exc:
+            reason = str(exc) if isinstance(exc, _Unverified) else "claim_evidence_malformed"
+            blocked = dict(request_id=request, task_id=task["id"], reason=reason)
+            if task.get("withdrawal", {}).get("reason", "").startswith("detach:") and ledger_revoked(root, data, snap, task):
+                blocked.update(management_revoked=True, file_protection=True, next_action="recheck_project_recovery")
+            if evidence:
+                blocked["evidence"] = evidence
+            retained.append(blocked)
+    result = dict(record=path, request_id=request, owner=row["owner"], generation=row["generation"],
+                  sha256=row["sha"], entry_sha256=_digest(entry), tasks=items, baseline=binding)
+    return result, snap
+
+
+def _scan(root, host, actor, request, auto=None, *, targets=None, readonly=False, detach=False):
+    result, retained = [], []
+    for row in _rows(root, actor, request):
+        selected = {t for o, r, t in targets if (o, r) == (row["owner"], row["request"])} if targets else None
+        if selected == set() or row["owner"] == _parking(root, host, row["request"]):
+            continue
+        try:
+            with pool_index._locked_slot(root, row["owner"], shared=readonly or bool(targets)) as (index, data):
+                item, _ = _inspect(root, host, row, index, data, retained, auto,
+                                   selected=selected, readonly=readonly, detach=detach)
+                if item["tasks"]:
+                    result.append(item)
+        except task_delivery.ERRORS as exc:
+            reason = str(exc) if isinstance(exc, _Unverified) else "unavailable_or_changed"
+            retained.append(dict(request_id=row["request"], reason=reason))
+    if targets:
+        found = [(row["owner"], row["request_id"], t["task_id"]) for row in result for t in row["tasks"]]
+        if len(found) != len(set(found)):
+            raise TaskGraphError("ambiguous recovery target")
+        for _, req, name in sorted(set(targets) - set(found)):
+            if not any(b["request_id"] == req and b.get("task_id") == name for b in retained):
+                retained.append(dict(request_id=req, task_id=name, reason="no_matching_active_claim"))
+    return result, retained
+
+
+def _store(index, data, path, entry):
+    if path in data["records"] or len(data["records"]) >= pool_index.MAX_RECORDS:
+        raise TaskGraphError("destination already contains this record or is full")
+    data["records"][path] = {k: v for k, v in entry.items() if k in
+                             ("parent_node", "kind", "request", "members", "title", "footprint", "durable")}
+    pool_storage.save_json(index, data)
+    if pool_storage.read_private_bytes(index) != pool_storage.json_body(data):
+        raise TaskGraphError("destination index changed")
+
+
+def _movable(task):
+    # 已退役且已有最终结论的身份只保留在历史原件。失败、批次 QA、待返工或待验收
+    # Writer 仍依赖旧 PM 的签名和原实例，不能冒充其身份完成对账。
+    return not active(task) and (not task.get("agent_ref") or
+        task.get("agent_retired") and task["state"] in ("WITHDRAWN", "RESULT_VERIFIED", "QA_PASSED"))
+
+
+def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
+    path, request, owner = item["record"], item["request_id"], item["owner"]
+    parking = _parking(root, host, request)
+    with ExitStack() as stack:
+        slots = {key: stack.enter_context(pool_index._locked_slot(root, key, create=key == parking))
+                 for key in sorted((owner, parking))}
+        # 项目根本身若是原件目录，由 publish 持同一 inode 的排他锁，避免重复上锁。
+        if pool_records.record_storage(Path(path), root=root).parent != root:
+            stack.enter_context(directory_lock(root, "project-task-pool-inventory"))
+        index, data = slots[owner]
+        rows = _rows(root, actor, request)
+        row, = [r for r in rows if r["path"] == path and r["owner"] == owner]
+        selected = {t["task_id"] for t in item["tasks"]}
+        detach = continuing or bool(approval and approval.get("detach"))
+        current, snap = _inspect(root, host, row, index, data, [], None, selected=selected, detach=detach)
+        if approval is None:
+            allowed = {"unissued", "detached_terminal"}
+            if continuing:
+                allowed.add("terminal")
+            current["tasks"] = [t for t in current["tasks"] if t["reason"] in allowed]
+        if current != item:
+            raise TaskGraphError("stale project recovery snapshot")
+        payload = deepcopy(snap.source)
+        tasks = dispatch.authoritative_tasks(payload)
+        held = {t["task_id"] for t in item["tasks"] if t["reason"] == "stop_unverified"}
+        for task in tasks:
+            if task["id"] in selected:
+                _detach_task(task, item["sha256"], task["id"] in held)
+        if continuing and not all(_movable(task) for task in tasks):
+            raise TaskGraphError("unresolved original binding")
+        if "tasks" in payload:
+            records._update_active_locks(snap.source, payload)
+        dispatch._query(payload, root, "ready")
+        body = pool_storage.json_body(payload)
+        before = records.read_record(Path(path), root=root)
+        if records.digest(before) != item["sha256"]:
+            raise TaskGraphError("recovery original changed")
+        # 原领取、实例回执和源包均留在原槽。另保留完整前像，绝不在目标槽复制授权。
+        backup = index.with_name("recovery-" + item["sha256"] + ".json")
+        if pool_storage.read_private_bytes(backup) is None:
+            pool_storage.store_bytes(backup, before)
+        if pool_storage.read_private_bytes(backup) != before:
+            raise TaskGraphError("recovery preimage changed")
+        destination = owner
+        if len(rows) == 1 and all(_movable(t) for t in tasks):
+            destination = parking
+            _store(*slots[parking], path, data["records"][path])
+        plan = dict(owner=owner, destination=destination, generation=row["generation"], actor=actor,
+                    tasks=sorted(selected), held=sorted(held), baseline=item["baseline"], before=item["sha256"], approval=approval,
+                    operation="recovery:" + _digest([actor, item, approval]))
+
+        def final_check():
+            # 仍在原槽锁内。原生日志可由宿主独立追加，替换前再校验，不在 SQLite 写事务里等宿主。
+            for task in snap.tasks:
+                if task["id"] in selected and _review(
+                        root, host, index, data, snap, task, None, detach=detach) not in item["tasks"]:
+                    raise TaskGraphError("delivery or terminal evidence changed")
+            recheck()
+
+        records.publish(Path(path), body, row["sha"], root=root, task_update={},
+                        recheck_pm_approval=final_check, recovery=plan)
+        return dict(item, sha256=records.digest(body), parked=destination == parking)
+
+
+def _continue(root, host, actor, request, *, preflight=False):
+    # 一个请求可以有多个原件。在办兄弟使整个请求暂留原 PM，清理不移交它的权限。
+    # 最后一个兄弟完成后，按原封锁记录复核每一份原件，并在同一事务切换归属。
+    rows = _rows(root, actor, request)
+    owners = {r["owner"] for r in rows}
+    if len(owners) != 1:
+        raise TaskGraphError("request is not available for continuation")
+    owner, = owners
+    with ExitStack() as stack:
+        slots = {key: stack.enter_context(pool_index._locked_slot(
+                     root, key, create=key == actor and not preflight, shared=preflight))
+                 for key in sorted((actor, owner))}
+        paths = [Path(r["path"]) for r in rows]
+        stack.enter_context(shared_solution_records._locked_directories(
+            {root, *pool_records.record_directories(root, paths)}))
+        if rows != _rows(root, actor, request):
+            raise TaskGraphError("recovery scope changed")
+        source = slots[owner][1]
+        destination = slots[actor][1]["records"]
+        if len(destination) + len(rows) > pool_index.MAX_RECORDS or any(r["path"] in destination for r in rows):
+            raise TaskGraphError("destination already contains this record or is full")
+        result = []
+        for row in rows:
+            path = row["path"]
+            item, snap = _inspect(root, host, row, *slots[owner], [], None, selected=set())
+            # 预检模拟撤销全部活动领取，未完成 QA 等仍需原绑定的兄弟不可移交。
+            tasks = deepcopy(snap.tasks) if preflight else snap.tasks
+            if preflight:
+                for task in tasks:
+                    if active(task):
+                        _detach_task(task, row["sha"], False)
+            if not all(_movable(t) for t in tasks):
+                if preflight:
+                    return False
+                raise TaskGraphError("unresolved original binding")
+            with ledger.connect(root) as conn:
+                if any(ledger.fenced(conn, actor, path, t["id"], item["baseline"]) for t in snap.tasks):
+                    raise TaskGraphError("original PM cannot reclaim a recovered task")
+                # 无活动绑定且所有原件均可移交时直接变更项目登记。原 PM 只在历史
+                # creator 与事件中保留，旧索引在 assignments 按账本过滤后无权操作。
+            if document_policy.check(root, source, path, snap.tasks, request,
+                                     snap.source["standards_contract"]) != item["baseline"]:
+                raise TaskGraphError("document baseline changed")
+            result.append(item)
+        if preflight:
+            return True
+        for item in result:
+            path = item["record"]
+            _store(*slots[actor], path, source["records"][path])
+        with ledger.connect(root, write=True) as conn:
+            for item in result:
+                path = item["record"]
+                ledger.confirm_document(conn, root, owner, path, request, item["baseline"])
+                if (records.digest(records.read_record(Path(path), root=root)) != item["sha256"]
+                        or conn.execute("SELECT 1 FROM pending WHERE path=?", (path,)).fetchone()
+                        or conn.execute("""UPDATE registrations SET owner=?,generation=generation+1
+                            WHERE path=? AND generation=? AND sha=? AND owner=? AND disposition='registered'""",
+                            (actor, path, item["generation"], item["sha256"], owner)).rowcount != 1):
+                    raise TaskGraphError("parked record changed")
+                ledger._event(conn, "continue", path, {"from": owner, "actor": actor})
+        return result
+
+
+def _released(root, host, actor):
+    rows = _rows(root, actor, None)
+    result = []
+    with ledger.connect(root) as conn:
+        for row in rows:
+            request, owner, path = row["request"], row["owner"], row["path"]
+            parked = owner == _parking(root, host, request)
+            if not parked and not conn.execute(
+                    "SELECT 1 FROM events WHERE path=? AND owner=? AND action='project-recovery'",
+                    (path, owner)).fetchone():
+                continue
+            result.append(dict(request_id=request, locator=records.digest(path.encode())[:12],
+                               status="parked" if parked else "check_siblings"))
+    return result
+
+
+def _direct(root, actor, targets, rows, event, digest):
+    # 原生直令明确列出全部任务时无需往返预览。仅可选择在指令之前已登记且
+    # 当时到现在没有任何变动的唯一活动领取。同秒无可靠顺序时退回精确预览。
+    try:
+        instant = datetime.fromisoformat(event["timestamp"])
+        if instant.utcoffset() is None or instant.timestamp() > time.time():
+            raise ValueError
+        second = int(instant.timestamp())
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        raise TaskGraphError("direct recovery requires a verified native timestamp; preview first") from exc
+    key = "direct:" + _digest([actor, event["current"]])
+    with ledger.connect(root, write=True) as conn:
+        if conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone():
+            raise TaskGraphError("pending publication prevents direct recovery")
+        for owner, request, name in targets:
+            active_rows = conn.execute("""SELECT owner,request,path,generation,sha FROM executions
+                JOIN registrations USING(path) WHERE task=? AND settled=0 AND disposition='registered'""",
+                (name,)).fetchall()
+            expected = [r for r in rows if r["owner"] == owner and r["request_id"] == request
+                        and any(t["task_id"] == name for t in r["tasks"])]
+            if len(active_rows) != 1 or len(expected) != 1:
+                raise TaskGraphError("direct recovery requires unique active task IDs")
+            item = expected[0]
+            if tuple(active_rows[0]) != (owner, request, item["record"], item["generation"], item["sha256"]):
+                raise TaskGraphError("direct recovery scope changed")
+            last = conn.execute("SELECT MAX(at) FROM events WHERE path=?", (item["record"],)).fetchone()[0]
+            if last is None or last >= second:
+                raise TaskGraphError("direct recovery requires a newer native instruction; preview first")
+        if conn.execute("INSERT OR IGNORE INTO operations VALUES(?,?,?)",
+                        (key, actor, ledger.encode(digest))).rowcount != 1:
+            raise TaskGraphError("direct recovery instruction already used")
+
+
+def _authorization(root, actor, digest, event, apply):
+    # 每个项目内每位 PM 只保留最后一次预览的摘要。原生事件必须严格后于
+    # 该预览，前缀和日志节点都不变；相同文本的历史输入不能授权新范围。
+    key = "preview:" + actor
+    with ledger.connect(root, write=not apply) as conn:
+        if not apply:
+            last = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?", (key, actor)).fetchone()
+            prior = records.decode(last["receipt"]) if last else None
+            if prior and prior[1] == event["current"] and prior[0] != digest:
+                # 同一条用户输入下出现不同范围，简短同意不能区分两张预览。
+                digest = None
+            conn.execute("INSERT OR REPLACE INTO operations VALUES(?,?,?)",
+                         (key, actor, ledger.encode([digest, event["current"]])))
+            return
+        row = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?", (key, actor)).fetchone()
+        if not row or records.decode(row["receipt"]) != [digest, event["previous"]]:
+            raise TaskGraphError("stale scope or missing fresh native user confirmation")
+
+
+def _targets(args):
+    supplied = getattr(args, "targets", None)
+    if supplied is None:
+        return None
+    if (args.mode not in ("cleanup", "detach") or any(
+            v is not None for v in (args.owner_sha256, args.request_id, args.task_id))):
+        raise TaskGraphError("targets cannot be combined with other selectors or modes")
+    body = read_file(dispatch._absolute(supplied))
+    entries = records.decode(body) if body else None
+    if not isinstance(entries, list) or not entries:
+        raise TaskGraphError("targets requires a nonempty array")
+    selected = set()
+    for row in entries:
+        dispatch._object(row, {"owner_sha256", "request_id", "task_id"}, "target")
+        key = (dispatch._sha(row["owner_sha256"]), pool_index.checked_text(row["request_id"], "request-id", 256),
+               pool_index.checked_text(row["task_id"], "task-id", 256))
+        if key in selected:
+            raise TaskGraphError("duplicate recovery target")
+        selected.add(key)
+    return sorted(selected)
+
+
+def _recheck(root, args, host, actor, request, targets):
+    """只复核一次已登记的撤销。不得触及同图的其他任务，也不生成新授权。"""
+    rows, retained = _scan(root, host, actor, request, targets=targets, readonly=True)
+    automatic = []
+    if rows:
+        item, = rows
+        proof, = item["tasks"]
+        if proof["reason"] != "detached_terminal":
+            raise TaskGraphError("recheck requires a prior verified detachment")
+        automatic.append(_publish(root, host, actor, item, None,
+                                  lambda: _actor(root, args.pm_id, host, identity_only=True)))
+    elif len(retained) == 1 and retained[0].get("evidence", {}).get("terminal_detail") == "child_rollout_missing":
+        # 仅精确写入口建立观察点；只读检查绝不写入。持原槽锁再次核对撤销与登记。
+        owner, _, name = targets[0]
+        with pool_index._locked_slot(root, owner) as (index, data):
+            row, = [row for row in _rows(root, actor, request) if row["owner"] == owner and
+                    name in data["records"][row["path"]]["members"]]
+            blocked = []
+            _, snap = _inspect(root, host, row, index, data, blocked, None, selected={name}, readonly=True)
+            if blocked != retained:
+                raise TaskGraphError("detachment observation changed")
+            task, = [t for t in snap.tasks if t["id"] == name]
+            before = dispatch._sha(task["withdrawal"]["reason"].removeprefix("detach:"))
+            _, action = _isolation(root, owner, snap, task, before, arm=True)
+            retained[0]["evidence"]["isolation"] = action
+    return dict(status="cleaned" if automatic else "blocked", records=[], retained=retained,
+                automatic=automatic, qa_accepted=False)
+
+
+def _discover(root, actor, request):
+    """只读定位。只返回当前项目可核验的任务标识和状态，绝不导出原件或消息。"""
+    result, retained = [], []
+    if ledger.available(root):
+        with ledger.connect(root, preflight=True):
+            for row in _rows(root, actor, request):
+                scope = dict(owner_sha256=row["owner"], request_id=row["request"])
+                try:
+                    with pool_index._locked_slot(root, row["owner"], shared=True) as (index, data):
+                        # 发现只需原件与登记一致。不得读取其他 PM 的私有对话或替它结算。
+                        item, snap = _inspect(root, None, row, index, data, [], None, selected=set())
+                        tasks = []
+                        for task in snap.tasks:
+                            revoked = ledger_revoked(root, data, snap, task) if active(task) else False
+                            tasks.append(dict(task_id=task["id"], state=task["state"], kind=task["task_type"],
+                                              revision=task.get("task_revision", 0), management_revoked=revoked,
+                                              file_protection=revoked or bool(active(task) and task.get("owned_paths"))))
+                        result.append(dict(scope, sha256=item["sha256"], tasks=tasks,
+                                           next_action="continue" if all(map(_movable, snap.tasks)) else "inspect"))
+                except task_delivery.ERRORS as exc:
+                    retained.append(dict(scope, reason=str(exc) if isinstance(exc, _Unverified) else "unavailable_or_changed"))
+    return dict(status="blocked" if retained else "observed", records=result, retained=retained, qa_accepted=False)
+
+
+def run(root, args, host):
+    request, confirm = args.request_id, args.confirm_sha256
+    apply = getattr(args, "apply", False) or confirm is not None
+    detach = args.mode == "detach"
+    message = ("确认授权本项目强制解绑所列旧领取" if detach else
+               f"确认已停写，授权本项目{'清理并续办' if args.mode == 'continue' else '清理'}所列旧领取")
+    actor = records.digest(args.pm_id.encode())
+    targets = _targets(args)
+    if request is not None:
+        pool_index.checked_text(request, "request-id", 256)
+    owner, task = args.owner_sha256, args.task_id
+    if getattr(args, "discover", False):
+        if args.mode != "inspect" or owner or task or apply:
+            raise TaskGraphError("discovery accepts only an optional request-id")
+        _actor(root, args.pm_id, host, identity_only=True)
+        return _discover(root, actor, request)
+    recheck_only = args.mode == "recheck"
+    if owner is not None or task is not None or args.mode == "inspect" or recheck_only:
+        if not owner or not task or not request or args.mode == "continue":
+            raise TaskGraphError("targeted recovery requires owner-sha256, request-id and task-id together")
+        dispatch._sha(owner)
+        pool_index.checked_text(task, "task-id", 256)
+        targets = [(owner, request, task)]
+        if (args.mode == "inspect" or recheck_only) and apply:
+            raise TaskGraphError("inspection cannot apply confirmation")
+    if detach and not targets:
+        raise TaskGraphError("forced detachment requires exact recovery targets")
+    if args.mode == "continue" and not request:
+        raise TaskGraphError("continuation requires one request-id")
+    if confirm is not None:
+        dispatch._sha(confirm)
+    expected = (message, "确认解绑" if detach else "确认释放") if args.mode != "continue" else (message,)
+    event = _actor(root, args.pm_id, host, expected if apply else None, targets=targets, detach=detach,
+                   identity_only=recheck_only or args.mode == "inspect")
+    if not ledger.available(root):
+        if apply or args.mode == "continue":
+            raise TaskGraphError("no registered recovery snapshot")
+        retained = [dict(request_id=r, task_id=t, reason="no_matching_active_claim") for _, r, t in targets or ()]
+        return dict(status="blocked" if retained else "cleaned", records=[], automatic=[],
+                    retained=retained, qa_accepted=False)
+    # 精确选择不替其它领取完成中断事务，也不自动归还兄弟的名额。
+    if not targets:
+        ledger.reconcile(root)
+    if recheck_only:
+        return _recheck(root, args, host, actor, request, targets)
+    if args.mode == "inspect":
+        with ledger.connect(root, preflight=True):
+            rows, retained = _scan(root, host, actor, request, targets=targets, readonly=True)
+        return dict(status="eligible" if rows and not retained else "blocked", retained=retained,
+                    records=[dict(request_id=r["request_id"], sha256=r["sha256"],
+                                  tasks=[dict(task_id=t["task_id"], reason=t["reason"],
+                                              paths=len(t["paths"]), locks=len(t["locks"])) for t in r["tasks"]])
+                             for r in rows], automatic=[], qa_accepted=False)
+    scope = dict(project=ledger._identity(root), host=host, actor=actor, request=request, mode=args.mode,
+                 targets=targets)
+    automatic = []
+    if args.mode == "continue" and not _continue(root, host, actor, request, preflight=True):
+        return dict(status="blocked", records=[], automatic=[], qa_accepted=False,
+                    retained=[dict(request_id=request, reason="unresolved_original_binding")])
+    if args.mode == "continue" and not apply:
+        # 只有指定请求的全部活动领取已有可复查终态或未签发，才可直接交接。
+        # 不把未知、未绑定或已发未读降级为闲置；不将旧实例权限、成果或 QA 转给新 PM。
+        candidates, blocked = _scan(root, host, actor, request, detach=True)
+        if blocked:
+            return dict(status="blocked", records=[], automatic=[], qa_accepted=False, retained=blocked)
+        if candidates and all(t["reason"] in {"terminal", "detached_terminal", "unissued"}
+                              for row in candidates for t in row["tasks"]):
+            for item in candidates:
+                automatic.append(_publish(root, host, actor, item, None,
+                                          lambda: _actor(root, args.pm_id, host), continuing=True))
+            return dict(status="continued", records=_continue(root, host, actor, request), automatic=automatic,
+                        retained=[], qa_accepted=False)
+    auto = automatic if not apply and not targets and args.mode != "continue" else None
+    rows, retained = _scan(root, host, actor, request, auto, targets=targets, detach=detach)
+    if args.mode == "continue" and retained:
+        return dict(status="blocked", records=[], automatic=[], retained=retained, qa_accepted=False)
+    if not apply and args.mode != "continue":
+        for item in rows:
+            # 先前已授权的解绑，在本次正面验证终态后完成剩余释放。精确模式从不
+            # 自动处理未选中的同图兄弟，也不提前取消首次预览中的启动许可。
+            eligible = [t for t in item["tasks"] if t["reason"] == "detached_terminal"
+                        or not targets and t["reason"] == "unissued"]
+            if eligible:
+                automatic.append(_publish(root, host, actor, dict(item, tasks=eligible), None,
+                                          lambda: _actor(root, args.pm_id, host)))
+        if automatic:
+            rows, retained = _scan(root, host, actor, request, targets=targets, detach=detach)
+            completed = {(r["request_id"], t["task_id"]) for r in automatic if "tasks" in r for t in r["tasks"]}
+            retained = [r for r in retained if (r["request_id"], r.get("task_id")) not in completed]
+    result = dict(records=rows, automatic=automatic, retained=retained, qa_accepted=False)
+    if rows:
+        digest = _digest([scope, rows, retained])
+        if confirm is not None and confirm != digest:
+            raise TaskGraphError("stale project recovery confirmation")
+        if event["direct"]:
+            if retained:
+                raise TaskGraphError("direct recovery requires every selected task to be verified")
+            _direct(root, actor, targets, rows, event, digest)
+        else:
+            _authorization(root, actor, digest, event, apply)
+        if not apply:
+            return dict(result, status="preview", user_message=message, confirm_sha256=digest,
+                        released=[] if targets else _released(root, host, actor))
+        approval = dict(snapshot=digest, user_event=event["current"], detach=detach)
+
+        def recheck():
+            if _actor(root, args.pm_id, host, expected, targets=targets, detach=detach) != event:
+                raise TaskGraphError("native confirmation changed before publication")
+            if not event["direct"]:
+                _authorization(root, actor, digest, event, True)
+
+        result["records"] = [_publish(root, host, actor, item, approval, recheck) for item in rows]
+        for row in rows:
+            for t in row["tasks"]:
+                if t["reason"] == "stop_unverified":
+                    retained.append(dict(request_id=row["request_id"], task_id=t["task_id"],
+                                         reason=t["reason"], detail=t["detail"], management_revoked=True,
+                                         file_protection=True, next_action="recheck_project_recovery"))
+    elif apply:
+        raise TaskGraphError("stale or already applied recovery confirmation")
+    if args.mode == "continue" and not retained:
+        result["records"] = _continue(root, host, actor, request)
+        return dict(result, status="continued")
+    status = "cleaned"
+    if retained:
+        status = "partial" if rows or automatic else "blocked"
+    return dict(result, status=status, released=[] if targets else _released(root, host, actor))

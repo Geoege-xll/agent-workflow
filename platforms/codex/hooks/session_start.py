@@ -103,6 +103,9 @@ def main() -> int:
     context += (
         "Follow phase, missing and next_action. Keep unknown launches occupied. "
         "For pending_reporting, use read batch-reports --request-id REQUEST for the current PM.\n"
+        "For project continuation use read inspect-recovery --discover then write project-recovery --mode continue --request-id REQUEST. "
+        "On explicit 全部清理 or 安全释放并续办 or 强制解绑, use project-recovery under the current PM. "
+        "Follow xy-workflow references/runtime-records.md#project-recovery. "
         "For role checks or errors use the relevant section of platforms/codex/references/pm-integration.md. "
         "Use the original, current user approval for intake. A native plan handoff prompt alone does not establish approval. "
         "Intake may write scratch and private workflow storage. Honor bookkeeping restrictions, "

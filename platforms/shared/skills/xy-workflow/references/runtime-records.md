@@ -25,6 +25,84 @@ approval, repeat the command with `--confirm-sha256` and that exact preview dige
 If anything changed, obtain a fresh preview and approval. The maintenance receipt does not
 grant execution or independent QA acceptance. Preserve evidence and report unresolved cases.
 
+## Project recovery
+
+Project registrations survive PM sessions on the same host. The original PM remains in the audit history.
+For a continuation, use `read inspect-recovery --discover [--request-id REQUEST]` to locate other sessions’
+unsettled requests, task IDs, revisions and protection. Use existing verified topics for business context.
+A blocked or empty personal view cannot rule out project work. Keep owner digests internal.
+For a selected request use `write project-recovery --mode continue --request-id REQUEST`. Idle registrations
+or verified finished turns can transfer directly. This preserves the scope and approval gates. Review the
+existing work and use normal admission with a fresh claim. A new PM cannot act as an active instance.
+As the new native PM, use the current physical project and the SessionStart Harness command. Keep its
+literal launcher, session data and current identity. The PM operates the tool. Do not ask the user to run shell commands.
+
+- To inspect one claim use `read` with action `inspect-recovery --owner-sha256 OWNER --request-id REQUEST --task-id TASK`.
+  OWNER is the original PM slot digest. Keep the launcher’s current identity. This read-only check
+  returns counts and a verified eligibility or a retained reason without releasing anything.
+  `eligible` is not authorization. On `blocked` preserve the claim. Check the original source, record,
+  baseline, grant, permit or native terminal evidence identified by the reason.
+  For blocked tasks, optional `evidence` describes only checks reached. A unique Codex child
+  does not prove completion. Ordinary cleanup preserves revised or reused bindings.
+  Only use explicit detachment for a verified Writer claim. Reused instances stay protected.
+- To clear that claim use `write` with action `project-recovery --mode cleanup` and all three selectors.
+  Never drop a selector or expand a limited request. This preview releases nothing automatically.
+  A legacy launch without a permit requires its exact original preparation, source and unbound
+  registration. A lost modern permit stays blocked. A signed Codex delivery without a parent log
+  requires the original private binding, a unique matching child, its initial acknowledgment and
+  completed followup history. UUID transports also need the parent’s final wait. Never infer consent
+  from another PM or a forwarded message. Use the confirmation procedure below.
+- For several named claims use the same action with `--targets /absolute/selection.json` instead
+  of individual selectors. Supply a nonempty array of unique objects with exactly `owner_sha256`,
+  `request_id` and `task_id`. Resolve the original slots internally. Never ask the user for digests.
+  Review every selected target including omissions and blocked claims. Never expand to all claims.
+- For explicit **强制解绑** use `write project-recovery --mode detach` with those exact selectors
+  or the selection file. This can detach a revised Writer after checking the original claim, source,
+  current delivery, revision and retained packs. Preserve the full prior record and receipts.
+  Revocation returns scheduling capacity immediately. Actual host availability still applies.
+  File and semantic locks remain until proven safe. On `stop_unverified` run
+  `write project-recovery --mode recheck --owner-sha256 OWNER --request-id REQUEST --task-id TASK`
+  without another confirmation. This only completes a previously authorized revocation. A unique archived
+  Codex child still needs its original handshake and latest completed followup. If child logs are absent,
+  supported local macOS sessions can record the current kernel boot identity after revocation. On
+  `await_verified_kernel_restart`, retain locks and recheck after a normal restart. Never initiate a restart.
+  Missing system access, the same boot, ambiguous evidence and elapsed time cannot authorize release.
+- For a current user's exact single-line instruction such as `释放 api ui` or `强制解绑 api`, use
+  the corresponding cleanup or detach selectors with `--apply` directly. Require all IDs to be
+  unique active tasks in this project and the timestamp to follow registration and changes.
+  Use preview if timing or identity is ambiguous. Do not infer approval from other text.
+- For project-wide cleanup use `write` and the following action.
+
+- `project-recovery` checks other PM slots on this host and project. No old PM or task ID is needed.
+  It automatically cancels verified unissued Writer launches and returns execution capacity for
+  accepted Codex Writers with verified final turns. Returning capacity preserves file and semantic
+  locks. Report `automatic`, `retained` and `released`. A parked request has no active PM.
+  Distinguish `cleaned` for the selected scope from `partial` with retained claims and `blocked`
+  with no release. A preview is pending. If `parked=false`, siblings remain protected. New requests
+  may use released resources through ordinary admission. Do not transfer the original request yet.
+- For a `preview`, show the affected requests, tasks, original versions, paths, locks, initial deliveries
+  and reasons. Check actual work, stop further dispatch and verify no writes continue. Unbound and
+  unread instances never received task authority. Read instances require matching terminal evidence
+  for file release. Explain the effect and offer the single-line `user_message` once.
+  When the next native user input matches the sole preview, repeat the identical action with
+  `--apply` immediately. Cleanup also accepts `确认释放` and detach accepts `确认解绑`.
+  Keep the snapshot internal. Do not request a second confirmation.
+  Match the single confirmation line exactly. One trailing LF or CRLF from pasting is allowed.
+  Spaces, attachments, extra lines and quoted or mixed messages invalidate confirmation.
+  A changed snapshot, new message or incomplete evidence requires a fresh check. Never synthesize
+  consent. Each original commits independently. After interruption recheck the remaining records.
+- Cleanup alone never claims work. For **安全释放并续办**, select the requested ID, using `released`
+  if needed. Use `project-recovery --mode continue --request-id REQUEST`. A parked request transfers
+  directly. A pending exception requires its own scoped preview and native user confirmation. If
+  `check_siblings` remains, keep unresolved bindings protected and recheck after their original
+  settlement. On `continued`, use `resume-view` and ordinary `prepare-agent` with the returned record
+  SHA, current capacity and existing approvals. Inspect prior edits and preserve outstanding QA and
+  rework. No previous Agent credential or acceptance is issued to the new PM.
+
+Missing logs, timeout, deleted sessions and a user's statement alone never prove a writer stopped.
+Preserve unresolved file protection, reused instances, active reviewers, pending publication and unsupported
+records. Never issue commands as the missing PM, clear private storage or treat recovery as QA PASS.
+
 ## Resume the current PM session
 
 After a pause, compaction or reopen, start with one `resume-view` using the actual physical project
@@ -85,6 +163,14 @@ here. They grant no authority to resume paused work, dispatch, accept or release
 | `qa_receipt_pending` / `qa_failed` | Verify the original Reviewer's [formal result](#qa-result-settlement) or follow [bounded rework](#writer-qa-rework) with that Reviewer. |
 | `qa_passed` | Check the current request receipt. A Foundation PASS, PM check or another request's PASS cannot close this request. |
 
+On recovery and Stop, `acceptance_basis: settled_snapshot` identifies the preserved result of a
+retired request. For an earlier ordinary Full request, `successor_snapshot` means each changed
+file, including deletion or executable mode, matches a later verified Writer delivery and final
+independent PASS under this same project and PM. Publication order comes from the project ledger.
+Both explain historical outcomes only. Check current receipts for dependencies, reporting,
+release and cleanup. On `qa_receipt_invalid`, inspect the originals and uncovered changes.
+Keep pending or failed reviews with their assigned Reviewers.
+
 For a **blocked Codex Full request**, first check whether the next action is authorized and feasible.
 If progress must stop, use that request's current `blocker_report` (Chinese) or `blocker_report_en`
 (English) verbatim on a separate line of the final answer, without a bullet. Explain the cause and
@@ -135,10 +221,26 @@ fresh unfiltered `list_agents` and run `recover` with the physical root and orig
 Inspect `execution_recovery` and refresh `resume-view` before another action. Keep unknown,
 interrupted and newer turns reserved. For an unread terminal delivery follow `review_undelivered`
 and the separate impact review. Never infer success, withdrawal or PM takeover.
+When present, `terminal_blocker` identifies a gap in the original evidence. Check the original
+parent contacts, the child turn and the final inventory. A queued MESSAGE can precede the
+next turn's NEW_TASK only with matching parent interactions. It cannot wake a Writer by itself.
 
 On `verify_original_writer_result`, check the original receipt and logs through `writer-to-qa`.
 The response digest alone cannot grant delivery. On `resume_execution`, use the returned
 `resume_args` with fresh capacity as described below. Never wake a released Writer directly.
+
+On a capacity rejection, inspect `capacity_snapshot` from that exact attempt. The host's
+available count already excludes running children. Subtract unbound claims and pending resumes
+once, then apply any configured limits. Only the original PM pool lists up to eight reservations.
+Check `reservations_truncated` and `reservations_omitted` before using those IDs to locate originals.
+The explicit manifest CLI reports counts without reservation IDs.
+Use the original pre-claim SHA with `prepare-agent --recover` after interruption. Verify the
+original native call before binding. `--recover` never grants a launch. If the original
+preparation stopped before issuing permission, the original PM can explicitly use
+`prepare-agent --resume-unissued` with that same SHA, source, role and fresh host capacity.
+Only `invoke_native_once` permits the first call. Its one-time proof is consumed before the
+reply. Never retry creation after lost output, missing proof or a legacy claim. For a pending resume,
+check the original child's next turn. Never inflate host capacity or drop an unknown reservation.
 
 If capacity blocks independent work, the original Codex PM first runs unfiltered `list_agents`
 after the latest turn. Match the bound child's completed answer. For a `RUNNING` Writer with
@@ -1172,18 +1274,17 @@ zero values from unsampled hosts cannot masquerade as a baseline.
 ### Task identity, same-task continuation and retirement
 
 A schema 2 task's module／role／agent_alias bind ongoing responsibilities; instance_policy is fixed fresh and
-context_policy fixed handoff_only. Create new instances on demand for independent tasks, without prewarming
+context_policy fixed handoff_only. Follow [managed serial reuse](dispatch.md#managed-serial-reuse) before creating instances, without prewarming
 all aliases or copying full parent/sibling history. WORKFLOW's agent-instance-lifecycle owns lifecycle
 authority. The task-pool index points back to those same original task records.
 
 Record `agent_ref: {host: codex|claude|antigravity, agent_id: <actual-native-ID>}` only after PM verifies
 actual authorized dispatch results. First put the task into actual RUNNING (an explicit qa may also use QA),
-freeze/export its complete current pack, create the native instance with those bytes, then bind the actual
+prepare the current pack, verify creation or the reserved idle instance, then bind the actual
 returned ID in a separate update, never combined with first execution-state entry. The accepted complete
 pack can omit `agent_ref`; read_only/evidence settlement keeps its original byte SHA without requiring a
 resend solely to add the ID. QA handoff still binds its current complete QA pack and actual identity. After first binding,
-only same-value idempotent writes are allowed, without overwrite/clear. Different tasks in one graph,
-including historically completed tasks, cannot share identities. A valid ID shape proves neither actual
+only same-value idempotent writes are allowed, without overwrite/clear. Only Harness may link sequential tasks through a verified predecessor claim. Never share an active ID. A valid ID shape proves neither actual
 liveness, role, approval nor completion.
 
 Request QA uses at most one task across the same physical project's explicit records for that request,
@@ -1421,4 +1522,3 @@ Permission/partial-deletion failure returns nonzero and truthfully retains succe
 permissions temporarily adjusted to preserve necessary directories. `planned_logical_bytes`/
 `removed_logical_bytes` count pending/removed entries by logical file length, not physical disk reclamation;
 the misleading `reclaimed_bytes` is no longer used.
-

@@ -13,13 +13,13 @@ from uuid import RFC_4122, UUID
 
 READ = frozenset({
     "permissions", "source", "resume-view", "view", "status", "inspect", "evidence-view",
-    "recovery-diagnostics", "claim-receipt", "batch-reports", "closeout", "codex-role-preflight",
+    "recovery-diagnostics", "inspect-recovery", "claim-receipt", "batch-reports", "closeout", "codex-role-preflight",
     "preflight-qa-projection",
 })
 # 按动作可能发生的写入分组。recover 可归还执行名额，batch-report 可发布批次，
 # claude-observation 可写出证据。它们即使本次只预览，也不放入只读入口。
 WRITE = frozenset({
-    "prepare-permissions", "record-intake", "register", "prepare-agent", "prepare-writer",
+    "project-recovery", "prepare-permissions", "record-intake", "register", "prepare-agent", "prepare-writer",
     "claim", "cancel-preparation", "host-event", "task-refresh", "task-ack", "recover",
     "writer-to-qa", "settle-result", "settle-qa-result", "supplement-qa-standards",
     "release-execution", "resume-execution", "settle-undelivered", "arm-claude-observation",

@@ -21,6 +21,8 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 
 Use `--display concise` to omit duplicate fields and `--request-id` to trace an archived report.
 An empty current PM view says nothing about other sessions. Check [read-only project discovery](references/runtime-records.md#resume-the-current-pm-session) before declaring the project idle.
+For explicit 全部清理 or 安全释放并续办 or 强制解绑 use [project recovery](references/runtime-records.md#project-recovery)
+under the current native PM. Keep unresolved activity protected.
 Use this view as the single current handoff. Keep attempts and batch receipts in Harness.
 Use [`evidence-view`](references/runtime-records.md#request-evidence) for original evidence.
 Keep execution history out of topics and memory, even on pause or rework.
@@ -88,7 +90,7 @@ Restore missing host instructions before using package resources.
 ## Standalone read-only audit
 
 The PM manages scope, dispatch, status and settlement. Even for one stream, register and claim the
-original, then create and bind a fresh native reviewer before work. Substantive investigation and tests stay with the reviewer.
+original, then dispatch and bind an independent native reviewer before work. Substantive investigation and tests stay with the reviewer.
 Keep audit responsibility with that Reviewer under `product/WORKFLOW.md#standalone-read-only-audit`.
 
 When the user adds scope, recover any registered original and map evidence to independent deliverables before further investigation.
@@ -140,7 +142,7 @@ Native roles investigate, implement and self-check. PM owns plans, project docum
 checks and delivery. Never run comprehensive tests as PM or initiate takeover. Only a verified
 plugin or host failure blocking recovery plus explicit user authorization for the current task
 can permit [limited PM execution](references/dispatch.md#limited-pm-execution) on Codex.
-Register and claim each ready original before creation. Use `instance_policy: fresh` and
+Use [managed serial reuse](references/dispatch.md#managed-serial-reuse) through `prepare-agent` on Codex and Claude Code. For `reuse=true`, deliver only the new authorization on the returned ID and skip creation. Otherwise register and claim each ready original before creation. Use `instance_policy: fresh` and
 `context_policy: handoff_only`. Send the single supplied Codex message or request only `READY` on
 Claude. Keep the first turn tool-free. Bind the actual returned ID before substantive work.
 
