@@ -209,8 +209,7 @@ def _resource_identity(path: Path, directory_modes: dict[tuple[int, int], bool |
     root_info = current.lstat()
     nodes = [(0, (root_info.st_dev, root_info.st_ino))]
     names: list[str] = []
-    parts = path.parts[1:]
-    for position, part in enumerate(parts):
+    for part in path.parts[1:]:
         parent_node = nodes[-1][1]
         if parent_node not in directory_modes:
             directory_modes[parent_node] = _directory_case_sensitive(current)
@@ -344,7 +343,7 @@ def execution_root(payload: dict, task: dict, root: Path) -> Path:
 
 
 def _load(
-    manifest: dict,
+    manifest: dict, *, target=None,
 ) -> tuple[Path, tuple[admission_rules.RecordView, ...], dict[str, dict]]:
     """安全读全部指定 SHA 后，逐记录调用原 validate/ready/qa-ready；不接受验证旗标。"""
     _object(manifest, {"schema_version", "project_root", "records", "capacity"}, "admission manifest")
@@ -391,7 +390,8 @@ def _load(
             raise TaskGraphError("execution_roots must exactly cover authoritative task IDs")
         # 已登记成员即使被误漏也不能让另一成员的旧批准恢复候选资格。就绪只过滤用到
         # 该决定的任务；明确的 claim 仍在持锁登记时要求提交完整清单。
-        eligible = set(shared_solution_records.filter_ready(path, tasks, eligible))
+        if eligible:
+            eligible = set(shared_solution_records.filter_ready(path, tasks, eligible))
         resource_paths = {}
         for task in tasks:
             execution = _absolute(roots[task["id"]], directory=True)
@@ -401,6 +401,9 @@ def _load(
             resource_paths[task["id"]] = tuple(_resource_identity(execution / owned, directory_modes)
                                                 for owned in task.get("owned_paths", ()))
         for task in tasks:
+            # 指定领取时仍核验全部占用，只为目标 Reviewer 核验独立入口及历史证据。
+            if target is not None and (identity, task["id"]) != (target.get("record"), target.get("task_id")):
+                continue
             if task["task_type"] != "qa" or task["state"] not in {"DECLARED", "BLOCKED", "READY"}:
                 continue
             if "task" not in payload:
@@ -428,7 +431,7 @@ def _load(
                 qa_candidate.pop("qa_checkpoint_fingerprint", None)
             if task["id"] in _query(qa_candidate, root, "ready")["ready"]:
                 eligible.add(task["id"])
-        known_paths = {item for task in tasks if active(task) for item in task.get("owned_paths", ())}
+        known_paths = {item for task in tasks if active(task) for item in admission_rules.exclusive_paths(task)}
         known_locks = {item for task in tasks if active(task) for item in task.get("semantic_locks", ())}
         external_paths = tuple(set(payload.get("active_paths", ())) - known_paths)
         views.append(admission_rules.RecordView(
@@ -528,7 +531,7 @@ def admission(command: str, manifest: dict, target: dict | None = None,
         return result
     root = _project_directory(manifest.get("project_root"))
     with _project_lock(root) as locked_scope:
-        _, views, sources = _load(manifest)
+        _, views, sources = _load(manifest, target=target if command == "claim" and isinstance(target, dict) else None)
         if any(not _same_directory(Path(view.semantic_scope), Path(locked_scope)) for view in views):
             raise TaskGraphError("project Git coordination identity changed during admission")
         if command == "bind-solutions":

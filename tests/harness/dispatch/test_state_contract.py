@@ -18,10 +18,12 @@ class ExecutionContractTest(unittest.TestCase):
         case = fixture.case
         path = execution_slots._receipt_path(fixture.index, fixture.f.target)
 
-        def check():
+        def check(occupied=1):
             # 复用执行槽的受管签发夹具，只有实体包的校验在真实双端打包用例中独立覆盖。
             with state_contract.upgrade_guard(lambda *args: None) as result:
                 self.assertEqual(result["registrations"], 1)
+                self.assertEqual((occupied, 1, 0), (result["occupied_executions"], result["leases"],
+                                                   result["missing_acceptance_slots"]))
 
         marker = case.grant.with_suffix(".issued")
         saved = marker.read_bytes()
@@ -43,7 +45,7 @@ class ExecutionContractTest(unittest.TestCase):
         for state in ("released", "resumed"):
             if state == "resumed":
                 fixture.resume(case, receipt, *capacity())
-            check()
+            check(0 if state == "released" else 1)
             path.rename(hidden := path.with_suffix(".missing"))
             with self.assertRaisesRegex(RuntimeError, "generation and receipt"):
                 check()
@@ -74,6 +76,35 @@ class StateContractTest(unittest.TestCase):
 
     def tree(self):
         return {p: p.read_bytes() for p in self.pool.state.rglob("*") if p.is_file()}
+
+    def test_unregistered_declaration_is_not_a_new_binding_or_permission(self):
+        payload = json.loads(self.path.read_bytes())
+        added = self.pool.child(payload["tasks"][0])
+        payload["tasks"].append(added)
+
+        def publish():
+            body = json.dumps(payload).encode()
+            with ledger.publication(self.pool.root, self.path, self.path, self.path.read_bytes(), body):
+                self.path.write_bytes(body)
+
+        publish()
+        before = self.tree()
+        with state_contract.upgrade_guard(self.fail) as result:
+            self.assertEqual((1, 0, 0), (result["unregistered_members"], result["occupied_executions"], result["leases"]))
+        self.assertEqual(before, self.tree())
+        self.assertIn("explicit register", self.pool.call(["view"])["errors"][0]["error"])
+        for change in ({"state": "RUNNING"}, {"claim_basis_sha256": "a" * 64, "claim_prior_state": "READY"},
+                       {"request_id": "other"}, {"agent_ref": {"host": "codex", "agent_id": "child"}}):
+            with self.subTest(change=change):
+                payload["tasks"][-1] = {**added, **change}
+                publish()
+                with self.assertRaises(RuntimeError):
+                    self.check()
+        payload["tasks"][-1] = added
+        payload["tasks"][0]["agent_alias"] = "other-backend"
+        publish()
+        with self.assertRaisesRegex(RuntimeError, "registered task identity"):
+            self.check()
 
     def test_only_current_registration_and_private_evidence_are_required(self):
         past = self.pool.record("past", path="src/past")

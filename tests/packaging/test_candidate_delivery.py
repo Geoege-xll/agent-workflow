@@ -161,6 +161,25 @@ if mode == "extra":
                                     and row["no_bytecode"] for row in calls))
                 self.assertEqual([], list(self.source.rglob("*.pyc")))
 
+    def test_isolated_codex_entry_stays_with_the_pinned_candidate_on_recovery(self):
+        from scripts.verify_history_stop import entry
+
+        manifest = self.root / "candidate-manifest.json"
+        manifest.write_text(json.dumps({"versions": {"workflow": "3.0.0-alpha.2"}, "channel": "alpha"}))
+        pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        plugin = entry(self.root, "codex", manifest, pin)
+        self.assertEqual(plugin.name, "3.0.0-alpha.2")
+        (plugin / "product").mkdir(parents=True)
+        (plugin / "product/PLUGIN_VERSION").write_text("3.0.0-alpha.2\n")
+        # 切换运行实体后仍须使用已核验的旧入口，不能跟随下一份清单或猜选多个缓存。
+        manifest.write_text(json.dumps({"versions": {"workflow": "3.0.1"}, "channel": "stable"}))
+        self.assertEqual(plugin, entry(self.root, "codex"))
+        with self.assertRaisesRegex(ValueError, "pin mismatch"):
+            entry(self.root, "codex", manifest, pin)
+        (plugin.parent / "3.0.1").mkdir()
+        with self.assertRaises(ValueError):
+            entry(self.root, "codex")
+
     def test_formal_versions_produce_stable_candidate_and_reject_mixed_descriptor_channel(self):
         # 同一编排协议同时验证正式版本，不删去上方历史 alpha 来源覆盖。
         (self.source / "product/PLUGIN_VERSION").write_text("3.0.1\n", encoding="ascii")

@@ -1,6 +1,6 @@
 """相同 PM 连续验收同一文件。原生子代理事件为夹具，验收与 Stop 判定走实际 Harness。"""
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from copy import copy
 import os
 from pathlib import Path
@@ -213,8 +213,46 @@ class HistoryStopTest(unittest.TestCase):
                         self.assertEqual({"previous": "qa_passed", "successor": "qa_passed"},
                                          {name: row["phase"] for name, row in items.items()})
                         self.assertEqual("successor_snapshot", items["previous"].get("acceptance_basis"))
+                    def stop(*, fail=False, owner=chain.pm):
+                        with ExitStack() as output:
+                            message = task_pool.qa_reminder(chain.root, owner, codex_stop=event, output=output)
+                            if fail:
+                                raise BrokenPipeError("fixture output interrupted")
+                            return message
+
                     chain.file.write_text("unreviewed\n")
-                    self.assertTrue(task_pool.qa_reminder(chain.root, chain.pm, codex_stop=event))
+                    with self.assertRaises(BrokenPipeError):
+                        stop(fail=True)
+                    self.assertFalse(stop(owner=host + ":" + str(uuid4())))
+                    self.assertTrue(stop())
+                    self.assertFalse(stop())
+                    chain.file.write_text("unreviewed again\n")
+                    # 保留两份真实注册，模拟只在其中一份请求核对时无法读取。另一份
+                    # 已明确失效的验收也不能让部分视图重复续行或提前提交提示。
+                    snapshot = task_pool._resume_report_snapshot
+
+                    def partial(root, pm_id, request_id, **kwargs):
+                        if request_id == "previous":
+                            raise OSError("fixture: one index unavailable")
+                        return snapshot(root, pm_id, request_id, **kwargs)
+
+                    cache, = state.rglob("qa-stop.json")
+                    prior = cache.read_bytes()
+                    with patch.object(task_pool, "_resume_report_snapshot", partial):
+                        mixed = task_pool.resume_view(chain.root, chain.pm)
+                        self.assertIn("unreadable_pool_index", {r["reason"] for r in mixed["blockers"]})
+                        self.assertIn("qa_receipt_invalid", {r["phase"] for r in mixed["qa_checkpoints"]})
+                        for _ in range(2):
+                            with self.assertRaisesRegex(OSError, "QA scope"):
+                                stop()
+                            self.assertEqual(prior, cache.read_bytes())
+                    self.assertTrue(stop())
+                    self.assertFalse(stop())
+                    chain.file.write_text("successor\n")
+                    self.assertFalse(stop())
+                    chain.file.write_text("unreviewed again\n")
+                    self.assertTrue(stop())
+                    self.assertFalse(stop())
                     view = task_pool.resume_view(chain.root, chain.pm)
                     self.assertEqual({"previous": "qa_receipt_invalid", "successor": "qa_receipt_invalid"},
                                      {r["request_id"]: r["phase"] for r in view["qa_checkpoints"]})

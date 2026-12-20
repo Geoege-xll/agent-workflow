@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.delivery import writer_native_receipts
 from lib.harness.dispatch import codex_v1, host_events, task_pool
 from lib.harness.task_graph import records
+from product.release_channels import VERSION_SOURCE, validate_channel, version_from_bytes
 from tests.harness.dispatch import test_writer_qa_handoff as writers
 from tests.harness.hosts.claude_stream import _events
 from tests.harness.integration.test_history_stop import ReceiptChain
@@ -47,9 +48,30 @@ def save(path, data):
         json.dump(data, stream, indent=2)
 
 
+def pinned_manifest(manifest, pin):
+    body = manifest.read_bytes()
+    require(hashlib.sha256(body).hexdigest() == pin, "candidate pin mismatch")
+    return json.loads(body)
+
+
+def entry(work, host, manifest=None, pin=None):
+    if host != "codex":
+        return work / "plugin"
+    # 固定入口取自首次核验的候选。恢复时运行实体可能已经切换，仍只认隔离缓存的唯一入口。
+    cache = work / "profile/plugins/cache/xy-workflow-local/xy-workflow"
+    if manifest is None:
+        plugin, = cache.iterdir()
+        require(plugin.is_dir() and plugin.resolve() == plugin, "invalid fixed entry")
+        require(plugin.name == version_from_bytes((plugin / VERSION_SOURCE).read_bytes()), "entry version mismatch")
+        return plugin
+    data = pinned_manifest(manifest, pin)
+    version = data["versions"]["workflow"]
+    validate_channel(version, data["channel"])
+    return cache / version
+
+
 def unpack(manifest, pin, host, destination):
-    require(digest(manifest) == pin, "candidate pin mismatch")
-    data = json.loads(manifest.read_bytes())
+    data = pinned_manifest(manifest, pin)
     row, = [r for r in data["artifacts"] if r.get("host") == host and r["kind"] == "plugin"]
     archive = manifest.parent / row["path"]
     require(archive.resolve().is_relative_to(manifest.parent) and digest(archive) == row["sha256"],
@@ -104,8 +126,13 @@ print(json.dumps({r['request_id']:[r['phase'],r.get('acceptance_basis')] for r i
     return chain
 
 
+# 未审内容改变、恢复和再次偏离都要跨真实回合验证。相同版本不能重复续行。
+STAGES = {"covered": None, "repeat": None, "drift": "unreviewed", "unchanged": None,
+          "changed": "different", "restored": "successor", "reopened": "different"}
+
+
 def verify_stops(work, host, baseline):
-    for stage in ("covered", "repeat", "drift"):
+    for stage in STAGES:
         events = json.loads((work / (stage + ".json")).read_bytes())["hooks"]
         if host == "codex":
             starts = [e for e in events if e["eventName"] == "sessionStart" and e["status"] == "completed"]
@@ -123,7 +150,7 @@ def verify_stops(work, host, baseline):
                           if e["eventName"] == "sessionStart" and e["status"] == "completed"]
             require(starts, "missing SessionStart")
         # Claude 使用 additionalContext，Codex 使用 block。续行后第二次 Stop 必须静默。
-        expected = [True, False] if stage == "drift" or baseline else [False]
+        expected = [True, False] if stage in {"drift", "changed", "reopened"} or baseline else [False]
         require([e["reminder"] for e in stops] == expected, stage + " unexpected reminder sequence")
 
 
@@ -347,9 +374,9 @@ def codex(work, env, plugin, expected, catalog, model):
                                           "model": model})["thread"]["id"]
         reviewer = reviewer_adapter(work, plugin, native, rpc, hooks, thread, proc, model)
         chain = seed(work, "codex", thread, plugin, reviewer)
-        for i, stage in enumerate(("covered", "repeat", "drift")):
-            if stage == "drift":
-                chain.file.write_text("unreviewed\n")
+        for i, stage in enumerate(STAGES):
+            if STAGES[stage]:
+                chain.file.write_text(STAGES[stage] + "\n")
             turn = rpc(4+i, "turn/start", {"threadId": thread, "input": [{"type": "text", "text": PROMPT,
                                                                           "text_elements": []}]}, turn=True)
             save(work / (stage + ".json"), {"thread": thread, "turn": turn, "hooks": hooks})
@@ -362,9 +389,9 @@ def claude(work, env, plugin, model):
                DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", DISABLE_TELEMETRY="1")
     owner = str(uuid4())
     chain = seed(work, "claude", owner, plugin)
-    for stage in ("covered", "repeat", "drift"):
-        if stage == "drift":
-            chain.file.write_text("unreviewed\n")
+    for stage in STAGES:
+        if STAGES[stage]:
+            chain.file.write_text(STAGES[stage] + "\n")
         args = ["claude", "-p", "--session-id" if stage == "covered" else "--resume", owner, "--model", model,
                 "--plugin-dir", str(plugin), "--setting-sources", "project", "--no-chrome", "--strict-mcp-config",
                 "--output-format", "stream-json", "--include-hook-events", "--verbose", "--max-turns", "4",
@@ -410,7 +437,7 @@ def main():
         (work / name).mkdir()
     (work / "project/project.yaml").write_text("docs:\n  standards: docs/STANDARDS.md\n  standards_root: docs/standards/\n"
                                                "  project: docs/PROJECT.md\n  plans: docs/plans/\n")
-    plugin = work / ("profile/plugins/cache/xy-workflow-local/xy-workflow/0.3.31" if args.host == "codex" else "plugin")
+    plugin = entry(work, args.host, args.manifest, args.pin)
     expected = unpack(args.manifest.resolve(), args.pin, args.host, plugin)
     save(work / "verified.json", {"manifest": args.pin, "files": expected})
     require(os.environ.get("ANTHROPIC_BASE_URL") == BASE_URL and os.environ.get("ANTHROPIC_AUTH_TOKEN"),
@@ -428,7 +455,7 @@ def main():
         else:
             claude(work, env, plugin, args.model)
     verify_stops(work, args.host, args.expect_baseline)
-    print(args.host, "verified SessionStart and three Stop sequences, originals unchanged")
+    print(args.host, "verified SessionStart and", len(STAGES), "Stop sequences, originals unchanged")
 
 
 if __name__ == "__main__":

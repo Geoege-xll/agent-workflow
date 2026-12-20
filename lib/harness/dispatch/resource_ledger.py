@@ -12,7 +12,7 @@ from lib.harness.dispatch import pool_storage as storage
 from lib.harness.dispatch.state_contract import LEDGER_VERSION
 from lib.harness.dispatch.continuation import active
 from lib.harness.task_graph import records
-from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.model import TaskGraphError, exclusive_paths
 from lib.harness.task_graph.request_scope import request_scopes
 
 # 仅提醒复核。休眠、离线、模型长回合都不能撤销原写权限。
@@ -150,9 +150,10 @@ def upgrade_inventory(project):
                 WHERE disposition IS NULL OR disposition!='registered' LIMIT 1""").fetchone():
             raise TaskGraphError("missing original registration for a request")
         for table in ("executions", "leases"):
-            if conn.execute(f"""SELECT 1 FROM {table} LEFT JOIN registrations USING(path)
-                    WHERE disposition IS NULL OR disposition!='registered' OR settled!=0 LIMIT 1""").fetchone():
-                raise TaskGraphError(f"orphan active {table} require recovery")
+            for orphan in conn.execute(f"""SELECT path,disposition FROM {table} LEFT JOIN registrations USING(path)
+                    WHERE disposition IS NULL OR disposition!='registered' OR settled!=0"""):
+                if table != "leases" or not isolated(conn, orphan["path"]):
+                    raise TaskGraphError(f"orphan active {table} require recovery")
         rows = conn.execute("""SELECT path,owner,sha FROM registrations
                      WHERE disposition='registered' AND settled=0 ORDER BY owner,path""").fetchall()
         # 历史项目可能已离线或被移走。没有在办登记时不访问其工作树、原件、基线或实体。
@@ -168,10 +169,10 @@ def upgrade_inventory(project):
         yield root, conn, rows
 
 
-def check_projection(conn, root, snap):
+def check_projection(conn, root, snap, *, summary=None):
     """当前原件的资源投影必须与同一代登记完全相符。执行槽归还不等于释放租约。"""
     path = snap.descriptor["path"]
-    plan = _project(root, snap.source, snap.descriptor["sha256"])
+    plan = _project(root, snap.source, snap.descriptor["sha256"], conn, path)
     requests = sorted(row[0] for row in conn.execute("SELECT request FROM requests WHERE path=?", (path,)))
     leases = {row["task"]: [row["workspace"], row["node"], row["paths"], row["locks"]]
               for row in conn.execute("SELECT * FROM leases WHERE path=?", (path,))}
@@ -187,6 +188,9 @@ def check_projection(conn, root, snap):
                 or row["slot"] not in (("bound", "released", "resumed") if instance else ("reserved",))
                 or row["slot"] in ("released", "resumed") and (kind != "writer" or instance["host"] != "codex")):
             raise TaskGraphError(f"execution {task} differs from the original")
+    if summary is not None:
+        summary["leases"] += len(leases)
+        summary["occupied_executions"] += sum(row["slot"] != "released" for row in actual.values())
     return {task: row["slot"] for task, row in actual.items()}
 
 
@@ -201,7 +205,23 @@ def available(root):
     return False
 
 
-def _project(root, payload, sha):
+def leased_paths(conn, path, task):
+    """同一领取的排他路径，保留老版已经生效的保护直到首次退出。"""
+    paths = exclusive_paths(task)
+    if conn is not None and not paths and task.get("owned_paths"):
+        # 老版本确实为只读角色建立了排他租约。只对同一在办领取保留旧投影，
+        # 直到它正式结束；不得在预检中忽略缺失、被替换或扩大范围的保护。
+        previous = conn.execute("""SELECT paths FROM leases JOIN executions USING(path,task)
+            WHERE path=? AND task=? AND basis IS ? AND kind=?""",
+            (str(path), task["id"], task.get("claim_basis_sha256"), task["task_type"])).fetchone()
+        if previous and previous[0] != "[]":
+            paths = task["owned_paths"]
+            if previous[0] != encode(paths):
+                raise TaskGraphError("legacy read-only lease changed")
+    return paths
+
+
+def _project(root, payload, sha, conn=None, path=None):
     from lib.harness.dispatch import admission_cli as dispatch
 
     tasks = dispatch.authoritative_tasks(payload)
@@ -214,9 +234,10 @@ def _project(root, payload, sha):
         workspace = dispatch.execution_root(payload, task, root)
         running.append([task["id"], task["request_id"], task["task_type"],
                         task.get("agent_ref"), task.get("claim_basis_sha256")])
-        if task.get("owned_paths") or task.get("semantic_locks"):
+        paths = leased_paths(conn, path, task)
+        if paths or task.get("semantic_locks"):
             held.append([task["id"], str(workspace), storage.node_identity(workspace),
-                         task.get("owned_paths", []), task.get("semantic_locks", [])])
+                         paths, task.get("semantic_locks", [])])
     paths = sorted(set(payload.get("active_paths", [])) - {p for row in held for p in row[3]})
     locks = sorted(set(payload.get("active_semantic_locks", [])) - {k for row in held for k in row[4]})
     if paths or locks:
@@ -224,7 +245,7 @@ def _project(root, payload, sha):
     return dict(sha=sha, requests=sorted(requests), executions=running, leases=held)
 
 
-def _overlap(root, wanted, held):
+def _overlap(wanted, held):
     from lib.harness.dispatch import admission_cli as dispatch
 
     modes = {}
@@ -245,7 +266,7 @@ def _overlap(root, wanted, held):
     return False
 
 
-def _check(conn, root, owner, path, requests, wanted):
+def _check(conn, owner, path, requests, wanted):
     # 不读取其它 PM 的原件、历史 QA、角色或规范。请求去重也覆盖无任务的范围声明。
     for request in requests:
         hit = conn.execute("""SELECT r.path FROM requests q JOIN registrations r ON r.path=q.path
@@ -256,13 +277,13 @@ def _check(conn, root, owner, path, requests, wanted):
         plan = json.loads(row["planned"])
         if row["path"] == path:
             raise TaskGraphError("interrupted publication; reconcile original before continuing")
-        if set(requests).intersection(plan["requests"]) or _overlap(root, wanted, plan["leases"]):
+        if set(requests).intersection(plan["requests"]) or _overlap(wanted, plan["leases"]):
             raise TaskGraphError("pending original publication overlaps request or resources")
     if any(p[3] or p[4] for p in wanted):
         for row in conn.execute("SELECT * FROM leases WHERE path<>?", (path,)):
             other = [row["task"], row["workspace"], json.loads(row["node"]),
                      json.loads(row["paths"]), json.loads(row["locks"])]
-            if _overlap(root, wanted, [other]):
+            if _overlap(wanted, [other]):
                 raise TaskGraphError(f"cross-PM task occupancy conflict: {row['path']}")
 
 
@@ -274,9 +295,9 @@ def check(root, owner, task, snap):
     if task:
         workspace = snap.descriptor["execution_roots"][task["id"]]
         wanted.append([task["id"], workspace, storage.node_identity(Path(workspace)),
-                       task.get("owned_paths", []), task.get("semantic_locks", [])])
+                       exclusive_paths(task), task.get("semantic_locks", [])])
     with connect(root) as conn:
-        _check(conn, root, owner, snap.descriptor["path"], requests, wanted)
+        _check(conn, owner, snap.descriptor["path"], requests, wanted)
 
 
 def _event(conn, action, path, detail=None):
@@ -326,8 +347,18 @@ def _fence(path, task, owner, baseline):
 
 
 def fenced(conn, owner, path, task, baseline):
-    return conn.execute("SELECT 1 FROM operations WHERE digest=?",
-                        (_fence(path, task, owner, baseline),)).fetchone() is not None
+    key = _fence(path, task, owner, baseline)
+    return conn.execute("""SELECT 1 FROM operations WHERE digest=? AND NOT EXISTS
+        (SELECT 1 FROM operations restored WHERE restored.digest=? AND restored.actor=?
+         AND restored.receipt=operations.receipt)""", (key, "readmit:" + key, owner)).fetchone() is not None
+
+
+def readmit(conn, owner, path, task, baseline):
+    # 只解除本次撤销对 PM 新领取的限制。旧实例签收与原领取不复活，下一次撤销
+    # 写入不同 operation 即自动失效。老包仍会保守拒绝，不会把新授权给旧实例。
+    key = _fence(path, task, owner, baseline)
+    conn.execute("""INSERT OR REPLACE INTO operations SELECT ?,actor,receipt FROM operations
+                    WHERE digest=? AND actor=?""", ("readmit:" + key, key, owner))
 
 
 def released_preimage(conn, owner, path, task):
@@ -462,7 +493,36 @@ def _registered(conn, path, plan):
         conn.execute(_BASELINES)
         conn.executemany("INSERT INTO registration_baselines VALUES(?,?,?,?)",
                          [(path, request, plan["sha"], digest) for request, digest in plan["documents"].items()])
+    if mount := plan.get("mount"):
+        # 登记索引和新增保护共用 pending，索引落盘后中断也只提交已审定的这份后像。
+        conn.execute("INSERT INTO operations VALUES(?,?,?)", (mount["key"], owner, encode(mount)))
     _apply(conn, path, plan, settled=plan["settled"])
+
+
+def mount_key(binding, workspace):
+    return "mount:" + records.digest(encode([binding, str(workspace)]).encode())
+
+
+def protected_mount(root, key):
+    """只按不可复用的原始登记和工作区读取补充保护，随原登记移交，不以现状补写。"""
+    from lib.harness.dispatch.admission_cli import _sha
+
+    with connect(root) as conn:
+        row = conn.execute("SELECT actor,receipt FROM operations WHERE digest=?", (key,)).fetchone()
+    if not row:
+        return None
+    receipt = records.decode(row["receipt"])
+    link = receipt.get("link") if isinstance(receipt, dict) else None
+    node = link.get("node") if isinstance(link, dict) else None
+    if (not isinstance(receipt, dict) or receipt.get("key") != key or receipt.get("actor") != row["actor"]
+            or not isinstance(node, list) or len(node) != 7 or not all(type(v) is int for v in node)
+            or not stat.S_ISLNK(node[2]) or node[3] != 1):
+        raise TaskGraphError("invalid mount recovery receipt")
+    _sha(link.get("target_sha256"))
+    _sha(receipt.pop("user_event", None))
+    if _sha(receipt.pop("snapshot", None)) != records.digest(encode(receipt).encode()):
+        raise TaskGraphError("mount recovery scope changed")
+    return link
 
 
 def _has_baselines(conn):
@@ -516,20 +576,28 @@ def require_owner(root, owner, snap):
             raise TaskGraphError("claim requires the current registered original and owner")
 
 
-def register(root, owner, snap, settled, *, index=None, data=None, write=None, intake=None, documents=None):
+def register(root, owner, snap, settled, *, index=None, data=None, write=None, intake=None, documents=None,
+             mount=None):
     path = snap.descriptor["path"]
-    plan = _project(root, snap.source, snap.descriptor["sha256"])
-    plan.update(action="register", owner=owner, settled=settled)
-    if intake:
-        plan["intake"] = intake
-    if documents:
-        plan["documents"] = {request: records.digest(raw) for request, raw in documents.items()}
     if data is not None and not data["records"][path].get("durable"):
         require_canonical(Path(path))
     with connect(root, write=True) as conn:
+        plan = _project(root, snap.source, snap.descriptor["sha256"], conn, path)
+        plan.update(action="register", owner=owner, settled=settled)
+        if intake:
+            plan["intake"] = intake
+        if documents:
+            plan["documents"] = {request: records.digest(raw) for request, raw in documents.items()}
         row = conn.execute("SELECT * FROM registrations WHERE path=?", (path,)).fetchone()
         if row and (row["owner"] != owner or row["disposition"] == "abandoned"):
             raise TaskGraphError("request ownership overlaps another PM pool or abandoned original")
+        if mount:
+            if (not row or row["creator"] != owner or row["settled"] or settled
+                    or row["generation"] != mount["generation"] or row["sha"] != plan["sha"]
+                    or conn.execute("SELECT 1 FROM operations WHERE digest=?", (mount["key"],)).fetchone()):
+                raise TaskGraphError("stale or already applied mount recovery")
+            confirm_document(conn, root, owner, path, mount["request_id"], mount["baseline"])
+            plan["mount"] = mount
         # 准备、追加批次和重复登记都不能为已登记的请求补签基线。
         if not row and not documents:
             raise TaskGraphError("new registration requires document baseline evidence")
@@ -548,12 +616,12 @@ def register(root, owner, snap, settled, *, index=None, data=None, write=None, i
             plan["requests"] = [request for request in plan["requests"] if not conn.execute(
                 """SELECT 1 FROM requests JOIN registrations USING(path)
                    WHERE request=? AND owner<>?""", (request, owner)).fetchone()]
-        _check(conn, root, owner, path, plan["requests"], plan["leases"])
+        _check(conn, owner, path, plan["requests"], plan["leases"])
         if row and row["sha"] != plan["sha"] and conn.execute(
                 "SELECT 1 FROM executions WHERE path=?", (path,)).fetchone():
             raise TaskGraphError("active record changed outside the registered publication")
         if write is None:
-            if not row or row["sha"] != plan["sha"] or row["settled"] != settled:
+            if mount or not row or row["sha"] != plan["sha"] or row["settled"] != settled:
                 _registered(conn, path, plan)
             return
         _stage(conn, path, index, data, plan)
@@ -675,9 +743,9 @@ def publication(root, logical, stored, before, body, *, export=False, recovery=N
     if not before or row["disposition"] != "registered":
         raise TaskGraphError("retired task original cannot be published")
     prior = records.digest(before)
-    plan = _project(root, records.decode(body), records.digest(body))
     with connect(root, write=True) as conn:
         finish(conn, path, prior)
+        plan = _project(root, records.decode(body), records.digest(body), conn, path)
         actual = conn.execute("SELECT * FROM registrations WHERE path=?", (path,)).fetchone()
         if actual["sha"] != prior or actual["disposition"] != "registered" or actual["owner"] != row["owner"]:
             raise TaskGraphError("resource generation changed; inspect original before publication")
@@ -697,7 +765,7 @@ def publication(root, logical, stored, before, body, *, export=False, recovery=N
                     or actual["settled"] or recovery["before"] != prior):
                 raise TaskGraphError("stale recovery authority")
             plan["recovery"] = recovery
-        _check(conn, root, row["owner"], path, plan["requests"], plan["leases"])
+        _check(conn, row["owner"], path, plan["requests"], plan["leases"])
         conn.execute("INSERT INTO pending VALUES(?,?,?)", (path, prior, encode(plan)))
     try:
         yield
@@ -787,6 +855,21 @@ def bound_writers(root, owner):
               AND slot IN ('bound','resumed','released')""", (owner,))}
 
 
+def isolated(conn, path):
+    """只认本代撤销事件和仍与前像逐字一致的保留租约。不得用于授权或重新领取。"""
+    event = conn.execute("""SELECT e.detail FROM registrations r JOIN events e
+        USING(path,owner,generation,sha) WHERE path=? AND r.disposition='abandoned'
+        AND r.settled=0 AND e.action='isolate'""", (path,)).fetchone()
+    if not event:
+        return None
+    detail = records.decode(event["detail"])
+    held = [dict(r) for r in conn.execute("SELECT * FROM leases WHERE path=? ORDER BY task", (path,))]
+    if (held != [r for r in detail["resources"]["leases"] if r["task"] in detail["protected"]]
+            or not detail["approval"]["release"]):
+        raise TaskGraphError("isolation lease evidence changed")
+    return detail
+
+
 def detached_execution(conn, owner, target, basis, instance, digest):
     # 仅复查已解绑的原执行历史。活跃实例的读、写、恢复仍须 execution_state
     # 核验实时绑定，绝不能以这个保留名额重新取得执行权限。
@@ -795,7 +878,13 @@ def detached_execution(conn, owner, target, basis, instance, digest):
     row = conn.execute("""SELECT slot FROM executions JOIN registrations USING(path)
         WHERE path=? AND task=? AND basis=? AND instance=? AND owner=? AND disposition='registered'""",
         (path, task, basis, encode(None), owner)).fetchone()
-    if not row or row["slot"] != "reserved" or digest != (latest["digest"] if latest else "absent"):
+    if not row and (detail := isolated(conn, path)) and task in detail["protected"]:
+        row = next((r for r in detail["resources"]["executions"] if r["task"] == task
+                    and r["basis"] == basis and r["instance"] == encode(instance)
+                    and r["slot"] == (latest["slot"] if latest else "bound")), None)
+    elif row and row["slot"] != "reserved":
+        raise TaskGraphError("original detached execution changed")
+    if not row or digest != (latest["digest"] if latest else "absent"):
         raise TaskGraphError("original detached execution changed")
 
 
@@ -836,7 +925,7 @@ def inspect(root, request=None):
         for table in ("executions", "leases", "pending"):
             query = f"""SELECT t.*,r.owner,r.generation FROM {table} t LEFT JOIN registrations r USING(path)"""
             params = ()
-            if request and table != "pending":
+            if request and table == "executions":
                 query += " WHERE t.path IN (SELECT path FROM requests WHERE request=?)"
                 params = (request,)
             for row in conn.execute(query, params):
@@ -854,6 +943,15 @@ def inspect(root, request=None):
                             continue
                     item["review_due"] = item["slot"] != "released" and time.time() - item["observed"] >= REVIEW_SECONDS
                 elif table == "leases":
+                    detail = isolated(conn, item["path"])
+                    if detail:
+                        if request and detail["request"] != request:
+                            continue
+                        item.update(request_id=detail["request"], management_revoked=True,
+                                    next_action="verify_isolation")
+                    elif request and not conn.execute("SELECT 1 FROM requests WHERE path=? AND request=?",
+                                                      (item["path"], request)).fetchone():
+                        continue
                     for name in ("paths", "locks", "node"):
                         item[name] = json.loads(item[name])
                 else:

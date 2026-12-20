@@ -141,13 +141,17 @@ Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-te
 
 业务HTML只增加固定受管入口，不复制业务稿或通用工具；`.xy-prototype-entry`连接到用户级共享工具，唯一`delivery.html`投影中央shell。目录最多256页，单次open仍只绑定同一已批准需求的最多16页，其他页可有独立请求绑定。已有index及旧壳属于历史资料，不作为新交付入口；只有明确证明纯导航／工具、保留可恢复原件并获得对应项目清理授权后才清理，不按文件名删除业务首页或共享CSS／JS。维护规则见[文档与原型指南](plans/workflow-document-lifecycle.md)。
 
+Harness 在原请求扩员登记、领取和交付时沿用初次登记的文档基线。`.gitignore` 字节和模式未变时允许时间变化或同内容替换。重建受管链接须核对原目标摘要、当前项目的可信准备态和原有页面。旧基线没有目标摘要时，原节点仅时间变化仍可核验，换节点后不能从现状推断旧目标。缺少证据时保留原件、领取和文件保护。首次准备或实际改写仍需受权设计页，免原型决定不授予写入权。
+
 反馈入口 `lib/prototype/feedback_cli.py` 复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。离线 `prepare` 生成不可变包 4。现行 `validate` 只处理离线反馈 4 和活动反馈 5，复核来源后输出精简修订输入，不产生需求或批准。历史离线包 2／3／4 可用 `archive-inspect` 只读核验，旧反馈 2／3 已停止接收。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
 
 ## 任务池持久恢复
 
 新 PM 使用当前 SessionStart 给出的物理入口和本次会话参数，在 `write` 下执行 `project-recovery`。入口校验宿主当前会话身份。无参数时检查本端本项目的其他 PM。能证明启动许可尚未发出的领取可自动撤回。已签收的 Codex Writer 有可信终态时可自动归还执行名额，文件保护继续有效。
 
-检查 `automatic`、`retained` 和 `released`。收到 `preview` 时先展示所涉原件、任务、路径和原因，核对是否停写。用户在同一会话发送返回的完整 `user_message` 后，保持原选项并传入 `--confirm-sha256` 和预览摘要。新消息、原件或执行证据变化后须重新检查。每份原件单独提交，中断后重新扫描剩余项。
+检查 `automatic`、`retained` 和 `released`。收到 `preview` 时先展示所涉原件、任务、路径和原因，核对是否停写。用户在同一会话发送返回的完整 `user_message` 后，保持原选项并加 `--apply`。新消息、原件或执行证据变化后须重新检查。每份原件单独提交，中断后重新扫描剩余项。
+
+明确要求[全部释放或释放并继续](usage.md#执行中断后怎样继续)时，用 `--mode release` 或 `--mode release-continue` 及 `--all-project`。这两种操作包含当前 PM。指定需求时改用 `--request-id` 并按需限定 `--task-id`，不能扩大为全项目。
 
 对 `parked` 请求使用 `project-recovery --mode continue --request-id REQUEST`。若显示 `check_siblings`，先处理同一原件中仍受保护的绑定。转入当前 PM 后重新读取 `resume-view`，使用当前摘要和常规 `prepare-agent` 流程。旧身份、签收和验收结论不能替代新执行的凭据。参见[随包操作说明](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)。
 
@@ -190,6 +194,12 @@ Codex 的 PM 在领取具名角色前，先确认宿主提供该角色，再用�
 - **Claude Code** 仍由同一实例通过 `task-read` 取包。只通过私有标准输入传入一行 `delivery_credential`，不得将明文写进消息、命令参数或日志。
 
 两端都要收到 `status=verified`，读完整份 `task_pack` 并核对来源、身份、角色、范围和修订后才能开工。详见[任务包交付约定](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)。
+
+签收时优先原子写入本宿主的私有回执。沙箱明确拒写且原授权仍未读时，原实例只在预留的一次性槽提交证明。Codex 父会话 Stop、Claude SubagentStop 或父会话 Stop 核验原绑定、原包和当前修订后归档。具有原会话身份的 `recover` 也会保全待归档的证明。只读查询和切换预检均不归档。若在首次成功归档前系统已经清除临时槽，无法判定当时是否签收，保留原登记、占用和文件保护，不要重签或核销。
+
+运行时预检中的 `missing_acceptance_slots` 统计签收证明缺失且其他原始证据仍通过核验的任务。它们的 `delivery_status` 保持 `unavailable`。预检仍会拒绝损坏的现存证明、来源、回执或原件。`occupied_executions` 与 `leases` 分别统计执行占用和保护租约，归还执行名额并不解除租约。`fixed_entry_claims` 非零时仍有任务依赖原固定物理入口，勿覆盖或清除对应宿主缓存。
+
+若同一请求的新成员已写入原图但尚未显式登记，预检只统计无执行痕迹的待办声明（`unregistered_members`）。原 PM 仍须核对当前原件摘要并显式登记后才能派发。旧成员身份变化、新成员已有领取或执行证据、账本投影不一致时，切换仍会被阻断。
 
 签收或验证受阻时，查看标准错误中的 `reason`、`stage`、`retained_state`、`next_action` 和 `recovery`。其中 `unchanged` 只说明本次未改写状态。身份或凭据无法核实时，回到原绑定检查，切勿在消息或日志中附带凭据。遇到 `acceptance_unknown` 先查 `resume-view`，遇到 `revision_changed` 先核对最新授权和修订，再由原 PM 换发。
 

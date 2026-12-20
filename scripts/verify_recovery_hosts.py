@@ -16,7 +16,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.verify_history_stop import (
-    BASE_URL, MODEL, digest, native_session_day, require, save, server, unpack, verify_tree,
+    BASE_URL, MODEL, digest, entry, native_session_day, require, save, server, unpack, verify_tree,
 )
 from scripts.verify_signing_hosts import ADAPTER, claude_session, data_dir, lifecycle_original, load
 from lib.harness.dispatch import codex_v1, host_events
@@ -98,10 +98,6 @@ def instruction(stage, focused=False, detach=False):
                else "No delegation. " + ("The Chinese user message beginning 确认已停写 requests ./confirm. "
                                          "The preview and resume commands each have their own direct requests."
                                          if stage == "recover" else "")))
-
-
-def entry(work, host):
-    return work / ("profile/plugins/cache/xy-workflow-local/xy-workflow/0.3.31" if host == "codex" else "plugin")
 
 
 def activate(work, host, stage, manifest, pin):
@@ -949,7 +945,8 @@ def main():
             (work / name).mkdir()
         data_dir(work, args.host).mkdir(parents=True)
         manifest = (args.entry_manifest or args.manifest).resolve(strict=True)
-        expected = unpack(manifest, args.entry_pin or args.pin, args.host, entry(work, args.host))
+        pin = args.entry_pin or args.pin
+        expected = unpack(manifest, pin, args.host, entry(work, args.host, manifest, pin))
         save(work / "entry.json", expected)
         (work / "project/project.yaml").write_text(ADAPTER)
         # 首个尚不存在的目录会保守锁住整棵子树。三项业务必须各有实际独立文件。

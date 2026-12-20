@@ -1817,16 +1817,16 @@ def prepare_agent(root, pm_id, target, expected, capacity, *, role, selector, de
             if not capacity["host_available_subagents"]:
                 raise TaskGraphError("require fresh host capacity before first launch")
         if not retry:
-            snap = task_pool._snapshot(root, target["record"], claim_sha, validate_ready=False)
-            task = task_pool._selected_task(snap, target)
-            if task["role"] != role:
-                raise TaskGraphError("selected native role must match the original task")
             if register:
                 phase = "registration"
                 registered = task_pool.register(root, pm_id, target["record"], claim_sha, title,
-                                                dispatch_target=target, policy=policy)
+                                                dispatch_target=target, dispatch_role=role, policy=policy)
                 target = {**target, "record": registered["record"]}
                 result["target"] = target
+            else:
+                snap = task_pool._snapshot(root, target["record"], claim_sha, validate_ready=False)
+                if task_pool._selected_task(snap, target)["role"] != role:
+                    raise TaskGraphError("selected native role must match the original task")
             phase = "claim"
             next_action = "recheck_admission_or_recover_original_claim"
             receipt = task_pool.operate(root, pm_id, "claim", capacity, target=target, expected=claim_sha,

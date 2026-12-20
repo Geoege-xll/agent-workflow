@@ -116,6 +116,93 @@ class FeedbackLoopTest(unittest.TestCase):
         self.update(patch, code=2)
         self.assertEqual(before, self.pool.sha(self.path))
 
+    def test_registered_active_scope_requires_same_binding_and_current_revision(self):
+        source = self.fixture.ordinary_source()
+        writer = source["tasks"][1]
+        writer["state"] = "DECLARED"
+        self.pool.write(self.path, source)
+        registration = self.pool.call(["register", "--record", str(self.path)])
+        self.assertEqual(registration["sha256"], self.pool.sha(self.path))
+        target = ["--record", str(self.path), "--request-id", self.request, "--task-id", "feature"]
+        claim = self.pool.call(["claim", *target, *self.pool.capacity])
+        self.assertEqual(registration["sha256"], claim["previous_sha256"])
+
+        def adjust(paths, *extra, code=0, pm=None):
+            access = copy.deepcopy(writer["controlled_document_access"])
+            for doc in access["documents"]:
+                doc["applies_to"] = paths
+            fields = {"owned_paths": paths, "controlled_document_access": access,
+                      "controlled_document_projection": writer["controlled_document_projection"]}
+            patch = {"replan": {"request_id": self.request, "source": "pm:expanded-feature",
+                                "change_writers": {"feature": fields}}}
+            return self.pool.graph_call("update", "--input", str(self.path), "--pm-id", pm or self.pool.pm,
+                                        "--patch", "-", *extra, patch=patch, code=code)
+
+        expanded = [*writer["owned_paths"], "src/added.py"]
+        self.assertIn("bound claim", adjust(expanded, code=2)["error"])
+        self.pool.bind_source_writer(claim, "original-feature")
+        prior = self.current()
+        basis = self.pool.sha(self.path)
+        (self.pool.root / "src/escape").symlink_to(self.pool.work, target_is_directory=True)
+        for path in ("src/escape/file", "../outside", ".git/config", ".env", "authority.json"):
+            with self.subTest(path=path):
+                adjust([*expanded, path], code=2)
+        adjust(expanded, code=2, pm="codex:another-pm")
+        adjust(expanded, "--expect-sha256", claim["previous_sha256"], code=2)
+        self.assertEqual("validated", adjust(expanded, "--dry-run")["status"])
+        self.assertEqual(basis, self.pool.sha(self.path))
+        after = adjust(expanded)
+        current = self.current()
+        self.assertEqual(after["sha256"], self.pool.sha(self.path))
+        self.assertEqual(prior["tasks"][0], current["tasks"][0])
+        self.assertEqual(sorted(expanded), current["active_paths"])
+        revised = current["tasks"][1]
+        self.assertEqual(1, revised["task_revision"])
+        self.assertEqual(prior["tasks"][1]["agent_ref"], revised["agent_ref"])
+        self.assertEqual(claim["previous_sha256"], revised["claim_basis_sha256"])
+        self.assertIn("retain", adjust(writer["owned_paths"], code=2)["error"])
+        self.update({"tasks": {"feature": {"set": {"state": "BUILD_VERIFIED"}}}}, code=2)
+        ack = {"revision": 1, "agent_ref": revised["agent_ref"]}
+        self.update({"tasks": {"feature": {"ack_revision": {
+            **ack, "delivery_source": "native:updated", "ack_source": "native:accepted"}}}})
+        further = [*expanded, "src/more.py"]
+        adjust(further)
+        result = {"set": {"state": "BUILD_VERIFIED"}, "revision_result": {**ack, "source": "build:prior"}}
+        self.update({"tasks": {"feature": result}}, code=2)
+        self.assertFalse(self.qa_ready())
+        self.assertEqual(1, self.current()["tasks"][1]["revision_history"][0]["ack"]["revision"])
+        self.update({"tasks": {"feature": {"ack_revision": {
+            **ack, "revision": 2, "delivery_source": "native:latest", "ack_source": "native:latest-ack"}}}})
+        result["revision_result"].update(revision=2, source="build:latest")
+        self.update({"tasks": {"feature": result}})
+        self.assertTrue(self.qa_ready())
+
+    def test_registered_expansion_observes_other_originals_and_active_paths(self):
+        source = self.fixture.ordinary_source()
+        writer = source["tasks"][1]
+        writer["state"] = "DECLARED"
+        source["active_paths"] = ["src/external"]
+        self.pool.write(self.path, source)
+        self.pool.reg(self.path)
+        other = self.pool.record("other", path="src/held.py", state="RUNNING")
+        self.pool.reg(other)
+        self.pool.capacity[3] = "2"
+        claim = self.pool.claim(self.path, request=self.request, task_id="feature")
+        self.pool.bind_source_writer(claim, "original-feature")
+        before = self.pool.sha(self.path)
+        for name in ("src/held.py", "src/external/next"):
+            paths = [*writer["owned_paths"], name]
+            access = copy.deepcopy(writer["controlled_document_access"])
+            for doc in access["documents"]:
+                doc["applies_to"] = paths
+            patch = {"replan": {"request_id": self.request, "source": "pm:busy",
+                     "change_writers": {"feature": {"owned_paths": paths, "controlled_document_access": access,
+                        "controlled_document_projection": writer["controlled_document_projection"]}}}}
+            error = self.pool.graph_call("update", "--input", str(self.path), "--pm-id", self.pool.pm,
+                                         "--patch", "-", patch=patch, code=2)
+            self.assertRegex(error["error"], "occupancy conflict|dependencies, gates or locks")
+            self.assertEqual(before, self.pool.sha(self.path))
+
     def test_invalid_added_writer_returns_json_error_without_changing_the_graph(self):
         source = self.fixture.ordinary_source()
         self.pool.write(self.path, source)
@@ -174,6 +261,49 @@ class FeedbackLoopTest(unittest.TestCase):
         reviewer = self.current()["tasks"][2]
         self.assertEqual("QA_PASSED", reviewer["state"])
         self.assertEqual({"host": "codex", "agent_id": "original-reviewer"}, reviewer["agent_ref"])
+
+
+class ManagedReplanTest(unittest.TestCase):
+    def test_bound_delivery_needs_current_read_and_refresh_after_expansion(self):
+        from lib.harness.dispatch import task_delivery
+        from lib.harness.task_graph import cli
+        from lib.harness.task_graph.model import TaskGraphError
+        from tests.harness.dispatch.test_execution_slots import ExecutionSlotsTest
+        import shlex
+
+        slots = ExecutionSlotsTest()
+        self.addCleanup(slots.doCleanups)
+        slots.setUp()
+        case, fixture = slots.case, slots.f
+        writer = fixture.writer()
+        paths = [*writer["owned_paths"], "src/extra"]
+        access = copy.deepcopy(writer["controlled_document_access"])
+        for doc in access["documents"]:
+            doc["applies_to"] = paths
+        changes = {"owned_paths": paths, "controlled_document_access": access,
+                   "controlled_document_projection": writer["controlled_document_projection"]}
+        patch = fixture.write("expand.json", {"replan": {"request_id": fixture.request, "source": "pm:feature",
+                                                        "change_writers": {"api": changes}}})
+        args = cli._parser().parse_args(["update", "--root", str(fixture.root), "--input", str(fixture.original),
+                                         "--pm-id", fixture.pm, "--patch", patch["path"]])
+        before = fixture.sha
+        with self.assertRaises(TaskGraphError):
+            cli._record_command(args)
+        self.assertEqual(before, fixture.sha)
+        prior = case.read()
+        self.assertTrue(cli._record_command(args)["updated"])
+        with self.assertRaises(task_delivery.DeliveryError) as denied:
+            case.read()
+        self.assertEqual("revision_changed", denied.exception.reason)
+        refreshed = case.invoke(["task-refresh", *slots.pool, *case.scope[6:], "--agent-id", case.agent])
+        case.delivery = shlex.split(refreshed["delivery_command"])[-1]
+        revised = case.read()
+        self.assertNotEqual(prior["pack_sha256"], revised["pack_sha256"])
+        task = revised["task_pack"]["task"]
+        self.assertEqual((case.ref, paths, 1), (task["agent_ref"], task["owned_paths"], task["task_revision"]))
+        case.invoke(["task-ack", *slots.pool, *case.scope[6:], "--agent-id", case.agent,
+                     "--revision", "1", "--ack-source", "native:test"])
+        self.assertEqual(1, fixture.writer()["revision_ack"]["revision"])
 
 
 class AntigravityReplanTest(unittest.TestCase):

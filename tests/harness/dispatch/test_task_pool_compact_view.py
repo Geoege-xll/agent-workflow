@@ -219,6 +219,9 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual([], current["accepted"])
         self.assertEqual("unchanged", view("--known-fingerprint", current["observation_sha256"])["status"])
         self.assertEqual([], json.loads(self.pool(host, "resume-view", "--request-id", "another-request"))["qa_checkpoints"])
+        with mock.patch.dict(self.env, CODEX_THREAD_ID=str(uuid4())):
+            self.assertEqual({}, stop(last_assistant_message="QA PASS"))
+        self.assertEqual({}, stop(stop_hook_active=True, last_assistant_message="WAIT"))
         reminder = stop(last_assistant_message="QA PASS")
         self.assertEqual("block", reminder["decision"])
         self.assertIn("resume-view", reminder["reason"])
@@ -226,14 +229,17 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertNotIn(str(self.project), reminder["reason"])
         self.assertNotIn(str(self.packages[host]), reminder["reason"])
         line = checkpoint["blocker_report"]
-        self.assertEqual("block", stop(last_assistant_message="QA 未通过，仍需复查。")["decision"])
-        self.assertEqual("block", stop(last_assistant_message="Quoted: " + line)["decision"])
+        self.assertEqual({}, stop(last_assistant_message="QA 未通过，仍需复查。"))
+        self.assertEqual({}, stop(last_assistant_message="Quoted: " + line))
+        self.assertFalse(view()["qa_checkpoints"][0]["blocker_reported"])
         self.assertEqual({}, stop(stop_hook_active=True))
         self.assertEqual({}, stop(session_id=str(uuid4()), last_assistant_message=line))
         self.assertEqual({}, stop(agent_id="/root/api", last_assistant_message=line))
         self.assertTrue(all(token not in json.dumps([current, reminder]) for token in credentials))
         self.assertEqual(original_sha, sha())
-        self.assertEqual(state, {file: file.read_bytes() for file in self.pool_root(host).rglob("*") if file.is_file()})
+        self.assertEqual(state, {file: file.read_bytes() for file in state})
+        emitted, = self.pool_root(host).rglob("qa-stop.json")
+        self.assertNotIn(line, emitted.read_text())
 
         # 本轮首次提示后的 PM 完整答复仍会经过 nested Stop，下一轮从另一个进程恢复。
         self.assertEqual({}, stop(stop_hook_active=True, last_assistant_message=line))
@@ -243,7 +249,7 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertEqual(current["in_flight"], seen["in_flight"])
         self.assertEqual([], seen["accepted"])
         self.assertEqual(original_sha, sha())
-        extra, = [file for file in self.pool_root(host).rglob("*") if file.is_file() and file not in state]
+        extra, = [file for file in self.pool_root(host).rglob("*") if file.is_file() and file not in state and file != emitted]
         self.assertNotIn(line, extra.read_text())
         self.assertEqual(state, {file: file.read_bytes() for file in state})
 
@@ -284,20 +290,45 @@ class CompactPoolViewTest(unittest.TestCase):
         self.assertNotEqual(one["blocker_report"], two["blocker_report"])
         with ThreadPoolExecutor(max_workers=2) as workers:
             calls = [workers.submit(self.codex_stop, last_assistant_message=one["blocker_report"]) for _ in range(2)]
-            for call in calls:
-                notice = call.result()
-                self.assertEqual("block", notice.get("decision"), notice)
-                self.assertIn("--request-id request-2", notice["reason"])
+            replies = [call.result() for call in calls]
+            self.assertIn({}, replies)
+            notice, = [item for item in replies if item]
+            self.assertEqual("block", notice.get("decision"), notice)
+            self.assertIn("--request-id request-2", notice["reason"])
         self.assertEqual([True, False], [row["blocker_reported"] for row in checkpoints()])
+        # 同一 PM 下已报告和仍待 QA 的两项并存。坏报告不能绕过去重循环 block，
+        # 也不能清空另一项已发出的提示或改写损坏现场。
+        cache, = self.pool_root("codex").rglob("qa-stop.json")
+        report, = self.pool_root("codex").rglob("codex-qa-report-*.json")
+        emitted = cache.read_bytes()
+        for broken in (report, cache):
+            saved = broken.read_bytes()
+            for bad in (b"{", b'{"bad":1}'):
+                broken.write_bytes(bad)
+                for _ in range(2):
+                    self.assertEqual({"systemMessage"}, set(self.codex_stop()))
+                self.assertEqual(bad, broken.read_bytes())
+                if broken == report:
+                    self.assertEqual(emitted, cache.read_bytes())
+                    result = json.loads(self.pool("codex", "resume-view"))
+                    self.assertIn("reminder_state_unavailable", [row["reason"] for row in result["blockers"]])
+                    self.assertFalse(result["accepted"])
+            broken.write_bytes(saved)
+            self.assertEqual({}, self.codex_stop())
         reviewer.update(state="BLOCKED")
         original.write_text(json.dumps(source))
         self.assertEqual({}, self.codex_stop())
         one, two = checkpoints()
         self.assertTrue(one["blocker_reported"])
         self.assertEqual("qa_unavailable", two["phase"])
-        reviewer.update(state="READY")
+        reviewer.update(state="DECLARED")
         original.write_text(json.dumps(source))
+        saved = cache.read_bytes()
+        cache.write_bytes(b"[")
+        self.assertEqual({"systemMessage"}, set(self.codex_stop()))
+        cache.write_bytes(saved)
         self.assertIn("--request-id request-2", self.codex_stop()["reason"])
+        self.assertEqual({}, self.codex_stop())
 
     def test_peer_resume_requires_matching_native_host_and_physical_project(self):
         host = "codex"

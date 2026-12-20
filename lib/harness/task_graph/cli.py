@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import copy
 from dataclasses import replace
+from contextlib import nullcontext
 import json
 import re
 import sys
@@ -21,7 +22,7 @@ from lib.harness.task_graph.fields import (
     EXCEPTIONAL_GATE_RE, SHA256_RE, nonempty_string, paths_overlap, string_list,
 )
 from lib.harness.task_graph.model import (
-    TaskGraphError, effective_dispatch_capacity, qa_ready, ready_tasks, request_closure, validate_graph,
+    TaskGraphError, effective_dispatch_capacity, _qa_ready, _ready, _request_closure, validated_index,
 )
 from lib.harness.task_graph.snapshot import decode_tasks as _tasks, require_version
 from lib.harness.task_graph.standards import resolve_standards_contract
@@ -415,7 +416,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, help="explicit new graph or task-pack output; never created by default")
     parser.add_argument("--root", type=Path, help="explicit root for initialization, selected file fingerprints or scratch workspace")
     parser.add_argument("--select", action="append", default=[], help="select an existing receipt fingerprint-map field")
-    parser.add_argument("--pm-id", help="独立原型导出、请求清理或局部接手所需的原 PM 身份")
+    parser.add_argument("--pm-id", help="登记后重排、独立原型导出、请求清理或局部接手的原 PM 身份")
     parser.add_argument("--check-command", help="仅 fingerprints 使用：核对当前单包中这条命令声明的文件输入")
     parser.add_argument("--request-id", help="request identifier for deterministic scratch workspace allocation/cleanup")
     parser.add_argument("--all", action="store_true", help="clean all managed scratch workspaces for the project root")
@@ -498,7 +499,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
         if payload["task"].get("task_type") == "writer":
             task_intent.validate_writer_handoff(payload["task"])
     tasks = _tasks(snapshot, handoff=is_pack, root=root, builtin_catalog=builtin_catalog)
-    validate_graph(tasks)
+    indexed = validated_index(tasks)
     if is_pack:
         checkpoint = payload.get("qa_checkpoint")
         handoff_task = payload["task"]
@@ -602,7 +603,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
         for raw in snapshot["tasks"]:
             if raw["task_type"] != "qa":
                 continue
-            closure = request_closure(tasks, raw["request_id"])
+            closure = _request_closure(indexed, raw["request_id"])
             if any(item["id"] in closure and item.get("task_type") == "writer"
                    and item.get("surface_kind") == "production_ui" for item in snapshot["tasks"]):
                 surfaces = set(string_list(raw.get("audit_surfaces"), "QA audit_surfaces"))
@@ -619,10 +620,11 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             stale = {task["id"] for task in snapshot["tasks"] if is_full_reviewer(task)
                      and task["state"] == "QA_PASSED"
                      and not current_request_receipt(snapshot, task, root=root, record_path=record_path)}
-            tasks = [replace(task, state="DECLARED") if task.id in stale else task for task in tasks]
+            for key in stale:
+                indexed[key] = replace(indexed[key], state="DECLARED")
         return {
-            "ready": _foundation_ready(snapshot, ready_tasks(
-                tasks,
+            "ready": _foundation_ready(snapshot, _ready(
+                indexed,
                 approved_gates=set(
                     string_list(snapshot.get("approved_gates", []), "approved_gates")
                 ),
@@ -651,12 +653,13 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
         raise TaskGraphError("qa-ready requires the exact same-request Reviewer")
     if qa and batches.completed(qa):
         return {"qa_ready": False, "request_id": request_id}
+    closure = _request_closure(indexed, request_id)
     if qa and (qa.get("foundation_task_id") or qa.get("qa_batch")):
         ids = set(checkpoint(snapshot, qa, root=root)["writer_ids"])
-        ready = qa_ready(tasks, request_id, writer_ids=ids)
+        ready = _qa_ready(indexed, request_id, closure, writer_ids=ids)
     else:
-        ids = request_closure(tasks, request_id)
-        ready = qa_ready(tasks, request_id) and (not qa or all(
+        ids = closure
+        ready = _qa_ready(indexed, request_id, closure) and (not qa or all(
             batches.completed(task) for task in batches.reviewers(snapshot, qa)))
     # 历史构建状态仍可阅读；原型返工、阶段回执过期或缺批准时不能继续发起新的正式审查。
     ready = ready and not any(writer_blockers(snapshot, item, root, review_request=request_id) for item in snapshot["tasks"]
@@ -769,7 +772,7 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_pat
 def main() -> int:
     args = _parser().parse_args()
     try:
-        if args.pm_id is not None and args.command not in {"task", "cleanup-scratch", "pm-takeover", "pm-return"}:
+        if args.pm_id is not None and args.command not in {"task", "update", "cleanup-scratch", "pm-takeover", "pm-return"}:
             raise TaskGraphError("--pm-id applies only to standalone prototype task export and request cleanup")
         if args.check_command is not None and (args.command != "fingerprints" or not args.check_command.strip()):
             raise TaskGraphError("--check-command requires fingerprints and an exact nonempty command")
@@ -848,7 +851,7 @@ def is_standalone_prototype(payload: dict) -> bool:
 
 
 def publish_task_update(path, root, payload, body, expected, patch, *, pool_operation=False,
-                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None, native_predecessor=None):
+                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None, native_predecessor=None, check_replan=None):
     """公开更新与持锁准入共用同一次原记录语义、校验与 CAS 发布。
 
     调用方提供刚读到的原字节，在持有项目/池锁的调用中也必须再次比对目标 SHA。
@@ -914,7 +917,7 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         updated = records.update(payload, patch, root,
                                  lambda command, graph: _execute(command, graph, root=root, record_path=path),
                                  record_sha=expected, original_path=path,
-                                 native_predecessor=native_predecessor if pool_operation else None)
+                                 native_predecessor=native_predecessor if pool_operation else None, check_replan=check_replan)
     if native_closeout is not None:
         if not pool_operation:
             raise TaskGraphError("native closeout metadata requires the registered task pool")
@@ -996,29 +999,36 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
         raise TaskGraphError("update/task requires an existing --input graph")
     if not isinstance(payload, dict):
         raise TaskGraphError("task graph input must be a JSON object")
-    if args.pm_id is not None and not is_standalone_prototype(payload):
-        raise TaskGraphError("--pm-id applies only to standalone prototype task export")
     if args.command == "update":
-        if not args.patch or not args.expect_sha256 or any((args.output, args.task_id, args.select)):
-            raise TaskGraphError("update requires --patch and --expect-sha256; no task output is implicit")
-        if records.digest(body) != args.expect_sha256:
+        if not args.patch or any((args.output, args.task_id, args.select)) or (
+                not args.pm_id and not args.expect_sha256):
+            raise TaskGraphError("update requires --patch and --expect-sha256 or registered replan --pm-id")
+        expected = records.digest(body)
+        if args.expect_sha256 is not None and args.expect_sha256 != expected:
             raise TaskGraphError("graph fingerprint differs from --expect-sha256")
         patch_body = sys.stdin.buffer.read() if args.patch == "-" else records.read_record(Path(args.patch))
         patch = records.decode(patch_body)
-        if args.dry_run:
+        context = nullcontext()
+        if args.pm_id is not None:
+            from lib.harness.dispatch.task_pool import registered_replan
+            if "task" in payload or not isinstance(patch, dict) or set(patch) != {"replan"}:
+                raise TaskGraphError("update --pm-id requires a registered Full replan")
+            context = registered_replan(root, args.pm_id, args.input, expected, preview=args.dry_run)
+        elif records.historical_fail_operation(patch) is None:
             _execute("validate", payload, root=args.root)
-            report = records.preview_replan(
-                payload, patch, root,
-                lambda command, graph: _execute(command, graph, root=root, record_path=args.input),
-                record_sha=args.expect_sha256, original_path=args.input)
-            if records.read_record(args.input, root=root) != body:
-                raise TaskGraphError("graph fingerprint changed during replan preflight")
-            return report
-        # 仅独占历史恢复由记录写入层按已验证的旧规则核对原图及证据，其余更新仍用当前规则。
-        if records.historical_fail_operation(patch) is None:
-            _execute("validate", payload, root=args.root)
-        return publish_task_update(args.input, root, payload, body, args.expect_sha256, patch,
-                                   policy=dispatch_policy())
+        with context as check:
+            if args.dry_run:
+                report = records.preview_replan(
+                    payload, patch, root,
+                    lambda command, graph: _execute(command, graph, root=root, record_path=args.input),
+                    record_sha=expected, original_path=args.input, check_replan=check)
+                if records.read_record(args.input, root=root) != body:
+                    raise TaskGraphError("graph fingerprint changed during replan preflight")
+                return report
+            return publish_task_update(args.input, root, payload, body, expected, patch,
+                                       policy=dispatch_policy(), check_replan=check)
+    if args.pm_id is not None and not is_standalone_prototype(payload):
+        raise TaskGraphError("--pm-id applies only to standalone prototype task export")
     _execute("validate", payload, root=args.root)
     if any((args.patch, args.select)):
         raise TaskGraphError("task accepts only --input, --task-id and explicit output options")

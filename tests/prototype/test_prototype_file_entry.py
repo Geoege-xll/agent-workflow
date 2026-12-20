@@ -19,6 +19,9 @@ from tests.prototype.test_prototype_workspace import bind_requirement_documents,
 
 class PrototypeFileEntryTest(unittest.TestCase):
     def setUp(self):
+        # 夹具直接导入工作树源码，不能把外层验证器的实体包当成源码根。
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.base, self.project, self.page, self.data = live_fixture()
         self.prototype = (self.project / self.page).parent
 

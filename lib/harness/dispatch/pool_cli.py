@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import errno
 import json
 import os
@@ -164,6 +165,24 @@ def _pool_view(root: Path, args) -> dict:
     return concise
 
 
+def _emit_claude_stop(context, pending):
+    if pending:
+        # 保留现有后台结果及尾部 JSON，收尾提示只补充在前面，不触发下一轮 Stop。
+        context = (context + "\n" if context else "") + (
+            "Quiet PM follow-up for the current Claude session. Verify and record the results for these exact "
+            "registered background runs using the current native result, original task pack, scope and revision. "
+            "Read claude-observation once for each listed run and retain its narrow evidence references. "
+            "For read_only/evidence use pool settle-result --request-id REQUEST --task-id TASK. "
+            "Review the actual completion and result before submitting. Keep Writer/QA handoff checks separate. "
+            "If actual result evidence is unavailable, leave the task pending and continue normally. "
+            "Keep this internal; include routine results in your regular final summary and contact the user "
+            "during work only for a real blocker or a finding that needs immediate intervention. "
+            "Current run identities: " + json.dumps(pending, ensure_ascii=True, sort_keys=True)
+        )
+    if context:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": context}}), flush=True)
+
+
 def _observe_claude_hook(*, entry: Path | None = None) -> int:
     # 不回显 Hook 输入、结果正文或异常。只有已关联的父 Stop 可提供一次内部核验提示。
     plugin = Path(__file__).resolve().parents[3]
@@ -179,32 +198,24 @@ def _observe_claude_hook(*, entry: Path | None = None) -> int:
         if len(raw) <= limit:
             event = records.decode(raw)
             project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+            if (isinstance(event, dict) and event.get("hook_event_name") == "Stop"
+                    and os.environ.get("CLAUDE_CODE_SESSION_ID", event.get("session_id")) != event.get("session_id")):
+                return 0
+            # 与正式 helper 一样使用当前 Hook 已核验的实体根，不能采纳事件或上轮进程中的旧路径。
+            os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(plugin)
             pending = task_pool.observe_claude(event, project_dir=project_dir)
             try:
-                # 运行时切换后，Hook 的安装入口与活动代码目录可能不同。仅直接
-                # 运行当前包 CLI 时以已验证的自身根为入口，不采纳事件里的路径。
-                context = task_pool.claude_qa_reminder(event, project_dir=project_dir,
-                                                       entry=plugin if entry is None else entry)
+                with ExitStack() as delivery:
+                    # 运行时切换后，Hook 的安装入口与活动代码目录可能不同。仅直接
+                    # 运行当前包 CLI 时以已验证的自身根为入口，不采纳事件里的路径。
+                    context = task_pool.claude_qa_reminder(event, project_dir=project_dir,
+                                                           entry=plugin if entry is None else entry, output=delivery)
+                    _emit_claude_stop(context, pending)
             except (OSError, ValueError, KeyError, TypeError):
-                # 后台结果已登记本次提醒。独立 QA 视图暂不可读时，仍须交付已去重的结果。
+                # 后台结果有独立去重依据。QA 构造失败时退出上下文，不提交 QA 提示状态。
                 if not pending:
                     raise
-                context = ""
-            if pending:
-                # 保留现有后台结果及尾部 JSON，收尾提示只补充在前面，不触发下一轮 Stop。
-                context = (context + "\n" if context else "") + (
-                    "Quiet PM follow-up for the current Claude session. Verify and record the results for these exact "
-                    "registered background runs using the current native result, original task pack, scope and revision. "
-                    "Read claude-observation once for each listed run and retain its narrow evidence references. "
-                    "For read_only/evidence use pool settle-result --request-id REQUEST --task-id TASK. "
-                    "Review the actual completion and result before submitting. Keep Writer/QA handoff checks separate. "
-                    "If actual result evidence is unavailable, leave the task pending and continue normally. "
-                    "Keep this internal; include routine results in your regular final summary and contact the user "
-                    "during work only for a real blocker or a finding that needs immediate intervention. "
-                    "Current run identities: " + json.dumps(pending, ensure_ascii=True, sort_keys=True)
-                )
-            if context:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": context}}))
+                _emit_claude_stop("QA status unavailable. Preserve occupancy. Do not infer acceptance.", pending)
     except BlockingIOError:
         # Claude 的非阻断错误保留现场诊断；没有观察凭据时继续延期。
         print("xy-workflow: Claude closeout observation deferred because an observation lock stayed busy", file=sys.stderr)
@@ -248,8 +259,10 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     common.add_argument("--pm-id", required=True, help="当前宿主和 PM 的稳定标识，不传私人信息或密钥")
     sub = parser.add_subparsers(dest="command", required=True)
     pool_control.arguments(sub, common)
-    project = sub.add_parser("project-recovery", parents=[common], help="同端当前项目安全清理，或按请求续办")
-    project.add_argument("--mode", choices=("cleanup", "continue", "inspect", "detach", "recheck"), default="cleanup")
+    project = sub.add_parser("project-recovery", parents=[common], allow_abbrev=False, help="同端当前项目安全清理，或按请求续办")
+    project.add_argument("--mode", choices=("cleanup", "continue", "inspect", "detach", "recheck",
+                                            "release", "release-continue"), default="cleanup")
+    project.add_argument("--all-project", action="store_true", help="释放本端当前项目全部 PM（含本人）的未结登记")
     project.add_argument("--request-id")
     project.add_argument("--owner-sha256", help="与 request-id 和 task-id 同时指定，限定一项原领取")
     project.add_argument("--task-id")
@@ -301,11 +314,14 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     reg.add_argument("--message", help="同时登记 PM 已明确处置的原生消息引用")
     reg.add_argument("--request-id", help="同一消息对应原件的具体请求")
     reg.add_argument("--task-id", help="同一消息对应原件的具体任务")
+    mount = reg.add_mutually_exclusive_group()
+    mount.add_argument("--preview-mount", action="store_true", help="原 PM 预览旧链接的当前目标保护，不授予设计权限")
+    mount.add_argument("--confirm-mount", metavar="SHA256", help="按预览摘要和当前原生用户授权确认保护")
     archive = sub.add_parser("archive", parents=[common], help="解除已全部终结的原记录登记，保留原件")
     claim = sub.add_parser("claim", parents=[common], help="按查看到的具体任务与 SHA 领取")
     for cmd in (reg, archive, claim):
         cmd.add_argument("--record", required=True, help="权威原记录绝对路径")
-        cmd.add_argument("--expect-sha256", required=True, help="本次指令针对的原记录字节 SHA256")
+        cmd.add_argument("--expect-sha256", required=cmd is archive, help="原件摘要，首次登记或领取可由池解析")
     claim.add_argument("--request-id", required=True)
     claim.add_argument("--task-id", required=True)
     claim.add_argument("--register", action="store_true", help="首次派发时先登记该权威原件，再按完整池领取")
@@ -320,7 +336,7 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     prepare = sub.add_parser("prepare-agent", aliases=["prepare-writer"], parents=[common],
                              help="按任务原件和完整准入准备 Codex 或 Claude Agent 首次原生派发")
     _target_args(prepare)
-    prepare.add_argument("--expect-sha256", required=True, help="已观察的原件 SHA；恢复时用原领取的 previous_sha256")
+    prepare.add_argument("--expect-sha256", help="首次领取可由池解析；恢复时必须用原领取的 previous_sha256")
     prepare.add_argument("--register", action="store_true")
     prepare.add_argument("--title")
     retry = prepare.add_mutually_exclusive_group()
@@ -472,11 +488,22 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
     root = None
     try:
         root = _project_directory(args.root)
+        if args.command in {"register", "claim", "prepare-agent", "prepare-writer"} and args.expect_sha256 is None:
+            if any(getattr(args, key, None) is not None and getattr(args, key) is not False
+                   for key in ("recover", "resume_unissued", "preparation_id")):
+                raise TaskGraphError("recovery or prepared claim requires the original --expect-sha256")
+            args.expect_sha256 = task_pool.current_sha(root, args.pm_id, args.record, args.request_id, args.task_id)
         if args.command in {"inspect", "takeover", "abandon"}:
             result = pool_control.maintain(root, args, installed=packaged_host())
         elif args.command in {"project-recovery", "inspect-recovery"}:
-            from lib.harness.dispatch import project_recovery
-            result = project_recovery.run(root, args, packaged_host())
+            if args.mode in ("release", "release-continue"):
+                from lib.harness.dispatch import project_release
+                result = project_release.run(root, args, packaged_host())
+            else:
+                if getattr(args, "all_project", False):
+                    raise TaskGraphError("--all-project requires release or release-continue")
+                from lib.harness.dispatch import project_recovery
+                result = project_recovery.run(root, args, packaged_host())
         elif args.command == "settle-undelivered":
             installed = packaged_host()
             result = delivery_recovery.settle(root, args, installed=installed)
@@ -539,6 +566,7 @@ def main(argv: list[str] | None = None, *, entry: Path | None = None) -> int:
             if any(value is not None for value in intake) and not all(value is not None for value in intake):
                 raise TaskGraphError("register message requires --message, --request-id and --task-id together")
             result = task_pool.register(root, args.pm_id, args.record, args.expect_sha256, args.title,
+                                        preview_mount=args.preview_mount, confirm_mount=args.confirm_mount,
                                         message=args.message, intake_target=_target(args) if args.message is not None else None)
         elif args.command == "archive":
             result = task_pool.archive(root, args.pm_id, args.record, args.expect_sha256)

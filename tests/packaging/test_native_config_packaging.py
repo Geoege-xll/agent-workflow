@@ -720,7 +720,8 @@ class StandalonePackageTest(unittest.TestCase):
                    "result,code=launcher.run(json.loads(sys.argv[2]),component_root=Path(sys.argv[3]),"
                    "descriptor_path=Path(sys.argv[4]));print(json.dumps(result));raise SystemExit(code)")
 
-        for key in ("PLUGIN_DATA", "CLAUDE_PLUGIN_DATA"):
+        # 受管验证进程绑定原领取包。仅隔离启动器的子进程，避免 doctor 误用外层实体根。
+        for key in ("AGENT_WORKFLOW_PLUGIN_ROOT", "PLUGIN_DATA", "CLAUDE_PLUGIN_DATA"):
             environment.pop(key, None)
         for host in ("codex", "claude"):
             (self.base / (host + "-data")).mkdir(mode=0o700)

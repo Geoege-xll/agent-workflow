@@ -209,8 +209,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 original = project / "original.json"
                 body = json.dumps(source).encode()
                 original.write_bytes(body)
-                register = [sys.executable, "-B", str(root / "plugins/source_pack.py"), "helper",
-                            "--project", project, "lib/task_pool_cli.py", "register", "--root", project,
+                helper = [sys.executable, "-B", str(root / "plugins/source_pack.py"), "helper",
+                          "--project", project, "lib/task_pool_cli.py"]
+                register = [*helper, "register", "--root", project,
                             "--pm-id", env["pm_id"], "--record", original, "--expect-sha256", records.digest(body)]
                 execution = dict(cwd=project, env=env, capture_output=True, text=True, timeout=15)
                 registered = subprocess.run(register, **execution)
@@ -227,6 +228,15 @@ class PluginWorkflowContractTest(unittest.TestCase):
                                  (checkpoint["phase"], checkpoint["task_id"], checkpoint["pending_writer_ids"]))
                 self.assertEqual([], view["accepted"])
                 self.assertEqual(body, original.read_bytes())
+
+                # 解包后由真实恢复入口检查范围，不能因漏装延迟导入的模块而在用户授权时才崩溃。
+                for mode in ("release", "release-continue"):
+                    mixed = subprocess.run([*helper, "project-recovery", "--root", project,
+                                            "--pm-id", env["pm_id"], "--mode", mode,
+                                            "--all-project", "--request-id", "single"], **execution)
+                    self.assertEqual(2, mixed.returncode, mixed.stderr)
+                    self.assertIn("--all-project", json.loads(mixed.stderr)["error"])
+                    self.assertEqual(body, original.read_bytes())
 
     def test_selected_skill_consumers_preserve_native_workflow_boundaries(self):
         """消费已构建三端的真实接入文字，锁定自动/显式入口与默认原型权限边界。"""

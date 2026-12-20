@@ -62,7 +62,7 @@ def _check_packs(root, facts):
         raise TaskGraphError("missing or changed original delivery task pack") from exc
 
 
-def _delivery(root, index, target, ref, claim, role, source, slot, *, detached=None):
+def _delivery(root, index, target, ref, claim, role, source, slot, summary, *, detached=None):
     from lib.harness.dispatch import execution_slots, pool_index, pool_storage, task_delivery
     from lib.harness.task_graph import records
     from lib.harness.task_graph.model import TaskGraphError
@@ -71,7 +71,13 @@ def _delivery(root, index, target, ref, claim, role, source, slot, *, detached=N
     # 任一半写、Codex preparing 或凭据丢失都必须留给原 PM 处理。
     marker = task_delivery._file(index, ref, historical_claim=claim["previous_sha256"]).with_suffix(".issued")
     raw = pool_storage.read_private_bytes(marker)
-    grant = task_delivery._read(index, ref, historical_claim=claim["previous_sha256"])
+    try:
+        grant = task_delivery._read(index, ref, historical_claim=claim["previous_sha256"])
+    except task_delivery.MissingAcceptance as missing:
+        # 只保留本次预检所需的签发事实，绝不把未知结果返回给签收、核销或验收入口。
+        # 仍须核对原私有标记、身份、双原包、执行回执和租约。需要已签回执的解绑不适用。
+        grant = missing.grant
+        summary["missing_acceptance_slots"] += 1
     if (raw is None) != (grant is None):
         raise TaskGraphError("incomplete delivery marker and grant; recover the original issuance")
     if grant is not None:
@@ -103,14 +109,14 @@ def _delivery(root, index, target, ref, claim, role, source, slot, *, detached=N
     if slot is not None and ref["host"] == "codex":
         # 归还后旧实例仍占文件租约。复用恢复入口核对回执签名、原领取、实例、
         # operations 的代次和摘要，再核对签名正文对应的实际槽位。只读，不恢复执行。
-        receipt = execution_slots._receipt(index, target, ref)
+        receipt = execution_slots._receipt(index, target, ref, grant=grant)
         expected_slot = "bound" if receipt is None else ("resumed" if receipt["resumed"] else "released")
         if slot != expected_slot:
             raise TaskGraphError("execution slot differs from its signed receipt")
 
 
-def _source(root, index, entry, path, task, slot, verify_source, *, detached=None):
-    from lib.harness.dispatch import task_pool
+def _source(root, index, entry, path, task, slot, verify_source, summary, *, detached=None):
+    from lib.harness.dispatch import pool_storage, task_pool
     from lib.harness.task_graph import records
     from lib.harness.task_graph.model import TaskGraphError
 
@@ -149,15 +155,18 @@ def _source(root, index, entry, path, task, slot, verify_source, *, detached=Non
         if (launch["host"], launch["role"], launch["package"], launch["sources_sha256"]) != (
                 host, task["role"], str(package), sha):
             raise TaskGraphError("original preparation has a different package or role")
+    # 在宿主运行时目录以外的在办来源仍依赖原固定物理入口，不能直接清空安装缓存。
+    if not package.is_relative_to(pool_storage.state_home().parent / "runtime"):
+        summary["fixed_entry_claims"] += 1
     if (ref := task.get("agent_ref")) is not None:
         if ref["host"] != host:
             raise TaskGraphError("bound native host changed")
         version = records.decode(task_pool.read_file(package / "sources.json"))["plugin_version"]
         source = {"source_root": str(package), "source_sha256": sha, "plugin_version": version}
-        _delivery(root, index, target, ref, claim, task["role"], source, slot, detached=detached)
+        _delivery(root, index, target, ref, claim, task["role"], source, slot, summary, detached=detached)
 
 
-def _check_record(root, conn, index, data, row, verify_source):
+def _check_record(root, conn, index, data, row, verify_source, summary):
     from lib.harness.dispatch import admission_cli, pool_records, pool_storage, project_recovery, resource_ledger
     from lib.harness.task_graph.model import TaskGraphError
     from lib.harness.qa import document_policy
@@ -166,8 +175,24 @@ def _check_record(root, conn, index, data, row, verify_source):
     entry = data["records"][path]
     pool_records.verify_persisted_entry(root, path, entry)
     snap = pool_records.snapshot(root, path, row["sha"], validate_snapshot=_validate_record)
-    pool_records.check_binding(entry, snap)
-    slots = resource_ledger.check_projection(conn, root, snap)
+    # 图 CAS 与显式登记不是同一步。仍按原身份、工作树和全部旧成员逐项核对，
+    # 仅隔离同一已登记请求内尚未开始的新声明。任何执行、领取、交接字段都不能混入。
+    pool_records.check_binding(entry, snap, extend=True)
+    added = snap.binding["members"].keys() - entry["members"].keys()
+    if added:
+        from lib.harness.task_graph import initialize, task_intent
+
+        requests = {member["request"] for member in entry["members"].values()}
+        declared = initialize.TASK_FIELDS | {"request_id", "state", "controlled_document_access", "qa_scope"}
+        for task in snap.tasks:
+            if task["id"] not in added:
+                continue
+            if (entry["kind"] != "graph" or task["request_id"] not in requests
+                    or task["state"] not in task_intent.PENDING or task.keys() - declared
+                    or task_intent.startup_recovery_history(task)):
+                raise TaskGraphError("unregistered task has unexpected execution or request evidence")
+        summary["unregistered_members"] += len(added)
+    slots = resource_ledger.check_projection(conn, root, snap, summary=summary)
     for request in sorted({task["request_id"] for task in snap.tasks}):
         # 使用交付方的原始双摘要、项目、工作树及请求绑定检查，不回填、不重签。
         document_policy._baseline(root, data, path, entry, request)
@@ -196,7 +221,7 @@ def _check_record(root, conn, index, data, row, verify_source):
             with pool_storage.state_directory(original.parent, create=False):
                 project_recovery._preimage(original, snap, task, before, hold=False)
             continue
-        _source(root, index, entry, path, task, slot, verify_source, detached=detached)
+        _source(root, index, entry, path, task, slot, verify_source, summary, detached=detached)
 
 
 @contextmanager
@@ -210,7 +235,8 @@ def upgrade_guard(verify_source, *, expected_home=None):
     if expected_home is not None and home != expected_home:
         raise RuntimeError("候选任务池位置与宿主插件数据目录不一致")
     projects = home / "projects"
-    summary = {"state_version": STATE_VERSION, "registrations": 0}
+    summary = {"state_version": STATE_VERSION, "registrations": 0, "missing_acceptance_slots": 0,
+               "occupied_executions": 0, "leases": 0, "fixed_entry_claims": 0, "unregistered_members": 0}
     with ExitStack() as stack:
         try:
             directory = stack.enter_context(pool_storage.state_directory(projects, create=False))
@@ -238,7 +264,7 @@ def upgrade_guard(verify_source, *, expected_home=None):
                         root, owner, {row["path"] for row in selected}))
                     for row in selected:
                         location = row["path"]
-                        _check_record(root, conn, index, data, row, verify_source)
+                        _check_record(root, conn, index, data, row, verify_source, summary)
                         summary["registrations"] += 1
             except (ValueError, RuntimeError, OSError, KeyError, TypeError, AttributeError, IndexError) as exc:
                 raise RuntimeError(f"任务池切换预检失败 [{location}] {exc}") from exc

@@ -944,7 +944,8 @@ Choose the applicable relationship:
   ownership. First revise the complete agreement/plan and affected complete Task Packs, obtain any necessary
   approval, deliver the revision and confirm the worker received it before accepting new-scope results.
   An old completion report cannot satisfy the revised scope. A progress-only inquiry changes no scope.
-- Split material role/ownership changes into independent tasks with their own contracts. Use semantic
+- For extra files within the same Full responsibility, the original PM can [extend a registered Writer's scope](../platforms/shared/skills/xy-workflow/references/runtime-records.md#preflight-a-replan-patch) before delivery of the revised pack.
+  Split new responsibilities or role changes into independent tasks with their own contracts. Use semantic
   dependencies for actual prerequisite work; use resource waiting for capacity/path/lock contention.
 - On an omitted task split, sequencing that contradicts the actual build entry point, or a blocker returned by independent QA, the PM [repairs task decomposition and dependencies](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#修正任务拆分与依赖) in the same original record. Resume dispatch through existing readiness checks and preserve unaffected deliveries and evidence.
   Waiting for capacity never becomes a fabricated `depends_on`/`blocks` edge. Paused or cancelled work
@@ -1036,7 +1037,7 @@ reference sections for exceptions or maintenance. Ordinary recovery, delivery an
 no helper source inspection, private storage search or hand-built internal JSON. An unissued preparation
 may be cancelled by its original PM. An issued or uncertain launch retains occupancy until verified.
 A new PM discovers other pending registrations using `read inspect-recovery --discover`.
-For same-host project continuation, explicit 全部清理, 安全释放并续办 or 强制解绑 after session loss, use
+For same-host project continuation, 全部释放, 全部释放并继续, 全部清理, 安全释放并续办 or 强制解绑, use
 [project recovery](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)
 as the current Codex or Claude Code PM. Automatic release needs positive evidence. Exception
 recovery uses one fresh native user decision for the verified scope. Keep snapshot digests internal.

@@ -31,6 +31,40 @@ Project registrations survive PM sessions on the same host. The original PM rema
 For a continuation, use `read inspect-recovery --discover [--request-id REQUEST]` to locate other sessions’
 unsettled requests, task IDs, revisions and protection. Use existing verified topics for business context.
 A blocked or empty personal view cannot rule out project work. Keep owner digests internal.
+
+**Release in the current project.** Use the SessionStart `write` entry as the current Codex or
+Claude Code PM. Keep its identity and session arguments. Select the mode and scope independently.
+
+| Current user instruction | Action after `write` and the session arguments |
+| --- | --- |
+| 全部释放 | `project-recovery --mode release --all-project` |
+| 全部释放并继续 | `project-recovery --mode release-continue --all-project` |
+| One request or task | Replace `--all-project` with `--request-id REQUEST [--task-id TASK]`. Narrow by `--owner-sha256 OWNER` if needed. |
+
+`--all-project` includes the current PM and other PMs on this host and physical project. Never
+expand a named selection. For an exact, fresh native user instruction matching the whole-project
+scope and mode, use `--apply` once. If timing is uncertain, preview without `--apply`. For
+`status=preview`, show affected work and retained reasons. After the next native user message
+matches `user_message`, repeat the same arguments with `--apply`. Never infer consent from quoted,
+forwarded or stale text. Recheck any changed selection. Do not replay a consumed instruction.
+
+Check `records`, `retained` and `continued`. Release alone does not dispatch. For continued work,
+review existing edits and pending QA in `resume-view` before ordinary `prepare-agent`. A fresh
+claim cannot use a previous Agent's identity or acceptance. Keep the originals and existing
+QA history. Report unresolved protection separately from capacity. Unknown writes still need
+file and semantic locks. Follow `recheck_project_recovery` for unverified stops. For `isolate`,
+review the preserved originals before registering new work. Never transfer a prior QA result
+to the replacement or unlock protected files by hand.
+
+For a stopped task of the **current PM**, use
+`project-recovery --mode release-continue --request-id REQUEST --task-id TASK` without `--apply`.
+Only this exact single-task operation with verified terminal evidence can automatically restore
+the pending task. Keep the prior claim and receipts as history. A missing instance, timeout
+or stale result cannot substitute for that evidence.
+
+**Continue a selected request or clean up older sessions.** For 全部清理, 安全释放并续办 and
+强制解绑 keep the following narrower operations.
+
 For a selected request use `write project-recovery --mode continue --request-id REQUEST`. Idle registrations
 or verified finished turns can transfer directly. This preserves the scope and approval gates. Review the
 existing work and use normal admission with a fresh claim. A new PM cannot act as an active instance.
@@ -153,6 +187,13 @@ bound instance. A waiting dependency still needs its predecessor's actual result
 For Full implementation, match `qa_checkpoints` by `request_id` and `kind`. Inspect
 `pending_writer_ids` and each `writers` row by original record and task ID. Stop reminders point
 here. They grant no authority to resume paused work, dispatch, accept or release.
+Codex and Claude Code avoid repeating an emitted QA reminder for the same project, PM,
+request and unchanged checkpoint across turns. A changed checkpoint or observed reopening
+can prompt again. A silent Stop never proves acceptance or even delivery of a reminder.
+Inspect the current view before claiming completion. If original evidence cannot be
+verified, report the blocker once and preserve occupancy until the evidence can be checked.
+An incomplete QA view or unreadable reminder state produces a diagnostic without requesting
+another QA turn. Recheck the original scope after recovery. No diagnostic grants acceptance.
 
 | Checkpoint or Writer phase | Authorized next check |
 | --- | --- |
@@ -209,6 +250,20 @@ For an unregistered request, uncertain ownership or no dedicated evidence locati
 Task pool intake, observation and admission use the single durable project inventory. Request scratch can be removed after its required inputs are preserved. Old temporary pool indexes stay outside the current task inventory.
 
 The original PM can run `pool recover --root "<project-root>" --pm-id "<host:native-pm-id>"` to recheck registered originals and save changes to verified occupancy in that durable PM slot. A missing slot returns `absent`. For `blocked`, inspect `errors` and retain unresolved reservations. Use `resume-view` for a read-only check.
+
+### Prototype mount recovery
+
+For an unrelated backend addition, try ordinary registration first. On macOS, a verified
+workspace can retain its baseline when only the mount and ignore file's device number
+changes together and their other attributes match. If a replaced legacy
+`.xy-prototype-entry` lacks target evidence, only the original PM may retry the same
+`write register --record "$record" --expect-sha256 "$record_sha"` with `--preview-mount`.
+Show the exact request, affected scope and prospective protection to the user. Only after a
+new native user reply of **确认恢复原型挂载保护** replace the preview flag with
+`--confirm-mount <confirm_sha256>` from that preview. Never ask the user to type a hash.
+If evidence or scope changes, stop and preview again. Keep all original claims and evidence.
+This protects the verified current mount going forward. It grants no design approval or
+write access. Never recreate the link or edit the baseline to make registration pass.
 
 ### Codex Writer execution
 
@@ -358,7 +413,7 @@ The table illustrates individual task operations under `{"tasks":{"<actual-task-
 
 | User or host event | Operation on the original record |
 | --- | --- |
-| The user changes the same task's delivery contract | `{"revise":{"set":{"goal":"导出增加日期列","controlled_document_projection":{"project_docs_update":"required","change_type":"updated","affected_features":["docs/plans/export.md"],"project_index_update":"not_required","reason":"导出列发生变化，目录入口不变"}},"source":"user:current-change-message"}}`. Check approval under the original gates and retain paths and role. Use the existing independent task procedure for a change outside ownership or across roles. |
+| The user changes the same task's delivery contract | `{"revise":{"set":{"goal":"导出增加日期列","controlled_document_projection":{"project_docs_update":"required","change_type":"updated","affected_features":["docs/plans/export.md"],"project_index_update":"not_required","reason":"导出列发生变化，目录入口不变"}},"source":"user:current-change-message"}}`. Check approval under the original gates and retain paths and role. Use [registered replan](#preflight-a-replan-patch) for additional files in the same Full responsibility. Split independent work and role changes into separate tasks. |
 | The original instance receives a revision | On Codex and Claude Code, [refresh and deliver the complete pack](dispatch.md#deliver-current-task-pack). After checking the same instance's explicit native acceptance of this revision, the original PM runs `pool task-ack --request-id REQUEST --task-id TASK --agent-id ID --revision N --ack-source SOURCE`. Codex verifies the original PM and private grant automatically. Only Claude Code takes the current delivery credential on private stdin. Use the original's `task_revision` and actual native receipt. The helper applies `ack_revision` through the existing CAS. Antigravity keeps its original delivery and acknowledgement operation. |
 | The same instance submits a result for this revision | Use the task type's existing Writer build verification, result settlement or QA acceptance operation. Include `"revision_result":{"revision":2,"agent_ref":{"host":"codex","agent_id":"actual-bound-id"},"source":"native:result-for-this-revision"}` alongside it in the same task operation. Check original approval, evidence and revision separately. Keep a late result for an older revision as history. |
 | The user withdraws pending work or asks a running instance to stop | `{"withdraw":{"reason":"用户撤回导出改动"}}`. A pending original becomes `WITHDRAWN`. A claimed task enters `STOP_REQUESTED` and retains the relevant resources. The main session uses a supported stop mechanism for the actual instance and preserves existing changes, unique logs and receipts. |
@@ -513,7 +568,17 @@ The patch supports:
 ### Preflight a replan patch
 
 Use the current package's `lib/task_graph_cli.py` helper for the physical project. Preflight applies to
-a patch whose sole operation is `replan`.
+a patch whose sole operation is `replan`. For a registered Full graph on Codex or Claude Code,
+include `--pm-id "$pm_id"` for the original native PM in both preview and update. This route can
+resolve the original SHA during preview. Keep the returned `sha256` as `--expect-sha256` when
+applying the reviewed patch. Other updates still need an explicit original SHA.
+
+To extend one bound Writer's responsibility use `change_writers` keyed by its task ID. Retain
+every existing `owned_paths` entry, include the new files, synchronize `controlled_document_access`
+and reassess `controlled_document_projection`. Check dependencies, gates and conflicting leases.
+After publication, [deliver the complete revision](dispatch.md#deliver-current-task-pack) with
+`task-refresh` and verify `task-ack` on the same instance. Never transfer a running Writer's files
+to another instance through a path edit.
 
 ```bash
 bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \

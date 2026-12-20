@@ -23,7 +23,7 @@ from lib.hosts.factory import packaged_host
 from lib.hosts.handoff import SCRATCH_ROOT_NAME, SCRATCH_SLOT_RE, project_scratch_base, project_scratch_name
 from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import open_file
-from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.model import TaskGraphError, exclusive_paths
 from lib.harness.dispatch.continuation import active
 
 
@@ -535,7 +535,7 @@ def occupancy_footprint(snap: Snapshot, *, settled: bool = False) -> dict:
         "members": {task["id"]: {"paths": task.get("owned_paths", []), "locks": task.get("semantic_locks", [])}
                     for task in snap.tasks},
         "external_paths": sorted(set(snap.source.get("active_paths", ())) -
-                                 {path for task in snap.tasks if active(task) for path in task.get("owned_paths", [])}),
+                                 {path for task in snap.tasks if active(task) for path in exclusive_paths(task)}),
         "external_locks": sorted(set(snap.source.get("active_semantic_locks", ())) -
                                  {lock for task in snap.tasks if active(task) for lock in task.get("semantic_locks", [])}),
         "settled": settled,

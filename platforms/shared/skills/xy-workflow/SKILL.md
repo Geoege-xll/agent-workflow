@@ -21,8 +21,9 @@ bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/sourc
 
 Use `--display concise` to omit duplicate fields and `--request-id` to trace an archived report.
 An empty current PM view says nothing about other sessions. Check [read-only project discovery](references/runtime-records.md#resume-the-current-pm-session) before declaring the project idle.
-For explicit 全部清理 or 安全释放并续办 or 强制解绑 use [project recovery](references/runtime-records.md#project-recovery)
-under the current native PM. Keep unresolved activity protected.
+Route 全部释放 and 全部释放并继续 through [project recovery](references/runtime-records.md#project-recovery)
+as the current native PM. These cover this host and project including the current session.
+Keep 全部清理, 安全释放并续办 and 强制解绑 scoped to their existing recovery actions.
 Use this view as the single current handoff. Keep attempts and batch receipts in Harness.
 Use [`evidence-view`](references/runtime-records.md#request-evidence) for original evidence.
 Keep execution history out of topics and memory, even on pause or rework.

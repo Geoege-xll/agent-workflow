@@ -1,9 +1,11 @@
 """在登记、派发和交付的既有边界检查项目文档，不把当前工作树反推成历史授权。"""
 
 from collections import Counter
+import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 import unicodedata
 
 from lib.documents.knowledge import adapter_layout, execution_lines
@@ -21,6 +23,15 @@ def _accepted_digest(plan):
     return records.digest(pool_storage.json_body([
         plan.topic_id, plan.accepted_version, plan.stage == "removed",
         plan.sections.get(SECTIONS[4]), plan.approval_basis, plan.acceptance_evidence]))
+
+
+def _mount_digest(path, node):
+    # 只固定原始链接文本，绝不跟随或以目标反选可信目录。与普通文件摘要分开，
+    # 防止后续把链接送入常规文件读取器，或仅凭目标相同就认可交付工具。
+    target = os.readlink(bytes(path))
+    if list(identity(path.lstat())) != node:
+        raise TaskGraphError("prototype mount changed during inspection")
+    return records.digest(target)
 
 
 def _inventory(root, *, initial=False, prototype=None):
@@ -66,6 +77,10 @@ def _inventory(root, *, initial=False, prototype=None):
                         pass  # 未选用的历史稿仍按原规则处理。
                     else:
                         item["accepted"] = _accepted_digest(plan)
+        elif initial and prototype is not None and stat.S_ISLNK(info.st_mode):
+            from lib.documents.prototype_file_entry import MOUNT
+            if path == root / prototype / MOUNT:
+                item["target_sha256"] = _mount_digest(path, item["node"])
         elif initial and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             item["sha256"] = records.file_digest(root, name)
             if prototype is not None and path == root / prototype / ".gitignore":
@@ -147,7 +162,7 @@ def check_destination(root, path):
         raise TaskGraphError("task records belong in Harness, not project documents")
 
 
-def register(root, data, original, entry, previous, snap):
+def register(root, data, original, entry, previous, snap, *, mount_review=None):
     """持 PM 登记锁，在索引发布前为新请求固定前像。同路径重新登记不能覆盖仍在用的基线。"""
     check_destination(root, original)
     existing = {member["request"] for member in (previous or {}).get("members", {}).values()}
@@ -162,7 +177,8 @@ def register(root, data, original, entry, previous, snap):
     documents = {}
     for request in requests:
         if request in existing:
-            check(root, data, original, snap.tasks, request, snap.source["standards_contract"], entry=entry)
+            check(root, data, original, snap.tasks, request, snap.source["standards_contract"], entry=entry,
+                  mount_review=mount_review)
             continue
         key = _identity(root, data, original, entry, request)
         workspaces = _workspaces(root, entry, request)
@@ -194,8 +210,26 @@ def _baseline(root, data, original, entry, request):
     return baseline, binding
 
 
-def _prepared_files(workspace, layout, before, current, tasks):
-    """只让当前设计任务真实准备的入口和固定忽略项通过。挂载目标不可自选可信根。"""
+def _unchanged(workspace, name, before, current):
+    prior = before.get(name, {})
+    node = current.get(name, {}).get("node")
+    return prior.get("node") == node or bool(
+        node and prior.get("sha256") and node[2] == prior["node"][2]
+        and records.file_digest(workspace, name) == prior["sha256"])
+
+
+def _renumbered(workspace, old, node, old_ignore, new_ignore):
+    # 工作区已由 _baseline 按卷 UUID 和根 inode 复核。macOS 重启后 st_dev 可能漂移，
+    # 只认同卷、同一链接与同一旁证文件同步换号，含纳秒时间的其余属性均须原样保留。
+    # 这与未改动的历史文件同义，不解析旧目标，也不赋予原型工具或页面任何信任。
+    return (sys.platform == "darwin" and old_ignore and old[0] != node[0]
+            and node[1:] == old[1:] and stat.S_ISLNK(node[2]) and node[3] == 1
+            and old_ignore[0] == old[0] and new_ignore[0] == node[0] == workspace.stat().st_dev
+            and old_ignore[1:] == new_ignore[1:] and stat.S_ISREG(new_ignore[2]) and new_ignore[3] == 1)
+
+
+def _prepared_files(workspace, layout, before, current, tasks, *, protection=None, mount_review=None):
+    """先排除等价替换。只有真实的准备写入需要当前设计授权。"""
     docs = layout["docs"]
     if not docs:
         return set()
@@ -205,21 +239,64 @@ def _prepared_files(workspace, layout, before, current, tasks):
     prototype = Path(docs["standards_root"]) / "prototype"
     ignore = (prototype / ".gitignore").as_posix()
     mount = (prototype / delivery.MOUNT).as_posix()
-    if all(before.get(name, {}).get("node") == current.get(name, {}).get("node") for name in (ignore, mount)):
-        return set()
+    prior = before.get(mount, {})
+    node = current.get(mount, {}).get("node")
+    # 恢复凭证只约束该登记的这个链接。它不改变历史文件、页面授权或历史 QA 判断。
+    if protection and prior and "target_sha256" not in prior:
+        root, binding, request = protection
+        key = resource_ledger.mount_key(binding, workspace)
+        saved = resource_ledger.protected_mount(root, key)
+        if saved:
+            prior = saved
+    same_ignore = _unchanged(workspace, ignore, before, current)
+    if same_ignore and prior.get("node") == node:
+        return {mount, ignore}
     if not {mount, ignore} <= current.keys():
         raise TaskGraphError("prototype delivery requires its managed mount and ignore file")
-    pages = [name for name in current if Path(name).parent == prototype and name.endswith(".html")
-             and _prototype(Path(name), docs, tasks) and delivery.entry_present(snapshot(workspace / name)[0])]
+    target = None
+    if prior and prior["node"] != node:
+        old = prior["node"]
+        if not stat.S_ISLNK(node[2]) or node[3] != 1 or node[2:5] != old[2:5]:
+            raise TaskGraphError("prototype mount type, mode, link count or target changed")
+        target = _mount_digest(workspace / mount, node)
+        if "target_sha256" in prior and target != prior["target_sha256"]:
+            raise TaskGraphError("prototype mount target changed since registration")
+        if same_ignore and _renumbered(workspace, old, node, before.get(ignore, {}).get("node"), current[ignore]["node"]):
+            return {mount, ignore}
+    candidates = [name for name in current if name.endswith(".html") and Path(name).parent == prototype]
+    pages = [name for name in candidates
+             if _prototype(Path(name), docs, tasks) and delivery.entry_present(snapshot(workspace / name)[0])]
+    recover = False
     if not pages:
-        raise TaskGraphError("prototype delivery requires an authorized design page")
-    delivery.require_prepared(workspace, layout["adapter"], pages, data_dir=mount_data_dir())
-    raw, node = snapshot(workspace / ignore)
+        # 无设计授权时，历史页只能复核既有挂载，不能授权新建或改写。
+        # 旧基线未保存目标，只能认同一节点的时间漂移，不能按长度补推旧目标。
+        if not prior or not same_ignore:
+            raise TaskGraphError("new prototype mount or changed .gitignore requires an authorized design page")
+        recover = "target_sha256" not in prior and node[:2] != prior["node"][:2]
+        if recover and (mount_review is None or not protection):
+            raise TaskGraphError("legacy prototype mount baseline lacks target evidence for a replaced link; "
+                                 "original PM may use register --preview-mount")
+        pages = [name for name in candidates if before.get(name, {}).get("sha256")
+                 and _unchanged(workspace, name, before, current) and delivery.entry_present(snapshot(workspace / name)[0])]
+        if not pages:
+            raise TaskGraphError("prototype mount replacement requires an unchanged prepared page from registration")
+    catalog = delivery.require_prepared(workspace, layout["adapter"], pages, data_dir=mount_data_dir())
+    raw, ignore_node = snapshot(workspace / ignore)
     expected = (before[ignore].get("prepared_sha256") if ignore in before
                 else records.digest(delivery.delivery_ignore(None)))
-    if (records.digest(raw) != expected or node[2] & 0o111
-            or ignore in before and node[2] != before[ignore]["node"][2]):
+    if (records.digest(raw) != expected or ignore_node[2] & 0o111
+            or ignore in before and ignore_node[2] != before[ignore]["node"][2]):
         raise TaskGraphError("prototype .gitignore must preserve user content and only ignore the managed entry")
+    if recover:
+        # 新保护只能从核验通过的当前发布开始。不得借同图设计权限确认其它页面的改写。
+        if (any(not _unchanged(workspace, name, before, current)
+                for name in (before.keys() | current.keys()) - {mount} if Path(name).is_relative_to(prototype))
+                or _mount_digest(workspace / mount, node) != target):
+            raise TaskGraphError("restore the registered prototype files before mount recovery")
+        mount_review.append(dict(key=key, baseline=binding, request_id=request, workspace=str(workspace),
+                                 mount=mount, link=dict(node=node, target_sha256=target),
+                                 ignore_node=list(ignore_node), pages=sorted(pages),
+                                 catalog_sha256=records.digest(pool_storage.json_body(catalog))))
     return {mount, ignore}
 
 
@@ -282,7 +359,7 @@ def _changed(workspace, path, prior, docs, tasks, *, standards=None):
     raise TaskGraphError(f"document outside authorized Writer or PM projection paths: {name}")
 
 
-def check(root, data, original, tasks, request, standards, *, entry=None):
+def check(root, data, original, tasks, request, standards, *, entry=None, mount_review=None):
     """复核真实工作区，独立于 Writer 的改动声明和 Git 状态，缺失证据不补采。"""
     if entry is None:
         entry = data["records"][original]
@@ -303,16 +380,11 @@ def check(root, data, original, tasks, request, standards, *, entry=None):
         scoped = [task for task in tasks if task["request_id"] == request and task["id"] in entry["members"]
                   and entry["members"][task["id"]]["root"] == location]
         current = _inventory(workspace)
-        prepared = _prepared_files(workspace, layout, before, current, scoped)
-        for name, item in current.items():
-            if name in prepared:
-                continue
-            prior = before.get(name, {})
-            if prior.get("node") != item["node"]:
-                if (prior.get("sha256") and item["node"][2] == prior["node"][2]
-                        and records.file_digest(workspace, name) == prior["sha256"]):
-                    continue
-                _changed(workspace, Path(name), prior, layout["docs"], scoped, standards=standards)
+        prepared = _prepared_files(workspace, layout, before, current, scoped,
+                                   protection=(root, binding, request), mount_review=mount_review)
+        for name in current:
+            if name not in prepared and not _unchanged(workspace, name, before, current):
+                _changed(workspace, Path(name), before.get(name, {}), layout["docs"], scoped, standards=standards)
         for name in before.keys() - current.keys():
             if _selected_topic(workspace, name, scoped):
                 raise TaskGraphError(f"preserve the accepted topic baseline until QA projection: {name}")

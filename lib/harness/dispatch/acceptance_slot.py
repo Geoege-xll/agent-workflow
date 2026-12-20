@@ -1,6 +1,6 @@
 """原 PM 在本请求系统临时区预留一次性签收槽。只传递证明，不接受路径参数或任务正文。"""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import secrets
@@ -14,6 +14,10 @@ from lib.hosts.handoff import SCRATCH_ROOT_NAME, validated_scratch_slot
 
 ERROR = "original acceptance slot unavailable"
 RESOURCE = "lib/harness/dispatch/acceptance_slot.py"
+
+
+class MissingSlot(TaskGraphError):
+    """仅在首次定位时确认缺失。打开之后节点消失仍是冲突，不能作为缺失降级。"""
 
 
 def supported(source):
@@ -79,10 +83,19 @@ def reserve(root, facts):
 def proof(facts, *, append=None):
     """在已有池锁内回读原槽；写入只允许原实例在验完当前授权后调用，不创建或替换文件。"""
     slot = facts["acceptance_slot"]
+    if (set(slot) != {"nonce", "node", "created"} or not isinstance(slot["node"], list)
+            or len(slot["node"]) != 2 or any(type(n) is not int for n in slot["node"])
+            or type(slot["created"]) is not int):
+        raise TaskGraphError(ERROR)
+    name = _name(slot)
     flags = os.O_RDONLY if append is None else os.O_RDWR | os.O_APPEND
-    with _directory(facts) as parent:
-        name = _name(slot)
-        _check(os.stat(name, dir_fd=parent, follow_symlinks=False), slot)
+    with ExitStack() as stack:
+        try:
+            parent = stack.enter_context(_directory(facts))
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise MissingSlot(ERROR) from exc
+        _check(info, slot)
         fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
             info = os.fstat(fd)

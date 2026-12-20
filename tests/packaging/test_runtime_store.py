@@ -150,6 +150,39 @@ class RuntimeStoreTest(unittest.TestCase):
                 hidden.rename(grant)
                 value = json.loads(grant.read_bytes())
                 complete = value["facts"]["complete"]
+                # 同一宿主的其他项目仍要完整核验。原授权仅缺一次性槽时可切换，不能补签或释放。
+                peer = fixture.workspace / ("peer-" + host)
+                peer.mkdir()
+                (peer / "project.yaml").write_bytes((fixture.project / "project.yaml").read_bytes())
+                with patch.object(fixture, "project", peer):
+                    fixture.register(host, "other", "other")
+                slot = Path(complete["path"]).with_name(".accept-" + value["facts"]["acceptance_slot"]["nonce"])
+                if host == "claude" and os.getuid() != 0:
+                    grant.parent.chmod(0o500)
+                    try:
+                        fixture.writer_call(bound, bound["delivery_credential"], "task-read")
+                    finally:
+                        grant.parent.chmod(0o700)
+                    self.assertEqual(64, slot.stat().st_size)
+                self.assertEqual(0, call("preflight", route.first, ok=True)["missing_acceptance_slots"])
+                slot.write_bytes(b"0" * 64)
+                call("preflight", route.first)  # 现存错误证明仍然拒绝，不能当作已丢失。
+                if host == "codex":
+                    scratch = slot.parents[2]
+                    self.assertEqual(fixture.workspace, scratch.parent)
+                    scratch.rename(scratch.with_suffix(".absent"))
+                else:
+                    slot.unlink()
+                before = grant.read_bytes(), marker.read_bytes()
+                stats = call("preflight", route.first, ok=True)
+                self.assertEqual((2, 1, 1, 1, 1), tuple(stats[k] for k in (
+                    "registrations", "fixed_entry_claims", "occupied_executions", "leases", "missing_acceptance_slots")))
+                view = fixture.pool(host, "resume-view", "--request-id", host)
+                row, = view["in_flight"]
+                self.assertTrue(row["active"])
+                self.assertEqual("unavailable", row["delivery_status"])
+                self.assertEqual(before, (grant.read_bytes(), marker.read_bytes()))
+                self.assertFalse(slot.exists())
                 # scratch 标识含宿主前缀，沿用绑定包的读取器核验原定位与储存槽的关系。
                 path = fixture.stored_record(host, complete["path"])
                 self.assertTrue(path.is_relative_to(state))
@@ -164,6 +197,7 @@ class RuntimeStoreTest(unittest.TestCase):
                 if host == "claude":
                     self.check_formal_pack(call, pointer, marker)
                 call("rollback", ok=True)
+                self.assertEqual(before, (grant.read_bytes(), marker.read_bytes()))
 
     def check_formal_pack(self, call, pointer, marker):
         unchanged = pointer.read_bytes()

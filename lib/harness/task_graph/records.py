@@ -31,7 +31,7 @@ from lib.harness.task_graph.writer_prerequisites import recheck_visual_publicati
 
 from lib.harness.dispatch.continuation import active as _running, check_binding
 from lib.runtime.safe_text import read_file
-from lib.harness.task_graph.model import TaskGraphError, SATISFIED_DEPENDENCY_STATES
+from lib.harness.task_graph.model import TaskGraphError, SATISFIED_DEPENDENCY_STATES, exclusive_paths
 from lib.runtime.task_sources import PLUGIN_ENV, project_root, read_builtin_source, validate_task_source
 from lib.documents.standard_paths import builtin_source_path
 
@@ -556,15 +556,32 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
     return result
 
 
-def _update_active_locks(payload: dict, result: dict) -> None:
-    # 仅重建已知运行任务拥有的锁，含显式 QA 节点；保留外部锁，不推算宿主容量。
-    for key, field in (("active_paths", "owned_paths"), ("active_semantic_locks", "semantic_locks")):
-        previous = {value for task in payload["tasks"] if _running(task) for value in task[field]}
-        current = {value for task in result["tasks"] if _running(task) for value in task[field]}
-        result[key] = sorted((set(payload.get(key, [])) - previous) | current)
+def _update_active_locks(payload: dict, result: dict, root=None, original_path=None) -> None:
+    """只移除旧任务实际持有的锁。只读范围不吞掉同名外部锁，旧版租约按原领取保留。"""
+    from lib.harness.dispatch import resource_ledger
+
+    previous = [task for task in payload["tasks"] if _running(task)]
+    current = [task for task in result["tasks"] if _running(task)]
+    old_paths = set(payload.get("active_paths", []))
+    legacy = {}
+    if (root and original_path and any(task["task_type"] != "writer" and old_paths.intersection(task["owned_paths"])
+                                      for task in previous) and resource_ledger.available(root)):
+        with resource_ledger.connect(root) as conn:
+            for task in previous:
+                if task["task_type"] != "writer":
+                    legacy[task["id"]] = resource_ledger.leased_paths(conn, original_path, task)
+
+    def paths(tasks):
+        return {name for task in tasks for name in legacy.get(task["id"], exclusive_paths(task))}
+
+    old_locks = set(payload.get("active_semantic_locks", []))
+    result["active_paths"] = sorted((old_paths - paths(previous)) | paths(current))
+    result["active_semantic_locks"] = sorted(
+        (old_locks - {lock for task in previous for lock in task["semantic_locks"]})
+        | {lock for task in current for lock in task["semantic_locks"]})
 
 
-def preview_replan(payload, patch, root, validate, *, record_sha, original_path):
+def preview_replan(payload, patch, root, validate, *, record_sha, original_path, check_replan=None):
     """预检通过才返回可提交补丁；复用 update 的整图校验，完全不进入发布路径。"""
     if not isinstance(patch, dict) or set(patch) != {"replan"} or "task" in payload:
         raise TaskGraphError("update --dry-run requires an exclusive replan on the authoritative Full graph")
@@ -576,7 +593,8 @@ def preview_replan(payload, patch, root, validate, *, record_sha, original_path)
         return report
     normalized = {"replan": prepared}
     try:
-        update(payload, normalized, root, validate, record_sha=record_sha, original_path=original_path)
+        update(payload, normalized, root, validate, record_sha=record_sha, original_path=original_path,
+               check_replan=check_replan)
     except TaskGraphError as exc:
         diagnostics.append({"field": "replan", "status": "error", "message": str(exc)})
         return report
@@ -585,7 +603,7 @@ def preview_replan(payload, patch, root, validate, *, record_sha, original_path)
 
 def update(payload: dict[str, Any], patch: Any, root: Path | None,
            validate: Callable[[str, dict[str, Any]], dict[str, Any]], *,
-           record_sha: str | None = None, original_path: Path | None = None, native_predecessor=None) -> dict[str, Any]:
+           record_sha: str | None = None, original_path: Path | None = None, native_predecessor=None, check_replan=None) -> dict[str, Any]:
     """只记录 PM 明示的任务修订或对当前方案的用户批准，不推导依赖、角色与 QA 策略。"""
     patch = _object(patch, "update patch")
     changes = patch.get("tasks", {})
@@ -617,7 +635,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         task.update(recover_historical_fail(payload, task, proof, bodies, root=root, record_path=original_path,
                                             record_sha=record_sha, builtin_catalog=catalog))
         task["qa_review_revision"] += 1
-        _update_active_locks(payload, result)
+        _update_active_locks(payload, result, root, original_path)
         _execute("validate", result, root=root, builtin_catalog=catalog)
         return result
     if "supplement_qa_standards" in patch:
@@ -635,7 +653,7 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         if set(patch) != {"replan"}:
             raise TaskGraphError("replan must be a separate original-graph update")
         from lib.harness.feedback.replan import correct_plan
-        correct_plan(result, patch["replan"])
+        correct_plan(result, patch["replan"], registered=check_replan is not None)
     if choice_ops:
         if len(patch) != 1:
             raise TaskGraphError("solution approval or revocation must be a separate update of the current decision")
@@ -1011,12 +1029,13 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 and not _running(task)):
             task_intent.check_delivery(result, task)
             require_writer(result, task, root)
-    _update_active_locks(payload, result)
+    _update_active_locks(payload, result, root, original_path)
     # 新执行和运行中换锁都重用既有就绪规则；外部锁从原图扣除旧自有锁，不能被
     # 新增的 claim 吞掉。每次排除当前待查任务，仍保留其他运行中任务的真实锁。
-    checking = [key for key in changes if indexed[key]["state"] != "STOP_REQUESTED" and _running(indexed[key]) and (
-        old[key]["state"] != indexed[key]["state"] or any(old[key][field] != indexed[key][field]
-                                            for field in ("owned_paths", "semantic_locks")))]
+    replanned = patch.get("replan", {}).get("change_writers", {})
+    checking = [key for key in (*changes, *replanned) if indexed[key]["state"] != "STOP_REQUESTED"
+                and _running(indexed[key]) and (key in replanned or old[key]["state"] != indexed[key]["state"]
+                or any(old[key][field] != indexed[key][field] for field in ("owned_paths", "semantic_locks")))]
     for task_id in checking:
         candidate = copy.deepcopy(result)
         for task in candidate["tasks"]:
@@ -1033,15 +1052,14 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                             raise TaskGraphError("QA running-state update is blocked by the existing request QA barrier")
                     from lib.harness.qa.foundation import project_qa_read_only
                     project_qa_read_only(task, candidate)
-        for key, field in (("active_paths", "owned_paths"), ("active_semantic_locks", "semantic_locks")):
-            candidate[key] = sorted((set(payload.get(key, [])) - {
-                value for task in payload["tasks"] if _running(task) for value in task[field]
-            }) | {value for task in candidate["tasks"] if _running(task) for value in task[field]})
+        _update_active_locks(payload, candidate, root, original_path)
         candidate["capacity"] = len(candidate["tasks"])
         if task_id not in validate("ready", candidate)["ready"]:
             raise TaskGraphError("RUNNING update is blocked by existing dependencies, gates or locks")
     if "replan" in patch:
-        from lib.harness.feedback.replan import preserve_unbound_handoffs
+        from lib.harness.feedback.replan import check_resources, preserve_unbound_handoffs
+        if root:
+            check_resources(root, result, old, original_path)
         preserve_unbound_handoffs(payload, result, root=root, record_path=original_path)
     # 普通更新、重排和池内首绑均不得改写正在执行的 PM 范围，或自行注入例外。
     # 专用入口持原 PM 池锁与准入锁，在发布前独立复核授权和原件 CAS。
@@ -1061,6 +1079,8 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                for k in ("input_contracts", "output_contracts", "owned_paths", "controlled_document_projection")):
             from lib.harness.dispatch.document_projection import assess
             assess(task, changes[task_id].get("set", {}))
+    if check_replan is not None:
+        check_replan(result, replanned)
     return result
 
 

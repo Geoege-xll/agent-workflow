@@ -193,6 +193,22 @@ class AdmissionTest(unittest.TestCase):
         self.assertIn("semantic_lock_conflict", result["waiting"][0]["reasons"])
         self.assertIn("writer_capacity", result["waiting"][0]["reasons"])
 
+    def test_reader_scope_does_not_take_writer_paths_or_waive_explicit_locks(self):
+        writer = self.add_record("writer")
+        reader = self.add_record("reader", task_type="read_only")
+        evidence = self.add_record("evidence", task_type="evidence")
+        self.modify(reader, lambda row: row["tasks"][0].update(owned_paths=["src/one"]))
+        self.modify(evidence, lambda row: row["tasks"][0].update(owned_paths=["src/one"], semantic_locks=["api"]))
+        claim = cli.admission("claim", self.manifest, self.key(writer))
+        self.assertEqual("claimed", claim["status"])
+        self.refresh(writer)
+        result = cli.admission("view", self.manifest)
+        self.assertIn(self.key(reader), result["candidates"])
+        waiting = next(row for row in result["waiting"] if row["record"] == str(evidence))
+        self.assertEqual(["semantic_lock_conflict"], waiting["reasons"])
+        cli.admission("claim", self.manifest, self.key(reader))
+        self.assertEqual([], json.loads(reader.read_bytes())["active_paths"])
+
     def test_explicit_claim_uses_real_occupancy_instead_of_neighbor_suggestions(self):
         for index in range(5):
             task = self.add_record(f"active-{index}", state="RUNNING", owned=f"src/{index}", lock=f"lock-{index}")
@@ -569,7 +585,7 @@ class AdmissionTest(unittest.TestCase):
 
     def test_all_record_sha_rechecked_under_lock_and_failed_publish_keeps_claim(self):
         a = self.add_record("a")
-        b = self.add_record("b", owned="src/two", lock="other")
+        self.add_record("b", owned="src/two", lock="other")
         query = cli._query
         def drift_after_ready(payload, root, command):
             result = query(payload, root, command)

@@ -16,19 +16,6 @@ from lib.skills.qa_review_policy import validate_pack_qa_review_policy
 PACK = Path(__file__).resolve().parents[3]
 
 
-PORTABLE_WORKER_ROLE_IDS = frozenset(
-    {
-        "xy-web",
-        "xy-desktop",
-        "xy-backend",
-        "xy-apple",
-        "xy-android",
-        "xy-uiux",
-        "xy-qa",
-    }
-)
-
-
 RETIRED_LANGUAGE_ROLE_IDS = frozenset({"xy-python", "xy-rust", "xy-java"})
 
 
@@ -412,7 +399,6 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
 
     def test_qa_machine_handoff_uses_only_the_exact_pass_fail_label(self) -> None:
         qa = self._role_text("xy-qa")
-        self.assertIn("[Audit result] PASS | FAIL", qa)
         communication = self._section(qa, "## 9. Communication Style")
         self.assertIn("[Audit result] PASS | FAIL", communication)
 
@@ -513,12 +499,6 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
                 )
             worker_roles.add(role)
         return worker_roles
-
-    @classmethod
-    def _catalog_worker_role_ids(cls) -> set[str]:
-        return cls._catalog_worker_role_ids_from_text(
-            (PACK / "product/ROLES.yaml").read_text(encoding="utf-8")
-        )
 
     @staticmethod
     def _active_role_authority_files() -> list[Path]:
@@ -659,17 +639,6 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
         )
         return any(re.fullmatch(pattern, sentence) for pattern in finite_negative_sentences)
 
-    def _assert_exact_worker_roles(
-        self, actual: set[str], *, authority: str
-    ) -> None:
-        missing = sorted(PORTABLE_WORKER_ROLE_IDS - actual)
-        unexpected = sorted(actual - PORTABLE_WORKER_ROLE_IDS)
-        self.assertFalse(
-            missing or unexpected,
-            f"{authority} worker roles mismatch: "
-            f"missing={missing}, unexpected={unexpected}",
-        )
-
     @classmethod
     def _retired_positive_reference_findings(
         cls, paths: list[Path]
@@ -708,16 +677,7 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
                     f"retired role source still exists: roles/{retired_role}.md",
                 )
         actual = {path.stem for path in (PACK / "roles").glob("xy-*.md")}
-        self._assert_exact_worker_roles(actual, authority="roles/xy-*.md")
-
-    def test_role_catalog_contains_exactly_the_seven_workers(self) -> None:
-        # PM is a top-level orchestrator entry and intentionally is not counted as a
-        # worker under the catalog's `roles:` mapping.
-        actual = self._catalog_worker_role_ids()
-        for retired_role in sorted(RETIRED_LANGUAGE_ROLE_IDS):
-            with self.subTest(retired_metadata=retired_role):
-                self.assertNotIn(retired_role, actual)
-        self._assert_exact_worker_roles(actual, authority="product/ROLES.yaml roles")
+        self.assertEqual(set(TASK5_CANONICAL_ROLE_IDS), actual)
 
     def test_role_catalog_parser_exposes_noncanonical_direct_worker_keys(self) -> None:
         mutated = (

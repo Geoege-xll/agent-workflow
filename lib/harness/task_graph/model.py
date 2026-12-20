@@ -47,6 +47,13 @@ class Task:
     qa_batch_writers: tuple[str, ...] = ()
 
 
+def exclusive_paths(task):
+    """读者的范围只供交接和验收，不授予写权限；显式语义锁仍由调度器仲裁。"""
+    if isinstance(task, Task):
+        return task.owned_paths if task.task_type == "writer" else ()
+    return task.get("owned_paths", []) if task["task_type"] == "writer" else []
+
+
 def delivery_complete(task_type: str, state: str) -> bool:
     """交付完成按任务类型判断，不能让只读结果冒充构建或独立 QA。
 
@@ -166,6 +173,11 @@ def _transitive_dependencies(indexed: dict[str, Task], task_id: str) -> set[str]
 def validate_graph(tasks: Iterable[Task]) -> None:
     """校验 ID、双向边、循环、Gate、路径重叠和语义锁冲突。"""
 
+    validated_index(tasks)
+
+
+def validated_index(tasks: Iterable[Task]) -> dict[str, Task]:
+    """单次查询只核对一遍完整图，返回该快照的任务索引给后续只读计算。"""
     indexed = _tasks_by_id(tasks)
     expected_blocks: dict[str, set[str]] = {task_id: set() for task_id in indexed}
     for task in indexed.values():
@@ -212,10 +224,10 @@ def validate_graph(tasks: Iterable[Task]) -> None:
     previous_paths: dict[str, dict[str, tuple[str, ...]]] = {}
     for task_id in ordered_ids:
         task = indexed[task_id]
-        if not task.owned_paths and not task.semantic_locks:
+        if not exclusive_paths(task) and not task.semantic_locks:
             continue
         paths = {raw: _normalized_path_parts(raw, label=f"task {task.id} owned_paths")
-                 for raw in task.owned_paths}
+                 for raw in exclusive_paths(task)}
         ancestors = _transitive_dependencies(indexed, task_id) if previous_paths else set()
         for previous_id, earlier_paths in previous_paths.items():
             if previous_id in ancestors:
@@ -234,6 +246,7 @@ def validate_graph(tasks: Iterable[Task]) -> None:
                     f"{previous_id}, {task_id}: {', '.join(shared_locks)}"
                 )
         previous_paths[task_id] = paths
+    return indexed
 
 
 def ready_tasks(
@@ -248,8 +261,11 @@ def ready_tasks(
 
     if capacity < 0:
         raise TaskGraphError("capacity must be >= 0")
-    indexed = _tasks_by_id(tasks)
-    validate_graph(indexed.values())
+    indexed = validated_index(tasks)
+    return _ready(indexed, approved_gates, active_paths, active_semantic_locks, capacity)
+
+
+def _ready(indexed, approved_gates, active_paths, active_semantic_locks, capacity):
     active_path_parts = [
         _normalized_path_parts(path, label="active_paths") for path in active_paths
     ]
@@ -283,7 +299,7 @@ def ready_tasks(
             continue
         owned_parts = [
             _normalized_path_parts(path, label=f"task {task.id} owned_paths")
-            for path in task.owned_paths
+            for path in exclusive_paths(task)
         ]
         if any(
             _paths_overlap(candidate, active)
@@ -345,8 +361,11 @@ def downstream_tasks(tasks: Iterable[Task], task_id: str) -> list[str]:
 def request_closure(tasks: Iterable[Task], request_id: str) -> set[str]:
     """返回请求任务及其跨请求共享的全部传递依赖。"""
 
-    indexed = _tasks_by_id(tasks)
-    validate_graph(indexed.values())
+    indexed = validated_index(tasks)
+    return _request_closure(indexed, request_id)
+
+
+def _request_closure(indexed, request_id):
     closure = {task.id for task in indexed.values() if task.request_id == request_id}
     pending = list(sorted(closure))
     while pending:
@@ -366,9 +385,11 @@ def qa_ready(tasks: Iterable[Task], request_id: str, *, writer_ids: set[str] | N
     最终检查点不传子集，继续等待请求闭包所有 Writer BUILD_VERIFIED。
     """
 
-    indexed = _tasks_by_id(tasks)
-    validate_graph(indexed.values())
-    closure = request_closure(indexed.values(), request_id)
+    indexed = validated_index(tasks)
+    return _qa_ready(indexed, request_id, _request_closure(indexed, request_id), writer_ids)
+
+
+def _qa_ready(indexed, request_id, closure, writer_ids=None):
     if writer_ids is not None:
         if not writer_ids or not writer_ids <= closure or any(indexed[key].task_type != "writer" for key in writer_ids):
             raise TaskGraphError("QA checkpoint writer IDs must be non-empty writers in the request closure")
@@ -397,6 +418,7 @@ __all__ = [
     "Task",
     "TaskGraphError",
     "delivery_complete",
+    "exclusive_paths",
     "downstream_tasks",
     "effective_dispatch_capacity",
     "qa_ready",

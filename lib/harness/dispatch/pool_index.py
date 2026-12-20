@@ -214,10 +214,26 @@ def upgrade_index(root, key, paths):
 
 def _required_index(file: Path, scope: dict, *, unregistered=None) -> dict:
     body = read_private_bytes(file)
-    if body is None:
-        raise MissingPoolIndex(f"missing task pool index in existing PM slot; restore {file}")
     from lib.harness.dispatch import resource_ledger
-    data = _decode_index(body, scope)
+    try:
+        if body is None:
+            raise MissingPoolIndex(f"missing task pool index in existing PM slot; restore {file}")
+        data = _decode_index(body, scope)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        # 仅在全部原件已退出且坏索引恰为授权隔离时保存的字节时，才能继续使用本槽。
+        # 隔离后索引再发生破坏、仍有登记或未提交操作，都不能推断为空。
+        with resource_ledger.connect(Path(scope["project"])) as conn:
+            if (conn.execute("SELECT 1 FROM registrations WHERE owner=? AND disposition='registered'",
+                             (scope["pm"],)).fetchone() or conn.execute("SELECT 1 FROM pending").fetchone()):
+                raise
+            sha = records.digest(body) if body is not None else None
+            latest = conn.execute("SELECT path FROM events WHERE action='isolate' AND owner=? ORDER BY seq DESC",
+                                  (scope["pm"],)).fetchone()
+            detail = latest and resource_ledger.isolated(conn, latest["path"])
+            if (not detail or detail["index_sha"] != sha or body is not None
+                    and read_private_bytes(file.with_name("recovery-index-" + sha + ".json")) != body):
+                raise
+            data = {**scope, "records": {}}
     resource_ledger.assignments(Path(scope["project"]), data, unregistered=unregistered)
     return data
 

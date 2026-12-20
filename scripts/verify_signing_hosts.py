@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from scripts.verify_history_stop import (
     BASE_URL, MODEL, digest, native_session_day, require, save, server, unpack, verify_tree,
 )
 from lib.harness.dispatch import codex_v1, host_events
+from lib.hosts.handoff import SCRATCH_ROOT_NAME, validated_scratch_slot
 from tests.harness.hosts.claude_stream import _events, _send, _update_tasks
 from tests.harness.integration.test_conversation_scope import lifecycle_original
 from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -82,6 +84,9 @@ def pool(work, host, owner, action, agent=None):
     elif action == "read":
         require(not codex, "Codex requires unmodified delivery_command")
         args = ["task-read", *ids, "--agent-id", agent]
+    elif action == "recover":
+        require(codex and owner == os.environ.get("CODEX_THREAD_ID"), "original PM required")
+        args = ["recover"]
     else:
         require(action in ("before", "after", "repeat"), "unknown action")
         args = ["resume-view", *ids[:2]]
@@ -131,7 +136,39 @@ def grant_state(work, host):
     # 仅记录本次合成池授权的摘要和节点。既不读取其它项目，也不发布私有原件内容。
     path, = (data_dir(work, host) / "task-pools").rglob("task-delivery-*.json")
     require(path.resolve() == path and path.stat().st_nlink == 1, "ambiguous private grant")
-    return {"digest": digest(path), "inode": path.stat().st_ino, "modified": path.stat().st_mtime_ns}
+    grant = load(path)
+    return {"digest": digest(path), "inode": path.stat().st_ino, "modified": path.stat().st_mtime_ns,
+            "commitment": grant["commitment"], "durable": bool(grant["accepted"]) and "pending_acceptance" not in grant}
+
+
+def restart(work, host, owner):
+    """真实签收后清除本合成请求的临时材料，换进程只读复核。绝不删除系统临时根。"""
+    project = work / "project"
+    before = load(work / "issued.json")
+    if observed(project, "after") == "read":
+        current = grant_state(work, host)
+        if host == "codex":
+            # 此驱动未启用 Codex Hook，原 PM 只通过现有写入口归档。只读查询不能消费临时证明。
+            require(current == before, "Codex sandbox unexpectedly wrote private state")
+            result = pool(work, host, owner, "recover")
+            require(result.get("acceptance") == {"archived": 1, "deferred": 0}, "PM archive missing")
+        durable = grant_state(work, host)
+        require(not before["durable"] and durable["durable"] and durable["commitment"] == before["commitment"],
+                "original acceptance was not archived")
+        request = load(project / "scope.json")["request_id"]
+        key = hashlib.sha256(str(project).encode()).hexdigest()[:12]
+        tmp = Path(os.environ["TMPDIR"]).resolve(strict=True)
+        slot = tmp / SCRATCH_ROOT_NAME / f"{host}-project-{key}" / validated_scratch_slot(request)
+        require(slot.resolve(strict=True) == slot and slot.is_dir() and slot.stat().st_uid == os.getuid()
+                and not slot.stat().st_mode & 0o077 and shutil.rmtree.avoids_symlink_attacks,
+                "unverified synthetic scratch")
+        grant, = (data_dir(work, host) / "task-pools").rglob("task-delivery-*.json")
+        require(Path(load(grant)["facts"]["complete"]["path"]).parent == slot, "different scratch")
+        shutil.rmtree(slot)
+        require(not slot.exists(), "scratch not cleared")
+        save(project / "restart.json", {"archived": "PM recover" if host == "codex" else "Claude hook",
+                                        "request_scratch_removed": True, "grant": durable})
+    pool(work, host, owner, "repeat")
 
 
 def codex_pm(action):
@@ -142,7 +179,7 @@ def codex_pm(action):
     if action == "bind":
         pool(project.parent, "codex", owner, "before")
     if action == "after":
-        pool(project.parent, "codex", owner, "repeat")
+        restart(project.parent, "codex", owner)
     print("OK")
 
 
@@ -411,8 +448,8 @@ def claude_run(work, env, role, system_temp, no_sign_approval, host_sandbox):
         finally:
             if proc.poll() is None:
                 proc.kill()
-        for phase in ("after", "repeat"):
-            pool(work, "claude", owner, phase)
+        pool(work, "claude", owner, "after")
+        restart(work, "claude", owner)
         evidence = claude_evidence(path, owner, agent, denials)
         evidence["explicit_bash_commands"] = allowed
         evidence["sandbox"] = settings["sandbox"]
@@ -425,7 +462,12 @@ def check(work, evidence, expect_denied, no_sign_approval=False):
     agent = load(project / "bind.json")["agent_ref"]
     final = grant_state(work, agent["host"])
     save(work / "result.json", {**evidence, "views": statuses, "agent": agent, "grant": final})
-    require(load(work / "issued.json") == final, "private grant rewritten during signing or readback")
+    if evidence["signed"]:
+        restart_record = load(project / "restart.json")
+        require(restart_record["grant"] == final, "private grant changed after restart")
+        save(work / "restart.json", restart_record)
+    else:
+        require(load(work / "issued.json") == final, "private grant changed on denial")
     require(evidence["attempts"] == 1 and not evidence["escalations"], "extra signing or escalation")
     if no_sign_approval and evidence["command_refused"]:
         require(statuses == ["issued"] * 3 and evidence["child_denials"] == 1 and not evidence["signed"]

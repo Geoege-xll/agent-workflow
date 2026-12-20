@@ -1,6 +1,7 @@
 """按原领取和当前绑定交付一次完整任务包，供原验收流程复核同一份字节。"""
 
 from contextlib import contextmanager
+import errno
 import hmac
 import json
 import os
@@ -137,6 +138,14 @@ def _commitment(proof, facts):
     return records.digest(_encoded([dispatch._sha(proof), facts]))
 
 
+class MissingAcceptance(TaskGraphError):
+    """原签发仍在，但签收结果未知。仅升级预检可以继续核查其余证据。"""
+
+    def __init__(self, grant):
+        super().__init__("original acceptance slot missing; preserve occupancy and original delivery")
+        self.grant = grant
+
+
 def _read(index, ref, credential=None, *, first=False, historical_claim=None):
     path = _file(index, ref, historical_claim=historical_claim)
     raw = task_pool._private_body(path)
@@ -173,20 +182,23 @@ def _read(index, ref, credential=None, *, first=False, historical_claim=None):
     elif first or (ref["host"] == "codex" and
                    (grant["facts"]["thread"] is not None or grant["facts"]["identity"]["source"]["source_sha256"])):
         raise TaskGraphError(DENIED)
-    if pending:
-        proof = acceptance_slot.proof(grant["facts"])
-        if proof is not None:
-            # 临时文件只能提供与原签发承诺匹配的单次证明。消费者看见同一份 read 回执；
-            # 只读查询与恢复绝不写回私有池，也不会因临时文件丢失还原 issued。
-            if not hmac.compare_digest(_commitment(proof, grant["facts"]), digest):
-                raise TaskGraphError(DENIED)
-            grant = _accepted(grant, proof, credential)
     proofs = [] if grant["accepted"] is None else [grant["accepted"]]
     if credential is not None:
         proofs.append(_proof(credential, grant["facts"]))
     for proof in proofs:
         if not hmac.compare_digest(_commitment(proof, grant["facts"]), digest):
             raise TaskGraphError(DENIED)
+    if pending:
+        # 必须先验私有首签和可用的凭据承诺。预检只隔离确证缺失的槽；
+        # 现存槽的替换、签名错误、读写冲突及其他异常仍阻断切换。
+        try:
+            proof = acceptance_slot.proof(grant["facts"])
+        except acceptance_slot.MissingSlot as exc:
+            raise MissingAcceptance(grant) from exc
+        if proof is not None:
+            if not hmac.compare_digest(_commitment(proof, grant["facts"]), digest):
+                raise TaskGraphError(DENIED)
+            grant = _accepted(grant, proof, credential)
     return grant
 
 
@@ -692,34 +704,72 @@ def archive_acceptance(index, ref, grant):
     acceptance_slot.discard(grant["facts"])
 
 
+def archive_pending(root, pm_id, index, data, tasks, installed):
+    """原 PM 的 Stop 或恢复写入口持排他锁调用。仅保全已签收证明，不推断任何终态。"""
+    archived = deferred = 0
+    for task in tasks:
+        ref = task.get("agent_ref")
+        if (not ref or task.get("native_creation_host") != installed or task.get("agent_retired")
+                or task.get("withdrawal") or task["state"] not in ("RUNNING", "QA")):
+            continue
+        try:
+            path = _file(index, ref)
+            raw = task_pool._private_body(path)
+            if not raw or not records.decode(raw).get("pending_acceptance"):
+                continue
+            grant = _read(index, ref)
+            if not grant["accepted"]:
+                continue
+            # 当前授权必须能经原签发、绑定、门禁、修订和持久双原包完整复核。
+            # Claude 不保存明文凭据，验已签证明的承诺后仍须保留原始防重放标记。
+            target = grant["facts"]["identity"]["target"]
+            if (target["task_id"], target["request_id"]) != (task["id"], task["request_id"]):
+                raise TaskGraphError(DENIED)
+            if installed == "claude":
+                marker = records.decode(task_pool._private_body(path.with_suffix(".issued")))
+                if marker != {"schema_version": 1} or type(marker["schema_version"]) is not int:
+                    raise TaskGraphError(DENIED)
+            _verified(root, pm_id, index, data, target, ref, installed, grant)
+            archive_acceptance(index, ref, grant)
+            archived += 1
+        except (*ERRORS, AttributeError, RuntimeError):
+            # 逐任务隔离。既不重新签发，也不让单个历史异常掩盖其他结果和 QA 提示。
+            deferred += 1
+    return {"archived": archived, "deferred": deferred}
+
+
 def _commit_acceptance(index, ref, grant, credential):
     """持锁只写一次。以完整私有回执区分未提交、已提交及无法确认三种结果。"""
     path = _file(index, ref)
     key = managed_delivery.issuer(path.with_suffix(".issued"), grant) if "authorization" in grant else credential
     accepted = _accepted(grant, _proof(key, grant["facts"]), key)
-    if "acceptance_slot" in grant["facts"]:
-        try:
-            acceptance_slot.proof(grant["facts"], append=accepted["accepted"])
-        except ERRORS:
-            if _read(index, ref, credential) == grant:
-                raise DeliveryError("acceptance_not_committed") from None
-            raise DeliveryError("acceptance_unknown") from None
-        if _read(index, ref, credential) != accepted:
-            raise DeliveryError("acceptance_unknown")
-        return
-    # 旧来源沿用原有原子替换协议。
+    # 优先直接发布既有格式的完整私有回执。只在明确拒写且回读仍为同一未读授权时，
+    # 使用原 PM 预留的沙箱槽。其他写入错误不能触发第二条提交路径。
     try:
         task_pool._save(path, accepted)
-    except ERRORS:
+    except ERRORS as exc:
         # replace 后同步失败也可能已经提交。必须复核整份授权并补同步，不能覆盖不同回执。
         observed = _read(index, ref, credential)
         if observed == grant:
-            raise DeliveryError("acceptance_not_committed") from None
+            if ("acceptance_slot" not in grant["facts"] or
+                    not (isinstance(exc, PermissionError) or isinstance(exc, OSError) and exc.errno == errno.EROFS)):
+                raise DeliveryError("acceptance_not_committed") from None
+            try:
+                acceptance_slot.proof(grant["facts"], append=accepted["accepted"])
+            except ERRORS:
+                if _read(index, ref, credential) == grant:
+                    raise DeliveryError("acceptance_not_committed") from None
+                raise DeliveryError("acceptance_unknown") from None
+            if _read(index, ref, credential) != accepted:
+                raise DeliveryError("acceptance_unknown")
+            return
         if observed != accepted:
             raise DeliveryError("acceptance_unknown") from None
         pool_storage.sync_directory(path.parent)
     if _read(index, ref, credential) != accepted:
         raise DeliveryError("acceptance_unknown")
+    if "acceptance_slot" in grant["facts"]:
+        acceptance_slot.discard(grant["facts"])
 
 
 @contextmanager

@@ -194,7 +194,7 @@ class AcceptanceSnapshotTest(unittest.TestCase):
                 return task_pool.qa_reminder(Path.cwd(), host + ":pm", codex_stop=event)
 
             for reason in ("originals_changed", "registration_changed", "unreadable_pool_index",
-                           "unreadable_original", "request_scope_unknown"):
+                           "unreadable_original", "request_scope_unknown", "reminder_state_unavailable"):
                 partial = {"qa_checkpoints": [], "blockers": [{"reason": reason}]}
                 work = {"qa_checkpoints": [pending], "blockers": []}
                 with self.subTest(host=host, reason=reason):
@@ -209,9 +209,8 @@ class AcceptanceSnapshotTest(unittest.TestCase):
                             stop()
                         self.assertEqual(2, read.call_count)
                     with patch.object(task_pool, method, return_value=mixed):
-                        result = stop()
-                        self.assertIn("resume-view", result)
-                        self.assertNotIn("--request-id", result)
+                        with self.assertRaisesRegex(OSError, "QA scope"):
+                            stop()
             with patch.object(task_pool, method, return_value=empty) as read:
                 self.assertEqual("", stop())
                 self.assertEqual(1, read.call_count)

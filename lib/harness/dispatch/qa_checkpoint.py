@@ -182,6 +182,13 @@ def needs_reminder(checkpoint: dict) -> bool:
     """只提醒已有实施进展且尚待核验的 Full 任务，不因单纯声明、暂停或撤回续行。"""
     if checkpoint["phase"] in {"qa_passed", "qa_unavailable", "stopping", "unresolved"}:
         return False
+    if checkpoint["phase"] in {"writers_pending", "reviewer_required"} and not checkpoint.get("batch_candidates"):
+        # 两端均保留暂停、撤回的占用。仍有其他可推进的 Writer 或批次时不能一并静默。
+        writers = checkpoint["writers"]
+        if any(item["state"] in {"BLOCKED", "STOP_REQUESTED", "WITHDRAWN"} for item in writers) and all(
+                item["phase"] == "build_verified" or item["state"] in {"BLOCKED", "STOP_REQUESTED", "WITHDRAWN"}
+                for item in writers):
+            return False
     return (checkpoint["state"] in {"QA", "RUNNING", "FAILED", "QA_PASSED"}
             or any(writer["state"] in {"RUNNING", "BUILD_VERIFIED", "QA_SCOPE_READY", "QA"}
                    for writer in checkpoint["writers"]))
@@ -233,10 +240,6 @@ def claude_pending(checkpoint):
 
 def codex_pending(checkpoint):
     """保留未验收占用，只有暂停或撤回的前置任务未完成时不要求 PM 续行。"""
-    if checkpoint["phase"] == "writers_pending" and not checkpoint.get("batch_candidates") and all(
-            item["phase"] == "build_verified" or item["state"] in {"BLOCKED", "STOP_REQUESTED", "WITHDRAWN"}
-            for item in checkpoint["writers"]):
-        return False
     return needs_reminder(checkpoint) and not checkpoint.get("blocker_reported")
 
 
@@ -264,7 +267,7 @@ def _report_lines(checkpoint, entries, number):
     return f"{zh}，{reason}", f"{en} — {detail}"
 
 
-def _report_state(scope, snapshots, checkpoint, executions):
+def _report_state(root, scope, snapshots, checkpoint, executions):
     """复用当前阶段选出的审核人和 Writer，按各自原件核对实际采用的批准与来源。"""
     selected = {(row["record"], row["task_id"]) for row in [checkpoint, *checkpoint["writers"]]}
     # 与正式审查合同一样忽略下游反向边和调度建议。提醒还必须保留原领取、绑定、
@@ -291,6 +294,13 @@ def _report_state(scope, snapshots, checkpoint, executions):
             integration = snap.source.get("worktree_integrations", {}).get(checkpoint["request_id"])
             facts[path] = {"tasks": tasks, "approvals": approvals, "integration": integration,
                            "requirements": snap.source.get("requirements_fingerprint")}
+            # 验收原件不变也可能连续出现不同的未审内容。只重取已冻结的物理文件，
+            # 包括删除和可执行位；不能按 owned_paths 扫描整个业务目录。
+            if checkpoint["phase"] == "qa_receipt_invalid" and not integration:
+                reviewer = tasks.get(checkpoint["task_id"])
+                if reviewer and "qa_scope_ref" in reviewer[0]:
+                    paths = foundation._frozen_scope_paths(reviewer[0]["qa_scope_ref"])
+                    facts[path]["current"] = {p: foundation._scoped_content(root, p) for p in paths}
             if any(task.get("surface_kind") in {"production_ui", "design_ui"} for task, _ in tasks.values()):
                 facts[path]["ui_contract"] = snap.source.get("ui_contract")
     # 原件摘要、任务数组顺序和由 Writer 行派生的待办列表不代表审核输入发生改变。
@@ -299,13 +309,22 @@ def _report_state(scope, snapshots, checkpoint, executions):
     return _digest([scope, status, facts])
 
 
-def codex_report(root, index_file, entries, snapshots, checkpoint, executions, *, answer=None):
+def _scope(root, index_file, checkpoint):
+    return _digest([str(root), pool_storage.node_identity(root), index_file.parent.name, checkpoint["request_id"]])
+
+
+def stop_state(root, index_file, snapshots, checkpoint, executions):
+    scope = _scope(root, index_file, checkpoint)
+    return scope, _report_state(root, scope, snapshots, checkpoint, executions)
+
+
+def codex_report(root, index_file, entries, snapshots, checkpoint, executions, *, answer=None, identity=None):
     """持原 PM 槽和原件锁投影报告行。仅当 Stop 观察到完整报告行时记录去重依据。"""
-    if not codex_pending(checkpoint):
+    pending = codex_pending(checkpoint)
+    if not pending and (answer is None or checkpoint["phase"] == "unresolved"):
         return
-    request = checkpoint["request_id"]
-    scope = _digest([str(root), pool_storage.node_identity(root), index_file.parent.name, request])
-    state = _report_state(scope, snapshots, checkpoint, executions)
+    scope, state = identity or (stop_state(root, index_file, snapshots, checkpoint, executions)
+                                if pending else (_scope(root, index_file, checkpoint), None))
     file = index_file.with_name(f"codex-qa-report-{scope}.json")
     raw = pool_storage.read_private_bytes(file)
     previous = records.decode(raw) if raw is not None else None
@@ -315,6 +334,14 @@ def codex_report(root, index_file, entries, snapshots, checkpoint, executions, *
                             or not re.fullmatch(r"[a-f0-9]{64}", previous["state"])):
         raise TaskGraphError("invalid Codex reminder state")
     reported = previous is not None and previous["state"] == state
+    if previous and not reported and answer is not None:
+        # 同一阻断消失后可能原样再现。保留原报告序号，但不能让旧报告覆盖重开的工作。
+        # 仅 Stop 可使旧状态失效，查询不写入，也不把本次提示计为新报告。
+        inactive = _digest(["inactive", scope, previous["number"]])
+        if previous["state"] != inactive:
+            pool_storage.save_json(file, {**previous, "state": inactive})
+    if not pending:
+        return
     # 重新进入相同阶段也可能已换版。给新阻断使用下一次更新编号，旧行原样重放
     # 不能压下新证据。只读查询、普通摘要、发出提示都不消费这个编号。
     number = previous["number"] + int(not reported) if previous else 1

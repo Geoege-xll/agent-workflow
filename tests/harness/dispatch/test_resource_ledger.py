@@ -394,3 +394,26 @@ class ResourceLedgerTest(unittest.TestCase):
         f.pm = self.actor
         self.assertIn("ownership overlaps", f.reg(other, expect=2)["error"])
         f.withdraw(path, "owner")
+
+    def test_read_scope_shares_writer_path_keeps_explicit_locks_and_legacy_reservation(self):
+        f = self.fixture
+        original = f.record("writing", path="src/api")
+        f.reg(original)
+        f.claim(original)
+        f.pm = self.actor
+        audit = f.record("audit", path="src/api")
+        source = json.loads(audit.read_bytes())
+        task = source["task"]
+        task.update(task_type="read_only", role="xy-qa", verification_commands=[],
+                    audit_surfaces=["standards-conformance"], semantic_locks=["review"])
+        f.write(audit, source)
+        f.reg(audit)
+        self.assertEqual("claimed", f.claim(audit)["status"])
+        lease, = self.inspect("audit")["leases"]
+        self.assertEqual(([], ["review"]), (lease["paths"], lease["locks"]))
+        from lib.harness.dispatch import pool_records
+        snap = pool_records.snapshot(self.root, str(audit))
+        with ledger.connect(self.root, write=True) as conn:
+            conn.execute("UPDATE leases SET paths=? WHERE task='audit'", (ledger.encode(["src/api"]),))
+            ledger.check_projection(conn, self.root, snap)
+            self.assertEqual(["src/api"], ledger.leased_paths(conn, audit, snap.tasks[0]))

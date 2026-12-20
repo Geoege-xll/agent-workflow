@@ -129,7 +129,7 @@ pool() {
 ```
 
 - Use the pool entry below for the first dispatch of any native task, including an independent prototype. Fill in the [complete single-pack example](#light-non-ui-pack) for an ordinary non-UI Light fix. The prototype-only original is a schema 2 Light single pack with top-level `request_scope: prototype_only`, task `xy-uiux / design_ui / writer`, `requirements_approved`, any settled solution and exact prototype paths under the adapter. Keep separate packs for independent prototypes. An existing Full graph that must track real dependencies remains authoritative.
-- Discuss B directly when discussion is all the user requests. Use read-only `view` for existing work. Only after the user commissions delivery and an original Light pack or Full graph exists, register that original with `pool register --record "$record" --expect-sha256 "$record_sha" --title '导出报表'`. Register existing active requests individually using the originals at hand. Keep the original paths through archival. Neither first registration nor a query grants implementation approval.
+- Discuss B directly when discussion is all the user requests. Use read-only `view` for existing work. Only after the user commissions delivery and an original Light pack or Full graph exists, register that original with `pool register --record "$record" --title '导出报表'`. Register existing active requests individually using the originals at hand. Keep the original paths through archival. Neither first registration nor a query grants implementation approval.
 - On first standalone audit intake, use the [standalone audit original](#standalone-read-only-audit-original) even for one bounded stream. The PM registers and claims it, creates the reviewer and binds the actual returned native ID before substantive investigation or test execution. Keep audit responsibility with that Reviewer.
 - When the user adds audit scope in flight, recover registered originals with `pool view` under the same PM identity. Map the sources, evidence and deliverables needed to judge each stream's independence before investigating the added scope. Keep existing originals and bindings. Use the existing continuation rules for the same stream. Give each new independent stream its own read-only original and reuse valid earlier evidence and open checks when relevant.
 - Register independent originals in the same pool. Consult admission using actual native capacity and claim each eligible task with the sequence below, follow managed serial reuse and bind the verified ID immediately. If capacity delays a task, keep its original registered and pending. Recompute after valid result settlement or an observed capacity change and dispatch if the pool admits it and the host has a slot. Use dependencies only for necessary predecessor results. For a missing or invalid original, permission denial or unavailable native capability, follow the [reporting rules](implementation-and-qa.md#progress-and-worker-reports). A later implementation commission follows its own scope, approval and verification rules.
@@ -164,12 +164,15 @@ configured fields.
 
 Pass observed `--host-available-subagents` for this call. Add `--configured-subagents` and/or
 `--configured-writers` only for project limits explicitly set by the user. Keep reservations
-and exclusive write ownership intact.
+and exclusive write ownership intact. For routine `register`, `prepare-agent` and `claim`, the
+pool resolves the current original SHA and checks it at write time. Keep an explicit
+`--expect-sha256` when acting on a specific reviewed version. A mismatch requires a fresh review.
+Recovery, `--resume-unissued` and issuing an existing `--preparation-id` require the original SHA.
 
 ```bash
 capacity=(--host-available-subagents "$available")
 pool prepare-agent --record "$record" --request-id "$request_id" --task-id "$task_id" \
-  --expect-sha256 "$record_sha" --role "$role" --selector "$selector" \
+  --role "$role" --selector "$selector" \
   --sources-sha256 "$sources_sha" --native-access available "${capacity[@]}" "${observed_native_flags[@]}"
 ```
 
@@ -192,7 +195,7 @@ Apply the same [host capacity and optional user limits](#prepare-a-codex-or-clau
 ```bash
 capacity=(--host-available-subagents "$available")
 pool claim --register --title "$title" --record "$record" --request-id "$request_id" --task-id "$task_id" \
-  --expect-sha256 "$record_sha" "${capacity[@]}" > "$claim_receipt"
+  "${capacity[@]}" > "$claim_receipt"
 ```
 
 Keep the full claim receipt. Omit `--register` for an existing registration. If capacity is
@@ -261,7 +264,7 @@ Save one schema 2 single pack per independent stream in the existing request scr
 }
 ```
 
-Run the packaged `lib/task_graph_cli.py validate --input "$record"` helper, take the SHA-256 of that original, and register it with `pool register --record "$record" --expect-sha256 "$record_sha" --title "$title"`. Consult `pool view` with the current capacity flags before applying the claim, native creation and binding sequence above. Keep the original registered and pending if capacity, access or a native capability blocks dispatch. The PM applies the reporting rules to the actual blocker while the review waits for a bound reviewer. Use the task's read-only scope and the original audit commission for authority. Results follow [result-task settlement](runtime-records.md#result-task-settlement).
+Run the packaged `lib/task_graph_cli.py validate --input "$record"` helper and register the original with `pool register --record "$record" --title "$title"`. Consult `pool view` with the current capacity flags before applying the claim, native creation and binding sequence above. Keep the original registered and pending if capacity, access or a native capability blocks dispatch. The PM applies the reporting rules to the actual blocker while the review waits for a bound reviewer. Use the task's read-only scope and the original audit commission for authority. Results follow [result-task settlement](runtime-records.md#result-task-settlement).
 
 <a id="deliver-current-task-pack"></a>
 
@@ -544,7 +547,7 @@ owned_paths: []
 goal: Verify whether the current page retains input after submission fails and compare the impact of two recovery options
 ```
 
-In `input_contracts`, point to known pages, standards or source. In `output_contracts`, request evidence locations, feasible choices, costs and open questions. Use `xy-uiux` with `design_ui` for design consultation. For engineering consultation, use the module's engineering role with `non_ui`, for example to verify a retry API's existing idempotency guarantee. Both must explicitly set `solution_consultation: true`, use `read_only` and empty write paths, and omit `design_mode`, `ui_change`, `standards_exceptions` and Writer-only solution items and gates. Select the reading scope for actual evidence. No prototype Skill, HTML or build is required. For ordinary `read_only` and `evidence` tasks without this flag, existing paths may still serve as resource locks. Neither locks nor consultation results grant production write access.
+In `input_contracts`, point to known pages, standards or source. In `output_contracts`, request evidence locations, feasible choices, costs and open questions. Use `xy-uiux` with `design_ui` for design consultation. For engineering consultation, use the module's engineering role with `non_ui`, for example to verify a retry API's existing idempotency guarantee. Both must explicitly set `solution_consultation: true`, use `read_only` and empty write paths, and omit `design_mode`, `ui_change`, `standards_exceptions` and Writer-only solution items and gates. Select the reading scope for actual evidence. No prototype Skill, HTML or build is required. For new `read_only`, `evidence` and QA tasks, paths describe the review scope. Only Writers reserve exclusive paths. Preserve earlier leases, explicit semantic locks and dependencies. Neither locks nor consultation results grant production write access.
 
 Use the existing init, ready, task export and native dispatch admission steps. When settlement is needed, verify the consultation result with `pool settle-result` and use `RESULT_VERIFIED`. The PM synthesizes the findings and recommends a choice to the user. Release dependent prototype or production Writers only after the user explicitly decides. A consultation result cannot stand in for a formal prototype, user approval or independent QA. Respect the existing scope of discussion-only and prototype-only commissions. Do not use them to dispatch implementation consultation.
 

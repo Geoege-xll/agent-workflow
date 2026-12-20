@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "product": "native-agent-config",
-  "version": "0.3.31",
+  "version": "0.3.32",
   "channel": "stable",
   "cli_protocol": 1,
   "service_protocol": 2,
   "release_status": "unpublished",
   "artifact": {
-    "name": "native-agent-config-0.3.31.zip",
-    "sha256": "0752512126496dc19702518dcf19a68064ec608e730f703297ac0d0745cf0e96",
+    "name": "native-agent-config-0.3.32.zip",
+    "sha256": "992680c7f6a78affbc7bd45bc7d6f950181420a0bc037d4f2602e1300149269a",
     "url": ""
   }
 }

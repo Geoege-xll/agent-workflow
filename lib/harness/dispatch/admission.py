@@ -12,7 +12,7 @@ from typing import Any
 from lib.harness.dispatch.continuation import active
 from lib.harness.task_graph.request_scope import check_record_scopes
 from lib.harness.task_graph.solution_confirmation import decision_gates
-from lib.harness.task_graph.model import TaskGraphError
+from lib.harness.task_graph.model import TaskGraphError, exclusive_paths
 
 
 RESERVATION_LIMIT = 8
@@ -75,7 +75,7 @@ class RecordView:
         return {"record": self.path, "request_id": task["request_id"], "task_id": task["id"]}
 
     def owned_resources(self, task: dict[str, Any]) -> tuple[ResourceIdentity, ...]:
-        if not task.get("owned_paths"):
+        if not exclusive_paths(task):
             return ()
         if self.resource_paths is None or task["id"] not in self.resource_paths:
             # 词法路径无法证明真实文件系统的名称等价，缺少资源投影就拒绝派发。

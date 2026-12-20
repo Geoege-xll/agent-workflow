@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from lib.harness.dispatch.continuation import HOSTS, continuation
 from lib.harness.task_graph.model import TaskGraphError
@@ -83,6 +84,9 @@ class ContinuationDecisionTest(unittest.TestCase):
 
 class ContinuationCliTest(unittest.TestCase):
     def setUp(self):
+        # 自查由原包托管，本夹具分别加载源码和临时真实候选，不能把原包定位继承给它们。
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("AGENT_WORKFLOW_PLUGIN_ROOT", None)
         self.temporary = tempfile.TemporaryDirectory(prefix="continuation-", dir=os.environ.get("AWF_TEST_SCRATCH"))
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -191,6 +195,10 @@ class ContinuationCliTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("message", json.loads(result.stdout)["action"])
         self.assertEqual(before, self.source.read_bytes())
+        wrong_root = subprocess.run([*bridge, *options], cwd=project, text=True, capture_output=True,
+                                    env={**os.environ, "AGENT_WORKFLOW_PLUGIN_ROOT": str(PACK)}, timeout=30)
+        self.assertEqual(2, wrong_root.returncode, wrong_root.stderr)
+        self.assertIn("plugin root environment conflicts", wrong_root.stderr)
         record["runtime_binding"] = {"content_id": "0" * 64}
         self.source.write_text(json.dumps(record), encoding="utf-8")
         rejected = subprocess.run([*bridge, *options], cwd=project, text=True, capture_output=True, check=False, timeout=30)

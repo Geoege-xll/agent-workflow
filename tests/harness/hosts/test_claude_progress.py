@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from lib.harness.task_graph.records import digest
@@ -48,7 +49,7 @@ class ClaudeHookFixture(unittest.TestCase):
     def pool(self, action, *args):
         return self.helper(POOL, action, "--root", self.project, "--pm-id", "claude:" + SESSION, *args)
 
-    def native_hook(self, event, *, project_dir=None):
+    def native_hook(self, event, *, project_dir=None, unavailable=False):
         hooks = json.loads((self.plugin / "hooks/hooks.json").read_bytes())["hooks"]
         spec = hooks.get(event["hook_event_name"], [])
         selector = event.get("tool_name", event.get("source", ""))
@@ -62,7 +63,12 @@ class ClaudeHookFixture(unittest.TestCase):
         env = {**self.env, "CLAUDE_PROJECT_DIR": str(project_dir or self.project)}
         hook = subprocess.run(["bash", "-c", commands[0]], cwd=payload["cwd"], env=env, input=json.dumps(payload),
                               capture_output=True, text=True, timeout=30)
-        self.assertEqual((0, ""), (hook.returncode, hook.stderr))
+        if unavailable:
+            self.assertEqual(1, hook.returncode)
+            self.assertIn("observation state is unavailable", hook.stderr)
+            self.assertEqual("", hook.stdout)
+        else:
+            self.assertEqual((0, ""), (hook.returncode, hook.stderr))
         return hook.stdout
 
     def register_worker(self, request, *, folder=None, level="Light"):
@@ -107,6 +113,8 @@ class ClaudeHookFixture(unittest.TestCase):
                 {**common, "type": "user", "parentUuid": assistant, "sourceToolAssistantUUID": assistant,
                  "message": {"content": [{"type": "tool_result", "tool_use_id": call_id, "is_error": False}]},
                  "toolUseResult": {"agentId": agent, "status": status, "description": marker}}]
+        if status == "completed":
+            rows[-1]["toolUseResult"].update(totalToolUseCount=0, content=[{"type": "text", "text": "READY"}])
         with transcript.open("a", encoding="utf-8") as stream:
             stream.writelines(json.dumps(row) + "\n" for row in rows)
         bound = self.helper(POOL, "host-event", "creation", "--root", self.project,
@@ -419,11 +427,14 @@ class ClaudeProgressTest(ClaudeHookFixture):
                         {"cwd": str(self.work)}):
             with self.subTest(invalid=invalid):
                 self.assertEqual("", self.native_hook({**stop, **invalid}))
+        with patch.dict(self.env, CLAUDE_CODE_SESSION_ID=str(uuid4())):
+            self.assertEqual("", self.native_hook(stop))
         notice = json.loads(self.native_hook({**stop, "cwd": str(self.project / "src"),
                                               "last_assistant_message": "private PASS"}))
         self.assertEqual({"hookSpecificOutput"}, set(notice))
         context = notice["hookSpecificOutput"]["additionalContext"]
         self.assertNotIn("private PASS", context)
+        self.assertEqual("", self.native_hook(stop))
         self.assertNotIn("claude-observation", context)
         command = shlex.split(context.split("`")[1])
         self.assertEqual([*launcher, "read", *identity, "--project", str(self.project), "resume-view",
@@ -441,6 +452,21 @@ class ClaudeProgressTest(ClaudeHookFixture):
         self.assertEqual("qa_scope_required", view["qa_checkpoints"][0]["phase"])
         self.assertEqual([], view["accepted"])
         self.assertEqual(before, original.read_bytes())
+        source["tasks"][-1]["state"] = "BLOCKED"
+        original.write_text(json.dumps(source))
+        self.assertEqual("", self.native_hook(stop))
+        original.write_bytes(before)
+        cache, = Path(self.env["CLAUDE_PLUGIN_DATA"]).rglob("qa-stop.json")
+        saved = cache.read_bytes()
+        for bad in (b"{", b'{"bad":1}'):
+            cache.write_bytes(bad)
+            for _ in range(2):
+                self.native_hook(stop, unavailable=True)
+            self.assertEqual(bad, cache.read_bytes())
+            self.assertFalse(self.pool("resume-view")["accepted"])
+        cache.write_bytes(saved)
+        self.assertIn("resume-view", self.native_hook(stop))
+        self.assertEqual("", self.native_hook(stop))
 
     def test_quiet_stop_recovers_only_the_current_bound_background_result(self):
         request, agent = "quiet-background", "background-agent"

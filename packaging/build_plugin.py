@@ -128,6 +128,7 @@ LIB_FILES = (
     "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
     "harness/dispatch/state_contract.py",
     "harness/dispatch/resource_ledger.py", "harness/dispatch/pool_control.py", "harness/dispatch/project_recovery.py",
+    "harness/dispatch/project_release.py",
     "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",

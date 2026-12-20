@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -50,7 +51,7 @@ def continuation(root: Path, pm_id: str, request_id: str) -> dict:
     }
 
 
-def reconcile(event: object) -> dict:
+def reconcile(event: object, output: ExitStack) -> dict:
     if (not isinstance(event, dict) or event.get("hook_event_name") != "Stop"
             or type(event.get("stop_hook_active")) is not bool
             or any(event.get(field) is not None for field in ("agent_id", "agent_type", "agent_transcript_path"))):
@@ -60,6 +61,8 @@ def reconcile(event: object) -> dict:
         return {}
 
     session = event.get("session_id")
+    if os.environ.get("CODEX_THREAD_ID", session) != session:
+        return {}
     for field in ("session_id", "turn_id"):
         validate_reference({"host": "codex", "agent_id": event.get(field)}, field)
     pm_id = "codex:" + session
@@ -70,6 +73,8 @@ def reconcile(event: object) -> dict:
     # 使用本次官方 Hook 所加载的物理包，避免父进程残留其他版本的资源路径。
     os.environ[PLUGIN_ENV] = str(PLUGIN)
     snapshots = task_pool.registered_tasks(root, pm_id, historical_observation=True)
+    if any(item.task.get("agent_ref") and item.task["state"] in ("RUNNING", "QA") for item in snapshots):
+        task_pool.archive_stop_acceptances(root, pm_id, cwd=root, snapshots=snapshots)
     follow_up = {}
     for snapshot in snapshots:
         task = snapshot.task
@@ -86,7 +91,7 @@ def reconcile(event: object) -> dict:
     if any(item.task["workflow_level"] == "Full" and item.task["task_type"] == "writer"
            for item in snapshots):
         # 续行后的最终答复可能首次包含完整报告行。仍核对报告，只在首次 Stop 提示。
-        reminder = task_pool.qa_reminder(root, pm_id, codex_stop=event)
+        reminder = task_pool.qa_reminder(root, pm_id, codex_stop=event, output=output)
         if reminder:
             if follow_up:
                 follow_up["reason"] += " " + reminder
@@ -107,8 +112,10 @@ def main() -> int:
         deadline = time.monotonic() + 0.5
         while True:
             try:
-                output = reconcile(event)
-                break
+                with ExitStack() as delivery:
+                    output = reconcile(event, delivery)
+                    print(json.dumps(output, ensure_ascii=False), flush=True)
+                return 0
             except BlockingIOError:
                 if time.monotonic() >= deadline:
                     raise

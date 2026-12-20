@@ -1,13 +1,14 @@
-"""PM 在已有 Full 图中补上漏拆的 Writer，并修正待派 Writer 的归属或前置输入。"""
+"""PM 在已有 Full 图中补上漏拆的 Writer，并修正待派或已签收 Writer 的归属或前置输入。"""
 
 from __future__ import annotations
 
 import copy
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from lib.documents.standard_paths import builtin_source_path
 from lib.harness.dispatch.continuation import new_responsibility_alias, validate_new_alias
 from lib.hosts.dispatch_contract import AGY_TASK_PACK_REFERENCE
+from lib.harness.task_graph import task_intent
 from lib.harness.task_graph.fields import safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.standards import resolve_standards_contract, validate_standards_access
@@ -144,7 +145,7 @@ def prepare_preview(graph, correction, root):
     return prepared, diagnostics
 
 
-def correct_plan(graph, correction):
+def correct_plan(graph, correction, *, registered=False):
     """只修改 update 私有副本。外层复用完整图、QA 范围失效处理及原记录 CAS。"""
     from lib.harness.task_graph.initialize import TASK_FIELDS
     from lib.harness.dispatch.document_projection import assess
@@ -176,18 +177,24 @@ def correct_plan(graph, correction):
 
     for key, fields in changes.items():
         task = original.get(key)
+        running = (registered and task and task["state"] == "RUNNING" and task.get("agent_ref")
+                   and task.get("claim_basis_sha256") and "antigravity_claim" not in task)
         if (not task or task["request_id"] != request or task["task_type"] != "writer"
-                or task["state"] not in PENDING or task.get("agent_ref") or task.get("agent_retired")):
-            raise TaskGraphError("change_writers requires a pending unbound Writer in the named request")
+                or task.get("agent_retired") or not (running or task["state"] in PENDING and not task.get("agent_ref"))):
+            raise TaskGraphError("change_writers requires a pending unbound Writer or its original PM and bound claim")
         if (not isinstance(fields, dict) or not fields or set(fields) - (REVISION_FIELDS | {
                 "depends_on", "owned_paths", "controlled_document_access"})
                 or all(task.get(field) == value for field, value in fields.items())):
             raise TaskGraphError("change_writers requires a changed Writer contract, ownership or dependencies")
+        task_intent._protect_startup_history(task, fields)
         if "owned_paths" in fields:
             paths = _ids(fields["owned_paths"], "revised owned_paths")
-            if not paths or any(not any(PurePosixPath(path).is_relative_to(parent)
-                                        for parent in task["owned_paths"]) for path in paths):
-                raise TaskGraphError("replan can only narrow an existing Writer's ownership")
+            if not paths or not registered and any(not any(PurePosixPath(path).is_relative_to(parent)
+                                                           for parent in task["owned_paths"]) for path in paths):
+                raise TaskGraphError("replan can only narrow an existing Writer's ownership without registered --pm-id")
+            # 在办期间不得把原文件交回调度器；必须先走已证实停止的撤销或改派。
+            if running and not set(task["owned_paths"]).issubset(paths):
+                raise TaskGraphError("active Writer must retain every previous owned path until verified stop")
         if fields.keys() - {"depends_on"}:
             assess(task, fields)
         task.update(copy.deepcopy(fields))
@@ -208,6 +215,55 @@ def correct_plan(graph, correction):
         retained = [child for child in task["blocks"] if child in current_children]
         kept = set(retained)
         task["blocks"] = retained + [child for child in ordered_children if child not in kept]
+
+
+def check_resources(root, graph, original, record_path):
+    """图校验处理逻辑路径和规范；这里只验证新增物理资源及与同图实际租约的别名冲突。"""
+    from lib.harness.dispatch import admission_cli as dispatch
+    from lib.harness.dispatch.continuation import active
+    from lib.harness.qa.document_policy import _grants, _layout
+    from lib.harness.task_graph.model import exclusive_paths
+
+    tasks = graph["tasks"]
+    modes = {}
+    held = {}
+    added = {}
+    layout = None
+    for task in tasks:
+        key = task["id"]
+        before = original.get(key, {}).get("owned_paths", ())
+        names = set(exclusive_paths(task)).difference(before)
+        if not names:
+            continue
+        execution = dispatch.execution_root(graph, task, root)
+        if layout is None:
+            layout = _layout(root, tasks)
+        _grants(execution, [task], layout["docs"])
+        for name in names:
+            path = execution / safe_relative_path(name, "new Writer path")
+            parts = {part.casefold() for part in Path(name).parts}
+            if (parts.intersection({".git", ".aws", ".ssh", ".codex", ".claude", ".awf", ".agent-workflow"})
+                    or any(part == ".env" or part.startswith(".env.") for part in parts)
+                    or record_path and record_path.absolute().is_relative_to(path)):
+                raise TaskGraphError("replan cannot grant protected metadata or the task record")
+            resource = dispatch._resource_identity(path, modes)
+            if path.exists() and not (path.is_dir() or path.is_file() and path.stat().st_nlink == 1):
+                raise TaskGraphError("replan requires a regular unaliased path")
+            if active(task):
+                added.setdefault(key, []).append(resource)
+    if not added:
+        return
+    for task in tasks:
+        if active(task):
+            execution = dispatch.execution_root(graph, task, root)
+            held[task["id"]] = [dispatch._resource_identity(execution / name, modes)
+                                for name in exclusive_paths(task)]
+    external = set(graph.get("active_paths", ())) - {
+        name for task in tasks if active(task) for name in exclusive_paths(task)}
+    held[None] = [dispatch._resource_identity(root / name, modes) for name in external]
+    if any(new.overlaps(previous) for key, paths in added.items() for new in paths
+           for other, leases in held.items() if other != key for previous in leases):
+        raise TaskGraphError("replan overlaps an active physical resource")
 
 
 def preserve_unbound_handoffs(original, updated, *, root, record_path):

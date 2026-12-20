@@ -26,7 +26,7 @@ from lib.runtime.platform_fs import directory_lock
 from lib.runtime.safe_text import open_file, read_file
 
 
-def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identity_only=False):
+def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identity_only=False, directives=()):
     """仅采纳当前会话最后一条真实用户输入。工具结果、引用和其它项目没有决定权。"""
     # 同项目历史 SessionStart 也可能完整有效。跨 PM 变更须另核验宿主给当前进程的会话身份。
     if host not in ("codex", "claude") or not task_pool.current_native_pm(root, pm, host, require_session_env=True):
@@ -122,8 +122,8 @@ def _actor(root, pm, host, expected=None, *, targets=None, detach=False, identit
     if not isinstance(latest, str) or not latest:
         raise TaskGraphError("current native user confirmation required for this exact scope and snapshot")
     text = latest.removesuffix("\r\n") if latest.endswith("\r\n") else latest.removesuffix("\n")
-    direct = False
-    if expected is not None and text not in (expected if isinstance(expected, tuple) else (expected,)):
+    direct = text in directives
+    if not direct and expected is not None and text not in (expected if isinstance(expected, tuple) else (expected,)):
         verb, *names = text.split(" ")
         if (not targets or verb != ("强制解绑" if detach else "释放")
                 or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", name) for name in names)
@@ -488,7 +488,7 @@ def _isolation(root, owner, snap, task, before, *, arm):
         return _digest([key, first, current]), "kernel_restart_verified"
 
 
-def _preimage(index, snap, task, before, *, hold):
+def _preimage(index, snap, task, before, *, hold, legacy=True):
     name = task["id"]
     body = pool_storage.read_private_bytes(index.with_name("recovery-" + before + ".json"))
     if not body or records.digest(body) != before:
@@ -498,7 +498,7 @@ def _preimage(index, snap, task, before, *, hold):
     original, = [t for t in tasks if t["id"] == name]
     expected = deepcopy(original)
     _detach_task(expected, before, hold)
-    if not hold:
+    if not hold and legacy:
         # 旧包释放时留下这两项。只从封存前像还原，不能采信当前任务自报的来源。
         for key in ("native_creation_host", "writer_projection"):
             if key in original:
@@ -509,7 +509,15 @@ def _preimage(index, snap, task, before, *, hold):
     return history, original
 
 
-def _review(root, host, index, data, snap, task, auto, *, evidence=None, detach=False):
+def _review(root, host, index, data, snap, task, auto, *, evidence=None, detach=False, release=False):
+    # 全范围撤销时，即使缺少历史来源，已核对原件与同代执行账本的未绑定任务
+    # 也未获得工作包。独立只读角色不授予写权。带 PM 特许或历史验收的不可降级。
+    if (release and task.get("claim_prior_state") and not task.get("pm_exception")
+            and not task.get("native_predecessor") and not task.get("withdrawal")
+            and not task.get("qa_failure_receipt") and not task.get("qa_batch")
+            and (not task.get("agent_ref") or task["task_type"] != "writer")):
+        return dict(task_id=task["id"], reason="unbound" if not task.get("agent_ref") else "read_only",
+                    paths=task.get("owned_paths", []), locks=task.get("semantic_locks", []))
     reason = task.get("withdrawal", {}).get("reason", "")
     if task["state"] != "STOP_REQUESTED" or not reason.startswith("detach:"):
         return _candidate(root, host, index, data, snap, task, auto, evidence=evidence, detach=detach)
@@ -540,8 +548,8 @@ def _rows(root, actor, request):
     with ledger.connect(root) as conn:
         return [dict(row) for row in conn.execute("""
             SELECT r.*,q.request FROM registrations r JOIN requests q USING(path)
-            WHERE owner<>? AND disposition='registered' AND settled=0 AND (? IS NULL OR request=?)
-            ORDER BY owner,path""", (actor, request, request))]
+            WHERE (? IS NULL OR owner<>?) AND disposition='registered' AND settled=0 AND (? IS NULL OR request=?)
+            ORDER BY owner,path,request""", (actor, actor, request, request))]
 
 
 def ledger_revoked(root, data, snap, task):
@@ -549,7 +557,8 @@ def ledger_revoked(root, data, snap, task):
         return ledger.revoked(conn, data["pm"], snap.descriptor["path"], task, snap.descriptor["sha256"])
 
 
-def _inspect(root, host, row, index, data, retained, auto, *, selected=None, readonly=False, detach=False):
+def _inspect(root, host, row, index, data, retained, auto, *, selected=None, readonly=False, detach=False,
+             release=False):
     path, request = row["path"], row["request"]
     with _checking("record_index_unverified"):
         entry = pool_index.require_entry(data["records"], path)
@@ -562,7 +571,10 @@ def _inspect(root, host, row, index, data, retained, auto, *, selected=None, rea
             ledger.check_projection(conn, root, snap)
         if conn.execute("SELECT 1 FROM pending WHERE path=?", (path,)).fetchone():
             raise _Unverified("pending_publication")
-        if conn.execute("SELECT 1 FROM requests WHERE path=? AND request<>?", (path, request)).fetchone():
+        neighbors = [r[0] for r in conn.execute("SELECT request FROM requests WHERE path=? AND request<>?",
+                                                 (path, request))]
+        if neighbors and (not release or any(t["request_id"] != request for t in snap.tasks)
+                          or any(snap.source.get("request_scope", {}).get(r) != "discussion_only" for r in neighbors)):
             raise _Unverified("shared_record")
         with _checking("document_baseline_unverified"):
             binding = ledger.bound_document(conn, row["owner"], path, request)
@@ -570,7 +582,7 @@ def _inspect(root, host, row, index, data, retained, auto, *, selected=None, rea
     footprint = pool_records.occupancy_footprint(snap)
     if not footprint["bounded"] or footprint["external_paths"] or footprint["external_locks"]:
         raise _Unverified("external_occupancy")
-    if entry.get("prototype_claim") or entry.get("preparations"):
+    if not release and (entry.get("prototype_claim") or entry.get("preparations")):
         raise _Unverified("other_preparations")
     items = []
     for task in snap.tasks:
@@ -578,7 +590,8 @@ def _inspect(root, host, row, index, data, retained, auto, *, selected=None, rea
             continue
         evidence = {} if readonly else None
         try:
-            items.append(_review(root, host, index, data, snap, task, auto, evidence=evidence, detach=detach))
+            items.append(_review(root, host, index, data, snap, task, auto, evidence=evidence, detach=detach,
+                                 release=release))
         except task_delivery.ERRORS as exc:
             reason = str(exc) if isinstance(exc, _Unverified) else "claim_evidence_malformed"
             blocked = dict(request_id=request, task_id=task["id"], reason=reason)
@@ -625,6 +638,11 @@ def _store(index, data, path, entry):
     pool_storage.save_json(index, data)
     if pool_storage.read_private_bytes(index) != pool_storage.json_body(data):
         raise TaskGraphError("destination index changed")
+    return _digest(data["records"][path])
+
+
+def _transfer_identity(item):
+    return tuple(item[k] for k in ("owner", "generation", "sha256", "entry_sha256", "baseline"))
 
 
 def _movable(task):
@@ -632,6 +650,24 @@ def _movable(task):
     # Writer 仍依赖旧 PM 的签名和原实例，不能冒充其身份完成对账。
     return not active(task) and (not task.get("agent_ref") or
         task.get("agent_retired") and task["state"] in ("WITHDRAWN", "RESULT_VERIFIED", "QA_PASSED"))
+
+
+def _preserve_generation(index, target, *, retire=False):
+    # 同一 PM 再领取会复用任务级文件名。先保留原签发来源和执行回执，归属撤销
+    # 成功后才退出旧执行槽。原 Agent 的签收、任务原包和密封凭据均保留在原位。
+    execution = execution_slots._receipt_path(index, target)
+    for file in (task_pool._codex_worker_receipt(index, target), execution):
+        body = pool_storage.read_private_bytes(file)
+        if body is None:
+            continue
+        backup = file.with_suffix("." + records.digest(body))
+        if pool_storage.read_private_bytes(backup) is None:
+            pool_storage.store_bytes(backup, body)
+        if pool_storage.read_private_bytes(backup) != body:
+            raise TaskGraphError("recovery receipt archive changed")
+        if retire and file == execution:
+            file.unlink()
+            pool_storage.sync_directory(file.parent)
 
 
 def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
@@ -644,11 +680,13 @@ def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
         if pool_records.record_storage(Path(path), root=root).parent != root:
             stack.enter_context(directory_lock(root, "project-task-pool-inventory"))
         index, data = slots[owner]
-        rows = _rows(root, actor, request)
+        release = bool(approval and approval.get("release"))
+        rows = _rows(root, None if release or owner == actor else actor, request)
         row, = [r for r in rows if r["path"] == path and r["owner"] == owner]
         selected = {t["task_id"] for t in item["tasks"]}
         detach = continuing or bool(approval and approval.get("detach"))
-        current, snap = _inspect(root, host, row, index, data, [], None, selected=selected, detach=detach)
+        current, snap = _inspect(root, host, row, index, data, [], None, selected=selected, detach=detach,
+                                 release=release)
         if approval is None:
             allowed = {"unissued", "detached_terminal"}
             if continuing:
@@ -665,7 +703,7 @@ def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
         if continuing and not all(_movable(task) for task in tasks):
             raise TaskGraphError("unresolved original binding")
         if "tasks" in payload:
-            records._update_active_locks(snap.source, payload)
+            records._update_active_locks(snap.source, payload, root, Path(path))
         dispatch._query(payload, root, "ready")
         body = pool_storage.json_body(payload)
         before = records.read_record(Path(path), root=root)
@@ -677,10 +715,17 @@ def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
             pool_storage.store_bytes(backup, before)
         if pool_storage.read_private_bytes(backup) != before:
             raise TaskGraphError("recovery preimage changed")
-        destination = owner
-        if len(rows) == 1 and all(_movable(t) for t in tasks):
+        if release:
+            for name in selected - held:
+                _preserve_generation(index, dict(record=path, request_id=request, task_id=name))
+        destination, entry_sha = owner, item["entry_sha256"]
+        # 仅完成先前的停写复核时，不因最后一名写者已停止而顺带停放待派兄弟。
+        rechecking = (approval is None and not continuing and len(selected) < len(tasks)
+                      and any(t["reason"] == "detached_terminal" for t in item["tasks"]))
+        if (len(rows) == 1 and all(_movable(t) for t in tasks)
+                and not rechecking and not (release and (approval.get("reassign") or approval.get("partial")))):
             destination = parking
-            _store(*slots[parking], path, data["records"][path])
+            entry_sha = _store(*slots[parking], path, data["records"][path])
         plan = dict(owner=owner, destination=destination, generation=row["generation"], actor=actor,
                     tasks=sorted(selected), held=sorted(held), baseline=item["baseline"], before=item["sha256"], approval=approval,
                     operation="recovery:" + _digest([actor, item, approval]))
@@ -689,19 +734,30 @@ def _publish(root, host, actor, item, approval, recheck, *, continuing=False):
             # 仍在原槽锁内。原生日志可由宿主独立追加，替换前再校验，不在 SQLite 写事务里等宿主。
             for task in snap.tasks:
                 if task["id"] in selected and _review(
-                        root, host, index, data, snap, task, None, detach=detach) not in item["tasks"]:
+                        root, host, index, data, snap, task, None, detach=detach, release=release) not in item["tasks"]:
                     raise TaskGraphError("delivery or terminal evidence changed")
             recheck()
 
         records.publish(Path(path), body, row["sha"], root=root, task_update={},
                         recheck_pm_approval=final_check, recovery=plan)
-        return dict(item, sha256=records.digest(body), parked=destination == parking)
+        if release and approval.get("reassign"):
+            for name in selected - held:
+                _preserve_generation(index, dict(record=path, request_id=request, task_id=name), retire=True)
+            with ledger.connect(root, write=True) as conn:
+                for name in selected - held:
+                    ledger.readmit(conn, owner, path, name, item["baseline"])
+        result = dict(item, sha256=records.digest(body), parked=destination == parking)
+        if release:
+            result.update(owner=destination, generation=row["generation"] + 1, entry_sha256=entry_sha)
+        return result
 
 
-def _continue(root, host, actor, request, *, preflight=False):
+def _continue(root, host, actor, request, *, preflight=False, approved=None, recheck=None):
     # 一个请求可以有多个原件。在办兄弟使整个请求暂留原 PM，清理不移交它的权限。
     # 最后一个兄弟完成后，按原封锁记录复核每一份原件，并在同一事务切换归属。
     rows = _rows(root, actor, request)
+    if approved is not None and {r["path"] for r in rows} != approved.keys():
+        raise TaskGraphError("continuation requires the exact released request")
     owners = {r["owner"] for r in rows}
     if len(owners) != 1:
         raise TaskGraphError("request is not available for continuation")
@@ -722,7 +778,9 @@ def _continue(root, host, actor, request, *, preflight=False):
         result = []
         for row in rows:
             path = row["path"]
-            item, snap = _inspect(root, host, row, *slots[owner], [], None, selected=set())
+            item, snap = _inspect(root, host, row, *slots[owner], [], None, selected=set(), release=approved is not None)
+            if approved is not None and _transfer_identity(item) != approved[path]:
+                raise TaskGraphError("continuation source or preparation changed")
             # 预检模拟撤销全部活动领取，未完成 QA 等仍需原绑定的兄弟不可移交。
             tasks = deepcopy(snap.tasks) if preflight else snap.tasks
             if preflight:
@@ -734,7 +792,7 @@ def _continue(root, host, actor, request, *, preflight=False):
                     return False
                 raise TaskGraphError("unresolved original binding")
             with ledger.connect(root) as conn:
-                if any(ledger.fenced(conn, actor, path, t["id"], item["baseline"]) for t in snap.tasks):
+                if approved is None and any(ledger.fenced(conn, actor, path, t["id"], item["baseline"]) for t in snap.tasks):
                     raise TaskGraphError("original PM cannot reclaim a recovered task")
                 # 无活动绑定且所有原件均可移交时直接变更项目登记。原 PM 只在历史
                 # creator 与事件中保留，旧索引在 assignments 按账本过滤后无权操作。
@@ -746,7 +804,17 @@ def _continue(root, host, actor, request, *, preflight=False):
             return True
         for item in result:
             path = item["record"]
-            _store(*slots[actor], path, source["records"][path])
+            if approved is not None:
+                with ledger.connect(root) as conn:
+                    for name in source["records"][path]["members"]:
+                        if ledger.fenced(conn, actor, path, name, item["baseline"]):
+                            _preserve_generation(slots[actor][0], dict(record=path, request_id=request,
+                                                                      task_id=name), retire=True)
+            entry_sha = _store(*slots[actor], path, source["records"][path])
+            if approved is not None:
+                item["entry_sha256"] = entry_sha
+        if recheck:
+            recheck()
         with ledger.connect(root, write=True) as conn:
             for item in result:
                 path = item["record"]
@@ -758,6 +826,10 @@ def _continue(root, host, actor, request, *, preflight=False):
                             (actor, path, item["generation"], item["sha256"], owner)).rowcount != 1):
                     raise TaskGraphError("parked record changed")
                 ledger._event(conn, "continue", path, {"from": owner, "actor": actor})
+                if approved is not None:
+                    for name in source["records"][path]["members"]:
+                        ledger.readmit(conn, actor, path, name, item["baseline"])
+                    item.update(owner=actor, generation=item["generation"] + 1)
         return result
 
 
@@ -777,7 +849,7 @@ def _released(root, host, actor):
     return result
 
 
-def _direct(root, actor, targets, rows, event, digest):
+def _instruction_time(event):
     # 原生直令明确列出全部任务时无需往返预览。仅可选择在指令之前已登记且
     # 当时到现在没有任何变动的唯一活动领取。同秒无可靠顺序时退回精确预览。
     try:
@@ -787,6 +859,11 @@ def _direct(root, actor, targets, rows, event, digest):
         second = int(instant.timestamp())
     except (ValueError, TypeError, OverflowError, OSError) as exc:
         raise TaskGraphError("direct recovery requires a verified native timestamp; preview first") from exc
+    return second
+
+
+def _direct(root, actor, targets, rows, event, digest):
+    second = _instruction_time(event)
     key = "direct:" + _digest([actor, event["current"]])
     with ledger.connect(root, write=True) as conn:
         if conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone():
@@ -829,6 +906,38 @@ def _authorization(root, actor, digest, event, apply):
             raise TaskGraphError("stale scope or missing fresh native user confirmation")
 
 
+def review_mount(root, pm, actor, snap, candidates, confirmation):
+    """只在原 PM 的登记锁和原件 CAS 内调用。复用项目恢复的原生输入及相邻事件校验。"""
+    from lib.hosts.factory import packaged_host
+
+    if len(candidates) != 1:
+        raise TaskGraphError("mount recovery requires exactly one unproven legacy link")
+    host = packaged_host()
+    message = "确认恢复原型挂载保护"
+    apply = confirmation is not None
+    event = _actor(root, pm, host, message if apply else None)
+    with ledger.connect(root) as conn:
+        row = conn.execute("""SELECT generation FROM registrations
+            WHERE path=? AND creator=? AND owner=? AND sha=? AND settled=0 AND disposition='registered'
+            AND NOT EXISTS(SELECT 1 FROM pending WHERE path=?)""",
+            (snap.descriptor["path"], actor, actor, snap.descriptor["sha256"], snap.descriptor["path"])).fetchone()
+    if not row:
+        raise TaskGraphError("mount recovery requires the active original registration and PM")
+    scope = dict(candidates[0], actor=actor, generation=row["generation"], record=snap.descriptor["path"],
+                 sha256=snap.descriptor["sha256"])
+    digest = _digest(scope)
+    if apply and digest != confirmation:
+        raise TaskGraphError("stale mount recovery confirmation")
+    _authorization(root, actor, digest, event, apply)
+    if not apply:
+        return dict(status="preview", request_id=scope["request_id"], workspace=scope["workspace"],
+                    mount=scope["mount"], target_sha256=scope["link"]["target_sha256"],
+                    confirm_sha256=digest, user_message=message, qa_accepted=False)
+    if _actor(root, pm, host, message) != event:
+        raise TaskGraphError("native confirmation changed before publication")
+    return dict(scope, snapshot=digest, user_event=event["current"])
+
+
 def _targets(args):
     supplied = getattr(args, "targets", None)
     if supplied is None:
@@ -853,7 +962,7 @@ def _targets(args):
 
 def _recheck(root, args, host, actor, request, targets):
     """只复核一次已登记的撤销。不得触及同图的其他任务，也不生成新授权。"""
-    rows, retained = _scan(root, host, actor, request, targets=targets, readonly=True)
+    rows, retained = _scan(root, host, None, request, targets=targets, readonly=True)
     automatic = []
     if rows:
         item, = rows
@@ -866,7 +975,7 @@ def _recheck(root, args, host, actor, request, targets):
         # 仅精确写入口建立观察点；只读检查绝不写入。持原槽锁再次核对撤销与登记。
         owner, _, name = targets[0]
         with pool_index._locked_slot(root, owner) as (index, data):
-            row, = [row for row in _rows(root, actor, request) if row["owner"] == owner and
+            row, = [row for row in _rows(root, None, request) if row["owner"] == owner and
                     name in data["records"][row["path"]]["members"]]
             blocked = []
             _, snap = _inspect(root, host, row, index, data, blocked, None, selected={name}, readonly=True)
@@ -882,9 +991,19 @@ def _recheck(root, args, host, actor, request, targets):
 
 def _discover(root, actor, request):
     """只读定位。只返回当前项目可核验的任务标识和状态，绝不导出原件或消息。"""
-    result, retained = [], []
+    result, retained, history = [], [], []
     if ledger.available(root):
-        with ledger.connect(root, preflight=True):
+        with ledger.connect(root, preflight=True) as conn:
+            # 已撤销的历史不重新进入 QA／退出调度。保留失败与返工定位，以供当前 PM
+            # 核对原审批、验收与正式新登记，不导出历史原件或执行资料。
+            for row in conn.execute("""SELECT path,owner,sha FROM registrations
+                    WHERE disposition='abandoned' ORDER BY path"""):
+                detail = ledger.isolated(conn, row["path"])
+                if detail and (not request or request == detail["request"]):
+                    history.append(dict(owner_sha256=row["owner"], request_id=detail["request"],
+                        locator=_digest(row["path"])[:12], sha256=row["sha"], history=detail["history"],
+                        management_revoked=True, protected=detail["protected"], state="RELEASED",
+                        next_action="verify_isolation" if detail["protected"] else "review_original_then_register_new_record"))
             for row in _rows(root, actor, request):
                 scope = dict(owner_sha256=row["owner"], request_id=row["request"])
                 try:
@@ -901,7 +1020,8 @@ def _discover(root, actor, request):
                                            next_action="continue" if all(map(_movable, snap.tasks)) else "inspect"))
                 except task_delivery.ERRORS as exc:
                     retained.append(dict(scope, reason=str(exc) if isinstance(exc, _Unverified) else "unavailable_or_changed"))
-    return dict(status="blocked" if retained else "observed", records=result, retained=retained, qa_accepted=False)
+    return dict(status="blocked" if retained else "observed", records=result, retained=retained,
+                released=history, qa_accepted=False)
 
 
 def run(root, args, host):
