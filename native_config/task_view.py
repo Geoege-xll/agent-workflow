@@ -21,7 +21,7 @@ def task_view(host: str, project: Path | None, plugin: Path | None) -> dict:
     try:
         package, data = trusted_active(host, project, plugin)
         key = "PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"
-        # 不继承用户身份、凭据、其他端环境或源码任务池覆盖。-I 排除当前工程导入。
+        # 不继承用户身份、凭据、其他端环境或源码保护记录覆盖。-I 排除当前工程导入。
         env = {key: str(data), "AGENT_WORKFLOW_PLUGIN_ROOT": str(package), "PATH": os.defpath,
                "PYTHONNOUSERSITE": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1",
                "GIT_CONFIG_GLOBAL": os.devnull}
@@ -31,4 +31,4 @@ def task_view(host: str, project: Path | None, plugin: Path | None) -> dict:
             env=env, cwd=package, timeout=30, check=True)
         return json.loads(result.stdout)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-        return _result(host, "unavailable", "本端插件、项目或任务池无法核验，请在原 PM 会话检查")
+        return _result(host, "unavailable", "本端插件、项目或保护记录无法核验，请在原 PM 会话检查")

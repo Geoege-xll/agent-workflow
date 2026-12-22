@@ -70,7 +70,7 @@ def _same_record(path, name):
 def members(path, key):
     """只探测输入记录祖先中该请求/事项的固定文件名，无目录枚举或项目发现。"""
     from lib.harness.task_graph.records import record_path
-    from lib.harness.dispatch.pool_records import original_locator
+    from lib.harness.dispatch.legacy_records import original_locator
 
     path = original_locator(path.absolute())
     found = set()
@@ -96,7 +96,7 @@ def members(path, key):
 def preserve_memberships(root, path, tasks):
     """保留登记时仍需要的原共享决定关系，沿用路径组校验并保持实际旧字节。"""
     from lib.harness.task_graph.records import digest, read_record, record_path
-    from lib.harness.dispatch.pool_records import is_temporary_original, preserve_original
+    from lib.harness.dispatch.legacy_records import is_temporary_original, preserve_original
 
     for key in {key for task in tasks for key in decision_keys(task)}:
         name = _filename(key)
@@ -130,8 +130,8 @@ def bind(views, selected=None):
     因此中途失败最多保留已完整登记的事项，不会部分撤回批准或写入 RUNNING。
     """
     from lib.harness.task_graph.records import digest, read_record, record_path
-    from lib.harness.dispatch.pool_records import is_temporary_original, preserve_original
-    from lib.harness.dispatch.pool_storage import store_bytes
+    from lib.harness.dispatch.legacy_records import is_temporary_original, preserve_original
+    from lib.harness.dispatch.private_storage import store_bytes
 
     if not views:
         return 0

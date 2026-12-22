@@ -289,14 +289,18 @@ class RecordUpdateTest(unittest.TestCase):
                 source["tasks"][0]["state"] = "BUILD_VERIFIED"
                 running = self.update(change, source)
                 self.assertEqual("qa", running["tasks"][1]["task_type"])
-                for field, value in (("semantic_locks", "external-lock"), ("owned_paths", "external/report")):
-                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "blocked"):
-                        self.update({"tasks": {"qa": {"append": {field: [value]}}}}, running)
+                with self.assertRaisesRegex(ValueError, "blocked"):
+                    self.update({"tasks": {"qa": {"append": {"semantic_locks": ["external-lock"]}}}}, running)
+                # QA 读取范围不能添加或取代外部写锁，显式语义锁仍要仲裁。
+                scoped = self.update({"tasks": {"qa": {"append": {"owned_paths": ["external/report"]}}}}, running)
+                self.assertEqual(["external/"], scoped["active_paths"])
+                self.assertIn("external/report", scoped["tasks"][1]["owned_paths"])
                 own = self.update({"tasks": {"qa": {"append": {
                     "semantic_locks": ["qa-review"], "owned_paths": ["qa-artifacts/"],
                 }}}}, running)
                 self.assertIn("qa-review", own["active_semantic_locks"])
-                self.assertIn("qa-artifacts/", own["active_paths"])
+                self.assertEqual(["external/"], own["active_paths"])
+                self.assertIn("qa-artifacts/", own["tasks"][1]["owned_paths"])
                 alternate = "QA" if state == "RUNNING" else "RUNNING"
                 switched = self.update({"tasks": {"qa": {"set": {"state": alternate}}}}, own)
                 self.assertEqual(own["active_paths"], switched["active_paths"])
@@ -559,119 +563,6 @@ class RecordCliTest(unittest.TestCase):
                                str(runtime / "lib/task_graph_cli.py"), *map(str, args)],
                               input=input, text=True, capture_output=True, check=False, timeout=15, env=env)
 
-    def historical_qa_fixture(self, *, supplemental=False):
-        from lib.delivery.qa_handoff_cli import _compose_receipt
-        from lib.delivery.worktree_cli import git, head, scope
-        from lib.harness.dispatch import task_pool
-        from lib.harness.task_graph.cli import export_task_pack
-        from tests.harness.qa.test_foundation_qa import graph as qa_graph, handoff, working_root
-
-        state = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="historical-qa-state-"))).resolve()
-        self.enterContext(patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(state)}))
-        self.enterContext(working_root(self.root))
-        source = qa_graph(self.root)
-        source["tasks"][1]["state"] = "BUILD_VERIFIED"
-        qa = source["tasks"][2]
-        qa.pop("foundation_task_id")
-        git(self.root, "init", "-b", "main")
-        git(self.root, "config", "user.name", "QA Recovery Fixture")
-        git(self.root, "config", "user.email", "fixture@example.invalid")
-        git(self.root, "commit", "--allow-empty", "-m", "fixture baseline")
-        base = head(self.root)
-        git(self.root, "add", "--", "src")
-        git(self.root, "commit", "-m", "fixture reviewed bytes")
-        freeze = {"tasks": {"qa": {"freeze_qa_scope": {"repositories": [scope(self.root, base, head(self.root))]}}}}
-        original = records.update(source, freeze, self.root, lambda cmd, value: _execute(cmd, value, root=self.root))
-        self.source.write_text(json.dumps(original), encoding="utf-8")
-        pm_id = "codex:fixture-parent"
-        old_sha = records.digest(self.source.read_bytes())
-        target = {"record": str(self.source), "request_id": qa["request_id"], "task_id": "qa"}
-        task_pool.register(self.root, pm_id, str(self.source), old_sha, None)
-        claimed = task_pool.operate(self.root, pm_id, "claim", {
-            "configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2,
-        }, target=target, expected=old_sha)
-        reviewer = {"host": "codex", "agent_id": "/root/fixture_qa"}
-        task_pool.bind(self.root, pm_id, claimed, reviewer)
-        if supplemental:
-            self.register_historical_supplement(pm_id, qa["request_id"])
-            git(self.root, "add", "--", "src/extra.py")
-            git(self.root, "commit", "-m", "fixture supplemental bytes")
-            response = self.historical_update(
-                {"freeze_qa_scope": {"repositories": [scope(self.root, base, head(self.root))]}})
-            self.assertEqual(0, response.returncode, response.stderr)
-        started = records.decode(self.source.read_bytes())
-        pack = export_task_pack(started, "qa", root=self.root, require_current_qa=True, record_path=self.source)
-        pack_ref = self.write_historical_source("bound-pack", pack)
-        passed = handoff(pack, Path(pack_ref["path"]).read_bytes())
-        coverage = passed["standards_policy_coverage"]
-        decisions = {"task_pack_sha256": pack_ref["sha256"], "audit_result": "FAIL",
-                     "review_method": passed["review_method"], "skill_evidence": passed["skill_evidence"],
-                     "review_details": {"findings": [{"severity": "P1", "blocking": True,
-                          "detail": "Feature output disagrees with the frozen fixture",
-                          "evidence_refs": ["diff:feature"], "owner_role": "xy-web", "next_step": "Correct the feature"}],
-                          "verification": []},
-                     "path_groups": [{"paths": [row["path"]], "rule_ids": row["applicable_rule_ids"],
-                                      "reason": row["reason"]} for row in coverage["path_checks"]],
-                     "rule_groups": [{"rule_ids": [row["rule_id"]], "disposition": "pass",
-                                      "evidence_refs": row["evidence_refs"]} for row in coverage["rule_checks"]]}
-        failed = _compose_receipt(decisions, pack, passed["handoff_ref"])
-        native = {"schemaVersion": 1, "thread": {"id": "fixture-native-qa", "status": {"type": "notLoaded"}},
-                  "page": {"order": "newest_first"}, "turns": [{"id": "fixture-turn", "status": "completed", "error": None,
-                      "items": [{"type": "agentMessage", "phase": "final_answer",
-                                 "text": f"Review completed.\n\n```json\n{json.dumps(decisions)}\n```"}]}]}
-        meta = {"type": "session_meta", "payload": {"id": "fixture-native-qa", "agent_path": reviewer["agent_id"],
-                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "fixture-parent", "depth": 1,
-                                                          "agent_path": reviewer["agent_id"]}}}}}
-        operation = {"pm_id": pm_id, "request_id": qa["request_id"], "task_pack": pack_ref,
-                     "handoff": self.write_historical_source("reviewer-fail", failed),
-                     "completion": self.write_historical_source("native-thread", native),
-                     "codex_agent_evidence": self.write_historical_source("native-agent", meta)}
-        return started, pack, native, passed, operation
-
-    def register_historical_supplement(self, pm_id, request_id):
-        from lib.harness.dispatch import task_pool
-        from tests.harness.task_graph.test_task_graph import _builtin_standards_payload
-
-        side_path = self.root / "supplemental.json"
-        extra = "src/extra.py"
-        contents = b"supplemental fixture output\n"
-        (self.root / extra).write_bytes(contents)
-        side = _builtin_standards_payload()
-        side["request_id"] = request_id
-        writer = side["tasks"][0]
-        writer.update(id="extra", request_id=request_id, agent_alias="fixture-extra", owned_paths=[extra],
-                      goal="Verify supplemental fixture", input_contracts=["Approved supplemental scope"],
-                      output_contracts=["Runnable supplemental output"], verification_commands=["build-and-smoke"],
-                      acceptance_evidence=[])
-        for document in writer["controlled_document_access"]["documents"]:
-            document["applies_to"] = [extra]
-        side_path.write_text(json.dumps(side), encoding="utf-8")
-        original = records.digest(side_path.read_bytes())
-        target = {"record": str(side_path), "request_id": request_id, "task_id": writer["id"]}
-        task_pool.register(self.root, pm_id, str(side_path), original, None)
-        claimed = task_pool.operate(self.root, pm_id, "claim", {
-            "configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2,
-        }, target=target, expected=original)
-        identity = {"host": "codex", "agent_id": "fixture-supplemental-writer"}
-        task_pool.bind(self.root, pm_id, claimed, identity)
-        claimed_writer, = records.decode(side_path.read_bytes())["tasks"]
-        slot = Path(records.scratch_workspace(self.root, request_id)["scratch_dir"])
-        self.addCleanup(shutil.rmtree, slot)
-        output = slot / "supplemental-build.log"
-        output.write_bytes(b"fixture build output\n")
-        receipt = slot / "supplemental-build.json"
-        receipt.write_text(json.dumps({"schema_version": 1, "request_id": request_id, "task_id": writer["id"],
-            "agent_ref": identity, "revision": None, "claim_basis_sha256": claimed_writer["claim_basis_sha256"],
-            "files": {extra: records.digest(contents)},
-            "checks": [{"command": "build-and-smoke", "exit_code": 0,
-                        "output": {"path": str(output), "sha256": records.digest(output.read_bytes())}}]}),
-            encoding="utf-8")
-        evidence = {"path": str(receipt), "sha256": records.digest(receipt.read_bytes())}
-        result = self.invoke("update", "--root", self.root, "--input", side_path, "--patch", "-",
-                             "--expect-sha256", records.digest(side_path.read_bytes()),
-                             input=json.dumps({"tasks": {writer["id"]: {"set": {"state": "BUILD_VERIFIED"},
-                                 "append": {"acceptance_evidence": ["Build verification receipt: " + json.dumps(evidence)]}}}}))
-        self.assertEqual(0, result.returncode, result.stderr)
 
     def write_historical_source(self, name, body):
         path = self.root / f"{name}.json"
@@ -685,76 +576,6 @@ class RecordCliTest(unittest.TestCase):
                            expected or records.digest(source.read_bytes()), runtime=runtime,
                            input=json.dumps({"tasks": {"qa": operation}}))
 
-    def test_recover_historical_fail_releases_only_record_occupancy_and_retains_original_evidence(self):
-        from lib.harness.dispatch import task_pool
-        from lib.harness.qa.foundation import HISTORICAL_FAIL_PREFIX, current_request_receipt
-
-        started, pack, _, _, proof = self.historical_qa_fixture()
-        original = self.source.read_bytes()
-        current = self.historical_update({"recover_historical_fail": proof})
-        self.assertEqual(2, current.returncode, current.stderr)
-        self.assertIn("ordinary result path", current.stderr)
-        (self.root / "src/feature.py").write_bytes(b"later candidate")
-        failure = self.historical_update({"set": {"state": "FAILED"}})
-        self.assertEqual(2, failure.returncode, failure.stderr)
-        self.assertIn("PM-frozen QA scope is stale", failure.stderr)
-        self.assertEqual(original, self.source.read_bytes())
-        actual = self.historical_update({"recover_historical_fail": proof})
-        self.assertEqual(0, actual.returncode, actual.stderr)
-        settled = records.decode(self.source.read_bytes())
-        qa = settled["tasks"][2]
-        reference = qa["acceptance_evidence"][-1]
-        self.assertTrue(reference.startswith(HISTORICAL_FAIL_PREFIX))
-        receipt = records.decode(reference[len(HISTORICAL_FAIL_PREFIX):])
-        self.assertEqual("fixture-turn", receipt["native_turn_id"])
-        self.assertEqual(records.digest(original), receipt["original_graph_sha256"])
-        self.assertEqual(pack["qa_checkpoint_fingerprint"], receipt["checkpoint_fingerprint"])
-        self.assertEqual("FAILED", qa["state"])
-        self.assertEqual(started["tasks"][2]["agent_ref"], qa["agent_ref"])
-        self.assertEqual(started["tasks"][2]["qa_scope_ref"], qa["qa_scope_ref"])
-        self.assertEqual(started["tasks"][2]["qa_scope_fingerprint"], qa["qa_scope_fingerprint"])
-        self.assertEqual(started["tasks"][:2], settled["tasks"][:2])
-        self.assertFalse(current_request_receipt(settled, qa, root=self.root, record_path=self.source))
-        self.assertFalse({"request_receipt", "qa_failed_pack_fingerprint", "qa_result_scope", "agent_retired"} & qa.keys())
-        registered = task_pool.registered_tasks(self.root, proof["pm_id"])
-        self.assertEqual("FAILED", next(row.task["state"] for row in registered if row.task["id"] == "qa"))
-        settled_bytes = self.source.read_bytes()
-        self.assertEqual(2, self.historical_update({"recover_historical_fail": proof}).returncode)
-        self.assertEqual(settled_bytes, self.source.read_bytes())
-
-    def test_recover_historical_fail_rejects_unattributed_or_nonexclusive_evidence_and_stale_cas(self):
-        _, pack, native, passed, proof = self.historical_qa_fixture()
-        (self.root / "src/feature.py").write_bytes(b"later candidate")
-        original = self.source.read_bytes()
-        hostile_native = copy.deepcopy(native)
-        hostile_native["thread"]["id"] = "other-reviewer"
-        active_native = copy.deepcopy(native)
-        active_native["thread"]["status"] = {"type": "active", "activeFlags": []}
-        later_turn = copy.deepcopy(native)
-        later_turn["turns"].insert(0, {"id": "later-turn", "status": "inProgress", "items": []})
-        unlinked = copy.deepcopy(native)
-        unlinked["turns"][0]["items"][0]["text"] = "A different result was returned"
-        for label, change, error in (
-                ("wrong-request", {"request_id": "other-request"}, "original Codex Full Reviewer"),
-                ("wrong-pm", {"pm_id": "codex:other-pm"}, "original Codex thread"),
-                ("native-identity", {"completion": self.write_historical_source("wrong-native", hostile_native)}, "original Codex thread"),
-                ("native-active", {"completion": self.write_historical_source("active-native", active_native)}, "original Codex thread"),
-                ("later-turn", {"completion": self.write_historical_source("later-turn", later_turn)}, "latest completed Codex turn"),
-                ("unlinked-result", {"completion": self.write_historical_source("unlinked-native", unlinked)}, "exact historical QA handoff"),
-                ("PASS", {"handoff": self.write_historical_source("wrong-pass", passed)}, "requires FAIL"),
-                ("self-evidence", {"completion": {"path": str(self.source), "sha256": records.digest(original)}}, "physically independent"),
-                ("pack-content", {"task_pack": self.write_historical_source("wrong-pack", {**pack, "approved_gates": []})},
-                 "identity or original-byte")):
-            with self.subTest(label=label):
-                response = self.historical_update({"recover_historical_fail": {**proof, **change}})
-                self.assertEqual(2, response.returncode, response.stderr)
-                self.assertIn(error, response.stderr)
-                self.assertEqual(original, self.source.read_bytes())
-        stale = self.historical_update({"recover_historical_fail": proof}, "0" * 64)
-        self.assertIn("fingerprint differs", stale.stderr)
-        mixed = self.historical_update({"recover_historical_fail": proof, "set": {"state": "QA_PASSED"}})
-        self.assertIn("only operation", mixed.stderr)
-        self.assertEqual(original, self.source.read_bytes())
 
     def historical_catalog_drift(self, passed):
         from lib.documents.standard_paths import BUILTIN_STANDARD_SOURCES
@@ -783,191 +604,6 @@ class RecordCliTest(unittest.TestCase):
         authority = {"path": str(old_file), "sha256": records.digest(old_body)}
         return runtime, source_path, old_file, old_body, updated_body, authority
 
-    def test_historical_fail_requires_exact_original_authority_across_builtin_catalog_drift(self):
-        from lib.harness.qa.foundation import HISTORICAL_FAIL_PREFIX
-
-        started, pack, native, passed, proof = self.historical_qa_fixture()
-        original = self.source.read_bytes()
-        runtime, source_path, old_file, old_body, updated_body, authority = self.historical_catalog_drift(passed)
-        proof_with_catalog = {**proof, "standards_sources": {source_path: authority}}
-
-        for response in (
-                self.invoke("validate", "--input", self.source, runtime=runtime),
-                self.historical_update({"set": {"state": "FAILED"}}, runtime=runtime),
-                self.historical_update({"recover_historical_fail": proof}, runtime=runtime),
-                subprocess.run([sys.executable, "-B", str(runtime / "lib/delivery/qa_handoff_cli.py"), "validate",
-                                "--input", proof["handoff"]["path"], "--task-pack", proof["task_pack"]["path"]],
-                               capture_output=True, text=True, check=False, timeout=15)):
-            self.assertEqual(2, response.returncode, response.stderr)
-            self.assertIn("builtin standards fingerprint is stale", response.stderr)
-        self.assertEqual(original, self.source.read_bytes())
-
-        old_file.write_bytes(updated_body)
-        changed_file = self.historical_update({"recover_historical_fail": proof_with_catalog}, runtime=runtime)
-        self.assertEqual(2, changed_file.returncode, changed_file.stderr)
-        self.assertIn("standards source fingerprint changed", changed_file.stderr)
-        current_authority = {**authority, "sha256": records.digest(updated_body)}
-        changed_fingerprint = self.historical_update({"recover_historical_fail": {
-            **proof, "standards_sources": {source_path: current_authority}}}, runtime=runtime)
-        self.assertEqual(2, changed_fingerprint.returncode, changed_fingerprint.stderr)
-        self.assertIn("do not match the original frozen leaf", changed_fingerprint.stderr)
-        old_file.write_bytes(old_body)
-
-        copied_graph = self.root / "unregistered-copy.json"
-        copied_graph.write_bytes(original)
-        unregistered = self.historical_update({"recover_historical_fail": proof_with_catalog},
-                                              runtime=runtime, source=copied_graph)
-        self.assertEqual(2, unregistered.returncode, unregistered.stderr)
-        self.assertIn("not registered", unregistered.stderr)
-        different_graph = copy.deepcopy(started)
-        different_graph["tasks"][2]["goal"] = "Review a different task contract"
-        different_graph_bytes = json.dumps(different_graph).encode()
-        self.source.write_bytes(different_graph_bytes)
-        changed_graph = self.historical_update({"recover_historical_fail": proof_with_catalog}, runtime=runtime)
-        self.assertEqual(2, changed_graph.returncode, changed_graph.stderr)
-        self.assertIn("differs from the original frozen Reviewer contract", changed_graph.stderr)
-        self.assertEqual(different_graph_bytes, self.source.read_bytes())
-        self.source.write_bytes(original)
-
-        changed_receipt = records.decode(Path(proof["handoff"]["path"]).read_bytes())
-        changed_receipt["review_details"]["findings"][0]["detail"] += " and an invented observation"
-        changed_native = copy.deepcopy(native)
-        changed_native["thread"]["id"] = "other-reviewer"
-        for field, evidence, expected_error in (
-                ("handoff", changed_receipt, "exact historical QA handoff"),
-                ("completion", changed_native, "original Codex thread")):
-            with self.subTest(field=field):
-                response = self.historical_update({"recover_historical_fail": {
-                    **proof_with_catalog, field: self.write_historical_source(f"changed-{field}", evidence)}},
-                    runtime=runtime)
-                self.assertEqual(2, response.returncode, response.stderr)
-                self.assertIn(expected_error, response.stderr)
-                self.assertEqual(original, self.source.read_bytes())
-
-        response = self.historical_update({"recover_historical_fail": proof_with_catalog}, runtime=runtime)
-        self.assertEqual(0, response.returncode, response.stderr)
-        settled = records.decode(self.source.read_bytes())
-        qa = settled["tasks"][2]
-        self.assertEqual("FAILED", qa["state"])
-        self.assertEqual(started["tasks"][:2], settled["tasks"][:2])
-        self.assertEqual(started["standards_contract"], settled["standards_contract"])
-        receipt = records.decode(qa["acceptance_evidence"][-1][len(HISTORICAL_FAIL_PREFIX):])
-        self.assertEqual(proof_with_catalog["standards_sources"], receipt["standards_sources"])
-        self.assertEqual(records.digest(original), receipt["original_graph_sha256"])
-        self.assertEqual(pack["qa_checkpoint_fingerprint"], receipt["checkpoint_fingerprint"])
-        ordinary = self.invoke("validate", "--input", self.source, runtime=runtime)
-        self.assertEqual(2, ordinary.returncode, ordinary.stderr)
-        self.assertIn("builtin standards fingerprint is stale", ordinary.stderr)
-
-    def test_historical_fail_rechecks_exact_registered_supplemental_writer_across_catalog_drift(self):
-        from lib.harness.dispatch import task_pool
-        from lib.harness.qa.foundation import HISTORICAL_FAIL_PREFIX
-        from tests.harness.task_graph.test_task_graph import _builtin_standards_payload
-
-        started, pack, native, passed, proof = self.historical_qa_fixture(supplemental=True)
-        original = self.source.read_bytes()
-        supplement, = pack["qa_supplemental_writers"]
-        side = Path(supplement["record"]["path"])
-        side_bytes = side.read_bytes()
-        self.assertEqual(records.digest(side_bytes), supplement["record"]["sha256"])
-        current = self.historical_update({"recover_historical_fail": proof})
-        self.assertEqual(2, current.returncode, current.stderr)
-        self.assertIn("ordinary result path", current.stderr)
-
-        runtime, source_path, old_file, old_body, updated_body, authority = self.historical_catalog_drift(passed)
-        missing_authority = self.historical_update({"recover_historical_fail": proof}, runtime=runtime)
-        self.assertEqual(2, missing_authority.returncode, missing_authority.stderr)
-        self.assertIn("builtin standards fingerprint is stale", missing_authority.stderr)
-        proof = {**proof, "standards_sources": {source_path: authority}}
-        recover = {"recover_historical_fail": proof}
-        old_file.write_bytes(updated_body)
-        invalid_authority = self.historical_update(recover, runtime=runtime)
-        self.assertEqual(2, invalid_authority.returncode, invalid_authority.stderr)
-        self.assertIn("standards source fingerprint changed", invalid_authority.stderr)
-        old_file.write_bytes(old_body)
-
-        def rejected(operation, expected):
-            response = self.historical_update({"recover_historical_fail": operation}, runtime=runtime)
-            self.assertEqual(2, response.returncode, response.stderr)
-            self.assertIn(expected, response.stderr)
-            self.assertEqual(original, self.source.read_bytes())
-
-        side.unlink()
-        rejected(proof, "supplemental.json")
-        side.write_bytes(side_bytes)
-        different = records.decode(side_bytes)
-        different["tasks"][0]["claim_basis_sha256"] = "b" * 64
-        side.write_text(json.dumps(different), encoding="utf-8")
-        rejected(proof, "record fingerprint changed")
-        side.write_bytes(side_bytes)
-
-        for reference in supplement["evidence"]:
-            original_path = Path(reference["path"])
-            path = records.record_path(original_path, root=self.root)
-            contents = path.read_bytes()
-            with self.subTest(missing=original_path.name):
-                path.unlink()
-                try:
-                    rejected(proof, original_path.name)
-                finally:
-                    path.write_bytes(contents)
-                    path.chmod(0o600)
-            with self.subTest(changed=original_path.name):
-                path.write_bytes(contents + b"changed")
-                rejected(proof, "fingerprint")
-                path.write_bytes(contents)
-        supplemental_file = self.root / "src/extra.py"
-        contents = supplemental_file.read_bytes()
-        supplemental_file.write_bytes(b"changed supplemental file")
-        rejected(proof, "does not match the accepted Writer and files")
-        supplemental_file.write_bytes(contents)
-
-        for field, value, error in (
-                ("record", {**supplement["record"], "path": str(side.with_name("unregistered.json"))}, "not registered"),
-                ("task_id", "not-the-registered-writer", "does not match the registered original"),
-                ("agent_ref", {"host": "codex", "agent_id": "wrong-native-writer"}, "differs from the original frozen Reviewer contract")):
-            with self.subTest(mismatched=field):
-                wrong_pack = {**pack, "qa_supplemental_writers": [{**supplement, field: value}]}
-                if field == "task_id":
-                    # Keep the forged projection internally consistent to exercise original-record checks.
-                    wrong_pack["acceptance_targets"] = [
-                        {**item, "writer_id": value} if item["writer_id"] == supplement["task_id"] else item
-                        for item in pack["acceptance_targets"]]
-                pack_ref = self.write_historical_source(f"wrong-supplemental-{field}-pack", wrong_pack)
-                failure = records.decode(Path(proof["handoff"]["path"]).read_bytes())
-                failure["handoff_ref"]["task_pack_sha256"] = pack_ref["sha256"]
-                completion = copy.deepcopy(native)
-                completion["turns"][0]["items"][0]["text"] = json.dumps(failure)
-                rejected({**proof, "task_pack": pack_ref,
-                          "handoff": self.write_historical_source(f"wrong-supplemental-{field}-fail", failure),
-                          "completion": self.write_historical_source(f"wrong-supplemental-{field}-native", completion)}, error)
-
-        # 另一个同请求、未参与冻结的原件仍受正常目录规范约束，恢复不读取它的内容。
-        unrelated = _builtin_standards_payload()
-        unrelated["request_id"] = proof["request_id"]
-        unrelated["tasks"][0].update(id="unrelated", agent_alias="fixture-unrelated", request_id=proof["request_id"])
-        unrelated_path = self.root / "unrelated.json"
-        unrelated_path.write_text(json.dumps(unrelated), encoding="utf-8")
-        unrelated_bytes = unrelated_path.read_bytes()
-        task_pool.register(self.root, proof["pm_id"], str(unrelated_path), records.digest(unrelated_bytes), None)
-        for path in (self.source, side, unrelated_path):
-            response = self.invoke("validate", "--input", path, runtime=runtime)
-            self.assertEqual(2, response.returncode, response.stderr)
-            self.assertIn("builtin standards fingerprint is stale", response.stderr)
-        unrelated_bytes = b"unreadable unrelated original"
-        unrelated_path.write_bytes(unrelated_bytes)
-
-        response = self.historical_update(recover, runtime=runtime)
-        self.assertEqual(0, response.returncode, response.stderr)
-        settled = records.decode(self.source.read_bytes())
-        self.assertEqual("FAILED", settled["tasks"][2]["state"])
-        self.assertEqual(started["tasks"][:2], settled["tasks"][:2])
-        self.assertEqual(side_bytes, side.read_bytes())
-        self.assertEqual(unrelated_bytes, unrelated_path.read_bytes())
-        self.assertEqual(contents, supplemental_file.read_bytes())
-        receipt = settled["tasks"][2]["acceptance_evidence"][-1]
-        self.assertTrue(receipt.startswith(HISTORICAL_FAIL_PREFIX))
-        self.assertEqual(proof["task_pack"], records.decode(receipt[len(HISTORICAL_FAIL_PREFIX):])["task_pack"])
 
     def test_solution_writer_cannot_deliver_before_its_prototype_and_unblock_a_downstream_task(self):
         from tests.harness.integration.test_plugin_workflow_contract import visual_request
@@ -1396,146 +1032,6 @@ class RecordCliTest(unittest.TestCase):
         result = self.invoke("qa-ready", "--input", self.source)
         self.assertFalse(json.loads(result.stdout)["qa_ready"])
 
-    def test_replan_preflight_groups_ouclearn_rejections_without_writing(self):
-        from tests.harness.dispatch.test_task_pool import TaskPoolTest
-        from tests.harness.task_graph.test_task_graph_init import ADAPTER
-
-        pool = TaskPoolTest()
-        pool.setUp()
-        self.addCleanup(pool.doCleanups)
-        original, patch_file = pool.root / "graph.json", pool.work / "replan-patch.json"
-        request = "ouclearn-admin-pro-v6"
-        source = graph()
-        source["request_id"] = request
-        current = source["tasks"][0]
-        current["request_id"] = request
-        (pool.root / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-        contract = source["standards_contract"]
-        index = contract["index_path"]
-        for path, body in ((index, "# Fixture standards\n"),
-                           ("docs/standards/GENERAL.md", "[eng-common-001] [hard] Fixture rule\n")):
-            target = pool.root / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
-            fingerprint = records.file_digest(pool.root, path)
-            if path == index:
-                contract["index_fingerprint"] = fingerprint
-            for entry in contract["leaves"] + current["controlled_document_access"]["documents"]:
-                if entry["path"] == path:
-                    entry["content_fingerprint"] = fingerprint
-        pool.write(original, source)
-        pool.reg(original)
-        claim_basis = pool.sha(original)
-        self.assertEqual("claimed", pool.claim(original, request=request, task_id=current["id"])["status"])
-        previous_sha, before = pool.sha(original), original.read_bytes()
-
-        def pool_bytes():
-            return {path.relative_to(pool.state).as_posix(): path.read_bytes() if path.is_file() else None
-                    for path in pool.state.rglob("*")}
-
-        pool_before = pool_bytes()
-        self.assertTrue(any(path.endswith("/index.json") and claim_basis.encode() in body
-                            for path, body in pool_before.items() if body))
-        writer = copy.deepcopy(current)
-        writer.update(id="pro-tailwind-entry", role="xy-web", module="admin-web", agent_alias="root-web",
-                      owned_paths=["admin-web/src/tailwind.css"], qa_scope="task", audit_surfaces=[],
-                      semantic_locks=[])
-        access = writer["controlled_document_access"]
-        access["documents"] = [{**access["documents"][0], "applies_to": writer["owned_paths"]}]
-        correction = {"replan": {"request_id": request, "source": "audit:omitted-tailwind-entry",
-                                 "add_writers": [writer]}}
-
-        def invoke(value, *, preview=True, sha=previous_sha):
-            pool.write(patch_file, value)
-            args = ("update", "--root", pool.root, "--input", original, "--expect-sha256", sha,
-                    "--patch", patch_file)
-            return self.invoke(*args, *(("--dry-run",) if preview else ()), env=pool.env)
-
-        # 原提交先后四次才暴露同一项的完整问题；预检一次指出四项。
-        legacy = copy.deepcopy(correction)
-        for message, change in (
-            ("new task agent_alias must be admin-web-web", {"agent_alias": "admin-web-web-tailwind"}),
-            ("qa_scope must be 'request'", {"qa_scope": "request"}),
-            ("requires standards-conformance audit surface", {"audit_surfaces": ["standards-conformance"]}),
-            ("requires at least one selected engineering standards leaf", {}),
-        ):
-            result = invoke(legacy, preview=False)
-            self.assertEqual(2, result.returncode, result.stderr)
-            self.assertIn(message, json.loads(result.stderr)["error"])
-            legacy["replan"]["add_writers"][0].update(change)
-
-        result = invoke(correction)
-        self.assertEqual(2, result.returncode, result.stderr)
-        blocked = json.loads(result.stderr)
-        self.assertEqual(("blocked", previous_sha), (blocked["status"], blocked["sha256"]))
-        self.assertNotIn("patch", blocked)
-        self.assertEqual([("agent_alias", "error"), ("qa_scope", "error"), ("audit_surfaces", "normalized"),
-                          ("controlled_document_access", "error")],
-                         [(item["field"], item["status"]) for item in blocked["diagnostics"]])
-        self.assertIn("requires at least one selected engineering standards leaf", blocked["diagnostics"][-1]["message"])
-        self.assertEqual(before, original.read_bytes())
-        self.assertEqual(pool_before, pool_bytes())
-        self.assertEqual(correction, json.loads(patch_file.read_bytes()))
-        mixed = invoke({**correction, "capacity": source["capacity"]})
-        self.assertEqual(2, mixed.returncode, mixed.stderr)
-        self.assertIn("exclusive replan", mixed.stderr)
-
-        # 显式选叶，验证整理结果的摘要和覆盖来自原权威与新 Writer 的准确路径。
-        for field in ("agent_alias", "qa_scope", "controlled_document_access"):
-            del writer[field]
-        writer["selected_standards"] = ["docs/standards/unknown.md"]
-        unknown = invoke(correction)
-        self.assertEqual(2, unknown.returncode, unknown.stderr)
-        self.assertIn("leaf absent from standards", unknown.stderr)
-        selected = [leaf["path"] for leaf in contract["leaves"]]
-        writer["selected_standards"] = selected
-        wrong_module = copy.deepcopy(correction)
-        wrong_module["replan"]["add_writers"][0]["module"] = "other-module"
-        denied = invoke(wrong_module)
-        self.assertEqual(2, denied.returncode, denied.stderr)
-        self.assertIn("owned_paths must stay inside module other-module", denied.stderr)
-
-        result = invoke(correction)
-        self.assertEqual(0, result.returncode, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertEqual(("validated", previous_sha), (report["status"], report["sha256"]))
-        patch_to_submit = report["patch"]
-        normalized = patch_to_submit["replan"]["add_writers"][0]
-        self.assertEqual("admin-web-web", normalized["agent_alias"])
-        self.assertEqual("request", normalized["qa_scope"])
-        self.assertEqual(["standards-conformance"], normalized["audit_surfaces"])
-        documents = normalized["controlled_document_access"]["documents"]
-        self.assertEqual([index, *selected], [doc["path"] for doc in documents])
-        self.assertEqual([contract["index_fingerprint"], *(leaf["content_fingerprint"] for leaf in contract["leaves"])],
-                         [doc["content_fingerprint"] for doc in documents])
-        self.assertTrue(all(doc["applies_to"] == writer["owned_paths"] for doc in documents))
-        self.assertEqual(before, original.read_bytes())
-        self.assertEqual(pool_before, pool_bytes())
-        scope_added = {**normalized, "controlled_document_access": access, "selected_standards": selected}
-        conflicting = copy.deepcopy(patch_to_submit)
-        conflicting["replan"]["add_writers"] = [scope_added]
-        self.assertIn("use either selected_standards or controlled_document_access", invoke(conflicting).stderr)
-
-        unapproved = copy.deepcopy(patch_to_submit)
-        unapproved["replan"]["add_writers"][0]["gates"] = []
-        denied = invoke(unapproved, preview=False)
-        self.assertEqual(2, denied.returncode, denied.stderr)
-        self.assertIn("writer requires requirements_approved", denied.stderr)
-        result = invoke(patch_to_submit, preview=False)
-        self.assertEqual(0, result.returncode, result.stderr)
-        current_sha = json.loads(result.stdout)["sha256"]
-        self.assertEqual(current_sha, pool.sha(original))
-        self.assertEqual(source["approved_gates"], json.loads(original.read_bytes())["approved_gates"])
-        for preview in (True, False):
-            stale = invoke(patch_to_submit, preview=preview)
-            self.assertEqual(2, stale.returncode, stale.stderr)
-            self.assertIn("graph fingerprint differs from --expect-sha256", stale.stderr)
-            broader = invoke({"replan": {"request_id": request, "source": "unapproved broadening",
-                                         "change_writers": {writer["id"]: {"owned_paths": ["admin-web"]}}}},
-                             preview=preview, sha=current_sha)
-            self.assertEqual(2, broader.returncode, broader.stderr)
-            self.assertIn("replan can only narrow an existing Writer's ownership", broader.stderr)
-        self.assertEqual(current_sha, pool.sha(original))
 
     def test_worktree_checkpoint_and_integration_update_run_through_installed_cli_contract(self):
         source = isolated_graph(self.root)
@@ -1834,53 +1330,6 @@ class ScratchWorkspaceTest(unittest.TestCase):
         return records.cleanup_scratch(self.project, request_id, remove_all=remove_all,
                                        keep=keep, expected=preview["snapshot_sha256"])
 
-    def test_cleanup_preserves_registered_writer_delivery_and_rechecks_each_original(self):
-        from lib.harness.dispatch import task_pool
-        from lib.harness.settlement.closeout import keep_scratch
-        from lib.harness.task_graph.model import TaskGraphError
-        from tests.harness.dispatch.test_writer_qa_handoff import WriterQAHandoffTest
-
-        writer = WriterQAHandoffTest()
-        writer.setUp()
-        self.addCleanup(writer.doCleanups)
-        command = "cat src/one"
-        writer.start(checks=[command])
-        proof = writer.run_delivery(command, "src/one")
-        delivery = writer.advance(codex_rollout=writer.rollout(), scope=None)
-        self.assertEqual("BUILD_VERIFIED", delivery["writer"]["state"], delivery)
-        check, = proof["checks"]
-        pack = Path(proof["task_pack"]["path"])
-        self.assertFalse(pack.exists())
-        self.assertTrue(records.record_path(pack).is_file())
-        original = records.record_path(writer.original)
-        source = writer.load()
-
-        def kept():
-            return keep_scratch(writer.scratch, [(original, source)], ())
-
-        retained = (writer.verification, check["output"], check["run_evidence"])
-        expected = {Path(ref["path"]).name for ref in retained}
-        self.assertEqual(expected, set(kept()))
-        for ref in (*retained, proof["task_pack"]):
-            stored = records.record_path(Path(ref["path"]))
-            with self.subTest(original=ref["path"]):
-                before = stored.read_bytes()
-                try:
-                    stored.write_bytes(before + b" ")
-                    with self.assertRaisesRegex(TaskGraphError, "fingerprint changed"):
-                        kept()
-                finally:
-                    stored.write_bytes(before)
-
-        evidence = source["tasks"][0]["acceptance_evidence"]
-        prefix = task_pool.BUILD_VERIFICATION_PREFIX
-        receipt = records.decode(evidence[-1].removeprefix(prefix))
-        for field, replacement in (("task_pack", check["output"]), ("checks", []), ("files", {}),
-                                   ("native_result", {})):
-            with self.subTest(field=field):
-                evidence[-1] = prefix + json.dumps({**receipt, field: replacement}, ensure_ascii=False, sort_keys=True)
-                with self.assertRaisesRegex(TaskGraphError, "registered delivery"):
-                    kept()
 
     def test_cleanup_preserves_supplemental_writer_receipt_and_independent_output(self):
         from lib.harness.settlement.closeout import keep_scratch
@@ -1892,7 +1341,19 @@ class ScratchWorkspaceTest(unittest.TestCase):
         state = self.home / "state"
         state.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {"AWF_TASK_POOL_STATE_HOME": str(state), "TMPDIR": str(self.home)}))
-        fixture.register_historical_supplement("codex:fixture-parent", "scratch-supplement")
+        # This tests preservation of sealed historical evidence, not retired pool admission.
+        slot = Path(records.scratch_workspace(fixture.root, "scratch-supplement")["scratch_dir"])
+        slot.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, slot)
+        output = slot / "supplemental-build.log"
+        output.write_bytes(b"fixture build output\n")
+        receipt = slot / "supplemental-build.json"
+        receipt.write_text(json.dumps({"checks": [{"output": {
+            "path": str(output), "sha256": records.digest(output.read_bytes())}}]}))
+        reference = {"path": str(receipt), "sha256": records.digest(receipt.read_bytes())}
+        source = graph()
+        source["tasks"][0]["acceptance_evidence"] = ["Build verification receipt: " + json.dumps(reference)]
+        (fixture.root / "supplemental.json").write_text(json.dumps(source))
         original = fixture.root / "supplemental.json"
         source = records.decode(records.read_record(original))
         slot = Path(records.scratch_workspace(fixture.root, "scratch-supplement")["scratch_dir"])
@@ -2051,12 +1512,12 @@ class ScratchWorkspaceTest(unittest.TestCase):
         self.clean(remove_all=True)
         self.assertEqual(b"unfinished legacy task", evidence.read_bytes())
 
-    def test_antigravity_handoff_only_previews_current_slot_and_preserves_external_pool(self):
+    def test_antigravity_handoff_only_previews_current_slot_and_preserves_external_data(self):
         from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
 
         legacy = Path(records.scratch_workspace(self.project, "agy")["scratch_dir"])
         (legacy / "original.json").write_bytes(b"existing task")
-        index = legacy.parent / "task-pools" / "pm" / "index.json"
+        index = legacy.parent / "external-data" / "pm" / "index.json"
         index.parent.mkdir(parents=True)
         index.write_bytes(b"existing index")
 

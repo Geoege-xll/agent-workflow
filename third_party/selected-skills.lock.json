@@ -80,20 +80,20 @@
       }
     },
     "impeccable": {
-      "archive_sha256": "518c9f7e69ca32d80221b3cd7e1a5f5755762e5e6d748137da101454caac0f44",
-      "commit": "b49177d32788f2dc585c42831d845dacf1ebed2c",
+      "archive_sha256": "0e3745fef9b2dbce47a9d41a44c0be8388b68e97d1a26b3367bf7f69e4f1a79f",
+      "commit": "df119e726bdb4cb2d3a86a9c45b91eaaaabb5135",
       "files": {
         "LICENSE": {
           "sha256": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812",
           "size": 10766
         },
         "NOTICE.md": {
-          "sha256": "01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115",
-          "size": 1731
+          "sha256": "8c71f64b2cfcfedcb927ae7e3ef2220279f5c516611d3f5487b291add8cc1308",
+          "size": 1966
         },
         "plugin/skills/impeccable/SKILL.md": {
-          "sha256": "100b6f87922805c3b5d5c33c26dc520a1846ec6414237a4a5b6ac1706efcd100",
-          "size": 12704
+          "sha256": "3ba2787bff8fb292aae45ce88c47b45b78d800c4d15af0753392fcc8debf0a47",
+          "size": 7709
         },
         "plugin/skills/impeccable/reference/adapt.md": {
           "sha256": "ea9dfb9576f5f6566d488e3f2b9b3770e974e2b4b05d6e69724898f1e16845dd",
@@ -108,20 +108,20 @@
           "size": 4203
         },
         "plugin/skills/impeccable/reference/animate.md": {
-          "sha256": "30360260d03394b748f05a5bd07e125256f26a5460cbe02ec3b26f915f81c45b",
-          "size": 8739
+          "sha256": "fc2a6bc9956618698ea468244d6af39bc30037493f36af9136cf62aaa9cfcb92",
+          "size": 8747
         },
         "plugin/skills/impeccable/reference/audit.md": {
-          "sha256": "ce182c5bd3d2c696779be80041c8cb9d7d1475b07a573500f35b11caaddc5ac9",
-          "size": 12165
+          "sha256": "9baf85088b1d76e1235a695459544931c6a44d3eff5f45dda9056f986b5a6a1b",
+          "size": 12650
         },
         "plugin/skills/impeccable/reference/audit.native.md": {
-          "sha256": "7842497273eb3cebc97d94612d63444f5bdc5bdc4d7d7778c71c4ca95e2bd7a4",
-          "size": 9091
+          "sha256": "c11469d2546fb9a3174a20c88cb9381ec64f31072fe4de21ee8f541803a175e7",
+          "size": 9228
         },
         "plugin/skills/impeccable/reference/bolder.md": {
-          "sha256": "bd217b7bc011c2346ce94902071ecd940aa017e8f563539e31c1ad38ce256401",
-          "size": 3497
+          "sha256": "7c8a1bc801a49c2c2e51765bb663d5b8bc5b3cd0021876844a5ded9e07c780cc",
+          "size": 3486
         },
         "plugin/skills/impeccable/reference/clarify.md": {
           "sha256": "6c382f8283756e8a693d832b750f7e4cbff1ca5bdcc3825b2b4ef4da9f21876a",
@@ -136,8 +136,8 @@
           "size": 7954
         },
         "plugin/skills/impeccable/reference/craft-floor.md": {
-          "sha256": "782736b2fabab3510fa429707a8ac16fed4c240137899883c12f0cf869aa8436",
-          "size": 4735
+          "sha256": "bec99599dca08d32171311d750fbeb665e50bdf4d6ef28298623f7881b4a8cd0",
+          "size": 4013
         },
         "plugin/skills/impeccable/reference/craft.md": {
           "sha256": "9205e222bc6565b37fb504ceec93233c2d2a456802b69d16e6b1c44723907c4c",
@@ -148,8 +148,8 @@
           "size": 19937
         },
         "plugin/skills/impeccable/reference/critique.md": {
-          "sha256": "bb05789ea0f0a5c83188761d87e660928c8c49e9ffa032e6bd23a16fa673265f",
-          "size": 27797
+          "sha256": "d7ef766ce9e8429204988945e6df2d6adeda57c106540eb93a138703bac3dd00",
+          "size": 19959
         },
         "plugin/skills/impeccable/reference/degraded/asset-producer.md": {
           "sha256": "d9e6cf59768bd442c43cd5e06823928ba8b9cc72b1fd19c86ccd80765549d119",
@@ -164,8 +164,8 @@
           "size": 16751
         },
         "plugin/skills/impeccable/reference/degraded/manual-edit-applier.md": {
-          "sha256": "357b19acc7ef688c337a4f020633a49db23c84620b13636f9ff20d3ab934df1a",
-          "size": 7685
+          "sha256": "4e377450509b555420c94d7c63e4273c4cf304c8aa8825766d1c945e24f09a3a",
+          "size": 6730
         },
         "plugin/skills/impeccable/reference/degraded/motion-reviewer.md": {
           "sha256": "363003cd992724abdec08c30d54e79e33829d1938b5f875a7770be98d15e043f",
@@ -180,52 +180,48 @@
           "size": 5626
         },
         "plugin/skills/impeccable/reference/doctor.md": {
-          "sha256": "8c49bb2e8cf34f652f03112288baa22641cfe5c555b4aa4b30ab546b245f0d5f",
-          "size": 6013
+          "sha256": "7a2a50c7006e69bf392ea8614b09343aad1ab76896007d13513853cedea87011",
+          "size": 3849
         },
         "plugin/skills/impeccable/reference/document.md": {
-          "sha256": "6a729b362d2a63ba7a17d14a122fa35963d0cf5923121204cc59708edd004a7b",
-          "size": 28328
+          "sha256": "128e9c4aa7fe727d0472c9911a55caea70f0d31419fd6a6d33f4558abef62992",
+          "size": 13248
         },
         "plugin/skills/impeccable/reference/extract.md": {
           "sha256": "29044a3df6598786b2f9023af89aa6683b9745b7cd9a0c89386da2d0e50e0166",
           "size": 3337
         },
-        "plugin/skills/impeccable/reference/foundations.md": {
-          "sha256": "9687374e0fdbf3dfb4ef6d0480df7ed615c14ef634fa1a4858ef4640d28a5965",
-          "size": 7570
-        },
         "plugin/skills/impeccable/reference/generate.md": {
-          "sha256": "5fc5387b24e74b4b530c97c486b068ce171cda07c8cccd0354d868d75bbb328e",
-          "size": 13110
+          "sha256": "8afed3e0fe8055555c4434624133adcd7f2b08f1756c45271cfd9eaba54b4a8b",
+          "size": 8115
         },
         "plugin/skills/impeccable/reference/harden.md": {
           "sha256": "98244db22d907a134cac0c94ffb829ba480ba61cfac67ae155ac2f46444da7c9",
           "size": 10748
         },
         "plugin/skills/impeccable/reference/hooks.md": {
-          "sha256": "9d55eb96ea0a8363f4d4895b48e0f26fa06c1aee7ee18196bfe3343e8ba375da",
-          "size": 17680
+          "sha256": "d4f172acb583b134309feab7578d2c9a9536415863365e57fe75da53586d9162",
+          "size": 10011
         },
         "plugin/skills/impeccable/reference/init.md": {
-          "sha256": "e8c839a296c6accdea4da5bb7d8deae0479d029df3cc189b2aa2ee11b5389dfa",
-          "size": 12689
+          "sha256": "c21fbad192978ab7901187fbaa84deddbf6da06df04b8abb318a47fe398b2e91",
+          "size": 8762
         },
         "plugin/skills/impeccable/reference/ios.md": {
           "sha256": "40c87038b5f75147a5952a96237acf312a327bf70c1bcd8e0a5f064625ae9668",
           "size": 3812
         },
         "plugin/skills/impeccable/reference/layout.md": {
-          "sha256": "1d6d2658482b7e2df0c4d27b1b29c5195f0803b402278b96590598f4d3e57aa7",
-          "size": 5154
+          "sha256": "3a858ec08ada9c56d49ee7a46f1728bedf411cabbffa1cac417533e6224fba5d",
+          "size": 5174
         },
         "plugin/skills/impeccable/reference/live-setup.md": {
-          "sha256": "a73fd015432b5a5c94744f11a77f793f0b6f14ab18a4ce6dfaf4d7aa04a692b6",
-          "size": 8440
+          "sha256": "fceb33b230981ccde3b65fbf56d25b9d7e01add2a94a2d1d66999c8f82a8802c",
+          "size": 5914
         },
         "plugin/skills/impeccable/reference/live.md": {
-          "sha256": "eea9956b40b6cffe4845b5072c88427c79acc366d4c7f492172ad9be5f224581",
-          "size": 41802
+          "sha256": "978ea64fa85c87188f653323823d08a031a26aca98c4fc26de390ce65004e2ae",
+          "size": 24100
         },
         "plugin/skills/impeccable/reference/mode-operate.md": {
           "sha256": "7a52dd7a94ee75f6ae89542c86a1b6e1d306812b16e0d9dbf12d4acad44d148b",
@@ -240,24 +236,24 @@
           "size": 4396
         },
         "plugin/skills/impeccable/reference/new-work-comp.md": {
-          "sha256": "e9e1aca8765fa0e2a9895ab5ec325a8c045821de88aad8e885a0f82d9feb71f3",
-          "size": 14505
+          "sha256": "5f547867bfeeaddf3e077a1b851da69b0a9e3c8c8c4ce31a7d5620bc962a54db",
+          "size": 14569
         },
         "plugin/skills/impeccable/reference/new-work-world.md": {
-          "sha256": "bc895e4e136f002f1de4658daf47e58216c0b585409099a3c521dfa8dbb3fc28",
-          "size": 19857
+          "sha256": "eaadf23c79c979094ff4535aab92c0598bb2f216a42045fe5823a7a4d9e9cfd3",
+          "size": 20892
         },
         "plugin/skills/impeccable/reference/new-work.md": {
-          "sha256": "24929c8ec1c1ab5afd3aaf6401db0b1547e580bbf51b7c9c95d4ff80d348764e",
-          "size": 35173
+          "sha256": "beb7df7e028ec14eeec6abc55e6b801fc181c9848055dcba08f4185e6993a2f3",
+          "size": 23584
         },
         "plugin/skills/impeccable/reference/onboard.md": {
           "sha256": "9fa9e5cd55b00cc17ddf0d8053b8f238ad833d0d4527933257d9f1622833c8de",
           "size": 7966
         },
         "plugin/skills/impeccable/reference/operate.md": {
-          "sha256": "a9d2203acd45ca33a13d5c68b02b23ed512425ac15f0e8438318ed124b43729d",
-          "size": 4145
+          "sha256": "66db3c97508195074f8dbaee1bf964dc69424c99d3d0ac2b65bc8ceac966e37f",
+          "size": 4307
         },
         "plugin/skills/impeccable/reference/optimize.md": {
           "sha256": "7ecc07226fa99b198eba37ea57f3c3e2465a80cc65093f0098dc888f7ee27273",
@@ -268,8 +264,8 @@
           "size": 9192
         },
         "plugin/skills/impeccable/reference/polish.md": {
-          "sha256": "9f72c0e802821cacbd034398b7456d27ecd8230e3049d48f71b6773ece166ec8",
-          "size": 6707
+          "sha256": "b39ed07446d563e96d7d31a0d75cc4005f07844d9af5898e8154d1abed897fb4",
+          "size": 5801
         },
         "plugin/skills/impeccable/reference/quieter.md": {
           "sha256": "51592b206ae91048701d221391a1ecd9011c6a103ecf8f2c29d7c0896198ecf5",
@@ -280,20 +276,20 @@
           "size": 3340
         },
         "plugin/skills/impeccable/reference/routing.md": {
-          "sha256": "dd6c5877467a30cb328789297bb5250b21c1c673d25c570a990043aa07ed01ac",
-          "size": 3322
+          "sha256": "8778973d7d48a1167cc285fd0bb36f49fecef3843f07f0e617b9588aa7329dbe",
+          "size": 3455
         },
         "plugin/skills/impeccable/reference/shape.md": {
-          "sha256": "a55f016c046cb6a27c55bd7f346375aeb506a755c4fbca19a5f92dbd42309c23",
-          "size": 3547
+          "sha256": "e037e5165c316255fde107dadfbdd34aaf9064941c751a066bf57014d48e2317",
+          "size": 3684
         },
         "plugin/skills/impeccable/reference/typeset.md": {
-          "sha256": "9f1ba0efbe234b905f11b30bcd71249b007dd26c4669ce5f1accf91df7d3646b",
-          "size": 7028
+          "sha256": "d396acf7175988f5bad611eac7d99d0d7c64db061585fd2aab9310bad974a57b",
+          "size": 7048
         },
         "plugin/skills/impeccable/reference/visualize.md": {
-          "sha256": "6e888810837b7f456f5409797c9e67162d5ab3f594f5c8392f47e99973d19cf5",
-          "size": 14046
+          "sha256": "6a74c280102fef7b22f8764ae2afa604094a90fd49a698b56d726a5998ce7a80",
+          "size": 14089
         }
       },
       "license": "LICENSE",
@@ -305,34 +301,34 @@
       "skills": {
         "impeccable": "plugin/skills/impeccable/SKILL.md"
       },
-      "version": "4.10.0"
+      "version": "4.13.16"
     },
     "modern-web-guidance": {
-      "commit": "544c250575f7811d87fef8b1c064bc9571cbfb80",
+      "commit": "2dec81681c6730166f45a76ed27c0b202c148cf1",
       "files": {
         "runtime/.agents/plugins/marketplace.json": {
           "mode": 420,
-          "sha256": "0a5d293894ae277d024c9300923c01e5bd9aa85244e75a1c7cf42904203322eb",
+          "sha256": "df600a9e4b4d8c7496e003593ea65b1eb170b5fc03517764b1d9e978aa81fcc4",
           "size": 395
         },
         "runtime/.claude-plugin/marketplace.json": {
           "mode": 420,
-          "sha256": "7b1555cc17289bf40fce64627064f9dd2bef220f5f47650c8e40c07166534f64",
+          "sha256": "7f78202f99ed0f6a205fa6eafe6cb292e43ae8e1d33b198a516c8ffe2d337029",
           "size": 358
         },
         "runtime/.claude-plugin/plugin.json": {
           "mode": 420,
-          "sha256": "7a611e7308a2e4a84108cdea2f37d1766e64011e3c17d3c110197ca9f9355911",
+          "sha256": "dd07caef8e01a697b5a6d0620f6e39ee0375bc064c0075177744812962d2b728",
           "size": 194
         },
         "runtime/.codex-plugin/plugin.json": {
           "mode": 420,
-          "sha256": "7408df4e35525265f7e65002918097fb3858cfc1a318555deac086045080faed",
+          "sha256": "a3f5511b68b989745b38c192501a22bd404b0d8139dbe43543e5b7c6cfe98f3e",
           "size": 1761
         },
         "runtime/.cursor-plugin/plugin.json": {
           "mode": 420,
-          "sha256": "cfa89dce1f78d42acb97d254b3b04b662d21925936ff8fb1abea9512d1278b9c",
+          "sha256": "b5678cd266ec68a971995de34b29059bc18d7b40d4dc3ea4a845edb542e5f07a",
           "size": 540
         },
         "runtime/.github/img/boxes.svg": {
@@ -407,12 +403,12 @@
         },
         "runtime/.github/plugin/plugin.json": {
           "mode": 420,
-          "sha256": "cfa89dce1f78d42acb97d254b3b04b662d21925936ff8fb1abea9512d1278b9c",
+          "sha256": "b5678cd266ec68a971995de34b29059bc18d7b40d4dc3ea4a845edb542e5f07a",
           "size": 540
         },
         "runtime/.grok-plugin/marketplace.json": {
           "mode": 420,
-          "sha256": "6bf878158062d2a42263e28cc35b230b19eba31e438827ff96400bd35c36852b",
+          "sha256": "0916a50a8024eab339be5f6e2a86c8064da9a278933d25cd08103d8548a1bada",
           "size": 284
         },
         "runtime/CONTRIBUTING.md": {
@@ -427,8 +423,8 @@
         },
         "runtime/README.md": {
           "mode": 420,
-          "sha256": "86ccaebf4f0412f7082ce98cc138f2c67539d06b7c2c18225033e13a9517a381",
-          "size": 107726
+          "sha256": "6fea75bfa118b1f2f6c764b5bd0ed8c321e7e6c8b64487584d4af2d631f875d4",
+          "size": 115626
         },
         "runtime/THIRD_PARTY_NOTICES": {
           "mode": 420,
@@ -442,22 +438,22 @@
         },
         "runtime/gemini-extension.json": {
           "mode": 420,
-          "sha256": "7a611e7308a2e4a84108cdea2f37d1766e64011e3c17d3c110197ca9f9355911",
+          "sha256": "dd07caef8e01a697b5a6d0620f6e39ee0375bc064c0075177744812962d2b728",
           "size": 194
         },
         "runtime/kimi.plugin.json": {
           "mode": 420,
-          "sha256": "586500de8f067ddc0e9d378ceeb0e5791f323a7f82a0aa41c9ae1c2bc7cb32a7",
+          "sha256": "73a42b8598b60c15b7a024e65cbe2dfcac025f657f7d3bec7964b4619639ebc7",
           "size": 657
         },
         "runtime/package.json": {
           "mode": 420,
-          "sha256": "4e153872246b4c377305763997431c45b64b82877236f65276a5b44ffbfa7405",
-          "size": 838
+          "sha256": "391b1d11dd4f90b6ee4db2439b168c2df0dee45f70b7da32e43eb0b5ae63521e",
+          "size": 930
         },
         "runtime/plugin.json": {
           "mode": 420,
-          "sha256": "d038c6d6f7d88336aafb0bd6364ceda656f091fbe809e99a38f617666ad6af56",
+          "sha256": "993a9b234c6bd5e27e71e2dc76bc5f5ffe4252dc583c639f9c5de09e5efa2bd4",
           "size": 576
         },
         "runtime/policies/modern-web-guidance.toml": {
@@ -592,28 +588,28 @@
         },
         "runtime/skills/modern-web-guidance/SKILL.md": {
           "mode": 420,
-          "sha256": "37d68a514c25066840299356e5857b750bec3cc27c0cf57dbe88369b051b573e",
-          "size": 9793
+          "sha256": "a7d4ef83cd43097ba2f79da609c1c608602802b1a9d53ac49d7f656e09d42b91",
+          "size": 8956
         },
         "runtime/skills/modern-web-guidance/gen/guide-chunks.i8": {
           "mode": 420,
-          "sha256": "177ace6291bb93ceed20fb642a730829e946776e50928ce69104e13b235131ee",
-          "size": 516096
+          "sha256": "2aeb7a2d6288f03c7a7206b95863d35438eec08684bc1d6b31b1d7c3f4c054f5",
+          "size": 556032
         },
         "runtime/skills/modern-web-guidance/gen/guide-chunks.json.gz": {
           "mode": 420,
-          "sha256": "ccdd8b62634b411e06411d2a188809c87b252580bee22c1b8c0ab2944cc72365",
-          "size": 652475
+          "sha256": "a5ac34ac22f313a307c8b93ce7ac02bb7537eede5edfba48a803f91d85032d8a",
+          "size": 732085
         },
         "runtime/skills/modern-web-guidance/gen/guide-chunks.scale.f32": {
           "mode": 420,
-          "sha256": "7da0cea8b42579a8f35c79725131b21c9c72e810613fbf464fef73e5d4a8f62e",
-          "size": 8064
+          "sha256": "34b3bf4307c8ea7b37bc74d44958b949dfc666fdd953bc7ecb0d1a37b387af03",
+          "size": 8688
         },
         "runtime/skills/modern-web-guidance/gen/guides.json": {
           "mode": 420,
-          "sha256": "c735c165775daea030a87f039adfddbaad43845231884b5fb010a58077752e1c",
-          "size": 80329
+          "sha256": "1484d51ad4479d8649cf24a2aa1852a779c9f1cb1a8c7ad487f31aa59e748581",
+          "size": 84895
         },
         "runtime/skills/modern-web-guidance/gen/query-words.i8": {
           "mode": 420,
@@ -652,28 +648,28 @@
         },
         "runtime/skills/modern-web-guidance/guides/built-in-ai/language-detection.md": {
           "mode": 420,
-          "sha256": "75acb2235f39a5df396ace784ce91aad6ba8d0d4743d5c87c9b4ceda09b49fcf",
-          "size": 3663
+          "sha256": "cb640acbfe85242476541dcccdfc2069c2a35ed617310ab82ad830f348251280",
+          "size": 6807
         },
         "runtime/skills/modern-web-guidance/guides/built-in-ai/language-model.md": {
           "mode": 420,
-          "sha256": "9edc06cac36c7c6940832678d8f715b7ae199bb1f6811189fbe52962dd5f3830",
-          "size": 19418
+          "sha256": "f2a1449e3daa63c062718cfe3abaaac67ce53032a9c145bba3179f66e568da13",
+          "size": 22617
         },
         "runtime/skills/modern-web-guidance/guides/built-in-ai/prompt-api.md": {
           "mode": 420,
-          "sha256": "9edc06cac36c7c6940832678d8f715b7ae199bb1f6811189fbe52962dd5f3830",
-          "size": 19418
+          "sha256": "f2a1449e3daa63c062718cfe3abaaac67ce53032a9c145bba3179f66e568da13",
+          "size": 22617
         },
         "runtime/skills/modern-web-guidance/guides/built-in-ai/summarizer.md": {
           "mode": 420,
-          "sha256": "e867bb8c563bfff29442644debd851762deaa09fdcbc69c458238d6e0fee523c",
-          "size": 6360
+          "sha256": "bc3b3dd41fd6d90851dff0f84e971b6f83c696d51a66a2ccd65eee5d28cb6159",
+          "size": 9566
         },
         "runtime/skills/modern-web-guidance/guides/built-in-ai/translator.md": {
           "mode": 420,
-          "sha256": "512b221cdc00b2e60a6e2196c3a48d0c595b91e1ae8de1b5aece4bdaa0d1a20f",
-          "size": 7402
+          "sha256": "0cb919b9e0a636091926a904484fbd279a777685d4c8149e66f853cfdbcb0dd0",
+          "size": 11341
         },
         "runtime/skills/modern-web-guidance/guides/css/animate-to-intrinsic-sizes.md": {
           "mode": 420,
@@ -702,13 +698,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/css/css-layout.md": {
           "mode": 420,
-          "sha256": "c5c8cd89b7fa3a6030b0775bbc8c120efc07aa7a603dc850c73214cc8e8468fe",
-          "size": 21659
+          "sha256": "1a1ad52e86158182ddb5f79bf46f64bd419ea15a18627cda3df159d25146d5f5",
+          "size": 21844
         },
         "runtime/skills/modern-web-guidance/guides/css/css.md": {
           "mode": 420,
-          "sha256": "1a32fb79887417cb93874ff03d02f2e00deff1e88a531c140bb2c61186aaae79",
-          "size": 12546
+          "sha256": "c7b757f31bf0838a8c1de9702092f5a7b1bd67d283c06b12a28f1f22f314073a",
+          "size": 12644
         },
         "runtime/skills/modern-web-guidance/guides/css/design-token-reactivity.md": {
           "mode": 420,
@@ -782,7 +778,7 @@
         },
         "runtime/skills/modern-web-guidance/guides/forms/autofill-payment-form.md": {
           "mode": 420,
-          "sha256": "67a7bb1c11b4d92384d8ab3fb65386bb02507682243ad5d8e16761314222789f",
+          "sha256": "9da6fbd4b5ee4760f5cd9e48b52ef7ff09ec7cebb8f7787f043364dc994775db",
           "size": 9970
         },
         "runtime/skills/modern-web-guidance/guides/forms/autofill-sign-in-form.md": {
@@ -792,13 +788,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/forms/autofill-sign-up-form.md": {
           "mode": 420,
-          "sha256": "851e3947e64fd12b68c65b4e27a0f4487e9f70042d1a5605271fa73889b646ec",
-          "size": 11864
+          "sha256": "ffeec44068317c566fc97966b744849af174a21fc90ae4ee53ced268afacf55a",
+          "size": 11865
         },
         "runtime/skills/modern-web-guidance/guides/forms/brand-consistent-forms.md": {
           "mode": 420,
-          "sha256": "3ef632f3834b42f3289a1afd7947494c9ba631c9eae6192c0dd24d1d7d6a463d",
-          "size": 8556
+          "sha256": "865f0f3e50b19c03f284fe9876a02051c223e6eb2c0b4c2197994bb0b30bfd48",
+          "size": 8564
         },
         "runtime/skills/modern-web-guidance/guides/forms/branded-select-styling.md": {
           "mode": 420,
@@ -807,8 +803,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/forms/custom-select-picker-layouts.md": {
           "mode": 420,
-          "sha256": "698a394e930ff5402e303849f110f3b827a7712ed766521f96850e87f92c8837",
-          "size": 8000
+          "sha256": "539ba6eba4085b0863e8b76d1bb2479d185c6ae13d12e2408412b40e56dfa467",
+          "size": 8001
         },
         "runtime/skills/modern-web-guidance/guides/forms/form-fields-automatically-fit-contents.md": {
           "mode": 420,
@@ -824,6 +820,11 @@
           "mode": 420,
           "sha256": "aa23bca5b8217e00fe1033741d473e1548e140ba4863a5ae7ac7f2c02132430c",
           "size": 6440
+        },
+        "runtime/skills/modern-web-guidance/guides/forms/rating.md": {
+          "mode": 420,
+          "sha256": "38a6fa1573f43d5e682a3183858534a4f681258c9d95d906fc927582b7463549",
+          "size": 13205
         },
         "runtime/skills/modern-web-guidance/guides/forms/required-field-feedback.md": {
           "mode": 420,
@@ -842,8 +843,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/forms/slider.md": {
           "mode": 420,
-          "sha256": "1c27649b2088661ac67ba5206ac40b197160f2c19a20b714b78f1a9b68784b0b",
-          "size": 6692
+          "sha256": "1ee48919f3566a852bbf2b2e737444ee8d124d89e2fd3451e303c99cd40851a7",
+          "size": 6885
         },
         "runtime/skills/modern-web-guidance/guides/forms/sms-otp-form.md": {
           "mode": 420,
@@ -852,8 +853,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/forms/switch.md": {
           "mode": 420,
-          "sha256": "9251d982dfae5599c5ceb84787af6bebf341e14ca8ef232cb44c17c5a75d060d",
-          "size": 2595
+          "sha256": "5672a65984dec3f24fa4eb32c3eed494c2c4d38dc06c4fa71366065f89a638fd",
+          "size": 2689
         },
         "runtime/skills/modern-web-guidance/guides/forms/validate-input-after-interaction.md": {
           "mode": 420,
@@ -867,8 +868,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/html/custom-elements.md": {
           "mode": 420,
-          "sha256": "164a51a2ec0c5ee15595ce12b71a4b326e84e17992d02b4cc34a7fe00b9f59d5",
-          "size": 9472
+          "sha256": "4466622b5123418a5260bf8898c91b502fe2b8f4b1417ffb8ce2db9c7d2d9ae3",
+          "size": 12508
         },
         "runtime/skills/modern-web-guidance/guides/html/form-associated-custom-elements.md": {
           "mode": 420,
@@ -887,8 +888,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/html/shadow-dom.md": {
           "mode": 420,
-          "sha256": "d1fc2affdc23b2747735b0a0c5d4cdc0539d35e9ae25b8aa35deb9bb457746f6",
-          "size": 3922
+          "sha256": "ba4eee231799087c37c9be073caa24043558b30c8c173f4b55d9f819f13e0261",
+          "size": 4057
         },
         "runtime/skills/modern-web-guidance/guides/html/styling-web-components.md": {
           "mode": 420,
@@ -915,6 +916,11 @@
           "sha256": "9cd071b748235939c90490752555df5a8c14ac9a3f9f9820b7f15ab060e1ce9a",
           "size": 4045
         },
+        "runtime/skills/modern-web-guidance/guides/js/js.md": {
+          "mode": 420,
+          "sha256": "54dffd0bd882f296f7a4b6f5cb0c6045e09ec011987e32f2c93dc61ab269c961",
+          "size": 30395
+        },
         "runtime/skills/modern-web-guidance/guides/js/sort-high-precision-timestamps.md": {
           "mode": 420,
           "sha256": "d3ce6cd029606786c215fb19c4971858a03c2c57fa269fcea5598c6cbaa66f2d",
@@ -922,8 +928,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/js/support-global-calendar-systems.md": {
           "mode": 420,
-          "sha256": "439a247067bef99f4ce760359ad45ac0cdcfa95791d1946eb748913af8ea6470",
-          "size": 5961
+          "sha256": "5bb6d639330117efe1b9b6b8ced7d93c1a1443cfe86e013ac764465016244aae",
+          "size": 5988
         },
         "runtime/skills/modern-web-guidance/guides/performance/batch-analytics-events.md": {
           "mode": 420,
@@ -932,8 +938,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/break-up-long-tasks.md": {
           "mode": 420,
-          "sha256": "98c4326c7dd895e7f90db4eeb2ea6dad2daeb25e8171bd2795d74bdabf27189b",
-          "size": 2287
+          "sha256": "f59316388b8bf1e1a5ac2e655ad3231195de98c71caa5e0da3702ed88f1c0d35",
+          "size": 3190
         },
         "runtime/skills/modern-web-guidance/guides/performance/calculate-total-foreground-time.md": {
           "mode": 420,
@@ -942,8 +948,18 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/conditional-async-dependencies.md": {
           "mode": 420,
-          "sha256": "e591b8f7c8bd0d02db56576755b2dd263e62465a8b50d4b37c339ee18878ad87",
-          "size": 5418
+          "sha256": "dbbae1b3a60a26c9ad041e87fe7ebdd19ea2faaebb885a6f996a5c77175e362d",
+          "size": 5419
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/custom-ml-model-inference.md": {
+          "mode": 420,
+          "sha256": "25ae6590c2b0bec128e66bdc412eef4346cb4a2d5511f6b413977e73975e1d36",
+          "size": 19782
+        },
+        "runtime/skills/modern-web-guidance/guides/performance/data-parallel-computation.md": {
+          "mode": 420,
+          "sha256": "8a0cc07996e7d27895e29e3368bc58c893772940c1f5f2a83d2fa5b707135249",
+          "size": 19270
         },
         "runtime/skills/modern-web-guidance/guides/performance/defer-rendering-heavy-content.md": {
           "mode": 420,
@@ -952,8 +968,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/defer-work-until-scroll-ends.md": {
           "mode": 420,
-          "sha256": "3e69a3fb9e3e8a748bec61392e013839c690322424ea8e84a42b6e1cf178f758",
-          "size": 3382
+          "sha256": "f7e93312844a9da5f81d2092072f326a5b6041606f9945992781b01ee83e38ac",
+          "size": 3367
         },
         "runtime/skills/modern-web-guidance/guides/performance/deliver-optimized-decorative-images.md": {
           "mode": 420,
@@ -1002,8 +1018,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/improve-next-page-load-performance.md": {
           "mode": 420,
-          "sha256": "64747264bc23cf01e46c542097b2975cf94c2aabc2c878147297b7ea01d07b55",
-          "size": 7337
+          "sha256": "6ac433a19590213b9186497acf1790742b0373486a4e65b4aa2d6ac081371f72",
+          "size": 7645
         },
         "runtime/skills/modern-web-guidance/guides/performance/interaction-paint-timing.md": {
           "mode": 420,
@@ -1015,10 +1031,15 @@
           "sha256": "32519cb50656ec3188565cf934826f483c1f1ef3075547dc04414f1908deafc3",
           "size": 3432
         },
+        "runtime/skills/modern-web-guidance/guides/performance/large-scene-rendering.md": {
+          "mode": 420,
+          "sha256": "3c31ef92d8fe0d92aa801e878660089b0f8d28c849eefd69574cbf1a38826b7b",
+          "size": 23077
+        },
         "runtime/skills/modern-web-guidance/guides/performance/lazy-load-video-and-audio.md": {
           "mode": 420,
-          "sha256": "b794c32132b0a14306d1fff07645a563a89a652ea8887ef06f46203c958ff754",
-          "size": 9561
+          "sha256": "c0e4753df3153663faa3ecad330dec3cd8d4d18ddf9cff1edb71b4ca13c9e9f1",
+          "size": 9789
         },
         "runtime/skills/modern-web-guidance/guides/performance/optimize-image-priority.md": {
           "mode": 420,
@@ -1037,13 +1058,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/out-of-order-html-streaming.md": {
           "mode": 420,
-          "sha256": "f4e437706652abe391fee3105a4f585015fed0cf370a16eeb2de12a5d0b038ab",
-          "size": 12432
+          "sha256": "c84a6b9a0be2553b9c22a6fc892ec7c5fc6af6e1785a4eab260ee4b591c8545e",
+          "size": 14898
         },
         "runtime/skills/modern-web-guidance/guides/performance/performance.md": {
           "mode": 420,
-          "sha256": "7db68366e739251d715c894d747da7e44c2138146308a289a1f4d8c42ea53dae",
-          "size": 21118
+          "sha256": "0dde03667a73cb67e56994b7737d33af90ffabb57b594d35a99da2fba2cca273",
+          "size": 21115
         },
         "runtime/skills/modern-web-guidance/guides/performance/resolution-optimized-pseudo-elements.md": {
           "mode": 420,
@@ -1052,18 +1073,18 @@
         },
         "runtime/skills/modern-web-guidance/guides/performance/schedule-tasks-by-priority.md": {
           "mode": 420,
-          "sha256": "3a059a8614821195346ba5e757246866e7467fdf46efb668c2aa455ceaaccdfb",
-          "size": 2315
+          "sha256": "89729b3d10964d3fd25e632a41af23ccd477119c32cc2a727a7051cedc8c0895",
+          "size": 3866
         },
         "runtime/skills/modern-web-guidance/guides/privacy/privacy.md": {
           "mode": 420,
-          "sha256": "0abfb8bbaa1766cd9a986cdf925b05dda21fd7b0d5cf46d52335572cc481e28d",
-          "size": 11213
+          "sha256": "c810f9d9387aed8f2e61c4324117270fc59b61bca7e50702cb9e3c267d1dd781",
+          "size": 11338
         },
         "runtime/skills/modern-web-guidance/guides/pwa/install-web-app.md": {
           "mode": 420,
-          "sha256": "b9045822a9ba5b62f56035f3a5978b4f3fd8b296d88b3630607c1a71652b86db",
-          "size": 15335
+          "sha256": "bc6b3108da13a764e63604e590b5ebe498ba43e32f8401ddda02d3fbb7d5b470",
+          "size": 15786
         },
         "runtime/skills/modern-web-guidance/guides/pwa/migrate-web-app-origin.md": {
           "mode": 420,
@@ -1072,13 +1093,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/security/client-side-encryption.md": {
           "mode": 420,
-          "sha256": "1a086e41d3ebde97688db8ccd1184ca93b7b2d22140fdeb7fd199b7edc357c4a",
-          "size": 15165
+          "sha256": "7c630e492d79ff03faaa019f605543ba6a1b4ff991b0b44a57aa276b052d21b3",
+          "size": 21466
         },
         "runtime/skills/modern-web-guidance/guides/security/digital-signatures.md": {
           "mode": 420,
-          "sha256": "70a97e0adc0c6b6edd3633538b31d145b2107eeb263900de4f91c83e272bdca0",
-          "size": 10172
+          "sha256": "637c9bef2c61b4c8d045741502a4f301de07f5351e2c0a063ee3e770c1358fda",
+          "size": 15089
         },
         "runtime/skills/modern-web-guidance/guides/security/local-network-access.md": {
           "mode": 420,
@@ -1087,8 +1108,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/security/passkey-authentication.md": {
           "mode": 420,
-          "sha256": "8b8e1c551c2b5d7370da843287109632bcd8061ce86a9ab387844552fc311b2d",
-          "size": 11774
+          "sha256": "96a0ec4e8242ba1b71544d393dc4c03022c6159b476561cd6206b67dead8d63c",
+          "size": 12033
         },
         "runtime/skills/modern-web-guidance/guides/security/passkey-conditional-create.md": {
           "mode": 420,
@@ -1107,13 +1128,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/security/passkey-registration.md": {
           "mode": 420,
-          "sha256": "d1036912a432a7678c3887eab871eda4406a564c501490de9e115809945e07ca",
-          "size": 10583
+          "sha256": "13107b769106ee9cb728228fb3ab28adb231fa71c33430187c235cd3f4052212",
+          "size": 13567
         },
         "runtime/skills/modern-web-guidance/guides/security/passkeys.md": {
           "mode": 420,
-          "sha256": "a6535a72edf617fac23d2bbee66a28ccbd130a1d35fa90bfc6686de1e31843fb",
-          "size": 4973
+          "sha256": "7cc7bdad0b66eb7782494cd61f04d8902fe439ca9011bd3a11a60cab201671c1",
+          "size": 5593
         },
         "runtime/skills/modern-web-guidance/guides/security/quick-sign-ins.md": {
           "mode": 420,
@@ -1127,8 +1148,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/security/sanitize-untrusted-html.md": {
           "mode": 420,
-          "sha256": "e5fe91dd410e4df88c7fb229b132e33407ef412ed26a05894b51cfcd8a4ae5ef",
-          "size": 5745
+          "sha256": "ea4110aae13a9a1954f4839e87452e68d5189e2ddfeda29a38ac735c0fe8141c",
+          "size": 6828
         },
         "runtime/skills/modern-web-guidance/guides/security/secure-external-subresources.md": {
           "mode": 420,
@@ -1137,8 +1158,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/security/security.md": {
           "mode": 420,
-          "sha256": "0856fcb72419329397605700895414536cf0d00f1b697afeee5d4aac5fcf80ff",
-          "size": 30035
+          "sha256": "e7e84470551eec21175e9d26a5cbc6414a3af917f8dd9454cc1bc98f75547661",
+          "size": 34712
         },
         "runtime/skills/modern-web-guidance/guides/security/trusted-types.md": {
           "mode": 420,
@@ -1162,8 +1183,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/component-specific-light-dark-theme.md": {
           "mode": 420,
-          "sha256": "ef4217e0d0bba4fa5c986543d8c8b4fe5c8997f15ec24373ca1157b2a70b2d3f",
-          "size": 9737
+          "sha256": "1ea4cdda119197a0a9d8cd7654a48e83b86979b460f0f0041d2e68b44d0d6e62",
+          "size": 9738
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/icons.md": {
           "mode": 420,
@@ -1172,13 +1193,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/position-aware-tooltips.md": {
           "mode": 420,
-          "sha256": "9bc5546a7ca0eec2b76a3ea59ba99ca90287ba12ea7a63d410a0dbdd3092f717",
-          "size": 8460
+          "sha256": "a381cfebf675c0baf37b7aaa17e88a627425f469a6dff35687d12917665edfd7",
+          "size": 9009
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/pull-to-reveal.md": {
           "mode": 420,
-          "sha256": "b5e707afc815a9db02dadd343c1e436fee55bd77cfd1304af9a6335b67e28ce8",
-          "size": 5144
+          "sha256": "5d32443019753701784cb76e3b673174071b6495e7353e5b818503ac2c94d0b5",
+          "size": 5137
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/responsive-table.md": {
           "mode": 420,
@@ -1187,8 +1208,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/scroll-position-aware-elements.md": {
           "mode": 420,
-          "sha256": "dbe940c9693f31524dff7bda5c0027be520af47bc7b3389a89c60d068ace557a",
-          "size": 3718
+          "sha256": "1c3361ee7a9dce6f11e7cbe22725013a1237ef015969f1faca1f2268aa869128",
+          "size": 4349
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/scroll-progress-indicator.md": {
           "mode": 420,
@@ -1207,8 +1228,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/single-line-overflow.md": {
           "mode": 420,
-          "sha256": "498cb6dd8f5d5a2dfaf2e0b5076cf314834228d6ef98d04e86ed3c229f8f796c",
-          "size": 16466
+          "sha256": "6b02fab6c2d736ceab49a4960ed03ff1863a718d4c8849044fdd0f3cc4c0051a",
+          "size": 16426
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/state-aware-sticky-headers.md": {
           "mode": 420,
@@ -1217,18 +1238,18 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-atoms/viewport-aware-dropdowns.md": {
           "mode": 420,
-          "sha256": "61b5fad08d3ab539fd3c9e63bf28d2ec058f7606500f34f5418c12e5563a3860",
-          "size": 10157
+          "sha256": "bfa31e090e9a43ae106714e9721b5dad226fbc625136df68f0984655a8647292",
+          "size": 10736
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/2d-panning.md": {
           "mode": 420,
-          "sha256": "c1bf693ba5eb1ac7a912be1d46f921d5ba38ea9b79011121661a12cd6841f9d5",
-          "size": 9427
+          "sha256": "504b35e5261f0f5b4c3f9ead6c8bcff5950995cd81e63d268a111b40c975ed4c",
+          "size": 9444
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/anchor-positioning-tab-underline.md": {
           "mode": 420,
-          "sha256": "705ee8bff658a5f12c2904ecf1e31618bcc1bed17d9a8d161ed60b8d55794e98",
-          "size": 3130
+          "sha256": "92cd1a805a606273df0ea04eb05f38cde41fa86d2ba3061bc26a515bbd9b2cfc",
+          "size": 4310
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/animate-element-entry-exit.md": {
           "mode": 420,
@@ -1237,8 +1258,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/animate-to-from-top-layer.md": {
           "mode": 420,
-          "sha256": "50e794695584d7571d9e2cd11951ad47854ba8e183926fe35fa1ba6694ea3ce8",
-          "size": 10942
+          "sha256": "540f7d64336979251c0d2884d04e620c388eea6dadadaea5bfed39417a1045a3",
+          "size": 11491
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/carousel-snap-highlights.md": {
           "mode": 420,
@@ -1257,13 +1278,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/custom-button-actions.md": {
           "mode": 420,
-          "sha256": "12bd1141c4059a2a52313c9720e545c55efa6993ae72457192a6887caaa6a9b4",
-          "size": 8363
+          "sha256": "a878d578d492203d13436a8c82a8b52ec727b109d6edb8dd9d2a58017f7c7265",
+          "size": 8609
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/declarative-dialog-popover-control.md": {
           "mode": 420,
-          "sha256": "80292b68811216186dd30312133249079006df8c8e3f9d676f38a7a62cde9fea",
-          "size": 7742
+          "sha256": "512dd25e209e2bf542d4720dcbde60d68138ec742b200a2dfacc877e70756f80",
+          "size": 8950
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/directional-navigation-transitions.md": {
           "mode": 420,
@@ -1272,23 +1293,23 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/drag-and-drop.md": {
           "mode": 420,
-          "sha256": "2c01591b2d98b68c961eba4c73b1d7d6650bba7323b14277b607ae0fb12b0df5",
-          "size": 16814
+          "sha256": "622f59e07e15344f44401cb16e1f77ac3cfc7608513880c406754a3f6db29fd1",
+          "size": 17181
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/drag.md": {
           "mode": 420,
-          "sha256": "ecc3e794629952ab9e1f1435970da0cd5bd5f75919581853b207ae72ac8f3b2c",
-          "size": 6996
+          "sha256": "9694a7687b4c2298d0aca753ded83bf5f7a033ad42a4e50d965dde25962f4600",
+          "size": 7087
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/dynamic-sibling-animations.md": {
           "mode": 420,
-          "sha256": "cbe8b5078c2b5450af5fb405ea037a733a8fa0e471c8e4fa4a4123e897cd19d8",
-          "size": 2682
+          "sha256": "2c4c49375ff98a206e3849a753ca53562c56efbc7a550d9e5f2b01e1cfbb08b6",
+          "size": 4729
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/dynamic-sort.md": {
           "mode": 420,
-          "sha256": "ed8db7fda22262a60fa8e5658ab7fe813bef049508a4af9c35498aa811550f9d",
-          "size": 7039
+          "sha256": "60eb7cf5f0095565b216f71dd9218c16e0960134a7e2ad63d1316e896bc44f2e",
+          "size": 7149
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/group-element-transitions.md": {
           "mode": 420,
@@ -1307,13 +1328,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/interest-triggered-action-previews.md": {
           "mode": 420,
-          "sha256": "166ecb2a90752b9b1c9d5e9eec0fc497b319a5df5f64c06558b9a97f70345295",
-          "size": 4970
-        },
-        "runtime/skills/modern-web-guidance/guides/ui-behaviors/interest-triggered-tooltips.md": {
-          "mode": 420,
-          "sha256": "0cd448e40c24d18f2f396875bfd62d73b1a2cad46550273010cb9b23b84b81fc",
-          "size": 20315
+          "sha256": "ab16aa5f77cdd9f3f777509025b743ec5cab9b0500b3fb11f385946f34890a5b",
+          "size": 5775
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/light-dismiss-a-dialog.md": {
           "mode": 420,
@@ -1327,8 +1343,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/move-dom-element-without-losing-state.md": {
           "mode": 420,
-          "sha256": "4cad5bc992b3a0deeb3706850f57d12f2e5b83d5ff4fdb6ca2e72c9b4f0355e6",
-          "size": 3855
+          "sha256": "98442d73f34e865e9b4faaf86fc3fe8468e4452851641815e761c97ac4bae130",
+          "size": 3851
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/parallax-scroll-effects.md": {
           "mode": 420,
@@ -1347,8 +1363,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/platform-controls-dismiss-dialog.md": {
           "mode": 420,
-          "sha256": "8dbdbf38a7d6ef02f829a06b708529153e5ce7fc73578db1bab4eb0f2ef3bc51",
-          "size": 2680
+          "sha256": "7562a746db5c6c7c4f5e93a5711015b997ae4015455245e43f008caed61e6e0c",
+          "size": 3480
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/prevent-page-scroll-under-modal-dialog.md": {
           "mode": 420,
@@ -1377,18 +1393,18 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-snap-realtime-feedback.md": {
           "mode": 420,
-          "sha256": "67730e2bec02f6ce27ac7641bce5688f17d48cbde95f1f3aeeb8a737fade598f",
-          "size": 10983
+          "sha256": "8f73828d38765ca3ec8949e5f154c009173341e52edf7f2f5976c938fd6309d6",
+          "size": 10987
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-snap-state-sync.md": {
           "mode": 420,
-          "sha256": "c6a72cf3bfc4b4ad0d0fbc102f0cf379ac458d111add0d9033026980c77cb7a0",
-          "size": 4954
+          "sha256": "f24bedcaab8ea76dcc5b074cee58683d404287fd8fbaf2014914f18f878f0288",
+          "size": 5546
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/scroll-target-on-load.md": {
           "mode": 420,
-          "sha256": "bec608e66898110683dceaeedcdf1cecb16d1dce9495fec4842c5ad016d7c4fe",
-          "size": 3439
+          "sha256": "70d70f3d474189208de76f5fc76c84e19626ba3cab29fe3af4f7ecd8285baf69",
+          "size": 5949
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/scrollytelling.md": {
           "mode": 420,
@@ -1397,13 +1413,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/search-hidden-content.md": {
           "mode": 420,
-          "sha256": "d0f1c0d1e354a485c076d210f3164c97d7e4db9dc4e1bbd8ce9ca45d667a8734",
-          "size": 6967
+          "sha256": "aa36a5c80316d2c395cc953a2d1c642973f4cf9ba5d77c342c6b12f78d8db722",
+          "size": 7235
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/sortable-table.md": {
           "mode": 420,
-          "sha256": "61f402c7b4b409ae0a2b6eee6a208e3723b09138381c3995e179c9bb1bb3558a",
-          "size": 7893
+          "sha256": "f37da303bd8a6146b927c3d17d2e87b962f3412e75a3f380c59a5048c940bd24",
+          "size": 9011
         },
         "runtime/skills/modern-web-guidance/guides/ui-behaviors/spatial-navigation.md": {
           "mode": 420,
@@ -1427,13 +1443,13 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/app-menus.md": {
           "mode": 420,
-          "sha256": "6b5eecffdeaf727a5a8f69bec56e31959ddffd0361a52c22222479bde76326a1",
-          "size": 16099
+          "sha256": "53a46b011975b28e829fdef9c8e0cf24f9221f5069f7c9053aabbf50c6adf595",
+          "size": 16817
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/breadcrumbs.md": {
           "mode": 420,
-          "sha256": "13fda9a780e85f3bfc3e5922f5f6ec4938eaa16bbdda4b8b0c45a6f0ad2347f7",
-          "size": 12640
+          "sha256": "07a93c271bba3523f7e35d7db22bf678d00c3bc043132bdb82e3ed45197cc61a",
+          "size": 12894
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/card.md": {
           "mode": 420,
@@ -1442,18 +1458,23 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/carousel.md": {
           "mode": 420,
-          "sha256": "90aa7c0a2b6f9b77bf7548f65eef37e1246f0af38f263076c8b95517bc5142c5",
-          "size": 15462
+          "sha256": "284773a2f0447de1f59424fc6220d7bf12f1025193fe7b305779fe89af184b42",
+          "size": 19827
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/checkbox.md": {
           "mode": 420,
           "sha256": "fd04484f6aef1fd550488d6d6bc9473f09bfc29aa30a37ff10a809b4950c5a76",
           "size": 5878
         },
+        "runtime/skills/modern-web-guidance/guides/ui-components/context-menu.md": {
+          "mode": 420,
+          "sha256": "d33642e45f04ade93b83db334976a38a8767dd9219e4848169381430303bcedc",
+          "size": 11785
+        },
         "runtime/skills/modern-web-guidance/guides/ui-components/copy-button.md": {
           "mode": 420,
-          "sha256": "e50baf93460ba3465cd40cbc9417e6528c8b61b41bd50485020203b34af726e9",
-          "size": 14896
+          "sha256": "b55ac2c3376a63a3f9fa39dff3c25413f68dbaa68e85fcce12494f99bd1000c7",
+          "size": 15754
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/dark-mode-toggle.md": {
           "mode": 420,
@@ -1462,23 +1483,23 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/dialog.md": {
           "mode": 420,
-          "sha256": "f9d64f0e0f8788834a9bb1a0f674115b141b44f4f6b76d773d349199a972824b",
-          "size": 12398
+          "sha256": "6b6557396adca4793763452e43828975896956d7a47a1cb5b92dba2e27782a88",
+          "size": 13252
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/hovercard.md": {
           "mode": 420,
-          "sha256": "54957125b29b582d205f1fb610cc0664faebf14ea15cc740ef93c4961aee341a",
-          "size": 21358
+          "sha256": "b2b62a4d5a49d5c83969eba0000ad1b648b50c7bbde7008b79cc61ef3c3e94ed",
+          "size": 22406
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/menu.md": {
           "mode": 420,
-          "sha256": "9d634b87d91ed72c632c664b7caa8d00d5554ee1d60f24f5bafbe45b3125c10b",
-          "size": 31801
+          "sha256": "0b051a9edda19fbb40c3f657c325c24dace8e8d281204e47ddf718a500f25067",
+          "size": 33165
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/navbar.md": {
           "mode": 420,
-          "sha256": "92415e200441f316748103244af8d786ed9a6f939353d46501dffa7f16675750",
-          "size": 18277
+          "sha256": "50ac5bad9fc12384c595055e953563de9d048be5d726f7aebd067931083829aa",
+          "size": 18900
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/navigation-drawer.md": {
           "mode": 420,
@@ -1487,18 +1508,18 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/persistent-app-tours.md": {
           "mode": 420,
-          "sha256": "e5281c7227956fbf6c3cd850ca3aa980304bc51fddb3451b39e2f1f2b3cba996",
-          "size": 11505
+          "sha256": "05ea0a4572830fea2867259abdf455e60737fb5c54aefdda01a1a5a7e7942928",
+          "size": 12084
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/persistent-toast-notifications.md": {
           "mode": 420,
-          "sha256": "ddd1a92094f674db9fd2370d3f258d0d53142be13f5f587abe237b43f8a06ff3",
-          "size": 14092
+          "sha256": "1baf86c6e3cb3e1be754c25792ca50102e83cdcf4f56023c6b9ecfa654a9fea8",
+          "size": 14671
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/progress-ring.md": {
           "mode": 420,
-          "sha256": "15a2a4a12ffc9d5f77a5d5d2ac373953c17e1bb390dbf69ef26abcdefe0d1ff8",
-          "size": 7080
+          "sha256": "74024b26be275efdbdbe3650f0d04b398bba039e058ff6db5237fc6eea488c3e",
+          "size": 7212
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/progress.md": {
           "mode": 420,
@@ -1509,6 +1530,11 @@
           "mode": 420,
           "sha256": "a83db4a958107003caf33d95ffb041e5003855560e7339215526f3120c7f2b19",
           "size": 7036
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/skeleton.md": {
+          "mode": 420,
+          "sha256": "77b26128a1b2d8eda643ceb063a202278590257f04d98aa6069b5c2e0c1c2ea1",
+          "size": 19925
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/spinner.md": {
           "mode": 420,
@@ -1527,33 +1553,38 @@
         },
         "runtime/skills/modern-web-guidance/guides/ui-components/toolbar.md": {
           "mode": 420,
-          "sha256": "bb24a1383ef899b586804831b9fb299bcf991408a4f2d07996c75e6ea5a45f88",
-          "size": 22057
+          "sha256": "289ad7191f9aaace94e60ac105ad2bfd4461019fd5124b77479b54408983f045",
+          "size": 22862
+        },
+        "runtime/skills/modern-web-guidance/guides/ui-components/tooltip.md": {
+          "mode": 420,
+          "sha256": "066a7aa22d7530a032b0efd950ff55f0091a3c416179dc875adb20c4a7f8d45e",
+          "size": 21179
         },
         "runtime/skills/modern-web-guidance/guides/user-experience/content-first-noise-reduction.md": {
           "mode": 420,
-          "sha256": "1ddba28c487c7071d2d013d2c7c9f3b4a17604ba43d5115145e865c625775915",
-          "size": 8475
+          "sha256": "79955db12fc6b6511e6befc15b30191bc9f55de790471581802be0a320e125e5",
+          "size": 9024
         },
         "runtime/skills/modern-web-guidance/guides/user-experience/form-factor-adaptation.md": {
           "mode": 420,
-          "sha256": "41c566c3d88dac28cc7cf552c290c67fc01d733cb60600de790403a892ee7cc1",
-          "size": 6122
+          "sha256": "3a9029fff36f9f95bdde195280cd47ce23278409f980be6334f0198300181932",
+          "size": 7707
         },
         "runtime/skills/modern-web-guidance/guides/user-experience/natural-interactions.md": {
           "mode": 420,
-          "sha256": "0bcfc962459dee7865ac16ac2056aee7c7a510934bcaf355900fcbb4a2ff5dcd",
-          "size": 9981
+          "sha256": "db17c2ef18a31923fcea26d816276ba18314c1ead2776f761b2d39b4ae334dfc",
+          "size": 10490
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/adapt-scrollbar-to-contrast-preferences.md": {
           "mode": 420,
-          "sha256": "5442cdedc522ba1cc8f398449dcbaf2d6d3e1a2c2eb8082623e11fd63fee2421",
-          "size": 3699
+          "sha256": "77ad439049922b3721cee88302395654536c8918f8db5086c211739e4db58446",
+          "size": 3993
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/apply-webgl-shaders.md": {
           "mode": 420,
-          "sha256": "235cb9db64d8857cd70285e6c0139597556d4f6f578ea6a10f32591a11387b2e",
-          "size": 13404
+          "sha256": "46c13d09d47b7e17e8c3f3c8d45e92152fc2f7465cf92b628403368821a163d7",
+          "size": 13434
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/browser-ui-theming.md": {
           "mode": 420,
@@ -1562,8 +1593,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/color.md": {
           "mode": 420,
-          "sha256": "6fd4045e552d04b1881bce444cd0306339cb561d18df03da464035ce309b1e7b",
-          "size": 4481
+          "sha256": "4a6051491fddc3c9b7c2f88affb3a9b15ac4ff815bf8b271aa1b6f4757965b67",
+          "size": 4843
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/complex-shapes.md": {
           "mode": 420,
@@ -1572,48 +1603,53 @@
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/contrast-color.md": {
           "mode": 420,
-          "sha256": "85a8d26a47550aa89cd62809dd3e1a84d360adc69fe246d81a10a86f86499927",
-          "size": 7263
+          "sha256": "a862883250106412fcb91889d89b97d808127ff59a9d7c2eae2a5db1715d918d",
+          "size": 8319
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/custom-text-decorations.md": {
           "mode": 420,
-          "sha256": "8cbd1811e61cba144b013c7dc6197d2c518378996aab4595904ae7837c47e82c",
-          "size": 16762
+          "sha256": "963d1597ceb4c54fa193320ee2aa6bc85cf5b95bed6cd99f0ca832a33516154c",
+          "size": 16878
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/customize-scrollbar-color-and-thickness.md": {
           "mode": 420,
-          "sha256": "c83c679e4aafe20f63dd0901b87e02bd3862c1863826ca345294d0104c9a8b57",
-          "size": 2771
+          "sha256": "0da9848aeb53787a1ad062298df38e93ab7d6b1783cf6d5db8a841dfb37a30ab",
+          "size": 3298
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/dark-mode.md": {
           "mode": 420,
-          "sha256": "6398deca0a4596e614ef73f463db4459921531e2869f1ee60010ad3e7a351ab4",
-          "size": 17170
+          "sha256": "c57fdef7a64529c61a2579969fc8d8a2053f80ae874b09174b00167b3a25d124",
+          "size": 17518
+        },
+        "runtime/skills/modern-web-guidance/guides/visual-design/element-shape.md": {
+          "mode": 420,
+          "sha256": "1bc303b63bf86de9a079e97012e8d6a28c07cfcc020a85cddce93e17172330c9",
+          "size": 19825
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/equal-width-text-lines.md": {
           "mode": 420,
-          "sha256": "fa9f42daf7fb423d51c8e957c41aab2f05805d219788788e313a24601a197539",
-          "size": 6541
+          "sha256": "f0ecebf310b9523bf1761941a6035b3b117eaeaf7eebebf7a46f464b730ed7a5",
+          "size": 6542
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/export-html-media-from-canvas.md": {
           "mode": 420,
-          "sha256": "ed64d5e1ce25f5f071691edacfc5a334ef74df59c9eadbd32b5b9e535a867a0d",
-          "size": 17553
+          "sha256": "99d619561dd93d230b1466abb5f5978dea8b0b31404e2812347b9f4098a484f5",
+          "size": 17583
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/expose-canvas-content-to-browser-features.md": {
           "mode": 420,
-          "sha256": "dc399df120a3650f55c98842652994059aad56a4b33c5c7f1a1fd2c42ec20b37",
-          "size": 20075
+          "sha256": "3cd9d993befe6a612165d6d1c32211a779f705cbd3190358fa12ce6303d71312",
+          "size": 20105
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/improve-text-layout-and-legibility.md": {
           "mode": 420,
-          "sha256": "dbcab13d1498b7790694953939db201468034ce67bcb9826f9c9b6536d74a9ae",
-          "size": 5209
+          "sha256": "5b6ab6845b100f39ee2dd40abc905cd9b99af9fb4b701f5c507817d77fe325af",
+          "size": 5210
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/interactive-content-in-3d-scenes.md": {
           "mode": 420,
-          "sha256": "137337e016db7ebe35ba8263f0dc18c4a191e89a2f5087bd3f34fa4a89d16f31",
-          "size": 19627
+          "sha256": "c0bb3ee4c5d443647c6efdb5f68c6e760a791374e983feacabc53494aa5f9bd3",
+          "size": 19599
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/precise-text-alignment.md": {
           "mode": 420,
@@ -1625,10 +1661,10 @@
           "sha256": "6de1c4d19bb48b2eb9b14c7708cdf69ab51e33203b41fef7bae90c1b0ee7a569",
           "size": 7311
         },
-        "runtime/skills/modern-web-guidance/guides/visual-design/soft-edge-content-fade.md": {
+        "runtime/skills/modern-web-guidance/guides/visual-design/teaser.md": {
           "mode": 420,
-          "sha256": "f9a4607b1e34c271afe47085bea7d0d6fdc00a85fa7b93bb123cd4a99286b17b",
-          "size": 2659
+          "sha256": "8c6b8dd82906109522e63d493e21e9a89ecd84fb615060506fda3188492989a7",
+          "size": 6021
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/typography.md": {
           "mode": 420,
@@ -1637,8 +1673,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/visual-effects.md": {
           "mode": 420,
-          "sha256": "d31952014d77634aaf62dec245991ff92299d61f0de3c96d6548939f418859c1",
-          "size": 3599
+          "sha256": "35a88c1127379a32d1f9e106d2fb6fd22f0fb462ebf7f8b8c6e4237203283a54",
+          "size": 4907
         },
         "runtime/skills/modern-web-guidance/guides/visual-design/visually-stable-font-fallbacks.md": {
           "mode": 420,
@@ -1667,8 +1703,8 @@
         },
         "runtime/skills/modern-web-guidance/guides/webmcp/agentic-javascript-tools.md": {
           "mode": 420,
-          "sha256": "cb5500844c63ee8cf869c33493d3965515a6236df6482daf449abfa74cdcb22d",
-          "size": 22675
+          "sha256": "7855c25536d863e6f989be6ced12c946ef40cd232cf59908b79f0d119bf55f10",
+          "size": 28649
         },
         "runtime/skills/modern-web-guidance/guides/webmcp/webmcp.md": {
           "mode": 420,
@@ -1677,13 +1713,13 @@
         },
         "runtime/skills/modern-web-guidance/legacy-scan.mjs": {
           "mode": 420,
-          "sha256": "d752acf0c5a723a8d9cdf89b3187fdb594ab17947c60770a9f871b00119903df",
-          "size": 4992779
+          "sha256": "6b2c615aec5ad93725cb871a0f9892b404f5a24a704fdf33cb41cf887b84318a",
+          "size": 5136531
         },
         "runtime/skills/modern-web-guidance/modern-web.mjs": {
           "mode": 493,
-          "sha256": "ce15b805ce2fd1e0150e36a128955b6dcebcb1a005253d9df55c8b1b3f4e9d41",
-          "size": 38282
+          "sha256": "57ccaae8b124eba5e5a46381451ff68c7ca489a63f6bc96331afb1e01e7ff0ee",
+          "size": 50136
         },
         "runtime/skills/modern-web-guidance/package.json": {
           "mode": 420,
@@ -1702,7 +1738,7 @@
         },
         "runtime/skills/modern-web-guidance/skill-version.txt": {
           "mode": 420,
-          "sha256": "b70a0e21b080523ab15eda04d5f653b6131668ca4e281674f0cd326d782ca639",
+          "sha256": "c6c3f88db961f690e53fbc73c272c258e33b5aa9feddc451a886c7aa4af65465",
           "size": 19
         },
         "runtime/skills/modern-web-guidance/watchdog/main.js": {
@@ -1713,15 +1749,15 @@
       },
       "license": "runtime/LICENSE",
       "package": {
-        "compressed_bytes": 8794985,
-        "file_count": 280,
-        "gitHead": "544c250575f7811d87fef8b1c064bc9571cbfb80",
-        "integrity": "sha512-vafIZwC8AS6QjM2yyoflZbnc7n3/TVOMLbEMRdPTwcFy0f9/Tq8s5rJQ8UIqRt2KPl9ixravyaMR4nTGuUrcmg==",
+        "compressed_bytes": 9030372,
+        "file_count": 288,
+        "gitHead": "2dec81681c6730166f45a76ed27c0b202c148cf1",
+        "integrity": "sha512-/v3qjzCq5qJJT2WfILhMpBGwmkcYTYPW7RiXvdasHzjaAOZyhzdy7aVUb3/PxL43AcT8VJEIDnG1WE6YSyxqfQ==",
         "name": "modern-web-guidance",
-        "tarball": "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-1.0.0.tgz",
-        "tarball_sha256": "bd7aa623ad10710a9ad6678fdbcc0b890c903c54fd6abfc126ff42de01f0e577",
-        "unpacked_bytes": 16503129,
-        "version": "1.0.0"
+        "tarball": "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-1.0.5.tgz",
+        "tarball_sha256": "d0aa194d0742ac5649a374adef427f05a2cfac290f801e9d4e8c84cadf53a754",
+        "unpacked_bytes": 17037929,
+        "version": "1.0.5"
       },
       "repository": "https://github.com/GoogleChrome/modern-web-guidance-src",
       "roots": [

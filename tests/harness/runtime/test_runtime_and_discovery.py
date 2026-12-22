@@ -237,9 +237,12 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
     def documented_scheduler(self, stage: str = "ready") -> str:
         # 直接执行派发文档中的示例，避免另写一份正确脚本、却漏掉文档示例回归。
         # 正式发布的插件从物理包执行。一次夹具只构建一份；每次调用仍重新校验来源。
-        from tests.harness.dispatch.test_dispatch_admission import plugin_fixture
+        from tests.harness.dispatch.package_fixtures import plugin_fixture
         if not hasattr(self, "installed"):
             self.installed = plugin_fixture(self.root)
+            # 宿主数据目录独立于项目和插件，避免读取开发机的运行时选择。
+            data = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+            self.environment["PLUGIN_DATA"] = str(data / "codex-data")
         # run-verification 会导出外层插件根。示例子进程必须核验自己的物理夹具，
         # 不继承外层包的身份，也不改变验证器及真实插件的来源检查。
         self.environment["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(self.installed)

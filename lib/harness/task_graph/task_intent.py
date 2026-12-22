@@ -153,8 +153,7 @@ def validate_intent(task):
             raise TaskGraphError("Writer projection requires a managed Full Writer claim")
     history = startup_recovery_history(task)
     if "pm_exception" in task or "pm_return_sha256" in task:
-        from lib.harness.task_graph.pm_exception import validate_record
-        validate_record(task, history)
+        _validate_legacy_exception(task, history)
     if any(item["claim_sha256"] == task.get("claim_basis_sha256") for item in history) and (
             task["state"] not in PENDING | {"WITHDRAWN"} or task.get("agent_ref") or task.get("agent_retired")):
         raise TaskGraphError("recovered Codex startup claim cannot become active or bound again")
@@ -560,3 +559,36 @@ def handoff_task(task):
         result["acceptance_evidence"] = [item for item in task["acceptance_evidence"]
                                          if not isinstance(item, str) or not item.startswith(RECOVERY_PREFIXES)]
     return result
+
+
+def _exception_paths(task, values):
+    from lib.harness.task_graph.fields import string_list, safe_relative_path
+    paths = string_list(values, "PM paths")
+    if (not paths or len(set(paths)) != len(paths)
+            or any(safe_relative_path(item, "PM path") != item or item not in task["owned_paths"]
+                   for item in paths)):
+        raise TaskGraphError("PM paths must name exact distinct Writer files")
+    return sorted(paths)
+
+
+def _validate_legacy_exception(task, history):
+    from lib.delivery import writer_native_receipts as native
+    from lib.harness.dispatch import admission_cli as dispatch
+
+    if task["task_type"] != "writer" or task.get("native_creation_host") != "codex":
+        raise TaskGraphError("PM execution requires the original Codex Writer")
+    if "pm_return_sha256" in task:
+        dispatch._sha(task["pm_return_sha256"])
+    if "pm_exception" not in task:
+        return
+    proof = dispatch._object(task["pm_exception"], {"pm_id", "request_id", "task_id", "revision",
+        "paths", "released_claim_sha256", "scope_sha256", "user_event_sha256"}, "PM execution")
+    dispatch._sha(proof["scope_sha256"])
+    dispatch._sha(proof["user_event_sha256"])
+    if (task["state"] != "RUNNING" or task.get("agent_ref") or task.get("agent_retired")
+            or not isinstance(proof["pm_id"], str) or not re.fullmatch("codex:" + native.CODEX_THREAD_ID, proof["pm_id"])
+            or (task["request_id"], task["id"]) != (proof["request_id"], proof["task_id"])
+            or type(proof["revision"]) is not int or proof["revision"] != task.get("task_revision", 0)
+            or not history or proof["released_claim_sha256"] != history[-1]["claim_sha256"]
+            or proof["paths"] != _exception_paths(task, proof["paths"])):
+        raise TaskGraphError("PM execution must match the recovered Writer, revision and paths")

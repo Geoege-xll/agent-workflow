@@ -71,7 +71,7 @@ change-note or v2/final copy for each revision.
 ## Minimal recoverable content
 
 Keep the approved goal, scope, chosen solution and essential acceptance in the topic. Maintain one
-current handoff per request in [Harness](runtime-records.md#request-evidence). Resume from the
+current handoff per request in [Harness](runtime-records.md#current-session-protocol). Resume from the
 current view, checking verified and unverified work, remaining work, blockers and next safe action.
 Link the relevant topic and necessary originals. Keep commands, individual attempts, task dependencies,
 batch and QA records there. Do not append completion details for every batch or create brief copies.
@@ -248,7 +248,7 @@ For isolated functional units, also follow [worktree delivery](worktree-delivery
 root/base/head and pending-merge recovery facts in the request handoff. Reopen existing worktrees by verified
 identity, not by recreating completed tasks; a waiting merge is not a completed main-branch delivery.
 
-On recovery, reuse material in the same instance that still matches version and scope. For registered work, locate the next step with `resume-view`. For a question about approved scope, delivered behavior or evidence, open the corresponding original passage and necessary references. If the topic path is unknown, [locate the existing topic](#locate-an-existing-topic) and verify against current files, the original conversation and task state.
+On recovery, reuse material in the same instance that still matches version and scope. For current work, locate the next step with `read session-view`. For a question about approved scope, delivered behavior or evidence, open the corresponding original passage and necessary references. If the topic path is unknown, [locate the existing topic](#locate-an-existing-topic) and verify against current files, the original conversation and task state.
 
 Treat recorded completion and approval as evidence to verify, not as self-executing authorization.
 Reuse completed work whose scope/artifacts/evidence remain valid; recheck or rework only affected or
@@ -267,7 +267,7 @@ carrier of outstanding decisions or work. Report the smallest missing approval o
 
 - List each current topic once under PROJECT's `## 主题目录`. An ordinary link means the topic is available to read. In the new directory, only a line starting with “已验收：”, such as `- 已验收：[主题](相对路径)`, makes an acceptance claim. The legacy `## 当前已验收基线` and existing topic links outside the topic directory retain their previous baseline checks. Keep completed or cancelled historical drafts without an accepted baseline, and removed topics, at their original locations and remove their current directory links. Every claim must trace to the same topic's real version, delivered behavior and original approval and acceptance evidence. Fenced examples and HTML comments are not index entries.
 - Change only clauses affected by this iteration. Update accepted behavior and necessary directory claims after current integration QA PASS for Full, or after required verification and any selected acceptance review for Light. Retain the last accepted baseline during work, pause or cancellation. `completed` alone does not prove delivery. If no enduring fact changes, complete only the request handoff.
-- Approved plans, actual progress and blockers may be recorded in the original topic before acceptance. Retain the last accepted version, date and evidence. For single-tree Full requests, the PM selects original topics to update in the existing QA scope freeze, then registers those same topics after current independent QA PASS. Closeout requires valid registration. See [recording accepted facts after QA](closeout.md#record-accepted-facts-after-qa).
+- Approved plans, actual progress and blockers may be recorded in the original topic before acceptance. Retain the last accepted version, date and evidence. For single-tree Full requests, the PM selects original topics to update in the existing QA scope freeze, then registers those same topics after current independent QA PASS. Closeout requires valid registration. See [recording accepted facts after QA](closeout.md#session-closeout).
 - When code structure actually changes, the developer identifies changed entry points, modules or dependencies and their source locations in the existing handoff. This round's QA independently verifies them. Based on acceptance, the PM updates the existing section of `docs/ARCHITECTURE.md` and creates the document only when it is first needed. PROJECT links to it once in the project introduction before the topic directory. Business topics needing structural evidence link to the specific architecture section. Initialization and tasks without structural changes need no architecture file or empty link.
 - Mark accepted deletion as removed in the same source, retaining necessary dates, reason, replacement and
   history. Remove its current index entry; do not rename it or create a feature/ADR document.

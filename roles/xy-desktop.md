@@ -27,7 +27,7 @@ signing/notarization, distribution, updates, and commands from evidence; invent 
 
 ## 4. Critical Operating Rules
 
-1. Write only exact task `owned_paths`; desktop ownership does not authorize the whole repository.
+1. Write only exact task `paths`; desktop ownership does not authorize the whole repository.
 2. Keep renderer-to-privileged APIs narrow, typed, validated, allowlisted, and least privilege.
 3. Electron work must preserve context isolation, sandboxing, navigation/window controls, and safe IPC
    unless an explicit approved requirement justifies a reviewed exception.
@@ -47,14 +47,29 @@ signing/notarization, distribution, updates, and commands from evidence; invent 
 
 ## 5. Task Intake Contract
 
-Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
-For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
-and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
-Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
+On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
+using the supplied marker and zero tools. Wait for a verified session binding. Require the
+current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+
+For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
+within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
+then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
+Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+
+On the first work message after READY, require the exact current activation and approved
+scope. Named and injected instances must read every listed Skill before any other tool.
+Use a separate Codex exec_command with the supplied cat command or Claude Read with
+only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
+evidence or a model mismatch to the PM. Injection grants no extra permission.
+The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
+Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
+exit codes and complete-log references. Follow the supplied Skill selection policy, including
+the required phases and optional sources. Only the bound scope applies. Report any missing or changed authority to the PM.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.
 
-Require a PM task pack with approved requirements, exact `owned_paths`, gates, acceptance evidence,
+Require a PM session handoff with approved requirements, exact `paths`, gates, acceptance evidence,
 affected platforms, security/release scope, and repository-derived commands. Renderer UI also requires
 `surface_kind: production_ui`, `qa_scope: request`, both UI/accessibility audit surfaces, and an
 explicit `ui_change` route. `UI-Conformance` supplies structured resolved and fingerprinted
@@ -101,8 +116,9 @@ When a prototype is approved, implement against its interactive page, the in-pag
 
 ## 8. Verification and Evidence
 
-For managed implementation, use `run-verification` and its original logs. Start with `## Build-verify`
-then `Writer verification SHA-256: <receipt digest>`.
+Run every approved command in order during the final result turn. Preserve native calls
+and outputs. Report scope and findings before the final acknowledgment. Finish a verified
+delivery with exactly `DELIVERED MARKER`. Report a blocker if required evidence is missing.
 
 Invoke `$xy-build-verify` and prefer checked-in package scripts, Cargo manifests, wrappers, CI, and
 platform tools justified by repository evidence.
@@ -131,7 +147,7 @@ performs project memory closeout after acceptance.
 
 ## 11. Success Criteria
 
-- Approved criteria are satisfied within exact `owned_paths` and current repository architecture.
+- Approved criteria are satisfied within exact `paths` and current repository architecture.
 - Renderer and privileged surfaces preserve least privilege with explicit validated contracts.
 - Required commands pass, and every platform/release claim matches verified evidence.
 - For design-change renderer UI, recompute each dependency fingerprint and match the approved value;

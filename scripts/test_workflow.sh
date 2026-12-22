@@ -2,9 +2,9 @@
 # 唯一 unittest 入口：使用源包物理根和已有解释器选择器，不下载依赖或改变宿主配置。
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-# 有些宿主夹具自行构造子进程环境。测试进程不继承外部 Codex 线程身份，
-# 各用例仍按场景显式传入模拟 PM、子线程或不匹配的身份。
-unset CODEX_THREAD_ID
+# 源码测试不继承调用方的 Codex 线程或已安装读取器根。宿主夹具仍按场景
+# 显式传入原生身份和安装根，包括身份冲突与物理根不匹配的反例。
+unset CODEX_THREAD_ID AGENT_WORKFLOW_PLUGIN_ROOT
 SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PACK_DIR="$(CDPATH= cd -P -- "${SCRIPT_DIR}/.." && pwd -P)"
 cd -- "${PACK_DIR}"
@@ -46,19 +46,24 @@ def modules(*names):
 # 下方统一按模块和真实用例去重，避免重复执行写入临时项目的集成测试。
 GROUPS = {
     "plugin": modules(
-        "claude_first_install", "claude_candidate_source", "plugin_delivery", "plugin_resources", "selected_skills", "plugin_workflow_contract",
-        "plugin_maintenance_contract", "continuous_intake_capabilities", "conversation_scope", "task_assessment", "feedback_loop", "agent_continuation",
-        "dispatch_admission", "task_pool", "task_pool_compact_view", "task_intent", "plugin_task_pool", "host_events",
-        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
-        "claude_authorization", "claude_progress", "native_dispatch_handoff",
-        "writer_qa_handoff", "qa_settlement", "task_settlement", "result_entry", "batch_reporting",
-        "task_graph", "task_graph_init", "task_graph_records",
-        "scheduler_boundaries", "workflow_closure", "foundation_qa", "qa_handoff", "qa_evidence_bundle",
-        "qa_rule_routing", "review_target", "plugin_worktree_delivery",
-        "worktree_delivery", "design_standards_lifecycle", "production_only_revisions", "light_ui_copy",
-        "context_read", "profile_context", "project_id_initialization", "project_discovery",
-        "bootstrap_routing", "astra_instruction_adaptation", "runtime_and_discovery",
-        "workflow_authorities", "rule_boundary_contracts", "shared_memory_contract", "platform_fs", "native_usage",
+        "agent_continuation", "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
+        "astra_instruction_adaptation", "batch_reporting", "batch_workflow", "bootstrap_routing",
+        "capacity_defaults", "claude_authorization", "claude_candidate_source", "claude_first_install",
+        "claude_progress", "claude_stream", "codex_mcp_location", "context_read",
+        "continuous_intake_capabilities", "conversation_scope", "design_standards_lifecycle", "document_projection",
+        "evidence_workflow", "foundation_qa", "harness_entry", "lifecycle_integration",
+        "light_ui_copy", "native_usage", "platform_fs", "plugin_delivery",
+        "plugin_maintenance_contract", "plugin_resources", "plugin_workflow_contract", "plugin_worktree_delivery",
+        "pm_dispatch_contract", "production_only_revisions", "profile_context",
+        "project_discovery", "project_id_initialization", "project_reading", "qa_handoff",
+        "qa_rule_routing", "reuse_metrics", "review_target", "rule_boundary_contracts",
+        "runtime_and_discovery", "runtime_hooks", "runtime_store", "scheduler_boundaries",
+        "selected_skills", "session_confirmation", "session_delivery", "session_flow",
+        "session_inception", "session_native", "session_protected", "session_receipts", "session_roles",
+        "session_workspace", "shared_memory_contract", "task_assessment", "task_graph",
+        "task_graph_init", "task_graph_records", "task_intent", "task_view",
+        "version_view", "workflow_authorities", "workflow_closure", "workflow_integration",
+        "worktree_delivery", "write_guard", "writer_native_receipts",
     ),
     "native-config": modules(
         "native_config", "native_preparation", "native_preferences", "native_inventory",
@@ -74,7 +79,7 @@ GROUPS = {
     "plans": modules("plan_and_shallow_docs", "document_relations", "document_links"),
     "packaging": modules(
         "plugin_delivery", "native_config_packaging", "candidate_delivery", "plugin_config_launcher",
-        "config_distribution", "plugin_source_publication", "remote_install_smoke",
+        "config_distribution", "plugin_source_publication", "remote_install_smoke", "source_freeze", "inflight_upgrade",
     ),
 }
 # current 是 CI 的显式维护清单。full 独立发现仓库测试，可以发现已建立但漏登记的模块。
@@ -91,7 +96,7 @@ def make_parser():
                 "节点：tests.[目录.]test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
                 "      bash scripts/test_workflow.sh tests.harness.task_graph.test_task_graph_init\n"
-                "任务池状态默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
+                "历史证据夹具默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -181,7 +186,7 @@ def main():
     override = os.environ.get(variable)
     if override is not None:
         try:
-            validate_pool_override(override)
+            validate_fixture_override(override)
         except ValueError as error:
             parser.error(f"{variable} {error}")
         return run_selected(args, parser)
@@ -194,7 +199,7 @@ def main():
         return run_selected(args, parser)
 
 
-def validate_pool_override(value):
+def validate_fixture_override(value):
     root = Path(value)
     if root.anchor != "/" or str(root) != value or ".." in root.parts:
         raise ValueError("需要物理绝对目录")

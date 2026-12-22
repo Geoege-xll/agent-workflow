@@ -1208,7 +1208,7 @@ def main() -> int:
         parser.error("extract requires --host and --input")
     if args.command != "extract" and args.host is not None:
         parser.error("--host is supported only for extract")
-    from lib.harness.dispatch import pool_index, task_delivery
+    from lib.harness.dispatch import legacy_index, task_delivery
     from lib.harness.qa.verification_inputs import VerificationCheckError
 
     task = {}
@@ -1220,24 +1220,8 @@ def main() -> int:
         # 必须在 Codex 原实例上取回已签收版本，不能改传手工导出文件来跳过线程校验。
         registered_compose = args.command == "compose" and any(
             value is not None for value in (args.record, args.pm_id, args.request_id, args.agent_id))
-        if args.task_id is not None:
-            if (not verification and args.command != "compose"
-                    or not all((args.pm_id, args.request_id, args.agent_id, args.task_id))
-                    or any(value is not None for value in (args.task_pack, args.record, args.task_pack_sha256))
-                    or args.command == "compose" and (args.input is None or args.input == Path("-"))):
-                raise QAHandoffError("use only the bound PM, agent, request and task IDs; compose requires --input FILE")
-            # 仅实体 Codex 包由 Harness 核验原线程已签收的交付，不等待或读取 stdin。
-            # 不能按调用方提供的 PM 前缀推断宿主，源码和 Claude 仍须提供私有凭据。
-            installed = packaged_host()
-            credential = None if installed == "codex" else sys.stdin.readline(128).strip()
-            args.record, reference = task_delivery.read_task(
-                Path.cwd(), args.pm_id, args.agent_id, args.request_id, args.task_id,
-                credential, installed=installed, verification=args.command)
-            args.task_pack, args.task_pack_sha256 = Path(reference["path"]), reference["sha256"]
-        elif (verification or registered_compose) and packaged_host() == "codex":
-            raise _VerificationBlocked(
-                "verification_identity_required", "Codex verification requires the bound --task-id delivery",
-                "identity", "use_bound_task_id", "请原实例使用已签收的 --task-id 和登记身份，勿替换为手工文件。")
+        if args.task_id is not None or (verification or registered_compose) and packaged_host() == "codex":
+            raise QAHandoffError("use the current session Harness for native delivery and independent QA")
         elif args.task_pack is None:
             parser.error(f"{args.command} requires --task-pack")
         task_pack_body = read_record(args.task_pack)
@@ -1326,8 +1310,6 @@ def main() -> int:
                              ensure_ascii=False, sort_keys=True))
             return 0
         if args.command == "compose":
-            if args.task_id is not None:
-                payload.setdefault("task_pack_sha256", pack_sha)
             if "verification_runs" in payload:
                 from lib.harness.qa import verification_evidence
 
@@ -1337,9 +1319,6 @@ def main() -> int:
                                                         pack_ref, payload)
             payload = _compose_receipt(payload, pack, reference)
         _validate_receipt(payload, pack, reference, compose=args.command == "compose")
-        if args.command == "compose" and payload["audit_result"] == "PASS" and args.task_id:
-            from lib.documents.project_reading import verify
-            verify(Path.cwd(), pack, payload.get("review_details", {}), coverage=payload["standards_policy_coverage"])
         if args.command == "extract" and payload["handoff_ref"]["agent_ref"]["host"] != args.host:
             raise QAHandoffError("native host does not match the current QA task pack")
         # 三个入口共用 schema 2 校验，extract 保留内层附加字段。过深的 JSON 即使
@@ -1353,12 +1332,8 @@ def main() -> int:
                               separators=(",", ":") if args.command == "compose" else None)
         if args.command == "compose" and len(response.encode("utf-8")) + 1 > MAX_HANDOFF_BYTES:
             raise QAHandoffError("分组展开后的 QA 回执超过 4 MiB")
-    except pool_index.PMIndexBusy:
-        # 验证在签收引用之外还要复核实际授权；执行后的锁忙已由执行器单独区分。
-        print(json.dumps(task_delivery.DeliveryError("pm_pool_busy").diagnostic(), ensure_ascii=False), file=sys.stderr)
-        return 2
-    except task_delivery.DeliveryError as exc:
-        print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
+    except (legacy_index.PMIndexBusy, task_delivery.DeliveryError):
+        print("Historical verification evidence unavailable", file=sys.stderr)
         return 2
     except _VerificationBlocked as exc:
         print(json.dumps(exc.diagnostic, ensure_ascii=False), file=sys.stderr)

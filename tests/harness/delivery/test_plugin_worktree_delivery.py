@@ -153,7 +153,15 @@ class SourceWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
                 "path": "docs/STANDARDS.md", "mode": "full", "reason": "读取新增的真实项目索引",
                 "sections_or_queries": [], "content_fingerprint": fingerprint,
                 "applies_to": list(task["owned_paths"]), "rule_ids": []})
-        self.accept_candidate()
+        with self.assertRaisesRegex(ValueError, "missing or stale project standards"):
+            self.accept_candidate()
+        # 候选新增的规范不能自行成为本次验收的依据。先在临时共同基线独立确立
+        # 同一规范，再合入并针对真实的新基线重新生成完整范围和 QA 回执。
+        self.assertEqual(self.base, delivery.head(self.repo))
+        delivery.git(self.repo, "cherry-pick", self.tip)
+        self.base = delivery.head(self.repo)
+        delivery.git(self.integration, "merge", "--no-edit", self.base)
+        self.refresh_candidate(self.base)
         self.assert_merged()
 
     def test_null_index_rejects_symlink_directory_and_hardlink(self):
@@ -317,6 +325,18 @@ class SourceWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
 
 
 class PluginWorktreeDeliveryTest(DeliveryFixture, unittest.TestCase):
+    def accept_candidate(self):
+        # 源码夹具为实际 Codex 包准备原始证据，命名空间和私有池必须与消费端相同。
+        from lib.hosts.factory import packaged_host
+        host = packaged_host(self.plugin, expected="codex")
+        env = plugin_fixtures.isolated_environment(self.root)
+        state = Path(env["PLUGIN_DATA"]) / "task-pools"
+        state.parent.mkdir(mode=0o700, exist_ok=True)
+        state.mkdir(mode=0o700, exist_ok=True)
+        with (mock.patch.dict(os.environ, PLUGIN_DATA=env["PLUGIN_DATA"], AWF_TASK_POOL_STATE_HOME=str(state)),
+              mock.patch("lib.hosts.factory.packaged_host", return_value=host)):
+            super().accept_candidate()
+
     @classmethod
     def setUpClass(cls):
         """构建并解包实际 Codex 插件；执行 source_pack wrapper，不伪造插件环境。"""

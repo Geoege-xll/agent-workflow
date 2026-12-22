@@ -17,7 +17,7 @@ from lib.harness.task_graph.model import TaskGraphError
 from lib.harness.task_graph.task_intent import CLAIM_FIELDS
 
 if TYPE_CHECKING:
-    from lib.harness.dispatch.task_pool import HistoricalSupplementAuthority
+    from lib.harness.dispatch.historical_evidence import HistoricalSupplementAuthority
 
 SHA_FIELDS = {"task_pack", "handoff"}
 REQUEST_RECEIPT_FIELDS = SHA_FIELDS | {"agent_ref", "scope_fingerprint"}
@@ -187,6 +187,13 @@ def request_writers(payload: dict, qa: dict, *, builtin_catalog: dict | None = N
                   key=lambda task: task["id"])
 
 
+def is_review_only_original(payload: dict, qa: dict) -> bool:
+    return (is_ordinary_reviewer(qa) and not qa.get("qa_batch")
+            and any(task["id"] == qa["id"] and task["task_type"] == "qa" for task in payload["tasks"])
+            and qa["request_id"] not in payload.get("worktree_integrations", {})
+            and not request_writers(payload, qa))
+
+
 def request_inputs(payload: dict, qa: dict, writers: list[dict]) -> dict:
     """只保留已审 Writer 的输入、输出、构建状态及实际采用的读取约定。"""
     from lib.harness.task_graph.records import _document_contract
@@ -240,12 +247,17 @@ def _authority_digest(root: Path, relative: str) -> str:
     return records.document_digest(root, relative)
 
 
-def request_authorities(qa, writers, contract):
+def review_gates(qa, writers, pack):
+    return {gate for task in [qa, *writers, *pack.get("reviewed_ui_changes", [])] for gate in task["gates"]}
+
+
+def request_authorities(qa, writers, contract, reviewed_ui=()):
     """返回本轮实际采用的规范与文档摘要集合。冲突值保留给验收方拒绝。"""
     authorities = {contract["index_path"]: {contract["index_fingerprint"]}}
     documents = [doc for task in [qa, *writers]
                  for doc in task.get("controlled_document_access", {}).get("documents", []) if doc["mode"] != "skip"]
-    design_refs = [ref for task in writers for ref in task.get("ui_change", {}).get("design_authority_refs", [])]
+    design_refs = [ref for task in (*writers, *reviewed_ui)
+                   for ref in task.get("ui_change", {}).get("design_authority_refs", [])]
     for source in [*contract["leaves"], *documents, *(ref for ref in design_refs if ref["kind"] != "prototype_contract")]:
         authorities.setdefault(source["path"], set()).add(source["content_fingerprint"])
     return authorities
@@ -332,7 +344,7 @@ def request_fingerprints(payload: dict, qa: dict, writers: list[dict], pack: dic
                     raise TaskGraphError(f"supplemental Writer file differs from its accepted build evidence: {path}")
         projection["qa_supplemental_writers"] = supplements
     contract = pack["standards_contract"]
-    authorities = request_authorities(qa, writers, contract)
+    authorities = request_authorities(qa, writers, contract, pack.get("reviewed_ui_changes", []))
     actual_authorities = {}
     for relative, expected in sorted(authorities.items()):
         try:
@@ -395,14 +407,33 @@ def _outside_writer_paths(qa: dict, writers: list[dict]) -> set[str]:
             if not any(is_within(path, boundary) for boundary in owned)}
 
 
-def validate_supplements(qa: dict, rows: list[dict]) -> set[str]:
+def _unclaimed_scope_preview(qa: dict) -> bool:
+    return (qa.get("state") in {"DECLARED", "READY"} and not qa.get("agent_ref")
+            and not qa.get("claim_basis_sha256") and not qa.get("agent_retired")
+            and not qa.get("withdrawal"))
+
+
+def _claimed_scope_export(qa: dict) -> bool:
+    return (qa.get("state") == "RUNNING" and not qa.get("agent_ref")
+            and _sha(qa.get("claim_basis_sha256")) and not qa.get("agent_retired")
+            and not qa.get("withdrawal"))
+
+
+def validate_supplements(qa: dict, rows: list[dict], *, pre_bind_pack: bool = False) -> set[str]:
     """独立交接包只校验结构和冻结路径；原件登记及交付真实性由导出时的任务池验证。"""
     from lib.harness.dispatch.continuation import validate_reference
-    if (not is_ordinary_reviewer(qa) or not qa.get("agent_ref") or "qa_scope_ref" not in qa
+    # A pre-bind export omits private claim fields. Only its projection has this shape.
+    pre_bind = (pre_bind_pack and qa.get("state") == "RUNNING"
+                and not qa.get("agent_retired") and not qa.get("withdrawal"))
+    if (not is_ordinary_reviewer(qa)
+            or not (qa.get("agent_ref") or _unclaimed_scope_preview(qa) or _claimed_scope_export(qa) or pre_bind)
+            or "qa_scope_ref" not in qa
             or not isinstance(rows, list) or not rows):
-        raise TaskGraphError("supplemental Writer evidence requires a bound ordinary Full Reviewer and frozen scope")
+        raise TaskGraphError("supplemental Writer evidence requires an ordinary Full Reviewer and frozen scope")
     scope = set(_frozen_scope_paths(qa["qa_scope_ref"]))
-    paths, tasks, identities = set(), set(), {(qa["agent_ref"]["host"], qa["agent_ref"]["agent_id"])}
+    paths, tasks, identities = set(), set(), set()
+    if qa.get("agent_ref"):
+        identities.add((qa["agent_ref"]["host"], qa["agent_ref"]["agent_id"]))
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"record", "task_id", "agent_ref", "revision", "files", "evidence"}:
             raise TaskGraphError("supplemental Writer evidence has missing or unsupported fields")
@@ -438,9 +469,11 @@ def review_supplements(payload: dict, qa: dict, writers: list[dict], *, root: Pa
     paths = _outside_writer_paths(qa, writers)
     if not paths:
         return []
-    if not qa.get("agent_ref"):
+    # 跨原件的范围先冻结再领取审查人。这里只允许尚未领取的正式 QA
+    # 预检 Writer 证据，原生身份仍由领取、封存与验收流程分别核对。
+    if not (qa.get("agent_ref") or _unclaimed_scope_preview(qa) or _claimed_scope_export(qa)):
         raise TaskGraphError("frozen QA changed path is outside the reviewed Writer closure")
-    from lib.harness.dispatch.task_pool import registered_qa_supplements
+    from lib.harness.dispatch.historical_evidence import registered_qa_supplements
     from lib.runtime.task_sources import project_root
     rows = registered_qa_supplements(project_root(root), qa, sorted(paths), record_path=record_path,
                                     reviewed_standards=standards_contract, historical=historical)
@@ -815,7 +848,7 @@ def recover_historical_fail(payload: dict, qa: dict, value: dict, bodies: dict, 
     """在独立原生结束证据成立时登记已完成的旧范围 FAIL，禁止以其开启当前返工。"""
     from lib.delivery.native_handoff import decode_handoff_json
     from lib.delivery.qa_handoff_cli import validate_historical_qa_fail
-    from lib.harness.dispatch.task_pool import HistoricalSupplementAuthority
+    from lib.harness.dispatch.historical_evidence import HistoricalSupplementAuthority
     from lib.harness.task_graph import records
     from lib.harness.task_graph.cli import task_pack_with_review_scope
 
@@ -909,17 +942,39 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
             or writer["state"] != "BUILD_VERIFIED"
             or not writer.get("agent_ref") or writer.get("agent_retired")):
         raise TaskGraphError("rework_from_qa requires the original non-retired verified Full Writer and QA evidence")
+    reviewer_source, reviewer_original = payload, record_path
     qa = next((task for task in payload["tasks"] if task["id"] == value["reviewer_id"]), None)
+    supplemental = qa is None
+    if supplemental and "affected_path" in value and root is not None and record_path is not None:
+        from lib.harness.dispatch.historical_evidence import registered_reviewer_for_supplement
+
+        reviewer_source, reviewer_original = registered_reviewer_for_supplement(
+            root, record_path, writer, value["reviewer_id"],
+        )
+        qa = next((task for task in reviewer_source["tasks"] if task["id"] == value["reviewer_id"]), None)
     if (not qa or not is_full_reviewer(qa) or qa["request_id"] != writer["request_id"]
             or qa["state"] != "FAILED" or not qa.get("agent_ref") or qa.get("agent_retired")
             or not qa.get("qa_failed_pack_fingerprint") or qa.get("request_receipt")):
         raise TaskGraphError("writer rework requires the same request's current independent failed Reviewer")
     bodies = _evidence_bytes(value)
     pack = records.decode(bodies["task_pack"])
-    if (not isinstance(pack, dict) or _json_digest(pack) != qa["qa_failed_pack_fingerprint"]
-            or writer["id"] not in pack.get("qa_checkpoint", {}).get("writer_ids", [])):
+    if not isinstance(pack, dict) or _json_digest(pack) != qa["qa_failed_pack_fingerprint"]:
         raise TaskGraphError("writer rework requires the exact original failed QA pack and reviewed Writer")
-    _, current_scope = task_pack_with_review_scope(payload, qa["id"], root=root, record_path=record_path, require_current_qa=True)
+    if supplemental:
+        if (not is_ordinary_reviewer(qa)
+                or not any(row["task_id"] == writer["id"] and row["agent_ref"] == writer["agent_ref"]
+                           and row["revision"] == writer.get("task_revision") and value["affected_path"] in row["files"]
+                           and records.same_record(Path(row["record"]["path"]), record_path)
+                           for row in pack.get("qa_supplemental_writers", []))):
+            raise TaskGraphError("writer rework requires this supplemental Writer and path in the failed QA pack")
+        from lib.harness.dispatch.qa_settlement import verify_outcome_failure
+
+        verify_outcome_failure(reviewer_source, qa, value, root, reviewer_original)
+    elif writer["id"] not in pack.get("qa_checkpoint", {}).get("writer_ids", []):
+        raise TaskGraphError("writer rework requires the exact original failed QA pack and reviewed Writer")
+    _, current_scope = task_pack_with_review_scope(
+        reviewer_source, qa["id"], root=root, record_path=reviewer_original, require_current_qa=True,
+    )
     if current_scope != qa["qa_result_scope"]:
         raise TaskGraphError("failed QA no longer describes the current Writer scope")
     handoff = decode_handoff_json(bodies["handoff"])
@@ -928,14 +983,14 @@ def return_writer_for_rework(payload: dict, writer: dict, value: Any, *, root: P
     validate_qa_handoff(handoff, bodies["task_pack"])
     if handoff["audit_result"] != "FAIL":
         raise TaskGraphError("writer rework requires the original independent FAIL evidence")
-    if qa["request_id"] in payload.get("worktree_integrations", {}):
-        _validate_integration(payload, qa, handoff, root=root)
+    if qa["request_id"] in reviewer_source.get("worktree_integrations", {}):
+        _validate_integration(reviewer_source, qa, handoff, root=root)
     changed_paths = _frozen_scope_paths(handoff["review_method"]["scope_ref"])
     from lib.harness.qa.batches import reviewers
-    if (qa.get("qa_batch") or qa.get("qa_batch_receipts") or reviewers(payload, qa)) and "affected_outcome" not in value:
+    if (qa.get("qa_batch") or qa.get("qa_batch_receipts") or reviewers(reviewer_source, qa)) and "affected_outcome" not in value:
         # 原文件归属仍需下方核对；先排除拿同包自造的 FAIL 改派其他作者。
         from lib.harness.dispatch.qa_settlement import verify_outcome_failure
-        verify_outcome_failure(payload, qa, value, root, record_path)
+        verify_outcome_failure(reviewer_source, qa, value, root, reviewer_original)
     if "affected_outcome" in value:
         from lib.harness.dispatch import qa_settlement
 
@@ -1077,7 +1132,7 @@ def accept(payload: dict, qa: dict, operation: Any, *, kind: str, root: Path | N
         raise TaskGraphError("QA task pack differs from the current checkpoint")
     candidate = copy.deepcopy(payload)
     candidate["request_id"] = qa["request_id"]
-    if not _execute("qa-ready", candidate, root=root)["qa_ready"]:
+    if not _execute("qa-ready", candidate, root=root, record_path=record_path)["qa_ready"]:
         raise TaskGraphError("QA checkpoint is not ready")
     handoff = decode_handoff_json(bodies["handoff"])
     if not isinstance(handoff, dict):
@@ -1167,7 +1222,7 @@ def current_request_receipt(payload: dict, qa: dict, *, root: Path | None = None
         # 目标分支清理后也须以当前图复核被审请求的批准。包级来源不要求历史图补造
         # 用户消息，但任何现有来源、需求或采用门发生变化都不能复活已交付的旧结论。
         writers = request_writers(payload, qa)
-        gates = {gate for item in [qa, *writers] for gate in item["gates"]}
+        gates = review_gates(qa, writers, pack)
         if (not gates <= set(payload.get("approved_gates", []))
                 or set(pack["approved_gates"]) != gates
                 or pack.get("requirements_fingerprint") != payload.get("requirements_fingerprint")

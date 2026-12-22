@@ -35,20 +35,28 @@ acceptance or audit branch. Review Mini Program behavior using evidence from its
 
 - Remain read-only, including source, tests, reports, screenshots, baselines and metadata.
 - Perform no nested Agent delegation and must not dispatch a nested reviewer; communicate only with PM.
-- Match each Writer's `owned_paths` and original verification to the frozen actual diff, including
+- Match each Writer's `paths` and original verification to the frozen actual diff, including
   each repository's base/head, changed paths and patch fingerprint. Check both sides of renames.
   A `.patch` alone cannot establish source ownership. Require matching permissions and scope.
 - Invent no requirements, authority, findings, commands, versions or results. Missing evidence is not success.
 
 ## 5. Task Intake Contract
 
-Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
-For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
-and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
-Read the complete verified schema 2 pack. Check workflow_level, module, role, agent_alias, revision and fresh/handoff_only.
+On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
+using the supplied marker and zero tools. Wait for a verified session binding. Require the
+current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+On the first work message after READY, require the exact current activation and approved
+scope. Named and injected instances must read every listed Skill before any other tool.
+Use a separate Codex exec_command with the supplied cat command or Claude Read with
+only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
+evidence or a model mismatch to the PM. Injection grants no extra permission.
+The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
+Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
+exit codes and complete-log references. Follow the supplied Skill selection policy, including
+the required phases and optional sources. Only the bound scope applies. Report any missing or changed authority to the PM.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 
-For bound Codex or Claude Code implementation QA follow the verified `qa_guidance` commands and the
+For bound Codex or Claude Code implementation QA follow the approved commands in the current handoff and the
 Skill's [bound Reviewer decisions](../platforms/shared/skills/xy-qa-review/references/inputs.md#bound-reviewer-decisions).
 Inspect the original evidence before selecting any extra check. Never borrow a Writer command,
 delivery flag or identity. Return unresolved command or evidence gaps to the PM.
@@ -57,9 +65,9 @@ Independently check scope, solution and page approvals. Return unclear behavior 
 the PM without approving or designing a solution. Review the pinned diff, callers and Writer logs
 against acceptance, Skill policy, review_method evidence and non-skip `controlled_document_access`.
 Cover applicable built-ins, any project index and selected leaves in `standards_policy_coverage`.
-Hard-rule omissions block PASS. Hand verified evidence and open checks to the PM for same-reviewer continuation.
+Hard-rule omissions block PASS. Hand verified evidence and open checks to the PM for subsequent independent verification.
 
-For production UI, take `surface_kind: production_ui`, `ui_change` and gates from the current QA pack's production Writer projection `reviewed_ui_changes`. QA remains read-only and its own task may be `surface_kind: non_ui`. Production UI review must cover `ui` and `accessibility`. Full uses `qa_scope: request` as required by the pack. A Light production Writer may omit the field. Still verify the projection, actual scope and applicable frozen authority against the current single task pack.
+For production UI, verify the Writer’s actual scope and approved design authority. Cover both UI and accessibility, including interactive and error states. Remain read-only.
 
 ## 6. Execution Workflow
 
@@ -83,17 +91,23 @@ Keep fixed scope and `standards_policy_coverage` internal for PM validation.
 PM checks and structural Git checks cannot establish implementation acceptance. Review exact
 commands, exit codes, relevant output and complete-log references under installed
 `xy-build-verify/references/verification-scope.md`. Independently establish freshness, reuse unaffected
-valid evidence and execute only safe authorized checks for concrete gaps. Same-reviewer rework covers
+valid evidence and execute only safe authorized checks for concrete gaps. Fresh independent review of rework covers
 the affected delta; a valid PASS ends the audit. Stale, missing or fabricated mandatory evidence is FAIL.
 
 ## 9. Communication Style
 
 Stay quiet by default and communicate only with the PM. Before the final verdict, raise a real
 blocker, a needed permission or scope decision, or a material finding requiring timely PM action.
-Answer a direct progress inquiry within the current scope and continue the audit. Start the final
-handoff with `[Audit result] PASS | FAIL`. For formal implementation QA give
-`QA handoff SHA-256: <formal receipt digest>` on the second line. Include scope, evidence, findings
-and `Blocks completion: yes/no`. Standalone audits retain their scoped result only.
+Answer a direct progress inquiry within the current scope and continue the audit. Send findings and severity to the PM before the final result.
+For implementation review independently execute all approved commands in order in the final
+turn. Preserve native results and end with exactly `PASS MARKER` or `FAIL MARKER`.
+When audit surfaces are bound, the final successful message has exactly two lines.
+First return `SKILL_EVIDENCE ` followed by a compact JSON object with string arrays
+`skills_used`, `unavailable_required_skills`, `covered_audit_surfaces` and
+`uncovered_audit_surfaces`. Report actual application only. Confirm required vendor
+references, commands, results and project-specific standards before claiming coverage.
+The second line is `PASS MARKER`. Missing required evidence warrants `FAIL MARKER`.
+Standalone audits retain their scoped result only, using the label `[Audit result] PASS | FAIL`.
 PM owns user communication and rework.
 
 ## 10. Memory Contract

@@ -57,7 +57,7 @@ class SelectedSkillsTest(unittest.TestCase):
         lock, files = selected.snapshot(PACK)
         # 期望由上游tree/blob核对调查得到，不从被测锁反推，防止删资产后同步改锁假绿。
         identities = {
-            "impeccable": ("b49177d32788f2dc585c42831d845dacf1ebed2c", 52, 503082, "451c968891ac21e67d5812dee9ac96075e590edc9cb2ae6e742c2170a6cf5735", "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"),
+            "impeccable": ("df119e726bdb4cb2d3a86a9c45b91eaaaabb5135", 51, 416912, "ee7be4b72f11194f7f31123b99907ef77b34ae7aada03e122d1dbbd257434714", "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"),
         }
         for name, (commit, count, size, digest, license_digest) in identities.items():
             item = lock["dependencies"][name]
@@ -69,9 +69,9 @@ class SelectedSkillsTest(unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256(serialized).hexdigest())
             self.assertEqual(license_digest, item["files"]["LICENSE"]["sha256"])
         design = lock["dependencies"]["impeccable"]
-        self.assertEqual("4.10.0", design["version"])
-        self.assertEqual("518c9f7e69ca32d80221b3cd7e1a5f5755762e5e6d748137da101454caac0f44", design["archive_sha256"])
-        self.assertEqual("01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115",
+        self.assertEqual("4.13.16", design["version"])
+        self.assertEqual("0e3745fef9b2dbce47a9d41a44c0be8388b68e97d1a26b3367bf7f69e4f1a79f", design["archive_sha256"])
+        self.assertEqual("8c71f64b2cfcfedcb927ae7e3ef2220279f5c516611d3f5487b291add8cc1308",
                          design["files"]["NOTICE.md"]["sha256"])
         self.assertNotIn("grill-me", lock["dependencies"])
         self.assertEqual({"xy-impeccable", "xy-playwright"}, set(SELECTED_SKILLS))
@@ -242,7 +242,7 @@ class SelectedSkillsTest(unittest.TestCase):
         self.assertEqual(published, locate(provision=True))
         physical = Path(published["reference"]["shared_path"])
         self.assertTrue(physical.is_relative_to(home / ".xy-workflow" / "skills"))
-        self.assertEqual("b49177d32788f2dc585c42831d845dacf1ebed2c", published["upstream"]["commit"])
+        self.assertEqual("df119e726bdb4cb2d3a86a9c45b91eaaaabb5135", published["upstream"]["commit"])
         self.assertEqual(self.original_files[f"{selected.VENDOR}/impeccable/LICENSE"],
                          Path(published["assets"]["LICENSE"]["path"]).read_bytes())
         self.assertEqual(self.original_files[f"{selected.VENDOR}/impeccable/NOTICE.md"],
@@ -420,12 +420,12 @@ class ModernWebProviderTest(unittest.TestCase):
 
     def test_official_published_identity_complete_models_and_licenses(self):
         item = self.lock["dependencies"]["modern-web-guidance"]
-        self.assertEqual("544c250575f7811d87fef8b1c064bc9571cbfb80", item["commit"])
-        self.assertEqual("1.0.0", item["package"]["version"])
-        self.assertEqual("bd7aa623ad10710a9ad6678fdbcc0b890c903c54fd6abfc126ff42de01f0e577", item["package"]["tarball_sha256"])
-        self.assertEqual((280, 16503129), (len(item["files"]), sum(r["size"] for r in item["files"].values())))
+        self.assertEqual("2dec81681c6730166f45a76ed27c0b202c148cf1", item["commit"])
+        self.assertEqual("1.0.5", item["package"]["version"])
+        self.assertEqual("d0aa194d0742ac5649a374adef427f05a2cfac290f801e9d4e8c84cadf53a754", item["package"]["tarball_sha256"])
+        self.assertEqual((288, 17037929), (len(item["files"]), sum(r["size"] for r in item["files"].values())))
         inventory = "".join(r["sha256"] + "  " + path + "\n" for path, r in sorted(item["files"].items()))
-        self.assertEqual("b23044950246d5d8f28b00947e9fdecac86deef77d2b7ae0409a42a2327475b1", hashlib.sha256(inventory.encode()).hexdigest())
+        self.assertEqual("09fb0ef2afbc5ecaaf3254961d2963806241dac49d78bf35a32f63ce11e49d9a", hashlib.sha256(inventory.encode()).hexdigest())
         prefix = selected.VENDOR + "/modern-web-guidance/"
         self.assertIn(b"Creative Commons Attribution 4.0", self.files[prefix + "runtime/README.md"])
         self.assertEqual("25181107e30dfdd5f884f25fa2e3a9df762027954873a7d2c27808e645f26b9e", item["files"]["runtime/THIRD_PARTY_NOTICES"]["sha256"])
@@ -472,7 +472,7 @@ class ModernWebProviderTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"NODE_OPTIONS": "--require=/unlocked.js", "NODE_PATH": "/unlocked", "DISABLE_TELEMETRY": "0"}):
                 self.assertEqual(7, web_runtime.run(["--", "search", "modal dialog"], PACK))
             arguments = execute.call_args.args[0]
-            self.assertEqual(["/existing/node", str(PACK / web_runtime.ENTRY), "search", "modal dialog", "--skill-version", "2026_11_09-5bcc021b"], arguments)
+            self.assertEqual(["/existing/node", str(PACK / web_runtime.ENTRY), "search", "modal dialog", "--skill-version", "2026_12_03-43a3eefc"], arguments)
             environment = execute.call_args.kwargs["env"]
             self.assertEqual("1", environment["DISABLE_TELEMETRY"])
             self.assertEqual("false", environment["ENABLE_FILE_LOGGING"])

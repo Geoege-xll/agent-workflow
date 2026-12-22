@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
-from lib.harness.dispatch import task_pool
+from lib.harness.dispatch import private_storage as storage, legacy_records as originals
 from lib.harness.qa import acceptance, verification_evidence
 from lib.harness.task_graph import records
 
@@ -50,21 +50,47 @@ def run_rows(refs):
     return result
 
 
+def historical_capture_registry(root):
+    """An unregistered graph may coexist with sealed historical QA receipts.
+
+    Only the test fixture supplies the old read-only catalog. Production must
+    continue to reject a missing catalog when a historical PM slot exists.
+    """
+    import sqlite3
+    from contextlib import closing
+    from lib.harness.dispatch import legacy_ledger
+
+    folder = storage.legacy_project_dir(root) / ".admission"
+    with storage.state_directory(folder, create=True):
+        path = folder / "active.sqlite3"
+        path.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.executescript(f"""
+                PRAGMA user_version={legacy_ledger.LEDGER_VERSION};
+                CREATE TABLE project(identity TEXT);
+                CREATE TABLE registrations(path TEXT PRIMARY KEY, owner TEXT, disposition TEXT);
+                CREATE TABLE requests(request TEXT PRIMARY KEY);
+                CREATE TABLE pending(path TEXT PRIMARY KEY);
+            """)
+            conn.execute("INSERT INTO project VALUES (?)", (legacy_ledger._identity(root),))
+
+
 def stage_details(pack, body):
     """Model a sealed Reviewer run for graph tests that have no live registered host."""
     global _TEST_STATE
     if not pack.get("acceptance_targets"):
         return {}
-    if not os.environ.get(task_pool.STATE_HOME_ENV):
+    if not os.environ.get(storage.STATE_HOME_ENV):
         _TEST_STATE = tempfile.TemporaryDirectory()
-        os.environ[task_pool.STATE_HOME_ENV] = str(Path(_TEST_STATE.name).resolve())
+        os.environ[storage.STATE_HOME_ENV] = str(Path(_TEST_STATE.name).resolve())
     root = Path.cwd()
     task = pack["task"]
     pm = "codex:" + str(uuid4())
     _, scratch = verification_evidence._scratch(root, pm, task["request_id"])
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with task_pool._index(root, pm, create=True) as (index, _):
-        state = index.parent
+    state = storage.legacy_project_dir(root) / records.digest(pm.encode())
+    with storage.state_directory(state, create=True):
+        pass
     details = {"findings": [], "verification": [], "acceptance": []}
     for item in pack["acceptance_targets"]:
         platform = item["platforms"][0]
@@ -84,9 +110,9 @@ def stage_details(pack, body):
         path = output.with_suffix(".json")
         path.write_text(json.dumps(run))
         ref = {"path": str(path), "sha256": records.digest(path.read_bytes())}
-        task_pool.preserve_original(root, path, ref["sha256"])
-        task_pool.preserve_original(root, output, run["result"]["output"]["sha256"])
-        task_pool._save(state / ("verification-run-" + ref["sha256"] + ".json"), ref)
+        originals.preserve_original(root, path, ref["sha256"])
+        originals.preserve_original(root, output, run["result"]["output"]["sha256"])
+        storage.save_json(state / ("verification-run-" + ref["sha256"] + ".json"), ref)
         details["verification"].append({"command": command, "exit_code": 0,
                                         "log_ref": "verification-run:" + str(path) + "@" + ref["sha256"]})
         details["acceptance"].extend(rows(item, ref))

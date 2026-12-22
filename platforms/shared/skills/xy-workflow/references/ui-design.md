@@ -1,6 +1,8 @@
+At project inception (`立项确认`), use the user's chosen route. Offer prototype followed by development after acceptance, direct development, or prototype only when the choice is open. A route choice does not accept any concrete page. Verify the actual prototype and obtain acceptance for the matching pages and version before dependent development. Prototype-only work ends at design delivery. Non-UI work needs no route question.
+
 For a new page or flow, check this request's goal and acceptance first. Take confirmed decisions affecting the prototype from the same requirements topic, including roles, state transitions, permissions, failure messages and recovery. Hand only ready scope to `xy-uiux`. If a material choice remains open, the PM obtains the decision first. Use the prototype to present and test settled behavior. Follow the same order for prototype-only work and stop at design delivery. See [confirming the current request](requirements-confirmation.md).
 
-At design handoff, the PM [claims each ready independent prototype task](dispatch.md#continuous-intake-dispatch) and binds it to the `xy-uiux` instance actually created by the host. If the task needs a new concrete page, the PM runs the pinned template preparation entry from the currently verified physical plugin before dispatch:
+At design handoff, the PM [claims each ready independent prototype task](dispatch.md#session-handoff) and binds it to the `xy-uiux` instance actually created by the host. If the task needs a new concrete page, the PM runs the pinned template preparation entry from the currently verified physical plugin before dispatch:
 
 ```text
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" prototype-templates provision

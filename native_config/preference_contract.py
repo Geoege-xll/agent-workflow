@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -250,6 +251,126 @@ def resolve_preferences(host, agent, project=None, home=None, environment=None):
     key = project_key(project) if project is not None else None
     body = read_bytes(preference_path(host, home, environment))
     return project_preferences(parse_document(body, host), agent, key)
+
+
+def feedback_path(host, agent, project, home=None, environment=None):
+    """A single summary per project and role, isolated from editable preferences."""
+    key = project_key(project)
+    fingerprint = hashlib.sha256(json.dumps(
+        [host, target_name(agent), key], ensure_ascii=False).encode()).hexdigest()
+    directory = host_root(host, home, environment) / "xy-workflow-feedback"
+    if directory.is_relative_to(key) or Path(key).is_relative_to(directory):
+        raise PreferenceError("反馈目录与项目重叠")
+    return directory / (fingerprint + ".json")
+
+
+_SKILL_FEEDBACK_FIELDS = {"skill_groups", "skill_sources", "supplemental_read",
+                          "skill_commands", "skill_commands_verified"}
+
+
+def _skill_names(items, *, legacy=False):
+    pattern = r"xy-[a-z0-9-]{1,64}" if legacy else r"[a-z0-9][a-z0-9-]{0,63}"
+    if (not isinstance(items, list) or len(items) > 32
+            or not all(isinstance(v, str) and re.fullmatch(pattern, v) for v in items)
+            or len(set(items)) != len(items)):
+        raise PreferenceError("运行反馈 Skill 无效")
+    return set(items)
+
+
+def _check_skill_feedback(row, skills, read):
+    groups = row["skill_groups"]
+    keys = ("default", "required", "conditional", "supplemental")
+    if not isinstance(groups, dict) or set(groups) != set(keys):
+        raise PreferenceError("运行反馈 Skill 分类无效")
+    selected = set()
+    for key in keys:
+        group = _skill_names(groups[key])
+        if group & selected:
+            raise PreferenceError("重复的 Skill 分类")
+        selected.update(group)
+    extra = _skill_names(row["supplemental_read"])
+    if selected != skills or skills & extra:
+        raise PreferenceError("运行反馈 Skill 预选与追加不一致")
+    unavailable = _skill_names(row.get("optional_unavailable", []))
+    if unavailable & skills or len(unavailable | skills) > 32:
+        raise PreferenceError("运行反馈 Skill 不可用项无效")
+    if "missing_skill" in row and (row["reason"] != "skill_missing" or row["missing_skill"] not in row["skills"]):
+        raise PreferenceError("运行反馈 Skill 缺失项无效")
+    sources = row["skill_sources"]
+    allowed = ("unknown",) if row["reason"] == "skill_missing" else ("builtin", "external")
+    if (not isinstance(sources, dict) or set(sources) != skills | extra
+            or any(source not in allowed for source in sources.values())):
+        raise PreferenceError("运行反馈 Skill 来源无效")
+    expected = _skill_names(row["skill_commands"])
+    verified = _skill_names(row["skill_commands_verified"])
+    if (not expected <= skills or not verified <= expected & read
+            or row["status"] == "verified" and expected != verified):
+        raise PreferenceError("运行反馈 Skill 命令核验不一致")
+
+
+def validate_feedback(row):
+    fields = {"mode", "model", "effort", "requested_model", "requested_effort", "skills",
+              "skills_read", "role_verified", "timestamp", "status", "reason"}
+    if (not isinstance(row, dict) or (set(row) != fields and
+            set(row) - {"optional_unavailable", "missing_skill"} != fields | _SKILL_FEEDBACK_FIELDS)
+            or row["mode"] not in ("named", "injected")
+            or type(row["timestamp"]) is not int or not 0 < row["timestamp"] < 10**11
+            or type(row["role_verified"]) is not bool
+            or row["status"] not in ("requested", "verified", "blocked", "unverified")
+            or row["reason"] not in ("requested", "awaiting_result", "verified", "capability",
+                                     "binding", "evidence", "abandoned", "stopped", "review_failed",
+                                     "role_definition", "skill_missing")):
+        raise PreferenceError("运行反馈格式无效")
+    for field, pattern in (("model", _MODEL), ("effort", _EFFORT)):
+        for value in (row[field], row["requested_" + field]):
+            if value is not None and (not isinstance(value, str) or not pattern.fullmatch(value)):
+                raise PreferenceError("运行反馈字段无效")
+    legacy = "skill_groups" not in row
+    if row["reason"] == "skill_missing" and (legacy or row["status"] != "blocked"
+            or row["role_verified"] or row["skills_read"] or row["supplemental_read"]
+            or any(row[key] is not None for key in ("model", "effort", "requested_model", "requested_effort"))):
+        raise PreferenceError("派发前阻断记录不应包含运行观测")
+    skills = _skill_names(row["skills"], legacy=legacy)
+    read = _skill_names(row["skills_read"], legacy=legacy)
+    if not read <= skills:
+        raise PreferenceError("未知 Skill")
+    if not legacy:
+        _check_skill_feedback(row, skills, read)
+    if row["status"] == "verified" and not (
+            row["reason"] == "verified" and row["role_verified"] and row["model"] and row["effort"]
+            and skills and read == skills):
+        raise PreferenceError("运行反馈缺少证据")
+    return row
+
+
+def model_matches(host, requested, observed):
+    """Only versioned members of the requested Claude family count as aliases."""
+    return (requested is None or requested == observed or
+            (host == "claude" and requested in ("sonnet", "opus", "haiku", "fable")
+             and isinstance(observed, str)
+             and bool(re.fullmatch(r"claude-" + requested + r"-[0-9]+(?:[.-][0-9]+)*", observed))))
+
+
+def read_feedback(host, agent, project=None, home=None, environment=None):
+    """Display only. Never used for dispatch, authorization or acceptance."""
+    if project is None or agent == "*":
+        return None
+    path = feedback_path(host, agent, project, home, environment)
+    raw = read_bytes(path)
+    if raw is None:
+        return None
+    try:
+        row = validate_feedback(json.loads(raw))
+        if row["status"] == "verified":
+            requested = row["requested_model"]
+            if (row["requested_effort"] not in (None, row["effort"])
+                    or not model_matches(host, requested, row["model"])):
+                raise PreferenceError("反馈中请求参数与运行值不一致")
+        if raw != json.dumps(row, sort_keys=True).encode():
+            raise PreferenceError("反馈不是完整的规范记录")
+        return row
+    except (RecursionError, UnicodeError, json.JSONDecodeError) as exc:
+        raise PreferenceError("反馈无法读取") from exc
 
 
 def main(argv=None):

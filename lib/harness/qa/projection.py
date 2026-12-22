@@ -33,6 +33,13 @@ def reviewed_adapter(payload: dict, qa: dict) -> str:
     """从本请求已声明的项目适配器确定唯一文档布局；不让路径清单另选配置扩大权限。"""
     choices = {writer["controlled_document_access"]["adapter"] for writer in payload["tasks"]
                if writer["task_type"] == "writer" and writer["request_id"] == qa["request_id"]}
+    if not choices and qa.get("qa_scope_ref"):
+        from lib.harness.qa.foundation import is_review_only_original
+
+        adapter = qa.get("controlled_document_access", {}).get("adapter")
+        if adapter and is_review_only_original(payload, qa):
+            # The scope seal requires every registered Writer to agree with this adapter.
+            choices.add(adapter)
     if len(choices) != 1:
         raise TaskGraphError("PM projection requires one reviewed project adapter")
     return choices.pop()

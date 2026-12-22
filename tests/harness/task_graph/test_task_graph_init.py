@@ -294,53 +294,6 @@ class TaskGraphInitTest(unittest.TestCase):
         source["tasks"][0].pop("controlled_document_projection")
         self.assert_rejected(source, contains="controlled_document_projection")
 
-    def test_design_consultation_can_be_claimed_while_the_prototype_waits(self):
-        from lib.harness.dispatch.admission_cli import admission
-
-        source = decisions()
-        source.update(request_scope="implementation", approved_gates=["requirements_approved"])
-        design = "platforms/shared/skills/xy-ui-design/references/foundations-rules.md"
-        (self.root / design).parent.mkdir(parents=True)
-        (self.root / design).write_bytes((PACK / design).read_bytes())
-        source["standards"]["required_design_rule_ids"] = ["des-baseline-001"]
-        source["standards"]["leaves"].append({"path": design, "domain": "design", "rule_ids": ["des-baseline-001"]})
-        prototype = source["tasks"][0]
-        prototype.update(id="prototype", role="xy-uiux", surface_kind="design_ui",
-                         owned_paths=["docs/standards/prototype/checkout.html"], selected_standards=[design],
-                         audit_surfaces=["ui", "accessibility"], solution_decisions=[
-                             {"id": "checkout", "content": "提交前显示订单确认步骤。"}])
-        source["tasks"].append({**prototype, "id": "consult", "task_type": "read_only", "solution_consultation": True,
-                                "goal": "只读核实现有订单确认表现", "owned_paths": [], "gates": []})
-        source["tasks"][-1].pop("solution_decisions")
-        source["tasks"][-1].pop("controlled_document_projection")
-        initialized = self.init(source)
-        self.assertEqual(0, initialized.returncode, initialized.stderr)
-        result = self.invoke("ready", "--input", self.target)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["consult"], json.loads(result.stdout)["ready"])
-        handoff = self.invoke("task", "--input", self.target, "--task-id", "consult")
-        self.assertEqual(0, handoff.returncode, handoff.stderr)
-        pack = json.loads(handoff.stdout)
-        self.assertEqual([design], [leaf["path"] for leaf in pack["standards_contract"]["leaves"]])
-        descriptor = {"path": str(self.target), "sha256": records.digest(self.target.read_bytes()),
-                      "execution_roots": {task["id"]: str(self.root) for task in source["tasks"]}}
-        manifest = {"schema_version": 1, "project_root": str(self.root), "records": [descriptor],
-                    "capacity": {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}}
-        target = {"record": str(self.target), "request_id": source["request_id"], "task_id": "consult"}
-        self.assertEqual("claimed", admission("claim", manifest, target)["status"])
-        claimed = json.loads(self.target.read_bytes())
-        self.assertEqual("RUNNING", claimed["tasks"][1]["state"])
-        self.assertEqual([], claimed["active_paths"])
-
-        # 只读咨询没有原型或生产写范围，不能转成 Light 设计；原包即使合法，
-        # 改用只讨论/仅原型范围时也必须按原权限拒绝派发。
-        for fields in ({"owned_paths": ["src/checkout.py"]}, {"design_mode": "prototype"},
-                       {"surface_kind": "production_ui"}, {"workflow_level": "Light"}):
-            with self.subTest(fields=fields), self.assertRaises(ValueError):
-                _execute("validate", {**pack, "task": {**pack["task"], **fields}}, root=self.root)
-        for scope in ("discussion_only", "prototype_only"):
-            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, scope):
-                _execute("validate", {**pack, "request_scope": scope}, root=self.root)
 
     def test_invalid_read_decisions_cannot_hide_or_redefine_selected_rules(self):
         selection = {"path": MINI, "mode": "targeted", "reason": "按已选接口条款核对。"}

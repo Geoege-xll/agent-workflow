@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from tests.harness.qa.acceptance_fixtures import historical_capture_registry
 from tests.harness.task_graph.test_scheduler_boundaries import no_document_change
 from lib.harness.task_graph import records
 from lib.harness.dispatch.continuation import active
@@ -26,6 +28,8 @@ OTHER = {"host": "codex", "agent_id": "/fixture/other"}
 class TaskIntentTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(state)))
         self.record = self.root / "authoritative.json"
         self.write(graph())
 
@@ -193,84 +197,6 @@ class TaskIntentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authoritative update"):
             records.publish(self.record, json.dumps(value).encode(), self.sha())
 
-    def test_revised_evidence_rejects_old_pack_even_with_current_result_envelope(self):
-        # 使用原结算器真正读取的独立文件和摘要；把旧包外层改标为新版仍应失败。
-        from tests.harness.settlement.test_task_settlement import TaskSettlementTest
-        fixture = TaskSettlementTest()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.record = fixture.source
-        _, stale = fixture.fixture()
-        self.revise("只读证据需要覆盖新版输入")
-        current = self.current()["tasks"][0]
-        agent = current["agent_ref"]
-        self.ack(agent=agent)
-        proof = {"revision": 1, "agent_ref": agent, "source": "native:verified-evidence"}
-        self.update({**stale["tasks"]["api"], "revision_result": proof}, ok=False)
-        pack = self.cli("task", "--task-id", "api")
-        fixture.accepted.write_text(json.dumps(pack))
-        settle = fixture.settlement_patch(current)["tasks"]["api"]
-        self.update(settle, ok=False)
-        self.update({**settle, "revision_result": proof})
-        self.assertEqual("RESULT_VERIFIED", self.current()["tasks"][0]["state"])
-
-    def test_pool_claim_preserves_frozen_qa_and_both_checkpoints_require_original_reviewer(self):
-        from tests.harness.qa.test_foundation_qa import FoundationQATest
-        from lib.harness.qa.foundation import current_request_receipt
-
-        for staged in (False, True):
-            with self.subTest(staged=staged):
-                fixture = FoundationQATest()
-                fixture.setUp()
-                self.addCleanup(fixture.doCleanups)
-                self.root = fixture.root
-                self.record = self.root / "qa-graph.json"
-                source = fixture.source if staged else fixture.freeze(fixture.ordinary_source())
-                self.write(source)
-                qa = source["tasks"][2]
-                args = ["--root", str(self.root), "--pm-id", "codex:qa-fixture", "--record", str(self.record),
-                        "--expect-sha256", self.sha()]
-                # 必须经过池的真实 register/claim。旧的 set.state 没有领取基线，
-                # 无法复现“冻结后领取”误使 QA 范围过期。
-                for command in (["register", *args], ["claim", *args, "--request-id", qa["request_id"],
-                        "--task-id", qa["id"], "--configured-subagents", "2", "--configured-writers", "1",
-                        "--host-available-subagents", "2"]):
-                    result = subprocess.run([sys.executable, "-B", str(CLI.with_name("task_pool_cli.py")), *command],
-                                            cwd=self.root, env={**os.environ, "TMPDIR": str(self.root)},
-                                            text=True, capture_output=True)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                self.update({"set": {"agent_ref": AGENT}}, target="qa")
-                claimed = self.current()["tasks"][2]
-                self.assertIn("claim_basis_sha256", claimed)
-                self.assertEqual(qa.get("qa_review_revision"), claimed.get("qa_review_revision"))
-                proof = {}
-                if staged:
-                    self.update({"revise": {"set": {"goal": "核查基础设施及完整请求"}, "source": "user:stage-review"}}, target="qa")
-                    self.update({"ack_revision": {"revision": 1, "agent_ref": AGENT, "delivery_source": "native:stage",
-                                                  "ack_source": "native:stage-ack"}}, target="qa")
-                    proof = {"revision_result": {"revision": 1, "agent_ref": AGENT, "source": "native:stage-result"}}
-                    _, _, evidence = fixture.evidence(self.current(), "foundation")
-                    self.update({"accept_foundation": evidence, **proof}, target="qa")
-                    proof = {"revision_result": {"revision": 1, "agent_ref": AGENT, "source": "native:final-result"}}
-                    self.update({"set": {"state": "BUILD_VERIFIED"}}, target="feature")
-                    # Foundation 之后恢复的是同一 Reviewer；用另一个 ID 领取或补绑
-                    # 都不能取代阶段回执关联的实例。
-                    self.update({"set": {"state": "QA"}}, target="qa")
-                    self.update({"set": {"agent_ref": OTHER}}, target="qa", ok=False)
-                _, _, evidence = fixture.evidence(self.current(), "final")
-                changed = self.root / "src/foundation.py"
-                original = changed.read_bytes()
-                changed.write_bytes(original + b"\n# modified after QA handoff\n")
-                self.update({"accept_request": evidence, **proof}, target="qa", ok=False)
-                changed.write_bytes(original)
-                self.update({"accept_request": evidence, **proof}, target="qa")
-                accepted = self.current()
-                reviewer = accepted["tasks"][2]
-                self.assertEqual("QA_PASSED", reviewer["state"])
-                self.assertEqual(AGENT, reviewer["request_receipt"]["agent_ref"])
-                self.assertTrue(current_request_receipt(accepted, reviewer, root=self.root))
-                if staged:
-                    self.assertEqual(AGENT, reviewer["foundation_receipt"]["agent_ref"])
 
     def test_revised_qa_needs_real_current_pack_and_original_reviewer_handoff(self):
         from tests.harness.qa.test_foundation_qa import FoundationQATest
@@ -278,6 +204,7 @@ class TaskIntentTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
+        historical_capture_registry(self.root)
         self.record = self.root / "qa-record.json"
         value = fixture.start(fixture.freeze(fixture.ordinary_source()))
         self.write(value)
@@ -302,6 +229,7 @@ class TaskIntentTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
+        historical_capture_registry(self.root)
         self.record = self.root / "failed-qa.json"
         value = fixture.start(fixture.freeze(fixture.ordinary_source()))
         self.write(value)
@@ -344,6 +272,7 @@ class TaskIntentTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
+        historical_capture_registry(self.root)
         self.record = self.root / "qa-after-pass.json"
         source = fixture.start(fixture.freeze(fixture.ordinary_source()))
         self.write(source)
@@ -384,6 +313,7 @@ class TaskIntentTest(unittest.TestCase):
                 fixture.setUp()
                 self.addCleanup(fixture.doCleanups)
                 self.root = fixture.root
+                historical_capture_registry(self.root)
                 self.record = self.root / "qa-graph.json"
                 value = fixture.ordinary_source() if integrated else fixture.source
                 request_id = value["request_id"]
@@ -464,6 +394,7 @@ class TaskIntentTest(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.root = fixture.root
+        historical_capture_registry(self.root)
         self.record = self.root / "writer-rework.json"
         source = fixture.ordinary_source()
         source["tasks"][1]["state"] = "DECLARED"

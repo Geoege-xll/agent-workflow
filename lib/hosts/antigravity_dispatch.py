@@ -7,17 +7,25 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 
 from lib.runtime import plugin_resources
 from lib.hosts.dispatch_contract import (
-    AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR, AGY_RELEASE_ERROR,
-    AGY_TASK_PACK_REFERENCE, DispatchPolicy, validate_claim,
-    reject_unexpected_marker,
+    AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR,
+    AGY_TASK_PACK_REFERENCE, DispatchPolicy,
     validate_child_id,
 )
 from lib.runtime.safe_text import open_file, read_file
 from lib.harness.task_graph.model import TaskGraphError
+
+
+UNSUPPORTED = "Antigravity managed writes are unsupported without verified C+ isolation and receipts."
+
+
+def unsupported(*args, **kwargs):
+    raise TaskGraphError(UNSUPPORTED)
+
+
+delivery_input = unsupported
 
 
 # AGY 回执没有可跨并行工具定位的 call ID。CLI 核对单一调用；App 也接受已核实的界面状态更新与创建顺序。
@@ -139,24 +147,7 @@ def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
     return body
 
 
-def publish_reference(root: Path, workspace: Path, target: dict, payload: dict, task: dict, marker: str) -> str:
-    """Publish or reuse the exact immutable file for the registered, unbound claim."""
-    from lib.harness.task_graph import records
-    from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
-
-    claim = task["antigravity_claim"]
-    sha = claim["pack_sha256"]
-    path = _reference_path(workspace, target, claim)
-    body = _live_pack_bytes(root, target, payload, sha)
-    if _read_reference(path, target, task) is None:
-        records.scratch_workspace(workspace, target["request_id"], handoff=ANTIGRAVITY_HANDOFF)
-        try:
-            records.write_scratch_receipt(workspace, target["request_id"], str(path), body, handoff=ANTIGRAVITY_HANDOFF)
-        except FileExistsError:
-            pass  # 另一轮相同发布可先完成，但只能复用已经核对过的原字节。
-        if _read_reference(path, target, task) is None:
-            raise TaskGraphError("AGY referenced task pack was not published; retain the claim")
-    return _reference_prompt(marker, path, sha, project=Path(".") if root == workspace else root)
+publish_reference = unsupported
 
 
 def _expected_reference(root: Path, workspace: Path, target: dict, task: dict, marker: str) -> str:
@@ -492,133 +483,13 @@ def writer_creation_anchor(stream, size: int, root: Path, original: Path, brain:
     return positions[0] if len(positions) == 1 else None
 
 
-def delivery_input(project: Path, config: Path, path: Path, pm_id: str, expected: str):
-    """Hook 和实际合并入口消费相同字节；执行阶段重新核对原件，再把真实业务判定交给交付 helper。"""
-    from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
-    from lib.hosts.handoff import validated_scratch_slot
-    from lib.harness.task_graph.records import decode, digest, read_record
-    from lib.harness.dispatch.task_pool import registered_delivery
-
-    parent = parent_id(pm_id or "")
-    if path is None or config is None or not re.fullmatch("[a-f0-9]{64}", expected or ""):
-        raise TaskGraphError("AGY delivery requires an explicit input, adapter and SHA-256")
-    path = project / path
-    config = project / config
-    base = ANTIGRAVITY_HANDOFF.current_base(project)
-
-    def project_file(file, request=None):
-        if ".." in file.parts or not file.is_absolute():
-            return False
-        if file.is_relative_to(base):
-            return request is None or file.is_relative_to(base / validated_scratch_slot(request))
-        return file.is_relative_to(project)
-
-    if not project_file(path) or not config.is_relative_to(project):
-        raise TaskGraphError("AGY delivery input must belong to the selected project")
-    body = read_record(path)
-    if digest(body) != expected:
-        raise TaskGraphError("AGY delivery input changed; recheck the current candidate")
-    payload = decode(body)
-    if not isinstance(payload, dict) or not isinstance(payload.get("task_graph"), dict):
-        raise TaskGraphError("delivery requires a task graph")
-    graph = payload["task_graph"]
-    request = graph.get("request_id")
-    if not isinstance(request, str) or not project_file(path, request):
-        raise TaskGraphError("AGY delivery input belongs to a different request")
-
-    def original():
-        return registered_delivery(project, pm_id, graph)
-
-    with original() as snapshot:
-        selected = [task for task in snapshot.tasks if task["request_id"] == request]
-        adapters = {task["controlled_document_access"]["adapter"] for task in selected if task["task_type"] == "writer"}
-        reviewers = [task for task in selected if task["task_type"] == "qa"]
-        if adapters != {config.relative_to(project).as_posix()} or len(reviewers) != 1:
-            raise TaskGraphError("AGY delivery requires the request's adapter and unique Reviewer")
-        if any(task["antigravity_claim"]["parent"] != parent for task in selected if "antigravity_claim" in task):
-            raise TaskGraphError("AGY delivery belongs to another dispatching PM")
-        # 首绑已核对创建回执；验收包与原图中的 Reviewer 身份由 merge_check 再核对。
-        # 已完成请求可能经历长会话或日志归档，不能要求重放旧的原生工具事件。
-        receipt = reviewers[0].get("request_receipt", {})
-        if (not receipt or payload.get("qa_task_pack") != receipt["task_pack"]["path"]
-                or not all(project_file(Path(receipt[key]["path"]), request) for key in ("task_pack", "handoff"))):
-            raise TaskGraphError("AGY delivery requires the accepted QA files for this request")
-    return payload, original
-
-
 class AntigravityDispatch(DispatchPolicy):
-    """从当前 PM 身份和 AGY 本机日志校验派发，只向调用方返回证据或明确拒绝。"""
+    """Retain read-only transcript inspection. Never create a managed assignment."""
 
     native_required = True
 
     def __init__(self, pm_id: str | None):
         self.pm_id = pm_id
 
-    def delivery_input(self, project, config, path, expected):
-        if Path.cwd() != project:
-            raise TaskGraphError("AGY delivery requires the selected project as the target checkout")
-        return delivery_input(project, config, path, self.pm_id, expected)
-
-    def check_pool_claim(self) -> None:
-        if self.pm_id is None:
-            raise TaskGraphError("AGY dispatch requires a claim through the current PM task pool")
-        parent_id(self.pm_id)
-
-    def check_claim_target(self, root: Path, payload: dict, task: dict, *,
-                           record_path: Path | None = None) -> None:
-        from lib.harness.qa.foundation import is_ordinary_reviewer
-        from lib.harness.task_graph.cli import export_task_pack
-
-        # 普通 Full 必须先冻结实际 Writer 差异。分阶段和隔离任务仍由原检查点及
-        # 集成合同决定，不让 AGY 把接纳时才发现的问题留到子会话运行后。
-        if is_ordinary_reviewer(task) and task["request_id"] not in payload.get("worktree_integrations", {}):
-            export_task_pack(payload, task["id"], root=root, require_current_qa=True, record_path=record_path)
-
-    def claim_fields(self, root: Path, target: dict, basis: str) -> tuple[dict, dict]:
-        from lib.harness.dispatch.admission_cli import execution_root
-        from lib.harness.task_graph.records import decode, digest, read_record
-        from lib.harness.task_graph.task_intent import apply_control
-
-        self.check_pool_claim()
-        source = read_record(Path(target["record"]), root=root)
-        if digest(source) != basis:
-            raise TaskGraphError("AGY original changed before pinning the task pack")
-        payload = decode(source)
-        task = _selected_task(payload, target)
-        workspace = execution_root(payload, task, root)
-        # 复用原 claim 状态迁移生成当前导出。包导出省略领取字段，故本次摘要
-        # 可在原件 CAS 之前计算并同领取提交，无需事后二次改写原件或信任 scratch 元数据。
-        apply_control(task, "claim", {"previous_sha256": basis}, record_sha=basis)
-        pack_sha = digest(_canonical_pack(_task_pack(root, target, payload)))
-        claim = {"parent": parent_id(self.pm_id), "nonce": secrets.token_hex(32),
-                 "prompt_format": AGY_TASK_PACK_REFERENCE, "pack_sha256": pack_sha, "pack_workspace": str(workspace)}
-        validate_claim(claim)
-        return {"antigravity_claim": claim}, {"dispatch_marker": dispatch_marker(root, target, basis, claim)}
-
-    def check_release(self, root: Path, target: dict, task: dict, receipt: dict) -> bool:
-        reject_unexpected_marker(task, receipt)
-        claim = task.get("antigravity_claim")
-        if claim is None:
-            return False
-        # 同一任务重新领取也会生成新 nonce。旧回执、其他 PM 和直接准入入口都不能释放名额。
-        if (self.pm_id is None or parent_id(self.pm_id) != claim["parent"]
-                or receipt.get("dispatch_marker") != dispatch_marker(root, target, task["claim_basis_sha256"], claim)):
-            raise TaskGraphError(AGY_RELEASE_ERROR)
-        return True
-
-    def check_binding(self, root, target, task, receipt, reference, execution_root) -> None:
-        parent = parent_id(self.pm_id or "")
-        claim = task.get("antigravity_claim")
-        if reference["host"] != "antigravity" or not claim or claim["parent"] != parent:
-            raise TaskGraphError("AGY binding requires this parent's original AGY pool claim and host")
-        marker = dispatch_marker(root, target, task["claim_basis_sha256"], claim)
-        if receipt.get("dispatch_marker") != marker:
-            raise TaskGraphError("AGY binding requires this task's original dispatch marker")
-        if "agent_ref" not in task:
-            # 首次绑定才读创建日志；同一轮已绑定 ID 的重试仍核对 PM、原件和标记，
-            # 日志归档后也能幂等返回。最终原件 CAS 仍由外层任务池执行。
-            validate_claim(claim)
-            workspace = execution_root()
-            expected = _expected_reference(root, workspace, target, task, marker)
-            verify_creation(parent, reference["agent_id"], workspace, marker, task["role"],
-                            expected_prompt=lambda: expected, verify_overwrite=True)
+    delivery_input = check_claim_target = claim_fields = unsupported
+    check_release = check_binding = guard_public_update = unsupported

@@ -1,0 +1,757 @@
+"""Session native creation options and serial Writer reuse over host-format JSONL."""
+import json
+import os
+import shlex
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from lib.harness.dispatch import session_native as sn, session_roles
+from lib.harness.task_graph.model import TaskGraphError
+from tests.harness.dispatch.session_fixtures import user_turn
+
+
+class SessionReceiptTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.home / ".codex"),
+                                     CLAUDE_CONFIG_DIR=str(self.home / ".claude")))
+        self.root = self.home / "project"
+        self.root.mkdir()
+        self.owner = str(uuid4())
+        self.thread = str(uuid4())
+        self.agent = "/root/api"
+        self.profile = dict(role="xy-backend", selector="xy-backend", model="test-model", effort="high", skills=[])
+        self.binding = dict(agent=self.agent, thread=self.thread, workspace=str(self.home / "isolated"),
+                            marker="first", kind="writer", profile=self.profile)
+
+    def append(self, path, *rows):
+        with path.open("a") as stream:
+            for row in rows:
+                print(json.dumps(row), file=stream)
+
+    def codex(self):
+        self.pm = "codex:" + self.owner
+        user_turn(self.home, self.root, self.pm, "start")
+        self.parent = next(self.home.rglob("*.jsonl"))
+        self.child = self.parent.with_name(self.parent.name.replace(self.owner, self.thread))
+        self.enterContext(patch.object(sn.host_events.native, "_codex_sessions",
+                                       return_value=self.home / ".codex/sessions"))
+        injected = self.profile.get("mode") == "injected"
+        self.invoke("spawn_agent", "started", "first", task_name="api", fork_turns="none",
+                    model="test-model", reasoning_effort="high",
+                    **({} if injected else {"agent_type": "xy-backend"}))
+        spawn = dict(parent_thread_id=self.owner, depth=1, agent_path=self.agent, agent_role="default" if injected else "xy-backend")
+        self.append(self.child, dict(type="session_meta", payload=dict(
+            id=self.thread, cwd=self.binding["workspace"], source=dict(subagent=dict(thread_spawn=spawn)))))
+        self.turn("READY first")
+
+    def invoke(self, name, kind, marker, **args):
+        self.append(self.parent, dict(type="response_item", payload=dict(
+            type="function_call", namespace="collaboration", name=name, call_id=marker,
+            arguments=json.dumps(dict(message=sn.prompt(marker, self.binding["kind"]), **args)))),
+            dict(type="event_msg", payload=dict(type="item_completed", thread_id=self.owner,
+                 item=dict(type="SubAgentActivity", kind=kind, id=marker, agent_path=self.agent,
+                           agent_thread_id=self.thread))))
+
+    def turn(self, text, *extra):
+        turn = str(uuid4())
+        self.append(self.child, dict(type="event_msg", payload=dict(type="task_started", turn_id=turn)),
+                    *extra, dict(type="event_msg", payload=dict(type="task_complete",
+                                 turn_id=turn, last_agent_message=text)))
+
+    def reuse(self):
+        self.binding.update(reuse=True, marker="second", initial_marker="first", previous_marker="first")
+
+    def test_codex_parent_turn_uses_requested_workspace_and_confined_policy(self):
+        for writable in (False, True):
+            turn = sn.codex_turn("codex:" + self.owner, self.root, "literal", writable=writable)
+            self.assertEqual(self.owner, turn["threadId"])
+            self.assertEqual(str(self.root), turn["cwd"])
+            self.assertEqual([str(self.root)], turn["runtimeWorkspaceRoots"])
+            self.assertEqual([dict(type="text", text="literal")], turn["input"])
+            self.assertFalse(turn["sandboxPolicy"]["networkAccess"])
+            self.assertEqual("workspaceWrite" if writable else "readOnly", turn["sandboxPolicy"]["type"])
+            if writable:
+                self.assertEqual([], turn["sandboxPolicy"]["writableRoots"])
+                self.assertTrue(turn["sandboxPolicy"]["excludeSlashTmp"])
+                self.assertTrue(turn["sandboxPolicy"]["excludeTmpdirEnvVar"])
+
+    def test_parallel_message_checks_idle_receipts_and_activation_before_dispatch(self):
+        self.profile_for("codex", "injected")
+        self.binding.update(codex_resume=True, launch_contract="codex-task-v1", marker="xy-" + "a" * 32)
+        task = dict(binding=self.binding, approval=dict(scope={"paths": ["src/A"]}))
+        marker = self.binding["marker"]
+        with patch.object(sn, "_codex", return_value=(["READY " + marker], [], None)) as logs, patch.object(sn, "_runtime"):
+            with self.assertRaises(TaskGraphError):
+                sn.parallel_message(self.root, "codex:" + self.owner, task, "unknown")
+            probe = sn.parallel_message(self.root, "codex:" + self.owner, task, "probe")
+            self.assertEqual(self.agent, probe["target"])
+            self.assertIn("BOUND " + marker, probe["message"])
+            with self.assertRaises(TaskGraphError):
+                sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
+            logs.return_value = (["READY " + marker, "BOUND " + marker], [], None)
+            with patch.object(sn, "read_file", return_value=b"changed"):
+                with self.assertRaisesRegex(TaskGraphError, "activation changed"):
+                    sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
+            with (patch.object(sn, "read_file", return_value=session_roles.activation(self.profile, marker).encode()),
+                  patch.object(session_roles, "_verified_material", wraps=session_roles._verified_material) as verify):
+                message = sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")["message"]
+            verify.assert_called_once_with(self.profile)
+            self.assertIn("DELIVERED " + marker, message)
+            self.assertIn("Batch independent authorized reads", message)
+            self.assertIn("Never combine verification calls", message)
+            scope = message.split("Approved task data: ", 1)[1]
+            self.assertEqual(json.loads(scope), task["approval"]["scope"])
+            for skill in self.profile["skills"]:
+                self.assertIn(skill + "/SKILL.md", message)
+            logs.return_value = (["READY " + marker, "BOUND " + marker, "BOUND " + marker], [], None)
+            with self.assertRaises(TaskGraphError):
+                sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
+
+    def test_codex_resume_sandbox_policy_is_confined(self):
+        policy = dict(type="workspace-write", exclude_tmpdir_env_var=True,
+                      exclude_slash_tmp=True, writable_roots=[])
+        context = dict(cwd=self.binding["workspace"], sandbox_policy=policy)
+        sn._check_resume_context(context, self.binding)
+        for bad in ({**context, "cwd": str(self.root)},
+                    {**context, "sandbox_policy": {**policy, "writable_roots": ["/tmp"]}},
+                    *[{**context, "sandbox_policy": {**policy, field: False}}
+                      for field in ("exclude_tmpdir_env_var", "exclude_slash_tmp")]):
+            with self.subTest(context=bad), self.assertRaises(TaskGraphError):
+                sn._check_resume_context(bad, self.binding)
+        self.binding["kind"] = "reviewer"
+        with self.assertRaises(TaskGraphError):
+            sn._check_resume_context(context, self.binding)
+        sn._check_resume_context(dict(cwd=self.binding["workspace"],
+                                     sandbox_policy={"type": "read-only"}), self.binding)
+
+    def test_codex_resume_activation_file_requires_complete_first_read(self):
+        events = self.codex_evidence("injected")
+        self.binding.update(codex_resume=True, marker="xy-" + "a" * 32)
+        activation = session_roles.activation(self.profile, self.binding["marker"])
+        command = "cat -- " + shlex.quote(str(sn.activation_path(self.binding)))
+        reads = self.command(command, activation)
+        stream = [dict(type="event_msg", payload=dict(type="task_started", turn_id="activation")),
+                  events[0], *reads, *events[2:],
+                  dict(type="event_msg", payload=dict(type="task_complete", turn_id="activation"))]
+        self.assertTrue(sn._runtime("codex", self.binding, stream, True)["role_verified"])
+        for first in ([dict(type="event_msg", payload=dict(type="user_message", message=activation))],
+                      self.command(command, activation[:40]),
+                      self.command("pwd", activation),
+                      self.command(command + ".wrong", activation)):
+            with self.subTest(first=first), self.assertRaises(TaskGraphError):
+                sn._runtime("codex", self.binding, stream[:2] + first + stream[4:], True)
+
+    def test_codex_explicit_options_and_reuse(self):
+        self.codex()
+        sn.observe(self.root, self.pm, self.binding)
+        for key in ("model", "effort", "selector"):
+            with self.subTest(key=key), self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, dict(self.binding, profile={**self.profile, key: "changed"}))
+        self.turn("DELIVERED first")
+        sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.reuse()
+        self.invoke("followup_task", "interacted", "second", target=self.agent)
+        self.turn("READY second")
+        sn.observe(self.root, self.pm, self.binding)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, dict(self.binding, kind="reviewer"))
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, dict(self.binding, previous_marker="wrong"))
+        self.turn("DELIVERED second")
+        sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.turn("READY second")
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding)
+
+    def test_reuse_rejects_tool_before_readiness(self):
+        self.codex()
+        self.turn("DELIVERED first")
+        self.reuse()
+        self.invoke("followup_task", "interacted", "second", target=self.agent)
+        self.turn("READY second", dict(type="response_item", payload=dict(type="function_call")))
+        with self.assertRaisesRegex(TaskGraphError, "tool before"):
+            sn.observe(self.root, self.pm, self.binding)
+
+    def claude(self):
+        self.pm = "claude:" + self.owner
+        user_turn(self.home, self.root, self.pm, "start")
+        self.enterContext(patch.object(sn.host_events, "_claude_projects", return_value=self.home / ".claude/projects"))
+        self.parent = next(self.home.rglob("*.jsonl"))
+        self.agent = self.binding["agent"] = "api"
+        self.profile["selector"] = "xy-workflow:xy-backend"
+        self.child = self.parent.parent / self.owner / "subagents/agent-api.jsonl"
+        self.child.parent.mkdir(parents=True)
+
+        def event(role, block, side=False):
+            row = dict(type=role, uuid=str(uuid4()), sessionId=self.owner,
+                       cwd=self.binding["workspace"] if side else str(self.root), isSidechain=side,
+                       message=dict(role=role, content=[block], stop_reason="end_turn"))
+            if side:
+                row["agentId"] = self.agent
+            return row
+
+        def launch(name, **args):
+            cid = "toolu_" + name
+            call = event("assistant", dict(type="tool_use", name=name, id=cid, input=args))
+            result = event("user", dict(type="tool_result", tool_use_id=cid, is_error=False))
+            result.update(parentUuid=call["uuid"], toolUseResult=dict(agentId=self.agent, status="completed"))
+            self.append(self.parent, call, result)
+
+        def child(text):
+            self.append(self.child, event("assistant", dict(type="text", text=text), True))
+
+        return launch, child, event
+
+    def test_claude_role_options_and_followup(self):
+        launch, child, _ = self.claude()
+        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
+               subagent_type=self.profile["selector"], model="test-model", effort="high")
+        child("READY first")
+        sn.observe(self.root, self.pm, self.binding)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, dict(self.binding, profile=dict(self.profile, effort=None)))
+        child("DELIVERED first")
+        self.reuse()
+        child("READY second")
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding)
+        launch("SendMessage", to=self.agent, message=sn.prompt("second", "writer"))
+        with patch.object(sn.host_events, "_native_events", wraps=sn.host_events._native_events) as read:
+            sn.observe(self.root, self.pm, self.binding)
+        self.assertEqual([self.parent, self.child], [call.args[0] for call in read.call_args_list])
+        lines = self.parent.read_text().splitlines(keepends=True)
+        for position in (-2, len(lines)):
+            self.parent.write_text("".join(lines[:position] + [lines[-1]] + lines[position:]))
+            with self.assertRaisesRegex(TaskGraphError, "ambiguous Claude reuse"):
+                sn.observe(self.root, self.pm, self.binding)
+
+    def test_claude_single_snapshot_rejects_prior_result_or_duplicate_launch(self):
+        launch, child, _ = self.claude()
+        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
+               subagent_type=self.profile["selector"], model="test-model", effort="high")
+        child("READY first")
+        lines = self.parent.read_text().splitlines(keepends=True)
+        for extra in (lines[-1], lines[-2]):
+            self.parent.write_text("".join(lines[:-2] + [extra] + lines[-2:]))
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding)
+
+    def profile_for(self, host, mode):
+        task = dict(paths=["src/app.py"], role="xy-backend")
+        if self.binding["kind"] == "consultant":
+            task.update(paths=[], inputs=["src"], solution_consultation=True)
+        self.profile.update(session_roles.resolve(self.root, host + ":" + self.owner, task, self.binding["kind"], mode))
+        self.profile.update(model="test-model" if host == "codex" else "opus", effort="high")
+        return (session_roles.activation(self.profile, "first"),
+                session_roles.instructions(self.profile)["skill_files"])
+
+    def codex_evidence(self, mode, **options):
+        _, paths = self.profile_for("codex", mode)
+        self.profile.update(options)
+        activation = session_roles.activation(self.profile, "first")
+        self.codex()
+        evidence = [dict(type="turn_context", payload=dict(model="test-model", effort="high")),
+                    dict(type="event_msg", payload=dict(type="user_message", message=activation + "\nscope"))]
+        for path in paths:
+            evidence.extend(self.command("cat -- " + shlex.quote(path), Path(path).read_text()))
+        return evidence
+
+    def command(self, cmd, output):
+        cid = str(uuid4())
+        args = dict(cmd=cmd, workdir=self.binding["workspace"])
+        return [dict(type="response_item", payload=dict(type="function_call", name="exec_command",
+                     call_id=cid, arguments=json.dumps(args))),
+                dict(type="response_item", payload=dict(type="function_call_output", call_id=cid,
+                     output=json.dumps(dict(exit_code=0, output=output))))]
+
+    def test_consultation_requires_scoped_native_fact_and_no_writes_or_delegation(self):
+        self.binding["kind"] = "consultant"
+        path = Path(self.binding["workspace"]) / "src/app.py"
+        path.parent.mkdir(parents=True)
+        path.write_text("return active")
+        events = self.codex_evidence("injected")
+        baseline = self.child.read_bytes()
+        consultation = dict(facts=["src/app.py returns active"], options=["keep"], tradeoffs=["legacy behavior"])
+        terminal = "CONSULTATION " + json.dumps(consultation) + "\nCONSULTED first"
+        read = self.command("cat -- src/app.py", path.read_text())
+        nested = self.command("cat -- src/app.py", path.read_text())
+        nested[0]["payload"].update(namespace="collaboration", name="spawn_agent")
+        outside = self.command("cat -- src/../other", "secret")
+        for extra in ([], self.command("cat -- src/app.py", "wrong"), read + nested,
+                      read + outside, read + self.command("touch src/app.py", "ok")):
+            self.child.write_bytes(baseline)
+            self.turn(terminal, *events, *extra)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "CONSULTED")
+        for broken in ("CONSULTED first", terminal.replace('["keep"]', '[]'), "PASS first"):
+            self.child.write_bytes(baseline)
+            self.turn(broken, *events, *read)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "CONSULTED")
+        self.child.write_bytes(baseline)
+        self.turn(terminal, *events, *read)
+        runtime = sn.observe(self.root, self.pm, self.binding, "CONSULTED")
+        self.assertEqual(consultation, runtime["consultation"])
+        self.assertEqual(["src/app.py"], runtime["consultation_reads"])
+        for result in ("PASS", "DELIVERED"):
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, result)
+        self.turn(terminal, *events[:1])
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "CONSULTED")
+
+    def test_claude_read_only_consultation(self):
+        self.binding["kind"] = "consultant"
+        launch, child, event = self.claude()
+        activation, paths = self.profile_for("claude", "injected")
+        launch("Agent", description="first", prompt=sn.prompt("first", "consultant"),
+               subagent_type="general-purpose", model="opus", effort="high")
+        child("READY first")
+        workspace = Path(self.binding["workspace"])
+        source = workspace / "src/app.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("active")
+        (workspace / "src/link").symlink_to(source)
+        for tool, raw in (("Read", workspace / "src/link"), ("Read", self.root),
+                          ("Read", workspace / "other"), ("Write", source), ("Glob", source)):
+            self.assertFalse(sn.consultation_read(self.profile, workspace, tool, dict(file_path=str(raw))))
+        self.append(self.child, event("user", dict(type="text", text=activation), True))
+        for path in [*paths, str(source)]:
+            self.assertTrue(sn.consultation_read(self.profile, workspace, "Read", dict(file_path=path)))
+            cid = str(uuid4())
+            call = event("assistant", dict(type="tool_use", name="Read", id=cid,
+                         input=dict(file_path=path)), True)
+            call["message"].update(stop_reason="tool_use", model="opus", effort="high")
+            output = event("user", dict(type="tool_result", tool_use_id=cid, content=Path(path).read_text()), True)
+            self.append(self.child, call, output)
+        report = dict(facts=["active"], options=["keep"], tradeoffs=["compatibility"])
+        final = event("assistant", dict(type="text", text="CONSULTATION " + json.dumps(report)
+                     + "\nCONSULTED first"), True)
+        final["message"].update(model="opus", effort="high")
+        self.append(self.child, final)
+        self.assertEqual(report, sn.observe(self.root, self.pm, self.binding, "CONSULTED")["consultation"])
+
+    def test_injected_codex_requires_activation_runtime_and_successful_reads(self):
+        events = self.codex_evidence("injected")
+        self.assertFalse(sn.observe(self.root, self.pm, self.binding)["role_verified"])
+        self.turn("DELIVERED first", *events)
+        with (patch.object(sn, "codex_shell_arguments", wraps=sn.codex_shell_arguments) as parse,
+              patch.object(session_roles, "_verified_material", wraps=session_roles._verified_material) as verify):
+            observed = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual(len(self.profile["skills"]), parse.call_count)
+        verify.assert_called_once_with(self.profile)
+        self.assertEqual(dict(role_verified=True, model="test-model", effort="high",
+                              skills_read=self.profile["skills"], supplemental_read=[],
+                              supplemental_sources={}, skill_commands_verified=[]), observed)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, dict(self.binding, profile={**self.profile, "mode": "named"}))
+        self.reuse()
+        self.invoke("followup_task", "interacted", "second", target=self.agent)
+        self.turn("READY second")
+        self.turn("DELIVERED second", *events)
+        with self.assertRaisesRegex(TaskGraphError, "activation"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+    def test_codex_supplemental_read_requires_exact_trusted_source_and_content(self):
+        events = self.codex_evidence("named")
+        path = session_roles.PACKAGE / "platforms/shared/skills/xy-apple-guidance/SKILL.md"
+        body = path.read_text()
+        cmd = "cat -- " + shlex.quote(str(path))
+        baseline = self.child.read_bytes()
+        for command, output in ((cmd, body[:60]), (cmd + " && true", body),
+                                ("cat -- /tmp/xy-apple-guidance/SKILL.md", body)):
+            self.child.write_bytes(baseline)
+            self.turn("DELIVERED first", *events, *self.command(command, output))
+            self.assertEqual([], sn.observe(self.root, self.pm, self.binding, "DELIVERED")["supplemental_read"])
+        self.child.write_bytes(baseline)
+        self.turn("DELIVERED first", *events, *self.command(cmd, body), *self.command(cmd, body))
+        observed = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual(["xy-apple-guidance"], observed["supplemental_read"])
+        self.assertEqual({"xy-apple-guidance": "builtin"}, observed["supplemental_sources"])
+
+    def test_skill_command_must_be_in_current_verified_runs(self):
+        events = self.codex_evidence("injected", skill_commands={"xy-build-verify": "cat board"})
+        rows = self.command("cat board", "board")
+        log = self.root / "run.jsonl"
+        self.append(log, *rows)
+        data = dict(runs=[dict(command="cat board", path=log.name, sha256=sn.records.digest(log.read_bytes()))])
+        baseline = self.child.read_bytes()
+        self.turn("DELIVERED first", *events)
+        with self.assertRaisesRegex(TaskGraphError, "command evidence"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED", data)
+        self.child.write_bytes(baseline)
+        self.turn("DELIVERED first", *events, *rows)
+        observed = sn.observe(self.root, self.pm, self.binding, "DELIVERED", data)
+        self.assertEqual(["xy-build-verify"], observed["skill_commands_verified"])
+
+    def test_reviewer_must_supply_current_structured_audit(self):
+        self.binding["kind"] = "reviewer"
+        events = self.codex_evidence("injected", audit_surfaces=["code"])
+        baseline = self.child.read_bytes()
+        for terminal in ("PASS first", "SKILL_EVIDENCE []\nPASS first", "SKILL_EVIDENCE {\nPASS first",
+                         "SKILL_EVIDENCE {}\nPASS old", 'SKILL_EVIDENCE {"a":1,"a":2}\nPASS first'):
+            self.child.write_bytes(baseline)
+            self.turn(terminal, *events)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "PASS")
+        self.child.write_bytes(baseline)
+        self.turn('SKILL_EVIDENCE {"code":"verified"}\nPASS first', *events)
+        observed = sn.observe(self.root, self.pm, self.binding, "PASS")
+        self.assertEqual({"code": "verified"}, observed["skill_evidence"])
+
+    def test_skill_read_does_not_double_as_execution(self):
+        path = session_roles.PACKAGE / "platforms/shared/skills/xy-build-verify/SKILL.md"
+        command = "cat -- " + shlex.quote(str(path))
+        events = self.codex_evidence("named", skill_commands={"xy-build-verify": command})
+        self.turn("DELIVERED first", *events)
+        log = self.root / "read.jsonl"
+        self.append(log, *events[-2:])
+        data = dict(runs=[dict(command=command, path=log.name, sha256=sn.records.digest(log.read_bytes()))])
+        with self.assertRaisesRegex(TaskGraphError, "command evidence") as caught:
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED", data)
+        self.assertEqual([], caught.exception.feedback["skill_commands_verified"])
+
+    def test_missing_or_changed_runtime_blocks_delivery_without_preventing_stop(self):
+        events = self.codex_evidence("named")
+        baseline = self.child.read_bytes()
+        for context in (dict(model="test-model"), dict(effort="high"), dict(model="other", effort="high")):
+            self.child.write_bytes(baseline)
+            events[0]["payload"] = context
+            self.turn("DELIVERED first", *events)
+            with self.assertRaises(TaskGraphError) as caught:
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+            self.assertEqual(context.get("model"), caught.exception.feedback["model"])
+        self.turn("STOPPED first")
+        sn.observe(self.root, self.pm, self.binding, "STOPPED")
+
+    def test_final_context_cannot_fill_an_earlier_turn(self):
+        events = self.codex_evidence("injected")
+        baseline = self.child.read_bytes()
+        for missing in ("model", "effort"):
+            self.child.write_bytes(baseline)
+            context = events[0]["payload"].copy()
+            del context[missing]
+            self.turn("working", dict(type="turn_context", payload=context), *events[1:])
+            self.turn("DELIVERED first", events[0])
+            with self.assertRaisesRegex(TaskGraphError, "missing native " + missing):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+            inherited = dict(self.binding, profile={**self.profile, missing: None})
+            observed = sn._runtime("codex", inherited, sn._codex(
+                self.root, self.owner, self.agent, self.thread, self.binding)[2], True)
+            self.assertIsNone(observed[missing])
+
+    def test_page_reads_require_contiguous_current_skill_text(self):
+        events = self.codex_evidence("named")
+        path = session_roles.instructions(self.profile)["skill_files"][0]
+        lines = Path(path).read_text().splitlines(keepends=True)
+        def page(start, end):
+            return self.command(f"sed -n '{start},{end}p' " + shlex.quote(path),
+                                "".join(lines[start-1:end]))
+        self.assertEqual(path, sn._shell_read(f"sed -n '1,10p' " + shlex.quote(path))[0])
+        original = self.child.read_bytes()
+        for pages in (page(1, 4), page(1, 4) + page(6, len(lines)), page(2, len(lines))):
+            self.child.write_bytes(original)
+            self.turn("DELIVERED first", *events[:2], *pages, *events[4:])
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(original)
+        self.turn("DELIVERED first", *events[:2], *page(1, 4), *page(5, len(lines)), *events[4:])
+        self.assertEqual(self.profile["skills"], sn.observe(
+            self.root, self.pm, self.binding, "DELIVERED")["skills_read"])
+
+    def test_codex_failed_skill_requires_fresh_full_read_before_task_tools(self):
+        events = self.codex_evidence("injected")
+        path = session_roles.instructions(self.profile)["skill_files"][0]
+        skill = self.profile["skills"][0]
+        lines = Path(path).read_text().splitlines(keepends=True)
+        first = self.command("sed -n '1,4p' " + shlex.quote(path), "".join(lines[:4]))
+        last = "sed -n '5,99999p' " + shlex.quote(path)
+        failed = self.command(last, "")
+        failed[1]["payload"]["output"] = json.dumps(dict(exit_code=1, output="read error"))
+        baseline = self.child.read_bytes()
+        orphan = dict(failed[1], payload=dict(failed[1]["payload"], call_id=events[2]["payload"]["call_id"]))
+        self.turn("DELIVERED first", *events[:2], orphan, *events[2:])
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(baseline)
+        self.turn("Skill unavailable", *events[:2], *first, *failed)
+        blocked = self.child.read_bytes()
+        for retry in ([], self.command(last, "".join(lines[4:])), failed + events[2:4],
+                      self.command("pwd", "work") + events[2:4],
+                      self.command("cat -- /other/SKILL.md", "".join(lines)) + events[2:4]):
+            self.child.write_bytes(blocked)
+            self.turn("DELIVERED first", events[0], *retry, *events[4:])
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(blocked)
+        self.turn("DELIVERED first", events[0], *events[2:])
+        result = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual({skill: 1}, result["skill_read_failures"])
+        self.assertEqual(self.profile["skills"], result["skills_read"])
+        for change in (dict(workdir=str(self.root)), dict(sandbox_permissions="require_escalated")):
+            self.child.write_bytes(baseline)
+            attempt = json.loads(json.dumps(failed))
+            args = json.loads(attempt[0]["payload"]["arguments"])
+            attempt[0]["payload"]["arguments"] = json.dumps({**args, **change})
+            self.turn("DELIVERED first", *events[:2], *first, *attempt, *events[2:])
+            with self.assertRaisesRegex(TaskGraphError, "options or workspace"):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        # A corrupt success is never a recoverable I/O failure, even after a fresh full read.
+        for raw in ('{"exit_code":0,"output":"changed"}', '{"exit_code":true,"output":"bad"}',
+                    '{"exit_code":1,"session_id":23,"output":"not finished"}',
+                    "Process exited with code 0\nProcess exited with code 1\nOutput:\n"):
+            self.child.write_bytes(baseline)
+            failed[1]["payload"]["output"] = raw
+            self.turn("DELIVERED first", *events[:2], *first, *failed, *events[2:])
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+    def test_reviewer_supplement_requires_same_child_read_and_fresh_run(self):
+        from lib.harness.dispatch.session_flow import _audit_skills
+        self.binding["kind"] = "reviewer"
+        events = self.codex_evidence("injected", audit_surfaces=["standards-conformance"])
+        report = dict(skills_used=["xy-qa-review", "xy-code-standards"],
+                      covered_audit_surfaces=self.profile["audit_surfaces"],
+                      unavailable_required_skills=[], uncovered_audit_surfaces=[])
+        verdict = "SKILL_EVIDENCE " + json.dumps(report) + "\nPASS first"
+        def run(name):
+            command = self.command("cat board", "board")
+            path = self.root / name
+            self.append(path, *command)
+            return command, dict(runs=[dict(command="cat board", path=name, sha256=sn.records.digest(path.read_bytes()))])
+
+        old, old_data = run("previous.jsonl")
+        self.turn(verdict, *events, *old)
+        with self.assertRaisesRegex(TaskGraphError, "unobserved"):
+            _audit_skills(self.profile, sn.observe(self.root, self.pm, self.binding, "PASS", old_data))
+        skill = session_roles.PACKAGE / "platforms/shared/skills/xy-code-standards/SKILL.md"
+        extra = self.command("cat -- " + shlex.quote(str(skill)), skill.read_text())
+        current, data = run("fresh.jsonl")
+        baseline = self.child.read_bytes()
+        for calls, submitted in ((current + extra, data), (extra + old, old_data)):
+            self.child.write_bytes(baseline)
+            self.turn(verdict, events[0], *calls)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "PASS", submitted)
+        self.child.write_bytes(baseline)
+        self.turn(verdict, events[0], *extra, *current)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "PASS", old_data)
+        verified = sn.observe(self.root, self.pm, self.binding, "PASS", data)
+        _audit_skills(self.profile, verified)
+        self.assertEqual(["xy-code-standards"], verified["supplemental_read"])
+
+    def test_skill_content_requires_complete_matching_text(self):
+        events = self.codex_evidence("named")
+        baseline = self.child.read_bytes()
+        result = events[-1]["payload"]
+        body = json.loads(result["output"])["output"]
+        for content in ("", "ok", body[:50], body.replace("---", "edited", 1)):
+            self.child.write_bytes(baseline)
+            result["output"] = json.dumps(dict(exit_code=0, output=content))
+            self.turn("DELIVERED first", *events)
+            with self.assertRaisesRegex(TaskGraphError, "read failed"):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(baseline)
+        result["output"] = "Process exited with code 0\nOutput:\n" + body
+        self.turn("DELIVERED first", *events)
+        sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+    def test_command_chaining_failed_read_and_tool_before_activation_are_rejected(self):
+        events = self.codex_evidence("injected")
+        baseline = self.child.read_bytes()
+        for attempt in (events[:1] + events[2:] + events[1:2], events[:-1], events[:2] + events[1:]):
+            self.child.write_bytes(baseline)
+            self.turn("DELIVERED first", *attempt)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(baseline)
+        events[-1]["payload"]["output"] = json.dumps(dict(exit_code=1, output="read error"))
+        self.turn("DELIVERED first", *events)
+        with self.assertRaisesRegex(TaskGraphError, "read failed"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(baseline)
+        args = json.loads(events[2]["payload"]["arguments"])
+        args["cmd"] += " && true"
+        events[2]["payload"]["arguments"] = json.dumps(args)
+        self.turn("DELIVERED first", *events)
+        with self.assertRaisesRegex(TaskGraphError, "distinct native Skill"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+    def test_command_receipt_requires_one_call_and_one_result_per_id(self):
+        from lib.harness.qa.session_delivery import verify_origin
+        cwd = self.binding["workspace"]
+        codex = self.command("pwd", "good")
+        claude = [dict(type="assistant", cwd=cwd, message=dict(content=[
+            dict(type="tool_use", id="toolu_pwd", name="Bash", input=dict(command="pwd"))])),
+            dict(type="user", cwd=cwd, message=dict(content=[
+                dict(type="tool_result", tool_use_id="toolu_pwd", is_error=False, content="good")]))]
+        for host, pair in (("codex", codex), ("claude", claude)):
+            path = self.root / (host + ".jsonl")
+            self.append(path, *pair)
+            run = dict(command="pwd", path=path.name, sha256=sn.records.digest(path.read_bytes()))
+            failed = json.loads(json.dumps(pair[1]))
+            if host == "codex":
+                failed["payload"]["output"] = json.dumps(dict(exit_code=1, output="bad"))
+            else:
+                failed["message"]["content"][0]["is_error"] = True
+            self.assertTrue(verify_origin(self.root, dict(runs=[run]), pair, cwd=cwd))
+            for extra in (failed, pair[0], pair[1]):
+                for i in range(3):
+                    with self.subTest(host=host, position=i), self.assertRaises(TaskGraphError):
+                        verify_origin(self.root, dict(runs=[run]), pair[:i] + [extra] + pair[i:], cwd=cwd)
+
+    def test_command_receipts_use_current_order_and_same_exit_rules_as_reads(self):
+        from lib.harness.qa.session_delivery import verify_origin
+        first, last = self.command("pwd", "here"), self.command("cat board", "board")
+        runs = []
+        for i, pair in enumerate((first, last)):
+            path = self.root / f"run{i}.jsonl"
+            self.append(path, *pair)
+            runs.append(dict(command=("pwd", "cat board")[i], path=path.name, sha256=sn.records.digest(path.read_bytes())))
+
+        def verify(events):
+            return verify_origin(self.root, dict(runs=runs), events, cwd=self.binding["workspace"])
+
+        self.assertTrue(verify(first + last))
+        for events in (last + first, first + last[:1], first + list(reversed(last))):
+            with self.assertRaises(TaskGraphError):
+                verify(events)
+        for raw in ('{"exit_code":false,"output":"board"}', 'Process exited with code 0\nboard',
+                    'Process exited with code 1\nProcess exited with code 0\nOutput:\nboard'):
+            last[1]["payload"]["output"] = raw
+            path.write_text("")
+            self.append(path, *last)
+            runs[-1]["sha256"] = sn.records.digest(path.read_bytes())
+            self.assertFalse(sn._read_succeeded("codex", last[1]["payload"], "board"))
+            with self.assertRaisesRegex(TaskGraphError, "native execution failed"):
+                verify(first + last)
+
+    def test_claude_native_row_effort(self):
+        row = dict(type="assistant", effort="medium", perTurnEffort=None,
+                   message=dict(role="assistant", content=[], model="native"))
+        self.assertEqual("medium", dict(sn._claude_events([row]))["context"]["effort"])
+        for conflict in (dict(row, perTurnEffort="high"), dict(row, message=dict(row["message"], effort="low"))):
+            with self.assertRaisesRegex(TaskGraphError, "conflicting Claude effort"):
+                list(sn._claude_events([conflict]))
+
+    def test_claude_read_numbers_trailing_newline_only_when_present(self):
+        self.assertTrue(sn._full_text("1\ta\n2\t", "a\n", numbered=True))
+        self.assertFalse(sn._full_text("1\ta\n2\t", "a", numbered=True))
+        self.assertFalse(sn._full_text("1\ta\n3\t", "a\n", numbered=True))
+        self.assertFalse(sn._full_text("1\ta\n2\t", "a\nb\n", numbered=True))
+
+    def test_claude_coordinator_envelope_requires_native_metadata(self):
+        prefix = "The coordinator sent a message while you were working:\n"
+        row = dict(type="user", message=dict(role="user", content=prefix + "activation"),
+                   origin={"kind": "coordinator"}, isMeta=True)
+        self.assertEqual([("input", "activation")], list(sn._claude_events([row])))
+        for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
+            self.assertEqual([("input", prefix + "activation")], list(sn._claude_events([invalid])))
+
+    def test_claude_error_requires_new_read_id_and_no_intervening_work(self):
+        launch, child, event = self.claude()
+        activation, paths = self.profile_for("claude", "injected")
+        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
+               subagent_type="general-purpose", model="opus", effort="high")
+        child("READY first")
+        self.append(self.child, event("user", dict(type="text", text=activation), True))
+
+        def tool(cid, path, *, error=False, name="Read"):
+            call = event("assistant", dict(type="tool_use", name=name, id=cid, input=dict(file_path=path)), True)
+            call["message"].update(stop_reason="tool_use", model="opus", effort="high")
+            result = event("user", dict(type="tool_result", tool_use_id=cid, is_error=error,
+                                        content="read denied" if error else Path(path).read_text()), True)
+            return [call, result]
+
+        self.append(self.child, *tool("failed", paths[0], error=True))
+        final = event("assistant", dict(type="text", text="DELIVERED first"), True)
+        final["message"].update(model="opus", effort="high")
+        baseline = self.child.read_bytes()
+        for bad in (tool("failed", paths[0]), tool("bad", paths[0], name="Edit"),
+                    tool("failed", paths[0])[1:]):
+            self.child.write_bytes(baseline)
+            self.append(self.child, *bad, *tool("new", paths[0]), *tool("second", paths[1]), final)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(baseline)
+        self.append(self.child, *tool("new", paths[0]), *tool("second", paths[1]), final)
+        verified = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual({self.profile["skills"][0]: 1}, verified["skill_read_failures"])
+
+    def test_claude_injected_alias_and_read_results(self):
+        launch, child, event = self.claude()
+        activation, paths = self.profile_for("claude", "injected")
+        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
+               subagent_type="general-purpose", model="opus", effort="high")
+        child("READY first")
+        self.append(self.child, event("user", dict(type="text", text=activation), True))
+        for path in paths:
+            cid = str(uuid4())
+            call = event("assistant", dict(type="tool_use", name="Read", id=cid,
+                         input=dict(file_path=path)), True)
+            call["message"].update(stop_reason="tool_use", model="claude-opus-4-6")
+            call.update(effort="high", perTurnEffort=None)
+            numbered = "\n".join(f"{n:6}→{line}" for n, line in enumerate(Path(path).read_text().splitlines(), 1))
+            result = event("user", dict(type="tool_result", tool_use_id=cid, is_error=False,
+                           content=numbered), True)
+            before_read = self.child.read_bytes()
+            self.append(self.child, call, result)
+        baseline = self.child.read_bytes()
+        final = event("assistant", dict(type="text", text="DELIVERED first"), True)
+        final["message"].update(model="claude-opus-4-6")
+        final.update(effort="high", perTurnEffort=None)
+        self.append(self.child, final)
+        verified = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual("claude-opus-4-6", verified["model"])
+        self.assertEqual(self.profile["skills"], verified["skills_read"])
+        self.child.write_bytes(baseline)
+        extra = session_roles.PACKAGE / "platforms/shared/skills/xy-web-guidance/SKILL.md"
+        read = event("assistant", dict(type="tool_use", name="Read", id="extra",
+                     input=dict(file_path=str(extra), offset=1, limit=5000)), True)
+        read["message"].update(stop_reason="tool_use", model="claude-opus-4-6", effort="high")
+        output = event("user", dict(type="tool_result", tool_use_id="extra", is_error=False,
+                       content=extra.read_text()), True)
+        self.append(self.child, read, output, final)
+        verified = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.assertEqual(["xy-web-guidance"], verified["supplemental_read"])
+        self.assertEqual({"xy-web-guidance": "builtin"}, verified["supplemental_sources"])
+        for content in (numbered[:60], numbered.replace("1→", "9→", 1), "ok"):
+            self.child.write_bytes(before_read)
+            result["message"]["content"][0]["content"] = content
+            self.append(self.child, call, result, final)
+            with self.assertRaisesRegex(TaskGraphError, "read failed"):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(before_read)
+        result["message"]["content"][0]["content"] = numbered
+        del call["effort"]
+        self.append(self.child, call, result, final)
+        with self.assertRaisesRegex(TaskGraphError, "missing native effort"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        for model in ("claude-sonnet-4-6", "claude-opus-4-6-other"):
+            self.child.write_bytes(baseline)
+            final["message"].update(model=model)
+            self.append(self.child, final)
+            with self.assertRaisesRegex(TaskGraphError, "preferences changed"):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+
+class LiteralExecWrapperTest(unittest.TestCase):
+    def test_literal_and_rejections(self):
+        source = 'text(await tools.exec_command({cmd:"pwd",workdir:"/tmp"}));'
+        call = dict(type="custom_tool_call", name="exec", input=source)
+        self.assertEqual(sn.codex_shell_arguments(call), {"cmd": "pwd", "workdir": "/tmp"})
+        budget = '// @exec: {"max_output_tokens":30000}\n'
+        self.assertEqual(sn.codex_shell_arguments(dict(call, input=budget + source)), sn.codex_shell_arguments(call))
+        for forged in (budget + 'text("extra");' + source, source + 'text({exit_code:0});', source.replace('"pwd"', 'command'), source.replace('"pwd"', '"pwd",cmd:"fake"'), 'eval(' + source + ')'):
+            self.assertIsNone(sn.codex_shell_arguments(dict(call, input=forged)))
+        result = dict(type="custom_tool_call_output", output=[dict(type="input_text", text="Script completed\nWall time: 0.1"), dict(type="input_text", text='{"exit_code":0,"output":"ok"}')])
+        self.assertTrue(sn._read_succeeded("codex", result, "ok"))
+        result["output"].append(dict(type="input_text", text="forged"))
+        self.assertFalse(sn._read_succeeded("codex", result, "ok"))

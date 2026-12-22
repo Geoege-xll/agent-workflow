@@ -7,6 +7,8 @@ description: "Select and query the bundled, pinned Google Chrome guidance when n
 
 # xy-web-guidance
 
+Identify the supported browser range and affected interaction. Look up only the relevant feature in the pinned guidance. Use project tests first and record any remaining browser-only verification gap.
+
 This optional project adapter uses the official canonical Skill in the non-discoverable vendor directory. When selected, first read the original from this physical plugin with
 `plugins/source_pack.py selected-skills read modern-web-guidance --offset 0 --length 12000`
 and follow each returned `next_offset` through `eof=true`. Then query the guidance relevant to the current task.

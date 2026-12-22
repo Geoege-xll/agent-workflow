@@ -30,25 +30,6 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\""
           }
         ]
-      },
-      {
-        "matcher": "^(Agent|Task)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
-          }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
-          }
-        ]
       }
     ],
     "Stop": [
@@ -56,7 +37,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" observe-claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh\" -I -B -X utf8 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" quiet-stop",
+            "timeout": 2
           }
         ]
       }

@@ -75,23 +75,22 @@ class RuleBoundaryContractTest(unittest.TestCase):
                 self.assertIn("`request_unified_qa`", after)
 
     def test_native_first_delivery_requires_a_fresh_grant_for_the_matching_call(self) -> None:
-        # 绑定回读也可能是 bound。两端必须从派发入口到达同一份退出码与首签合同。
+        # C+ 首次交接依赖当轮 READY、实际原生身份和绑定后的激活正文。
         workflow = read_contract(PACK / "platforms/shared/skills/xy-workflow/SKILL.md")
-        delivery = workflow.split('<a id="deliver-current-task-pack"></a>', 1)[1].lstrip().split("\n### ", 1)[0]
-        rows = dict(re.findall(r"^\| (\d+) \| (.+) \|$", delivery, re.MULTILINE))
-        for required in ("status=bound", "read_bound_task", "agent_ref", "target", "delivery_command", "delivery_credential"):
-            self.assertIn(required, rows["0"])
-        self.assertIn("retryable", rows["3"])
-        self.assertIn("already_issued", rows["2"])
-        for code in ("2", "3"):
-            self.assertIn("stderr", rows[code])
-        for host in ("codex", "claude"):
+        self.assertIn("references/dispatch.md#session-handoff", workflow)
+        dispatch = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text()
+        handoff = " ".join(dispatch.split("### Read-only design consultation")[0].split())
+        for token in ("A reservation grants no work authority", "session-abandon",
+                      "A late READY cannot bind it", "READY MARKER", "write session-bind",
+                      "native parent, workspace and instance", "After successful binding",
+                      "`activation` string, exactly once", "fresh evidence on every generation"):
+            self.assertIn(token, handoff)
+        for host, identity in (("codex", "child thread UUID"), ("claude", "agentId")):
             with self.subTest(host=host):
                 pm = (PACK / "platforms" / host / "references/pm-integration.md").read_text()
-                submission = pm.split("`--native-call-id`", 1)[1].split("\n\n", 1)[0]
-                grant = "delivery_command" if host == "codex" else "delivery_credential"
-                for token in ("status=bound", "agent_ref", grant, "#deliver-current-task-pack"):
-                    self.assertIn(token, submission)
+                for token in ("#session-handoff", identity, "READY MARKER", "session-bind", "`activation`"):
+                    self.assertIn(token, pm)
+                self.assertNotIn("--native-call-id", pm)
 
     def test_role_standards_paths_are_shallow_and_design_is_surface_scoped(self) -> None:
         backend = (PACK / "roles/xy-backend.md").read_text()

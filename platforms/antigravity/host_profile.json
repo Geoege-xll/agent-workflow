@@ -7,7 +7,6 @@
   "resources": [
     {"source": "lib/hosts/antigravity_dispatch.py", "target": "lib/hosts/antigravity_dispatch.py"},
     {"source": "lib/hosts/antigravity_handoff.py", "target": "lib/hosts/antigravity_handoff.py"},
-    {"source": "lib/hosts/antigravity_pool.py", "target": "lib/hosts/antigravity_pool.py"},
     {"source": "lib/hosts/antigravity_native_hook.py", "target": "lib/hosts/antigravity_native_hook.py"},
     {"source": "lib/hosts/antigravity_progress.py", "target": "lib/hosts/antigravity_progress.py"},
     {"source": "platforms/antigravity/hooks.json", "target": "hooks.json"},

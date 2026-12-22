@@ -7,6 +7,8 @@ description: Use when project work needs bounded cross-session recall, current c
 
 # xy-project-memory
 
+On resume, start with the project index and current version, then read only the relevant topic and inspect the actual worktree including uncommitted files. Separate prior acceptance from open work. Check live ownership and evidence before continuing writes or closing a task.
+
 Agentmemory is an optional working-memory enhancement. Use it only with enforced project isolation
 and matching provenance. Controlled documents, stable concrete page references, and explicit user
 approvals remain the portable and auditable authority.

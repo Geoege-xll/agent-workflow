@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
 import zipfile
 
 from plugins import runtime_store
@@ -46,6 +45,83 @@ def build_pair(base: Path, hosts=("codex", "claude")) -> tuple[Path, str]:
     return manifest, digest(manifest.read_bytes())
 
 
+class RuntimePair:
+    """Two independently pinned versions and private host roots for upgrade tests."""
+
+    def __init__(self, case):
+        self.case = case
+        from tests.packaging.test_plugin_delivery import isolated_environment
+
+        self.root = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.env = isolated_environment(self.root)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.fixed = {}
+        self.first = self.candidate("initial")
+        self.second = self.candidate("updated")
+
+    def data_root(self, host):
+        return Path(self.env["PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"])
+
+    def candidate(self, label):
+        from tests.packaging.test_plugin_delivery import builder
+
+        directory = self.root / label
+        (directory / "workflow").mkdir(parents=True)
+        version = (ROOT / "product/PLUGIN_VERSION").read_text().strip()
+        artifacts = []
+        sources = {}
+        read_source = builder.read_source
+
+        def revision(source, relative):
+            body = read_source(source, relative)
+            if label == "updated" and relative == "plugins/source_pack.py":
+                return body + b"\n# runtime revision\n"
+            return body
+
+        for host in ("codex", "claude"):
+            # 更换真实 helper 字节并重建所有摘要，同一用户目录的七份角色必须仍可使用。
+            with patch.object(builder, "read_source", revision):
+                files = builder.payload(ROOT, host)
+            sources[host] = digest(files["sources.json"])
+            relative = f"workflow/xy-workflow-{host}-{version}.zip"
+            archive = directory / relative
+            builder.write_archive(files, archive)
+            artifacts.append(dict(path=relative, host=host, version=version, kind="plugin",
+                                  product="workflow", sha256=digest(archive.read_bytes())))
+            if host not in self.fixed:
+                self.fixed[host] = self.root / host
+                self.fixed[host].mkdir()
+                builder.unpack_archive(archive, self.fixed[host])
+        path = directory / "candidate-manifest.json"
+        versions = dict.fromkeys(("workflow", "native-config"), version)
+        path.write_text(json.dumps(dict(
+            schema_version=1, channel="alpha" if "-alpha." in version else "stable",
+            status="BUILD_VERIFIED", runtime_verified=False, versions=versions, artifacts=artifacts,
+            source=dict(dirty=True, revision="a" * 40, tree_sha256=digest(label.encode())),
+            version_sources=dict.fromkeys(versions, "product/PLUGIN_VERSION"), runtime_sources_sha256=sources)))
+        return path
+
+    def cli(self, host, name, *args):
+        result = subprocess.run([sys.executable, "-IB", self.fixed[host] / "plugins" / name, *args],
+                                env=self.env, cwd=self.root,
+                                capture_output=True, text=True, timeout=60)
+        self.case.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def activate(self, host, manifest):
+        sha = digest(manifest.read_bytes())
+        state = self.cli(host, "runtime_store.py", "activate", "--manifest", manifest, "--sha256", sha)
+        self.case.assertEqual(sha, state["active"])
+        selected = self.data_root(host) / "runtime" / sha
+        self.case.assertEqual({host}, {entry.name for entry in selected.iterdir() if entry.is_dir()})
+        return selected
+
+    def resource(self, host, selected):
+        receipt = self.cli(host, "source_pack.py", "resource", "product/WORKFLOW.md")
+        self.case.assertEqual(Path(receipt["path"]), selected / host / "product/WORKFLOW.md")
+
+
 class RuntimeStoreTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -55,7 +131,6 @@ class RuntimeStoreTest(unittest.TestCase):
                                  PLUGIN_DATA=str(self.base / "codex-data"),
                                  CLAUDE_PLUGIN_DATA=str(self.base / "claude-data"))
         environment.start()
-        os.environ.pop("AWF_TASK_POOL_STATE_HOME", None)
         self.addCleanup(environment.stop)
         self.store = self.base / "codex-data/runtime"
 
@@ -69,6 +144,167 @@ class RuntimeStoreTest(unittest.TestCase):
             return json.loads(result.stdout)
         self.assertIn("运行时操作失败", result.stderr)
         return result.stderr
+
+    def test_source_shared_guard_compatibility(self):
+        from lib.runtime.platform_fs import directory_lock
+        folder = self.base / "protected"
+        with runtime_store._check_shared_guards(folder):
+            self.assertFalse(folder.exists())
+            with self.assertRaises(BlockingIOError):
+                with directory_lock(self.base, shared=True):
+                    self.fail("first guard creation raced a downgrade")
+        folder.mkdir(mode=0o700)
+        record = folder / "active.json"
+        record.write_text(json.dumps(dict(guards=[{"owner": "other"}], checksum="occupied")))
+        record.chmod(0o600)
+        with self.assertRaisesRegex(RuntimeError, "共享保护"):
+            with runtime_store._check_shared_guards(folder):
+                self.fail("active guards permit downgrade")
+        record.write_text(json.dumps(dict(guards=[], checksum=digest(b"[]"))))
+        with runtime_store._check_shared_guards(folder):
+            self.assertTrue(record.is_file())
+
+    def test_source_cleanup_scope_and_interrupted_pointer(self):
+        from contextlib import ExitStack
+        self.store.mkdir(parents=True)
+        active, old, other = ("a" * 64, "b" * 64, "c" * 64)
+        state = dict(host="codex", active=active, previous=old, retained=[active, old, other], entries={})
+        with patch.object(os, "replace", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            runtime_store._write_pointer(self.store, state)
+        self.assertIsNone(runtime_store._state(self.store, "codex"))
+        runtime_store._write_pointer(self.store, state)
+        identity = ("codex", None, None)
+        with ExitStack() as stack:
+            for refs, reason in (({(str(self.store / old / "codex"), "digest")}, "referenced"),
+                                 (set(), "unverified")):
+                keep, remove = runtime_store._cleanup_plan(self.store, state, identity, refs, stack, old)
+                self.assertEqual({active: "active", old: reason, other: "backup_required"}, keep)
+                self.assertEqual({}, remove)
+            with self.assertRaises(RuntimeError):
+                runtime_store._removable(self.store, "../foreign", "codex", stack)
+            with patch.object(runtime_store, "_removable", side_effect=BlockingIOError):
+                keep, remove = runtime_store._cleanup_plan(self.store, state, identity, set(), stack, old)
+                self.assertEqual("in_use", keep[old])
+                self.assertEqual({}, remove)
+            with patch.object(runtime_store, "_removable", return_value=(self.store / old, {}, {}, {})), \
+                    patch.object(runtime_store, "_check_idle"), patch.object(runtime_store, "_remove") as delete:
+                keep, remove = runtime_store._cleanup_plan(self.store, state, identity, set(), stack, old)
+                updated = runtime_store._collect(self.store, state, {}, keep, remove)
+                self.assertEqual(active, updated["active"])
+                self.assertIsNone(updated["previous"])
+                self.assertEqual({}, runtime_store._cleanup_plan(self.store, updated, identity, set(), stack, old)[1])
+                delete.assert_not_called()
+
+    def test_source_cleanup_isolated_lease_and_history(self):
+        from contextlib import ExitStack
+        active, old = "a" * 64, "b" * 64
+        history = {"origin:history": {"proof": "historical"}}
+        state = dict(host="codex", active=active, previous=old, retained=[active, old], entries=history)
+        with ExitStack() as stack, patch.object(runtime_store, "_removable") as inspect, \
+                patch.object(runtime_store, "_remaining") as resume:
+            args = self.store, state, ("codex", None, None), (), stack, old
+            for interrupted in (False, True):
+                if interrupted:
+                    state.update(previous=None, retained=[active], entries={**history, "cleanup:" + old: {}})
+                keep, remove = runtime_store._cleanup_plan(*args, isolated_leases=1)
+                self.assertEqual("isolated_leases", keep[old])
+                self.assertEqual({}, remove)
+                inspect.assert_not_called()
+                resume.assert_not_called()
+                # After verified stop the historical proof alone cannot pin the package.
+                keep, remove = runtime_store._cleanup_plan(*args, isolated_leases=0)
+                self.assertEqual({active: "active"}, keep)
+                self.assertEqual({old}, set(remove))
+                (resume if interrupted else inspect).assert_called_once()
+                inspect.reset_mock()
+
+    def test_source_resume_partial_cleanup(self):
+        from contextlib import ExitStack
+        active, old = "a" * 64, "b" * 64
+        folder = self.store / old
+        root = folder / "codex"
+        root.mkdir(parents=True)
+        files = {root / name for name in ("one", "two", "three")}
+        for path in files:
+            path.write_text(path.name)
+        state = dict(host="codex", active=active, previous=old, retained=[active, old], entries={})
+        runtime_store._write_pointer(self.store, state)
+        dirs = {root, folder}
+        candidate = folder, files, dirs, {path: runtime_store._stamp(path) for path in files | dirs}
+        identity = ("codex", None, None)
+        self.enterContext(patch.object(runtime_store, "_check_idle"))
+        unlink = os.unlink
+
+        def interrupt(name, **options):
+            unlink(name, **options)
+            raise OSError("interrupted")
+
+        with patch.object(os, "unlink", side_effect=interrupt), self.assertRaises(OSError):
+            runtime_store._collect(self.store, state, {}, {active: "active"}, {old: candidate})
+        state = runtime_store._state(self.store, "codex")
+        self.assertEqual([active], state["retained"])
+        self.assertEqual([old], runtime_store._pending_cleanup(state))
+        self.assertEqual(2, len(list(root.iterdir())))
+
+        def plan(refs=()):
+            with ExitStack() as stack:
+                return runtime_store._cleanup_plan(self.store, state, identity, refs, stack, old)
+
+        self.assertEqual("referenced", plan([(str(root), "sha")])[0][old])
+        extra = root / "user"
+        extra.symlink_to(self.base)
+        self.assertEqual("unverified", plan()[0][old])
+        extra.unlink()
+        publish = runtime_store._write_pointer
+
+        def fail_final_publish(store, pointer):
+            if not runtime_store._pending_cleanup(pointer):
+                raise OSError("final publication interrupted")
+            return publish(store, pointer)
+
+        with ExitStack() as stack, patch.object(runtime_store, "_write_pointer", fail_final_publish):
+            keep, remove = runtime_store._cleanup_plan(self.store, state, identity, (), stack, old)
+            with self.assertRaisesRegex(OSError, "final publication interrupted"):
+                runtime_store._collect(self.store, state, state["entries"], keep, remove)
+        self.assertFalse(folder.exists())
+        state = runtime_store._state(self.store, "codex")
+        self.assertEqual([old], runtime_store._pending_cleanup(state))
+        with ExitStack() as stack:
+            keep, remove = runtime_store._cleanup_plan(self.store, state, identity, (), stack, old)
+            runtime_store._collect(self.store, state, state["entries"], keep, remove)
+        state = runtime_store._state(self.store, "codex")
+        self.assertEqual({}, state["entries"])
+        self.assertEqual({}, plan()[1])
+
+    def test_source_resume_preserves_modified_files(self):
+        from contextlib import ExitStack
+        pin = "d" * 64
+        folder = self.store / pin
+        folder.mkdir(parents=True)
+        path = folder / "file"
+        path.write_text("original")
+        receipt = runtime_store._cleanup_receipt("codex", (
+            folder, {path}, {folder}, {node: runtime_store._stamp(node) for node in (folder, path)}))
+        path.write_text("modified")
+        with ExitStack() as stack, patch.object(runtime_store, "_check_idle"), self.assertRaises(RuntimeError):
+            runtime_store._remaining(self.store, pin, "codex", receipt, stack)
+        self.assertEqual("modified", path.read_text())
+
+    def test_source_retained_call_resolves_only_active_runtime(self):
+        self.store.mkdir(parents=True)
+        current, old = "a" * 64, "b" * 64
+        state = dict(host="codex", active=current, previous=old, retained=[current, old], entries={})
+        runtime_store._write_pointer(self.store, state)
+        root = self.store / old / "codex"
+        root.mkdir(parents=True)
+        (root / "sources.json").write_text("{}")
+        with patch.object(runtime_store, "_host", return_value="codex"), \
+                patch.object(runtime_store, "_installed", return_value="0.4.2") as verified:
+            self.assertEqual(self.store / current / "codex", runtime_store.resolve_runtime(root))
+            verified.assert_called_once_with(self.store, current, "codex")
+            runtime_store._write_pointer(self.store, {**state, "retained": [current], "previous": None})
+            with self.assertRaises(RuntimeError):
+                runtime_store.resolve_runtime(root)
 
     def test_process_ownership_requires_observable_idle_state(self):
         # cwd 引导不一定携带包路径，旧相对脚本切到项目后也不能靠当前 cwd 判断归属。
@@ -87,7 +323,7 @@ class RuntimeStoreTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     runtime_store._check_idle(self.store)
 
-    def test_fixed_entry_without_peer_or_pool(self):
+    def test_fixed_entry_without_peer(self):
         manifest, pin = build_pair(self.base, hosts=("claude",))
         installed = self.base / "installed"
         builder = runpy.run_path(str(ROOT / "packaging/build_plugin.py"))
@@ -124,122 +360,6 @@ class RuntimeStoreTest(unittest.TestCase):
         self.assertFalse((data / "task-pools").exists())
         (data / "runtime/active.json").unlink()
         self.assertEqual(2, route().returncode)
-
-    def test_first_activation_requires_trusted_source_and_intact_local_deliveries(self):
-        from tests.harness.dispatch.test_runtime_routing import RuntimeRoutingTest
-
-        route = RuntimeRoutingTest()
-        self.addCleanup(route.doCleanups)
-        route.setUp()
-        fixture = route.fixture
-        for host in ("codex", "claude"):
-            data = fixture.data_root(host)
-            state = data / "task-pools"
-            with self.subTest(host=host), patch.dict(fixture.env):
-                fixture.env.pop("AWF_TASK_POOL_STATE_HOME", None)
-                fixture.env.pop("CLAUDE_PLUGIN_DATA" if host == "codex" else "PLUGIN_DATA", None)
-                fixture.register(host, host, host, runnable=True)
-                bound = fixture.creation(host, fixture.claim(host, fixture.locate(host, host)), "xy-backend")
-                self.assertEqual("read_bound_task", bound["next_action"])
-                marker, = state.rglob("*.issued")
-
-                def call(action, manifest=None, *, ok=False, script=route.fixed[host] / "plugins/runtime_store.py"):
-                    args = ("--manifest", manifest, "--sha256", digest(manifest.read_bytes())) if manifest else ()
-                    return self.command(action, *args, env=fixture.env, script=script, ok=ok, host=host)
-
-                pointer = data / "runtime/active.json"
-                # 独立入口没有原固定包身份。同版本但摘要不同的候选不能给未登记的入口授信。
-                self.assertIn("受信清单", call("activate", route.second, script=CLI))
-                role = route.fixed[host] / "roles/xy-backend.md"
-                saved = role.read_bytes()
-                role.write_bytes(saved + b"changed")
-                self.assertIn("文件校验失败", call("preflight", route.first))
-                role.write_bytes(saved)
-                # 直接安装未激活时，允许新工具按独立记录核准旧固定入口，错误摘要仍拒绝。
-                args = ("--manifest", route.second, "--sha256", digest(route.second.read_bytes()),
-                        "--origin-root", route.fixed[host], "--origin-sha256")
-                self.command("preflight", *args, "0" * 64, host=host, env=fixture.env, ok=False)
-                origin_sha = digest((route.fixed[host] / "sources.json").read_bytes())
-                result = self.command("preflight", *args, origin_sha, host=host, env=fixture.env)
-                self.assertEqual(1, result["registrations"])
-                self.assertFalse(pointer.exists())
-                call("activate", route.first, ok=True)
-                entries = json.loads(pointer.read_bytes())["entries"]
-                self.assertIn(str(route.fixed[host]), entries)
-                proof, = [value["proof"] for key, value in entries.items() if key.startswith("origin:")]
-                self.assertEqual(proof["root"], str(route.fixed[host]))
-                self.assertEqual(len(proof["resources"]), 4 if host == "codex" else 0)
-                call("activate", route.second, ok=True)
-                unchanged = pointer.read_bytes()
-                grant = marker.with_suffix(".json")
-                grant.rename(hidden := grant.with_suffix(".hidden"))
-                self.assertIn("incomplete delivery", call("rollback"))
-                hidden.rename(grant)
-                value = json.loads(grant.read_bytes())
-                complete = value["facts"]["complete"]
-                # 同一宿主的其他项目仍要完整核验。原授权仅缺一次性槽时可切换，不能补签或释放。
-                peer = fixture.workspace / ("peer-" + host)
-                peer.mkdir()
-                (peer / "project.yaml").write_bytes((fixture.project / "project.yaml").read_bytes())
-                with patch.object(fixture, "project", peer):
-                    fixture.register(host, "other", "other")
-                slot = Path(complete["path"]).with_name(".accept-" + value["facts"]["acceptance_slot"]["nonce"])
-                if host == "claude" and os.getuid() != 0:
-                    grant.parent.chmod(0o500)
-                    try:
-                        fixture.writer_call(bound, bound["delivery_credential"], "task-read")
-                    finally:
-                        grant.parent.chmod(0o700)
-                    self.assertEqual(64, slot.stat().st_size)
-                self.assertEqual(0, call("preflight", route.first, ok=True)["missing_acceptance_slots"])
-                slot.write_bytes(b"0" * 64)
-                call("preflight", route.first)  # 现存错误证明仍然拒绝，不能当作已丢失。
-                if host == "codex":
-                    scratch = slot.parents[2]
-                    self.assertEqual(fixture.workspace, scratch.parent)
-                    scratch.rename(scratch.with_suffix(".absent"))
-                else:
-                    slot.unlink()
-                before = grant.read_bytes(), marker.read_bytes()
-                stats = call("preflight", route.first, ok=True)
-                self.assertEqual((2, 1, 1, 1, 1), tuple(stats[k] for k in (
-                    "registrations", "fixed_entry_claims", "occupied_executions", "leases", "missing_acceptance_slots")))
-                view = fixture.pool(host, "resume-view", "--request-id", host)
-                row, = view["in_flight"]
-                self.assertTrue(row["active"])
-                self.assertEqual("unavailable", row["delivery_status"])
-                self.assertEqual(before, (grant.read_bytes(), marker.read_bytes()))
-                self.assertFalse(slot.exists())
-                # scratch 标识含宿主前缀，沿用绑定包的读取器核验原定位与储存槽的关系。
-                path = fixture.stored_record(host, complete["path"])
-                self.assertTrue(path.is_relative_to(state))
-                path.rename(hidden := path.with_suffix(".missing"))
-                self.assertIn("delivery task pack", call("preflight", route.first))
-                hidden.rename(path)
-                saved = path.read_bytes()
-                path.write_bytes(saved + b" ")
-                self.assertIn("delivery task pack", call("activate", route.first))
-                path.write_bytes(saved)
-                self.assertEqual(unchanged, pointer.read_bytes())
-                if host == "claude":
-                    self.check_formal_pack(call, pointer, marker)
-                call("rollback", ok=True)
-                self.assertEqual(before, (grant.read_bytes(), marker.read_bytes()))
-
-    def check_formal_pack(self, call, pointer, marker):
-        unchanged = pointer.read_bytes()
-        # Claude 的未读交付不能只凭 complete 通过。即便完整包正常，也须独立核查 formal。
-        marker.rename(hidden := marker.with_suffix(".missing"))
-        self.assertIn("incomplete delivery", call("rollback"))
-        hidden.rename(marker)
-        grant = marker.with_suffix(".json")
-        saved = grant.read_bytes()
-        value = json.loads(saved)
-        value["facts"]["formal"]["sha256"] = "0" * 64
-        grant.write_text(json.dumps(value))
-        self.assertIn("delivery task pack", call("rollback"))
-        self.assertEqual(unchanged, pointer.read_bytes())
-        grant.write_bytes(saved)
 
     def test_activation_retention_and_atomic_rollback(self):
         path, pin = build_pair(self.base)
@@ -297,12 +417,15 @@ class RuntimeStoreTest(unittest.TestCase):
         local["runtime_sources_sha256"].pop("claude")
         path.write_bytes(json.dumps(local).encode())
         second = digest(path.read_bytes())
-        workers = [subprocess.Popen([sys.executable, "-IB", script, *args, second], cwd=self.base,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
-        for worker in workers:
-            stdout, stderr = worker.communicate(timeout=120)
-            self.assertEqual(0, worker.returncode, stderr)
-            self.assertEqual({"active": second, "previous": pin}, json.loads(stdout))
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            workers = [stack.enter_context(subprocess.Popen(
+                [sys.executable, "-IB", script, *args, second], cwd=self.base,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)) for _ in range(2)]
+            for worker in workers:
+                stdout, stderr = worker.communicate(timeout=120)
+                self.assertEqual(0, worker.returncode, stderr)
+                self.assertEqual({"active": second, "previous": pin, "removed": []}, json.loads(stdout))
         current = self.store / second / "codex"
         self.assertEqual(runtime_store.resolve_runtime(old), current)
         self.assertFalse((current.parent / "claude").exists())
@@ -322,19 +445,14 @@ class RuntimeStoreTest(unittest.TestCase):
         item.write_bytes(body)
         self.assertEqual(pin, self.command("rollback")["active"])
         self.assertTrue(current.is_dir())
-        self.exercise_pool_upgrade(old, pin, second, args)
         item.unlink()
         item.symlink_to(current / "plugins/source_pack.py")
         with self.assertRaises(RuntimeError):
             runtime_store.resolve_runtime(installed)
         self.command("status", ok=False)
 
-    def test_upgrade_requires_intact_rollback_target_even_with_empty_pool(self):
-        from tests.harness.dispatch.test_runtime_routing import RuntimeRoutingTest
-
-        route = RuntimeRoutingTest()
-        self.addCleanup(route.doCleanups)
-        route.setUp()
+    def test_upgrade_requires_intact_rollback_target_without_active_sessions(self):
+        route = RuntimePair(self)
         for host, entry in route.fixed.items():
             with self.subTest(host=host):
                 first = route.activate(host, route.first)
@@ -344,51 +462,47 @@ class RuntimeStoreTest(unittest.TestCase):
                 (second / host / "plugins/source_pack.py").write_bytes(b"damaged")
                 for action in ("preflight", "activate"):
                     error = self.command(action, "--manifest", route.first, "--sha256", first.name,
-                                         script=entry / "plugins/runtime_store.py", env=route.fixture.env, ok=False)
+                                         script=entry / "plugins/runtime_store.py", env=route.env, ok=False)
                     self.assertIn("文件校验失败", error)
                     self.assertEqual(before, pointer.read_bytes())
                 # 已验证的上一实体仍可显式回滚，即使当前包损坏。
                 self.assertEqual(first.name, route.cli(host, "runtime_store.py", "rollback")["active"])
                 route.resource(host, first)
 
-    def exercise_pool_upgrade(self, old, pin, second, args):
-        from tests.harness.dispatch import test_task_pool
-        from tests.harness.dispatch.test_dispatch_admission import plugin_helper
-
-        fixture = test_task_pool.TaskPoolTest()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        # 原实体领取，切换只核验本端原来源。源码夹具和正式包分别通过各自入口定位同一池。
-        fixture.state = self.store.parent / "task-pools"
-        fixture.env.pop("AWF_TASK_POOL_STATE_HOME", None)
-        self.enterContext(patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(fixture.state)))
-        path = fixture.record("codex", path="src/codex")
-        helper = plugin_helper(old, fixture.root, "lib/task_pool_cli.py")
-        scope = ["--root", str(fixture.root), "--pm-id", f"codex:{uuid4()}",
-                 "--record", str(path), "--expect-sha256", fixture.sha(path)]
-        for operation in (["register"], ["claim", "--request-id", "codex", "--task-id", "codex", *fixture.capacity]):
-            result = subprocess.run([*helper, *operation, *scope], cwd=fixture.root, env=fixture.env,
-                                    text=True, capture_output=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        before = {file: file.read_bytes() for file in fixture.state.rglob("*") if file.is_file()}
-        pointer = self.store / "active.json"
-        saved = pointer.read_bytes()
-        self.assertEqual(1, self.command("preflight", *args[1:], second)["registrations"])
-        self.assertEqual(saved, pointer.read_bytes())
-        original = path.read_bytes()
-        path.write_bytes(original + b" ")
-        self.assertIn("fingerprint", self.command(*args, second, ok=False))
-        self.assertEqual(saved, pointer.read_bytes())
-        path.write_bytes(original)
-        self.assertEqual(second, self.command(*args, second)["active"])
-        saved = pointer.read_bytes()
-        seal, = fixture.state.rglob("codex-worker-*.json")
-        seal.rename(hidden := seal.with_suffix(".hidden"))
-        self.assertIn("source seal", self.command("rollback", ok=False))
-        self.assertEqual(saved, pointer.read_bytes())
-        hidden.rename(seal)
-        self.assertEqual(pin, self.command("rollback")["active"])
-        self.assertEqual(before, {file: file.read_bytes() for file in fixture.state.rglob("*") if file.is_file()})
+    def test_real_cleanup_requires_preview_and_preserves_active_package(self):
+        route = RuntimePair(self)
+        backup = route.root / "offline-backup.zip"
+        original = json.loads(route.first.read_bytes())
+        with zipfile.ZipFile(backup, "w") as archive:
+            archive.write(route.first, "candidate-manifest.json")
+            for row in original["artifacts"]:
+                archive.write(route.first.parent / row["path"], row["path"])
+        backup_bytes = backup.read_bytes()
+        for host, entry in route.fixed.items():
+            with self.subTest(host=host):
+                first = route.activate(host, route.first)
+                second = route.activate(host, route.second)
+                pointer = second.parent / "active.json"
+                before = pointer.read_bytes()
+                options = ("--sha256", second.name, "--backup", backup,
+                           "--backup-sha256", first.name)
+                preview = route.cli(host, "runtime_store.py", "preview-cleanup", *options)
+                self.assertEqual([first.name], preview["remove"], preview)
+                self.assertEqual(before, pointer.read_bytes())
+                self.command("verify-upgrade", *options, "--expect-revision", "0" * 64,
+                             script=entry / "plugins/runtime_store.py", env=route.env, ok=False)
+                self.assertEqual(before, pointer.read_bytes())
+                result = route.cli(host, "runtime_store.py", "verify-upgrade", *options,
+                                   "--expect-revision", preview["revision"])
+                self.assertEqual("verified", result["status"])
+                self.assertFalse(first.exists())
+                state = json.loads(pointer.read_bytes())
+                self.assertEqual(second.name, state["active"])
+                self.assertIsNone(state["previous"])
+                self.assertEqual([second.name], state["retained"])
+                self.assertEqual([], runtime_store._pending_cleanup(state))
+                route.resource(host, second)
+                self.assertEqual(backup_bytes, backup.read_bytes())
 
     def test_data_root_requires_host_variable_and_safe_physical_path(self):
         base = self.store.parent

@@ -7,6 +7,8 @@ description: "Select and read Apple's SwiftUI Specialist and What's New in Swift
 
 # xy-apple-guidance
 
+Identify the target OS, deployment target and actual UI framework before choosing guidance. Read only the matching platform references. Keep a simulator build distinct from a device run.
+
 This discoverable, on-demand adapter locates Apple's guidance on the local machine. When selected, use Python >=3.11 through the existing Python wrapper in the current physical plugin.
 
 ```sh

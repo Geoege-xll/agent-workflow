@@ -14,7 +14,6 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
 
 from lib.harness.task_graph import records
 from lib.delivery import worktree_cli as delivery
@@ -150,9 +149,9 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         # 首轮禁用直接引用时，误删下游入口或改错派发锚点也应使测试失败。
                         references = root / "skills" / skill / "references"
                         ui_design = (references / "ui-design.md").read_text(encoding="utf-8")
-                        self.assertIn("](dispatch.md#continuous-intake-dispatch)", ui_design)
+                        self.assertIn("](dispatch.md#session-handoff)", ui_design)
                         dispatch = (references / "dispatch.md").read_text(encoding="utf-8")
-                        self.assertIn('<a id="continuous-intake-dispatch"></a>', dispatch)
+                        self.assertIn("## Session handoff", dispatch)
                         level, planning = body.decode().split("**Full requirements and planning.**", 1)
                         self.assertIn("../xy-task-assessment/SKILL.md", level)
                         self.assertTrue((references.parent / "../xy-task-assessment/SKILL.md").is_file())
@@ -184,68 +183,17 @@ class PluginWorkflowContractTest(unittest.TestCase):
 
         claude = self.installed["claude"]
         pm = (claude / "agents/pm.md").read_text(encoding="utf-8")
-        self.assertEqual(1, pm.count("Use `skills/xy-workflow/SKILL.md`"))
+        self.assertEqual(1, pm.count("invoke Skill `xy-workflow:xy-workflow` first"))
+        self.assertTrue((claude / "skills/xy-workflow/SKILL.md").is_file())
         self.assertIn("If invoked as a Worker", pm)
         agy = self.installed["antigravity"]
         rules = (agy / "rules/AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("pool handoff", rules)
-        self.assertIn("dispatch_marker", rules)
+        self.assertIn("Managed dispatch requires a supported C+ host", rules)
+        agy_integration = (agy / "platforms/antigravity/references/pm-integration.md").read_text()
+        self.assertIn("Managed C+ dispatch is pending host support", agy_integration)
+        self.assertIn("Do not create, bind, resume or close", agy_integration)
+        self.assertIn("Preserve existing workspaces, user changes and unknown occupancy", agy_integration)
         self.assertNotIn("read_file", rules)
-
-    def test_packaged_resume_example_locates_pending_full_writer_without_accepting_it(self):
-        from tests.harness.dispatch.test_writer_qa_handoff import writer_graph
-
-        for host in ("codex", "claude"):
-            with self.subTest(host=host):
-                root = self.installed[host]
-                project = self.root / ("resume project " + host)
-                project.mkdir()
-                (project / "project.yaml").write_text(ADAPTER, encoding="utf-8")
-                pool = self.root / ("resume-pool-" + host)
-                pool.mkdir(mode=0o700)
-                env = dict(isolated_environment(self.root / "home"), AWF_TASK_POOL_STATE_HOME=str(pool),
-                           plugin_root=str(root), project=str(project), pm_id=f"{host}:{uuid4()}")
-                source, _ = writer_graph(project)
-                original = project / "original.json"
-                body = json.dumps(source).encode()
-                original.write_bytes(body)
-                helper = [sys.executable, "-B", str(root / "plugins/source_pack.py"), "helper",
-                          "--project", project, "lib/task_pool_cli.py"]
-                register = [*helper, "register", "--root", project,
-                            "--pm-id", env["pm_id"], "--record", original, "--expect-sha256", records.digest(body)]
-                execution = dict(cwd=project, env=env, capture_output=True, text=True, timeout=15)
-                registered = subprocess.run(register, **execution)
-                self.assertEqual(0, registered.returncode, registered.stderr)
-
-                # 原样执行已交付入口中的恢复示例，确认声明 QA 只会定位未交付的 Writer。
-                entry = (root / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
-                example = re.search(r"```bash\n([^\n]*resume-view[^\n]*)\n```", entry)[1]
-                result = subprocess.run(["bash", "-c", example], **execution)
-                self.assertEqual(0, result.returncode, result.stderr)
-                view = json.loads(result.stdout)
-                checkpoint, = view["qa_checkpoints"]
-                self.assertEqual(("writers_pending", "qa", ["api"]),
-                                 (checkpoint["phase"], checkpoint["task_id"], checkpoint["pending_writer_ids"]))
-                self.assertEqual([], view["accepted"])
-                self.assertEqual(body, original.read_bytes())
-
-                # 解包后由真实恢复入口检查范围，不能因漏装延迟导入的模块而在用户授权时才崩溃。
-                for mode in ("release", "release-continue"):
-                    mixed = subprocess.run([*helper, "project-recovery", "--root", project,
-                                            "--pm-id", env["pm_id"], "--mode", mode,
-                                            "--all-project", "--request-id", "single"], **execution)
-                    self.assertEqual(2, mixed.returncode, mixed.stderr)
-                    self.assertIn("--targets", json.loads(mixed.stderr)["error"])
-                    self.assertIn("--all-project", json.loads(mixed.stderr)["error"])
-                    selection = project / "selection.json"
-                    selection.write_text(json.dumps([{"request_id": "single"},
-                                                     {"request_id": "single", "task_id": "api"}]))
-                    overlap = subprocess.run([*helper, "project-recovery", "--root", project,
-                                              "--pm-id", env["pm_id"], "--mode", mode,
-                                              "--targets", selection], **execution)
-                    self.assertEqual(2, overlap.returncode, overlap.stderr)
-                    self.assertIn("overlapping", json.loads(overlap.stderr)["error"])
-                    self.assertEqual(body, original.read_bytes())
 
     def test_selected_skill_consumers_preserve_native_workflow_boundaries(self):
         """消费已构建三端的真实接入文字，锁定自动/显式入口与默认原型权限边界。"""
@@ -428,8 +376,8 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         template = f"native-agent-templates/codex/{role}.toml"
                         bootstrap = tomllib.loads((root / template).read_text(encoding="utf-8"))["developer_instructions"]
                         self.assertTrue(bootstrap.startswith(f"Codex managed role bootstrap v1: {role}\n"))
-                        self.assertIn(f"codex-worker --role {role} ", bootstrap)
-                        self.assertIn(f"roles/{role}.md", bootstrap)
+                        self.assertIn("READY MARKER", bootstrap)
+                        self.assertIn("DELIVERED MARKER", bootstrap)
                         projection = json.loads((root / "sources.json").read_bytes())["projections"][template]
                         self.assertEqual(f"roles/{role}.md", projection["source"])
                         original = (root / projection["source"]).read_bytes()
@@ -453,7 +401,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 self.assertEqual({"agent-desktop"}, {name for name in discovered if not name.startswith("xy-")})
                 self.assertNotIn("xy-agent-desktop", discovered)
 
-    def test_native_role_prompts_keep_full_original_body_and_no_history_fork(self):
+    def test_native_role_prompts_keep_full_body_and_current_session_binding(self):
         for host, root in self.installed.items():
             with self.subTest(host=host):
                 metadata = json.loads((root / "sources.json").read_bytes())
@@ -463,18 +411,46 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 envelope = (PACK / physical).read_bytes()
                 if host == "claude":
                     pm = (root / "agents/pm.md").read_text(encoding="utf-8")
-                    self.assertRegex(" ".join(pm.split()), r"prepare-agent.*status=bound.*reuse=true.*"
-                                     r"next_action=SendMessage.*arm-claude-observation.*agent_ref")
+                    self.assertRegex(" ".join(pm.split()), r"session-start.*isolated.*workspace.*"
+                                     r"profile.native_arguments.*reuse=true.*SendMessage.*"
+                                     r"exact tool-free prompt.*actual Agent ID.*session-bind")
+                    self.assertNotRegex(pm, r"prepare-agent|arm-claude-observation|agent_ref")
+                if host in ("codex", "claude"):
+                    integration = (root / f"platforms/{host}/references/pm-integration.md").read_text()
+                    normalized = " ".join(integration.split())
+                    for boundary in ("verified SessionStart Harness", "read session-view",
+                                     "exact isolated `workspace`", "Block dispatch",
+                                     "Never fall back to the original checkout",
+                                     "exact `activation`", "Require new Skill reads and runtime",
+                                     "even on Writer reuse", "Never reuse a Reviewer",
+                                     "`READY MARKER` before `session-bind`",
+                                     "an old receipt as authority to release protected files"):
+                        self.assertIn(boundary, normalized)
+                    if host == "codex":
+                        self.assertIn('`fork_turns: "none"`', normalized)
+                        self.assertIn("direct child of the current thread", normalized)
+                        self.assertIn("child thread UUID", normalized)
+                    else:
+                        self.assertIn("successful returned `agentId`", normalized)
+                        self.assertIn("Continue that same child only after binding", normalized)
                 for role in ROLE_SKILLS:
                     original = (PACK / "roles" / (role + ".md")).read_bytes()
                     self.assertEqual(original, (root / "roles" / (role + ".md")).read_bytes())
                     if host == "codex":
-                        # 所有命名角色都必须在首签前知道两类身份。绑定后才加载的角色原文无法补救。
+                        # 当前 C+ 引导只允许无工具 READY，工作须等真实实例绑定；
+                        # 旧首签身份参数不能成为新会话的派发或重放入口。
                         template = root / "native-agent-templates/codex" / (role + ".toml")
                         bootstrap = tomllib.loads(template.read_text(encoding="utf-8"))["developer_instructions"]
-                        self.assertRegex(bootstrap, r"v2.*--agent-id.*task_name.*path")
-                        self.assertRegex(bootstrap, r"CODEX_THREAD_ID.*separate UUID")
-                        self.assertIn("Never set CODEX_THREAD_ID", bootstrap)
+                        self.assertTrue(bootstrap.startswith(f"Codex managed role bootstrap v1: {role}\n"))
+                        for boundary in ("`READY MARKER`", "Use zero tools, reads or",
+                                         "current PM's verified binding", "Use only the isolated workspace",
+                                         "Never substitute another role, model, identity, project or checkout",
+                                         "Never launch an older worker from this binding",
+                                         "No prior assignment grants new authority"):
+                            self.assertIn(boundary, bootstrap)
+                        self.assertRegex(bootstrap, r"Runtime SHA-256 [0-9a-f]{64}")
+                        self.assertRegex(bootstrap, r"Entry SHA-256 [0-9a-f]{64}")
+                        self.assertNotRegex(bootstrap, r"--agent-id|CODEX_THREAD_ID|prepare-agent")
                     else:
                         _, body = builder.split_frontmatter(original)
                         native = (root / "agents" / (role + ".md")).read_bytes()
@@ -485,6 +461,10 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         if host == "claude":
                             self.assertTrue(native_body.lstrip().startswith(b"On a READY startup request"))
                             self.assertIn(b"Use zero tools", startup)
+                            self.assertIn(b"exactly READY MARKER, replacing MARKER", startup)
+                            self.assertIn(b"bare READY probe without a marker, reply only READY", startup)
+                            self.assertIn(b"A probe never authorizes work", startup)
+                            self.assertIn(b"the PM sends the bound task to this same Agent", startup)
                         self.assertEqual(adapter_source,
                                          metadata["projections"][f"agents/{role}.md"]["adapter"])
                         if host == "claude":
@@ -503,7 +483,7 @@ class PluginWorkflowContractTest(unittest.TestCase):
                         # 两种宿主说明表达同一不可继承历史的强约束；不能删掉负控
                         # 或只保留 fresh 标签，从而放任父会话/兄弟代理历史进入任务包。
                         if host == "antigravity":
-                            self.assertIn("They must not inherit PM or other agent history".encode("utf-8"), native)
+                            self.assertIn(b"Never carry the PM conversation or another task's authority into a child", native)
                         else:
                             self.assertIn(b"never fork PM or", native)
                 self.assertFalse(metadata["runtime_verified"])
@@ -529,7 +509,8 @@ class PluginWorkflowContractTest(unittest.TestCase):
         light = (root / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
         # 已有授权须在入口直接可见；再沿真实安装入口核对 Light 单包与适用确认。
         self.assertIn("Proceed under an existing clear scope authorization", light)
-        self.assertIn("Explicit user scope authority permits direct dispatch", full_contract)
+        self.assertIn("An explicit matching implementation or addition instruction suffices", full_contract)
+        self.assertIn("Never reuse a consumed message to authorize another task", full_contract)
 
     def test_detached_real_helper_preserves_requirement_gate_and_fresh_context(self):
         project = self.root / "gate-project"
@@ -635,14 +616,12 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 self.assertFalse((project / "docs").exists())
 
     def test_packaged_qa_specialist_example_passes_the_actual_task_schema(self):
-        """三个已装配权威的真实示例均经过原init/validate，防止非法容器回归。"""
+        """兼容图合同的真实示例仍经过原init/validate，防止非法容器回归。"""
         examples = (
             ("qa-inputs", "skills/xy-qa-review/references/inputs.md",
              "- the task's specialist policy fields, directly inside `task`:"),
             ("workflow", "product/WORKFLOW.md",
              "Every Full task pack and applicable Light task pack also includes these fields directly inside `task`:"),
-            ("dispatch", "skills/xy-workflow/references/dispatch.md",
-             "The following `non_ui` example shows the direct members of `task`:"),
         )
         for host, root in self.installed.items():
             for name, relative, marker in examples:
@@ -690,6 +669,52 @@ class PluginWorkflowContractTest(unittest.TestCase):
                     self.assertIn("unsupported field(s): skill_policy", rejected.stderr)
                     self.assertFalse((project / "invalid.json").exists())
 
+    def test_packaged_dispatch_consultation_example_uses_current_read_only_schema(self):
+        """派发示例已迁到 C+ 咨询，独立进程消费实包 schema，不模拟原生启动成功。"""
+        script = '''
+import copy, json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from lib.harness.dispatch import session_flow as flow
+from lib.harness.task_graph.model import TaskGraphError
+task = json.load(sys.stdin)
+root = Path(sys.argv[2])
+def propose(spec):
+    state = dict(tasks={}, history=[], anchors={}, proposals={})
+    # 仅替代原生用户委托查证；本专项验证文档示例的原始 schema，不授予执行权。
+    with patch.object(flow.session_inception, 'propose', side_effect=lambda r, p, s, t:
+                      dict(scope=s, anchor='fixture', digest='a' * 64)) as native:
+        result = flow._intake(root, 'codex:fixture', state, 'propose', {'task': spec}, lambda: None)
+        native.assert_called_once()
+        return result['scope']
+scope = propose(task)
+assert scope['task_type'] == 'read_only' and scope['workflow_level'] == 'Full'
+assert scope['role'] == 'xy-uiux' and scope['paths'] == [] and scope['commands'] == []
+for change in ({'paths': ['src/Submit.tsx']}, {'commands': ['build']},
+               {'skill_policy': {'required_skills': []}}):
+    try:
+        propose(dict(copy.deepcopy(task), **change))
+    except TaskGraphError:
+        pass
+    else:
+        raise AssertionError('consultation schema allowed writes, commands or a retired container')
+print(json.dumps({'status': 'valid', 'native_dispatch_verified': False}))
+'''
+        for host, root in self.installed.items():
+            with self.subTest(host=host):
+                text = (root / "skills/xy-workflow/references/dispatch.md").read_text()
+                section = text.split("### Read-only design consultation\n", 1)[1]
+                example = json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])
+                project = self.root / ("consultation-schema-" + host)
+                project.mkdir()
+                result = subprocess.run([sys.executable, "-B", "-c", script, str(root), str(project)],
+                                        cwd=project, env=isolated_environment(self.root / "home"),
+                                        input=json.dumps(example), capture_output=True, text=True, timeout=15)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual({"status": "valid", "native_dispatch_verified": False}, json.loads(result.stdout))
+                self.assertEqual([], list(project.iterdir()))
+
     def test_packaged_qa_source_evidence_reads_the_located_lines(self):
         """从 Reviewer 导航进入源码取证分支，用包内 helper 定位并回读同版条目。"""
         for host, root in self.installed.items():
@@ -724,70 +749,36 @@ class PluginWorkflowContractTest(unittest.TestCase):
                 self.assertEqual("def accept():\n", result["text"])
                 self.assertTrue(result["eof"])
 
-    def test_packaged_agy_pool_claim_requires_current_frozen_ordinary_full_scope(self):
-        project = self.root / "agy-qa-claim"
-        project.mkdir()
-        # AGY 默认从系统账户解析存储根，临时 HOME 不能隔离领取。让同一用例
-        # 内的 scratch、更新与各次登记只访问这个预建测试池。
-        pool = self.root / "agy-qa-pool"
-        pool.mkdir(mode=0o700)
-        with patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(pool)), working_root(project):
-            current = qa_graph(project)
-            current["tasks"][2].pop("foundation_task_id")
-            current["tasks"][1]["state"] = "BUILD_VERIFIED"
-            qa = current["tasks"][2]
-            scratch = self.helper("antigravity", project, "scratch", "--root", project,
-                                  "--request-id", qa["request_id"])
-            self.assertEqual(0, scratch.returncode, scratch.stderr)
-            original = Path(json.loads(scratch.stdout)["scratch_dir"]) / "agy-qa-graph.json"
-            original.write_text(json.dumps(current))
-            pm = f"antigravity:{uuid4()}"
-            plugin = self.installed["antigravity"]
-
-            def claim():
-                return subprocess.run(
-                    [sys.executable, "-B", str(plugin / "plugins/source_pack.py"), "helper",
-                     "--project", str(project), "lib/task_pool_cli.py", "claim", "--register",
-                     "--root", str(project), "--pm-id", pm, "--record", str(original),
-                     "--expect-sha256", records.digest(records.read_record(original, root=project)),
-                     "--request-id", qa["request_id"],
-                     "--task-id", qa["id"], "--configured-subagents", "2", "--configured-writers", "1",
-                     "--host-available-subagents", "2"],
-                    cwd=project, env=isolated_environment(self.root / "home"), capture_output=True, text=True,
-                    timeout=15,
-                )
-
-            before = records.read_record(original, root=project)
-            rejected = claim()
-            self.assertEqual(2, rejected.returncode)
-            self.assertIn("requires a PM-frozen qa_scope_ref", rejected.stderr)
-            self.assertEqual(before, records.read_record(original, root=project))
-
-            feature = project / "src/feature.py"
-            delivery.git(project, "init", "-b", "main")
-            delivery.git(project, "add", ".")
-            delivery.git(project, "-c", "user.name=Scope Fixture", "-c", "user.email=scope@example.invalid",
-                         "commit", "-m", "fixture baseline")
-            base = delivery.head(project)
-            feature.write_bytes(b"feature-v2")
-            feature_diff = delivery.diff_bytes(project, base)
-            frozen = {"repositories": [{"path": ".", "base_revision": base, "head_revision": base,
-                                         "diff_fingerprint": records.digest(feature_diff),
-                                         "changed_paths": ["src/feature.py"]}]}
-            freeze = json.dumps({"tasks": {qa["id"]: {"freeze_qa_scope": frozen}}})
-            result = self.helper("antigravity", project, "update", "--root", project, "--input", original,
-                                 "--expect-sha256", records.digest(before), "--patch", "-", input=freeze)
-            self.assertEqual(0, result.returncode, result.stderr)
-            feature.write_bytes(b"feature-v3")
-            rejected = claim()
-            self.assertEqual(2, rejected.returncode)
-            self.assertIn("PM-frozen QA scope is stale", rejected.stderr)
-            self.assertEqual("DECLARED", records.decode(records.read_record(original, root=project))["tasks"][2]["state"])
-            feature.write_bytes(b"feature-v2")
-            accepted = claim()
-            self.assertEqual(0, accepted.returncode, accepted.stderr)
-            self.assertEqual("claimed", json.loads(accepted.stdout)["status"])
-            self.assertEqual("RUNNING", records.decode(records.read_record(original, root=project))["tasks"][2]["state"])
+    def test_packaged_qa_compare_target_navigation_and_command_are_available(self):
+        """独立检查实际入口与帮助，不创建提交或声称完成真实原生审查。"""
+        for host, root in self.installed.items():
+            with self.subTest(host=host):
+                inputs = root / "skills/xy-qa-review/references/inputs.md"
+                for entry in (root / "skills/xy-qa-review/SKILL.md",
+                              root / "skills/xy-workflow/references/implementation-and-qa.md",
+                              root / f"platforms/{host}/references/pm-integration.md"):
+                    link = re.search(r"\[[^\]]+\]\(([^)#]+)#verify-the-native-review-target\)",
+                                     entry.read_text())
+                    self.assertIsNotNone(link, entry)
+                    self.assertEqual(inputs.read_bytes(), (entry.parent / link[1]).resolve(strict=True).read_bytes())
+                section = inputs.read_text().split("### Verify the native review target\n", 1)[1]
+                example = re.search(r"```sh\n(.*?)\n```", section, re.DOTALL)[1]
+                self.assertIn("lib/delivery/qa_handoff_cli.py compare-target", example)
+                self.assertIn('--task-pack "$qa_task_pack" --input "$candidate"', example)
+                syntax = subprocess.run(["bash", "-n"], input=example, capture_output=True, text=True)
+                self.assertEqual(0, syntax.returncode, syntax.stderr)
+                project = self.root / ("compare-help-" + host)
+                project.mkdir()
+                help_result = subprocess.run([
+                    "bash", str(root / "lib/python_runtime.sh"), "-B", "-X", "utf8",
+                    str(root / "plugins/source_pack.py"), "helper", "--project", str(project),
+                    "lib/delivery/qa_handoff_cli.py", "compare-target", "--help"],
+                    cwd=project, env=isolated_environment(self.root / "home"),
+                    capture_output=True, text=True, timeout=15)
+                self.assertEqual(0, help_result.returncode, help_result.stderr)
+                self.assertIn("--task-pack", help_result.stdout)
+                self.assertIn("--input", help_result.stdout)
+                self.assertEqual([], list(project.iterdir()))
 
     def test_packaged_qa_compare_target_reads_the_original_frozen_scope(self):
         """三端从实际规则找到同一命令，在临时 Git 仓库区分请求差异与同文件的其它变更。"""
@@ -1141,24 +1132,6 @@ class PluginWorkflowContractTest(unittest.TestCase):
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(2, result.returncode)
         self.assertEqual([], list(project.iterdir()))
-
-    def test_packaged_continuation_adapter_is_available_without_a_second_scheduler(self):
-        project = self.root / "continuation-project"
-        project.mkdir()
-        current = project / "current.json"
-        current.write_text(json.dumps(_writer_payload()), encoding="utf-8")
-        for host, root in self.installed.items():
-            with self.subTest(host=host):
-                result = subprocess.run([sys.executable, "-B", str(root / "plugins/source_pack.py"),
-                    "helper", "--project", str(project), "lib/agent_continuation_cli.py", "--input", str(current),
-                    "--task-id", "backend", "--host", host, "--observed-state", "unknown", "--intent", "observe"],
-                    cwd=project, env=isolated_environment(self.root / "home"),
-                    capture_output=True, text=True, timeout=15)
-                self.assertEqual(0, result.returncode, result.stderr)
-                status = json.loads(result.stdout)
-                self.assertFalse(status["reuse_allowed"])
-                self.assertFalse(status["runtime_verified"])
-                self.assertEqual("blocked", status["action"])
 
     def test_empty_project_bootstrap_init_validate_ready_keep_the_original_gates(self):
         for host, root in self.installed.items():

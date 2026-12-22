@@ -1,21 +1,8 @@
-"""显式原记录的跨请求准入入口；不扫描会话、不创建 Agent、不维护持久资源表。
-
-v1 输入：schema_version=1、project_root、records、capacity。records 每项严格包含
-path、sha256、execution_roots（精确 task-id→实际绝对执行根）。Full 必须提供权威图，
-Light 提供原单包。view 零写；claim/release 仅在项目 scratch 的短协作锁内读写原记录。
-RUNNING 表示已领取；受管宿主通过原 PM 任务池校验创建证据并绑定 agent_ref。
-没有原生幂等键时本入口不承诺 exactly-once。未知结果必须核实，不能自动重试或释放。
-单一 PM 必须显式提供完整活动记录并刷新原生容量；共用互斥锁不能发现另一个 PM
-省略的记录，不能据此宣称跨 PM/跨会话全局调度。Git common-dir 只作锁域身份，
-锁目录始终分配在既有系统 scratch，不向 .git 写入新状态。
-"""
+"""Validate physical workspace identities, paths and graph snapshots."""
 
 from __future__ import annotations
 
-import argparse
 import copy
-from collections import Counter
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -27,13 +14,8 @@ from typing import Any
 import unicodedata
 
 from lib.harness.task_graph import records
-from lib.harness.dispatch.continuation import active
 from lib.harness.dispatch import admission as admission_rules
-from lib.harness.qa.foundation import project_qa_read_only
-from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, DispatchPolicy, codex_ack_required
 from lib.runtime.task_sources import PLUGIN_ENV, PROJECT_ENV, project_root, validate_task_source
-from lib.harness.task_graph.request_scope import check_record_scopes, request_scopes
-from lib.harness.task_graph import shared_solution_records
 from lib.harness.task_graph.model import TaskGraphError
 
 
@@ -90,7 +72,7 @@ def record_locator(value: Any, *, root: Path | None = None, allow_storage: bool 
     if not logical.is_absolute() or str(logical) != value or ".." in logical.parts:
         raise TaskGraphError("record must have a canonical absolute path")
     if not allow_storage:
-        from lib.harness.dispatch.task_pool import is_storage_path
+        from lib.harness.dispatch.private_storage import is_storage_path
 
         if is_storage_path(logical):
             raise TaskGraphError("use the original registered record locator, not its storage path")
@@ -264,23 +246,6 @@ def _invocation(payload: dict, root: Path, arguments: list[str]) -> tuple[list[s
     return command, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
 
 
-def _helper(payload: dict, root: Path, arguments: list[str], body: bytes) -> dict:
-    command, environment = _invocation(payload, root, arguments)
-    try:
-        result = subprocess.run(command, input=body, capture_output=True, cwd=root,
-                                env=environment, timeout=120, check=False)
-    except subprocess.TimeoutExpired as exc:
-        # update 可能已发布；不得根据超时推断没有副作用，更不能自动补发或释放。
-        raise TaskGraphError("record helper timed out; inspect original record before any retry or release") from exc
-    if result.returncode:
-        detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise TaskGraphError(f"record helper rejected input (exit {result.returncode}): {detail}")
-    value = records.decode(result.stdout)
-    if not isinstance(value, dict):
-        raise TaskGraphError("record helper returned a non-object result")
-    return value
-
-
 def _query(payload: dict, root: Path, command: str, *, record_path: Path | None = None, reviewer_id=None) -> dict:
     from lib.delivery.worktree_policy import WorktreePolicyError
     from lib.harness.task_graph.cli import _execute
@@ -291,11 +256,15 @@ def _query(payload: dict, root: Path, command: str, *, record_path: Path | None 
         raise TaskGraphError("invalid read-only admission query")
     _invocation(payload, root, [command])
     original = None
-    if record_path is not None and command == "ready":
+    if record_path is not None and command in {"ready", "qa-ready"}:
         original = record_locator(str(record_path), root=root)
         body = records.read_record(original, root=root)
-        if json.dumps(records.decode(body), sort_keys=True) != json.dumps(payload, sort_keys=True):
-            raise TaskGraphError("ready snapshot differs from the authoritative record")
+        authoritative = records.decode(body)
+        if command == "qa-ready":
+            # 调度从同一权威图逐请求检查 QA。定位原件后只允许选中的请求 ID 变化。
+            authoritative["request_id"] = payload.get("request_id")
+        if json.dumps(authoritative, sort_keys=True) != json.dumps(payload, sort_keys=True):
+            raise TaskGraphError("readiness snapshot differs from the authoritative record")
     try:
         result = _execute(command, copy.deepcopy(payload), root=root, record_path=original, reviewer_id=reviewer_id)
     except (ValueError, OSError, WorktreePolicyError) as exc:
@@ -342,127 +311,6 @@ def execution_root(payload: dict, task: dict, root: Path) -> Path:
     return expected
 
 
-def _load(
-    manifest: dict, *, target=None,
-) -> tuple[Path, tuple[admission_rules.RecordView, ...], dict[str, dict]]:
-    """安全读全部指定 SHA 后，逐记录调用原 validate/ready/qa-ready；不接受验证旗标。"""
-    _object(manifest, {"schema_version", "project_root", "records", "capacity"}, "admission manifest")
-    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
-        raise TaskGraphError("admission schema_version must be integer 1")
-    root = _project_directory(manifest["project_root"])
-    semantic_scope = _git_identity(root, required=False)
-    descriptors = manifest["records"]
-    if not isinstance(descriptors, list) or not descriptors or len(descriptors) > 128:
-        raise TaskGraphError("records must contain 1..128 explicit authoritative records")
-    views, sources, identities = [], {}, set()
-    directory_modes: dict[tuple[int, int], bool | None] = {}
-    total = 0
-    for descriptor in descriptors:
-        _object(descriptor, {"path", "sha256", "execution_roots"}, "record descriptor")
-        path = record_locator(descriptor["path"], root=root)
-        stored = records.record_path(path, root=root)
-        source_stat = stored.lstat()
-        source_node = (source_stat.st_dev, source_stat.st_ino)
-        identity = str(path)
-        if identity in sources or source_node in identities:
-            raise TaskGraphError("duplicate authoritative record source")
-        identities.add(source_node)
-        body = records.read_record(path, root=root)
-        total += len(body)
-        if total > 16 * 1024 * 1024:
-            raise TaskGraphError("aggregate record bodies exceed 16MiB")
-        if records.digest(body) != _sha(descriptor["sha256"]):
-            raise TaskGraphError(f"record fingerprint changed: {path}")
-        payload = records.decode(body)
-        tasks = authoritative_tasks(payload)
-        # 原 ready 与 validate 共用完整 schema/资源/规范/图/worktree 校验入口；
-        # 先在当前物理同包内完成真实 ready，再投影物理执行根，避免额外启动一轮
-        # 重复 validate。结果仅用于本快照候选，不能代替后续 SHA 重读或原 update。
-        # capacity 属于本次全局投影；坏 tasks 仍交原校验器拒绝，不在此先遍历它。
-        candidate = copy.deepcopy(payload)
-        if "task" not in candidate:
-            candidate["capacity"] = len(tasks) if isinstance(tasks, list) else 0
-        eligible = set(_query(candidate, root, "ready")["ready"])
-        # 原 ready 已核实任务合同；本层只核实聚合所需的实际执行位置，绝不把
-        # manifest.execution_roots 变成换根授权，也不接受调用者自报 validated。
-        roots = descriptor["execution_roots"]
-        if not isinstance(roots, dict) or set(roots) != {task["id"] for task in tasks}:
-            raise TaskGraphError("execution_roots must exactly cover authoritative task IDs")
-        # 已登记成员即使被误漏也不能让另一成员的旧批准恢复候选资格。就绪只过滤用到
-        # 该决定的任务；明确的 claim 仍在持锁登记时要求提交完整清单。
-        if eligible:
-            eligible = set(shared_solution_records.filter_ready(path, tasks, eligible))
-        resource_paths = {}
-        for task in tasks:
-            execution = _absolute(roots[task["id"]], directory=True)
-            expected = execution_root(payload, task, root)
-            if not _same_directory(execution, expected):
-                raise TaskGraphError("execution root differs from original task binding")
-            resource_paths[task["id"]] = tuple(_resource_identity(execution / owned, directory_modes)
-                                                for owned in task.get("owned_paths", ()))
-        for task in tasks:
-            # 指定领取时仍核验全部占用，只为目标 Reviewer 核验独立入口及历史证据。
-            if target is not None and (identity, task["id"]) != (target.get("record"), target.get("task_id")):
-                continue
-            if task["task_type"] != "qa" or task["state"] not in {"DECLARED", "BLOCKED", "READY"}:
-                continue
-            if "task" not in payload:
-                qa_input = copy.deepcopy(payload)
-                qa_input["request_id"] = task["request_id"]
-                batch = task["id"] if "qa_batch_parent" in task else None
-                if not _query(qa_input, root, "qa-ready", reviewer_id=batch)["qa_ready"]:
-                    continue
-            qa_candidate = copy.deepcopy(candidate)
-            selected = (qa_candidate["task"] if "task" in qa_candidate else next(
-                item for item in qa_candidate["tasks"] if item["id"] == task["id"]))
-            # 与原 update 的 QA 准入完全同义：仅临时作为 read_only 复用门禁/锁，
-            # 发布仍使用原 QA 合同，由原 update 再做一次 request QA barrier。
-            project_qa_read_only(selected, qa_candidate)
-            if "task" in qa_candidate:
-                # 只有临时就绪投影去掉QA专属包元数据；原QA包、正式claim和唯一
-                # Reviewer的完整reviewed_ui_changes仍由原记录helper验证并保留。
-                qa_candidate.pop("reviewed_ui_changes", None)
-                qa_candidate.pop("acceptance_targets", None)
-                qa_candidate.pop("project_reading", None)
-                qa_candidate.pop("reviewed_solution_decisions", None)
-                qa_candidate.pop("reviewed_business_confirmations", None)
-                qa_candidate.pop("qa_document_base", None)
-                qa_candidate.pop("qa_checkpoint", None)
-                qa_candidate.pop("qa_checkpoint_fingerprint", None)
-            if task["id"] in _query(qa_candidate, root, "ready")["ready"]:
-                eligible.add(task["id"])
-        known_paths = {item for task in tasks if active(task) for item in admission_rules.exclusive_paths(task)}
-        known_locks = {item for task in tasks if active(task) for item in task.get("semantic_locks", ())}
-        external_paths = tuple(set(payload.get("active_paths", ())) - known_paths)
-        views.append(admission_rules.RecordView(
-            path=identity, sha256=descriptor["sha256"], project_root=str(root), tasks=tuple(tasks),
-            eligible=frozenset(eligible),
-            semantic_scope=semantic_scope, request_scopes=request_scopes(payload),
-            approved_gates=frozenset(payload.get("approved_gates", [])), external_paths=external_paths,
-            external_semantic_locks=tuple(set(payload.get("active_semantic_locks", ())) - known_locks),
-            resource_paths=resource_paths,
-            external_resources=tuple(_resource_identity(root / owned, directory_modes) for owned in external_paths),
-        ))
-        sources[identity] = payload
-    return root, tuple(views), sources
-
-
-@contextmanager
-def _project_lock(root: Path):
-    """沿用 Git 协调域；仅持锁执行机械准入，不在临界区等待宿主操作或模型。"""
-    from lib.harness.dispatch.task_pool import admission_lock
-
-    scope = Path(_git_identity(root, required=False))
-    with admission_lock(scope):
-        yield str(scope)
-
-
-def _recheck(views: tuple[admission_rules.RecordView, ...]) -> None:
-    for record in views:
-        if records.digest(records.read_record(Path(record.path))) != record.sha256:
-            raise TaskGraphError("record fingerprint changed during admission; no claim may be retried blindly")
-
-
 def claim_target(receipt: dict) -> dict:
     """绑定或释放只能引用真实领取协议的目标和版本；宿主返回的 ID 另行核对。"""
     fields = {"schema_version", "status", "target", "prior_state", "previous_sha256", "claimed_sha256"}
@@ -479,208 +327,3 @@ def claim_target(receipt: dict) -> dict:
     if any(not isinstance(value, str) or not value.strip() for value in target.values()):
         raise TaskGraphError("claim receipt requires a record locator, request ID and task ID")
     return target
-
-
-def _check_release_members(views, request_id, executions=None):
-    """Check request ownership and duplicate identities affecting the original release."""
-    scopes, reviewers, agents, relevant_agents = {}, [], Counter(), set()
-    for view in views:
-        scope = view.semantic_scope or view.project_root
-        tasks = [task for task in view.tasks if task["request_id"] == request_id]
-        declared = view.request_scopes or {}
-        check_record_scopes(scopes, scope, (request_id for _ in tasks),
-                            {request_id: declared[request_id]} if request_id in declared else {})
-        reviewers.extend((scope, request_id) for task in tasks if task["task_type"] == "qa" and "qa_batch_parent" not in task)
-        for task in view.tasks:
-            if (executions or {}).get((view.path, task["id"]), {}).get("native_history"):
-                continue
-            if ref := task.get("agent_ref"):
-                identity = (ref["host"], ref["agent_id"])
-                if task["request_id"] == request_id:
-                    relevant_agents.add(identity)
-                agents[identity] += 1
-    if len(reviewers) != len(set(reviewers)):
-        raise TaskGraphError("one QA task per request is required across authoritative records")
-    if any(agents[identity] > 1 for identity in relevant_agents):
-        raise TaskGraphError("agent_ref is shared across authoritative records, including history")
-
-
-def admission(command: str, manifest: dict, target: dict | None = None,
-              receipt: dict | None = None, outcome: str | None = None, *, freeze_prototype=None,
-              prepare_claim=None, policy: DispatchPolicy = DEFAULT_DISPATCH,
-              pool_operation: bool = False, check_observation=None,
-              startup_recovery_sha=None, prepare_release=None, terminal_withdrawal=False,
-              executions=None) -> dict:
-    """执行 view/claim/release；错误抛 TaskGraphError，CLI 映射为 JSON stderr/退出2。
-
-    claim 成功返回的 receipt 只关联原字节和原任务，不是宿主启动凭据。release 要求
-    PM 明确确认 definitely_not_created；unknown 原样保留。释放后重复事件因原 SHA
-    或 RUNNING 前提不符而拒绝。非协作手工编辑应暂停；原 CAS 不承诺跨文件事务。
-    pool_operation 仅由持有池锁且已验证原回执的调用方传入；check_observation
-    在准入锁内用同一快照复核本轮新原生创建结果。
-    """
-    _object(manifest, {"schema_version", "project_root", "records", "capacity"}, "admission manifest")
-    if command not in {"view", "claim", "release", "bind-solutions"}:
-        raise TaskGraphError("unknown admission command")
-    if command == "view":
-        if target is not None or receipt is not None or outcome is not None:
-            raise TaskGraphError("view accepts only manifest")
-        _, views, _ = _load(manifest)
-        result = admission_rules.select_candidates(views, manifest["capacity"], executions=executions)
-        _recheck(views)
-        return result
-    root = _project_directory(manifest.get("project_root"))
-    with _project_lock(root) as locked_scope:
-        _, views, sources = _load(manifest, target=target if command == "claim" and isinstance(target, dict) else None)
-        if any(not _same_directory(Path(view.semantic_scope), Path(locked_scope)) for view in views):
-            raise TaskGraphError("project Git coordination identity changed during admission")
-        if command == "bind-solutions":
-            if any(value is not None for value in (target, receipt, outcome)):
-                raise TaskGraphError("bind-solutions accepts only manifest")
-            _recheck(views)
-            count = shared_solution_records.bind(views)
-            return {"schema_version": 1, "status": "bound", "changed_decisions": count}
-        if command == "release":
-            if target is not None or outcome not in {"definitely_not_created", "unknown", "created_unbound_terminal"}:
-                raise TaskGraphError("release requires receipt and explicit native creation outcome")
-            if outcome == "created_unbound_terminal" and (
-                    not pool_operation or check_observation is None or prepare_release is None):
-                raise TaskGraphError("terminal startup recovery requires the registered native observation")
-            target = claim_target(receipt)
-            _check_release_members(views, target["request_id"], executions)
-        elif receipt is not None or outcome is not None:
-            raise TaskGraphError("claim accepts only target")
-        _object(target, {"record", "request_id", "task_id"}, "target")
-        matches = [(view, task) for view in views for task in view.tasks if view.task_key(task) == target]
-        if len(matches) != 1:
-            raise TaskGraphError("target must identify exactly one authoritative task")
-        view, task = matches[0]
-        from lib.harness.task_graph.cli import is_standalone_prototype, publish_task_update
-        prototype_claim = command == "claim" and is_standalone_prototype(sources[view.path])
-        if command == "claim":
-            policy.check_pool_claim()
-            projection = admission_rules.select_candidates(views, manifest["capacity"], executions=executions,
-                                                            target=target, include_reservations=pool_operation)
-            if task.get("role") == "default" and policy.native_creation_host != "codex":
-                raise TaskGraphError("default dispatch requires the verified Codex package")
-            if (policy.native_creation_host or task.get("native_creation_host")) and prepare_claim is None:
-                raise TaskGraphError("native creation claim requires the current PM task pool")
-            if prototype_claim and freeze_prototype is None:
-                raise TaskGraphError("standalone prototype claim requires the registered PM task pool")
-            if target not in projection["candidates"]:
-                raise admission_rules.AdmissionDenied(projection, target)
-            policy.check_claim_target(root, sources[view.path], task, record_path=Path(view.path))
-            # 旧 Light/Full 的首个共享领取会原子登记当前事项的显式成员。发布仍只改目标，
-            # 登记之后，旧 update/task 也会看见相同成员，即使它们没有收到 manifest。
-            shared_solution_records.bind(views, selected=shared_solution_records.decision_keys(task))
-            state = "RUNNING"
-        else:
-            # 同图中别的任务可先行变更。新领取绑定本任务领取前的 SHA 和原待派状态，
-            # 整图 SHA 不能替代具体任务的领取依据，停止请求同样需要原领取身份。
-            admission_rules.validate_capacity(manifest["capacity"])
-            stopping = task["state"] == "STOP_REQUESTED"
-            if outcome != "unknown" and not pool_operation and (policy.native_creation_host or task.get("native_creation_host")):
-                raise TaskGraphError("confirmed native release requires the current PM task pool")
-            observed_receipt = receipt
-            if (outcome == "unknown" and task.get("native_creation_host") == "codex"
-                    and "antigravity_claim" not in task and codex_ack_required(receipt)):
-                observed_receipt = {key: value for key, value in receipt.items() if key != "dispatch_marker"}
-            verified_pool_release = policy.check_release(root, target, task, observed_receipt)
-            matching = (task.get("claim_basis_sha256") == receipt["previous_sha256"]
-                        and task.get("claim_prior_state") == receipt["prior_state"])
-            if (not matching or task["state"] not in {"RUNNING", "STOP_REQUESTED"}
-                    or "agent_ref" in task or task.get("agent_retired")):
-                raise TaskGraphError("release requires unchanged, unbound, non-retired RUNNING claim or its matching stop request")
-            if outcome == "created_unbound_terminal" and ((stopping and not terminal_withdrawal) or task.get("native_creation_host") != "codex"
-                    or "claim_basis_sha256" not in task):
-                raise TaskGraphError("terminal startup recovery requires the original unbound RUNNING Codex Writer")
-            if outcome == "unknown":
-                _recheck(views)
-                return {"schema_version": 1, "status": "retained", "target": target,
-                        "sha256": view.sha256, "reason": "native_creation_unknown; verify before further action"}
-            if policy.native_creation_host or task.get("native_creation_host"):
-                if task.get("native_creation_host") and check_observation is None:
-                    raise TaskGraphError("current managed claim requires verified native noncreation via host-event creation")
-                verified_pool_release = True
-            if check_observation is not None:
-                check_observation(task)
-            state = "WITHDRAWN" if stopping or terminal_withdrawal else receipt["prior_state"]
-        _recheck(views)
-        if command == "claim":
-            claim_fields, receipt_fields = policy.claim_fields(root, target, view.sha256)
-            operation = {"claim": {"previous_sha256": view.sha256, **claim_fields}}
-        elif state == "WITHDRAWN" and not terminal_withdrawal:
-            operation = {"confirm_uncreated": {"previous_sha256": receipt["previous_sha256"], "outcome": outcome}}
-        else:
-            operation = {"release_claim": {"previous_sha256": receipt["previous_sha256"],
-                                           "prior_state": receipt["prior_state"], "outcome": outcome}}
-            if outcome == "created_unbound_terminal":
-                operation["release_claim"]["evidence_sha256"] = _sha(startup_recovery_sha)
-                if terminal_withdrawal:
-                    operation["release_claim"]["withdraw_after_terminal_review"] = True
-        patch = {"tasks": {task["id"]: operation}}
-        # 宿主只决定是否已为本次操作提供池内证据，核心仍持有准入锁、
-        # 原件 CAS 和发布路径。旧记录无此证据时继续使用公开 helper。
-        publish_in_pool = bool(claim_fields) if command == "claim" else verified_pool_release
-        def claim_receipt(claimed_sha):
-            return {"schema_version": 1, "status": "claimed", "target": target,
-                    "prior_state": task["state"], "previous_sha256": view.sha256,
-                    "claimed_sha256": claimed_sha, **receipt_fields}
-
-        if prototype_claim or publish_in_pool or command == "claim" and prepare_claim is not None:
-            if prototype_claim:
-                freeze_prototype(view.path, view.sha256)
-            source = Path(view.path)
-            body = records.read_record(source)
-            prepare = ((lambda sha: prepare_claim(claim_receipt(sha)))
-                       if command == "claim" and prepare_claim is not None else None)
-            if outcome == "created_unbound_terminal":
-                prepare = lambda sha: prepare_release({"schema_version": 1, "status": "released", "target": target,
-                                                       "sha256": sha, "state": state})
-            updated = publish_task_update(source, root, sources[view.path], body, view.sha256, patch,
-                                          pool_operation=prototype_claim or publish_in_pool, prepare=prepare)
-        else:
-            updated = _helper(sources[view.path], root,
-                              ["update", "--input", view.path, "--root", str(root), "--patch", "-",
-                               "--expect-sha256", view.sha256],
-                              json.dumps(patch, ensure_ascii=False).encode("utf-8"))
-        if set(updated) != {"updated", "sha256"} or updated.get("updated") is not True:
-            raise TaskGraphError("record helper did not publish the state transition; inspect original record")
-        _sha(updated["sha256"])
-        if command == "claim":
-            return claim_receipt(updated["sha256"])
-        return {"schema_version": 1, "status": "released", "target": target,
-                "sha256": updated["sha256"], "state": state}
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("view", "claim", "release", "bind-solutions"))
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--record")
-    parser.add_argument("--request-id")
-    parser.add_argument("--task-id")
-    parser.add_argument("--receipt", type=Path)
-    parser.add_argument("--outcome", choices=("definitely_not_created", "unknown"))
-    args = parser.parse_args(argv)
-    try:
-        manifest = records.decode(records.read_record(args.input))
-        supplied_target = (args.record, args.request_id, args.task_id)
-        if any(value is not None for value in supplied_target) and not all(supplied_target):
-            raise TaskGraphError("target requires --record/--request-id/--task-id together")
-        target = dict(zip(("record", "request_id", "task_id"), supplied_target)) if all(supplied_target) else None
-        receipt = records.decode(records.read_record(args.receipt)) if args.receipt else None
-        from lib.hosts.factory import dispatch_policy
-        result = admission(args.command, manifest, target, receipt, args.outcome, policy=dispatch_policy())
-    except admission_rules.AdmissionDenied as exc:
-        print(json.dumps({"error": str(exc), **exc.details}, ensure_ascii=False), file=sys.stderr)
-        return 2
-    except (ValueError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 2
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

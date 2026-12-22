@@ -7,6 +7,8 @@ description: "When writing, refactoring or reviewing code read-only, combine bui
 
 # xy-code-standards
 
+Identify the changed module and its callers first. Apply shared rules plus only the applicable language, framework and boundary checks. Cite the concrete rule and affected path for each blocking finding.
+
 Use current user authorization, the existing Task Pack and applicable rules as the basis. The single source
 of general engineering text is the [built-in engineering rules](references/rules.md); read applicable clauses
 for the actual task. Projects add only approved specific standards, and read a project index only when it exists.
@@ -19,7 +21,7 @@ approval, QA or record stage.
 
 Before implementation use the [bound project reading](../xy-workflow/references/runtime-records.md#project-standards-reading) for an indexed project. Retain selected original clauses, verify exceptions and report omissions before editing.
 
-Map each acceptance item to actual changed paths and affected callers. Use [engineering rule](references/rules.md) headings, rule IDs and project-specific standards to locate applicable clauses, and independently check for omissions in the pack. Read complete clauses, conditions, exceptions and cross-references. Ground conclusions in current source or verifiable logs. Read sources in full whenever the contract requires it. Select architecture, language and design-pattern examples for the specific question below.
+Map each acceptance item to actual changed paths and affected callers. Use [engineering rule](references/rules.md) headings, rule IDs and project-specific standards to locate applicable clauses, and independently check for omissions in the pack. Reuse applicable text already read from the current source version; use headings or targeted searches to locate any missing sections. Read complete clauses, conditions, exceptions and cross-references. If applicability or section boundaries remain unclear, read the full reference. Ground conclusions in current source or verifiable logs. Read sources in full whenever the contract requires it. Select architecture, language and design-pattern examples for the specific question below.
 
 Read-only review does not write code. Findings include a concrete location, trigger, actual impact and supporting
 evidence. Distinguish proven defects, evidence gaps and design preferences; naming, line counts or missing evidence
@@ -29,6 +31,8 @@ into claims about real consumers, other platforms or product quality. Implementa
 the applicable `xy-build-verify` branch.
 
 ## Read by actual boundary
+
+For ordinary references, independent, already-authorized read-only operations may share one round; inspect every result separately. Keep dependent reads sequential and retain all tool restrictions. This does not combine activation, required Skill entry reads or acceptance-command native receipts.
 
 The relative links below navigate within the discovered Skill. When using the plugin's `source_pack.py resource` or paging through `context_read.py` with `helper`, read from the verified package using paths starting with `platforms/shared/skills/xy-code-standards/references/`, such as `platforms/shared/skills/xy-code-standards/references/architecture.md`.
 

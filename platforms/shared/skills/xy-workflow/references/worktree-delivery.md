@@ -88,7 +88,7 @@ Light tasks without an actual isolation need and read-only reviews do not acquir
   actual range with `worktree_cli.py inspect --repo <integration-root> --base <target-base> --head <head>`.
   Its binary/full-index/no-renames/no-external-diff SHA-256 is the `scope_ref.repositories` record.
   After all requested work and dependencies finish, accept only a valid current `qa_handoff` PASS.
-  Record `QA_PASSED` through the exclusive [`accept_request` operation](runtime-records.md#full-qa-acceptance).
+  Record `QA_PASSED` through the exclusive [`accept_request` operation](runtime-records.md#current-session-protocol).
   Final delivery checks the original accepted task pack and handoff against the complete actual Git
   scope. Re-review returns to `QA`/`RUNNING` and failure to `FAILED`.
   After delivery and candidate cleanup, dependency scheduling can reuse the accepted evidence when

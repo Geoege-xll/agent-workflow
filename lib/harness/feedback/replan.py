@@ -23,7 +23,7 @@ def _ids(value, label):
 
 
 def _correction_inputs(graph, correction):
-    if not isinstance(correction, dict) or set(correction) - {"request_id", "source", "add_writers", "change_writers"}:
+    if not isinstance(correction, dict) or set(correction) - {"request_id", "source", "add_writers", "change_writers", "recheck_writers"}:
         raise TaskGraphError("replan requires request_id, source and explicit Writer changes")
     request = correction.get("request_id")
     source = correction.get("source")
@@ -34,6 +34,11 @@ def _correction_inputs(graph, correction):
         raise TaskGraphError("replan requires an existing Full Writer request and a feedback source")
     additions = correction.get("add_writers", [])
     changes = correction.get("change_writers", {})
+    if "recheck_writers" in correction:
+        selected = _ids(correction["recheck_writers"], "recheck_writers")
+        if additions or changes or not selected:
+            raise TaskGraphError("recheck_writers requires a separate nonempty review")
+        return request, source, original, [], {}
     if not isinstance(additions, list) or not isinstance(changes, dict) or not (additions or changes):
         raise TaskGraphError("replan requires add_writers or change_writers")
     return request, source, original, additions, changes
@@ -145,12 +150,49 @@ def prepare_preview(graph, correction, root):
     return prepared, diagnostics
 
 
+def _recheck(original, correction, registered):
+    """仅重发原合同。下游已交付的 Writer 同轮失效，活动实例必须先完成停写核验。"""
+    request = correction["request_id"]
+    selected = set(correction["recheck_writers"])
+    if not registered or not selected <= original.keys():
+        raise TaskGraphError("recheck requires registered original Writers")
+    for key in selected:
+        task = original[key]
+        if task["request_id"] != request or task["task_type"] != "writer":
+            raise TaskGraphError("recheck requires the exact request Writers")
+    affected = set(selected)
+    pending = list(selected)
+    while pending:
+        for child in original[pending.pop()]["blocks"]:
+            if child not in affected:
+                affected.add(child)
+                pending.append(child)
+    for key in sorted(affected):
+        task = original[key]
+        if task["state"] in PENDING and key not in selected:
+            continue
+        if task["task_type"] == "qa" and task["state"] == "QA_PASSED" and not task.get("agent_retired"):
+            continue  # records.update 按实际审查输入撤销本轮 PASS
+        if (task["task_type"] != "writer" or task["workflow_level"] != "Full"
+                or task["state"] != "BUILD_VERIFIED" or task.get("agent_retired")
+                or not task.get("agent_ref") or not task.get("claim_basis_sha256")
+                or task.get("withdrawal")):
+            raise TaskGraphError("recheck requires available original Writers and inactive downstream tasks")
+        source = "Recheck original delivery: " + correction["source"]
+        task["acceptance_evidence"].append(source)
+        record_revision(task, source)
+        task["state"] = "DECLARED"
+
+
 def correct_plan(graph, correction, *, registered=False):
     """只修改 update 私有副本。外层复用完整图、QA 范围失效处理及原记录 CAS。"""
     from lib.harness.task_graph.initialize import TASK_FIELDS
     from lib.harness.dispatch.document_projection import assess
 
     request, source, original, additions, changes = _correction_inputs(graph, correction)
+    if "recheck_writers" in correction:
+        _recheck(original, correction, registered)
+        return
     if additions:
         from lib.harness.qa.batches import preserve_review
         preserve_review(graph, request)

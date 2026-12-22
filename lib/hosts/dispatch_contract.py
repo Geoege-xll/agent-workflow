@@ -13,7 +13,7 @@ from lib.harness.task_graph.model import TaskGraphError
 # 各宿主都必须使用同一 UUID、nonce 和父子身份规则。这里不读取宿主日志。
 AGY_CONVERSATION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 AGY_PARENT_ERROR = "AGY dispatch requires --pm-id antigravity:<current parent conversation UUID>"
-AGY_RELEASE_ERROR = "AGY release requires the current PM task pool and original dispatch marker"
+AGY_RELEASE_ERROR = "AGY release requires a verified session binding and original dispatch marker"
 AGY_TASK_PACK_REFERENCE = "task-pack-ref-v2"
 AGY_NATIVE_HANDOFF_PROMPT = "XY-WORKFLOW-NATIVE-HANDOFF"
 NATIVE_CREATION_HOSTS = ("codex", "claude")
@@ -80,7 +80,7 @@ def bound_export_reference(task: dict) -> dict | None:
 
 
 class DispatchPolicy:
-    """共享准入的默认策略。各宿主只提供证据，原件更新及占用由任务池负责。"""
+    """共享准入的默认策略。各宿主只提供证据，原件更新及占用由会话调度器负责。"""
 
     native_required = False
     native_creation_host = None
@@ -92,7 +92,7 @@ class DispatchPolicy:
         return json.loads(path.read_text() if path else sys.stdin.read()), nullcontext
 
     def guard_public_update(self, task: dict, operation: dict) -> None:
-        """任务池独占原生领取、首绑和释放；已有身份仍可用原更新协议。"""
+        """会话调度器独占原生领取、首绑和释放；已有身份仍可用原更新协议。"""
         fields = operation.get("set")
         fields = fields if isinstance(fields, dict) else {}
         new_ref = fields.get("agent_ref")
@@ -103,9 +103,9 @@ class DispatchPolicy:
             # 普通 withdraw 继续允许登记用户撤回；创建结果未确认时仍处于 STOP_REQUESTED。
             raise TaskGraphError(AGY_RELEASE_ERROR)
         if isinstance(claim, dict) and (agy_task or "antigravity_claim" in claim):
-            raise TaskGraphError("AGY claim requires the current PM task pool")
+            raise TaskGraphError("AGY claim requires a verified session binding")
         if isinstance(new_ref, dict) and "agent_ref" not in task and (agy_task or new_ref.get("host") == "antigravity"):
-            raise TaskGraphError("AGY first binding requires the current PM task pool and native receipt")
+            raise TaskGraphError("AGY first binding requires a verified session binding and native receipt")
         protected = bool(self.native_creation_host or task.get("native_creation_host") or task.get("role") == "default")
         if protected or isinstance(claim, dict) and "native_creation_host" in claim:
             from lib.harness.task_graph.task_intent import PENDING
@@ -114,12 +114,12 @@ class DispatchPolicy:
             state = fields.get("state")
             unbound = "agent_ref" not in task
             if "claim" in operation or (unbound and task.get("state") in PENDING and state == "RUNNING"):
-                raise TaskGraphError("native creation claim requires the current PM task pool")
+                raise TaskGraphError("native creation claim requires a verified session binding")
             if unbound and isinstance(new_ref, dict):
-                raise TaskGraphError("native creation first binding requires the current PM task pool and native receipt")
+                raise TaskGraphError("native creation first binding requires a verified session binding and native receipt")
             if ({"release_claim", "confirm_uncreated"} & operation.keys()
                     or (unbound and task.get("state") == "RUNNING" and isinstance(state, str) and state in PENDING)):
-                raise TaskGraphError("confirmed native release requires the current PM task pool")
+                raise TaskGraphError("confirmed native release requires a verified session binding")
         # 独立 QA 是 Reviewer 的交付；即使 Light 允许用户点名 PM 实施，
         # 未绑定的 Reviewer 或升级前人工登记的别名都不能据此新签发 QA 通过。
         accepting = (fields.get("state") == "QA_PASSED" and task.get("state") != "QA_PASSED"
@@ -128,9 +128,6 @@ class DispatchPolicy:
         if task.get("task_type") == "qa" and accepting and (agy_task or ref.get("host") == "antigravity"):
             if "antigravity_claim" not in task or ref.get("host") != "antigravity":
                 raise TaskGraphError("AGY independent QA acceptance requires the native-bound Reviewer for this task")
-
-    def check_pool_claim(self) -> None:
-        """在创建登记项或领取前校验本端所需的 PM 身份。"""
 
     def check_claim_target(self, root: Path, payload: dict, task: dict, *,
                            record_path: Path | None = None) -> None:

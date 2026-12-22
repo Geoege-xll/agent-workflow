@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
 
 from . import preference_contract as contract, storage
+from .activation import IDENTITY, PLUGIN_NAME
 from .contracts import ConfigError, MAX_BATCH, json_bytes
 
 
@@ -82,13 +84,21 @@ def _writable(state):
     return True, None
 
 
+def builtin_targets(host):
+    if host not in ("codex", "claude"):
+        return set()
+    prefix = PLUGIN_NAME + ":" if host == "claude" else ""
+    return {prefix + role for role in IDENTITY["managed_roles"]}
+
+
 def public(state, scope, agents):
     layer = _layer(state, scope)
     discovered = {}
     for agent in agents:
         if agent.invoke_name_verified:
             discovered.setdefault(agent.invoke_name, agent)
-    names = set(discovered) | set(state.document["agents"]) | set(layer["agents"])
+    builtin = builtin_targets(state.host)
+    names = builtin | set(discovered) | set(state.document["agents"]) | set(layer["agents"])
     targets = []
     writable, reason = _writable(state)
     for target in ["*", *sorted(names)]:
@@ -96,17 +106,120 @@ def public(state, scope, agents):
         resolved = contract.project_preferences(state.document, target, state.project)
         overrides = layer["defaults"] if target == "*" else layer["agents"].get(target, {})
         verified = bool(agent and agent.invoke_name_verified)
-        targets.append({"target": target, "name": "通用调用默认" if target == "*" else target,
-                        "origin": "default" if target == "*" else agent.origin if agent else "configured",
+        targets.append({"builtin": target in builtin, "target": target, "name": "通用调用默认" if target == "*" else target,
+                        "origin": "default" if target == "*" else agent.origin if agent else "builtin" if target in builtin else "configured",
                         "overrides": dict(overrides), "effective": resolved["preferences"], "sources": resolved["sources"],
                         "writable": writable, "read_only_reason": reason,
                         "invoke_name_verified": verified, "discovered": agent is not None,
                         "dispatch_ready": False,
-                        "blocked_reason": "偏好须由当前宿主工具确认并映射后用于下一次派发；本投影不证明调用能力。" if target == "*" or verified else
+                        "blocked_reason": "偏好须由当前宿主工具确认并映射后用于下一次派发；本投影不证明调用能力。" if target == "*" or verified or target in builtin else
                                           "未发现或未验证此原生调用身份；可管理历史偏好，不能据此派发。",
                         "runtime_verified": False})
     return {"status": "ready", "targets": targets, "capabilities": capabilities(state.host),
             "source_path": str(state.path), "runtime_verified": False}
+
+
+_REASONS = {
+    "skill_missing": "Skill 缺失或来源无法核验，派发前已阻断。清单仅列待核验项。",
+    "capability": "宿主能力不足", "binding": "实例绑定未通过", "evidence": "运行证据不足或不一致",
+    "abandoned": "已撤回派发", "stopped": "执行已停止", "review_failed": "独立验收未通过",
+    "role_definition": "角色定义未通过核验", "awaiting_result": "等待执行结果",
+    "requested": "等待宿主回执", "verified": "本次执行已核验",
+}
+
+
+_SKILL_SOURCES = {"builtin": "内置", "external": "外部", "unknown": "来源未核验"}
+
+
+def _skill_lines(record):
+    groups = record.get("skill_groups")
+    if groups is None:
+        lines = ["旧记录未区分 Skill 分类、来源及命令核验状态。",
+                 "已读取 Skill · " + ("、".join(record["skills_read"]) or "未观察到")]
+    else:
+        lines = []
+        for key, label in (("default", "角色默认"), ("required", "任务必需"),
+                           ("conditional", "条件触发"), ("supplemental", "补充预选")):
+            if groups[key]:
+                lines.append(label + " · " + "、".join(groups[key]))
+        if record.get("missing_skill"):
+            lines.append("必需 Skill 缺失或无法核验 · " + record["missing_skill"])
+        if record.get("optional_unavailable"):
+            lines.append("预选时不可用的可选 Skill · " + "、".join(record["optional_unavailable"]))
+        for name in record["skills"] + record["supplemental_read"]:
+            dynamic = name in record["supplemental_read"]
+            read = dynamic or name in record["skills_read"]
+            status = "动态追加已读取" if dynamic else "已读取" if read else "未核实读取"
+            source = _SKILL_SOURCES[record["skill_sources"][name]]
+            lines.append(f"{name} · {source} · {status}")
+        if record["skill_commands_verified"]:
+            lines.append("命令回执已核验 · " + "、".join(record["skill_commands_verified"]))
+        pending = sorted(set(record["skill_commands"]) - set(record["skill_commands_verified"]))
+        if pending:
+            lines.append("命令回执未核验 · " + "、".join(pending))
+    lines.append("读取记录不能证明已执行 Skill 中的步骤。")
+    return lines
+
+
+def _feedback(host, record, effective):
+    """Summarize a single historical observation, never grant dispatch authority."""
+    observed = datetime.fromtimestamp(record["timestamp"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    mode = {"named": "原生命名", "injected": "专业角色加载"}[record["mode"]]
+    requested = {key: record["requested_" + key] for key in contract.FIELDS}
+    changed = [key for key in contract.FIELDS if requested[key] != (
+        None if effective.get(key) == "inherit" else effective.get(key))]
+    mismatch = []
+    if requested["model"] and record["model"] and not contract.model_matches(host, requested["model"], record["model"]):
+        mismatch.append("model")
+    if requested["effort"] and record["effort"] and record["effort"] != requested["effort"]:
+        mismatch.append("effort")
+    missing = [key for key in contract.FIELDS if requested[key] and not record[key]]
+    unread = sorted(set(record["skills"]) - set(record["skills_read"]))
+    verified = (record["status"] == "verified" and record["role_verified"] is True
+                and bool(record["skills"]) and not (missing or mismatch or unread))
+    label = {"requested": "已请求", "verified": "已核验" if verified else "未完整核验",
+             "blocked": "已阻断", "unverified": "未验证"}[record["status"]]
+    summary = f"最近记录 · {mode} · {label}"
+    lines = [observed, "角色交接" + ("已核验" if record["role_verified"] else "未核验")]
+    if record["reason"] == "skill_missing":
+        changed = []
+        summary += " · Skill 解析失败"
+        lines.append("尚未请求模型与推理档位。")
+    else:
+        for key, name in (("model", "模型"), ("effort", "推理档位")):
+            lines.append(f"{name} · 请求 {requested[key] or '继承宿主'} · 实测 {record[key] or '未观察到'}")
+    lines.extend(_skill_lines(record))
+    if record.get("optional_unavailable"):
+        summary += f" · {len(record['optional_unavailable'])} 项可选 Skill 不可用"
+    if unread:
+        summary += f" · {len(unread)} 项 Skill 未核实读取"
+        lines.append("未核实读取 · " + "、".join(unread))
+    reason = _REASONS.get(record["reason"])
+    if reason and record["reason"] != "verified":
+        lines.append(reason)
+    if mismatch:
+        summary += " · 请求与实测不符"
+    if changed:
+        summary += " · 当前偏好与请求不同"
+        lines.append("已保存偏好与该次请求不同，请在下次派发后重新核验。")
+    return {**record, "summary": summary, "lines": lines,
+            "verified": verified, "changed": changed, "mismatch": mismatch, "unread": unread}
+
+
+def attach_feedback(view, host, project, *, home, environment):
+    # Only the UI context observes activity. It never enters a save revision, preview or transaction.
+    for row in view["targets"]:
+        if not row["builtin"]:
+            continue
+        if project is None:
+            row["feedback"] = {"summary": "切换到当前项目查看最近派发", "lines": []}
+            continue
+        try:
+            record = contract.read_feedback(host, row["target"], project, home=home, environment=environment)
+            row["feedback"] = (_feedback(host, record, row["effective"]) if record is not None
+                               else {"summary": "当前项目暂无派发记录", "lines": []})
+        except (ValueError, OSError, KeyError, TypeError, OverflowError, RecursionError):
+            row["feedback"] = {"summary": "运行反馈无法核验", "lines": []}
 
 
 def effect(*, saved=False, published=False):

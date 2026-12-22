@@ -38,7 +38,7 @@ from lib.delivery.worktree_policy import WorktreePolicyError, integration_ready,
 from lib.harness.task_graph.writer_prerequisites import business_confirmation, require_writer, reviewed_business_confirmations, writer_blockers
 
 if TYPE_CHECKING:
-    from lib.harness.dispatch.task_pool import HistoricalSupplementAuthority
+    from lib.harness.dispatch.historical_evidence import HistoricalSupplementAuthority
 
 
 PACK_FIELDS = {"native_closeout", "solution_approval_sources", "schema_version", "task", "standards_contract", "approved_gates", "request_scope",
@@ -356,13 +356,34 @@ def task_pack_with_review_scope(payload: dict, task_id: str, *, root: Path | Non
         if supplements:
             result["qa_supplemental_writers"] = supplements
             from lib.harness.task_graph import records
+            supplemental_ui = []
+            design_rules = set()
             for row in supplements:
                 body = records.read_record(Path(row["record"]["path"]), root=root)
                 if records.digest(body) != row["record"]["sha256"]:
                     raise TaskGraphError("supplemental Writer changed before acceptance projection")
-                writer = next(item for item in records.decode(body)["tasks"] if item["id"] == row["task_id"])
+                original = records.decode(body)
+                writer = next(item for item in original["tasks"] if item["id"] == row["task_id"])
                 result["acceptance_targets"].append(target(writer))
                 reading_tasks.append(writer)
+                if writer["surface_kind"] == "production_ui":
+                    if result.setdefault("ui_contract", original["ui_contract"]) != original["ui_contract"]:
+                        raise TaskGraphError("supplemental production Writers require a common UI contract")
+                    supplemental_ui.append(_reviewed_ui_change(writer))
+                    design_rules.update(original["standards_contract"]["required_design_rule_ids"])
+            if supplemental_ui:
+                result["reviewed_ui_changes"].extend(supplemental_ui)
+                result["task"]["audit_surfaces"] = sorted(
+                    set(result["task"].get("audit_surfaces", [])) | {"ui", "accessibility"})
+                from lib.harness.qa.foundation import review_gates
+                gates = review_gates(task, writers, result)
+                result["approved_gates"] = sorted(gates, key=lambda gate: (gate != "requirements_approved", gate))
+                design_rules.update(payload["standards_contract"]["required_design_rule_ids"])
+                available = {rule for leaf in contract["leaves"] if leaf["domain"] == "design"
+                             for rule in leaf["rule_ids"]}
+                if not design_rules <= available:
+                    raise TaskGraphError("supplemental production UI requires reviewed mandatory design rules")
+                contract["required_design_rule_ids"] = sorted(design_rules)
             if hints := review_hints(reading_tasks, result["standards_contract"]):
                 result["project_reading"] = hints
         fingerprint, scope_fingerprint = request_fingerprints(
@@ -402,12 +423,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Validate and evaluate a PM task graph JSON snapshot.")
     parser.add_argument(
         "command",
-        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope", "pm-takeover", "pm-return", "memory-screen"),
+        choices=("validate", "ready", "qa-ready", "capacity", "init", "update", "task", "fingerprints", "scratch", "cleanup-scratch", "continuation", "verify-ui-scope", "verify-solution-scope", "memory-screen"),
     )
     parser.add_argument("--input", type=Path, help="JSON graph or explicit init decisions; omit to read UTF-8 JSON from stdin")
     parser.add_argument("--source", type=Path, help="scope authority or original PM user message rollout for pm-takeover")
-    parser.add_argument("--patch", help="update patch JSON file, or - for stdin. For a registered read_only/evidence "
-                                        "result use task_pool_cli.py settle-result --request-id ID --task-id ID")
+    parser.add_argument("--patch", help="update patch JSON file, or - for stdin")
     parser.add_argument("--expect-sha256", help="old output fingerprint for writes, or prior metadata snapshot for scratch deletion")
     parser.add_argument("--task-id", help="existing task to export")
     parser.add_argument("--host", choices=HOSTS, help="current native host, only for continuation")
@@ -526,7 +546,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             from lib.harness.qa.foundation import validate_supplements
             if not ordinary or not checkpoint or not payload["qa_supplemental_writers"]:
                 raise TaskGraphError("supplemental Writers require an ordinary Full request QA checkpoint")
-            validate_supplements(handoff_task, payload["qa_supplemental_writers"])
+            validate_supplements(handoff_task, payload["qa_supplemental_writers"], pre_bind_pack=True)
     if is_pack and "project_reading" in payload:
         hints = payload["project_reading"]
         leaves = {leaf["path"] for leaf in payload["standards_contract"]["leaves"]
@@ -591,8 +611,9 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             validate_plan_contract(item, index, prototype_paths, root, request_scope=None)
             validate_ui_change(item, index, prototype_paths, root, fingerprints,
                                 payload.get("requirements_fingerprint"))
-        if payload.get("qa_checkpoint") and (foundation and not seen
-                or not seen <= set(payload["qa_checkpoint"]["writer_ids"])):
+        reviewed_writer_ids = set(payload.get("qa_checkpoint", {}).get("writer_ids", []))
+        reviewed_writer_ids.update(row["task_id"] for row in payload.get("qa_supplemental_writers", []))
+        if payload.get("qa_checkpoint") and (foundation and not seen or not seen <= reviewed_writer_ids):
             raise TaskGraphError("QA checkpoint must include its production UI review scope")
         if reviewed and not {"ui", "accessibility"}.issubset(
             string_list(payload["task"].get("audit_surfaces"), "QA audit_surfaces")
@@ -620,8 +641,14 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
             stale = {task["id"] for task in snapshot["tasks"] if is_full_reviewer(task)
                      and task["state"] == "QA_PASSED"
                      and not current_request_receipt(snapshot, task, root=root, record_path=record_path)}
+            pending = list(stale)
+            while pending:
+                for child in indexed[pending.pop()].blocks:
+                    if child not in stale:
+                        stale.add(child)
+                        pending.append(child)
             for key in stale:
-                indexed[key] = replace(indexed[key], state="DECLARED")
+                indexed[key] = replace(indexed[key], state="BLOCKED")
         return {
             "ready": _foundation_ready(snapshot, _ready(
                 indexed,
@@ -644,7 +671,7 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
         # 设计结果由页面自查和用户视觉确认收口，即使该 Writer 已完成，也没有生产验收。
         return {"qa_ready": False, "request_id": request_id}
     # 分支各自验证成功不等于组合正确；只有 worktree 分支额外检查集成证据。
-    from lib.harness.qa.foundation import checkpoint
+    from lib.harness.qa.foundation import checkpoint, is_review_only_original, review_supplements
     from lib.harness.qa import batches
     qa = next((task for task in snapshot["tasks"] if task["task_type"] == "qa"
                and task["request_id"] == request_id and (task["id"] == reviewer_id if reviewer_id is not None
@@ -657,6 +684,10 @@ def _execute(command: str, payload: dict[str, Any], *, root: Path | None = None,
     if qa and (qa.get("foundation_task_id") or qa.get("qa_batch")):
         ids = set(checkpoint(snapshot, qa, root=root)["writer_ids"])
         ready = _qa_ready(indexed, request_id, closure, writer_ids=ids)
+    elif qa and is_review_only_original(snapshot, qa) and record_path is not None:
+        ids = closure
+        ready = bool(qa.get("qa_scope_ref") and review_supplements(
+            snapshot, qa, [], root=root, record_path=record_path, standards_contract=snapshot["standards_contract"]))
     else:
         ids = closure
         ready = _qa_ready(indexed, request_id, closure) and (not qa or all(
@@ -749,6 +780,7 @@ def _verify_ui_scope(pack: dict[str, Any], source: dict[str, Any], *, record_pat
         expected_requirements = exported.get("requirements_fingerprint")
     if "task" not in source and (pack.get("acceptance_targets") != exported.get("acceptance_targets")
             or pack.get("project_reading") != exported.get("project_reading")
+            or pack.get("qa_supplemental_writers") != exported.get("qa_supplemental_writers")
             or pack.get("qa_checkpoint") != exported.get("qa_checkpoint")
             or pack.get("qa_checkpoint_fingerprint") != exported.get("qa_checkpoint_fingerprint")):
         raise TaskGraphError("QA checkpoint differs from its authoritative source")
@@ -791,9 +823,6 @@ def main() -> int:
             validate_task_source({}, root=args.root)
             selection = records.decode(records.read_record(args.input)) if args.input else {}
             result = screen_memory(project_root(args.root), selection)
-        elif args.command in {"pm-takeover", "pm-return"}:
-            from lib.harness.task_graph.pm_exception import execute
-            result = execute(args)
         elif args.command in {"verify-ui-scope", "verify-solution-scope"}:
             if (not args.input or not args.source or any((args.patch, args.expect_sha256,
                     args.task_id, args.host, args.observed_state, args.output, args.root,
@@ -850,27 +879,23 @@ def is_standalone_prototype(payload: dict) -> bool:
             and payload["task"].get("workflow_level") == "Light")
 
 
-def publish_task_update(path, root, payload, body, expected, patch, *, pool_operation=False,
-                        policy: DispatchPolicy = DEFAULT_DISPATCH, native_closeout=None, prepare=None, native_predecessor=None, check_replan=None):
-    """公开更新与持锁准入共用同一次原记录语义、校验与 CAS 发布。
-
-    调用方提供刚读到的原字节，在持有项目/池锁的调用中也必须再次比对目标 SHA。
-    业务批准、许可和依赖仍消费原包；这里不依据调用方提供的 JSON 声明池准入。
-    """
+def publish_task_update(path, root, payload, body, expected, patch, *,
+                        policy: DispatchPolicy = DEFAULT_DISPATCH, check_replan=None):
+    """Validate and publish unregistered graph edits with compare-and-swap."""
     from lib.harness.task_graph import records
 
     if records.digest(body) != expected:
         raise TaskGraphError("graph fingerprint differs from --expect-sha256")
-    if isinstance(patch, dict) and "supplement_qa_standards" in patch and not pool_operation:
-        raise TaskGraphError("standards supplement requires the current PM's registered task pool")
+    if isinstance(patch, dict) and "supplement_qa_standards" in patch:
+        raise TaskGraphError("standards supplement requires a new approved revision")
     historical_fail = records.historical_fail_operation(patch)
     if historical_fail is not None and "task" in payload:
         raise TaskGraphError("historical QA FAIL requires the registered authoritative original graph")
-    # AGY 的首次身份只能由任务池核验原生回执。公开 update 同时服务 Light 和 Full，
+    # AGY 的首次身份只能由宿主核验原生回执。公开 update 同时服务 Light 和 Full，
     # 不能通过改写 --host、伪造领取字段或用已经 RUNNING 的旧图绕开此检查。
     # 已有引用由原更新协议处理，因此历史读取、同值重放和其它宿主保持兼容。
     # 独占历史恢复不包含首绑或领取操作，原图在 records.update 内按历史规则验证后才可使用任务字段。
-    if (historical_fail is None and not pool_operation and isinstance(patch, dict)
+    if (historical_fail is None and isinstance(patch, dict)
             and isinstance(patch.get("tasks"), dict)):
         for task in ([payload["task"]] if "task" in payload else payload["tasks"]):
             operation = patch["tasks"].get(task["id"])
@@ -890,9 +915,9 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         if not isinstance(patch, dict) or set(patch) - {
                 "tasks", "refresh_documents", "approve_solutions", "revoke_solutions", "supplement_qa_standards"}:
             raise TaskGraphError("Light update supports only its current task, refresh_documents or solution approval updates")
-        # 独立仅原型的领取和首次绑定要有本 PM 任务池的完整准入／身份核对。
+        # 独立仅原型的领取和首次绑定要有当前 PM的完整准入／身份核对。
         # 这个调用标志仅来自池锁内的内存调用；公开 JSON、CLI 选项和环境不授予它。
-        if is_standalone_prototype(payload) and not pool_operation:
+        if is_standalone_prototype(payload):
             task = payload["task"]
             changes = patch.get("tasks")
             operation = changes.get(task["id"]) if isinstance(changes, dict) else None
@@ -900,7 +925,7 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
                 fields = operation.get("set")
                 first_binding = isinstance(fields, dict) and "agent_ref" in fields and "agent_ref" not in task
                 if "claim" in operation or first_binding:
-                    raise TaskGraphError("standalone prototype claim or first binding requires the registered task pool")
+                    raise TaskGraphError("standalone prototype claim or first binding requires a verified session binding")
         # 仍调用同一个update核心和CAS发布，不保存内部归一快照。
         def validate_single(command: str, value: dict[str, Any]) -> dict[str, Any]:
             current = replace_pack_task(payload, value["tasks"][0], approved_gates=value.get("approved_gates"),
@@ -917,21 +942,9 @@ def publish_task_update(path, root, payload, body, expected, patch, *, pool_oper
         updated = records.update(payload, patch, root,
                                  lambda command, graph: _execute(command, graph, root=root, record_path=path),
                                  record_sha=expected, original_path=path,
-                                 native_predecessor=native_predecessor if pool_operation else None, check_replan=check_replan)
-    if native_closeout is not None:
-        if not pool_operation:
-            raise TaskGraphError("native closeout metadata requires the registered task pool")
-        from lib.harness.settlement.closeout import FIELD, append_confirmation
-        task_id, receipt = native_closeout
-        previous = payload.get(FIELD, {}).get(task_id)
-        if previous is not None:
-            receipt = append_confirmation(previous, receipt)
-        updated[FIELD] = {**payload.get(FIELD, {}), task_id: receipt}
-        _execute("validate", updated, root=root)
+                                 check_replan=check_replan)
     new_body = body if updated == payload else (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     new_sha = records.digest(new_body)
-    if prepare is not None:
-        prepare(new_sha)
     changed = records.publish(path, new_body, expected, root=root, task_update=patch)
     return {"updated": changed, "sha256": new_sha}
 
@@ -957,7 +970,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
         if args.root is None or any((args.input, args.patch, args.task_id, args.output, args.select)):
             raise TaskGraphError("cleanup-scratch requires --root and accepts --request-id/--all, --dry-run, --keep and --expect-sha256")
         from lib.harness.task_graph.records import ScratchCleanupError
-        from lib.harness.dispatch.task_pool import cleanup_request, cleanup_unregistered
+        from lib.harness.dispatch.historical_evidence import cleanup_request, cleanup_unregistered
         root = project_root(args.root)
         try:
             if args.pm_id is not None:
@@ -1010,10 +1023,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
         patch = records.decode(patch_body)
         context = nullcontext()
         if args.pm_id is not None:
-            from lib.harness.dispatch.task_pool import registered_replan
-            if "task" in payload or not isinstance(patch, dict) or set(patch) != {"replan"}:
-                raise TaskGraphError("update --pm-id requires a registered Full replan")
-            context = registered_replan(root, args.pm_id, args.input, expected, preview=args.dry_run)
+            raise TaskGraphError("use the session Harness for changes to approved work")
         elif records.historical_fail_operation(patch) is None:
             _execute("validate", payload, root=args.root)
         with context as check:
@@ -1041,7 +1051,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
         if is_standalone_prototype(payload):
             if not args.pm_id or "claim_basis_sha256" not in payload["task"] or payload["task"]["state"] in task_intent.PENDING:
                 raise TaskGraphError("standalone prototype handoff requires --pm-id and its claimed original pack")
-            from lib.harness.dispatch.task_pool import check_handoff
+            from lib.harness.dispatch.historical_evidence import check_handoff
             check_handoff(project_root(args.root), args.pm_id, args.input, records.digest(body))
     else:
         if not args.task_id:
@@ -1119,8 +1129,7 @@ def _record_command(args: argparse.Namespace) -> dict[str, Any]:
         receipt.update(task_pack={"path": str(args.output.absolute()), "sha256": receipt["sha256"]},
                        target={"record": str(args.input.absolute()), "request_id": original["request_id"],
                                "task_id": original["id"]},
-                       next_action="After actual delivery, use pool settle-result --request-id REQUEST "
-                                   "--task-id TASK --export-receipt FILE --completion EVENT --result RESULT")
+                       next_action="Use the session Harness for current delivery and independent review")
     return receipt
 
 

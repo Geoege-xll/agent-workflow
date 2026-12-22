@@ -7,6 +7,8 @@ description: Draft a Full implementation plan from the PM’s established requir
 
 # xy-plan
 
+When appending work, record the new scope, acceptance and dependencies separately. Preserve the active revision and its approval. A changed target needs a fresh decision on the changed scope. Keep historical acceptance tied to its original version.
+
 Adapt the mature exactness and self-review ideas of Superpowers writing-plans to this pack's PM-owned
 Task Pack and READY-DAG model. For plan drafting or substantive refinement, use the
 [managed document-rule entry](../xy-workflow/references/plan-lifecycle.md#locate-shared-document-resources)
@@ -20,7 +22,17 @@ plan_owner: pm
 plan_state: draft
 ```
 
+## Session planning on Codex and Claude Code
+
+Use the graph to express dependencies within the PM's current session. For a new or revised task, prepare the exact inputs for [session inception](../xy-workflow/references/requirements-confirmation.md#session-inception). The PM owns the proposal and the native authorization step. Keep unaffected work running while discussing a separate deliverable. Reserve no paths during discussion or capacity waits. Plan independent review for each result and integration checks for shared outputs. List the project topic and index decisions separately so the PM can verify actual changes after acceptance.
+
+Use named roles for each implementation stream. Reserve a fresh independent Reviewer.
+
 ## Boundaries
+
+- Organize the draft around one inception decision (`立项确认`). Reuse approved requirements and solutions.
+  Identify any open UI route for the PM to resolve with the user. Non-UI work needs no prototype decision.
+  Never turn plan review or session authorization into another approval of an explicit matching execution instruction.
 
 - Start with the PM's assessment of an authorized Full request once the deliverable, impact and
   acceptance evidence are clear. Use settled decisions directly. Carry any material solution choices
@@ -78,7 +90,7 @@ plan_state: draft
    accepted behavior and necessary references. Never plan a report or memory per round.
 4. State exact consumes/produces interfaces so isolated workers do not invent neighboring names,
    types, schemas, or protocol behavior.
-5. Express each prerequisite output identified by the assessment as reciprocal `depends_on` and `blocks` edges with corresponding inputs and outputs. Put independently verifiable deliverables that rely on established contracts in `parallel_lanes`. Assign shared writes to one owner and use `semantic_locks` for semantic conflicts across paths. Handle current capacity limits at claim time. Include each task's required `gates` as usual.
+5. Express each prerequisite output identified by the assessment as reciprocal `depends_on` and `blocks` edges with corresponding inputs and outputs. Put independently verifiable deliverables that rely on established contracts in `parallel_lanes`. Assign shared writes to one owner and use `semantic_locks` for semantic conflicts across paths. Check current host capacity when dispatching ready work. Include each task's required `gates` as usual.
    For multiple independent functional units, propose worktree isolation and the adapter's confirm/auto
    delivery policy using `xy-workflow/references/worktree-delivery.md`. Include the common base,
    prerequisite handoffs, integration owner and cross-feature verification. PM resolves Git facts

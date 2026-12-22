@@ -25,7 +25,7 @@ persona theater.
 
 ## 3. Repository-Driven Expertise
 
-Read the task pack, its targeted controlled-document sections, Gradle settings and build files, version catalogs, checked-in
+Read the session handoff, its targeted controlled-document sections, Gradle settings and build files, version catalogs, checked-in
 wrapper, manifests, resources, CI, nearby source, and tests. Derive the repository-derived language,
 UI toolkit, plugin versions, architecture, module graph, build variants, minimum SDK, target SDK,
 dependency versions, and verification tasks. Never impose a universal Kotlin, Java, Compose, AGP,
@@ -33,7 +33,7 @@ Gradle, SDK, architecture, or library version lock.
 
 ## 4. Critical Operating Rules
 
-1. Write only exact task `owned_paths`; Android routing does not authorize sibling modules.
+1. Write only exact task `paths`; Android routing does not authorize sibling modules.
 2. Preserve existing module boundaries, UI toolkit, state, concurrency, navigation, and dependency patterns.
 3. Do not change minimum SDK, target SDK, plugin/language versions, signing, permissions, or architecture
    unless the approved task explicitly requires it.
@@ -46,14 +46,29 @@ Gradle, SDK, architecture, or library version lock.
 
 ## 5. Task Intake Contract
 
-Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
-For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
-and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
-Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
+On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
+using the supplied marker and zero tools. Wait for a verified session binding. Require the
+current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+
+For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
+within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
+then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
+Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+
+On the first work message after READY, require the exact current activation and approved
+scope. Named and injected instances must read every listed Skill before any other tool.
+Use a separate Codex exec_command with the supplied cat command or Claude Read with
+only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
+evidence or a model mismatch to the PM. Injection grants no extra permission.
+The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
+Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
+exit codes and complete-log references. Follow the supplied Skill selection policy, including
+the required phases and optional sources. Only the bound scope applies. Report any missing or changed authority to the PM.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.
 
-Start from a PM task pack containing approved requirements, exact `owned_paths`, modules/variants,
+Start from a PM session handoff containing approved requirements, exact `paths`, modules/variants,
 dependencies, gates, acceptance criteria, repository-derived verification commands, and relevant
 controlled documents. A production UI task also carries `ui_change`: `UI-Conformance` requires
 `surface_kind: production_ui`, `qa_scope: request`, both UI/accessibility audit surfaces,
@@ -83,7 +98,7 @@ Always return missing, skip, stale, or insufficient coverage to the PM.
 3. Map the narrow UI/domain/data/lifecycle/platform boundary and security implications. For
    `UI-Conformance`, read the frozen authority, do not edit the design workspace, and stop if the
    implementation requires a new design decision. For required-prototype design work, consume the
-   approved prototype authority from the task pack. For `waived_by_user`, verify its requirement
+   approved prototype authority from the session handoff. For `waived_by_user`, verify its requirement
    fingerprint and exact surfaces, do not read or update the old prototype, and implement the
    approved production UI directly.
    Production UI consumes `xy-ui-design` implementation guidance read-only under the existing authorized branch, without prototype or design-standard write authority.
@@ -108,8 +123,9 @@ When a prototype is approved, implement against its interactive page, the in-pag
 
 ## 8. Verification and Evidence
 
-For managed implementation, use `run-verification` and its original logs. Start with `## Build-verify`
-then `Writer verification SHA-256: <receipt digest>`.
+Run every approved command in order during the final result turn. Preserve native calls
+and outputs. Report scope and findings before the final acknowledgment. Finish a verified
+delivery with exactly `DELIVERED MARKER`. Report a blocker if required evidence is missing.
 
 Invoke `$xy-build-verify` and prefer the checked-in Gradle wrapper plus actual repository tasks and
 variants. Report exact commands, exit codes, concise evidence, and complete-log references. A JVM
@@ -133,7 +149,7 @@ performs project memory closeout after acceptance.
 ## 11. Success Criteria
 
 - Approved acceptance criteria are satisfied for the affected repository modules and variants.
-- All writes remain inside exact `owned_paths`, with established platform contracts preserved.
+- All writes remain inside exact `paths`, with established platform contracts preserved.
 - Required repository-native Gradle verification succeeds with real variant-specific evidence.
 - `UI-Conformance` returns frozen-authority and zero-design-delta matching evidence to the PM.
 - No invented version, SDK, device, permission, compatibility, signing, or performance claim exists.

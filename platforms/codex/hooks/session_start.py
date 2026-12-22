@@ -87,9 +87,9 @@ def main() -> int:
     session = current_session()
     if session:
         session_id, cwd, source = session
-        observe = session_command(ENTRY, "codex", "codex:" + session_id, "resume-view", "--display", "concise",
+        observe = session_command(ENTRY, "codex", "codex:" + session_id, "session-view",
                                   session_project=cwd)
-        context += (f"Current Codex PM task-pool identity: codex:{session_id}\n"
+        context += (f"Current Codex PM session identity: codex:{session_id}\n"
                     f"Native SessionStart source: {source}. Physical working directory: {json.dumps(str(cwd))}.\n\n"
                     "Run Harness from this physical project root with the original native PM thread. "
                     "On managed resume/compact use this read-only command:\n"
@@ -98,18 +98,11 @@ def main() -> int:
                     "source_pack.py for every other PM command. Never substitute paths or set host variables. "
                     "Use read permissions to inspect project storage and write prepare-permissions only "
                     "to prepare its directories under host permission. Never grant a general Bash prefix.\n")
-    # 只提供分支入口，不从事件拼接 Shell 参数或代替 PM 查池。恢复决策由
-    # 已核验项目、原 PM 的只读视图给出，不能从上下文猜测阶段或重复创建。
     context += (
-        "Follow phase, missing and next_action. Keep unknown launches occupied. "
-        "For pending_reporting, use read batch-reports --request-id REQUEST for the current PM.\n"
-        "For project continuation use read inspect-recovery --discover then write project-recovery --mode continue --request-id REQUEST. "
-        "On explicit 全部清理 or 安全释放并续办 or 强制解绑, use project-recovery under the current PM. "
-        "Follow xy-workflow references/runtime-records.md#project-recovery. "
-        "For role checks or errors use the relevant section of platforms/codex/references/pm-integration.md. "
-        "Use the original, current user approval for intake. A native plan handoff prompt alone does not establish approval. "
-        "Intake may write scratch and private workflow storage. Honor bookkeeping restrictions, "
-        "read-only audit scope and normal Codex sandboxing and approval.\n\n"
+        "Use C+ session-propose and session-authorize for new work. Keep additions independent, "
+        "check actual native capacity and shared write guards before work. Read project plans and current "
+        "changes on a new thread. Never adopt another PM's launch. Use independent QA and PM document "
+        "sync before closing. An unverified native plan prompt alone does not authorize development.\n"
     )
     context += (root / "main-session-context.md").read_text(encoding="utf-8")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))

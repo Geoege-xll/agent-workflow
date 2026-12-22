@@ -142,7 +142,7 @@ class GitDeliveryTest(unittest.TestCase):
             "target_branch": "main", "target_base": self.base, "head_revision": self.tip,
             "diff_fingerprint": actual["diff_fingerprint"]}}
         if pending_qa:
-            # 宿主集成用例从未领取的 QA 开始，由其真实任务池绑定并验收这同一候选。
+            # 宿主集成用例从未领取的 QA 开始，由宿主绑定并验收同一工作树。
             self.qa_task["state"] = "DECLARED"
             self.qa_task.pop("agent_ref")
         else:

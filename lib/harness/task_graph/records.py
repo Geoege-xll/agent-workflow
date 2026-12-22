@@ -76,7 +76,7 @@ def decode(body: bytes | str) -> Any:
 
 def record_path(path: Path, *, root: Path | None = None) -> Path:
     """获取当前权威的物理定位；调用方仍用原定位标识任务和回执。"""
-    from lib.harness.dispatch.task_pool import record_storage
+    from lib.harness.dispatch.historical_evidence import record_storage
 
     return record_storage(path.absolute(), root=root)
 
@@ -149,8 +149,8 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
     手工编辑应暂停此文件的自动更新。已检测冲突拒写，但非协作写者在最后检查
     与替换间的竞态不在保证范围内，也不承诺文件系统断电后的事务持久性。
     """
-    from lib.harness.dispatch.pool_records import original_locator
-    from lib.harness.dispatch.task_pool import published_record_path
+    from lib.harness.dispatch.legacy_records import original_locator
+    from lib.harness.dispatch.historical_evidence import published_record_path
     from lib.harness.qa.foundation import validate_publication
     from lib.harness.task_graph.shared_solution_records import publication
 
@@ -160,7 +160,7 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
     historical_fail = historical_fail_operation(task_update)
     with ExitStack() as locks:
         if historical_fail is not None:
-            from lib.harness.dispatch.task_pool import registered_task_reader
+            from lib.harness.dispatch.historical_evidence import registered_task_reader
             from lib.harness.qa.foundation import historical_fail_evidence, historical_fail_target
             from lib.harness.task_graph.cli import _execute
             from lib.hosts.factory import packaged_host
@@ -263,14 +263,17 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
 
         recheck_visual_publication(before, body, root)
         if root is not None and task_update and before is not None:
-            from lib.harness.dispatch.task_pool import preserve_receipts
+            from lib.harness.dispatch.historical_evidence import preserve_receipts
             from lib.harness.dispatch.writer_to_qa import verify_publication
+            from lib.harness.settlement import closeout
 
             previous, current = decode(before), decode(body)
             verify_publication(root, logical, previous, current, actual, digest(body))
+            if previous.get(closeout.FIELD) != current.get(closeout.FIELD):
+                closeout.preserve_manifest_items(root, logical, previous, current)
             preserve_receipts(root, logical, current, previous)
             if historical_fail is not None:
-                from lib.harness.dispatch.pool_records import is_temporary_original, preserve_original
+                from lib.harness.dispatch.legacy_records import is_temporary_original, preserve_original
                 from lib.harness.qa.foundation import historical_fail_references
 
                 for reference in historical_fail_references(historical_fail[1]).values():
@@ -288,8 +291,10 @@ def publish(path: Path, body: bytes, expected: str, *, root: Path | None = None,
                 os.fsync(output.fileno())
             if read_file(path) != before or (identity is not None and _identity(path) != identity):
                 raise TaskGraphError(f"record changed before publication: {path}")
-            from lib.harness.dispatch import resource_ledger
-            with resource_ledger.publication(root, logical, path, before, body, export=task_update is None, recovery=recovery):
+            from lib.harness.dispatch import legacy_ledger
+            recheck = (task_update or {}).get("replan", {}).get("recheck_writers")
+            with legacy_ledger.publication(root, logical, path, before, body, export=task_update is None,
+                                             recovery=recovery, recheck=bool(recheck)):
                 # 验证及等待发布锁期间也可能恢复出新分段。只在即将替换原件时
                 # 核对接手授权依据，变化则保留原件并沿原有账本路径撤销预留。
                 if recheck_pm_approval is not None:
@@ -558,18 +563,18 @@ def _supplement_qa_standards(payload: dict[str, Any], value: Any, root: Path | N
 
 def _update_active_locks(payload: dict, result: dict, root=None, original_path=None) -> None:
     """只移除旧任务实际持有的锁。只读范围不吞掉同名外部锁，旧版租约按原领取保留。"""
-    from lib.harness.dispatch import resource_ledger
+    from lib.harness.dispatch import legacy_ledger
 
     previous = [task for task in payload["tasks"] if _running(task)]
     current = [task for task in result["tasks"] if _running(task)]
     old_paths = set(payload.get("active_paths", []))
     legacy = {}
     if (root and original_path and any(task["task_type"] != "writer" and old_paths.intersection(task["owned_paths"])
-                                      for task in previous) and resource_ledger.available(root)):
-        with resource_ledger.connect(root) as conn:
+                                      for task in previous) and legacy_ledger.available(root)):
+        with legacy_ledger.connect(root) as conn:
             for task in previous:
                 if task["task_type"] != "writer":
-                    legacy[task["id"]] = resource_ledger.leased_paths(conn, original_path, task)
+                    legacy[task["id"]] = legacy_ledger.leased_paths(conn, original_path, task)
 
     def paths(tasks):
         return {name for task in tasks for name in legacy.get(task["id"], exclusive_paths(task))}
@@ -828,7 +833,8 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                 scope_input = {"scope_ref": scope_input, "projection_paths": sorted(required)}
             if isinstance(scope_input, dict) and set(scope_input) == {"scope_ref", "projection_paths"}:
                 from lib.harness.qa.projection import capture_baselines
-                task["qa_projection_baselines"] = capture_baselines(result, task, project_root(root),
+                scoped_task = {**task, "qa_scope_ref": scope_input["scope_ref"]}
+                task["qa_projection_baselines"] = capture_baselines(result, scoped_task, project_root(root),
                                                                     scope_input["projection_paths"])
                 if required - task["qa_projection_baselines"].keys():
                     raise TaskGraphError("projection_paths must include every required document")
@@ -988,12 +994,16 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
         # 上一轮已通过、失败或中止后再审，即使 Writer 未改动，也拒绝迟到的上一轮结论。
         reopened = (previous_qa["state"] == "QA_PASSED" and qa["state"] != "QA_PASSED"
                     or _running(previous_qa) and not _running(qa) and qa["state"] != "QA_PASSED")
-        stale = (qa.get("request_receipt") and qa["state"] == "QA_PASSED"
+        stale = (qa["id"] in changes and qa.get("request_receipt") and qa["state"] == "QA_PASSED"
                  and not current_request_receipt(result, qa, root=root, record_path=original_path))
         # 阶段 PASS 本身是合法检查点迁移；在功能开始后才为最终审查递增轮次。
         if "foundation_task_id" in qa and (not qa.get("foundation_receipt") or not previous_qa.get("foundation_receipt")):
             continue
         if before != after or reopened or stale:
+            if previous_qa.get("request_receipt") and not previous_qa.get("agent_retired"):
+                receipt = previous_qa["request_receipt"]
+                qa.setdefault("acceptance_evidence", []).append(
+                    "Historical QA_PASSED: " + json.dumps(receipt, sort_keys=True, ensure_ascii=False))
             # 返工轮次由真实受审范围变化驱动，即使 Writer 重新确认后内容和日志
             # 文案相同，旧任务包仍然过期。旧 Reviewer 身份与其退役约束始终保留。
             qa["qa_review_revision"] = previous_qa.get("qa_review_revision", 0) + 1
@@ -1047,6 +1057,15 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
                     # 两分支仍先校验原合同/身份/退役，再在临时副本中复用 ready 的
                     # 依赖、批准和锁检查；正式记录始终保持 QA，发布仍由原 CAS 保护。
                     if task["workflow_level"] == "Full":
+                        from lib.harness.qa.foundation import is_review_only_original
+                        if is_review_only_original(candidate, task) and not old[task_id].get("agent_ref"):
+                            # 首次领取尚未发布。使用仍受 CAS 保护的原审查身份核对跨原件
+                            # 证据；本次领取生成的新指纹只进入实际发布结果。
+                            for identity_field in task_intent.CLAIM_FIELDS:
+                                if identity_field in old[task_id]:
+                                    task[identity_field] = old[task_id][identity_field]
+                                else:
+                                    task.pop(identity_field, None)
                         candidate["request_id"] = task["request_id"]
                         if not _review_ready(candidate, task, validate, root):
                             raise TaskGraphError("QA running-state update is blocked by the existing request QA barrier")
@@ -1080,6 +1099,9 @@ def update(payload: dict[str, Any], patch: Any, root: Path | None,
             from lib.harness.dispatch.document_projection import assess
             assess(task, changes[task_id].get("set", {}))
     if check_replan is not None:
+        if "recheck_writers" in patch.get("replan", {}):
+            replanned = {key for key, task in indexed.items() if task["task_type"] == "writer"
+                         and task["state"] == "DECLARED" and old[key]["state"] == "BUILD_VERIFIED"}
         check_replan(result, replanned)
     return result
 
@@ -1182,7 +1204,7 @@ def write_scratch_receipt(
 ) -> tuple[int, ...]:
     """Publish a new receipt and return its physical metadata for an optional producer pin."""
     import secrets
-    from lib.harness.dispatch.task_pool import published_record_path
+    from lib.harness.dispatch.historical_evidence import published_record_path
 
     base = handoff.current_base(root)
     expected_slot = _validated_scratch_slot(request_id)
@@ -1203,7 +1225,7 @@ def write_scratch_receipt(
         else:
             # The caller holds the project inventory lock. Reuse its verified inventory and
             # retain the physical binding check for previously archived durable originals.
-            from lib.harness.dispatch.pool_records import record_storage
+            from lib.harness.dispatch.legacy_records import record_storage
 
             name = unicodedata.normalize("NFD", destination).casefold()
             reserved = record_storage(path, root=root) != path or any(

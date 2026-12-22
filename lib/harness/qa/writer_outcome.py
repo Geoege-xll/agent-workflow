@@ -4,7 +4,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-from lib.harness.dispatch.pool_storage import node_identity
+from lib.harness.dispatch.private_storage import node_identity
 from lib.harness.task_graph import records
 from lib.harness.task_graph.fields import is_within, nonempty_string, safe_relative_path
 from lib.harness.task_graph.model import TaskGraphError
@@ -193,6 +193,9 @@ def _accepted_facts(index, task, pack_ref):
 def check_baseline(index, root, task, pack_ref):
     """只消费签发时承诺的本版前像，缺失或改变时保留原任务，绝不事后补采。"""
     facts = _accepted_facts(index, task, pack_ref)
+    from lib.harness.dispatch.task_admission import renewal_source
+    if (source := renewal_source(task)) and source["files"]:
+        raise TaskGraphError("re-verification requires the full registered file delivery")
     if historical_delivery(task):
         raise TaskGraphError("historical Writer rework requires the cumulative file delivery, not a non-file outcome")
     if (not facts or not facts.get("writer_baseline") or
@@ -266,6 +269,29 @@ def verify_changes(index, workspace, task, identity, data, *, accepted=None):
                 or records.decode(seal["entry"].removeprefix(writer_to_qa.BUILD_PREFIX)) != prior):
             raise TaskGraphError("historical Writer rework requires the original sealed authorization")
         writer_to_qa.check_history(seal, verification, original)
+    from lib.harness.dispatch import legacy_ledger
+    from lib.harness.dispatch.task_admission import renewal_source
+    if source := renewal_source(task):
+        with legacy_ledger.connect(Path(identity["project"])) as conn:
+            row = conn.execute("SELECT receipt FROM operations WHERE digest=? AND actor=?",
+                               (legacy_ledger._renewal_key(source["record"], source["sha256"]),
+                                index.parent.name)).fetchone()
+        if (not row or records.decode(row[0])["destination"] != identity["record"]
+                or not data["files"] or not set(source["files"]) <= data["files"].keys()
+                or not unchanged <= set(source["files"]) or not data["checks"]
+                or not all(check.get("run_evidence") for check in data["checks"])):
+            raise TaskGraphError("fresh verification requires the registered full scope and new command evidence")
+        return []
+    if legacy_ledger.registered_recheck(Path(identity["project"]), index, identity["record"], task):
+        previous = {**identity, "task_revision": task["task_revision"] - 1 or None}
+        seal = writer_to_qa._read_seal(index, previous)
+        entry = records.decode(seal["entry"].removeprefix(writer_to_qa.BUILD_PREFIX))
+        if (seal["entry"] not in task["acceptance_evidence"] or not entry.get("files")
+                or not entry["files"].keys() <= data["files"].keys()
+                or not unchanged <= entry["files"].keys()
+                or not data["checks"] or not all(check.get("run_evidence") for check in data["checks"])):
+            raise TaskGraphError("recheck requires the complete prior paths and fresh command evidence")
+        return []
     if not unchanged and not prior:
         return []
     revision = task.get("task_revision")
@@ -356,7 +382,7 @@ def verify_delivery(root, index, workspace, task, data):
 
 
 def _deliveries(writer):
-    from lib.harness.dispatch.pool_records import BUILD_VERIFICATION_PREFIX
+    from lib.harness.dispatch.legacy_records import BUILD_VERIFICATION_PREFIX
 
     for text in reversed(writer.get("acceptance_evidence", [])):
         if isinstance(text, str) and text.startswith(BUILD_VERIFICATION_PREFIX):
@@ -408,7 +434,12 @@ def require_cumulative_scope(scope, writers, *, frozen=None):
     """最终冻结、批次和验收共用。即使由另一位作者触发，也不能仅审最近一次增量。"""
     changed = {path: (repo["path"], repo["base_revision"]) for repo in scope["repositories"]
                for path in repo["changed_paths"]}
+    from lib.harness.dispatch.task_admission import renewal_source
     for writer in writers:
+        if source := renewal_source(writer):
+            for repo, base, names in source["bases"]:
+                if any(changed.get(name) != (repo, base) for name in names if name in source["files"]):
+                    raise TaskGraphError("renewed QA requires all original paths and Git bases")
         if not writer.get("task_revision"):
             continue
         prior = historical_delivery(writer)
@@ -435,7 +466,7 @@ def require_cumulative_scope(scope, writers, *, frozen=None):
 
 def verify_review(root, qa, writers):
     """复审与结算必须包含同一组结果。回读签名、原始日志及范围，不能仅凭图中的描述通过。"""
-    from lib.harness.dispatch import task_pool, writer_to_qa
+    from lib.harness.dispatch import historical_evidence, writer_to_qa
     from lib.harness.qa import verification_evidence
     from lib.harness.settlement.result import _evidence
 
@@ -465,7 +496,7 @@ def verify_review(root, qa, writers):
                 or data.get("task_id") != row["task_id"] or data.get("outcome") != row["outcome"]
                 or not isinstance(data.get("record"), str) or data.get("agent_ref") == qa.get("agent_ref")):
             raise TaskGraphError("Writer outcome differs from its original request or verification")
-        index = task_pool._project_pool(root) / records.digest(data["pm_id"].encode()) / "index.json"
+        index = historical_evidence._project_pool(root) / records.digest(data["pm_id"].encode()) / "index.json"
         # Light 的 QA 和 Writer 各有独立原件。先核验原生私有封存，再读取其指明的 Writer。
         identity = writer_to_qa.verification_identity(data)
         seal = writer_to_qa._read_seal(index, identity)

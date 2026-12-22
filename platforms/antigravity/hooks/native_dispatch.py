@@ -25,7 +25,7 @@ def main() -> int:
         if isinstance(event, dict) and event.get("hookEventName") == "PreToolUse":
             packaged_host(PLUGIN, expected="antigravity", resources=(
                 "hooks.json", "hooks/native_dispatch.py", "lib/hosts/antigravity_native_hook.py",
-                "lib/hosts/antigravity_dispatch.py", "lib/hosts/antigravity_pool.py", "lib/hosts/antigravity_handoff.py",
+                "lib/hosts/antigravity_dispatch.py", "lib/hosts/antigravity_handoff.py",
                 "lib/hosts/antigravity_progress.py", "lib/hosts/dispatch_contract.py",
             ))
             from lib.hosts.antigravity_native_hook import handle

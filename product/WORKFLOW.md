@@ -5,6 +5,10 @@ entry points required by each host. They must not copy and rewrite a parallel wo
 
 The current `schema_version: 2` task and handoff contract accepts `Light | Full` in `workflow_level`. Small delivery uses Light when it needs a managed pack. A version switch does not authorize deleting user history, results, or evidence that must still be retained.
 
+## C+ session scope on Codex and Claude Code
+
+Follow [the current session protocol](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol). Preserve the approved scope, decisions, shared file protection, named roles, independent QA and PM document synchronization. Reuse only a verified idle Writer for eligible same-task rework. Only the PM may integrate verified changes under destination protection.
+
 ## 1. Instruction Priority
 
 1. Explicit user requirements in the current session
@@ -34,14 +38,14 @@ Native resource parsing, ownership checks, model catalogs and successful configu
 
 Before each business native dispatch, PM reads optional logical preferences through the fixed
 `plugins/source_pack.py dispatch-preferences` entry and maps them only to the current native
-tool's observed schema, following [dispatch preferences](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-native-dispatch-preferences).
+tool's observed schema, following [dispatch preferences](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff).
 This same-source standard-library reader requires no configuration service, web console,
 component preparation or MCP. Missing preferences retain native defaults; corrupt preferences
 or configured fields that cannot be mapped block that dispatch with a clear reason. Explicit
 maintenance Skill routing never enters this business step. No read or argument projection
 proves effective native model/effort execution or overrides a higher-priority native definition.
 
-See [helper execution boundaries](../platforms/shared/skills/xy-workflow/references/dispatch.md#workflow-helper-execution) and [runtime record tools](../platforms/shared/skills/xy-workflow/references/runtime-records.md) for the original helper arguments and task-record consumers, applying the plugin wrapper above. Obtain built-in text, rule IDs, severity and fingerprints from this verified plugin's packaged sources; continue reading project-specific leaves and indexes from actual project files. Keep an absent project index null; do not create GENERAL or an empty index.
+See [helper execution boundaries](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) and [runtime record tools](../platforms/shared/skills/xy-workflow/references/runtime-records.md) for the original helper arguments and task-record consumers, applying the plugin wrapper above. Obtain built-in text, rule IDs, severity and fingerprints from this verified plugin's packaged sources; continue reading project-specific leaves and indexes from actual project files. Keep an absent project index null; do not create GENERAL or an empty index.
 
 ## 2. PM and Roles
 
@@ -90,6 +94,8 @@ For Light, assess the current scope and risk first, dispatch the corresponding n
 
 ### Request delivery scope
 
+On Codex and Claude Code apply [task admission](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol) to new managed work and scope changes, including audits. Use one project inception decision (`立项确认`) for the goal, scope, solution, prototype route and acceptance. Preview the whole project read-only. Reuse confirmed decisions. An explicit current instruction to implement or add the matching scope authorizes registration directly. After discussion without a commission, summarize the proposal and ask once whether to proceed. Ask only about unresolved material decisions. For a UI change let the user choose prototype with acceptance before development, direct development, or prototype only. Skip that question for non-UI work. A route choice grants no visual acceptance. Recheck at publication. Preserve unaffected decisions and results. Discussion, refusal or unclear replies create no task or reservation. Scheduling existing members and same-scope rework need no new admission.
+
 Before implementation classification, a concrete plan, project initialization or dispatch, the PM establishes delivery scope from the original explicit commission for the current request. Talking about a project, repeatedly refining requirements, showing existing code or endorsing a suggestion can all be requirements discussion. The PM may ask questions, compare options and summarize in conversation. Ordinary discussion needs no assessment Skill. When the user explicitly asks to clarify requirements, stress-test or assess a proposal, use [xy-task-assessment](../platforms/shared/skills/xy-task-assessment/SKILL.md) for evidence, recommendations and preliminary work splits. Discussion and agreement on the proposal grant no implementation authority. If the user separately asks to save or export a specific item, perform only that authorized action. Pure discussion creates no graph, plan or project file, and dispatches no design or production task. A status inquiry reports only facts for the relevant task. An explicitly commissioned independent read-only audit follows the next section.
 
 For a prototype-only commission, establish the prototype pages and acceptance criteria during existing requirements confirmation. Reuse prior confirmation. Obtain approval for material unresolved decisions affecting the prototype first. Design follows the Full `xy-uiux` prototype task, per-page static verification and existing delivery/annotation entry. The PM may prepare the requirements Markdown needed for this entry. Update affected pages from annotations and verify their dependency fingerprints again. Once the user confirms the current pages, retain the confirmed pages, scope and fingerprints in existing task context, deliver the design and finish. This scope includes no production Writer, production acceptance QA or automatic release. If the user explicitly commissioned full development and chose to prototype first, the same page confirmation releases only the production work agreed for this request that satisfies existing requirements, applicable solution and page visual gates. Continue with the original implementation and QA. Choosing a prototype alone does not commission development.
@@ -101,8 +107,8 @@ When execution records exist, retain `request_scope` under the Task Pack contrac
 ### Standalone read-only audit
 
 A request to inspect existing work and deliver findings follows the standalone audit route regardless
-of complexity. Even for one bounded stream, the PM registers and claims the original, dispatches an independent
-native read-only reviewer and binds the verified ID to the claim before substantive
+of complexity. Even for one bounded stream, the PM records the authorized scope, dispatches an independent
+native read-only reviewer and verifies the assigned identity before substantive
 investigation or test execution. The PM discusses and maps scope, reads current authoritative status,
 checks authorization and receipts, and schedules and settles work. The Reviewer owns investigation
 and testing. A temporary Writer exception cannot transfer audit authority to the PM.
@@ -110,22 +116,19 @@ Honor explicitly requested independent review, full re-review and
 mandatory project checks.
 
 When the user adds scope to an audit in flight, handle intake before further investigation of the added work.
-Locate the current original in this PM's task pool if it exists, and map evidence sources and deliverables
+Consult the approved session revision, and map evidence sources and deliverables
 for actual independence. Keep existing originals and bindings. Use the existing continuation rules when
 the addition belongs to the same stream. Keep valid earlier results as evidence for the final conclusion.
 If prior direct PM work has unfinished checks that now need delegation, include the verified evidence and
 remaining checks in the applicable read-only original.
 
-Register each independent stream's read-only original in the same PM pool. Within actual native capacity,
-claim each eligible task, dispatch its independent native reviewer and immediately bind the verified ID to the claim.
-Keep the original registered and the audit pending when capacity, permissions or native capability blocks
-dispatch. The reviewer remains responsible for substantive audit work. Reassess after valid settlement or a
-change that clears the blocker, and dispatch as soon as the pool admits the task and the host has a slot.
-Record a dependency only when one stream consumes a necessary result from another. Handle a permission,
+Assign each independent audit to its own read-only Reviewer within actual capacity.
+If native capability, permission or capacity blocks a review, retain it as pending.
+Reassess on a relevant change. Record a dependency only when one stream consumes a necessary result from another. Handle a permission,
 verified original or native capability that blocks dispatch under the
 [progress and worker report procedure](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports).
-Continue unaffected work under its current scope. Follow [continuous intake](#continuous-pm-intake)
-and [result-task settlement](#result-task-settlement).
+Continue unaffected work under its current scope. Follow [continuous intake](#7-concurrency-and-ownership)
+and [result-task settlement](../platforms/shared/skills/xy-workflow/references/closeout.md#session-closeout).
 
 Report inaccessible or insufficient evidence as limitations or blockers. Deliver each scoped result
 and the agreed audit conclusion, then stop the audit. Do not audit the audit report again merely to
@@ -225,12 +228,12 @@ document retrieval or agentmemory start retrieval.
 
 Each Agent independently reads the complete current task pack, selected `SKILL.md` and any instructions, standards or references explicitly required in full. Use `controlled_document_access` for controlled material. For `targeted`, locate rules by ID, heading or query and read all applicable clauses and their scope, exceptions and dependencies. Read the entire file for `full`. Do not open the body for `skip`. QA independently checks applicable rules and missed assignments against the pinned changed paths. Read long-term plans, design manuals and host PM guides only within the scope actually referenced by the task.
 
-Within the same instance reuse content still fully visible from the same source and version. Read missing, truncated, compacted or changed ranges as necessary. Follow explicit reread requirements from the host or Skill. See [complete reading of required long documents](../platforms/shared/skills/xy-workflow/references/runtime-records.md#完整读取必需长文) for pagination, location and version checks. A full-file digest check proves only the byte version.
+Within the same instance reuse content still fully visible from the same source and version. Read missing, truncated, compacted or changed ranges as necessary. Follow explicit reread requirements from the host or Skill. See [complete reading of required long documents](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol) for pagination, location and version checks. A full-file digest check proves only the byte version.
 
 1. Read `project.yaml` when the workflow needs its paths, limits, or routing configuration. Treat
    every `docs.*` value as a discoverable index, not a command to open that document body.
 2. Go directly to known paths and sections. When locating material, consult PROJECT for a topic or code architecture and STANDARDS for a standard. All cross-references in project Markdown must use meaningful link text and a clickable path relative to the current file leading to a real file. For a section, append its actual heading anchor or explicit ID. Same-page fragment links are allowed. The adapter determines actual project paths.
-3. For long documents inspect top-level headings first, then list child headings progressively along relevant branches. Once a section is selected, read its direct text and expand subsections, dependencies, higher-level constraints or exceptions only as applicable. The heading tree is only for location. See [long-document navigation and pagination](../platforms/shared/skills/xy-workflow/references/runtime-records.md#按当前合同读取长文).
+3. For long documents inspect top-level headings first, then list child headings progressively along relevant branches. Once a section is selected, read its direct text and expand subsections, dependencies, higher-level constraints or exceptions only as applicable. The heading tree is only for location. See [long-document navigation and pagination](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol).
 4. Invoke `xy-project-memory` start retrieval only for a concrete cross-session or historical query.
    Use `memory_smart_search` (or `memory_recall` for narrow queries) only when the provider is
    available, the retrieval tool accepts a mandatory project filter, and the result includes
@@ -255,7 +258,7 @@ empty record, and its absence alone is not a QA finding.
 
 This section's mandatory post-QA projection order applies to Full. Light updates necessary facts after acceptance of minimum verification, any actually required independent audit, and the documentation assessment; do not label unaudited conclusions as QA passed. Without a fact change, do not project.
 
-Keep one current handoff per registered request in Harness. Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+Keep one current handoff per registered request in Harness. Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol)
 for historical attempts and original outputs. Keep task records, patches, scripts, exports, logs,
 batch results and QA receipts outside project documents and memory, including appendices and renamed files.
 This leaves requirements, material solution decisions, applicable prototype approvals and the single
@@ -359,26 +362,21 @@ For a Small request the user gives the precise instruction and work starts, then
 
 - Determine Small, Light or Full from actual impact before assessing risk and the implementer. Judge workflow instructions, Skills, generation templates and configuration by their actual contracts and consumers.
 - The PM owns requirements, plans, dispatch, progress, evidence checks, project documentation, accepted controlled-document projection and delivery. Delegate substantive investigation, implementation, self-review and necessary integration checks to the corresponding native roles. The PM must not run a comprehensive test pass or initiate takeover. For a gap, identify the affected evidence and route it to its owner.
-- Temporary PM execution requires **both** a verified plugin or host failure that prevents normal recovery **and** explicit user authorization for the current task, revision and exact files. A user designation alone, routine approval to start, missing capacity, delay or an implementation failure is insufficient. Try ordinary recovery first, preserve occupancy on uncertainty and continue independent work.
-- Only the original Codex PM can use [limited PM execution](../platforms/shared/skills/xy-workflow/references/dispatch.md#limited-pm-execution) after a verified startup release and a continuing role-definition failure. Without a successful `pm-takeover` receipt, keep work pending. Stop on recovery, withdrawal, changed scope or completion of the authorized portion. Use `pm-return` before redispatch or revision. Permission cannot carry into another task or revision, even in the same request.
+- Preserve protection when normal dispatch is blocked. The PM must not impersonate a Writer or Reviewer.
 - Preserve requirements, solution and prototype decisions, applicable standards, permissions, locks and all delivery gates. The native Writer still checks the resulting files and supplies build, runnable and self-review evidence. Final Full acceptance belongs to exactly one independent read-only QA Reviewer. Neither PM edits nor PM checks can supply either receipt. A document suffix or a mechanical edit does not broaden write authority.
-- During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. Keep the original instance for continuous work and rework. Independent tasks require separate authorization under the managed dispatch contract. Summaries cannot create authority, lower the original level, or restart valid results.
+- During compaction, handoff, and recovery, check trusted original instructions, the current task, and code facts. For rework verify eligibility before reusing the same Writer. Independent tasks require separate authorization under the managed dispatch contract. Summaries cannot create authority, lower the original level, or restart valid results.
 
 <a id="agent-instance-lifecycle"></a>
 
 ### Responsibility Aliases, Independent Contexts, and Native Instance Lifecycle
 
-- `agent_alias` stably binds a normalized project-relative `module` root and canonical `role`, allowing multiple independent responsibility slots for the same module/role; it grants no path, tool, or approval authority. A static role nickname is not an actual execution identity. Retain aliases over time, creating instances only as the current independent delivery unit needs them; do not warm all aliases or dispatch merely to fill the host limit.
-- New tasks use `module-role[-responsibility]`. Use lowercase project-relative module paths with alphanumeric segments joined by hyphens. The root module `.` becomes `root`. If a module path cannot form a usable name or multiple modules yield the same default alias, Full `init` generates a stable name from the digest of the actual module path. Omit the `xy-` role prefix. Add a stable responsibility suffix only when the same role in the same module has several distinct responsibilities, for example `orders-backend`, `orders-backend-refunds`, `root-qa`. Do not include the user's project name. Continuations of an existing task and repeat reviews by the same Reviewer retain the original alias and bound native ID.
-- Each task requires a separate claim, binding, complete current pack and acceptance. Codex and Claude Code use [managed serial reuse](../platforms/shared/skills/xy-workflow/references/dispatch.md#managed-serial-reuse) before creating an instance. Keep `instance_policy: fresh` for initial creation and `context_policy: handoff_only` throughout. Completed results never authorize new work. Continuous implementation and short rework on the same task may reuse its instance; the original Reviewer in the same QA round checks findings, deltas, and affected contracts without repeating a still-valid full audit. For a non-QA task whose native instance becomes invalid, preserve historical `agent_ref`; the PM verifies recovery boundaries and expresses any necessary replacement as a new task, without replacing/clearing old references or reusing old PASS. Request QA remains the same task and original Reviewer; an unavailable Reviewer returns to PM for explicit request recovery/acceptance handling, never automatic replacement, a duplicate reviewer for the same scope or identity rebinding.
-- **No new implementer or QA may inherit or copy complete PM or sibling conversations, or use a fork that copies parent history.** Hand off only the current self-contained task pack: goal and exact scope, current code/workspace evidence, applicable standards and reading entry points, trusted authorization sources, acceptance and necessary evidence, and unresolved matters. A Full task pack may include scope and evidence needed to review the current request, never complete sibling tasks, conversations, or unrelated state. The receiver independently reads the complete current pack and required standards under the reading/reuse rules above; summaries, field declarations, fingerprints, or another Agent's reading prove neither its own reading nor actual host isolation.
-- Within the same project and `request_id`, declare at most one integration `task_type: qa` task across the complete explicit record inventory, including failed, passed and retired history. Only Harness may generate additional batch QA tasks for ordinary Full on Codex and Claude Code. Each requires an independent read-only binding and a separate receipt. Original-Reviewer rework uses the same affected task and immutable native identity; independent requests retain independent QA. This does not require QA for Light when its actual risk does not require an audit.
-- `agent_ref` accepts only `{host, agent_id}`. The PM binds it once after checking the actual dispatch result, without replacement or clearing. A native ID proves neither liveness, role, approval, nor completion; only Harness may authorize serial use of the same native ID, regardless of alias. `resume`/`compact` has no reliable context-clearing contract and cannot be described as `prepareForReuse` or reset history.
-- Retain necessary instances during the current delivery unit's feedback window and reserve capacity for later QA/integration. Observe running counts, open-thread counts, and platform limits using actual host definitions, without assuming they are identical. Under capacity pressure, handle accepted instances with sufficient handoff first; do not apply simple LRU eviction to running instances, undelivered evidence, or necessary reviewers, and do not add an Agent pool or second state machine.
-- Keep verified idle instances available for eligible serial work while the PM continues. At final closeout, after PM acceptance, necessary verification/QA, and safe preservation of results and required complete logs, use the currently exposed and authorized native termination capability. If unavailable or failing, record `agent_retired: true` in the existing task, prevent accidental redispatch, and truthfully record that native termination is unconfirmed. Retirement is irreversible and **does not release path or semantic locks for still-running tasks**. Transfer only after confirming execution has stopped and the original task state satisfies existing lock rules. Retirement does not mean physical destruction, cleared memory, or deleted history; do not claim unconfirmed host capacity has been released.
-- Preserve existing recovery boundaries for cancelled, abnormal, invalid, or unknown states; do not automatically revive, reexecute, or delete results. Before AGY native termination/kill, protect untransferred temporary-worktree changes and unique logs; preserve necessary evidence before reclamation. Scratch cleanup must not delete unique evidence still referenced by tasks, QA, plans, or recovery.
-
-This section is the cross-host authority; read only the current host's `pm-integration.md` for concrete calls. Do not add a runner, daemon, default team mode, or another scheduler, or promise better cache hits, cost, or hallucination rates.
+Each active responsibility requires distinct authorization and an isolated execution scope.
+Use `session-start` with the actual available capacity and supported native fields. Use the
+returned named selector, model and effort from `profile.native_arguments`. Bind a direct
+child only after its tool-free READY. Supply the verified role and Skill files.
+An eligible idle Writer may resume serially under a new marker and binding for the same
+authorization and dependencies. Create a new independent Reviewer on every review.
+Unknown stop state preserves protection. Reconcile actual execution before redispatch.
 
 ### Light delivery
 
@@ -410,6 +408,65 @@ The design-change rows show `prototype_policy: required` after the user selects 
 A scope-bound `waived_by_user` choice retains the actual Patch/Page/Flow classification and Full QA. Every route first resolves any material solution decision on which its design or implementation depends.
 
 ### Requirements Discovery and Skill Routing
+
+### Material solution choices
+
+Use `solution_decisions` only for material decisions that the task depends on. Each entry
+has an id and the exact content presented to the user. The existing confirmation contract
+binds `solution_approved:<id>@<sha256>` to the current request, decision ID and text.
+In a C+ proposal present these choices with the solution, and retain the matching native
+approval for that revision. Changing the content invalidates the old approval. Ordinary
+implementation details do not add gates. Do not turn read-only consultation into write authority.
+
+### Execution defaults and current authority
+
+A fresh handoff uses `schema_version: 2`, `workflow_level: Light | Full`, module, role and
+agent_alias. Use `instance_policy: fresh` and `context_policy: handoff_only` by default.
+Keep agent_retired history for provenance only. Serial Writer reuse requires the current
+session's matching approved revision, sources, workspace and a new marker.
+Keep task-specific required_skills and audit_surfaces distinct from the role's default Skills.
+The PM maps owned_paths to session paths, semantic_locks to locks and depends_on to dependencies.
+Never submit a legacy task graph or a packed execution identity as a session proposal.
+
+Every implementation task pack also declares the controlled-document decision:
+
+```yaml
+controlled_document_access:
+  adapter: project.yaml
+  documents:
+    - path: <configured docs.* path>
+      mode: targeted | full | skip
+      reason: <task-specific justification>
+      sections_or_queries: []
+      content_fingerprint: <64-lowercase-hex-sha256>
+      applies_to: []
+      rule_ids: []
+```
+
+`project.yaml` is the fixed workflow-adapter read for paths, limits, and routing configuration.
+Its `docs.*` paths are discoverable authorities, not a static preload list. The PM resolves
+`docs.project` only when the task needs to locate or verify current
+feature truth, then follows only task-relevant feature or other controlled-document links.
+`targeted` is the default and
+requires heading or keyword selection before detailed-body reading. `full` requires an explicit
+whole-document justification. `skip` means the body must not be opened. Shared architecture details
+and recovery plans are read only when relevant.
+Every Writer independently reads applicable built-in engineering/UI sources and project-specific standards, following project-index links only when the index exists. non_ui uses engineering, production_ui uses both domains, and xy-uiux + design_ui uses design. Every selected source binds current SHA, applicable IDs, and owned paths; return missing/stale/insufficient coverage to the PM. index_path/root retain configured values; index_fingerprint is null only with no project rule leaves and a physically absent index, while an existing index binds actual SHA. Do not create an empty index or GENERAL. Write only the three canonical plugin-relative built-in paths in new records. Their source does not expand project write boundaries. init/document validation checks actual existence; JSON-only graph validation checks structure alone.
+
+The PM decides whether `docs.project` (`PROJECT.md`) is needed. Read design standards only for UI work
+and shared architecture details or plans only for a relevant missing fact.
+Each production-code Writer's baseline is built-in xy-code-standards/references/rules.md.
+xy-uiux + design_ui selects only applicable design sources. Bind the real SHA when the project index exists.
+With no project leaves and a missing index, create no empty index. Every Writer includes
+`standards-conformance`. A decision of `skip` means do not open the body.
+In C+ pass selected read-only files through inputs and retain the access decision in the approved handoff.
+
+For existing schema 2 graph handoffs, use `lib/task_graph_cli.py validate`,
+`lib/task_graph_cli.py ready` and `lib/task_graph_cli.py qa-ready` on the same graph before
+the corresponding decisions. For C+ use session-propose and session-view for live readiness,
+then session-start and session-bind. A historical graph never authorizes a session.
+
+
 
 - The pack owns planning, task decomposition, parallel scheduling, implementation routing, QA,
   and closeout. External workflow Skills never replace or wrap this control plane.
@@ -508,7 +565,7 @@ business_confirmation_policy:
 ```
 
 - **Requirements confirmation** (`requirements_approved`) establishes what to deliver, affected scope, key constraints and acceptance criteria. Reuse explicit user authorization for the current scope of the same request. For Full, check planning facts, review the draft and freeze the approved original as required. For a design change, explain the prototype recommendation and record the user's `required` or `waived_by_user` choice. If undecided, ask only that question.
-- **Solution confirmation** (`solution_approved`) resolves business rules, interactions, exceptions and technical tradeoffs that affect the outcome and cannot be determined from existing requirements, standards or design authority. The PM proposes and presents a consolidated solution to the user, explaining the choice, recommendation and consequences. For a simple issue the PM recommends directly. For an authorized Full implementation requiring specialist facts, use [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation) to obtain facts and options from the relevant roles, for example backend data compatibility or design interaction states. The PM integrates the findings and recommends. The user decides directly or explicitly accepts a recommendation in the brief. Consultation grants no prototype or production writes and independent QA remains at its original stage. Following an established rule, confirmed solution or safely delegated implementation detail adds no confirmation. Discussion and read-only evidence collection may continue while a material decision is pending. Prototype and production tasks depending on it must wait. Bind each decision to the current request, item and content in the existing `approved_gates`. See [AGENT_SCHEMA](AGENT_SCHEMA.md#scheduling-fields-machine-readable-task-pack-contract) for task fields and gate values.
+- **Solution confirmation** (`solution_approved`) resolves business rules, interactions, exceptions and technical tradeoffs that affect the outcome and cannot be determined from existing requirements, standards or design authority. The PM proposes and presents a consolidated solution to the user, explaining the choice, recommendation and consequences. For a simple issue the PM recommends directly. For an authorized Full implementation requiring specialist facts, use [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) to obtain facts and options from the relevant roles, for example backend data compatibility or design interaction states. The PM integrates the findings and recommends. The user decides directly or explicitly accepts a recommendation in the brief. Consultation grants no prototype or production writes and independent QA remains at its original stage. Following an established rule, confirmed solution or safely delegated implementation detail adds no confirmation. Discussion and read-only evidence collection may continue while a material decision is pending. Prototype and production tasks depending on it must wait. Bind each decision to the current request, item and content in the existing `approved_gates`. See [AGENT_SCHEMA](AGENT_SCHEMA.md#scheduling-fields) for task fields and gate values.
 - **Prototype confirmation** (`visual_approved`) applies to designs for which the user chose a prototype. The PM first completes `prototype_verified` and `visual_review_ready` under the existing procedure, then asks the user to confirm the concrete page, interaction scope and verified page dependency fingerprint. Release corresponding production tasks only if the user already commissioned the production work depending on that page. For a prototype-only commission deliver once the current page is accepted.
 - Full new UI proceeds in order through requirements scope, applicable solution decisions and the selected prototype. When the user explicitly approves both scope and concrete solutions in one brief, record both together and identify each ambiguous or outstanding item. Agreeing to make a prototype selects only the delivery branch. Requirements approval, having read the discussion, consent to direct development or a visual waiver cannot decide an open solution on the user's behalf. Separately check existing-prototype corrections, non-UI and direct development for material outstanding decisions. Omit visual page confirmation for no design change or an explicit choice of direct development.
 - Reuse explicit authorization for the same request, scope and content. If the user explicitly withdraws an unexecuted decision, affected tasks await renewed explicit approval even if the text is unchanged. A material requirements change reopens only affected scope. A solution content change updates only that decision and its dependent tasks. A page fingerprint change follows existing page revalidation rules. Preserve unrelated decisions and valid evidence, revising the original requirements or solution topic in place. Generic consent, another request's evidence or a gate for older content cannot bind a new decision.
@@ -918,449 +975,11 @@ appears a second time; extraction is mandatory on the third occurrence or QA fai
 
 ## 7. Concurrency and Ownership
 
-<a id="continuous-pm-intake"></a>
-
-### Continuous PM intake and task relationships
-
-The main-session PM keeps accepting natural-language requirements while A runs. Users may discuss B or C
-without supplying task IDs, Agent assignments or a dependency graph. The PM maintains the current context,
-clarifies only material unresolved decisions, and may briefly explain what can start or must wait when
-it matters to the current discussion. Do not finish the parent merely to wait if that client's actual
-parent-final lifecycle would prevent required coordination; use its available native notification/wait path.
-Never promise background survival, message delivery or wakeup without target-session evidence.
-
-Before routing a new requirement or added scope, compare the actual goal, scope, role, owned paths,
-semantic locks and available results with current explicit records. Route in-flight audit additions under
-[standalone read-only audit](#standalone-read-only-audit) as soon as the host delivers the user message.
-Choose the applicable relationship:
-
-- Independent work gets its own Light pack or Full request graph, authorization, execution-resource
-  authority, verification and applicable request QA; when ready and resources permit, use managed
-  dispatch. Current source-pack/plugin resources follow the verified installation authority without
-  fabricating or importing a central binding.
-- Reuse a delivered result only after checking its actual inputs, acceptance and provenance still fit;
-  do not treat reuse of an artifact as reuse of its worker identity or old approval for a new request.
-- Same-task continuous work may append to its original instance only within its role and authorized
-  ownership. First revise the complete agreement/plan and affected complete Task Packs, obtain any necessary
-  approval, deliver the revision and confirm the worker received it before accepting new-scope results.
-  An old completion report cannot satisfy the revised scope. A progress-only inquiry changes no scope.
-- For extra files within the same Full responsibility, the original PM can [extend a registered Writer's scope](../platforms/shared/skills/xy-workflow/references/runtime-records.md#preflight-a-replan-patch) before delivery of the revised pack.
-  Split new responsibilities or role changes into independent tasks with their own contracts. Use semantic
-  dependencies for actual prerequisite work; use resource waiting for capacity/path/lock contention.
-- On an omitted task split, sequencing that contradicts the actual build entry point, or a blocker returned by independent QA, the PM [repairs task decomposition and dependencies](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#修正任务拆分与依赖) in the same original record. Resume dispatch through existing readiness checks and preserve unaffected deliveries and evidence.
-  Waiting for capacity never becomes a fabricated `depends_on`/`blocks` edge. Paused or cancelled work
-  does not resume automatically because resources become available.
-
-During continuous intake the PM uses the current project's task pool for the current main session. Keep ideas under discussion in the conversation. After the user commissions execution and applicable authorization is obtained, the PM registers and claims tasks from the original Light pack or Full graph through the current pool, then binds the actual host-returned ID with that same claim receipt. Standalone prototype-only design uses a Light single pack with explicit prototype_only scope. Each designer has a separate original record and host identity. Give each commission a short name the user recognizes. The user can say “撤回价格统计” or “登录那项改一下”. When two tasks match, list the candidates for the user to select. To resume the same PM, locate the original via registration, then read the current version, actual Agent and work occupancy. Tasks from other sessions require an explicit handoff.
-
-The task pool retains registered locators, bindings and admission evidence. Original task records retain
-task state, approvals, revisions and stop evidence. The PM distinguishes three situations using current evidence:
-
-- When the user withdraws pending work, stop dispatching that task and continue eligible independent tasks.
-- For running work, record the withdrawal intent first and notify the original instance through the host. Report “已停止” only after receiving matching stop evidence. Explain resulting file changes and outstanding results to the user. Retain the original task's occupancy while waiting. Reverting existing changes requires a separate basis.
-- To change the agreement for running work, confirm the affected scope and necessary approvals before delivering new requirements to the original instance. Later results must correspond to that revision. Late older results retain their original attribution. Treat subsequent changes to accepted work as new tasks.
-
-For overlapping requests, the pool resolves the registered graph or Light-pack paths, current byte
-hashes and execution roots for the existing admission helper. Each dispatch uses actual native capacity and any
-project limits explicitly set by the user. An explicit schema 1 manifest remains available for
-standalone callers. Pool recovery is scoped to the identified PM and project. When a registered record
-is missing or its identity is inconsistent, report which record needs attention before making a claim.
-
-Immediately before native creation, `claim` revalidates each current record's approvals, dependencies,
-physical execution roots, path/semantic resources and shared capacity under a short cooperative scratch
-lock, then CAS-publishes RUNNING in the selected original record. An unbound claim reserves occupancy,
-not evidence that a native worker started. Bind `agent_ref` only after confirmed creation. Release an
-unchanged unbound claim only for `definitely_not_created`; `unknown` retains it while PM checks the
-original creation result. Never automatically retry an uncertain creation or infer native idempotence.
-
-On Codex, distinguish unsettled ownership (`active`) from execution occupancy (`execution_active`).
-The original Codex PM retains full `list_agents` evidence for undelivered withdrawal. On
-`recover` or admission through `prepare-agent` or `claim`, Harness automatically returns the
-execution slot only after verifying that turn, binding and accepted current Writer delivery.
-Views remain read-only. For an explicit release of a verified turn use
-[`release-execution`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#codex-writer-execution).
-A verified release can return both capacity and write leases while preserving `RUNNING`, the
-binding and all delivery checks. Check `file_protection` independently. The PM may accept valid
-existing evidence. Recheck changed inputs before further work. `resume-execution` must reclaim
-capacity and write leases atomically using the current receipt and resource checks. Never wake
-the Writer after a conflict. Keep unknown turns reserved.
-
-Each request retains its own approvals, complete pack, execution-resource authority and QA. The current
-helper accepts only the current verified plugin/source pack and rejects every old `runtime_binding`,
-central project marker or bridge context; it never invokes an older core or falls back to latest. Existing
-same-request `ready`, `capacity` and request-scoped `qa-ready` keep their responsibilities. Recompute only
-after relevant inputs change, without repeatedly reading all records/standards or probing every turn.
-See [shared dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#continuous-intake-dispatch)
-for the manifest and commands. Continuous intake requires no MCP connection, HTTP service or model
-configuration before normal workflow entry.
-
-Same-instance continuation uses the current action intent and actual exposed capabilities. `observe`
-with a running worker recommends `wait`. `progress`/`append` may recommend `message` to the same ID only
-when a verified non-interrupting message tool is available; otherwise wait for its report/completion.
-For idle workers, check admission before using an available native followup tool. Never substitute interrupt/stop for steer,
-restart A, duplicate its dispatch, inspect histories for progress, or silently make independent B part of A.
-Cancelled, missing, unknown, retired, cross-host, unbound or inactive instances block automatic reuse.
-Also stop automatically continuing the original ID when the current native invocation confirms context exhaustion. QA preserves the current build evidence and waits for a valid bound receipt. See [runtime records](../platforms/shared/skills/xy-workflow/references/runtime-records.md#reviewer-context-exhaustion) for observation sources, terminal events and recovery boundaries for both entries.
-The explicit `agent_continuation_cli.py` query is read-only advice, not execution/approval; the
-`task_graph_cli.py continuation` keeps its original observation-only wait/followup behavior.
-
-Official documentation, generated configuration, version observations and target-session execution are
-separate evidence levels. Diagnose actual delivery of new input, native wait wakeup, A's uninterrupted
-execution, same-ID followup and parent-final/cancellation lifecycle separately. Leave absent evidence
-`runtime_unverified`. Current-host adapters describe only native differences; this section owns the
-cross-platform semantics, and existing Light/Full, approvals, role ownership, pin and QA contracts remain.
-
-### Result-task settlement
-
-`read_only` and `evidence` tasks finish as `RESULT_VERIFIED` only after PM accepts their actual latest-scope
-results and verification evidence. This means successful delivery of an audit or evidence result, including
-findings of defects; it does not mean product correctness, a build or implementation QA PASS. Writers cannot
-use this state. Their existing `BUILD_VERIFIED` and request-QA gates remain; explicit QA still requires the
-validated current handoff before `QA_PASSED`. A standalone audit gets no implementation/QA loop.
-Current read_only/evidence records reject Writer success values BUILD_VERIFIED, QA_SCOPE_READY and QA.
-This closes result identity and evidence acceptance; it changes no requirements/visual confirmation,
-Writer build or unique-QA stage. Old source records remain ordinary read-only historical material;
-do not migrate them, rewrite them or invent evidence to make them current result tasks.
-
-Use [`pool settle-result --request-id REQUEST --task-id TASK`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#result-task-settlement).
-The original PM checks the preview and supplies the returned confirmation only after accepting the result.
-Harness locates the registered original, assembles one exclusive `settle` operation and publishes through
-the existing record `update`. Bind the original native ID, accepted complete Task Pack's original-byte SHA, actual native
-completion observation/source, current revised-scope result and declared verification evidence. PM checks
-the real completion and latest revision acknowledgement in the authorized host; a supplied `completed` word,
-JSON shape or SHA is not a host probe. Preserve any accepted-pack bytes and full logs needed for review using
-existing task artifacts, not a mandatory new report. Running, unknown, unbound, wrong-ID, stale-scope,
-changed/missing-evidence or rejected verification keeps the original task active. Do not hand-edit a result
-state, use retirement as completion, or turn old failed native fixtures green.
-For registered Codex and Claude Code work, recover through `resume-view` under the original PM and
-physical project. Follow the current phase, missing evidence and `next_action`. Use only relevant
-reference sections for exceptions or maintenance. Ordinary recovery, delivery and settlement require
-no helper source inspection, private storage search or hand-built internal JSON. An unissued preparation
-may be cancelled by its original PM. An issued or uncertain launch retains occupancy until verified.
-A new PM discovers other pending registrations using `read inspect-recovery --discover`.
-For same-host project continuation, 全部释放, 全部释放并继续, 全部清理, 安全释放并续办 or 强制解绑, use
-[project recovery](../platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)
-as the current Codex or Claude Code PM. Automatic release needs positive evidence. Exception
-recovery uses one fresh native user decision for the verified scope. Keep snapshot digests internal.
-Explicit detachment revokes management and returns scheduling capacity. Unresolved writes retain file and semantic protection. Recheck the existing revocation without requesting approval again. Never copy
-authority, infer acceptance or bypass independent review.
-
-On Codex and Claude Code [prepare each managed Agent](../platforms/shared/skills/xy-workflow/references/dispatch.md#prepare-a-codex-or-claude-agent)
-with `prepare-agent` using the actual role, source, host availability and authorized target.
-On first dispatch keep Codex's exact two-line startup acknowledgement and Claude's `READY` tool-free.
-For Codex and Claude Code, first delivery requires a successful `host-event creation` submission
-and the current claim's bound native ID. A binding lookup alone cannot start work. Continue on
-that same instance using [the current delivery](../platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack).
-On Codex, both named and default roles run the returned `delivery_command` unchanged. Harness
-selects Python, verifies the original package and bound thread, and records acceptance atomically.
-The pool's `read` status confirms acceptance even if the response is lost. For an abandoned first
-delivery still marked `issued`, only the original PM can review and confirm `settle-undelivered`
-after verifying the bound child's terminal evidence and actual effects. A preview retains occupancy.
-On Claude Code, supply the fresh
-`delivery_credential` to `task-read` on private stdin.
-For lost output after a confirmed `read`, use only the original binding's `lost_output_action`.
-The same instance must recover the same accepted revision with `status=verified` and `recovered=true`.
-Retry first acceptance only when the original PM confirms `issued`.
-The pool checks the original claim, source, task version, authorization and native identity and retains
-the exact accepted pack bytes and SHA. Never relay a temporary pack location or manually copy its digest.
-For [registered verification](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner)
-and formal QA composition, Codex reuses that accepted delivery on the same thread without stdin.
-Claude Code continues to require private stdin. Revisions require the current delivery and acknowledgment.
-Preserve the actual evidence, explicit PM acceptance, original CAS and separate Writer and QA gates.
-Where another host delivers the first pack before binding, it may omit `agent_ref`. Binding the real ID afterward does
-not require resending a pack solely to add the ID. Settlement and completion still name the exact current
-immutable native identity, and an ID present in the accepted pack must match it. Separate the accepted
-implementation contract from runtime/closeout metadata: `state`, `agent_ref`, `agent_retired`,
-`handoff_assessment` and `acceptance_evidence` may change legitimately without invalidating unchanged
-accepted scope. Task/request/role identity, ownership, inputs/outputs, validation, standards, approvals and
-independent original-byte evidence remain strict; these metadata fields cannot authorize scope changes.
-
-The accepted Task Pack snapshot and every completion/result/verification evidence source must be physically
-independent of the authoritative record being overwritten. The locked publication boundary checks new
-settlement references against the actual target physical identity; equal bytes in
-an independent file are allowed. Do not use the mutable Light record itself as its accepted snapshot.
-
-After all checks, the original CAS publishes `RESULT_VERIFIED`, evidence references and optional logical
-retirement together, releasing only record execution occupancy/owned locks. Native closure and actual host
-open-thread capacity remain separately observed; no capacity release is inferred from retirement or state.
-Subsequent dependencies can use the verified result, but it adds no Writer or request QA PASS.
-Only current plugin/source-pack execution can settle; an accepted pack or record with runtime_binding
-rejects before legacy resource loading. Do not mutate old cores or synthesize bindings/evidence.
-
-For multiple substantive independent features, assess `parallel_worktrees.mode: auto` and prefer
-real isolated worktrees when Git and the host can bind each writer to its own root. `off`, Light without a justified isolation need,
-read-only work, shared semantic dependencies or unavailable isolation preserve safe existing routing.
-Read the complete conditional procedure in
-`xy-workflow/references/worktree-delivery.md` before isolated dispatch or delivery. This is a pack-owned
-Git execution strategy, not activation of Superpowers. Preserve all ownership and standards rules below.
-
-The adapter's `parallel_worktrees.merge` defaults to `confirm`: after all request tasks and required
-dependencies complete, integrated QA and final candidate validation pass, ask once about that exact
-candidate and resolved main branch. Explicit `auto` configuration skips that question, not the checks.
-The portable `worktree_cli.py` provides actual root creation/identity checks, fixed diff export and
-guarded fast-forward local delivery. It never pushes, switches the target branch, force-updates,
-resolves conflicts or discards dirty work. Target movement invalidates the candidate's delivery binding.
-
-Use the host's observed available slots (`--host-available-subagents`) for admission. Supply
-`--configured-subagents` or `--configured-writers` only for a user-specified project ceiling
-(`max_concurrent_subagents` or `max_parallel_writers` respectively). Do not infer ceilings
-from historical template defaults or task counts. Recheck current host availability before dispatch.
-
-```yaml
-orchestration:
-  max_writers_per_path: 1
-  max_depth: 1
-```
-
-- The PM does not count toward the subagent thread limit.
-- Only one writer may modify the same file or owned path at a time.
-- Before starting two or more writers, check for path and semantic conflicts.
-- Read-heavy tasks may run in parallel. Write-heavy tasks may run in parallel only when ownership is independent.
-- `max_depth` must remain `1`; task packs and role rules enforce no nested delegation.
-- An outstanding material solution decision blocks affected prototype and production tasks; unrelated work may proceed under its existing authority.
-- A pending `visual_approved` gate blocks only production UI paths that depend on that final visual
-  solution. Read-only diagnostics may proceed. Non-UI writes may run in parallel only when requirements
-  are clear, owned paths are precise, path and semantic conflict checks pass, and they do not depend on
-  the pending UI decision. Shared paths or semantic dependencies must wait.
-
-### Dynamic Task-Graph Scheduling
-
-This section is mandatory for Full; Light does not create a graph merely to dispatch or close.
-A Light single-task pack retains its own state and ownership through the existing record tools.
-This workflow uses a task dependency graph (DAG), not a global implementation wave, and does not
-require implementation to start only after all design work finishes. The PM recomputes the ready
-queue after every decomposition or task completion and, within actual capacity, explicit project limits and path
-ownership boundaries, dispatches **all currently READY independent tasks**. After each task completes,
-the PM re-evaluates downstream readiness; newly satisfied downstream tasks enter READY immediately
-and may be dispatched in parallel.
-
-In contract terms, the PM dispatches all currently ready independent tasks and re-evaluates
-downstream readiness after each completion. UI gates only block tasks that declare a dependency.
-Failures block only downstream dependents; unrelated branches continue. Request QA covers the
-current request dependency closure, not all project work.
-
-Workers stay quiet by default and use the authorized parent channel for real blockers, decisions
-or material discoveries that need timely action, verified final results and answers to direct
-inquiries. PM verifies and processes each result as it arrives and advances eligible work without
-waiting for sibling results or a user-facing update. For user communication, evidence verification
-and authorized host capabilities, read
-[progress and worker reports](../platforms/shared/skills/xy-workflow/references/implementation-and-qa.md#progress-and-worker-reports).
-
-The PM materializes the approved `xy-plan` graph as a runtime JSON snapshot and uses the deterministic
-CLI rather than re-interpreting graph prose differently on each host:
-
-```text
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py validate --input <runtime-task-graph.json>
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py ready --input <runtime-task-graph.json>
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py qa-ready --input <runtime-task-graph.json>
-```
-
-Successful validation is mandatory before the first dispatch and after graph structure changes;
-reuse a successful `update` result for unchanged bytes instead of adding another `validate`. `ready` is
-recomputed after every state, gate, capacity, path-lock, or semantic-lock change. `qa-ready` is the
-request-scoped QA gate. The runtime snapshot is transient execution state, not a new controlled
-document, plan Markdown, or approval artifact.
-
-Routine snapshot maintenance uses the existing CLI's explicit `update`, `task` and `fingerprints`
-operations; see `xy-workflow/references/runtime-records.md` when needed. Reuse valid inputs and
-receipts instead of generating a temporary program per metadata change. Updates retain all existing
-validation/ownership rules and never infer approvals, compilation, runnable delivery or QA PASS.
-An update's successful validation can be reused for unchanged bytes before the applicable READY
-query; this does not add a workflow stage or change the QA scheduling point.
-`qa-ready` does not replace READY recomputation: the request QA barrier can pass while other tasks
-become runnable. Perform both distinct queries when their responsibilities are needed; reuse an
-unchanged query result rather than suppressing required parallel dispatch.
-
-Every snapshot containing a `surface_kind: production_ui` or `design_ui` task also carries the
-adapter-derived graph-level UI boundary. The PM resolves the prototype path from `project.yaml` and
-derives the design-standard boundary from `standards_contract.root/DESIGN_*.md`;
-the CLI rejects production writes that overlap either boundary and rejects design writes outside
-their declared boundary rather than trusting a prose-only promise:
-
-```yaml
-ui_contract:
-  prototype_paths:
-    - <resolved docs.standards_root>/prototype
-```
-
-Across the entire graph, any Writer whose ownership overlaps either typed design boundary must be
-the `xy-uiux` task with `surface_kind: design_ui`; changing the role label, omitting the role, using
-a broad ancestor path, or hiding that Writer behind a transitive dependency never bypasses this rule.
-
-Every Full graph task provides these scheduling fields. Every schema 2 task, including a Light single-task
-pack, first carries `workflow_level: Light | Full`, normalized project-relative `module` (`.` for root),
-canonical `role`, stable `agent_alias`, `instance_policy: fresh`, and `context_policy: handoff_only`:
-
-- `id` / `request_id`: stable task and request identifiers.
-- `task_type`: `writer`, `evidence`, `read_only`, or `qa`. Only writers participate in the
-  request's `BUILD_VERIFIED` QA barrier.
-- `surface_kind`: required for tasks with a `role`; exactly `production_ui`, `design_ui`, or
-  `non_ui`. `production_ui` requires `ui_change` plus `ui` and `accessibility` audit surfaces;
-  `design_ui` belongs to `xy-uiux`; `non_ui` cannot carry a UI route.
-- `depends_on`: semantic prerequisite task IDs. A task becomes ready only after these prerequisites
-  reach a usable verified state. Unrelated tasks must not be added as implicit dependencies.
-- `gates`: required business confirmations or external safety conditions. The reserved external
-  safety value is `platform_security_prompt`; arbitrary prefixes do not create a safety exemption. Applicable business values are `requirements_approved`, `solution_approved:<id>@<sha256>`, and `visual_approved:<page-id>@<dependency-fingerprint>`; every gate is a string. Declare the exact material items in each dependent task’s `solution_decisions` as defined by AGENT_SCHEMA. A task-scoped exceptional value must
-  reference that task pack's complete `additional_business_confirmation` record. Locked API contracts, baselines, IA,
-  prototypes, plans, and documents belong in `depends_on` or evidence states, not user confirmations.
-  A gate blocks only tasks that declare it.
-- `blocks`: exact reverse edges for `depends_on`. Every edge must be bidirectionally consistent;
-  the validator rejects missing or invented reverse edges.
-- `owned_paths`: normalized project-relative paths. Absolute paths, traversal, and unordered
-  ancestor/descendant overlap are rejected. Ordered tasks may hand the same path off serially.
-- `semantic_locks`: non-file contracts—such as a shared API schema or migration boundary—that cannot
-  be changed concurrently even when file paths differ.
-- `execution_workspace`: present only for isolated writers; exact canonical `root`, full
-  `base_revision` and PM checkpoint `head_revision` (null while pending). The graph's
-  `worktree_integrations` maps each isolated request to its separate root, resolved target branch/base,
-  candidate head and revision-bound verification. No independent ledger or user-visible JSON is added.
-- `agent_ref`: actual native reference after dispatch, `{host: codex|claude|antigravity, agent_id: <actual-ID>}`. Record it through existing `update` after the task enters execution; once bound, it cannot be changed/cleared. Different tasks cannot share identities, and historical references do not authorize new tasks. `agent_retired: true` is irreversible and does not release active locks.
-- `state`: the scheduler reads `DECLARED`, `BLOCKED`, `READY`, `RUNNING`, `BUILD_VERIFIED`,
-  `QA_SCOPE_READY`, `QA`, `QA_PASSED`, `RESULT_VERIFIED`, `FAILED`, `STOP_REQUESTED` and
-  `WITHDRAWN` from the authoritative task.
-- `foundation_task_id`: optional immutable reference only on a Full QA node, identifying this request's
-  Full `production_ui` Foundation writer. The two fixed checkpoints and protected receipts follow section 6;
-  initialization accepts the reference but never imports receipts or completed states.
-- `qa_scope`: required for tasks with a `role` and exactly `request`, meaning the current request's
-  dependency closure rather than the entire project.
-
-`READY`, `RUNNING`, `BUILD_VERIFIED`, and `QA` are scheduler runtime facts carried by the runtime
-snapshot, not independently maintained PM checklists.
-`READY` is derived queue membership: every semantic dependency and applicable gate is satisfied and
-the task awaits or accepts dispatch. A task with an unmet dependency, failed upstream dependency, or
-pending gate stays out of `READY`; this evidence does not add a second task-state domain. If no
-thread, writer quota, or path lock is currently available, record `capacity_delay`.
-This is a capacity delay, not a semantic block, and it does not change the dependency graph.
-`depends_on` and `gates` express semantic dependencies; a capacity wait must not masquerade as one.
-`RUNNING` means allocated execution; an unbound claim does not prove native creation.
-`STOP_REQUESTED` retains the task's execution occupancy pending a matching host outcome.
-`WITHDRAWN` removes the task from dispatch and leaves its existing work available for inspection.
-`BUILD_VERIFIED` requires original Writer evidence for the actual delivered paths. Register
-implementation files under `owned_paths`. A `.patch` alone cannot cover those files, and structural
-checks alone cannot prove a successful build and run. On Codex and Claude Code the original PM
-uses `resume-view` and `qa_checkpoints` to locate outstanding Full handoffs. Neither a PM test nor
-a recovery observation establishes independent acceptance. `QA` means the Reviewer is checking the
-current checkpoint. When a semantic dependency is unsatisfied, a gate is unapproved, or an upstream
-task fails, the task remains blocked. An upstream failure blocks only its downstream dependents;
-independent branches continue running.
-
-Full `task_type: qa` records `QA_PASSED` only through exclusive `accept_request` with the current
-Writer scope and original PASS evidence. For ordinary non-isolated Full, PM freezes the complete
-actual repository diff before exporting the review pack and the handoff binds that scope. Worktree
-review uses the actual complete integration diff. Rework reopens affected acceptance and preserves the original
-Reviewer. Resume that node as `QA`/`RUNNING` for re-review and record `FAILED` for failure.
-Historical unbound PASS is kept for reference. Dependency scheduling and worktree delivery require
-current authoritative acceptance, with separate Writer verification.
-
-Use `xy-workflow/references/runtime-records.md` on demand for intent/capability-aware same-Agent continuation,
-native usage and provenance diagnostics under `continuous-pm-intake`; use `xy-qa-review/references/inputs.md`
-and the current host pm-integration for structured QA schema/extract. An ID proves neither liveness, role,
-approval nor completion. Diagnostics distinguish documented/source_observed/runtime_unverified; do not sum
-native cumulative usage per record, replace unknown with zero, or calculate cost/savings rates. Human diff/Artifact review is
-not independent AI QA. This adds no gates to ordinary read-only/Light work or automatic native/boost/teamwork.
-
-Admission uses observed host availability after reserving unbound claims and pending resumes.
-User-specified project ceilings further restrict total subagents or Writers respectively. The PM supplies
-fresh host availability without subtracting those reservations twice.
-
-Every implementer in this Full loop must complete `$xy-build-verify` before delivery.
-The PM, implementers, and QA share scope and stop rules from installed `xy-build-verify/references/verification-scope.md`: choose minimum sufficient verification, justify full/repeated runs with actual evidence, and reuse valid results. Fill gaps by actual test nodes/subscenarios; negative controls or repaired failing branches do not automatically invalidate other valid coverage. Check minimum entries for mixed commands, concrete indivisibility reasons, and expected-red boundaries under that policy without adding a fixed test checklist. Use the original Task Pack's Validation, input/output contracts, and acceptance_evidence to explain three judgments: the real coverage gap filled by a new test; added coverage, concrete risk, or invalidated evidence addressed by another execution; and new localization, a testable hypothesis, or effective repair progress plus expected evidence for continued failing rework. Without progress, stop the current repeated failing path early and return it to the PM; this is not a pass and does not reset or stack existing limits. Where repository dependencies can be enumerated, the PM may include exact file inputs in the existing verification command object and compare them with the original run. Distinguish checks mandatory on every revision from acceptance coverage that can reuse a valid run. Detailed applicability remains in that policy. Production delivery retains real successful affected-target build/compile and minimum runnable evidence. After mandatory checks pass, proceed to existing QA/closeout below rather than starting another test round at each role handoff or commit.
-The PM checks `qa-ready` for the current checkpoint. Only `task_type: writer` participates in
-the Writer barrier. Section 6 retains the fixed Foundation checkpoint. For ordinary Full in one
-tree on Codex and Claude Code, prioritize [batch review](../platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
-on `provide_exact_batch_scope`. Group by independently testable behavior and dependencies, never
-mechanically by file. Dispatch all eligible disjoint groups within capacity before waiting for results.
-Serialize updates to the same original and refresh its SHA and current blockers between assignments.
-Freeze the exact changes for the selected Writers and all their
-Writer prerequisites. Dispatch an independent `xy-qa` for the returned `qa.target` on first assignment.
-Keep the same task and native ID for rework of that batch.
-Keep unrelated development, approved additions and bounded rework moving while review runs.
-
-Use the same original for independent additions. Preserve applicable requirements, solution and
-page confirmations. Resolve changed decisions before dependent work. Preserve the active review
-scope and recheck affected results when evidence, authority or dependencies change. A PASS for
-a subset, including a full scope overtaken by an addition, covers only that checkpoint. Dispatch or resume
-the single request Reviewer for final integration after every Writer in the current request closure
-reaches `BUILD_VERIFIED` and every batch has a current PASS. Require a current `request_receipt` before closeout, even if every
-group passed separately.
-QA reviews only the **current request dependency closure**, not all project work.
-For worktree requests, `qa-ready` additionally requires successful evidence on the composed candidate.
-Final local delivery separately checks all non-QA work in this request closure is complete and each
-writer's current checkpoint is incorporated; unrelated project tasks are not a global merge barrier.
-Unrelated branches and tasks do not block this QA and may continue while request QA is pending or
-running. If QA fails, the PM dispatches bounded rework only for affected tasks and their downstream
-dependents, then reruns unified QA for this request scope. Unrelated branches must not be pulled into
-rework. Failures block only downstream dependents; independent branches continue running.
+Track requests separately in the current PM session. Use [session handoff](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) for live capacity, isolated workspaces, named roles and serial Writer reuse. Keep shared writes exclusive, including generated files, integration and PM document updates. A discussion, a full host or a blocked dependency grants no write authority. Recheck affected approvals and dependents when the user changes scope. Wait for confirmed stop before releasing protection.
 
 ## 8. Task Packs
 
-Schema 2 graphs and task packs both declare `schema_version: 2`, rejecting old formats directly. Dispatched single-task packs use this common envelope:
-
-```yaml
-schema_version: 2
-task:
-  id: <current-task-id>
-  request_id: <current-request-id>
-  workflow_level: Light | Full
-  module: . | <normalized-project-relative-module-root>
-  role: <canonical-xy-role>
-  agent_alias: <module-role[-responsibility] for a new task>
-  instance_policy: fresh
-  context_policy: handoff_only
-  state: DECLARED
-standards_contract: <only-current-applicable-authority>
-```
-
-Optional `handoff_assessment` is `{independent_qa: required|not_required, documentation: required|not_required, reason: <nonempty actual evidence>}`; not every Light task needs a record, and Full cannot set independent_qa to not_required.
-
-Include only other approval/UI evidence actually needed by the current task. Full uses `task_graph_cli.py task` to export the selected task and necessary authority, never sibling tasks or complete PM history. Light directly uses the same-shaped single-task pack, retaining task `state` without requiring `tasks`, a DAG, Full planning fields, or inapplicable approval/UI fields; existing `task`, `update`, and `continuation` handle this pack. Optional handoff assessment records only actual judgments and is not a new mandatory ledger.
-
-Every implementation task pack includes at least:
-
-- the goal and non-goals;
-- the approved constraints and acceptance evidence;
-- exact owned paths;
-- input contracts, dependencies, and, for required-prototype UI tasks, approved concrete pages with
-  verified fingerprints; a waived UI task instead carries its scope-bound user record;
-- a task-scoped `controlled_document_access` plan;
-- exact verification commands;
-- actual dependencies and conflict conclusions; Full includes graph scheduling fields;
-- the delivery-report format and the location of complete evidence.
-
-When handing off project commands, necessary prerequisites, and environment limits as reusable experience, retain only verified, still-applicable facts relevant to the current task and their provenance. Reuse valid evidence and diagnostic progress under the original contract; do not copy complete conversations or replace current acceptance with historical success. Select new verification commands from repository facts and actual gaps rather than presenting them as already-executed experience.
-
-When actually adding a temporary directory, environment, database, container, or process artifact, use existing `input_contracts` to describe existing resources and reuse entry points, `output_contracts` for the new resource's purpose, location, owner, and retention/reclamation conditions, and `acceptance_evidence` for actual results and necessary complete-evidence locations. Resource reuse and attribution follow built-in `eng-common-030`; do not create a resource ledger or default report. Light without new resources does not create scratch, a Full graph, or empty records for this rule; Full's existing planning and exactly-one-QA requirements remain.
-
-For Full work, these packs originate from the approved and frozen `xy-plan` draft. The PM may correct
-the draft before approval, but must not silently change the approved requirement fingerprint,
-acceptance boundary, or graph afterward. On a material change, revisit affected coverage, draft and projection, and reopen only the affected requirements, solution decisions or pages.
-
-Every implementation task pack still carries the approved goal, non-goals, constraints, acceptance
-evidence, and applicable UI evidence even when no controlled document changes. Design-change tasks
-carry approved concrete prototype pages; `UI-Conformance` tasks carry their frozen
-`design_authority_refs`. The PM records the projection decision during Full planning; Light assesses actual needs at handoff without mandating the Full record below in advance:
-
-```yaml
-controlled_document_access:
-  adapter: project.yaml
-  documents:
-    - path: <configured docs.* path>
-      mode: targeted | full | skip
-      reason: <why this request needs or does not need this document>
-      sections_or_queries: []
-      content_fingerprint: <64-lowercase-hex-sha256>
-      applies_to: []
-      rule_ids: []
-```
-
-`project.yaml` is the fixed workflow-adapter read for paths, limits, and routing configuration; its
-`docs.*` values are indexes, not a static body preload list. The PM resolves and reads `docs.project` only
-when the task needs the topic directory or an accepted baseline, then follows only task-relevant plan or other
-controlled-document links. Use `targeted` by default after inspecting headings or searching task
-terms; use `full` only when the whole detailed document is materially required and record why; use
-`skip` without opening the body when the request has no relevant surface. Read shared architecture
-details or a recovery plan only when relevant.
-Every Writer independently reads task-applicable built-in sources and non-skip project-specific standards; read the project index only when it exists. Non-UI implementation uses built-in engineering rules and applicable engineering differences; production UI also uses built-in design rules and actual project design authority; `xy-uiux + design_ui` uses applicable design rules. Every selected source carries its current fingerprint, rule IDs, reading scope, and `applies_to`, covering all owned paths. Missing required built-in sources or applicable project rules still blocks dispatch; without project-specific leaves, do not create an empty index, GENERAL, or default design leaf merely because the configured project index is physically absent. Bind an existing index's actual SHA even if it contains only retained explanations. Return missing, stale, or insufficient source coverage to the PM rather than preloading the entire tree.
+Bind the approved intent, actual paths, inputs, commands, standards and document decision to the current task revision. Hand off the exact verified role, skills and task only after readiness. Every Reviewer needs a fresh independent instance and the actual Writer evidence. See [current session protocol](../platforms/shared/skills/xy-workflow/references/runtime-records.md).
 
 ### Standards document granularity and maintenance
 
@@ -1462,7 +1081,7 @@ the same `revise.set` or Writer replan. Use configured project-relative topic pa
 `affected_features` and decide PROJECT independently. Both negative decisions require an empty
 list and `change_type: none`. Small and Light assess with the existing handoff and need no extra
 approval or placeholder. See [document evidence](../platforms/shared/skills/xy-workflow/references/closeout.md)
-and [read-only discovery by a new PM](../platforms/shared/skills/xy-workflow/references/runtime-records.md#resume-the-current-pm-session).
+and [read-only discovery by a new PM](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol).
 
 The decision is made while the Full plan is still `plan_state: draft`, so the user can approve the
 requirement, plan summary, and durable-document impact together. It is metadata and frozen closeout
@@ -1478,7 +1097,7 @@ existing feature records a changed runtime version, dependency baseline, archite
 applicable scope, replace that fact in place after applicable verification. This does not require a
 new topic document, a PROJECT entry, or a change chronology.
 
-After acceptance, the PM records actual changed behavior, version and evidence in the original topic. The PROJECT topic directory provides ordinary navigation links. Entries marked accepted must correspond to actual acceptance evidence in that same topic. The PM may record an approved plan, progress and blockers there earlier while retaining the previous accepted version, date and evidence. For Full single-tree requests, the final QA freeze includes required paths automatically. Explicit `projection_paths` must include them all. After independent QA passes, the PM records the actual updates using `record_qa_projection`. Closeout checks that every selected topic has been registered. Projection validation covers added or changed local links, directly referenced Markdown evidence and explicit SHA256 declarations immediately following a file link. See [workflow closeout](../platforms/shared/skills/xy-workflow/references/closeout.md#qa-后登记已验收事实) for exact commands and declaration format.
+After acceptance, the PM records actual changed behavior, version and evidence in the original topic. The PROJECT topic directory provides ordinary navigation links. Entries marked accepted must correspond to actual acceptance evidence in that same topic. The PM may record an approved plan, progress and blockers there earlier while retaining the previous accepted version, date and evidence. For Full single-tree requests, the final QA freeze includes required paths automatically. Explicit `projection_paths` must include them all. After independent QA passes, the PM records the actual updates using `record_qa_projection`. Closeout checks that every selected topic has been registered. Projection validation covers added or changed local links, directly referenced Markdown evidence and explicit SHA256 declarations immediately following a file link. See [workflow closeout](../platforms/shared/skills/xy-workflow/references/closeout.md#session-closeout) for exact commands and declaration format.
 For `change_type: removed`, mark the same source `removed`, remove the current PROJECT link, and repair references while retaining necessary deletion rationale and history. QA failure preserves original accepted facts.
 
 Every Full task pack and applicable Light task pack also includes these fields directly inside `task`:
@@ -1532,7 +1151,7 @@ An "entire sandbox" without exact declared paths is a high-risk write scope.
 Production implementers deliver affected targets that build/compile successfully and run in the declared environment. Select targets, incremental builds, and minimum runnable checks under installed `xy-build-verify/references/verification-scope.md`, reusing valid evidence; reducing unrelated tests does not waive compile/run evidence. Verify interpreted projects, documents, and static prototypes according to their delivery type; do not claim completion with missing mandatory evidence.
 
 Bound implementation Writers on Codex and Claude Code follow the
-[verification runner](../platforms/shared/skills/xy-workflow/references/runtime-records.md#verification-runner).
+[verification runner](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol).
 Deliver every actual file change by its workspace-relative path. If no files changed, prove the
 existing behavior and explain `no_change`, or show the actual before and after states and result
 of an authorized `operation`. Both require unchanged owned files and original substantive checks.
@@ -1658,20 +1277,12 @@ not a substitute for an explicit base/head range when implementation commits alr
 Include all verified `writer_outcomes` in the same review. The sole Reviewer checks their original
 command evidence and conclusions alongside any diff, covering reviewed inputs separately from changes.
 
-Every implementation QA result uses `schema_version: 2` and carries `handoff_ref` with the current
-QA task pack's `request_id`, `task_id`, `agent_alias`, exact `{host, agent_id}` `agent_ref`, and
-`task_pack_sha256`. PM validates/extracts against that complete current QA pack using mandatory
-`--task-pack`; mismatched identities, bytes or an old PASS cannot close the current review.
+The PM verifies the current independent native result and reviewed delivery scope.
 QA also returns an internal `standards_policy_coverage` projection. QA independently resolves rules from applicable built-in sources, the thin project index when present, and actual changed paths, rather than trusting only the Task Pack selection; absence of a project index does not waive built-in rules.
 It classifies every changed path, records every required or applicable rule as
 `pass | fail | not_applicable`, and binds each non-N/A conclusion to source, diff, command, or
 complete-log evidence. If the PM omitted an applicable rule, QA may read it to prove the omission
-but returns FAIL for task correction/rework rather than silently repairing the contract. The PM validates that internal
-result with:
-
-```text
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/delivery/qa_handoff_cli.py validate --input <qa-handoff.json> --task-pack <current-qa-task-pack.json>
-```
+but returns FAIL for task correction/rework rather than silently repairing the contract. The PM checks this record against the native events using [session closeout](../platforms/shared/skills/xy-workflow/references/closeout.md#session-closeout).
 
 Missing changed-path classification, missing required rules, evidence-free conclusions, stale
 document or diff fingerprints, or any applicable hard-rule failure blocks PASS. The raw scope and
@@ -1707,3 +1318,5 @@ approval evidence; there is no screenshot artifact on disk.
    content; do not edit plugin caches, regenerate bridges, or automatically modify unknown user
    configuration or installations to make a check pass. Use the official host's plugin lifecycle
    and only explicitly authorized adapter operations when resolving an installation conflict.
+
+For an existing full QA handoff bundle, use `lib/delivery/qa_handoff_cli.py validate` to check its structure. C+ requires current native session-review evidence even if an older bundle validates.

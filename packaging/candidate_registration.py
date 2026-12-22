@@ -96,7 +96,7 @@ def host_request(root, host, project, manifest, index, version_body):
     if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
         raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
     review_events = {"codex": ["SessionStart", "Stop"],
-                     "claude": ["SessionStart", "PreToolUse", "PostToolUse", "SubagentStop", "Stop"],
+                     "claude": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"],
                      "antigravity": ["PreToolUse", "PreInvocation", "Stop"]}[host]
     host_source = Path(__file__).resolve().parents[1] / "platforms" / host
     if host == "antigravity":
@@ -112,7 +112,8 @@ def host_request(root, host, project, manifest, index, version_body):
         declared = parse_json(plugin[hook_file][0])
         hook_source = hook_file if host == "codex" else "hooks.json"
         reference = parse_json(file_bytes(host_source / hook_source))
-        if declared != reference or set(declared["hooks"]) != set(review_events):
+        if (json.dumps(declared, sort_keys=True) != json.dumps(reference, sort_keys=True)
+                or set(declared["hooks"]) != set(review_events)):
             raise ValueError(host + " 候选 Hook 声明不匹配审阅范围")
         if host == "claude":
             entry = "hooks/session_start.py"

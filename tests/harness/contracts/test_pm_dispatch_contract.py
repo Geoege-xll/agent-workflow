@@ -27,21 +27,27 @@ class PMDispatchContractTest(unittest.TestCase):
                 entry = "agents/pm.md" if host == "claude" else "main-session-context.md"
                 route = (root / entry).read_text(encoding="utf-8")
                 self.assertIn("product/WORKFLOW.md#implementation-ownership", route)
-                self.assertIn("failure blocking recovery plus explicit user authorization", route)
+                self.assertIn("failed host/plugin recovery and explicit task authorization", route)
                 self.assertIn("one independent read-only QA for final integration", route)
                 self.assertNotIn("unless the user explicitly assigns the scope to the PM", route)
                 integration = (root / f"platforms/{host}/references/pm-integration.md").read_text(encoding="utf-8")
-                # 两端短提示、宿主说明和实际发现的 Skill 均须在等待前派齐可并行批次。
-                skill = (root / "skills/xy-workflow/SKILL.md").read_text(encoding="utf-8")
-                for instructions in (route, integration, skill):
-                    self.assertIn("provide_exact_batch_scope", instructions)
-                    self.assertIn("in parallel within capacity before waiting", instructions)
-                self.assertIn("batch_candidates", integration)
+                for instructions in (route, integration):
+                    self.assertIn("SessionStart", instructions)
+                    self.assertIn("session-view", instructions)
+                    self.assertNotIn("pool prepare-agent", instructions)
+                self.assertIn("Keep A active during discussion of B", route)
+                self.assertIn("actual free slots", route)
+                self.assertIn("actual host capacity", integration)
+                self.assertIn("session-bind", integration)
                 if host == "codex":
-                    self.assertIn("dispatch.md#limited-pm-execution", integration)
-                    self.assertIn("pm-return", integration)
+                    self.assertIn("session-parallel dispatch A B", integration)
+                    self.assertIn("before waiting for any result", integration)
                 else:
-                    self.assertIn("cannot issue `pm-takeover`", integration)
+                    self.assertIn("Wait only for outstanding targets", route)
+                    self.assertIn("Do not reread tasks/*.output", route)
+                    self.assertIn("Verify original command receipts before acceptance", route)
+                    self.assertIn("agentId", integration)
+                    self.assertIn("managed_worktree", integration)
 
                 # A stale canonical reference must not authorize a different action from the
                 # one in the discovered Skill. Exercise the packaged resolver outside the repo.
@@ -50,16 +56,14 @@ class PMDispatchContractTest(unittest.TestCase):
                            str(root / "plugins/source_pack.py"), "resource"]
                 dispatch = "platforms/shared/skills/xy-workflow/references/dispatch.md"
                 for name, terms in (
-                    ("runtime-records.md", ("qa.target", "qa-ready --input GRAPH --task-id", "qa_batch_parent",
-                                            "batch_writer_ids", "qa.claim_blockers", "continue_original_reviewer",
-                                            "qa.parallel_next_action=provide_exact_batch_scope", "qa.batch_candidates",
-                                            "bind_original_reviewer_claim", "await_claim_conditions",
-                                            "--expect-turn-id", "recheck_args", "--writer-evidence",
-                                            "evidence-view", "--evidence-sha256", "--artifact",
-                                            "AWF_VERIFICATION_ARTIFACT_DIR")),
-                    ("dispatch.md", ("pool prepare-agent", "--host-available-subagents",
-                                     "task-refresh --recover-read", "task-read --recover-read",
-                                     "pm-takeover", "--source", "pm-return")),
+                    ("closeout.md", ("write session-deliver", "write session-review",
+                                     "write session-documents", "write session-close",
+                                     "actual native command", "fresh independent Reviewer")),
+                    ("runtime-records.md", ("read session-view", "read session-parallel",
+                                            "isolated_workspace: true", "inherited_protected_paths")),
+                    ("dispatch.md", ("session-abandon", "write session-bind", "native parent",
+                                     "before waiting", "fresh evidence on every generation",
+                                     "When B is approved during A's work")),
                 ):
                     relative = "platforms/shared/skills/xy-workflow/references/" + name
                     result = subprocess.run([*command, relative], cwd=work, env=environment,

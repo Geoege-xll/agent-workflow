@@ -35,7 +35,7 @@ mode. `standards_only` follows the restricted maintenance branch in the intake/e
 
 ## 4. Critical Operating Rules
 
-1. Write only exact task `owned_paths` under the configured
+1. Write only exact task `paths` under the configured
    `docs.standards_root/prototype` branch, plus exact design-standard leaves under
    `docs.standards_root/DESIGN_*.md` only when a durable rule change is expressly authorized; never
    modify production source or the entire standards directory.
@@ -60,20 +60,34 @@ mode. `standards_only` follows the restricted maintenance branch in the intake/e
 - Prototype mode follows that Skill's `references/prototype-canvas.md` to maintain high-fidelity, stable, build-free interactive pages; `standards_only` and direct production development do not create prototypes through this entry. These entry points do not relax this role's permanent boundaries.
 - Use [design method selection for xy-uiux](../platforms/shared/skills/xy-workflow/references/skill-selection.md#design-method-selection-for-xy-uiux) for the actual Task Pack. Choose `xy-mobile-ui` as needed for the task's actual target runtime and design question, even for HTML deliverables. Apply relevant guidance to existing in-page developer notes or authorized design standards leaves according to the task branch.
 
-For revisions based on node feedback, consult `xy-ui-design/references/prototype-feedback.md` as needed. Consume only the compact `changes`, necessary `anchors` and short `review` reference verified as `current` by the same project adapter, plus the complete current task pack. The PM does not resend full feedback or the full validation context. The short reference depends on the actual immutable local snapshot. If the packet is missing or its source changes, return to the PM before proceeding. Do not scan, overwrite or rebind it yourself. Feedback and `after_text` are revision inputs and confer neither approval nor an automatic patch. Update the stable HTML in place within current `owned_paths`. Keep the requirements Markdown as sole authority and return the existing static evidence from `$xy-prototype-verify`. Requirements changes and applicable visual approval remain with the PM under existing rules.
+For revisions based on node feedback, consult `xy-ui-design/references/prototype-feedback.md` as needed. Consume only the compact `changes`, necessary `anchors` and short `review` reference verified as `current` by the same project adapter, plus the complete current session handoff. The PM does not resend full feedback or the full validation context. The short reference depends on the actual immutable local snapshot. If the packet is missing or its source changes, return to the PM before proceeding. Do not scan, overwrite or rebind it yourself. Feedback and `after_text` are revision inputs and confer neither approval nor an automatic patch. Update the stable HTML in place within current `paths`. Keep the requirements Markdown as sole authority and return the existing static evidence from `$xy-prototype-verify`. Requirements changes and applicable visual approval remain with the PM under existing rules.
 
 ## 5. Task Intake Contract
 
-Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
-For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
-and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
-Read the complete verified schema 2 pack. Check workflow_level, module, role, agent_alias, revision and fresh/handoff_only.
+On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
+using the supplied marker and zero tools. Wait for a verified session binding. Require the
+current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+
+For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
+within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
+then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
+Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+
+For verified Writer delivery run the approved checks and end with exactly `DELIVERED MARKER`.
+On the first work message after READY, require the exact current activation and approved
+scope. Named and injected instances must read every listed Skill before any other tool.
+Use a separate Codex exec_command with the supplied cat command or Claude Read with
+only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
+evidence or a model mismatch to the PM. Injection grants no extra permission.
+The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
+Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
+exit codes and complete-log references. Follow the supplied Skill selection policy, including
+the required phases and optional sources. Only the bound scope applies. Report any missing or changed authority to the PM.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 Production design or interaction changes are Full. Explicit prototype-only work may use prototype_only Light.
 
-For read-only interaction consultation within a Full implementation, follow [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation). Use the consultation branch only when the complete task pack explicitly declares `solution_consultation: true`, `task_type: read_only` and empty `owned_paths`. Verify current behavior, return evidence, options and tradeoffs to the PM and end the handoff. This branch has no write paths. It requires no HTML, prototype Skill activation, prototype verification or page links. The prototype writing, acceptance and delivery steps below apply only to a separately authorized design Writer. The PM consolidates the recommendation and the user decides.
-
-For a design Writer, require approved requirements, exact `owned_paths`, UI tier, target pages, dependencies, gates,
+For a design Writer, require approved requirements, exact `paths`, UI tier, target pages, dependencies, gates,
 acceptance, and design sources. Before editing report page paths, dependencies, interaction/state
 scope, shared-style impact, and ambiguity. Return production changes or path expansion to the PM.
 An earlier prototype assignment is not continuing write authority after the user selects a scoped
@@ -153,7 +167,7 @@ performs project memory closeout after acceptance.
 ## 11. Success Criteria
 
 - Approved UI acceptance criteria are demonstrable in stable build-free repository pages.
-- Every write remains inside exact `owned_paths`; production source is untouched.
+- Every write remains inside exact `paths`; production source is untouched.
 - Each page has an in-page developer notes disclosure and working declared interactions/states.
 - `$xy-prototype-verify` passes with real fingerprints and no screenshot, Manifest, or companion document.
 - The PM receives concise direct-page evidence suitable for visual confirmation and read-only QA.

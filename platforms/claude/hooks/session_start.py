@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 import sys
 from uuid import RFC_4122, UUID
@@ -12,6 +13,8 @@ from uuid import RFC_4122, UUID
 PLUGIN = Path(__file__).resolve().parents[1]
 MAX_EVENT_BYTES = 4 * 1024 * 1024
 PM_AGENT = "xy-workflow:pm"
+# Also recognize unqualified native names on clients that omit the plugin prefix.
+MANAGED_NAMES = {"xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android", "xy-uiux", "xy-qa"}
 
 
 if __name__ == "__main__":
@@ -21,6 +24,8 @@ if __name__ == "__main__":
         from plugins.source_pack import run_hook
         run_hook("session_start.py")
     except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        if sys.argv[1:] == ["quiet-stop"]:
+            raise SystemExit(0)
         # 来源损坏时不能让未完成绑定的子代理因 Hook 异常而获得工具权限。
         # 只限制本插件的 Worker，保留 PM 修复入口及其他插件的原生权限。
         try:
@@ -28,7 +33,8 @@ if __name__ == "__main__":
         except (ValueError, RecursionError, OSError):
             event = {}
         role = event.get("agent_type") if isinstance(event, dict) else None
-        if (isinstance(role, str) and role.startswith("xy-workflow:") and role != PM_AGENT
+        if (isinstance(role, str) and (role.startswith("xy-workflow:") or role in MANAGED_NAMES
+                or role == "general-purpose" and "workflows" in Path(str(event.get("cwd"))).parts) and role != PM_AGENT
                 and event.get("hook_event_name") == "PreToolUse"):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -37,7 +43,13 @@ if __name__ == "__main__":
             raise SystemExit(0)
         raise SystemExit("xy-workflow runtime unavailable. Check the trusted installation.")
 
-from lib.harness.dispatch import task_pool
+# 仅父 Stop 进入静默分支，不消费子实例交付证据。
+if __name__ == "__runtime_hook__" and sys.argv[1:] == ["quiet-stop"]:
+    from lib.harness.dispatch.session_flow import check_pm_stop
+    check_pm_stop("claude")
+    raise SystemExit(0)
+
+
 from lib.harness.dispatch.admission_cli import physical_name
 from lib.harness.dispatch.continuation import validate_reference
 from lib.harness.task_graph.records import decode, digest
@@ -97,39 +109,16 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
         "Verify the installed executable source before using its helpers. "
         "Keep discussion and status separate. Respect Claude permissions."
     )
-    if event["source"] in ("resume", "compact"):
-        # 恢复只给出当前 PM 的只读入口。路径逐项引用，避免空格或 shell 元字符
-        # 改变命令。由任务池核对真实阶段，Hook 不猜测任务、读取原件或执行结算。
-        observe = session_command(ENTRY, "claude", pm_id, "resume-view", "--display", "concise",
-                                  session_project=project)
-        context += (
-            " For registered work, recover once with this read-only command:\n"
-            f"{observe}\n"
-            "Follow the matching row's phase, missing evidence and next_action. Keep unknown launches occupied. "
-            "Verify the original child and actual completion before PM acceptance. "
-            "Use only the relevant troubleshooting section on failure. Never search plugin code or private storage."
-        )
-    else:
-        inspect = session_command(ENTRY, "claude", pm_id, "permissions", session_project=project)
-        context += (
-            " Inspect Harness storage for this PM with this read-only command:\n"
-            f"{inspect}\n"
-            " For new work use the packaged project_context.py inspect helper. "
-            "Use prepare-agent to claim before native launch. Request only READY with zero tools. After durable binding, "
-            "resume that same ID for task-read. Keep independent QA."
-        )
+    observe = session_command(ENTRY, "claude", pm_id, "session-view", session_project=project)
     return context + (
-        " Keep the exact --session-data argument after read or write along with --pm-id. "
-        "For every other PM command put that --session-data argument immediately after source_pack.py. "
-        "For project continuation use read inspect-recovery --discover then write project-recovery --mode continue --request-id REQUEST. "
-        "On explicit 全部清理 or 安全释放并续办 or 强制解绑, use project-recovery under the current PM. "
-        "Follow xy-workflow references/runtime-records.md#project-recovery. "
-        "After binding, give the same child the official data root (parent of sessions) for "
-        "source_pack.py --worker-data <root> helper --project <project> lib/task_pool_cli.py task-read. "
-        "Keep the credential on private stdin. That child reuses returned plugin_data with --worker-data "
-        "for bound qa_handoff_cli.py checks. Keep original PM, agent, request and task IDs. "
-        "Never substitute paths or set host variables. Only write prepare-permissions prepares "
-        "storage directories. Keep host approvals and never grant a general Bash prefix."
+        " Inspect only this PM plan on recovery with the read-only command:\n"
+        f"{observe}\n"
+        "Keep --session-data after read or write and --pm-id unchanged. Use session-propose and "
+        "session-authorize for new work. Report native_fields and isolated_workspace honestly. "
+        "Use the selected named or injected role with the returned prompt and "
+        "description marker, no tools before session-bind. Send the exact activation before the task. "
+        "Check shared guards, independent QA "
+        "and PM document sync. Never grant a general Bash prefix or adopt another PM's work."
     )
 
 
@@ -159,16 +148,17 @@ def approval_context(event: dict, project: Path, pm_id: str) -> str | None:
         "scope and revision in this same PM session and physical project. "
         "For a matching first intake, preserve the result reference with the approved plan and record the "
         "requirements decision through the existing intake. Keep separately required gates and tool permissions. "
-        "Use the current original's readiness, claim and durable native Agent binding before substantive work. "
+        "Verify session authorization, the named native binding and current write guards before work. "
         "Keep the affected work pending if the native result, current scope or revision cannot be verified."
     )
 
 
 TOOL_DENIALS = {
+    "preference_mismatch": "The native model or effort differs from the requested role settings. Ask the PM to recheck the launch.",
     "no_match": "Wait for the PM to verify the native binding, role and execution directory.",
     "inactive": "This task is stopping, retired or no longer active. Contact the PM.",
-    "busy": "The task pool is busy or changed during verification. Retry after the update.",
-    "invalid_record": "The plugin, registration or task original could not be verified. Ask the PM to inspect it.",
+    "busy": "The session is busy or changed during verification. Retry after the update.",
+    "invalid_record": "The plugin or session binding could not be verified. Ask the PM to inspect it.",
 }
 
 
@@ -176,9 +166,9 @@ def worker_status(event: dict, role: str) -> str:
     from product.command_identity import load_identity
 
     try:
-        if role not in load_identity(PLUGIN)["managed_roles"]:
+        if role != "general-purpose" and role not in load_identity(PLUGIN)["managed_roles"]:
             return "no_match"
-        # 原生工作树只改变 cwd，登记身份仍属于发起项目。
+        # 原生工作树只改变 cwd，会话身份仍属于发起项目。
         project = directory(os.environ.get("CLAUDE_PROJECT_DIR"))
         cwd = directory(event.get("cwd"))
         pm_id = session_identity(event)
@@ -187,11 +177,15 @@ def worker_status(event: dict, role: str) -> str:
         return "no_match"
     try:
         package_identity()
-        return task_pool.claude_tool_status(project, pm_id, reference, role, cwd)
+        from lib.harness.dispatch import session_flow
+        status = session_flow.tool_status(project, pm_id, reference["agent_id"], cwd, event)
+        if status is None and role == "general-purpose":
+            return "unmanaged"
+        return status or "no_match"
     except BlockingIOError:
         return "busy"
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-        # 原件和索引异常只返回稳定的分类，不把私有路径、原件或摘要发给子实例。
+        # 会话异常只返回分类，不向子实例披露私有内容。
         return "invalid_record"
 
 
@@ -200,13 +194,24 @@ def hook_output(event: dict) -> dict | None:
     agent_type = event.get("agent_type")
     if kind == "PreToolUse":
         # Parent tools and other plugins retain the host's regular permissions.
-        if not isinstance(agent_type, str):
-            return None
-        namespace, _, role = agent_type.partition(":")
-        if namespace != PM_AGENT.partition(":")[0] or role == "pm":
-            return None
+        namespace, _, role = (agent_type if isinstance(agent_type, str) else "").partition(":")
+        if isinstance(agent_type, str) and (agent_type in MANAGED_NAMES or agent_type == "general-purpose"):
+            role = agent_type
+        elif namespace != PM_AGENT.partition(":")[0] or role == "pm":
+            # A missing or unexpected type must not exempt a child in a private workspace.
+            if "agent_id" not in event:
+                return None
+            from lib.harness.dispatch import session_flow, session_workspace
+            try:
+                cwd = directory(event.get("cwd"))
+                if not session_workspace.inside_external_copy(cwd) and not cwd.is_relative_to(session_flow.user_storage_root() / "workflows"):
+                    return None
+            except (ValueError, OSError, RuntimeError):
+                if "workflows" not in Path(str(event.get("cwd"))).parts:
+                    return None
+            role = ""
         status = worker_status(event, role)
-        if status == "active":
+        if status in ("active", "unmanaged"):
             return None
         if status not in TOOL_DENIALS:
             status = "invalid_record"
@@ -234,6 +239,33 @@ def hook_output(event: dict) -> dict | None:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["worktree-settings"]:
+        from plugins.runtime_store import plugin_data_root
+        package_identity()
+        command = shlex.join(["env", "CLAUDE_PLUGIN_DATA=" + str(plugin_data_root("claude")),
+                              "bash", str(ENTRY / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8",
+                              str(ENTRY / "hooks/session_start.py"), "managed-worktree"])
+        # Session-local only. Never claim other projects' native worktree lifecycle.
+        rule = {"hooks": [{"type": "command", "command": command}]}
+        print(json.dumps({"hooks": {"PreToolUse": [dict(rule, matcher="^Agent$")],
+                                    "WorktreeCreate": [rule], "WorktreeRemove": [rule]}}))
+        return 0
+    if sys.argv[1:] == ["managed-worktree"]:
+        from lib.harness.dispatch import session_flow
+        try:
+            event = decode(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1))
+            # Harness retains the snapshot for review and controlled landing.
+            if event["hook_event_name"] == "WorktreeRemove":
+                return 0
+            package_identity()
+            project = directory(os.environ["CLAUDE_PROJECT_DIR"])
+            path = session_flow.claude_worktree(project, session_identity(event), event)
+            if path:
+                print(path)
+            return 0
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+            print("Missing or ambiguous managed worktree reservation.", file=sys.stderr)
+            return 2
     try:
         raw = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
         if not raw or len(raw) > MAX_EVENT_BYTES:
@@ -248,7 +280,4 @@ def main() -> int:
 
 
 if __name__ in ("__main__", "__runtime_hook__"):
-    if sys.argv[1:] == ["observe-claude"]:
-        from lib.harness.dispatch.pool_cli import main as observe
-        raise SystemExit(observe(["observe-claude"], entry=ENTRY))
     raise SystemExit(main())

@@ -10,10 +10,9 @@ import unittest
 
 from lib.delivery.worktree_cli import create, git, head, scope
 from lib.documents.validate_prototype_workspace import capture_selected_pages
-from lib.harness.qa.foundation import current_request_receipt
 from lib.harness.task_graph.solution_confirmation import bind_decisions
 from lib.harness.task_graph.records import digest
-from tests.harness.qa.test_foundation_qa import REPO, handoff, required_prototype_graph
+from tests.harness.qa.test_foundation_qa import REPO, required_prototype_graph
 from tests.prototype.test_prototype_workspace import PROTOTYPE_RELATIVE, write_valid_project
 
 
@@ -44,14 +43,7 @@ class WorkflowClosureTest(unittest.TestCase):
     def set_state(self, task, state, *, rejected=False):
         return self.update({"tasks": {task: {"set": {"state": state}}}}, rejected=rejected)
 
-    def pool(self, action, *args, pm="codex:fixture-pm", rejected=False):
-        output = subprocess.run([sys.executable, "-B", str(REPO / "lib/task_pool_cli.py"), action,
-                                 "--root", str(self.project), "--pm-id", pm, *args], cwd=self.project,
-                                capture_output=True, text=True, timeout=20)
-        self.assertEqual(2 if rejected else 0, output.returncode, output.stderr or output.stdout)
-        return json.loads(output.stderr if rejected else output.stdout)
-
-    def test_reworked_page_and_reviewed_decision_survive_only_the_permitted_closeout(self):
+    def test_reworked_page_and_reviewed_decision_in_qa_handoff(self):
         # 已确认需求用同一主题文件贯穿图、审查与回写；真实 Git 范围把独立工作和功能工作合并验收。
         decision = {"id": "retry", "content": "提交失败保留输入，可手动重试。"}
         plan = self.project / "docs/plans/settings.md"
@@ -128,107 +120,6 @@ class WorkflowClosureTest(unittest.TestCase):
         choice, = pack["reviewed_solution_decisions"]
         self.assertEqual((decision["content"], approval["source_ref"]), (choice["content"], choice["source_ref"]))
         self.assertEqual(sorted([design["id"], feature["id"]]), choice["writer_ids"])
-        body = json.dumps(pack).encode()
-        reviewed = handoff(pack, body, scope_ref=reviewed_scope)
-        refs = {}
-        for field, data in (("task_pack", body), ("handoff", json.dumps(reviewed).encode())):
-            path = self.workspace / (field + ".json")
-            path.write_bytes(data)
-            refs[field] = {"path": str(path), "sha256": digest(data)}
-        original, after = (self.workspace / filename for filename in ("reviewed-plan.md", "proposed-plan.md"))
-        original.write_bytes(plan.read_bytes())
-        candidate = plan.read_text().replace("当前没有已验收基线。", "参数在失败后保留。")
-        candidate = candidate.replace("待写回。", refs["handoff"]["sha256"] + " [本轮材料](../acceptance-note.md)")
-        candidate = candidate.replace("`none`", "`local-v1`").replace("### Previous evidence", "### New evidence")
-        after.write_text(candidate)
-        note = self.project / "docs/acceptance-note.md"
-        note.write_text("[候选中的新锚点](plans/settings.md#new-evidence)\n")
-        protected = (record, plan, original, after, note, *(Path(ref["path"]) for ref in refs.values()))
-
-        def preflight(*, pm="codex:fixture-pm", rejected=False, **overrides):
-            options = {"record": str(record), "request-id": qa["request_id"], "task-id": qa["id"],
-                       "expect-sha256": digest(record.read_bytes()), "document": name, "reviewed": str(original),
-                       "expect-document-sha256": digest(original.read_bytes()), "after-image": str(after),
-                       "after-image-sha256": digest(after.read_bytes())}
-            options.update(overrides)
-            previous = [file.read_bytes() for file in protected]
-            flags = [value for flag, text in options.items() for value in ("--" + flag, text)]
-            result = self.pool("preflight-qa-projection", *flags, pm=pm, rejected=rejected)
-            self.assertEqual(previous, [file.read_bytes() for file in protected])
-            return result
-
-        self.pool("register", "--record", str(record), "--expect-sha256", digest(record.read_bytes()))
-        self.assertIn("QA PASS", preflight(rejected=True)["error"])
-        self.update({"tasks": {qa["id"]: {"accept_request": refs}}})
-        graph_sha = digest(record.read_bytes())
-        self.assertEqual("required_plan_projection_pending", self.pool("archive", "--record", str(record),
-                         "--expect-sha256", graph_sha, rejected=True)["error"])
-        other_record = self.project / "other-qa.json"
-        other_record.write_bytes(record.read_bytes())
-        for options, reason in (
-            ({"pm": "codex:other-pm"}, "not registered"),
-            ({"request-id": "other-request"}, "registered task"),
-            ({"record": str(other_record)}, "not registered"),
-            ({"expect-sha256": "0" * 64}, "record fingerprint changed"),
-            ({"document": "docs/plans/unfrozen.md"}, "selected frozen document"),
-            ({"document": "../settings.md"}, "规范的相对路径"),
-            ({"expect-document-sha256": "0" * 64}, "frozen baseline"),
-            ({"after-image-sha256": "0" * 64}, "approved bytes"),
-            ({"reviewed": str(plan)}, "separate evidence file"),
-        ):
-            with self.subTest(options=options):
-                self.assertIn(reason, preflight(rejected=True, **options)["error"])
-
-        evidence = Path(refs["handoff"]["path"])
-        original_handoff = evidence.read_bytes()
-        evidence.write_bytes(original_handoff + b"\n")
-        self.assertIn("QA PASS", preflight(rejected=True)["error"])
-        evidence.write_bytes(original_handoff)
-        linked_after = after.with_name("linked-proposal.md")
-        linked_after.symlink_to(after)
-        self.assertIn("single-link regular file", preflight(rejected=True, **{"after-image": str(linked_after)})["error"])
-
-        plan.write_bytes(original.read_bytes() + b"\n")
-        self.assertIn("current document SHA", preflight(rejected=True)["error"])
-        plan.write_bytes(original.read_bytes())
-        after.write_text(candidate.replace(decision["content"], "失败后清空输入。"))
-        self.assertIn("changed reviewed", preflight(rejected=True)["error"])
-        after.write_text(candidate)
-        candidate_paths = [plan]
-        alias = plan.with_name("SETTINGS.md")
-        if alias.exists() and alias.samefile(plan):
-            candidate_paths.append(alias)
-        for path in candidate_paths:
-            link = path.relative_to(note.parent).as_posix()
-            for fragment, sha, error in (
-                ("previous-evidence", None, "previous-evidence"),
-                ("new-evidence", digest(original.read_bytes()), "SHA256 与链接文件的实际字节不符"),
-                ("new-evidence", digest(after.read_bytes()), None),
-            ):
-                with self.subTest(link=link, fragment=fragment, sha=sha):
-                    claim = f" SHA256={sha}" if sha else ""
-                    note.write_text(f"[候选锚点]({link}#{fragment}){claim}\n")
-                    if error:
-                        self.assertIn(error, preflight(rejected=True)["error"])
-                    else:
-                        preview = preflight()
-        self.assertEqual("validated", preview["status"])
-        self.assertEqual({"path": str(record), "sha256": graph_sha}, preview["record"])
-        self.assertEqual({"path": name, "sha256": digest(original.read_bytes())}, preview["document"])
-        self.assertEqual({"path": str(after), "sha256": digest(after.read_bytes())}, preview["after_image"])
-
-        plan.write_bytes(after.read_bytes())  # PM uses an existing native write before the normal registration.
-        self.cli("update", "--expect-sha256", preview["record"]["sha256"], "--patch", "-", patch=preview["patch"])
-        current = json.loads(self.graph.read_bytes())
-        accepted = next(task for task in current["tasks"] if task["id"] == qa["id"])
-        self.assertEqual("QA_PASSED", accepted["state"])
-        self.assertTrue(current_request_receipt(current, accepted, root=self.project))
-        plan.write_text(plan.read_text().replace(decision["content"], "失败后清空输入。"))
-        self.assertFalse(current_request_receipt(current, accepted, root=self.project))
-        plan.write_bytes(after.read_bytes())
-        archived = self.pool("archive", "--record", str(record), "--expect-sha256", digest(record.read_bytes()))
-        self.assertEqual("archived", archived["status"])
-
 
     def test_isolated_visual_approval_uses_design_checkout_then_consumer_and_integration(self):
         from lib.harness.task_graph.cli import _execute

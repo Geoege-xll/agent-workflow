@@ -30,7 +30,7 @@ def frozen_standards(source):
 
 
 def _original_rules(index, entry, qa, original, leaves):
-    from lib.harness.dispatch import task_pool
+    from lib.harness.dispatch import historical_evidence
     from lib.runtime.safe_text import read_file
 
     # 上一版未在 PASS 中保存规则原文。仅从原 PM 私有领取绑定的实体包读取，
@@ -40,13 +40,13 @@ def _original_rules(index, entry, qa, original, leaves):
     if claim["target"] != target or claim["previous_sha256"] != qa["claim_basis_sha256"]:
         raise TaskGraphError("original QA claim changed")
     if qa["agent_ref"]["host"] == "codex":
-        binding = records.decode(task_pool._private_body(task_pool._codex_worker_receipt(index, target)))
+        binding = records.decode(historical_evidence._private_body(historical_evidence._codex_worker_receipt(index, target)))
         if binding["claim"] != claim or binding["role"] != qa["role"]:
             raise TaskGraphError("original Codex Review source changed")
         package = Path(binding["source"]["root"])
         expected = binding["source"]["manifest_sha256"]
     elif qa["agent_ref"]["host"] == "claude":
-        package, expected = task_pool.read_claude_source(index, claim, qa["role"])
+        package, expected = historical_evidence.read_claude_source(index, claim, qa["role"])
     else:
         raise TaskGraphError("missing original Review source")
     if not package.is_absolute() or package.resolve(strict=True) != package:
@@ -90,7 +90,8 @@ def _verify_scope(source, qa, writers, pack, files, seal):
     inputs = foundation.request_inputs(source, qa, writers)
     if pack.get("qa_supplemental_writers"):
         inputs["qa_supplemental_writers"] = pack["qa_supplemental_writers"]
-    expected = foundation.request_authorities(qa, writers, pack["standards_contract"])
+    expected = foundation.request_authorities(
+        qa, writers, pack["standards_contract"], pack.get("reviewed_ui_changes", []))
     authorities = {}
     for path, values in expected.items():
         authorities[path], = values
@@ -136,7 +137,7 @@ def _supplements(root, pm_id, rows, snap, pack, files):
 
 
 def _verified_files(root, pm_id, original, writer, *, publications=None, index=None):
-    from lib.harness.dispatch.pool_records import BUILD_VERIFICATION_PREFIX
+    from lib.harness.dispatch.legacy_records import BUILD_VERIFICATION_PREFIX
     from lib.harness.dispatch.writer_to_qa import _delivery_identity
 
     # 只取最后一次晋级的构建，复用清理前对已封存文件、检查日志及私有交付的核验。
@@ -231,8 +232,10 @@ def _snapshot(root, pm_id, index, rows, *, retired_only):
             foundation._evidence_bytes(qa["foundation_receipt"], root=root)
         elif not scope:
             return False
-        gates = {gate for task in [qa, *writers] for gate in task["gates"]}
-        if (not writers
+        gates = foundation.review_gates(qa, writers, pack)
+        # 独立 QA 原件没有本图 Writer。只有封存的综合包明确列出跨原件交付时，
+        # 才继续由 _supplements 逐项复核身份、修订、原件和文件，不能凭空集合通过。
+        if (not writers and not (foundation.is_ordinary_reviewer(qa) and pack.get("qa_supplemental_writers"))
                 or any(w["state"] != "BUILD_VERIFIED" or w.get("withdrawal") for w in writers)
                 or pack["qa_checkpoint"] != {"kind": "request", "writer_ids": [w["id"] for w in writers]}
                 or pack["task"]["agent_ref"] != qa["agent_ref"] or pack["task"].get("qa_scope_ref") != scope
@@ -273,7 +276,7 @@ class _Publication:
 
 
 def _publication(root, index, snap, qa, writers, pack, files, seal, deliveries, publications):
-    from lib.harness.dispatch import resource_ledger
+    from lib.harness.dispatch import legacy_ledger
     from lib.harness.dispatch.document_projection import pending
     from lib.harness.qa import batches, writer_outcome
 
@@ -303,7 +306,7 @@ def _publication(root, index, snap, qa, writers, pack, files, seal, deliveries, 
             return None
     foundation._prototype_authority(root, writers, pack, True)
     writer_outcome.verify_review(root, qa, writers)
-    order = resource_ledger.publication_order(root, index.parent.name, snap)
+    order = legacy_ledger.publication_order(root, index.parent.name, snap)
     review = order[seal["previous_sha256"], seal["published_sha256"]]
     changes = {}
     for writer in writers:
@@ -320,7 +323,7 @@ def _publication(root, index, snap, qa, writers, pack, files, seal, deliveries, 
 
 def superseded(root, pm_id, index, entries, snapshots, rows):
     """仅供持锁恢复使用。原验收仍然属于原请求，不进入当前交付或依赖准入。"""
-    from lib.harness.dispatch import task_pool
+    from lib.harness.dispatch import historical_evidence
 
     prior = _snapshot(root, pm_id, index, rows, retired_only=False)
     if not prior:
@@ -341,8 +344,8 @@ def superseded(root, pm_id, index, entries, snapshots, rows):
                     continue
                 related = closeout.request_tasks(snapshots, other)
                 # 按请求过滤时只保证已锁住全部 Full 图；不得漏掉其它登记原件。
-                if (set(task_pool._request_entries(entries, other)) != {s.descriptor["path"] for s, _ in related}
-                        or task_pool._request_scope_errors(root, entries, snapshots, other)):
+                if (set(historical_evidence._request_entries(entries, other)) != {s.descriptor["path"] for s, _ in related}
+                        or historical_evidence._request_scope_errors(root, entries, snapshots, other)):
                     return False
                 proof = _snapshot(root, pm_id, index, related, retired_only=False)
                 if not proof:

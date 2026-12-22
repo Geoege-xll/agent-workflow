@@ -39,7 +39,7 @@ _CLAUDE_LAUNCHER = 'bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh"'
 _CLAUDE_ENTRY = {"type": "command", "command": _CLAUDE_LAUNCHER + ' -I -B -X utf8 '
                  '"${CLAUDE_PLUGIN_ROOT}/' + _CLAUDE_START_SCRIPT + '"'}
 _CLAUDE_OBSERVE = {"type": "command", "command": _CLAUDE_ENTRY["command"] + " observe-claude"}
-_CLAUDE_CURRENT_HOOKS = {"hooks": {
+_CLAUDE_LEGACY_HOOKS = {"hooks": {
     "SessionStart": [{"matcher": "^(startup|resume|clear|compact|fork)$", "hooks": [_CLAUDE_ENTRY]}],
     "PreToolUse": [{"hooks": [_CLAUDE_ENTRY]}],
     "PostToolUse": [
@@ -47,8 +47,10 @@ _CLAUDE_CURRENT_HOOKS = {"hooks": {
         {"matcher": "^(Agent|Task)$", "hooks": [_CLAUDE_OBSERVE]},
     ],
     "SubagentStop": [{"hooks": [_CLAUDE_OBSERVE]}],
-    "Stop": [{"hooks": [_CLAUDE_OBSERVE]}],
+    "Stop": [{"hooks": [{"type": "command", "command": _CLAUDE_ENTRY["command"] + " quiet-stop", "timeout": 2}]}],
 }}
+# 保留已冻结旧版的只读预览，不能把旧 Stop 动作混入新版候选。
+_CLAUDE_PRIOR_HOOKS = {"hooks": {**_CLAUDE_LEGACY_HOOKS["hooks"], "Stop": [{"hooks": [_CLAUDE_OBSERVE]}]}}
 # 旧归档只允许独立观察命令，不能与当前入口混用或免除当前脚本的冻结校验。
 _ARCHIVED_OBSERVE = {"type": "command", "command": _CLAUDE_LAUNCHER + ' -B -X utf8 '
                      '"${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude'}
@@ -61,6 +63,11 @@ _CLAUDE_ARCHIVED_HOOKS = (
     {"hooks": _CLAUDE_OBSERVER_EVENTS},
     {"hooks": {event: groups for event, groups in _CLAUDE_OBSERVER_EVENTS.items() if event != "SubagentStop"}},
 )
+_CLAUDE_CURRENT_HOOKS = {"hooks": {
+    **{name: _CLAUDE_LEGACY_HOOKS["hooks"][name] for name in ("SessionStart", "PreToolUse")},
+    "PostToolUse": [{"matcher": "^ExitPlanMode$", "hooks": [_CLAUDE_ENTRY]}],
+    "Stop": _CLAUDE_LEGACY_HOOKS["hooks"]["Stop"],
+}}
 HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": tuple(_CLAUDE_CURRENT_HOOKS["hooks"]), "antigravity": ()}
 
 _ANTIGRAVITY_DISPATCH_SCRIPT = "hooks/native_dispatch.py"
@@ -166,9 +173,13 @@ def checked_hooks(host, plugin):
         raise ConfigError(host + " 缺少冻结的宿主 Hook 声明")
     declaration = unique_json(plugin[HOOK_FILE][0])
     if host == "claude":
-        if declaration == _CLAUDE_CURRENT_HOOKS:
+        # load 已核对稳定版三段版本和归档内的版本原件。规范化 JSON 保留整数与浮点的区别。
+        prior = (VERSION_SOURCE in plugin and
+                 tuple(map(int, version_from_bytes(plugin[VERSION_SOURCE][0]).split("."))) < (0, 4, 1))
+        if (json_bytes(declaration) == json_bytes(_CLAUDE_CURRENT_HOOKS)
+                or prior and declaration in (_CLAUDE_PRIOR_HOOKS, _CLAUDE_LEGACY_HOOKS)):
             expected_resources = {HOOK_FILE, _CLAUDE_START_SCRIPT}
-        elif declaration in _CLAUDE_ARCHIVED_HOOKS:
+        elif prior and declaration in _CLAUDE_ARCHIVED_HOOKS:
             expected_resources = {HOOK_FILE}
         else:
             raise ConfigError(host + " 声明的 Hook 事件或动作不匹配")

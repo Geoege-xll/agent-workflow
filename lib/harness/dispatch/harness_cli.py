@@ -8,29 +8,17 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 from uuid import RFC_4122, UUID
 
 
-READ = frozenset({
-    "permissions", "source", "resume-view", "view", "status", "inspect", "evidence-view",
-    "recovery-diagnostics", "inspect-recovery", "claim-receipt", "batch-reports", "closeout", "codex-role-preflight",
-    "preflight-qa-projection",
-})
-# 按动作可能发生的写入分组。recover 可归还执行名额，batch-report 可发布批次，
-# claude-observation 可写出证据。它们即使本次只预览，也不放入只读入口。
-WRITE = frozenset({
-    "project-recovery", "prepare-permissions", "record-intake", "register", "prepare-agent", "prepare-writer",
-    "claim", "cancel-preparation", "host-event", "task-refresh", "task-ack", "recover",
-    "writer-to-qa", "settle-result", "settle-qa-result", "supplement-qa-standards",
-    "release-execution", "resume-execution", "settle-undelivered", "arm-claude-observation",
-    "claude-observation", "record-claude-notification", "prepare-batch-report", "batch-report",
-    "record-batch-attempt", "finish-closeout", "archive", "view", "status",
-})
+READ = frozenset({"permissions", "source"})
+WRITE = frozenset({"prepare-permissions"})
 
 
 def session_command(entry: Path, host: str, pm_id: str, *arguments: str,
                     session_project: Path | None = None) -> str:
-    """SessionStart 发布定位记录，Stop 沿用原项目，均只生成只读命令。"""
+    """SessionStart 发布定位记录，后续只读命令沿用原项目。"""
     from lib.hosts.factory import packaged_host
     from plugins.source_pack import session_data
 
@@ -40,7 +28,7 @@ def session_command(entry: Path, host: str, pm_id: str, *arguments: str,
                  "hooks/session_start.py", "lib/harness/dispatch/harness_cli.py")
     packaged_host(entry, expected=host, provenance=manifest, resources=resources)
     if session_project is None and (len(arguments) < 2 or arguments[0] != "--project"):
-        raise ValueError("Stop requires the original SessionStart project")
+        raise ValueError("Read command requires the original SessionStart project")
     project = session_project or Path(arguments[1])
     record = session_data(entry, host, pm_id, project, publish=session_project is not None)
     command = ["/bin/bash", "-p", str(entry / launcher), "read", "--session-data", str(record)]
@@ -64,20 +52,31 @@ def _identity(host: str, asserted: str | None) -> str:
     return pm_id
 
 
-def _pool_arguments(mode: str, action: str, arguments: list[str]) -> list[str]:
-    # 下游 argparse 支持 --ro、--pm= 等缩写。拒绝所有身份参数前缀，禁止
-    # 通过第二次解析覆盖上面的断言。其它参数仍只交给原动作解析，绝不经 Shell。
-    reserved = ("--root", "--pm-id", "--project", "--all-pms")
-    if mode == "read" and action in ("status", "view"):
-        # 旧 CLI 的短视图要求 --receipt 并写入临时目录，保留给 write。
-        reserved += ("--receipt",)
-    for item in arguments:
-        flag = item.partition("=")[0]
-        if flag.startswith("--") and any(name.startswith(flag) for name in reserved):
-            raise ValueError("scope override or disallowed option for this Harness action")
-    if action == "host-event" and (not arguments or arguments[0] not in ("creation", "writer", "qa")):
-        raise ValueError("host-event requires creation, writer or qa")
-    return [action, *arguments]
+def _compact_handoff(action, result):
+    """Project the verified reply for the PM without mutating the saved binding."""
+    if action == "session-view":
+        # Scheduling only. Keep every task and blocker, never feed this projection
+        # back into authorization, handoff, recovery or receipt verification.
+        rows = []
+        for task in result["tasks"]:
+            row = dict(task)
+            if "binding" in task:
+                binding = task["binding"]
+                row["binding"] = {key: binding[key] for key in
+                                  ("kind", "marker", "agent", "thread", "workspace", "reuse") if key in binding}
+                row["binding"]["role"] = binding["profile"]["role"]
+            rows.append(row)
+        return dict(result, tasks=rows, compact=True)
+    if action == "session-start":
+        profile = {k: v for k, v in result["profile"].items() if k != "resources"}
+        return dict(result, profile=profile)
+    # Inline activation already contains the full role. In file mode the child
+    # must read it from the verified sibling file before using any other tool.
+    instructions = {k: v for k, v in result["instructions"].items() if k != "role_text"}
+    reply = dict(result, instructions=instructions)
+    if instructions.get("activation_file"):
+        reply.pop("activation")
+    return reply
 
 
 def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
@@ -85,13 +84,49 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog=f"xy-harness {mode}", allow_abbrev=False)
     parser.add_argument("--project", action="append", default=[], help="assert the current physical project")
     parser.add_argument("--pm-id", action="append", default=[], help="current PM from SessionStart")
-    parser.add_argument("action", choices=sorted({"read": READ, "write": WRITE}[mode]))
+    parser.add_argument("--native-events", action="store_true",
+                        help="resident Codex client awaits child completions for session-start or session-parallel")
+    parser.add_argument("--compact", action="store_true", help="reduce output for session-view, session-start or session-bind")
+    from lib.harness.dispatch import session_flow
+    actions = READ | {"session-view", "session-parallel"} if mode == "read" else WRITE | {"session-" + a for a in session_flow.ACTIONS}
+    parser.add_argument("action", choices=sorted(actions))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.compact and args.action not in {"session-view", "session-start", "session-bind"}:
+        raise ValueError("compact output is only available for session-view, session-start and session-bind")
     if args.project not in ([], [str(project)]) or len(args.pm_id) > 1:
         raise ValueError("project mismatch or repeated Harness identity")
     host = metadata["host"]
+    if args.native_events and (host != "codex" or args.action not in {"session-start", "session-parallel"}):
+        raise ValueError("native completion events require Codex session-start or session-parallel")
     pm_id = _identity(host, next(iter(args.pm_id), None))
+    if args.action.startswith("session-"):
+        from lib.harness.dispatch import native_evidence
+        from lib.harness.task_graph import records
+        if args.arguments and args.action != "session-parallel":
+            raise ValueError("session commands use only JSON stdin for writes")
+        native_evidence._check_actor(project, pm_id, host)
+        if args.action == "session-parallel":
+            result = session_flow.parallel_turn(project, pm_id, args.arguments, native_events=args.native_events)
+        elif mode == "read":
+            result = session_flow.view(project, pm_id)
+        else:
+            raw = sys.stdin.buffer.read(1048577)
+            if len(raw) > 1048576:
+                raise ValueError("session payload exceeds 1 MiB")
+            try:
+                payload = records.decode(raw)
+                if args.native_events:
+                    if not isinstance(payload, dict) or "native_events" in payload:
+                        raise ValueError("expected one object with no duplicate event option")
+                    payload["native_events"] = True
+                result = session_flow.change(project, pm_id, args.action.removeprefix("session-"), payload)
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise ValueError("invalid session data or missing native evidence") from exc
+        if args.compact:
+            result = _compact_handoff(args.action, result)
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        return 0
     if args.action in {"source", "permissions", "prepare-permissions"}:
         if args.arguments:
             raise ValueError("this Harness action takes no additional arguments")
@@ -103,14 +138,7 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
             result = {"host": host, "plugin_version": metadata["plugin_version"],
                       "sources_sha256": sha256(body).hexdigest()}
         else:
-            from lib.harness.dispatch import pool_storage
-
-            inspect = pool_storage.permission_plan if args.action == "permissions" else pool_storage.prepare_permissions
-            result = inspect(project)
+            result = session_flow.permissions(project, pm_id, prepare=args.action == "prepare-permissions")
         print(json.dumps(result, ensure_ascii=False))
         return 0
-
-    from lib.harness.dispatch import pool_cli
-
-    arguments = _pool_arguments(mode, args.action, args.arguments)
-    return pool_cli.main([*arguments, "--root", str(project), "--pm-id", pm_id])
+    raise ValueError("unsupported Harness action")

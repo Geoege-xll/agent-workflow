@@ -1,9 +1,13 @@
 # Host entry points for xy-workflow
 
-The current host manages tool permissions, sandboxing, approvals and user-owned Hooks. Dispatch and acceptance use the approved scope, role, worktree and verification requirements in the original plugin task record. Native tool calls follow the host's permission decisions.
+The current host manages tool permissions, sandboxing, approvals and user-owned Hooks. Dispatch and acceptance use the approved scope, role, worktree and verification requirements in the approved session revision. Native tool calls follow the host's permission decisions.
 
-- The Codex package declares `SessionStart` and `Stop`. Once the user reviews and trusts them in official `/hooks`, new sessions can receive the main-session entry prompt. Before the turn ends, Stop queries the task pool read-only for the current physical working directory and native PM session. A bound read-only or evidence task still occupying a slot prompts the PM to verify the native result and acceptance evidence. The PM handles settlement and subsequent claims. [Codex closeout](../codex/references/pm-integration.md#codex-native-result-closeout)
-- Claude Code uses the plugin PM Agent and native defaults. `PostToolUse` observes only `Agent` and `Task` results. `Stop` observes closeout events for the same PM to preserve completion evidence for registered tasks. [Claude completion evidence](../claude/references/pm-integration.md#claude-normal-completion-evidence)
-- The Antigravity App and CLI use packaged rules and native Agents. The `invoke_subagent` Hook fills the workflow placeholder from the current PM's unique unbound claim and leaves ordinary calls to host policy. Initial binding checks actual native creation and child input. The invocation hooks prompt the PM to report a verified arrival in chat and continue within the current scope. Settlement still uses the registered task and verification evidence. [Antigravity dispatch and acceptance](../antigravity/references/pm-integration.md) · [Antigravity progress](../antigravity/references/native-progress.md)
+- For C+ use the authenticated SessionStart `read session-view` and [session protocol](skills/xy-workflow/references/runtime-records.md#current-session-protocol). The Codex package declares `SessionStart` and `Stop`. Once the user reviews and trusts them in official `/hooks`, new sessions can receive the main-session entry prompt. The PM checks each native result on return and verifies the current scope before acceptance and delivery. [Codex closeout](../codex/references/pm-integration.md)
+- Claude Code checks session binding and allowed tools before use. Consult [Claude completion evidence](../claude/references/pm-integration.md).
+- Antigravity managed dispatch is pending host support. See [current limitations](../antigravity/references/pm-integration.md).
+
+On Codex and Claude Code the PM Stop hook silently checks the current session.
+It never continues a turn, scans other sessions, archives evidence, accepts a result or frees a lock.
+Check pending work at dispatch, result intake, explicit recovery, review and delivery.
 
 Verify installation, trust, event execution and actual PM takeover separately. For initial business tasks, appended tasks and independent QA, verify through the actual entry point of the current host. See the packaged `INSTALL.md` for installation commands and platform differences.

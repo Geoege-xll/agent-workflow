@@ -5,6 +5,8 @@ description: "Guide design, implementation, and review of native iOS, iPadOS, An
 
 # Mobile UI guidance
 
+Identify the target platform and navigation model first. Check keyboard, safe areas and back navigation against that platform. For a mini program, use its own runtime and navigation constraints.
+
 Designers, implementers and QA select this Skill within their roles when a task affects relevant behavior in native iOS, iPadOS or Android UI, or a WeChat Mini Program. Ordinary Web (including mobile H5), desktop, pure business logic and unrelated copy generally do not need it. For H5 embedded in a native app or Mini Program, apply this guidance only to affected host interactions. Use existing Web guidance for the page itself.
 
 Use relative links to navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as

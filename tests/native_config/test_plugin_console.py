@@ -173,6 +173,24 @@ assert.equal(calls[2][0].search,'');
 assert.deepEqual(JSON.parse(calls[2][1].body),{host:'codex',scope:'project',project:location.project,confirm:'private-token'});
 """)
 
+    def test_feedback_does_not_grant_dispatch_or_replace_drafts(self):
+        self.run_javascript(r"""
+const feedback={summary:'最近记录 · 专业角色加载 · 已核验',lines:['角色交接已核验'],verified:true};
+const target={...row('xy-apple'),target:'xy-apple',feedback};
+const preferences={status:'ready',runtime_verified:false,capabilities:{model:true,effort:true},
+  targets:[{...row('*'),target:'*'},target]};
+const ctx={...context([]),dispatch_preferences:preferences};
+const draft=new Draft();
+draft.accept(contextContract(ctx));
+draft.preferences.set('xy-apple','model','local-draft');
+draft.accept(contextContract({...ctx,dispatch_preferences:{...preferences,targets:[preferences.targets[0],
+  {...target,feedback:{summary:'未验证',lines:[]}}]}}));
+assert.equal(draft.preferences.value('xy-apple','model'),'local-draft');
+assert.equal(target.dispatch_ready,false);
+assert.throws(()=>preferenceContract({...preferences,targets:[preferences.targets[0],
+  {...target,feedback:{summary:'invalid',lines:[{}]}}]}),ApiError);
+""")
+
     def test_preview_distinguishes_deferred_preferences_from_native_blockers(self):
         self.run_javascript(r"""
 const {previewNotices} = require('./native_config/web/console.js');

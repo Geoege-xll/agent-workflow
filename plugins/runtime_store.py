@@ -69,7 +69,7 @@ def _read(path, *, private=True):
 def plugin_data_root(host: str) -> Path:
     """按已核验的包身份只读解析官方数据目录。配置缺失或路径不安全时抛 RuntimeError。"""
     _require(host in HOSTS, "未知运行时宿主")
-    # Codex 可同时投影兼容变量，不根据变量存在顺序、HOME 或任务池覆盖值猜测宿主。
+    # Codex 可同时投影兼容变量，不根据变量存在顺序、HOME 或历史记录覆盖值猜测宿主。
     key = "PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"
     raw = os.environ.get(key)
     _require(raw, f"缺少宿主插件数据目录 {key}")
@@ -229,32 +229,74 @@ def _write_pointer(store, value):
             stream.flush()
             os.fsync(stream.fileno())
         marker = store / "initialized"
+        if _exists(marker):
+            _physical(marker, private=True)
+        os.replace(pointer, store / "active.json")
         if not _exists(marker):
             marker.touch(exist_ok=False)
-        _physical(marker, private=True)
-        os.replace(pointer, store / "active.json")
     return value
 
 
 @contextmanager
+def _check_shared_guards(folder):
+    """An older runtime cannot see active C+ protection. Hold the arbiter through pointer publication."""
+    if not _exists(folder):
+        # Match write_guard.prepare_directory. Preflight must not create a storage root.
+        parent = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not _exists(folder):
+                yield
+                return
+        finally:
+            os.close(parent)
+    _physical(folder, directory=True, private=True)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _require(os.path.samestat(os.fstat(fd), folder.lstat()), "共享保护目录已变化")
+        record = folder / "active.json"
+        if _exists(record):
+            value = _object(_read(record))
+            _require(value.get("guards") == [] and value.get("checksum") == _digest(b"[]"),
+                     "目标版本无法识别当前共享保护，核实停写后再切换")
+        else:
+            _require(not _exists(folder / "initialized"), "共享保护记录缺失")
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, origins=None, cleanup=False):
+    import pwd
+    root = directory / host
+    _require((root / CONTRACT).is_file(), "候选缺少支持的历史记录状态协议")
+    contract = runpy.run_path(str(root / CONTRACT))
+    with ExitStack() as stack:
+        if not cleanup and contract.get("SESSION_GUARDS") != 1:
+            folder = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".xy-workflow-guards"
+            stack.enter_context(_check_shared_guards(folder))
+        yield stack.enter_context(_legacy_upgrade_guard(store, root, old, entries, host, contract,
+                                                      candidate, origins, cleanup))
+
+
+@contextmanager
+def _legacy_upgrade_guard(store, root, old, entries, host, contract, candidate, origins, cleanup):
     # 此入口可能是单独分发的脚本，禁止从当前工程、调用者的 PYTHONPATH 或旧安装导入。
     # 只执行按本宿主摘要核验后的候选协议。旧共享运行时不能作为本端回滚目标。
-    root = directory / host
-    _require((root / CONTRACT).is_file(), "候选缺少支持的任务池状态协议")
-    contract = runpy.run_path(str(root / CONTRACT))
     if cleanup or any(key.startswith("origin:") for key in entries):
         _require(contract.get("DETACHED_ORIGINS") is True, "候选不支持独立来源证明，保留当前指针")
     if cleanup:
         _require(contract.get("CLEANUP_INVENTORY") is True, "当前包无法核对隔离保护，保留历史实体")
     _require(type(contract["STATE_VERSION"]) is int and contract["STATE_VERSION"] == 1
-             and contract.get("HOST_SCOPED") is True, "不支持的任务池状态协议")
+             and contract.get("HOST_SCOPED") is True, "不支持的历史记录状态协议")
     pool = store.parent / "task-pools"
     if not _exists(pool):
         yield {"state_version": contract["STATE_VERSION"], "registrations": 0}
         return
     reader = runpy.run_path(str(root / "plugins/source_pack.py"))["_AnchoredWorkerImports"]
-    _require(not reader.namespaces.intersection(sys.modules), "任务池预检须使用独立的运行时入口")
+    _require(not reader.namespaces.intersection(sys.modules), "历史记录预检须使用独立的运行时入口")
     loader = reader(_object(_read(root / "sources.json")))
     prior = {key: os.environ.get(key) for key in
              ("AWF_TASK_POOL_STATE_HOME", "AGENT_WORKFLOW_PLUGIN_ROOT", "AGENT_WORKFLOW_PROJECT_ROOT")}
@@ -314,7 +356,7 @@ def _entry_identity(requested):
     return host, entry, _digest(raw)
 
 
-def _activate(store, old, path, pin, identity, *, preview=False, roots=(), digests=()):
+def _activate(store, old, path, pin, identity, *, preview=False, roots=(), digests=(), backup=None):
     host, entry, sha = identity
     _require(path.name == MANIFEST, "需要原始候选清单")
     body = _read(path, private=False)
@@ -331,6 +373,7 @@ def _activate(store, old, path, pin, identity, *, preview=False, roots=(), diges
         entries[str(root)] = {"host": host, "sha256": digest}
     if entry is not None and not entry.is_relative_to(store):
         entries[str(entry)] = {"host": host, "sha256": sha}
+    _require("cleanup:" + pin not in entries, "请先完成该版本的中断清理")
     target = store / pin
     with tempfile.TemporaryDirectory(dir=None if preview else store) as tmp:
         staged = Path(tmp).resolve() / pin
@@ -342,13 +385,50 @@ def _activate(store, old, path, pin, identity, *, preview=False, roots=(), diges
         _installed(staged.parent, pin, host)
         if _exists(target):
             _installed(store, pin, host)
-        with _upgrade_guard(store, staged, old, entries, host, candidate=manifest) as summary:
+        origins = set()
+        with ExitStack() as stack:
+            summary = stack.enter_context(_upgrade_guard(
+                store, staged, old, entries, host, candidate=manifest, origins=origins,
+                cleanup=backup is not None))
+            previous = old["active"] if old else None
+            if previous == pin:
+                previous = old["previous"]
+            future = {"active": pin, "previous": previous, "entries": entries,
+                      "retained": sorted(set(old["retained"] if old else []) | {pin}), "host": host}
+            if backup:
+                _backup(store, backup, future)
+            keep, candidates = _cleanup_plan(store, future, identity, origins, stack,
+                                             backup.backup_sha256 if backup else None,
+                                             isolated_leases=summary.get("isolated_leases", 0))
+            nodes = sorted((str(path), stamp) for _, _, _, stamps in candidates.values()
+                           for path, stamp in stamps.items())
+            revision = _digest(json.dumps([str(store), old, future, summary, sorted(origins), keep, nodes,
+                                           _stamp(store / "active.json") if old else None],
+                                          sort_keys=True).encode())
             if preview:
+                current = None
+                if old:
+                    active = old["active"]
+                    current = {"path": str(store / active / host), "version": _installed(store, active, host),
+                               "sha256": active}
+                elif entry:
+                    current = _inspect(identity, store, old)["installed"]
                 return {**summary, "status": "compatible", "candidate": pin,
-                        "active": old["active"] if old else None}
+                        "version": manifest["versions"]["workflow"], "source": manifest["source"],
+                        "active": old["active"] if old else None, "current": current,
+                        "revision": revision, "references": sorted(origins), "keep": keep, "remove": sorted(candidates)}
+            if backup:
+                _require(backup.expect_revision == revision, "升级预检已失效，请重新核对清理范围")
             if not _exists(target):
                 staged.rename(target)
-            return _publish(store, pin, old, entries, host)
+            _installed(store, pin, host)
+            state = _publish(store, pin, old, entries, host)
+            if candidates:
+                try:
+                    state = _collect(store, state, entries, keep, candidates)
+                except (OSError, RuntimeError):
+                    return {**_state(store, host), "cleanup_deferred": sorted(candidates)}
+            return {**state, "removed": sorted(candidates)}
 
 
 def resolve_runtime(root: Path) -> Path:
@@ -450,6 +530,11 @@ def run_hook(root: Path, script: str) -> None:
         os.close(fd)
 
 
+def _pending_cleanup(state):
+    return sorted(key.removeprefix("cleanup:") for key in state["entries"]
+                  if key.startswith("cleanup:") and SHA.fullmatch(key.removeprefix("cleanup:")))
+
+
 def _inspect(identity, store, state):
     host, root, sha = identity
     _require(root and not root.is_relative_to(store), "需要本端固定入口")
@@ -469,7 +554,8 @@ def _inspect(identity, store, state):
         previous = None
     return {"installed": installed, "active": build(state["active"]) if state else installed,
             "previous": previous,
-            "retained": state["retained"] if state else []}
+            "retained": state["retained"] if state else [],
+            "pending_cleanup": _pending_cleanup(state) if state else []}
 
 
 def _backup(store, args, state):
@@ -477,7 +563,7 @@ def _backup(store, args, state):
     path = args.backup.absolute()
     pin = args.backup_sha256
     _require(not path.is_relative_to(store.parent) and pin != state["active"]
-             and state["previous"] in (None, pin), "需提供独立的上一代回退包")
+             and (state["previous"] in (None, pin) or "cleanup:" + pin in state["entries"]), "需提供独立的上一代回退包")
     _physical(path, private=True)
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -554,6 +640,7 @@ def _check_idle(directory):
 
 def _removable(store, pin, host, stack):
     # 仅允许删除本端完整、逐字节验证过的载荷。拒绝未知文件、额外空目录和挂载内容。
+    _require(host in HOSTS and SHA.fullmatch(pin), "清理范围必须属于本端已登记运行时")
     directory = store / pin
     root = directory / host
     _physical(directory, directory=True, private=True)
@@ -592,9 +679,117 @@ def _remove(directory, files, directories, stamps):
                      "清理范围已变化")
             os.unlink(name, dir_fd=fd)
         for child in children:
-            _require(Path(folder) / child in directories, "清理目录已变化")
+            path = Path(folder) / child
+            info = os.stat(child, dir_fd=fd, follow_symlinks=False)
+            _require(path in directories and (info.st_dev, info.st_ino) == stamps[path][:2], "清理目录已变化")
             os.rmdir(child, dir_fd=fd)
+    _require(_stamp(directory)[:2] == stamps[directory][:2], "清理目录已替换")
     directory.rmdir()
+
+
+def _cleanup_receipt(host, candidate):
+    directory, files, directories, stamps = candidate
+    nodes = {}
+    for path, stamp in stamps.items():
+        _require(_stamp(path) == stamp, "清理范围已变化")
+        name = path.relative_to(directory).as_posix()
+        if path in files:
+            nodes[name] = [*stamp, _digest(_read(path))]
+        else:
+            _require(path in directories, "未知清理节点")
+            nodes[name] = list(stamp[:2])
+    return _seal(host, {"pin": directory.name, "nodes": nodes})
+
+
+def _remaining(store, pin, host, receipt, stack):
+    _require(host in HOSTS and SHA.fullmatch(pin), "清理记录路径无效")
+    proof = receipt["proof"]
+    _require(receipt == _seal(host, proof) and proof["pin"] == pin, "清理记录已变化")
+    directory = store / pin
+    files, directories, stamps = set(), set(), {}
+    if not _exists(directory):
+        return directory, files, directories, stamps
+    _physical(directory, directory=True, private=True)
+    root = directory / host
+    if _exists(root):
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _require(os.path.samestat(os.fstat(fd), root.lstat()), "运行时目录已替换")
+    _check_idle(directory)
+    # 只枚举现存节点。日记中的路径从不拼接成删除目标。目录 ctime 随删除子项改变。
+    pending = [directory]
+    while pending:
+        path = pending.pop()
+        name = path.relative_to(directory).as_posix()
+        saved = proof["nodes"][name]
+        stamp = _stamp(path)
+        _require(stamp[0] == store.stat().st_dev, "清理范围跨设备")
+        if len(saved) == 2:
+            _physical(path, directory=True, private=True)
+            _require(list(stamp[:2]) == saved, "清理目录已替换")
+            directories.add(path)
+            pending.extend(path.iterdir())
+        else:
+            _require([*stamp, _digest(_read(path))] == saved, "清理文件已修改")
+            files.add(path)
+        stamps[path] = stamp
+    return directory, files, directories, stamps
+
+
+def _cleanup_plan(store, state, identity, origins, stack, backed_up, *, isolated_leases=0):
+    host, entry, _ = identity
+    keep = {state["active"]: "active"}
+    candidates = {}
+    referenced = {Path(path) for path, _ in origins}
+    pins = set(state["retained"]) - keep.keys()
+    if backed_up and "cleanup:" + backed_up in state["entries"] and backed_up != state["active"]:
+        pins.add(backed_up)
+    for pin in sorted(pins):
+        directory = store / pin
+        root = directory / host
+        if (entry and entry.is_relative_to(directory) or str(root) in state["entries"]
+                or any(path.is_relative_to(directory) for path in referenced)):
+            keep[pin] = "referenced"
+        elif isolated_leases:
+            # 已脱离登记的隔离占用仍可写，无法归属到单个旧版本。续清同样等待停写。
+            keep[pin] = "isolated_leases"
+        elif pin != backed_up:
+            keep[pin] = "backup_required"
+        else:
+            try:
+                key = "cleanup:" + pin
+                if key in state["entries"]:
+                    candidates[pin] = _remaining(store, pin, host, state["entries"][key], stack)
+                else:
+                    candidates[pin] = _removable(store, pin, host, stack)
+            except BlockingIOError:
+                keep[pin] = "in_use"
+            except (OSError, ValueError, KeyError, RuntimeError, AttributeError, TypeError):
+                keep[pin] = "unverified"
+    return keep, candidates
+
+
+def _collect(store, state, entries, keep, candidates):
+    # 撤销寻址与保全清单一次发布。直到所有节点消失才撤销清单。
+    pending = dict(entries)
+    for pin, candidate in candidates.items():
+        _check_idle(candidate[0])
+        key = "cleanup:" + pin
+        if key not in pending:
+            pending[key] = _cleanup_receipt(state["host"], candidate)
+    previous = state["previous"]
+    updated = _write_pointer(store, {**state, "retained": sorted(set(state["retained"]) & keep.keys()),
+                                     "entries": pending, "previous": previous if previous in keep else None})
+    if not candidates:
+        return updated
+    completed = dict(pending)
+    for pin, candidate in candidates.items():
+        if candidate[3]:
+            _remove(*candidate)
+        _require(not _exists(candidate[0]), "清理目录仍存在")
+        del completed["cleanup:" + pin]
+    return _write_pointer(store, {**updated, "entries": completed})
 
 
 def _verify_upgrade(args, identity, store, state):
@@ -607,22 +802,11 @@ def _verify_upgrade(args, identity, store, state):
     with ExitStack() as stack:
         summary = stack.enter_context(_upgrade_guard(
             store, store / args.sha256, state, entries, host, origins=origins, cleanup=True))
-        keep = {args.sha256: "active"}
-        candidates = {}
-        for pin in sorted(set(state["retained"]) - keep.keys()):
-            root = store / pin / host
-            if root == entry or str(root) in state["entries"]:
-                keep[pin] = "referenced"
-            else:
-                try:
-                    candidates[pin] = _removable(store, pin, host, stack)
-                except BlockingIOError:
-                    keep[pin] = "in_use"
-                except (OSError, ValueError, KeyError, RuntimeError, AttributeError, TypeError):
-                    keep[pin] = "unverified"
+        keep, candidates = _cleanup_plan(store, state, identity, origins, stack, args.backup_sha256,
+                                         isolated_leases=summary.get("isolated_leases", 0))
         stamp = (store / "active.json").lstat()
         plan = {**summary, "active": args.sha256, "backup": args.backup_sha256,
-                "keep": keep, "remove": sorted(candidates)}
+                "keep": keep, "remove": sorted(candidates), "references": sorted(origins)}
         nodes = sorted((str(path), stamp_value) for _, _, _, stamps in candidates.values()
                        for path, stamp_value in stamps.items())
         revision = _digest(json.dumps([str(store), state, plan, sorted(origins), nodes, stamp.st_dev,
@@ -631,26 +815,22 @@ def _verify_upgrade(args, identity, store, state):
             return {**plan, "status": "preview", "revision": revision}
         _require(args.expect_revision == revision, "升级清理预览已失效")
         if candidates or entries != state["entries"]:
-            # 先保存来源证明并撤销旧实体的寻址，再逐项删除白名单文件。中断只会遗留不可寻址的
-            # 缓存，不会把活动指针、回退目标或在办来源指向半删目录。未知残留不递归清空。
-            for directory, *_ in candidates.values():
-                _check_idle(directory)
-            previous = state["previous"]
-            _write_pointer(store, {**state, "retained": sorted(keep), "entries": entries,
-                                   "previous": previous if previous in keep else None})
-            for candidate in candidates.values():
-                _remove(*candidate)
+            _collect(store, state, entries, keep, candidates)
         return {**plan, "status": "verified"}
 
 
 def _change(args, identity):
     host = identity[0]
+    backup = None
+    if args.command in ("activate", "preflight"):
+        _require(bool(args.backup) == bool(args.backup_sha256), "回退归档和摘要须同时提供")
+        backup = args if args.backup else None
     store = _store(host, create=args.command == "activate")
     if args.command == "inspect" and not _exists(store):
         return _inspect(identity, store, None)
     if args.command == "preflight" and not _exists(store):
         return _activate(store, None, args.manifest.absolute(), args.sha256, identity, preview=True,
-                         roots=args.origin_root, digests=args.origin_sha256)
+                         roots=args.origin_root, digests=args.origin_sha256, backup=backup)
     # 锁定实体目录而非可替换的指针文件，避免并发写入者各锁不同 inode。
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -662,7 +842,7 @@ def _change(args, identity):
             return _verify_upgrade(args, identity, store, old)
         if args.command in ("activate", "preflight"):
             return _activate(store, old, args.manifest.absolute(), args.sha256, identity,
-                             preview=args.command == "preflight", roots=args.origin_root, digests=args.origin_sha256)
+                             preview=args.command == "preflight", roots=args.origin_root, digests=args.origin_sha256, backup=backup)
         _require(old and old["previous"], "没有可回滚的运行时")
         expected = getattr(args, "expect_revision", None)
         preview = args.command == "preview-rollback"
@@ -703,6 +883,10 @@ def main():
             if name == "verify-upgrade":
                 command.add_argument("--expect-revision", required=True, help="确认升级并按预览自动清理")
         if name in ("activate", "preflight"):
+            if name == "activate":
+                command.add_argument("--expect-revision", help="附带回退归档时使用本次预检摘要")
+            command.add_argument("--backup", type=Path, help="同时核验并自动回收已备份的旧运行时")
+            command.add_argument("--backup-sha256")
             command.add_argument("--origin-root", action="append", type=Path, default=[], help="已核准的原固定入口")
             command.add_argument("--origin-sha256", action="append", default=[], help="对应原入口的独立 sources.json 摘要")
             command.add_argument("--manifest", type=Path, required=True)
@@ -719,12 +903,14 @@ def main():
         if args.command == "status":
             store = _store(host)
             state = _state(store, host)
-            result = {**state, "version": _installed(store, state["active"], host)} if state else {"active": None}
+            result = ({"active": state["active"], "previous": state["previous"],
+                       "pending_cleanup": _pending_cleanup(state), "version": _installed(store, state["active"], host)}
+                      if state else {"active": None})
         else:
             result = _change(args, identity)
         print(json.dumps(result if args.command in ("preflight", "inspect", "preview-rollback",
                                                    "preview-cleanup", "verify-upgrade") else
-                         {key: val for key, val in result.items() if key in ("active", "previous", "version")}))
+                         {key: val for key, val in result.items() if key in ("active", "previous", "version", "removed", "cleanup_deferred", "pending_cleanup")}))
         return 0
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
             ImportError, SyntaxError, zipfile.BadZipFile) as exc:

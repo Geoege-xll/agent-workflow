@@ -10,6 +10,18 @@ from lib.harness.task_graph.model import TaskGraphError
 from lib.runtime.safe_text import open_file
 
 
+def _scope_path(root, name):
+    # 列举目录前先逐段拒绝链接，不能等到对叶文件取摘要时才发现越界。
+    path = root
+    for part in Path(safe_relative_path(name, "verification scope")).parts:
+        if part.casefold() == ".git":
+            raise TaskGraphError("verification scope must not include Git metadata")
+        path /= part
+        if path.is_symlink():
+            raise TaskGraphError("verification scope must not use symlinks")
+    return path
+
+
 class VerificationCheckError(TaskGraphError):
     """在复核失败的检查点保留固定原因，CLI 不展开底层异常或用户输入。"""
 

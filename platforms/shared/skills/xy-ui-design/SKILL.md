@@ -7,9 +7,11 @@ description: "For xy-uiux to design high-fidelity interactive HTML prototypes in
 
 # xy-ui-design
 
+Determine whether the user requested design standards, a prototype or production work before selecting references. Preserve approved tokens and interactions. Consult supplemental design methods only for unresolved decisions.
+
 ## Usage Boundaries
 
-Relative links navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as `platforms/shared/skills/xy-ui-design/references/design-quality.md`. For another Skill, use its canonical path under `platforms/shared/skills/`.
+Relative links navigate the discovered Skill. When resolving with `source_pack.py resource` or paging with `helper` and `lib/documents/context_read.py`, use canonical paths in the verified package, such as `platforms/shared/skills/xy-ui-design/references/design-quality.md`. For Skill activation and evidence, follow the bound file paths. When you use a supplemental built-in Skill, read its full entry in a separate call from the same verified package at `skills/<name>/SKILL.md`. In a source checkout use the corresponding source entry. Reading a shared reference or source copy alone cannot establish a packaged Skill read.
 
 Follow the current Task Pack, applicable project standards, and the permanent responsibilities of
 `xy-uiux`. Loading this Skill does not grant write authority or change the task level, implementer,

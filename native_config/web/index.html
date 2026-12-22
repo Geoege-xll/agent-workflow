@@ -27,7 +27,7 @@
       </div>
       <details id="project-menu" class="context-dropdown project-section"><summary id="project-toggle"><span id="project-location-label">项目位置</span></summary><div class="sg-popover context-menu project-body"><form id="project-form" aria-label="载入已有项目"><label for="project-path">已有项目绝对路径</label><input id="project-path" name="project" type="text" maxlength="4096" placeholder="/path/to/project" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="project-help"><p id="project-help" class="help">载入已存在的项目目录；草稿按项目物理绝对路径隔离。</p><button id="load-project" type="submit">载入项目</button></form></div></details>
     </header>
-    <div class="app-body"><div class="workspace-toolbar"><p class="navigation-label">配置</p><nav aria-label="设置分类"><button id="nav-models" class="sg-quiet" data-section="models" data-mode="dispatch_preferences" aria-current="page" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h6v6H9zM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/></svg>调用偏好</button><button id="nav-native" class="sg-quiet" data-section="models" data-mode="model" type="button"><span aria-hidden="true">▤</span>原生定义</button></nav><p class="navigation-label management-label">管理</p><nav aria-label="辅助管理"><button id="nav-tasks" class="sg-quiet" data-section="tasks" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 9 2 2 5-5M8 15h8"/></svg>任务与 QA</button>
+    <div class="app-body"><div class="workspace-toolbar"><p class="navigation-label">配置</p><nav aria-label="设置分类"><button id="nav-models" class="sg-quiet" data-section="models" data-mode="dispatch_preferences" aria-current="page" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h6v6H9zM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/></svg>调用偏好</button><button id="nav-native" class="sg-quiet" data-section="models" data-mode="model" type="button"><span aria-hidden="true">▤</span>原生定义</button></nav><p class="navigation-label management-label">管理</p><nav aria-label="辅助管理"><button id="nav-tasks" class="sg-quiet" data-section="tasks" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 9 2 2 5-5M8 15h8"/></svg>文件保护</button>
           <button id="nav-versions" class="sg-quiet" data-section="versions" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg>版本管理</button>
           <button id="nav-activation" class="sg-quiet" data-section="activation" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v8M6.4 5.7a8 8 0 1 0 11.2 0"/></svg>工作流启停</button><button id="nav-diagnostics" class="sg-quiet" data-section="diagnostics" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M9.7 9a2.4 2.4 0 1 1 3.8 2c-1.3.9-1.5 1.4-1.5 2.5M12 16.8v.2"/></svg>诊断与帮助</button></nav></div>
     <div id="config-panel" role="tabpanel" aria-labelledby="tab-codex">
@@ -38,7 +38,7 @@
         <section id="section-models" aria-labelledby="editor-title">
           <header class="editor-header"><div><h2 id="editor-title">调用偏好</h2><p id="context-summary" class="help">正在读取配置…</p></div><div id="advanced-entry" class="heading-actions"><button id="refresh-catalog" class="text-button sg-quiet" type="button">刷新目录</button><button id="open-native" type="button" hidden>原生定义</button><button id="refresh-native" class="text-button sg-quiet" type="button" hidden>刷新定义</button></div></header>
           <div id="native-heading" class="native-heading" hidden><button id="back-preferences" class="text-button sg-quiet" type="button">← 返回调用偏好</button><p class="help">高级 · 完整原生定义，插件缓存只读</p></div>
-          <p id="native-readonly-summary" class="feedback" hidden>当前范围没有可写的原生定义。插件缓存不可改写；可返回调用偏好编辑通用默认或已发现调用身份。</p>
+          <p id="native-readonly-summary" class="feedback" hidden>当前范围没有可写的原生定义。插件缓存不可改写。可返回调用偏好编辑通用默认、内置角色或已发现的调用身份。</p>
           <!-- 内置定义由 xy-config 打开入口自动补齐；网页只投影真实 context.roles，
                普通读取、搜索和切换范围均不创建定义。 -->
           <div id="native-layout" class="native-layout" hidden>
@@ -59,17 +59,9 @@
           <div id="secondary-links" class="secondary-links"><details><summary>继承与保存位置</summary><p id="editing-help" class="help"></p><p id="inherit-help" class="help"></p><p id="preference-location" class="location"></p></details><button id="reset-platform" class="text-button sg-quiet" type="button" disabled>清除本范围调用偏好</button></div>
         </section>
         <section id="section-tasks" aria-labelledby="tasks-title" hidden>
-          <header class="editor-header"><div><h2 id="tasks-title">任务与 QA</h2><p class="help">当前项目的只读快照</p></div>
-            <button type="button" id="refresh-tasks" class="secondary">刷新任务</button></header>
+          <header class="editor-header"><div><h2 id="tasks-title">文件保护</h2><p class="help">当前项目的只读快照</p></div>
+            <button type="button" id="refresh-tasks" class="secondary">刷新保护状态</button></header>
           <p id="task-status" class="help" role="status"></p>
-          <div id="task-summary" class="pool-summary"></div>
-          <div id="task-filters" hidden>
-            <input type="search" id="task-query" aria-label="搜索任务" placeholder="搜索请求、任务、角色或主会话" maxlength="160" autocomplete="off">
-            <select id="task-kind" aria-label="筛选类别"><option value="all">全部类别</option><option value="task">任务池</option><option value="qa">全部 QA</option><option value="batch">分批 QA</option><option value="final">综合验收</option><option value="light">轻量检查</option></select>
-            <select id="task-state" aria-label="筛选状态"></select>
-          </div>
-          <p id="task-count" class="help" role="status"></p>
-          <div id="task-results"></div>
         </section>
         <section id="section-versions" aria-labelledby="versions-title" hidden>
           <header class="editor-header"><div><h2 id="versions-title">版本管理</h2><p class="help">本端插件与运行版本</p></div>
@@ -95,7 +87,7 @@
         </section>
         <section id="section-diagnostics" aria-labelledby="diagnostics-title" hidden>
           <header class="editor-header"><div><h2 id="diagnostics-title">诊断与帮助</h2></div><button id="reload-context" class="secondary" type="button">重新读取</button></header>
-          <dl class="diagnostic-facts"><div><dt>配置文件</dt><dd id="save-result">尚未在本页保存</dd></div><div><dt>宿主加载</dt><dd>后续派发读取／等待新会话加载</dd></div><div><dt>模型运行</dt><dd>实际运行未验证</dd></div></dl>
+          <dl class="diagnostic-facts"><div><dt>配置文件</dt><dd id="save-result">尚未在本页保存</dd></div><div><dt>宿主加载</dt><dd>后续派发读取／等待新会话加载</dd></div><div><dt>模型运行</dt><dd>以宿主回执为准</dd></div></dl>
           <details id="catalog-info" class="disclosure"><summary>本机目录来源与参数映射</summary><p id="catalog-status" class="help">模型目录尚未刷新。初次打开只读取配置。</p><p id="capability-status" class="help"></p><ul id="catalog-sources"></ul></details>
           <details id="discovery-diagnostics" class="disclosure" hidden><summary id="discovery-summary">发现诊断</summary><p id="discovery-completeness" class="help"></p><ul id="discovery-items"></ul></details>
           <details class="disclosure"><summary>技术诊断与配置位置</summary><p id="technical-location" class="location"></p><p class="help">配置来源变化后，请重新读取并预览。</p></details>

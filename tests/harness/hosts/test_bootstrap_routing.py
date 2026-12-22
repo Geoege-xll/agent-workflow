@@ -34,14 +34,14 @@ class PluginRoutingTest(unittest.TestCase):
         adapter_path = posixpath.normpath(posixpath.join(posixpath.dirname(entry), first.group(1)))
         self.assertEqual("plugins/plugin-context.md", adapter_path)
         adapter = package[adapter_path].decode()
-        link = re.search(r"\[Claude PM integration\]\(([^)#]+)#([^)]+)\)", adapter)
+        link = re.search(r"\[Claude PM integration\]\(([^)#]+)(?:#([^)]+))?\)", adapter)
         self.assertIsNotNone(link)
         self.assertLess(link.start(), adapter.index("bash <plugin-root>/lib/python_runtime.sh"))
         target = posixpath.normpath(posixpath.join(posixpath.dirname(adapter_path), link.group(1)))
         self.assertEqual(HOST_INTEGRATIONS["claude"], target)
         sections = re.split(r"(?m)^### (.+)$", package[target].decode())
         section = next(body for heading, body in zip(sections[1::2], sections[2::2])
-                       if heading.casefold().replace(" ", "-") == link.group(2))
+                       if heading.casefold().replace(" ", "-") == (link.group(2) or "verify-the-installed-executable-source"))
         for field in ("claude plugin marketplace list --json", "https://github.com/Geoege-xll/agent-workflow.git",
                       "xy-workflow-claude-stable", "claude plugin list --json", "xy-workflow@xy-workflow",
                       "installPath", "version", "--plugin-dir"):
@@ -51,17 +51,17 @@ class PluginRoutingTest(unittest.TestCase):
         # 只验证拒绝后的说明能链接到正确的命令与副作用合同；模型是否遵从
         # 用户决定和宿主权限，仍须以发生拒绝的真实会话为准。
         page = PACK / HOST_INTEGRATIONS["claude"]
-        links = dict(re.findall(r"\[`([^`]+)`\]\(([^)]+)\)", page.read_text(encoding="utf-8")))
-        for command, filename in (("dispatch-preferences", "dispatch.md"),
-                                  ("task_graph_cli.py scratch", "runtime-records.md")):
-            with self.subTest(command=command):
-                relative, anchor = links[command].split("#")
+        links = dict(re.findall(r"\[([^]]+)\]\(([^)]+)\)", page.read_text(encoding="utf-8")))
+        for label, filename in (("session protocol", "runtime-records.md"),
+                                ("native handoff", "dispatch.md")):
+            with self.subTest(contract=label):
+                relative, anchor = links[label].split("#")
                 target = (page.parent / relative).resolve()
                 self.assertEqual(PACK / "platforms/shared/skills/xy-workflow/references" / filename, target)
                 body = target.read_text(encoding="utf-8")
                 headings = [heading.casefold().replace(" ", "-") for heading in re.findall(r"(?m)^#+ (.+)$", body)]
                 self.assertIn(anchor, headings)
-                self.assertIn(command, body)
+        self.assertIn("Preserve native denials and existing permission decisions", page.read_text())
 
     def test_business_routes_must_reach_their_installed_authorities(self):
         routes = {
@@ -97,19 +97,18 @@ class PluginRoutingTest(unittest.TestCase):
         package = builder.payload(PACK, "codex")
         path = HOST_INTEGRATIONS["codex"]
         adapter = package[path].decode()
-        self.assertIn(path, package["hooks/session_start.py"].decode())
+        self.assertIn("session-view", package["hooks/session_start.py"].decode())
         links = dict(re.findall(r"\[([^\]]+)\]\(([^)]+)\)", adapter))
         for label, target in (
-            ("existing audit original and pool claim", "dispatch.md#standalone-read-only-audit-original"),
-            ("plan lifecycle", "plan-lifecycle.md"),
+            ("native handoff", "dispatch.md#session-handoff"),
+            ("session protocol", "runtime-records.md#current-session-protocol"),
         ):
             resource = posixpath.normpath(posixpath.join(posixpath.dirname(path), links[label]))
             self.assertEqual(f"platforms/shared/skills/xy-workflow/references/{target}", resource)
             self.assertIn(resource.partition("#")[0], package)
-        self.assertEqual("#role-selection-before-native-creation", links["role selection before native creation"])
+        self.assertIn("profile.native_arguments", adapter)
         self.assertIn("roles/xy-backend.md", package)
         self.assertIn("platforms/codex/WORKER_CONSTRAINTS.md", package)
-        self.assertIn("## Role selection before native creation", adapter)
 
 
 if __name__ == "__main__":

@@ -428,22 +428,19 @@ class PluginDeliveryTest(unittest.TestCase):
         runner = 'bash "${PLUGIN_ROOT}/lib/python_runtime.sh"'
         claude_entry = ('bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" -I -B -X utf8 '
                         '"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py"')
-        observer = claude_entry + " observe-claude"
         hooks = {
             "codex": {
                 "SessionStart": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/session_start.py"',
                                                matcher="^(startup|resume|clear|compact)$",
                                                statusMessage="Loading Agent Workflow entry", additionalContextLimit=1800)],
                 "Stop": [command_group(runner + ' -I -B -X utf8 "${PLUGIN_ROOT}/hooks/result_closeout.py"',
-                                       statusMessage="Checking registered result tasks", timeout=10)],
+                                       timeout=2)],
             },
             "claude": {
                 "SessionStart": [command_group(claude_entry, matcher="^(startup|resume|clear|compact|fork)$")],
                 "PreToolUse": [command_group(claude_entry)],
-                "PostToolUse": [command_group(claude_entry, matcher="^ExitPlanMode$"),
-                                command_group(observer, matcher="^(Agent|Task)$")],
-                "SubagentStop": [command_group(observer)],
-                "Stop": [command_group(observer)],
+                "PostToolUse": [command_group(claude_entry, matcher="^ExitPlanMode$")],
+                "Stop": [command_group(claude_entry + " quiet-stop", timeout=2)],
             },
         }
         for host, expected in hooks.items():
@@ -457,6 +454,16 @@ class PluginDeliveryTest(unittest.TestCase):
                     files.add("result_closeout.py")
                 self.assertEqual(files, entries)
                 self.assertEqual({"hooks": expected}, json.loads((hook_dir / "hooks.json").read_bytes()))
+                # 从实际分发目录运行已核对的命令，防止入口参数漂移或回退到会话提示。
+                stop, = expected["Stop"][0]["hooks"]
+                env = isolated_environment(self.root / (host + "-stop-home"))
+                env["PLUGIN_ROOT" if host == "codex" else "CLAUDE_PLUGIN_ROOT"] = str(root)
+                result = subprocess.run(["bash", "-c", stop["command"]], cwd=self.root, env=env,
+                                        input=json.dumps({"hook_event_name": "Stop", "stop_hook_active": False,
+                                                          "cwd": str(self.root),
+                                                          "session_id": "01a22506-2713-7550-bc68-97093b6550ec"}),
+                                        capture_output=True, text=True, timeout=stop["timeout"])
+                self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
                 if host == "claude":
                     entry = "hooks/session_start.py"
                     source = "platforms/claude/" + entry
@@ -517,15 +524,9 @@ class PluginDeliveryTest(unittest.TestCase):
         output = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual("SessionStart", output["hookEventName"])
         self.assertIn(str(root / "skills/xy-workflow/SKILL.md"), output["additionalContext"])
-        self.assertIn("platforms/codex/references/pm-integration.md", output["additionalContext"])
-        self.assertIn("private workflow storage", output["additionalContext"])
-        self.assertIn("normal Codex sandboxing and approval", output["additionalContext"])
-        self.assertIn("Use the original, current user approval for intake.", output["additionalContext"])
-        self.assertIn("A native plan handoff prompt alone does not establish approval.", output["additionalContext"])
-        self.assertIn("Classify clear work directly and ask only about an unresolved material user choice.",
-                      output["additionalContext"])
-        self.assertIn("For Small, start from the precise authorized instruction and deliver the result.",
-                      output["additionalContext"])
+        self.assertIn("session-propose", output["additionalContext"])
+        self.assertIn("session-authorize", output["additionalContext"])
+        self.assertIn("independent QA", output["additionalContext"])
         self.assertNotIn("requirements_approved", output["additionalContext"])
         self.assertLessEqual(len(output["additionalContext"].encode("utf-8")), run_start["additionalContextLimit"] * 4)
         self.assertFalse((Path(env["PLUGIN_DATA"]) / "task-pools").exists())
@@ -558,12 +559,17 @@ class PluginDeliveryTest(unittest.TestCase):
 
         baseline = context("")
         self.assertNotIn("/plugins/xy-harness", baseline)
-        identity = f"Current Codex PM task-pool identity: codex:{session_id}\n"
+        identity = f"Current Codex PM session identity: codex:{session_id}\n"
         cwd = json.dumps(str(project.resolve()))
         native_only = None
+        start, = json.loads((root / "hooks/hooks.json").read_bytes())["hooks"]["SessionStart"]
+        limit = start["hooks"][0]["additionalContextLimit"] * 4
         for source in ("startup", "resume", "clear", "compact"):
             with self.subTest(source=source):
                 current = context(json.dumps({**event, "source": source}))
+                size = len(current.encode("utf-8"))
+                print(f"Codex SessionStart {source}: {size}/{limit} bytes", flush=True)
+                self.assertLessEqual(size, limit)
                 native = f"{identity}Native SessionStart source: {source}. Physical working directory: {cwd}.\n\n"
                 self.assertEqual(1, current.count(native))
                 if native_only is None:
@@ -572,7 +578,7 @@ class PluginDeliveryTest(unittest.TestCase):
                 call, = (line for line in current.splitlines() if line.startswith("/bin/bash -p "))
                 record, = (Path(env["PLUGIN_DATA"]) / "sessions").glob("*.json")
                 self.assertEqual(["/bin/bash", "-p", str(root / "plugins/xy-harness"),
-                                  "read", "--session-data", str(record), "resume-view", "--display", "concise"],
+                                  "read", "--session-data", str(record), "session-view"],
                                  shlex.split(call))
 
         rejected = {
@@ -649,11 +655,11 @@ class PluginDeliveryTest(unittest.TestCase):
             builder.validate_manifest("codex", manifest, "3.0.0-alpha.1")
 
     def test_package_has_no_external_links_installers_or_paused_delivery_assets(self):
-        # 根层仅保留五个 helper 和两个启动依赖。
+        # 根层仅保留两个 helper 和两个启动依赖。
         public_root = {
             "__init__.py", "python_runtime.sh",
-            "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py",
-            "task_pool_cli.py", "validate_project_docs.py",
+            "task_graph_cli.py",
+            "validate_project_docs.py",
         }
         self.assertEqual(public_root, {path.name for path in (PACK / "lib").iterdir()
                                        if path.is_file() and path.suffix in {".py", ".sh"}})
@@ -685,16 +691,18 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
                 # 共享任务记录在三个包中均须可结算和复核，AGY 取证代码只随其宿主交付。
                 for relative in ("lib/harness/settlement/result.py", "lib/harness/settlement/closeout.py",
-                                 "lib/harness/dispatch/qa_checkpoint.py", "lib/harness/dispatch/execution_slots.py",
+                                 "lib/harness/dispatch/session_flow.py", "lib/harness/dispatch/session_roles.py",
+                                 "lib/harness/dispatch/session_native.py", "lib/harness/dispatch/session_workspace.py",
+                                 "lib/harness/dispatch/write_guard.py", "lib/harness/qa/session_delivery.py",
                                  "lib/harness/qa/writer_outcome.py",
                                  "lib/harness/qa/projection.py", "lib/harness/feedback/replan.py",
                                  "lib/prototype/review_assembly.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
-                agy_pool = "lib/hosts/antigravity_pool.py"
+                agy_dispatch = "lib/hosts/antigravity_dispatch.py"
                 if host == "antigravity":
-                    self.assertEqual((PACK / agy_pool).read_bytes(), files.read(agy_pool))
+                    self.assertEqual((PACK / agy_dispatch).read_bytes(), files.read(agy_dispatch))
                 else:
-                    self.assertNotIn(agy_pool, files.namelist())
+                    self.assertNotIn(agy_dispatch, files.namelist())
                 # 文档和明确模板闭包进入三端包，不能依靠开发仓补齐反馈依赖。
                 self.assertNotIn("lib/documents/prototype_feedback.py", files.namelist())
                 self.assertNotIn("lib/documents/prototype_feedback_cli.py", files.namelist())
@@ -908,7 +916,7 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertEqual({"schema_version", "files"}, set(sources))
                 self.assertEqual(1, sources["schema_version"])
                 metadata = json.loads((root / "sources.json").read_bytes())
-                # Stop 按需导入验收快照。仅遍历清单无法发现漏装，隔离导入还要排除开发仓兜底。
+                # 验收按需导入快照。仅遍历清单无法发现漏装，隔离导入还要排除开发仓兜底。
                 snapshot = "lib/harness/qa/acceptance_snapshot.py"
                 self.assertEqual(metadata["source_files"][snapshot], sources["files"][snapshot])
                 probe = ("import sys; sys.path.insert(0, sys.argv[1]); "
@@ -933,26 +941,9 @@ class PluginDeliveryTest(unittest.TestCase):
                                      for name in metadata["source_files"]))
                 self.assertTrue(metadata["pending_acceptance"])
 
-    def test_packaged_admission_selects_in_order_and_rejects_invalid_capacity(self):
-        from tests.harness.task_graph.test_scheduler_boundaries import v2_task
-        from tests.harness.task_graph.test_task_graph_records import graph
-
-        project = self.root / "admission-project"
+    def test_packaged_session_flow_imports_in_isolation(self):
+        project = self.root / "session-project"
         project.mkdir(exist_ok=True)
-        value = graph()
-        value.update(active_paths=[], active_semantic_locks=[])
-        # 倒序提供两个只读任务。两个名额应选中 Writer 和排序靠前的只读任务。
-        for name in ("read-z", "read-a"):
-            value["tasks"].append(v2_task({"id": name, "request_id": value["request_id"],
-                                           "task_type": "read_only", "state": "DECLARED", "depends_on": [],
-                                           "blocks": [], "gates": [], "owned_paths": [], "semantic_locks": []}))
-        record = project / "graph.json"
-        record.write_text(json.dumps(value), encoding="utf-8")
-        capacity = {"configured_subagents": 2, "configured_writers": 1, "host_available_subagents": 2}
-        descriptor = {"path": str(record), "sha256": hashlib.sha256(record.read_bytes()).hexdigest(),
-                      "execution_roots": {task["id"]: str(project) for task in value["tasks"]}}
-        manifest = {"schema_version": 1, "project_root": str(project), "records": [descriptor]}
-        path = project / "manifest.json"
         for host, root in self.installed.items():
             with self.subTest(host=host):
                 python = ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8"]
@@ -962,7 +953,7 @@ class PluginDeliveryTest(unittest.TestCase):
 import importlib.util
 import sys
 sys.path.insert(0, sys.argv[1])
-from lib.harness.dispatch.admission import RecordView, ResourceIdentity, select_candidates
+from lib.harness.dispatch.session_flow import permissions
 from lib.harness.task_graph.model import Task, TaskGraphError
 for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototype_feedback"):
     assert importlib.util.find_spec(name) is None
@@ -970,25 +961,6 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
                 imported = subprocess.run([*python, "-c", probe, str(root)], cwd=project, env=env,
                                           capture_output=True, text=True, timeout=60)
                 self.assertEqual(0, imported.returncode, imported.stderr)
-                command = [*python, str(root / "plugins/source_pack.py"), "helper", "--project", str(project),
-                           "lib/dispatch_admission_cli.py", "view", "--input", str(path)]
-                def view(limits):
-                    path.write_text(json.dumps({**manifest, "capacity": limits}), encoding="utf-8")
-                    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=60)
-                    with (self.root / f"delivery-admission-{host}.log").open("a", encoding="utf-8") as log:
-                        log.write(json.dumps({"command": command, "capacity": limits, "exit_code": result.returncode})
-                                  + "\n" + result.stdout + result.stderr)
-                    return result
-
-                result = view(capacity)
-                self.assertEqual(0, result.returncode, result.stderr)
-                projection = json.loads(result.stdout)
-                self.assertEqual(["api", "read-a"], [row["task_id"] for row in projection["candidates"]])
-                self.assertEqual([("read-z", ["thread_capacity"])],
-                                 [(row["task_id"], row["reasons"]) for row in projection["waiting"]])
-                denied = view({**capacity, "configured_writers": True})
-                self.assertEqual(2, denied.returncode, denied.stdout + denied.stderr)
-                self.assertIn("configured_writers must be integer", json.loads(denied.stderr)["error"])
 
     def test_dispatch_reader_is_identical_to_its_only_standard_library_source(self):
         expected = (PACK / builder.PREFERENCE_SOURCE).read_bytes()
@@ -1273,8 +1245,9 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
         for host, root in self.installed.items():
             entry = ["bash", str(root / "lib/python_runtime.sh"), "-B", "-X", "utf8",
                      str(root / "plugins/source_pack.py"), "selected-skills", "query"]
+            env = isolated_environment(self.root / (host + "-query-home"))
             def invoke(*args):
-                return subprocess.run([*entry, *args], cwd=project, capture_output=True, text=True, timeout=20)
+                return subprocess.run([*entry, *args], cwd=project, env=env, capture_output=True, text=True, timeout=20)
 
             for domain, keywords, field, value in expected:
                 with self.subTest(host=host, topic=domain):
@@ -1995,6 +1968,9 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
         self.assertIn("digest mismatch", result.stderr)
 
     def test_packaged_host_binding_requires_matching_entry_and_unique_native_manifest(self):
+        from lib.harness.task_graph.model import TaskGraphError
+        from lib.hosts.factory import packaged_host
+
         package = self.installed["codex"]
         entry = package / builder.HOST_ADAPTER_ENTRY
         provenance = package / "sources.json"
@@ -2017,17 +1993,22 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
             metadata = json.loads(provenance_body)
             metadata["payload_sha256"][builder.HOST_ADAPTER_ENTRY] = hashlib.sha256(mismatched).hexdigest()
             provenance.write_bytes(builder.json_bytes(metadata))
+            # 运行时先拒绝清单不一致，独立核对适配器仍能区分两种身份错误。
             rejected = run()
-            self.assertEqual(2, rejected.returncode, rejected.stdout)
-            self.assertIn("entry does not match", rejected.stderr)
+            self.assertEqual((2, ""), (rejected.returncode, rejected.stdout))
+            self.assertIn("宿主清单不一致", rejected.stderr)
+            with self.assertRaisesRegex(TaskGraphError, "entry does not match"):
+                packaged_host(package)
             entry.write_bytes(entry_body)
             provenance.write_bytes(provenance_body)
 
             extra_manifest.parent.mkdir()
             extra_manifest.write_bytes((self.installed["claude"] / builder.MANIFESTS["claude"]).read_bytes())
             rejected = run()
-            self.assertEqual(2, rejected.returncode, rejected.stdout)
-            self.assertIn("unique native manifest", rejected.stderr)
+            self.assertEqual((2, ""), (rejected.returncode, rejected.stdout))
+            self.assertIn("宿主清单不一致", rejected.stderr)
+            with self.assertRaisesRegex(TaskGraphError, "unique native manifest"):
+                packaged_host(package)
         finally:
             entry.write_bytes(entry_body)
             provenance.write_bytes(provenance_body)

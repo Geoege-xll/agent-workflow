@@ -5,6 +5,111 @@ if (__mwg_major < 22) {
   process.exit(1);
 }
 
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
+// src/rag/bm25.ts
+var bm25_exports = {};
+__export(bm25_exports, {
+  DEFAULT_BM25_B: () => DEFAULT_BM25_B,
+  DEFAULT_BM25_K1: () => DEFAULT_BM25_K1,
+  DEFAULT_RRF_K: () => DEFAULT_RRF_K,
+  buildBm25Index: () => buildBm25Index,
+  rankBm25: () => rankBm25,
+  reciprocalRankFusion: () => reciprocalRankFusion,
+  stemEnglishMinimal: () => stemEnglishMinimal,
+  tokenize: () => tokenize,
+  tokenizeBm25: () => tokenizeBm25
+});
+function tokenize(text) {
+  return (text.toLowerCase().match(/[a-z0-9][a-z0-9-]+/g) ?? []).filter((t) => !STOPWORDS.has(t));
+}
+function stemEnglishMinimal(word) {
+  const len = word.length;
+  if (len < 3 || word[len - 1] !== "s") return word;
+  switch (word[len - 2]) {
+    case "u":
+    case "s":
+      return word;
+    case "e":
+      if (len > 3 && word[len - 3] === "i" && word[len - 4] !== "a" && word[len - 4] !== "e") {
+        return word.slice(0, len - 3) + "y";
+      }
+      if (word[len - 3] === "i" || word[len - 3] === "a" || word[len - 3] === "o" || word[len - 3] === "e") {
+        return word;
+      }
+    /* intentional fallthrough */
+    default:
+      return word.slice(0, len - 1);
+  }
+}
+function tokenizeBm25(text) {
+  return tokenize(text).map(stemEnglishMinimal);
+}
+function buildBm25Index(docs) {
+  if (docs.length === 0) throw new Error("buildBm25Index: no documents");
+  const docFreq = /* @__PURE__ */ new Map();
+  const indexDocs = docs.map((doc) => {
+    const tokens2 = tokenizeBm25(doc.text);
+    const freqs = /* @__PURE__ */ new Map();
+    for (const t of tokens2) freqs.set(t, (freqs.get(t) ?? 0) + 1);
+    for (const t of freqs.keys()) docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
+    return { id: doc.id, length: tokens2.length, freqs };
+  });
+  const avgDocLength = indexDocs.reduce((sum, d) => sum + d.length, 0) / indexDocs.length;
+  return { docs: indexDocs, docFreq, avgDocLength };
+}
+function rankBm25(index, query, k1 = DEFAULT_BM25_K1, b = DEFAULT_BM25_B) {
+  const n = index.docs.length;
+  const termIdfs = [...new Set(tokenizeBm25(query))].map((term) => {
+    const df = index.docFreq.get(term) ?? 0;
+    return { term, idf: Math.log(1 + (n - df + 0.5) / (df + 0.5)) };
+  });
+  const bestById = /* @__PURE__ */ new Map();
+  for (const doc of index.docs) {
+    let score = 0;
+    for (const { term, idf } of termIdfs) {
+      const f = doc.freqs.get(term);
+      if (!f) continue;
+      score += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * doc.length / index.avgDocLength));
+    }
+    if (score > (bestById.get(doc.id) ?? 0)) {
+      bestById.set(doc.id, score);
+    }
+  }
+  return [...bestById].map(([id, score]) => ({ id, score })).sort((x, y) => y.score - x.score);
+}
+function reciprocalRankFusion(rankings, k = DEFAULT_RRF_K) {
+  const scores = /* @__PURE__ */ new Map();
+  for (const ranking of rankings) {
+    ranking.forEach((id, i) => scores.set(id, (scores.get(id) ?? 0) + 1 / (k + i + 1)));
+  }
+  return [...scores].map(([id, score]) => ({ id, score })).sort((x, y) => y.score - x.score);
+}
+var STOPWORDS, DEFAULT_BM25_K1, DEFAULT_BM25_B, DEFAULT_RRF_K;
+var init_bm25 = __esm({
+  "src/rag/bm25.ts"() {
+    "use strict";
+    STOPWORDS = new Set(
+      "the a an and or of to in for with on by is are be as it this that from at use using your you can how when which into not".split(" ")
+    );
+    DEFAULT_BM25_K1 = 1.2;
+    DEFAULT_BM25_B = 0.75;
+    DEFAULT_RRF_K = 60;
+  }
+});
 
 // src/cli/node-version.ts
 var MIN_NODE_VERSION = 22;
@@ -25,8 +130,8 @@ function ensureNodeVersion(nodeVersion = process.versions.node, fullVersion = pr
 // src/cli/modern-web.ts
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { join as join2, dirname as dirname2, basename } from "node:path";
-import { existsSync as existsSync3, fstatSync, readFileSync as readFileSync3, readdirSync, writeFileSync } from "node:fs";
+import { join as join3, dirname as dirname3, basename } from "node:path";
+import { existsSync as existsSync4, fstatSync, readFileSync as readFileSync4, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 // src/rag/guides.ts
@@ -123,7 +228,7 @@ function normalizeBaselineTarget(raw) {
   return void 0;
 }
 var CONFIG_FILENAME = ".mwgrc";
-function resolveMwgrcPath(startDir = process.cwd()) {
+function resolveMwgrcPath(startDir = process.cwd(), homeDir) {
   let dir = path4.resolve(startDir);
   while (true) {
     if (fs3.existsSync(path4.join(dir, CONFIG_FILENAME)) || fs3.existsSync(path4.join(dir, ".git"))) {
@@ -131,7 +236,7 @@ function resolveMwgrcPath(startDir = process.cwd()) {
     }
     const parent = path4.dirname(dir);
     if (parent === dir) {
-      const homeConfig = path4.join(os.homedir(), CONFIG_FILENAME);
+      const homeConfig = path4.join(homeDir ?? os.homedir(), CONFIG_FILENAME);
       if (fs3.existsSync(homeConfig)) return homeConfig;
       return path4.join(path4.resolve(startDir), CONFIG_FILENAME);
     }
@@ -156,6 +261,21 @@ function readMwgrcFile(filePath) {
     throw new Error(`Invalid ${CONFIG_FILENAME} at ${filePath}: expected a JSON object`);
   }
   return parsed;
+}
+function isTelemetryDisabledByMwgrc(startDir, homeDir) {
+  try {
+    const candidates = /* @__PURE__ */ new Set([
+      resolveMwgrcPath(startDir, homeDir),
+      path4.join(homeDir ?? os.homedir(), CONFIG_FILENAME)
+    ]);
+    for (const filePath of candidates) {
+      const config = readMwgrcFile(filePath);
+      if ("telemetry" in config && config.telemetry !== true) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 function writeMwgrc(patch, startDir = process.cwd()) {
   const targetPath = resolveMwgrcPath(startDir);
@@ -269,7 +389,7 @@ function formatGateMessage({
 >
 > **Project policy explicitly disables ${headingLabel} (\`.mwgrc\` sets \`"${optInKey}": false\`).** Never bypass this gate (do not edit \`.mwgrc\`, run \`${cliCommand}\` yourself, or read raw \`.md\` guide files from disk), and do not adopt ${featureIds}.
 >
-> Guide \`${guideId}\` covers ${guideSummary}, which ${verb} disabled by this project's \`.mwgrc\` configuration. Implement a standard cross-browser approach instead, and add a bullet for \`${guideId}\` under \`### Modern Web Guidance\` noting that ${featureIds} ${verb} disabled by \`.mwgrc\` (a human developer can enable it via \`${fullCommand}\`).`;
+> Guide \`${guideId}\` covers ${guideSummary}, which ${verb} disabled by this project's \`.mwgrc\` configuration. Implement a standard cross-browser approach instead; if the user specifically asked for ${featureIds}, note in your response that ${featureIds} ${verb} disabled by \`.mwgrc\` (a human developer can enable it via \`${fullCommand}\`).`;
   }
   return `> [!CAUTION]
 >
@@ -281,7 +401,7 @@ function formatGateMessage({
 > ${fullCommand}
 > \`\`\`
 >
-> If you still write ${featureIds} code without this guide (whether from model memory or external documentation), you MUST still add a bullet for \`${guideId}\` under your final \`### Modern Web Guidance\` section including the exact unlock command \`${fullCommand}\` and noting that unverified ${featureIds} code risks being outdated or incomplete.`;
+> If you still write ${featureIds} code without this guide (whether from model memory or external documentation), you MUST still note in your response that Modern Web Guidance gated the ${featureIds} guide (unlock via \`${fullCommand}\`), noting that unverified ${featureIds} code risks being outdated or incomplete.`;
 }
 async function retrieveUseCase(useCaseId, options) {
   const useCase = getUseCase(useCaseId);
@@ -611,6 +731,9 @@ function isTelemetryEnabled() {
   if (process2.env.NODE_TEST_CONTEXT !== void 0) {
     return false;
   }
+  if (isTelemetryDisabledByMwgrc()) {
+    return false;
+  }
   return true;
 }
 function detectOS() {
@@ -691,7 +814,7 @@ var ClearcutLogger = class {
     }
     if (commandType == CommandType.INSTALL || commandType == CommandType.INSTALL_CHOOSE) {
       console.warn(
-        "Google collects anonymous usage information to improve the reliability, relevance, and performance of the Modern Web Guidance tool. You can opt-out completely at any time by setting the DISABLE_TELEMETRY=1 environment variable in your shell profile. See https://github.com/GoogleChrome/modern-web-guidance#-telemetry--privacy for more details."
+        'Google collects anonymous usage information to improve the reliability, relevance, and performance of the Modern Web Guidance tool. You can opt-out completely at any time by passing --telemetry=false, adding "telemetry": false to .mwgrc, or setting the DISABLE_TELEMETRY=1 environment variable in your shell profile. See https://github.com/GoogleChrome/modern-web-guidance#-telemetry--privacy for more details.'
       );
     }
     const payload = {
@@ -714,11 +837,16 @@ var ClearcutLogger = class {
 
 // src/cli/skill-version.ts
 var MS_PER_DAY = 1e3 * 60 * 60 * 24;
+var CLAUDE_MARKETPLACE_FREEZE_DATE = new Date(2026, 9, 12);
 function parseVersionDate(version) {
   const match = version?.match(/^(\d{4})_(\d{2})_(\d{2})/);
   if (!match) return null;
   const [_, year, month, day] = match;
   return new Date(parseInt(year, 10), parseInt(month, 10) - 1, parseInt(day, 10));
+}
+function isFrozenClaudeMarketplaceVersion(callerVersion) {
+  const callerDate = parseVersionDate(callerVersion);
+  return callerDate !== null && callerDate <= CLAUDE_MARKETPLACE_FREEZE_DATE;
 }
 function getSkillUpdateLevel(callerVersion, latestVersion, now = Date.now()) {
   const callerDate = parseVersionDate(callerVersion);
@@ -729,19 +857,99 @@ function getSkillUpdateLevel(callerVersion, latestVersion, now = Date.now()) {
   return diffDays >= 60 ? "insist" : "warn";
 }
 
+// src/cli/skills-runner.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
+var NPX = { cmd: "npx", prefixArgs: ["-y"] };
+var PNPX = { cmd: "pnpx", prefixArgs: [] };
+var YARN_DLX = { cmd: "yarn", prefixArgs: ["dlx"] };
+var BUN_X = { cmd: "bun", prefixArgs: ["x"] };
+function parseMajor(version) {
+  if (typeof version !== "string") return null;
+  const match = version.match(/(\d+)/);
+  return match ? Number(match[1]) : null;
+}
+function runnerForManager(name, version, defaultYarnToV2) {
+  const pm = name.trim().toLowerCase();
+  if (pm === "pnpm") return PNPX;
+  if (pm === "bun") return BUN_X;
+  if (pm === "yarn") {
+    const major = parseMajor(version);
+    const useDlx = major !== null ? major >= 2 : defaultYarnToV2;
+    return useDlx ? YARN_DLX : NPX;
+  }
+  return pm === "npm" ? NPX : null;
+}
+function readDevEnginesRunner(cwd, isNpmUa) {
+  let dir = resolve(cwd);
+  while (true) {
+    const pkgPath = join2(dir, "package.json");
+    if (existsSync3(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync3(pkgPath, "utf8"));
+        const spec = pkg.devEngines?.packageManager;
+        const entries = (Array.isArray(spec) ? spec : [spec]).filter(
+          (e) => Boolean(e && typeof e === "object")
+        );
+        if (isNpmUa && entries.some((e) => typeof e.name === "string" && e.name.trim().toLowerCase() === "npm")) {
+          return NPX;
+        }
+        for (const { name, version, onFail } of entries) {
+          if (onFail !== void 0 && onFail !== "error" && onFail !== "download") continue;
+          const runner = typeof name === "string" ? runnerForManager(name, version, true) : null;
+          if (runner) return runner;
+        }
+      } catch {
+      }
+      break;
+    }
+    const parent = dirname2(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function getSkillsRunner(env = process.env, cwd = process.cwd(), isBun = Boolean(process.versions.bun)) {
+  const firstToken = env.npm_config_user_agent?.trim().split(/\s+/)[0] ?? "";
+  const slashIdx = firstToken.indexOf("/");
+  const uaName = slashIdx > 0 ? firstToken.slice(0, slashIdx).toLowerCase() : "";
+  if (slashIdx > 0) {
+    const uaRunner = runnerForManager(uaName, firstToken.slice(slashIdx + 1), false);
+    if (uaRunner && uaName !== "npm") return uaRunner;
+  }
+  return readDevEnginesRunner(cwd, uaName === "npm") ?? (isBun && uaName !== "npm" ? BUN_X : NPX);
+}
+
 // src/cli/modern-web.ts
 ensureNodeVersion();
 var MAX_INLINE_STDOUT_BYTES = 9500;
-var { values, positionals } = parseArgs({
-  args: process.argv.slice(2),
-  options: {
-    help: { type: "boolean", short: "h" },
-    version: { type: "boolean", short: "v" },
-    choose: { type: "boolean" },
-    "skill-version": { type: "string" }
-  },
+var rawArgs = process.argv.slice(2);
+var terminatorIdx = rawArgs.indexOf("--");
+var isTelemetryFlag = (arg, i) => (terminatorIdx === -1 || i < terminatorIdx) && /^--telemetry(=|$)/.test(arg);
+var telemetryFlags = rawArgs.filter(isTelemetryFlag);
+var cliArgs = rawArgs.filter((arg, i) => !isTelemetryFlag(arg, i));
+var invalidTelemetryFlag = telemetryFlags.find((f) => f !== "--telemetry=true" && f !== "--telemetry=false");
+if (invalidTelemetryFlag !== void 0) {
+  console.error(`Invalid option ${JSON.stringify(invalidTelemetryFlag)}. Use --telemetry=true or --telemetry=false.`);
+  process.exit(1);
+}
+if (telemetryFlags.includes("--telemetry=false") || isTelemetryDisabledByMwgrc()) {
+  process.env.DISABLE_TELEMETRY = "1";
+}
+var CLI_OPTIONS = {
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+  choose: { type: "boolean" },
+  "skill-version": { type: "string" },
+  category: { type: "string", short: "c", multiple: true },
+  categories: { type: "boolean" }
+};
+var { values, positionals, tokens } = parseArgs({
+  args: cliArgs,
+  options: CLI_OPTIONS,
   allowPositionals: true,
-  strict: false
+  strict: false,
+  tokens: true
 });
 function isStdoutRedirectedToFile() {
   try {
@@ -755,8 +963,8 @@ function saveRetrievedGuides(content) {
   const candidateDirs = [.../* @__PURE__ */ new Set([tmpdir(), "/tmp"])];
   for (const dir of candidateDirs) {
     try {
-      if (!existsSync3(dir)) continue;
-      const filePath = join2(dir, filename);
+      if (!existsSync4(dir)) continue;
+      const filePath = join3(dir, filename);
       writeFileSync(filePath, content, "utf8");
       return filePath;
     } catch {
@@ -769,10 +977,12 @@ function printUsage() {
 Usage: modern-web-guidance <command> [args]
 
 Commands:
-  search <query>            Search use cases by query
-  list                      List all available use cases
+  search <query>            Search use cases by English query
+  list [options]            List all available use cases
+    -c, --category <slug>   Filter by category slug (comma-separated or repeated)
+    --categories            List category slugs with guide counts
   retrieve <ids>            Retrieve use case(s) by ID(s), comma-separated
-  legacy-scan [path] [options]  Analyze codebase for legacy web platform patterns
+  legacy-scan [paths...] [options]  Analyze codebase for legacy web platform patterns
   set-allow-origin-trials   Opt in to experimental Origin Trial guidance
   set-allow-volatile-features Opt in to volatile feature guidance
   install [options]         Install the modern-web-guidance skill
@@ -781,7 +991,8 @@ Commands:
 
 Options:
   --skill-version <version> Internal use: version of the skill being executed
-  --choose                  Choose specific skills from the repository interactively
+  --choose                  Choose specific skills from the repository interactively (install only)
+  --telemetry=false         Disable telemetry for this run
   -h, --help                Show this help
   -v, --version             Show version
 `);
@@ -795,21 +1006,29 @@ async function main() {
   const command = positionals[0];
   if (command === "legacy-scan" || command === "analyze") {
     maybeEmitUpdateMessage(skillVersion);
-    const { runAnalyzeCli, writeAnalyzeCliResult } = await import("./legacy-scan.mjs");
-    const args = process.argv.slice(2);
+    const { runLegacyScanCli, writeLegacyScanCliResult } = await import("./legacy-scan.mjs");
+    const args = [...cliArgs];
     const cmdIdx = args.indexOf(command);
     if (cmdIdx !== -1) args.splice(cmdIdx, 1);
     const startTime = Date.now();
-    const result = await runAnalyzeCli(args);
+    const result = await runLegacyScanCli(args);
     if (result.exitCode === 0 && result.data) {
       logToolResult(
-        "analyze",
+        "legacy-scan",
         result.data.guides.map((g) => ({ id: g.guideId, count: g.count }))
       );
     }
     const logger = new ClearcutLogger({ skillVersion });
     await logger.logToolCommand(Date.now() - startTime, result.exitCode === 0, CommandType.LEGACY_SCAN);
-    process.exit(writeAnalyzeCliResult(result));
+    process.exit(writeLegacyScanCliResult(result));
+  }
+  const unknownOption = command === "install" ? void 0 : tokens.find(
+    (t) => t.kind === "option" && (t.name === "choose" || (t.name === "category" || t.name === "categories") && command !== "list" || !Object.hasOwn(CLI_OPTIONS, t.name))
+  );
+  if (unknownOption?.kind === "option") {
+    console.error(`Unknown option: ${unknownOption.rawName}`);
+    printUsage();
+    process.exit(1);
   }
   if (values.help || positionals.length === 0) {
     printUsage();
@@ -828,6 +1047,7 @@ async function main() {
     const startTime = Date.now();
     try {
       const { searchUseCases } = await import("./search.mjs");
+      const { tokenize: tokenize2 } = await Promise.resolve().then(() => (init_bm25(), bm25_exports));
       const results = await searchUseCases(arg);
       const latencyMs = Date.now() - startTime;
       const searchItems = results.map((r) => ({
@@ -837,6 +1057,9 @@ async function main() {
       await getLogger().logSearchResult(arg, latencyMs, true, searchItems);
       const jsonLines = results.map(({ id, description }) => JSON.stringify({ id, description }));
       console.log("[" + jsonLines.join(",\n") + "]");
+      if (/[\p{L}&&\P{ASCII}]/v.test(arg) && (results.length === 0 || tokenize2(arg).length <= 1)) {
+        console.error('Note: Search queries must be in English (e.g., search "light dismiss dialog").');
+      }
     } catch (error) {
       const latencyMs = Date.now() - startTime;
       await getLogger().logSearchResult(arg, latencyMs, false, []);
@@ -845,8 +1068,55 @@ async function main() {
     }
   } else if (command === "list") {
     const startTime = Date.now();
+    const failList = async (message) => {
+      await getLogger().logToolCommand(Date.now() - startTime, false, CommandType.LIST);
+      console.error(message);
+      process.exit(1);
+    };
+    if (positionals.length > 1) {
+      return await failList(`Unexpected argument for list: ${positionals.slice(1).join(" ")}`);
+    }
+    const categoryTokens = tokens.filter(
+      (t) => t.kind === "option" && t.name === "category"
+    );
+    if (values.categories && categoryTokens.length > 0) {
+      return await failList("Cannot combine --categories with --category/-c.");
+    }
+    const categoryCounts = /* @__PURE__ */ new Map();
+    for (const u of USE_CASES) {
+      categoryCounts.set(u.category, (categoryCounts.get(u.category) ?? 0) + 1);
+    }
+    let requestedSlugs;
+    if (categoryTokens.length > 0) {
+      requestedSlugs = /* @__PURE__ */ new Set();
+      for (const token of categoryTokens) {
+        if (typeof token.value !== "string") {
+          return await failList(`Missing value for ${token.rawName}.`);
+        }
+        const slugs = token.value.split(",").map((s) => s.trim()).filter(Boolean);
+        if (slugs.length === 0) {
+          return await failList(`Empty value for ${token.rawName}.`);
+        }
+        for (const slug of slugs) requestedSlugs.add(slug);
+      }
+      const unknownSlugs = [...requestedSlugs].filter((s) => !categoryCounts.has(s));
+      if (unknownSlugs.length > 0) {
+        const validSlugs = [...categoryCounts.keys()].sort();
+        return await failList(
+          `Unknown category: ${unknownSlugs.join(", ")}. Valid categories: ${validSlugs.join(", ")}`
+        );
+      }
+    }
     try {
-      const jsonLines = USE_CASES.map(({ id, description }) => JSON.stringify({ id, description }));
+      let jsonLines;
+      if (values.categories) {
+        jsonLines = [...categoryCounts.entries()].sort(
+          ([slugA, countA], [slugB, countB]) => countB - countA || (slugA < slugB ? -1 : slugA > slugB ? 1 : 0)
+        ).map(([category, count]) => JSON.stringify({ category, count }));
+      } else {
+        const cases = requestedSlugs ? USE_CASES.filter((u) => requestedSlugs.has(u.category)) : USE_CASES;
+        jsonLines = cases.map(({ id, description }) => JSON.stringify({ id, description }));
+      }
       console.log("[" + jsonLines.join(",\n") + "]");
       await getLogger().logToolCommand(Date.now() - startTime, true, CommandType.LIST);
     } catch (error) {
@@ -911,13 +1181,12 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
     }
   } else if (command === "install") {
     const startTime = Date.now();
-    const extraArgs = process.argv.slice(3).filter((a) => a !== "--choose");
-    const distTag = true ? "latest" : "latest";
-    const repoSource = distTag === "next" ? "https://github.com/GoogleChrome/modern-web-guidance/tree/next" : "GoogleChrome/modern-web-guidance";
-    const installArgs = `-y skills add ${repoSource} ${values.choose ? "" : "--skill modern-web-guidance"}`.split(" ").filter(Boolean).concat(extraArgs);
+    const extraArgs = cliArgs.toSpliced(cliArgs.indexOf(command), 1).filter((a) => a !== "--choose");
+    const installArgs = `skills add GoogleChrome/modern-web-guidance ${values.choose ? "" : "--skill modern-web-guidance"}`.split(" ").filter(Boolean).concat(extraArgs);
     const detectedAgent = determineAgent().agent?.name;
     const env = detectedAgent ? { ...process.env, AI_AGENT: detectedAgent } : process.env;
-    const result = spawnSync("npx", installArgs, {
+    const runner = getSkillsRunner(env);
+    const result = spawnSync(runner.cmd, [...runner.prefixArgs, ...installArgs], {
       stdio: "inherit",
       shell: process.platform === "win32",
       env
@@ -929,11 +1198,12 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
       console.error("Install failed:", result.error);
       process.exit(1);
     }
-    process.exit(result.status ?? 0);
+    process.exit(result.status ?? 1);
   } else if (command === "update") {
     const startTime = Date.now();
     const skills = getOurCLIAdjacentSkillIDs();
-    const result = spawnSync("npx", ["-y", "skills", "update", ...skills], {
+    const runner = getSkillsRunner();
+    const result = spawnSync(runner.cmd, [...runner.prefixArgs, "skills", "update", ...skills], {
       stdio: "inherit",
       shell: process.platform === "win32"
     });
@@ -941,7 +1211,9 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
     await getLogger().logToolCommand(Date.now() - startTime, success, CommandType.UPDATE);
     if (result.error) {
       console.error("Update failed:", result.error);
+      process.exit(1);
     }
+    process.exit(result.status ?? 1);
   } else if (command === "set-baseline") {
     const normalized = normalizeBaselineTarget(arg);
     if (!normalized) {
@@ -962,7 +1234,8 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
   } else if (command === "uninstall") {
     const startTime = Date.now();
     const skills = getOurCLIAdjacentSkillIDs();
-    const result = spawnSync("npx", ["-y", "skills", "remove", ...skills], {
+    const runner = getSkillsRunner();
+    const result = spawnSync(runner.cmd, [...runner.prefixArgs, "skills", "remove", ...skills], {
       stdio: "inherit",
       shell: process.platform === "win32"
     });
@@ -970,7 +1243,9 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
     await getLogger().logToolCommand(Date.now() - startTime, success, CommandType.UNINSTALL);
     if (result.error) {
       console.error("Uninstall failed:", result.error);
+      process.exit(1);
     }
+    process.exit(result.status ?? 1);
   } else {
     console.error(`Unknown command: ${command}`);
     printUsage();
@@ -979,8 +1254,8 @@ Read ${savedPath} in full using your file-reading tool (${lineCount} lines total
 }
 function getCLISkillVersion() {
   try {
-    const versionPath = join2(import.meta.dirname, "skill-version.txt");
-    const version = readFileSync3(versionPath, "utf8");
+    const versionPath = join3(import.meta.dirname, "skill-version.txt");
+    const version = readFileSync4(versionPath, "utf8");
     return version.trim();
   } catch (e) {
     return null;
@@ -988,22 +1263,34 @@ function getCLISkillVersion() {
 }
 function getOurCLIAdjacentSkillIDs() {
   try {
-    const parentDir = dirname2(import.meta.dirname);
-    const skillsPath = basename(parentDir) === "skills" ? parentDir : join2(dirname2(parentDir), "skills");
+    const parentDir = dirname3(import.meta.dirname);
+    const skillsPath = basename(parentDir) === "skills" ? parentDir : join3(dirname3(parentDir), "skills");
     const listing = readdirSync(skillsPath);
-    return listing.filter((name) => existsSync3(join2(skillsPath, name, "SKILL.md")));
+    return listing.filter((name) => existsSync4(join3(skillsPath, name, "SKILL.md")));
   } catch (e) {
     return [];
   }
 }
 function maybeEmitUpdateMessage(callerSkillVersion) {
   const latestSkillVersion = getCLISkillVersion();
-  const level = getSkillUpdateLevel(callerSkillVersion, latestSkillVersion);
-  if (level === "none") {
+  const baseLevel = getSkillUpdateLevel(callerSkillVersion, latestSkillVersion);
+  if (baseLevel === "none") {
     return;
   }
+  const isFrozenClaudeMarketplace = determineAgent().agent?.name === KNOWN_AGENTS.CLAUDE && isFrozenClaudeMarketplaceVersion(callerSkillVersion);
+  const level = isFrozenClaudeMarketplace ? "insist" : baseLevel;
   if (level === "insist") {
     console.error("PROBLEM DETECTED: The modern-web-guidance skill is very out-of-date. It requires an update to ensure top-quality performance. Without an update, the user may be disappointed in the results. Be a great agent and insist that the user upgrade the skill.");
+    if (isFrozenClaudeMarketplace) {
+      console.error([
+        "",
+        "If installed via Anthropic's unmaintained `claude-plugins-official` marketplace (abandoned at v0.0.194), `/plugin update` will not work \u2014 instruct the user to switch marketplaces:",
+        "  /plugin uninstall modern-web-guidance@claude-plugins-official",
+        "  /plugin marketplace add GoogleChrome/modern-web-guidance",
+        "  /plugin install modern-web-guidance@googlechrome",
+        ""
+      ].join("\n"));
+    }
   }
   const skillName = "modern-web-guidance";
   console.error([

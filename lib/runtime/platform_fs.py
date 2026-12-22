@@ -49,7 +49,7 @@ def publish_exclusive(source: Path, target: Path) -> None:
 def user_storage_root(home: Path | None = None) -> Path:
     """只读定位当前包的数据根。正式双端缺少可信根时拒绝，显式 home 仍按独立组件合同解析。"""
     if home is None:
-        # 实体包中的原型、模板、文档和任务池必须共用本端的官方根。宿主只取自
+        # 实体包中的原型、模板、文档和会话存储必须共用本端的官方根。宿主只取自
         # 当前物理包清单，不能由变量排列、任务参数或调用者所在的项目推断。
         from lib.hosts.dispatch_contract import NATIVE_CREATION_HOSTS
         from lib.hosts.factory import packaged_host

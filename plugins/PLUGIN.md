@@ -1,12 +1,10 @@
-# xy-workflow 0.4.0
+# xy-workflow 0.4.2
 
-本包为 `xy-workflow 0.4.0`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.2`。独立的 Native Agent Config 与插件使用相同版本。本次候选尚未发布，远程安装须等正式分支和组件资产就绪。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-在 Codex 和 Claude Code 的普通 Full 请求中，PM 按功能分批，先为容量内已完成自查、依赖就绪且互不冲突的各批派齐独立 QA，再等待结果。已获授权的独立追加可同时推进。变更影响的结果须复验，同批返工沿用原实例，最终由唯一综合 QA 验收全部有效需求与集成结果。原 Codex PM 恢复或调度时，仅在核实签收和当前回合完成后自动归还执行名额与写租约。续派原实例须重新准入。详见[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)。
-
-Codex 和 Claude Code 支持一次选择多个请求或任务。PM 用 `--targets` 合并[释放预览](platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)，展示影响后由用户一次确认。部分完成时只核对未解决项，保留停写证据不足的文件保护。
+Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。保留原生立项、可验证隔离、共享文件保护、独立复审及项目资料同步。操作见包内 `skills/xy-workflow/references/runtime-records.md`。并行任务按独立范围、实际容量和依赖派工。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。
 
 主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读综合 QA。Claude Code 遇到异常保留原件并按原流程恢复。
 
@@ -62,7 +60,9 @@ Specialist，新 API／迁移才读 What's New；本机资源不随插件复制�
 
 独立配置核心位于 `native_config/`，由自身构建器交付，插件不导入服务、不包含网页、独立 ZIP 或模型 MCP。首次组件准备需要明确确认并校验真实发行包；维护失败不阻断普通工作流。插件缓存角色只读，原生文件与调用偏好分开管理。
 
-Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用本端生效包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。迁离前先核验原物理包，迁离后由生效包执行，仍逐项核验原领取、来源证明和 native ID。旧命令全部退出且进程占用核查通过后才可清理旧运行时。
+Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用本端生效包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。迁离前先核验原物理包，迁离后由生效包执行，仍逐项核验本次授权、来源证明和 native ID。旧命令全部退出且进程占用核查通过后才可清理旧运行时。
+
+0.4.2 开发源码中，命名角色和注入专业指令共用内置 `xy-*` 定义、默认 Skill 及角色级偏好。注入使用通用子实例，不能据此声称宿主加载了命名定义。两者都要求宿主执行隔离，交付前核验本轮激活与实际调用依据。
 
 `xy-config doctor` 报告实际来源和逐角色诊断。只认可当前模板，已存在的模型、推理、自定义额外字段和项目定义受保护。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
 
@@ -81,7 +81,7 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 
 ## 精确资源与项目引导
 
-Codex 和 Claude Code 的 Harness 按本宿主项目和请求管理任务原件和测试证据，原 PM 保留为历史来源。新会话用 `read inspect-recovery --discover` 查询项目待办，按[项目续办](platforms/shared/skills/xy-workflow/references/runtime-records.md#project-recovery)核对可移交范围。使用 `resume-view --display concise` 续办同一请求，使用 [`evidence-view`](platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence) 按运行摘要核对日志和指定产物。分批结果留在任务内。Full 最终独立验收通过后，PM 按授权更新有变化的主题事实与依据。长期记忆默认不写，`memory-screen` 只读筛选有来源的结论。保留原有确认流程。
+Codex 和 Claude Code 使用 C+ 会话调度。角色、Skill、模型和推理配置由 Harness 核对。仅在同一授权范围内串行复用符合条件的空闲 Writer，独立 QA 必须新建。
 
 Codex 和 Claude Code 的 PM 始终以宿主安装的固定物理根调用下列入口。激活[用户级运行时](INSTALL.md#用户级运行时)后，每次调用核对本端生效实体，恢复及追加时重新取用资源。已绑定任务继续核验原始来源和身份。保留原 helper 和明确的项目边界：
 

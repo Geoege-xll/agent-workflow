@@ -161,25 +161,6 @@ if mode == "extra":
                                     and row["no_bytecode"] for row in calls))
                 self.assertEqual([], list(self.source.rglob("*.pyc")))
 
-    def test_isolated_codex_entry_stays_with_the_pinned_candidate_on_recovery(self):
-        from scripts.verify_history_stop import entry
-
-        manifest = self.root / "candidate-manifest.json"
-        manifest.write_text(json.dumps({"versions": {"workflow": "3.0.0-alpha.2"}, "channel": "alpha"}))
-        pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
-        plugin = entry(self.root, "codex", manifest, pin)
-        self.assertEqual(plugin.name, "3.0.0-alpha.2")
-        (plugin / "product").mkdir(parents=True)
-        (plugin / "product/PLUGIN_VERSION").write_text("3.0.0-alpha.2\n")
-        # 切换运行实体后仍须使用已核验的旧入口，不能跟随下一份清单或猜选多个缓存。
-        manifest.write_text(json.dumps({"versions": {"workflow": "3.0.1"}, "channel": "stable"}))
-        self.assertEqual(plugin, entry(self.root, "codex"))
-        with self.assertRaisesRegex(ValueError, "pin mismatch"):
-            entry(self.root, "codex", manifest, pin)
-        (plugin.parent / "3.0.1").mkdir()
-        with self.assertRaises(ValueError):
-            entry(self.root, "codex")
-
     def test_formal_versions_produce_stable_candidate_and_reject_mixed_descriptor_channel(self):
         # 同一编排协议同时验证正式版本，不删去上方历史 alpha 来源覆盖。
         (self.source / "product/PLUGIN_VERSION").write_text("3.0.1\n", encoding="ascii")
@@ -202,7 +183,8 @@ if mode == "extra":
 
     def test_invalid_or_missing_shared_version_fails_before_building(self):
         path = self.source / "product/PLUGIN_VERSION"
-        for version in ("03.0.0\n", "0.1.0-beta.1\n", "0.3.18", "0.3.18\n\n", None):
+        for version in ("03.0.0\n", "0.04.1\n", "0.4.01\n", "0.4.1-alpha.01\n",
+                        "0.1.0-beta.1\n", "0.3.18", "0.3.18\n\n", None):
             with self.subTest(version=version):
                 saved = path.read_bytes()
                 if version is None:
@@ -282,12 +264,12 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.bind = validate_component_binding
         self.manifests = MANIFEST
 
-    def freeze(self, *, missing_resource=None, extra_hook=None, claude_observer_events=None,
+    def freeze(self, *, missing_resource=None, extra_hook=None, version="0.3.18",
                include_antigravity_hooks=True, antigravity_matcher=None, antigravity_progress_events=None):
         from product.command_identity import load_identity
 
         builder = self.builder
-        workflow_version = native_version = "0.3.18"
+        workflow_version = native_version = version
         identity = load_identity(ROOT)
         rows = []
         native = self.candidate / "native" / ("native-agent-config-" + native_version + ".zip")
@@ -318,13 +300,6 @@ class CandidateRegistrationTest(unittest.TestCase):
                 if host == "claude":
                     entry = "hooks/session_start.py"
                     files[entry] = (ROOT / "platforms/claude" / entry).read_bytes()
-                    if claude_observer_events is not None:
-                        observer = {"type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/lib/python_runtime.sh" '
-                                    '-B -X utf8 "${CLAUDE_PLUGIN_ROOT}/lib/task_pool_cli.py" observe-claude'}
-                        observers = {event: [{"hooks": [dict(observer)]}] for event in claude_observer_events}
-                        observers["PostToolUse"][0]["matcher"] = "^(Agent|Task)$"
-                        hooks = {"hooks": observers}
-                        del files[entry]
                     if extra_hook == "claude-entry-bytes":
                         files[entry] += b"\n# substituted entry\n"
                     if extra_hook == "claude-observer-command":
@@ -333,7 +308,13 @@ class CandidateRegistrationTest(unittest.TestCase):
                         groups = hooks["hooks"]["PostToolUse"]
                         groups.append(groups[-1])
                     if extra_hook == "claude-mixed-events":
-                        del hooks["hooks"]["SubagentStop"]
+                        del hooks["hooks"]["PreToolUse"]
+                    if extra_hook == "claude-prior-stop":
+                        observer = {"type": "command", "command": hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] + " observe-claude"}
+                        hooks["hooks"]["PostToolUse"].append({"matcher": "^(Agent|Task)$", "hooks": [observer]})
+                        hooks["hooks"]["SubagentStop"] = hooks["hooks"]["Stop"] = [{"hooks": [observer]}]
+                if extra_hook == host + "-float-timeout":
+                    hooks["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 2.0
                 if extra_hook == host:
                     hooks["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "other-handler"})
                 files["hooks/hooks.json"] = builder.json_bytes(hooks)
@@ -473,48 +454,50 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.freeze(extra_hook="codex")
         self.rejected("Hook 声明不匹配")
 
+    def test_registration_requires_integer_stop_timeout(self):
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                self.candidate = self.root / ("float-timeout-" + host)
+                self.freeze(extra_hook=host + "-float-timeout", version="0.4.1")
+                self.rejected("Hook 声明不匹配")
+
+    def test_previous_claude_stop_is_preview_only_for_previous_versions(self):
+        from native_config.candidates.sources import load
+        from native_config.contracts import ConfigError
+
+        self.freeze(extra_hook="claude-prior-stop", version="0.4.0")
+        load(self.candidate, self.pin)
+        self.rejected("Hook 声明不匹配")
+        self.candidate = self.root / "current-with-previous-stop"
+        self.freeze(extra_hook="claude-prior-stop", version="0.4.1")
+        with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
+            load(self.candidate, self.pin)
+
     def test_extra_action_in_claude_observer_is_rejected(self):
         self.freeze(extra_hook="claude")
         self.rejected("Hook 声明不匹配")
 
-    def test_claude_preview_accepts_current_and_prior_frozen_declarations(self):
+    def test_claude_preview_accepts_current_hooks(self):
         from native_config.candidates.sources import load
-
-        for name, events in (
-            ("current", None),
-            ("prior-two-events", ("PostToolUse", "Stop")),
-            ("prior-three-events", ("PostToolUse", "SubagentStop", "Stop")),
-        ):
-            with self.subTest(name=name):
-                self.candidate = self.root / name
-                self.freeze(claude_observer_events=events)
-                hosts, _ = load(self.candidate, self.pin)
-                declaration = json.loads(hosts["claude"]["hooks/hooks.json"][0])
-                if events is None:
-                    self.assertEqual({"SessionStart", "PreToolUse", "PostToolUse", "SubagentStop", "Stop"},
-                                     set(declaration["hooks"]))
-                    result = self.invoke()
-                    self.assertEqual(0, result.returncode, result.stderr)
-                else:
-                    self.assertEqual(set(events), set(declaration["hooks"]))
-                    self.rejected("缺少宿主发现资源：hooks/session_start.py")
+        self.freeze()
+        hosts, _ = load(self.candidate, self.pin)
+        declaration = json.loads(hosts["claude"]["hooks/hooks.json"][0])
+        self.assertEqual({"SessionStart", "PreToolUse", "PostToolUse", "Stop"}, set(declaration["hooks"]))
+        result = self.invoke()
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_claude_preview_and_registration_reject_unreviewed_hook_declarations(self):
         from native_config.candidates.sources import load
         from native_config.contracts import ConfigError
 
-        for change in ("claude", "claude-observer-command", "claude-duplicate-group", "claude-mixed-events"):
+        for change in ("claude", "claude-observer-command", "claude-duplicate-group", "claude-mixed-events",
+                       "claude-float-timeout"):
             with self.subTest(change=change):
                 self.candidate = self.root / ("invalid-" + change)
                 self.freeze(extra_hook=change)
                 self.rejected("Hook 声明不匹配")
                 with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
                     load(self.candidate, self.pin)
-
-        self.candidate = self.root / "prior-substituted-observer"
-        self.freeze(claude_observer_events=("PostToolUse", "Stop"), extra_hook="claude-observer-command")
-        with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
-            load(self.candidate, self.pin)
 
     def test_claude_current_entry_requires_the_packaged_source(self):
         from native_config.candidates.sources import load

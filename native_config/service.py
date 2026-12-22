@@ -167,7 +167,10 @@ class ModelService:
                   "runtime_verified": False, "inventory_complete": state.inventory.complete,
                   "discovery_scope": "documented_local_files_and_observed_install_records"}
         if state.preferences.document is not None:
-            result["dispatch_preferences"] = preferences.public(state.preferences, state.scope, state.inventory.agents)
+            view = preferences.public(state.preferences, state.scope, state.inventory.agents)
+            preferences.attach_feedback(view, state.host, state.project,
+                                        home=self.home if self._explicit_home else None, environment=self.environment)
+            result["dispatch_preferences"] = view
         else:
             issue = preferences.diagnostic(state.preferences.path)
             diagnostics.append(issue)

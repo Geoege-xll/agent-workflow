@@ -119,22 +119,57 @@ def relative_under(path, directory):
     return None
 
 
-def preservation(path, rows):
-    """仅检查 PM 指定的原字节证据；预览不复制产物，也不查询宿主。"""
-    body = records.read_record(path)
+def _manifest_items(body):
     value = records.decode(body)
     if not isinstance(value, list) or not value or len(value) > 128:
         raise TaskGraphError("preservation requires a non-empty array of exact evidence references")
+    return value
+
+
+def preservation(path, rows):
+    """仅检查 PM 指定的原字节证据；预览不复制产物，也不查询宿主。"""
+    body = records.read_record(path)
     isolated = {Path(snap.descriptor["execution_roots"][task["id"]])
                 for snap, task in rows if task.get("execution_workspace")}
     originals = {Path(snap.descriptor["path"]) for snap, _ in rows}
-    for item in value:
+    for item in _manifest_items(body):
         proof = verify_evidence(item)
         if any(relative_under(proof, root) is not None for root in isolated):
             raise TaskGraphError("preserved evidence must be outside disposable execution worktrees")
         if any(records.same_record(proof, original) for original in originals):
             raise TaskGraphError("preservation cannot use the mutable original task record as evidence")
     return {"path": str(path), "sha256": records.digest(body)}
+
+
+def preserve_manifest_items(root, original, previous, current):
+    """仅在新增退役观察时保全清单引用。预览、历史查询和重放不重建丢失的原件。"""
+    from lib.harness.dispatch.legacy_records import preserve_original
+    from lib.hosts.handoff import project_scratch_base, validated_scratch_slot
+
+    tasks = [current["task"]] if "task" in current else current["tasks"]
+    pending = {}
+    for task in tasks:
+        key = task["id"]
+        receipt = current.get(FIELD, {}).get(key)
+        if not receipt or receipt == previous.get(FIELD, {}).get(key):
+            continue
+        # 只接受本次发布已经核实的终态观察，不递归复制任意 JSON 中的路径。
+        proof = observations(receipt)[-1]["preservation"]
+        body = records.read_record(evidence_path(proof), root=root)
+        if records.digest(body) != proof["sha256"]:
+            raise TaskGraphError("preservation receipt changed before retirement")
+        slot = project_scratch_base(root) / validated_scratch_slot(task["request_id"])
+        for item in _manifest_items(body):
+            path = verify_evidence(item)
+            if not path.is_relative_to(slot):
+                # 外部证据继续使用原定位，不把其他请求或项目的材料纳入本次持久槽。
+                continue
+            if path.resolve() != path or records.same_record(path, original):
+                raise TaskGraphError("preservation requires independent physical evidence")
+            pending[path] = item["sha256"]
+    # 所有清单项先核对，再走现有的摘要、物理节点和私有槽 CAS。失败不能发布退役。
+    for path, sha in pending.items():
+        preserve_original(root, path, sha)
 
 
 def validate_metadata(payload, tasks):
@@ -388,7 +423,13 @@ def claude_hook_projection(event):
         if (not parent.is_absolute() or ".." in parent.parts or parent.name != f"{owner}.jsonl"
                 or child != parent.parent / owner / "subagents" / f"agent-{agent}.jsonl"):
             return None
-        return {**selected, "agent_id": agent}
+        # 两个数组属于父会话。原样区分未知、占用和空，不保留任务内容。
+        def occupancy(field):
+            value = event.get(field)
+            return "unknown" if not isinstance(value, list) else "occupied" if value else "clear"
+
+        return {**selected, "agent_id": agent, "background_tasks": occupancy("background_tasks"),
+                "session_crons": occupancy("session_crons")}
     if event.get("agent_id") is not None:
         return None
     if name == "PostToolUse":
@@ -400,14 +441,6 @@ def claude_hook_projection(event):
         validate_reference({"host": "claude", "agent_id": result.get("agentId")})
         return {**selected, "tool_name": event["tool_name"], "tool_use_id": use,
                 "tool_response": {"status": result["status"], "agentId": result["agentId"]}}
-    if name == "Stop":
-        # 官方只在后台登记表可用时给出列表。未知与有占用分开保留，均无法清理。
-        def occupancy(field):
-            value = event.get(field)
-            return "unknown" if not isinstance(value, list) else "occupied" if value else "clear"
-
-        return {**selected, "background_tasks": occupancy("background_tasks"),
-                "session_crons": occupancy("session_crons")}
     return None
 
 
@@ -450,8 +483,14 @@ def _claude_projected_completion(receipt, reference, owner):
         event, left, completed = finished, finished.get("sequence"), finished.get("observed_ns")
         linked = _claude_agent_event(finished, owner, agent, "completed")
     right = inventory.get("sequence")
-    return (linked and inventory.get("session_id") == owner and inventory.get("hook_event_name") == "Stop"
-            and inventory.get("agent_id") is None
+    # 历史父清单继续按原合同复核。新清单必须来自另一实例，且该实例已有
+    # 同一父会话的前台完成事件。原任务的完成证明和顺序仍由上面的独立链条决定。
+    witness = inventory.get("agent_id")
+    parent_inventory = (inventory.get("hook_event_name") == "Stop" and witness is None
+                        or inventory.get("hook_event_name") == "SubagentStop" and isinstance(witness, str)
+                        and witness not in ("", agent, owner)
+                        and _claude_agent_event(inventory.get("witness_return", {}), owner, witness, "completed"))
+    return (linked and inventory.get("session_id") == owner and parent_inventory
             and event.get("batch_id") == inventory.get("batch_id") == details["batch_id"]
             and isinstance(event.get("scope"), dict) and event["scope"] == inventory.get("scope")
             and event["scope"].get("pm_id") == details["pm_id"]
@@ -607,10 +646,10 @@ def _references(value):
 
 def _build_references(value, original):
     """沿用签发时封存的交付，清理时不能用当前工作树重算历史版本的验证结果。"""
-    from lib.harness.dispatch import pool_records, task_pool, writer_to_qa
+    from lib.harness.dispatch import legacy_records, historical_evidence, writer_to_qa
     from lib.harness.qa import evidence_store
 
-    build = records.decode(value[len(task_pool.BUILD_VERIFICATION_PREFIX):])
+    build = records.decode(value[len(historical_evidence.BUILD_VERIFICATION_PREFIX):])
     if not isinstance(build, dict) or "verification" not in build:
         data = records.decode(_evidence(build, records.read_record, "supplemental Writer build receipt"))
         if isinstance(data, dict) and "outcome" in data:
@@ -629,7 +668,7 @@ def _build_references(value, original):
             fields.add("outcome")
         identity = writer_to_qa.verification_identity(data)
         root, pm_id = Path(identity["project"]), identity["pm_id"]
-        index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
+        index = historical_evidence._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
         seal = writer_to_qa._read_seal(index, identity)
         if (seal["entry"] != value or seal["verification"] != proof
                 or not records.same_record(Path(identity["record"]), original)
@@ -637,7 +676,7 @@ def _build_references(value, original):
             raise TaskGraphError("Writer build receipt differs from its registered delivery")
         yield evidence_path(proof)
         yield verify_evidence(build["task_pack"])
-        for reference in pool_records._receipt_references(build["native_result"]):
+        for reference in legacy_records._receipt_references(build["native_result"]):
             yield verify_evidence(reference)
         # 历史授权与原生终态分开封存，保留用户核对过的范围及各仓库原补丁。
         if "historical_review" in build:
@@ -661,7 +700,7 @@ def _build_references(value, original):
 
 
 def _preserved_references(source, original):
-    from lib.harness.dispatch.task_pool import BUILD_VERIFICATION_PREFIX
+    from lib.harness.dispatch.historical_evidence import BUILD_VERIFICATION_PREFIX
 
     receipts = [observation for receipt in source.get(FIELD, {}).values() for observation in observations(receipt)]
     texts = []

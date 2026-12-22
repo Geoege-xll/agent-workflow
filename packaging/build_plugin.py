@@ -29,6 +29,7 @@ from lib.skills.business_confirmation_policy import (
 from lib.skills.qa_review_policy import validate_pack_qa_review_policy
 from lib.skills.role_skills import CORE_SKILLS, IMPLEMENTER_ROLES, ROLE_SKILLS, SELECTED_SKILLS
 from lib.hosts.factory import ENTRY as HOST_ADAPTER_ENTRY, MANIFESTS
+
 from lib.harness.dispatch.managed_delivery import pinned_context
 from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS
 from lib.prototype.review_assembly import V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
@@ -114,30 +115,33 @@ PRODUCT_FILES = (
 LIB_FILES = (
     # 根层仅保留直接使用的公开 CLI 与解释器入口。各端装入同一组归属模块。
     "__init__.py", "python_runtime.sh",
-    "agent_continuation_cli.py", "dispatch_admission_cli.py", "task_graph_cli.py", "task_pool_cli.py",
-    "validate_project_docs.py",
+    "task_graph_cli.py", "validate_project_docs.py",
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
-    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/document_projection.py", "harness/dispatch/continuation_cli.py",
-    "harness/dispatch/codex_v1.py", "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/native_reuse.py", "harness/dispatch/task_delivery.py",
-    "harness/dispatch/managed_delivery.py", "harness/dispatch/acceptance_slot.py", "harness/dispatch/delivery_recovery.py",
-    "harness/dispatch/execution_slots.py",
-    "harness/dispatch/task_pool.py", "harness/dispatch/pool_cli.py", "harness/dispatch/writer_to_qa.py",
-    "harness/dispatch/qa_checkpoint.py", "harness/dispatch/qa_settlement.py",
+    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/document_projection.py",
+    "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
+    "harness/dispatch/managed_delivery.py", "harness/dispatch/acceptance_slot.py",
+    "harness/dispatch/execution_slots.py", "harness/dispatch/task_admission.py",
+    "harness/dispatch/session_feedback.py", "harness/dispatch/session_inception.py", "harness/dispatch/session_flow.py",
+    "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py", "harness/dispatch/session_workspace.py", "harness/dispatch/write_guard.py",
+    "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
+    "harness/dispatch/session_confirmation.py", "harness/dispatch/session_protected.py", "harness/dispatch/session_integration.py",
+    "harness/dispatch/historical_evidence.py", "harness/dispatch/writer_to_qa.py",
+    "harness/dispatch/qa_settlement.py",
     "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
     "harness/dispatch/state_contract.py", "harness/dispatch/source_identity.py",
-    "harness/dispatch/resource_ledger.py", "harness/dispatch/pool_control.py", "harness/dispatch/project_recovery.py",
-    "harness/dispatch/project_release.py",
-    "harness/dispatch/pool_storage.py", "harness/dispatch/pool_records.py", "harness/dispatch/pool_index.py",
+    "harness/dispatch/legacy_ledger.py", "harness/dispatch/project_recovery.py",
+
+    "harness/dispatch/private_storage.py", "harness/dispatch/legacy_records.py", "harness/dispatch/legacy_index.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
     "harness/task_graph/cli.py", "harness/task_graph/initialize.py", "harness/task_graph/records.py",
-    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py", "harness/task_graph/pm_exception.py",
+    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py",
     "harness/task_graph/shared_solution_records.py", "harness/task_graph/solution_confirmation.py",
     "harness/task_graph/writer_prerequisites.py",
     "harness/feedback/__init__.py", "harness/feedback/replan.py",
-    "harness/settlement/__init__.py", "harness/settlement/result.py", "harness/settlement/result_entry.py",
+    "harness/settlement/__init__.py", "harness/settlement/result.py",
     "harness/settlement/closeout.py", "harness/settlement/batch_reporting.py",
     "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
     "harness/qa/document_policy.py", "harness/qa/evidence_store.py",
@@ -174,7 +178,7 @@ HOST_RESOURCE_TARGETS = {
                "hooks/hooks.json": "identity", "hooks/session_start.py": "identity"},
     "antigravity": {"rules/AGENTS.md": "main-session-rules",
                     "lib/hosts/antigravity_dispatch.py": "identity", "lib/hosts/antigravity_handoff.py": "identity",
-                    "lib/hosts/antigravity_pool.py": "identity", "lib/hosts/antigravity_native_hook.py": "identity",
+                    "lib/hosts/antigravity_native_hook.py": "identity",
                     "lib/hosts/antigravity_progress.py": "identity", "hooks.json": "identity",
                     "hooks/native_dispatch.py": "identity", "hooks/native_progress.py": "identity"},
 }
@@ -184,7 +188,6 @@ HOST_FIXED_RESOURCE_SOURCES = {
     # 只有 AGY 配置可映射原生日志与项目内交接策略；其它端仅装配共同合同。
     "lib/hosts/antigravity_dispatch.py": "lib/hosts/antigravity_dispatch.py",
     "lib/hosts/antigravity_handoff.py": "lib/hosts/antigravity_handoff.py",
-    "lib/hosts/antigravity_pool.py": "lib/hosts/antigravity_pool.py",
     "lib/hosts/antigravity_native_hook.py": "lib/hosts/antigravity_native_hook.py",
     "lib/hosts/antigravity_progress.py": "lib/hosts/antigravity_progress.py",
     "hooks.json": "platforms/antigravity/hooks.json",
@@ -415,8 +418,7 @@ def render_main_context(body: bytes, host: str, envelope_source: str) -> bytes:
             "An ordinary request for development, a design deliverable, or independent QA enters "
             "xy-workflow. Prior explicit authorization still applies to the same scope. Independent QA "
             "requires an actual reviewer. Use the discussion and explicit maintenance routes when applicable.\n"
-            "Follow the host dispatch instructions. Send the current complete prompt from pool handoff "
-            "to native invoke_subagent with the exact dispatch_marker, then bind the actual receipt.\n\n"
+            "Managed dispatch requires a supported C+ host. Do not grant write access here.\n\n"
             "**Delegated work.**"
         ).encode("utf-8"))
     return render_maintenance_route(body, host).replace(b"@BUSINESS_ADAPTER@", envelope_source.encode("ascii"))
@@ -458,7 +460,9 @@ def validate_antigravity_skill_body(relative: str, body: bytes) -> None:
 
 
 CLAUDE_WORKER_START = (
-    b"On a READY startup request, reply with exactly READY and end this turn immediately. "
+    b"On a READY startup request, reply with exactly READY MARKER, replacing MARKER with "
+    b"the supplied marker, then end this turn immediately. For a bare READY probe without "
+    b"a marker, reply only READY. A probe never authorizes work. "
     b"Use zero tools. Defer all file reads, Skill instructions, and role work below until "
     b"the PM sends the bound task to this same Agent.\n\n"
 )
@@ -494,7 +498,7 @@ def render_agent(role: str, body: bytes, envelope: bytes, host: str) -> bytes:
 
 
 def render_codex_native_template(role: str, body: bytes, context: bytes) -> tuple[str, bytes]:
-    """Project stable native identity and task-pool bootstrap instructions."""
+    """Project the named role with C+ readiness and isolation instructions."""
     header, _ = split_frontmatter(body)
     match = re.search(rb"(?m)^description: (.+)$", header)
     if match is None:
@@ -753,8 +757,7 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         entries = []
         dependencies = {name: digest(result[name]) for name in
                         ("product/ROLES.yaml", "platforms/codex/WORKER_CONSTRAINTS.md", CODEX_NATIVE_CONTEXT)}
-        # 只固化启动所需的两个代码摘要，不把构建机或安装路径写进用户角色。实际来源仍由
-        # 该领取自己的私有封印决定；同版本不同物理包不可互换。
+        # 与签发共用稳定引导合同。角色指令、选择器、入口漂移时拒绝生成不兼容候选。
         context = pinned_context(result[CODEX_NATIVE_CONTEXT].decode("utf-8"), source_files).encode("utf-8")
         for role in sorted(ROLE_SKILLS):
             relative = "roles/" + role + ".md"

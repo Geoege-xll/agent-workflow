@@ -207,7 +207,7 @@ Hand off in the existing Validation section with resolvable complete logs for QA
 - Each Writer self-checks the assigned result, including any affected files handed back after temporary
   PM execution. The integration owner verifies the composed target. The PM checks the current scope,
   receipts and relevant original evidence on demand. Never run comprehensive tests as PM.
-- The bound Reviewer may [check Writer evidence](../../xy-workflow/references/runtime-records.md#review-writer-evidence)
+- The bound Reviewer may [check Writer evidence](../../xy-workflow/references/runtime-records.md#current-session-protocol)
   with `check-verification --writer-evidence --summary`. Trace missing dependencies and inspect the
   underlying logs before reuse. Short and full output reference the same evidence. Preserve mandatory
   checks and independent judgment even when all declared inputs match.

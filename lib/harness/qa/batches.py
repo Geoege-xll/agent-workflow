@@ -223,7 +223,7 @@ def preserve_review(graph, request):
 
 def current(graph, qa, receipt, *, root, record_path):
     """对照当前权威恢复当时的受审投影，轮次与文件范围只从受保护的原包读取。"""
-    from lib.harness.dispatch import qa_settlement, task_pool, writer_to_qa
+    from lib.harness.dispatch import qa_settlement, historical_evidence, writer_to_qa
     from lib.harness.qa import foundation
     from lib.harness.task_graph import cli, records
 
@@ -231,7 +231,7 @@ def current(graph, qa, receipt, *, root, record_path):
     proof = {key: receipt[key] for key in foundation.SHA_FIELDS}
     try:
         pm_id = identity["pm_id"]
-        index = task_pool._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
+        index = historical_evidence._project_pool(root) / records.digest(pm_id.encode()) / "index.json"
         seal = qa_settlement._read_seal(index, identity)
         if (seal["verdict"] != "PASS" or seal["proof"] != proof
                 or seal["scope_fingerprint"] != receipt["scope_fingerprint"]):

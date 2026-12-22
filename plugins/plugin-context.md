@@ -4,7 +4,7 @@ Resolve the installed root from the loaded component: two levels above a Skill d
 one above `agents/` or `rules/`. For a prepared Codex native definition, use its verified
 absolute root. Use neither project cwd nor a guessed cache. Read that root's `PLUGIN.md`
 before using helpers. Claude Code first verifies its executable installation source using
-[Claude PM integration](../platforms/claude/references/pm-integration.md#verify-the-installed-executable-source);
+[Claude PM integration](../platforms/claude/references/pm-integration.md);
 a fully available native Skill body already supplies the static text.
 
 Codex and Claude Code PMs retain the installed root as `<plugin-root>` for every call, including
@@ -15,7 +15,7 @@ Workers retain the original package and native ID from their binding.
 
 Use the selected package's `product/WORKFLOW.md`, `roles/` and `platforms/shared/skills/` for workflow authority.
 Reuse complete, still-available text from the same physical source and version. For missing or truncated
-text, use the native missing line range or the [existing pagination contract](../platforms/shared/skills/xy-workflow/references/runtime-records.md#完整读取必需长文).
+text, use the native missing line range or the [existing pagination contract](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol).
 Check source, version, coverage and EOF when required. Honor explicit full-read and reread instructions.
 
 Use `bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py` for each
@@ -29,9 +29,9 @@ evidence separately. Project files do not activate plugins.
 At the relevant stage consult `platforms/<host>/references/pm-integration.md` for native dispatch, permissions
 or completion; a Reviewer consults `Native review method` when a method gap arises. Use the official
 host-selected identity and the [dispatch contract](../platforms/shared/skills/xy-workflow/references/dispatch.md)
-for current preferences and generic-role fallback. The main session is PM; Workers use
-`instance_policy: fresh` and `context_policy: handoff_only` with the complete current pack. Workers never fork PM or
-sibling history. On Codex and Claude Code, use `prepare-agent` and follow the verified `reuse=true` binding before considering creation. Require a separate signed delivery for every task.
+for named or injected execution and current role preferences. Workers never fork PM or sibling history.
+Use `session-start` with the observed native fields. Reuse only the same eligible idle Writer.
+Require a fresh Reviewer and a new readiness turn for each binding.
 
 Use `product/WORKFLOW.md#implementation-ownership` for scope. Workers investigate, implement and
 self-check. The PM coordinates and checks evidence, routing gaps to the owner. A PM execution
@@ -46,3 +46,5 @@ source until verified. A label does not establish host role, model or context de
 This adapter grants no tools or business authority. Active tasks retain the verified installed source;
 central `runtime_binding` and central project markers are rejected. Where native behavior is unobserved,
 retain `runtime_verified: false`.
+
+New isolated handoffs default to `instance_policy: fresh` and `context_policy: handoff_only`. Never carry the PM conversation or another task's authority into a child. Apply only the host's supported continuation rules.

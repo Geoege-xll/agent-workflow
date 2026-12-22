@@ -4,17 +4,15 @@ import unittest
 from unittest.mock import patch
 
 from native_config.version_view import trusted_active, trusted_roots, version_view, version_rollback
-from tests.harness.dispatch import test_runtime_routing as routing
+from tests.packaging.test_runtime_store import RuntimePair
 
 
 class VersionViewTest(unittest.TestCase):
     def setUp(self):
-        self.route = routing.RuntimeRoutingTest()
-        self.addCleanup(self.route.doCleanups)
-        self.route.setUp()
+        self.route = RuntimePair(self)
 
     def test_rollback_is_scoped_verified_and_one_shot(self):
-        fixture = self.route.fixture
+        fixture = self.route
         for host, plugin in self.route.fixed.items():
             args = host, fixture.project, plugin
             root = fixture.data_root(host)

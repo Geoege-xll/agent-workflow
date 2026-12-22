@@ -116,7 +116,10 @@ def _model_edits(ask, context, preference, row, models):
         properties["effort"] = _choice("推理档位", keep_clear + [(item, item) for item in capabilities["efforts"]],
                                       default="keep", description=effort_description)
         required.append("effort")
-    answer = yield from ask(f"编辑{_label(preference, row)}。", properties, required)
+    prompt = f"编辑{_label(preference, row)}。"
+    if preference and (feedback := row.get("feedback")):
+        prompt = "\n".join([prompt, feedback["summary"], *feedback["lines"]])
+    answer = yield from ask(prompt, properties, required)
     if answer is None:
         return None
     model = answer["model"]
@@ -188,9 +191,9 @@ def configure(service, host, project_for_call, *, legacy):
     if project_label is not None:
         scopes.append(("project", project_label))
     if project is not None:
-        scopes.append(("tasks", "当前项目 · 任务与 QA"))
+        scopes.append(("tasks", "当前项目 · 文件保护"))
     scopes.append(("versions", "本端版本管理"))
-    scope_prompt = "选择模型设置范围，或查看任务、验收与本端版本。实际运行参数须以宿主观测为准。"
+    scope_prompt = "选择模型设置范围，或查看项目文件保护与本端版本。实际运行参数须以宿主观测为准。"
     if host == "codex":
         scope_prompt = ("当前 Codex 未提供嵌入式编辑器所需的 MCP Apps 能力。"
                         "你可以在此原生表单中预览变更并确认保存。\n" + scope_prompt)
@@ -296,45 +299,12 @@ def _versions(ask, service, host, project, project_for_call):
 
 
 def _tasks(ask, service, host, project, project_for_call):
-    mode, page = "all", 0
     while True:
         if project != (yield from project_for_call()):
             raise ConflictError("宿主项目已变化，请重新打开")
         view = service.management("task_view", host, "project", project)
-        rows = view["qa" if mode == "qa" else "tasks"]
-        if mode == "blocked":
-            rows = [row for row in rows if row["blocker"]]
-        page = min(page, max(0, (len(rows) - 1) // 10))
-        choices = [("close", "关闭"), ("refresh", "刷新"), ("all", "全部任务"),
-                   ("blocked", "仅阻断"), ("qa", "QA 与综合验收")]
-        if page:
-            choices.append(("prev", "上一页"))
-        if len(rows) > (page + 1) * 10:
-            choices.append(("next", "下一页"))
-        for i in range(page * 10, min(len(rows), (page + 1) * 10)):
-            item = rows[i]
-            choices.append((str(i), f"{item['request_id']} / {item['task_id']} · {item['state']}"))
-        message = "\n".join([f"当前项目 · {project}", view["message"], *view["blockers"][:3],
-                             f"共 {len(rows)} 项 · 第 {page + 1} 页"])
-        answer = yield from ask(message, {"action": _choice("任务与 QA", choices, default="close")}, ("action",))
+        choices = [("close", "关闭"), ("refresh", "刷新")]
+        message = f"当前项目 · {project}\n{view['message']}"
+        answer = yield from ask(message, {"action": _choice("文件保护", choices, default="close")}, ("action",))
         if not answer or answer["action"] == "close":
             return _viewed()
-        action = answer["action"]
-        if action.isdigit():
-            row = rows[int(action)]
-            lines = [f"{row['request_id']} / {row['task_id']} · {row['state']}", f"原 PM 摘要  {row['pm']}"]
-            if mode == "qa":
-                lines += [f"验收类型  {row['kind']} · 证据 {row['evidence']} · 返工 {row['rework']}",
-                          "范围  " + "、".join(row["scope"][:16])]
-            else:
-                lines += [f"{row['role']} · {row['execution']} · 路径 {row['paths']} · 语义锁 {row['locks']}",
-                          row["blocker"], row["next_action"]]
-            lines.append("请在原 PM 会话进行恢复、返工或验收。")
-            more = yield from ask("\n".join(filter(None, lines)), {
-                "action": _choice("详情", [("return", "返回列表"), ("close", "关闭")], default="return")}, ("action",))
-            if not more or more["action"] == "close":
-                return _viewed()
-        elif action in ("prev", "next"):
-            page += 1 if action == "next" else -1
-        elif action != "refresh":
-            mode, page = action, 0

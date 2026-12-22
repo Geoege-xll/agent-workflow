@@ -194,7 +194,7 @@ class NativeInventoryTest(unittest.TestCase):
         plugin = next(row for row in context["roles"] if row["origin"] == "plugin")
         self.assertFalse(plugin["invoke_name_verified"])
         self.assertFalse(plugin["dispatch_ready"])
-        self.assertEqual([row["target"] for row in context["dispatch_preferences"]["targets"]],
+        self.assertEqual([row["target"] for row in context["dispatch_preferences"]["targets"] if not row["builtin"]],
                          ["*", "valid-reader"])
 
     def test_same_tree_duplicate_is_ambiguous_and_not_sorted_into_fake_precedence(self):

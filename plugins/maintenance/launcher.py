@@ -299,70 +299,9 @@ def safe_response(raw, args, data):
         raise ComponentError("invalid_component_response") from None
 
 
-def read_task_recovery(args):
-    """只从启动器自身经宿主校验的完整包读取显式项目的各 PM 登记。"""
-    from lib.hosts.factory import packaged_host
-
-    source = Path(__file__).resolve().parents[2]
-    packaged_host(source, expected=args.host, resources=("plugins/source_pack.py",))
-    from plugins import source_pack
-
-    if source_pack.ROOT != source:
-        raise ValueError("different physical plugin source")
-    source_pack.verify()
-    project = source_pack._execution_context(args.project)
-    # 复用 helper 的物理项目与内置规范读取上下文。任务池不需要虚构当前 PM 身份，
-    # 也不信任配置组件回传的 preparation-source 或 task_recovery。
-    key = "AGENT_WORKFLOW_PLUGIN_ROOT"
-    previous = os.environ.get(key)
-    os.environ[key] = str(source)
-    try:
-        from lib.harness.dispatch.task_pool import recovery_diagnostics
-
-        return recovery_diagnostics(project)
-    finally:
-        if previous is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = previous
-
-
-def task_recovery(args):
-    """诊断失败也保留明确阻断；不把原始异常或意外回执当作安全输出。"""
-    keys = ("records", "blockers", "historical_errors", "intake")
-    try:
-        value = read_task_recovery(args)
-        if (not isinstance(value, dict) or set(value) != {"schema_version", *keys}
-                or type(value["schema_version"]) is not int or value["schema_version"] != 1
-                or any(not isinstance(value[key], list) or any(not isinstance(row, dict) for row in value[key])
-                       for key in keys)):
-            raise ValueError
-        raw = json.dumps(value, ensure_ascii=False, allow_nan=False).lower()
-        if any(marker in raw for marker in ("#token", "token=", "bearer ")):
-            raise ValueError
-        return value
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, RecursionError):
-        return {"schema_version": 1, **{key: [] for key in keys}, "blockers": [
-            {"reason": "task_recovery_unavailable", "next_action": "verify_current_plugin_and_registered_scope"}]}
-
-
 def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.run):
     """显式 --home 隔离用户根；测试也可只注入组件根来覆盖原有局部入口。"""
     args, data = None, {}
-    recovery = None
-
-    def finish(value, code):
-        if recovery is not None:
-            value["task_recovery"] = recovery
-            if recovery["historical_errors"]:
-                value["diagnostics"].append("task_recovery_historical_errors")
-            if recovery["blockers"]:
-                value["diagnostics"].append("task_recovery_blocked")
-                if code == 0:
-                    value["code"] = "task_recovery_blocked"
-                    code = 1
-        return value, code
-
     try:
         args = arguments(argv)
         if sys.platform not in {"darwin", "linux"}:
@@ -374,8 +313,6 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
             source = Path(__file__).resolve().parents[2]
             _, environment = _codex_mcp_location(source, packaged_descriptor(source)["version"])
             os.environ.update(environment)
-        if args.project is not None and args.action in {"doctor", "rebind"}:
-            recovery = task_recovery(args)
         source = Path(__file__).resolve().parents[2]
         data = descriptor(descriptor_path) if descriptor_path is not None else packaged_descriptor(source)
         if component_root is not None:
@@ -388,7 +325,7 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         target = installed(root, data)
         if target is None and not args.prepare:
             value = receipt(args, data, "preparation_required", "preparation_required")
-            return finish(value, 2)
+            return (value, 2)
         if target is None:
             target = prepare(root, data, args.artifact)
 
@@ -417,15 +354,15 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         if result.returncode not in {0, 1, 2, 3}:
             raise ComponentError("component_command_failed")
         # exit3 是浏览器失败但服务仍 ready，完整保留私有打开入口，绝不重启或终止服务。
-        return finish(value, result.returncode)
+        return (value, result.returncode)
     except InputError as error:
-        return finish(receipt(args, data, str(error)), 2)
+        return (receipt(args, data, str(error)), 2)
     except ComponentError as error:
-        return finish(receipt(args, data, str(error)), 1)
+        return (receipt(args, data, str(error)), 1)
     except ValueError:
-        return finish(receipt(args, data, "invalid_plugin_source"), 1)
+        return (receipt(args, data, "invalid_plugin_source"), 1)
     except (OSError, subprocess.TimeoutExpired):
-        return finish(receipt(args, data, "component_command_failed"), 1)
+        return (receipt(args, data, "component_command_failed"), 1)
 
 
 def main():

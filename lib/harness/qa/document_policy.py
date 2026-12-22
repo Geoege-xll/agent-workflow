@@ -12,7 +12,7 @@ from lib.documents.knowledge import adapter_layout, execution_lines
 from lib.documents.plan_documents import parse_plan
 from lib.documents.safe_documents import identity, snapshot
 from lib.documents.standard_paths import canonical_standard_path
-from lib.harness.dispatch import pool_storage, resource_ledger
+from lib.harness.dispatch import private_storage, legacy_ledger
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 
@@ -20,7 +20,7 @@ from lib.harness.task_graph.model import TaskGraphError
 def _accepted_digest(plan):
     # 允许追加草稿、范围和进度。仅保护主题身份、已交付行为、验收版本和证据。
     from lib.documents.plan_documents import SECTIONS
-    return records.digest(pool_storage.json_body([
+    return records.digest(private_storage.json_body([
         plan.topic_id, plan.accepted_version, plan.stage == "removed",
         plan.sections.get(SECTIONS[4]), plan.approval_basis, plan.acceptance_evidence]))
 
@@ -106,14 +106,14 @@ def _identity(root, data, original, entry, request):
 
 
 def _location(root, data, original, entry, request):
-    with resource_ledger.connect(root) as conn:
-        binding = resource_ledger.bound_document(conn, data["pm"], original, request)
-    return pool_storage.document_path(root, binding["sha256"]), {
+    with legacy_ledger.connect(root) as conn:
+        binding = legacy_ledger.bound_document(conn, data["pm"], original, request)
+    return private_storage.document_path(root, binding["sha256"]), {
         "identity": _identity(root, data, original, entry, request), "binding": binding}
 
 
 def _workspaces(root, entry, request):
-    return {str(root): pool_storage.node_identity(root),
+    return {str(root): private_storage.node_identity(root),
             **{member["root"]: member["node"] for member in entry["members"].values()
                if member["request"] == request}}
 
@@ -188,23 +188,23 @@ def register(root, data, original, entry, previous, snap, *, mount_review=None):
                     "workspaces": {workspace: _inventory(Path(workspace), initial=True, prototype=prototype)
                                    for workspace in workspaces}}
         # 只在内存准备字节。待登记事务通过所有权、占用和原件核验后再发布。
-        documents[request] = pool_storage.json_body(
-            {"baseline": baseline, "sha256": records.digest(pool_storage.json_body(baseline))})
+        documents[request] = private_storage.json_body(
+            {"baseline": baseline, "sha256": records.digest(private_storage.json_body(baseline))})
     return documents
 
 
 def _baseline(root, data, original, entry, request):
     path, expected = _location(root, data, original, entry, request)
     binding = expected["binding"]
-    with pool_storage.state_directory(path.parent, create=False):
-        raw = pool_storage.read_private_bytes(path)
+    with private_storage.state_directory(path.parent, create=False):
+        raw = private_storage.read_private_bytes(path)
     value = records.decode(raw) if raw else None
     baseline = value.get("baseline") if isinstance(value, dict) else None
     if (not isinstance(baseline, dict) or baseline.get("identity") != expected["identity"]
             or records.digest(raw) != binding["sha256"]
             or baseline.get("original_sha256") != binding["original_sha256"]
             or baseline.get("workspace_nodes") != _workspaces(root, entry, request)
-            or records.digest(pool_storage.json_body(baseline)) != value.get("sha256")):
+            or records.digest(private_storage.json_body(baseline)) != value.get("sha256")):
         raise TaskGraphError("missing or changed document baseline for this registered request; "
                              "restore the original PM pool evidence or replan under a new reviewed request")
     return baseline, binding
@@ -244,8 +244,8 @@ def _prepared_files(workspace, layout, before, current, tasks, *, protection=Non
     # 恢复凭证只约束该登记的这个链接。它不改变历史文件、页面授权或历史 QA 判断。
     if protection and prior and "target_sha256" not in prior:
         root, binding, request = protection
-        key = resource_ledger.mount_key(binding, workspace)
-        saved = resource_ledger.protected_mount(root, key)
+        key = legacy_ledger.mount_key(binding, workspace)
+        saved = legacy_ledger.protected_mount(root, key)
         if saved:
             prior = saved
     same_ignore = _unchanged(workspace, ignore, before, current)
@@ -296,7 +296,7 @@ def _prepared_files(workspace, layout, before, current, tasks, *, protection=Non
         mount_review.append(dict(key=key, baseline=binding, request_id=request, workspace=str(workspace),
                                  mount=mount, link=dict(node=node, target_sha256=target),
                                  ignore_node=list(ignore_node), pages=sorted(pages),
-                                 catalog_sha256=records.digest(pool_storage.json_body(catalog))))
+                                 catalog_sha256=records.digest(private_storage.json_body(catalog))))
     return {mount, ignore}
 
 
@@ -373,7 +373,7 @@ def check(root, data, original, tasks, request, standards, *, entry=None, mount_
         if workspace != root and not workspace.exists() and entry["footprint"]["settled"]:
             continue
         if (workspace.resolve(strict=True) != workspace
-                or pool_storage.node_identity(workspace) != baseline["workspace_nodes"][location]):
+                or private_storage.node_identity(workspace) != baseline["workspace_nodes"][location]):
             raise TaskGraphError("document workspace changed since registration")
         # 对跨请求图，权限按本次受审请求和物理工作区相交。其他请求的合法主题事实
         # 仍按适配器的主题合同识别，不转借其他 Writer 对原型、规范和任意说明的权限。
@@ -395,7 +395,7 @@ def check(root, data, original, tasks, request, standards, *, entry=None, mount_
 
 def check_publication(root, target, previous, current):
     """在原件 CAS 内复核新交付。读历史、失败和释放路径不被新的文档规则阻断。"""
-    from lib.harness.dispatch.pool_index import publication_index
+    from lib.harness.dispatch.legacy_index import publication_index
 
     def tasks(record):
         return [record["task"]] if "task" in record else record.get("tasks", [])

@@ -41,7 +41,7 @@
     "featuresUsed": [
       "Language detector"
     ],
-    "tokenCount": 849,
+    "tokenCount": 1595,
     "volatileFeatures": [
       {
         "reason": "built-in-ai",
@@ -56,7 +56,7 @@
     "featuresUsed": [
       "LanguageModel"
     ],
-    "tokenCount": 4563,
+    "tokenCount": 5320,
     "volatileFeatures": [
       {
         "reason": "built-in-ai",
@@ -71,7 +71,7 @@
     "featuresUsed": [
       "Summarizer"
     ],
-    "tokenCount": 1554,
+    "tokenCount": 2309,
     "volatileFeatures": [
       {
         "reason": "built-in-ai",
@@ -86,7 +86,7 @@
     "featuresUsed": [
       "Translator"
     ],
-    "tokenCount": 1884,
+    "tokenCount": 2795,
     "volatileFeatures": [
       {
         "reason": "built-in-ai",
@@ -168,7 +168,7 @@
       "corner-shape",
       "border-radius"
     ],
-    "tokenCount": 3221
+    "tokenCount": 3242
   },
   {
     "id": "css-layout",
@@ -190,7 +190,7 @@
       "aspect-ratio",
       "Logical properties"
     ],
-    "tokenCount": 5676
+    "tokenCount": 5722
   },
   {
     "id": "design-token-reactivity",
@@ -365,7 +365,7 @@
     "featuresUsed": [
       "accent-color"
     ],
-    "tokenCount": 2258
+    "tokenCount": 2262
   },
   {
     "id": "branded-select-styling",
@@ -411,6 +411,22 @@
     "tokenCount": 1513
   },
   {
+    "id": "rating",
+    "description": "Build a rating component that allows users to provide feedback on a scale (e.g., 1 to 5 stars), with support for half ratings.",
+    "category": "forms",
+    "featuresUsed": [
+      "<meter>",
+      "<input type=\"range\">",
+      "attr()",
+      "Masks",
+      "Nesting",
+      "light-dark()",
+      "round(), mod(), and rem()",
+      ":dir()"
+    ],
+    "tokenCount": 4103
+  },
+  {
     "id": "required-field-feedback",
     "description": "Provide error message for required form fields that were skipped or left empty *only* after user interaction, to avoid preemptive errors and ensure feedback is timely and contextually relevant to the user's flow.",
     "category": "forms",
@@ -449,7 +465,7 @@
       "attr()",
       ":dir()"
     ],
-    "tokenCount": 1948
+    "tokenCount": 1992
   },
   {
     "id": "sms-otp-form",
@@ -471,7 +487,7 @@
       "<input type=\"checkbox\" switch>",
       "accent-color"
     ],
-    "tokenCount": 648
+    "tokenCount": 673
   },
   {
     "id": "validate-input-after-interaction",
@@ -499,7 +515,7 @@
     "featuresUsed": [
       "Autonomous custom elements"
     ],
-    "tokenCount": 2192
+    "tokenCount": 2889
   },
   {
     "id": "form-associated-custom-elements",
@@ -534,7 +550,7 @@
       "Shadow DOM",
       "<slot>"
     ],
-    "tokenCount": 954
+    "tokenCount": 985
   },
   {
     "id": "styling-web-components",
@@ -588,6 +604,26 @@
     "tokenCount": 971
   },
   {
+    "id": "js",
+    "description": "Action-oriented guidelines for modern JavaScript and Web APIs, covering immutable data operations, deep cloning, collection grouping, asynchronous coordination, URL query parsing, binary text encoding, and DOM manipulation. Use this guide when authoring or refactoring client- or server-side JavaScript.",
+    "category": "js",
+    "featuresUsed": [
+      "structuredClone()",
+      "URL",
+      "DOM",
+      "Array grouping",
+      "Promise.withResolvers()",
+      "Events",
+      "Array by copy",
+      "Array findLast() and findLastIndex()",
+      "AbortSignal.timeout()",
+      "AbortSignal.any()",
+      "Error cause",
+      "Text encoding and decoding"
+    ],
+    "tokenCount": 8219
+  },
+  {
     "id": "sort-high-precision-timestamps",
     "description": "Parse, sort, and measure intervals between sub-millisecond or nanosecond ISO 8601 timestamps without Date truncation collisions using Temporal.Instant.",
     "category": "js",
@@ -603,7 +639,7 @@
     "featuresUsed": [
       "Temporal"
     ],
-    "tokenCount": 1345
+    "tokenCount": 1348
   },
   {
     "id": "batch-analytics-events",
@@ -622,7 +658,7 @@
     "featuresUsed": [
       "Scheduler API"
     ],
-    "tokenCount": 504
+    "tokenCount": 724
   },
   {
     "id": "calculate-total-foreground-time",
@@ -643,6 +679,31 @@
     "tokenCount": 1282
   },
   {
+    "id": "custom-ml-model-inference",
+    "description": "Run custom machine learning models, such as classifiers, small vision or audio networks, or similarity scoring, directly in the browser on the user's device.",
+    "category": "performance",
+    "featuresUsed": [
+      "WebGPU",
+      "WebAssembly",
+      "Fixed-width SIMD (WebAssembly)",
+      "Float16Array",
+      "JavaScript modules in workers"
+    ],
+    "tokenCount": 4755
+  },
+  {
+    "id": "data-parallel-computation",
+    "description": "Speed up large data-parallel calculations, such as physics simulations, matrix math, or statistical models, on the user's device.",
+    "category": "performance",
+    "featuresUsed": [
+      "WebGPU",
+      "JavaScript modules in workers",
+      "WebAssembly",
+      "Fixed-width SIMD (WebAssembly)"
+    ],
+    "tokenCount": 4587
+  },
+  {
     "id": "defer-rendering-heavy-content",
     "description": "Reduce rendering times in content-heavy web pages (e.g. pages with long feeds, lots of articles, or complex dashboards), by deferring rendering for any content that is not immediately visible to the user.",
     "category": "performance",
@@ -658,7 +719,7 @@
     "featuresUsed": [
       "scrollend"
     ],
-    "tokenCount": 740
+    "tokenCount": 738
   },
   {
     "id": "deliver-optimized-decorative-images",
@@ -753,7 +814,7 @@
     "featuresUsed": [
       "Speculation rules"
     ],
-    "tokenCount": 1646
+    "tokenCount": 1758
   },
   {
     "id": "interaction-paint-timing",
@@ -775,6 +836,20 @@
     "tokenCount": 711
   },
   {
+    "id": "large-scene-rendering",
+    "description": "Render scenes with thousands of different objects, such as CAD assemblies, multi-layer design canvases, or large 3D worlds whose visible objects change as the camera moves, at high frame rates.",
+    "category": "performance",
+    "featuresUsed": [
+      "WebGPU",
+      "WebGL2",
+      "WEBGL_multi_draw WebGL extension",
+      "Offscreen canvas",
+      "2D canvas",
+      "prefers-reduced-motion media query"
+    ],
+    "tokenCount": 5256
+  },
+  {
     "id": "lazy-load-video-and-audio",
     "description": "Defer downloading offscreen video and audio assets, including video poster images and preloaded media data, until the media player approaches the viewport to conserve bandwidth and reduce network contention during initial page load.",
     "category": "performance",
@@ -784,7 +859,7 @@
       "<audio>",
       "Intersection observer"
     ],
-    "tokenCount": 2347
+    "tokenCount": 2398
   },
   {
     "id": "optimize-image-priority",
@@ -823,9 +898,10 @@
       "<template for>",
       "HTML setter methods",
       "HTML streaming setters",
-      "HTML processing instructions"
+      "HTML processing instructions",
+      "Sanitizer API"
     ],
-    "tokenCount": 2878,
+    "tokenCount": 3437,
     "volatileFeatures": [
       {
         "reason": "recent-single-engine",
@@ -842,7 +918,7 @@
     "description": "Actionable guidelines for optimizing modern web applications. Use this guide when auditing performance, optimizing loading metrics, fixing slow interactions and optimizing Core Web Vitals (LCP, INP, CLS)",
     "category": "performance",
     "featuresUsed": [],
-    "tokenCount": 5220
+    "tokenCount": 5219
   },
   {
     "id": "resolution-optimized-pseudo-elements",
@@ -855,12 +931,12 @@
   },
   {
     "id": "schedule-tasks-by-priority",
-    "description": "Schedule tasks with different priorities to ensure critical work runs first while background work is deferred.",
+    "description": "Schedule, reprioritize, or abort queued tasks across priority levels so critical user input runs ahead of background work.",
     "category": "performance",
     "featuresUsed": [
       "Scheduler API"
     ],
-    "tokenCount": 534
+    "tokenCount": 888
   },
   {
     "id": "privacy",
@@ -872,7 +948,7 @@
       "Federated credential management",
       "User agent client hints"
     ],
-    "tokenCount": 2783
+    "tokenCount": 2808
   },
   {
     "id": "install-web-app",
@@ -884,7 +960,17 @@
       "beforeinstallprompt",
       "Web app manifest"
     ],
-    "tokenCount": 3315
+    "tokenCount": 3421,
+    "volatileFeatures": [
+      {
+        "reason": "recent-single-engine",
+        "id": "install"
+      },
+      {
+        "reason": "recent-single-engine",
+        "id": "navigator-install"
+      }
+    ]
   },
   {
     "id": "migrate-web-app-origin",
@@ -903,7 +989,7 @@
       "webcrypto-modern-algos",
       "Web Cryptography"
     ],
-    "tokenCount": 3815,
+    "tokenCount": 5349,
     "volatileFeatures": [
       {
         "reason": "recent-single-engine",
@@ -919,7 +1005,7 @@
       "webcrypto-modern-algos",
       "Web Cryptography"
     ],
-    "tokenCount": 2617,
+    "tokenCount": 3780,
     "volatileFeatures": [
       {
         "reason": "recent-single-engine",
@@ -944,7 +1030,7 @@
       "Web authentication",
       "Web authentication signal methods"
     ],
-    "tokenCount": 2420
+    "tokenCount": 2493
   },
   {
     "id": "passkey-conditional-create",
@@ -984,7 +1070,7 @@
       "Web authentication",
       "Web authentication signal methods"
     ],
-    "tokenCount": 2189
+    "tokenCount": 2969
   },
   {
     "id": "passkeys",
@@ -993,7 +1079,7 @@
     "featuresUsed": [
       "Web authentication"
     ],
-    "tokenCount": 1096
+    "tokenCount": 1270
   },
   {
     "id": "quick-sign-ins",
@@ -1029,7 +1115,7 @@
     "featuresUsed": [
       "Sanitizer API"
     ],
-    "tokenCount": 1314
+    "tokenCount": 1621
   },
   {
     "id": "secure-external-subresources",
@@ -1048,8 +1134,10 @@
     "id": "security",
     "description": "Preventative security guidelines for web developers (XSS, CSP, Cookies, Cross-Origin Isolation). Use this skill to guide the process of auditing, testing, and deploying security policies safely.",
     "category": "security",
-    "featuresUsed": [],
-    "tokenCount": 7408
+    "featuresUsed": [
+      "Document-Isolation-Policy"
+    ],
+    "tokenCount": 8563
   },
   {
     "id": "trusted-types",
@@ -1125,7 +1213,7 @@
       "Anchor position container queries",
       "Popover"
     ],
-    "tokenCount": 2032
+    "tokenCount": 2191
   },
   {
     "id": "pull-to-reveal",
@@ -1135,7 +1223,7 @@
       "scroll-initial-target",
       "Scroll snap"
     ],
-    "tokenCount": 1215
+    "tokenCount": 1213
   },
   {
     "id": "responsive-table",
@@ -1154,7 +1242,7 @@
     "featuresUsed": [
       "Container scroll-state queries"
     ],
-    "tokenCount": 868
+    "tokenCount": 994
   },
   {
     "id": "scroll-progress-indicator",
@@ -1199,7 +1287,7 @@
       "Registered custom properties",
       "Individual transform properties"
     ],
-    "tokenCount": 4038
+    "tokenCount": 4030
   },
   {
     "id": "state-aware-sticky-headers",
@@ -1218,7 +1306,7 @@
       "Anchor positioning",
       "Popover"
     ],
-    "tokenCount": 2518
+    "tokenCount": 2687
   },
   {
     "id": "2d-panning",
@@ -1228,7 +1316,7 @@
       "scroll-axis-lock",
       "overscroll-behavior"
     ],
-    "tokenCount": 2119,
+    "tokenCount": 2123,
     "volatileFeatures": [
       {
         "reason": "recent-single-engine",
@@ -1242,9 +1330,10 @@
     "category": "ui-behaviors",
     "featuresUsed": [
       "Anchor positioning",
+      "Anchor positioning animations and transitions",
       "prefers-reduced-motion media query"
     ],
-    "tokenCount": 804
+    "tokenCount": 1071
   },
   {
     "id": "animate-element-entry-exit",
@@ -1268,7 +1357,7 @@
       "@starting-style",
       "transition-behavior"
     ],
-    "tokenCount": 2681
+    "tokenCount": 2840
   },
   {
     "id": "carousel-snap-highlights",
@@ -1308,7 +1397,7 @@
     "featuresUsed": [
       "Invoker commands"
     ],
-    "tokenCount": 2077
+    "tokenCount": 2130
   },
   {
     "id": "declarative-dialog-popover-control",
@@ -1319,7 +1408,7 @@
       "Popover",
       "<dialog>"
     ],
-    "tokenCount": 1849
+    "tokenCount": 2191
   },
   {
     "id": "directional-navigation-transitions",
@@ -1340,7 +1429,7 @@
       "touch-action",
       "user-select"
     ],
-    "tokenCount": 1616
+    "tokenCount": 1641
   },
   {
     "id": "drag-and-drop",
@@ -1352,7 +1441,7 @@
       "user-select",
       "reading-flow"
     ],
-    "tokenCount": 3814
+    "tokenCount": 3884
   },
   {
     "id": "dynamic-sibling-animations",
@@ -1361,7 +1450,7 @@
     "featuresUsed": [
       "sibling-count() and sibling-index()"
     ],
-    "tokenCount": 718
+    "tokenCount": 1332
   },
   {
     "id": "dynamic-sort",
@@ -1372,7 +1461,7 @@
       "Element-scoped view transitions",
       "moveBefore()"
     ],
-    "tokenCount": 1649
+    "tokenCount": 1670
   },
   {
     "id": "group-element-transitions",
@@ -1410,19 +1499,7 @@
     "featuresUsed": [
       "Interest invokers"
     ],
-    "tokenCount": 1170
-  },
-  {
-    "id": "interest-triggered-tooltips",
-    "description": "Show a tooltip or supplemental information when a user hovers over, focuses on, or long-presses an interactive element, without requiring a click.",
-    "category": "ui-behaviors",
-    "featuresUsed": [
-      "Interest invokers",
-      "Popover",
-      "popover=\"hint\"",
-      "Anchor positioning"
-    ],
-    "tokenCount": 4994
+    "tokenCount": 1335
   },
   {
     "id": "light-dismiss-a-dialog",
@@ -1461,7 +1538,7 @@
     "featuresUsed": [
       "moveBefore()"
     ],
-    "tokenCount": 796
+    "tokenCount": 795
   },
   {
     "id": "parallax-scroll-effects",
@@ -1497,7 +1574,7 @@
     "featuresUsed": [
       "<dialog closedby>"
     ],
-    "tokenCount": 640
+    "tokenCount": 830
   },
   {
     "id": "prevent-page-scroll-under-modal-dialog",
@@ -1555,7 +1632,8 @@
     "category": "ui-behaviors",
     "featuresUsed": [
       "Scroll snap events",
-      "Scroll snap"
+      "Scroll snap",
+      "focusgroup"
     ],
     "tokenCount": 2426
   },
@@ -1567,7 +1645,7 @@
       "Scroll snap events",
       "Scroll snap"
     ],
-    "tokenCount": 1123
+    "tokenCount": 1265
   },
   {
     "id": "scroll-target-on-load",
@@ -1575,9 +1653,10 @@
     "category": "ui-behaviors",
     "featuresUsed": [
       "scroll-initial-target",
-      "scrollIntoView()"
+      "scrollIntoView()",
+      "focusgroup"
     ],
-    "tokenCount": 792
+    "tokenCount": 1333
   },
   {
     "id": "scrollytelling",
@@ -1597,7 +1676,7 @@
       "Mutually exclusive <details> elements",
       "hidden=\"until-found\""
     ],
-    "tokenCount": 1731
+    "tokenCount": 1735
   },
   {
     "id": "sortable-table",
@@ -1609,7 +1688,7 @@
       "Element-scoped view transitions",
       "moveBefore()"
     ],
-    "tokenCount": 2094
+    "tokenCount": 2349
   },
   {
     "id": "spatial-navigation",
@@ -1676,7 +1755,7 @@
       "focusgroup",
       ":has()"
     ],
-    "tokenCount": 4106
+    "tokenCount": 4333
   },
   {
     "id": "breadcrumbs",
@@ -1691,7 +1770,7 @@
       "clip-path",
       "Logical properties"
     ],
-    "tokenCount": 3339
+    "tokenCount": 3417
   },
   {
     "id": "card",
@@ -1711,12 +1790,13 @@
     "featuresUsed": [
       "Scroll snap",
       "scroll-behavior",
+      "overscroll-behavior",
       "scrollend",
       "Scroll snap events",
       "Scroll-driven animations",
       "sibling-count() and sibling-index()"
     ],
-    "tokenCount": 3598
+    "tokenCount": 4614
   },
   {
     "id": "checkbox",
@@ -1731,6 +1811,19 @@
     "tokenCount": 1505
   },
   {
+    "id": "context-menu",
+    "description": "Build a context menu component that displays a list of options or actions for interacting with an element or specific context (e.g. by right clicking).",
+    "category": "ui-components",
+    "featuresUsed": [
+      "Popover",
+      "Anchor positioning",
+      "focusgroup",
+      "Invoker commands",
+      "ToggleEvent source"
+    ],
+    "tokenCount": 3046
+  },
+  {
     "id": "copy-button",
     "description": "Build a copy button that copies text from arbitrary elements to the clipboard.",
     "category": "ui-components",
@@ -1743,7 +1836,7 @@
       ":focus-within",
       "Interaction media queries"
     ],
-    "tokenCount": 3769
+    "tokenCount": 3985
   },
   {
     "id": "dark-mode-toggle",
@@ -1768,7 +1861,7 @@
       "Popover",
       "overscroll-behavior"
     ],
-    "tokenCount": 3311
+    "tokenCount": 3547
   },
   {
     "id": "hovercard",
@@ -1783,7 +1876,7 @@
       "blocking=\"render\"",
       "<link rel=\"expect\">"
     ],
-    "tokenCount": 5286
+    "tokenCount": 5573
   },
   {
     "id": "menu",
@@ -1792,12 +1885,13 @@
     "featuresUsed": [
       "Popover",
       "Invoker commands",
+      "ToggleEvent source",
       "Anchor positioning",
       "focusgroup",
       ":has()",
       "abs() and sign()"
     ],
-    "tokenCount": 8083
+    "tokenCount": 8447
   },
   {
     "id": "navbar",
@@ -1816,7 +1910,7 @@
       "interpolate-size",
       "content-visibility"
     ],
-    "tokenCount": 4514
+    "tokenCount": 4702
   },
   {
     "id": "navigation-drawer",
@@ -1842,7 +1936,7 @@
       "Popover",
       "Anchor positioning"
     ],
-    "tokenCount": 2735
+    "tokenCount": 2904
   },
   {
     "id": "persistent-toast-notifications",
@@ -1855,7 +1949,7 @@
       "sibling-count() and sibling-index()",
       "transition-behavior"
     ],
-    "tokenCount": 3284
+    "tokenCount": 3453
   },
   {
     "id": "progress",
@@ -1878,9 +1972,11 @@
       "<progress>",
       "Conic gradients",
       "Masks",
-      "Registered custom properties"
+      "Registered custom properties",
+      "background-clip: border-area",
+      "attr()"
     ],
-    "tokenCount": 1769
+    "tokenCount": 1798
   },
   {
     "id": "scrollspy",
@@ -1893,13 +1989,38 @@
     "tokenCount": 1723
   },
   {
+    "id": "skeleton",
+    "description": "Build skeleton placeholders from existing semantic content using one loading hook and border-shape, so loading states reserve space and reduce layout shifts.",
+    "category": "ui-components",
+    "featuresUsed": [
+      "border-shape",
+      "color-mix()",
+      "prefers-reduced-motion media query",
+      "inert",
+      "cap unit",
+      "@function",
+      "lh unit",
+      "line-clamp",
+      "user-select",
+      "Forced colors",
+      "aspect-ratio",
+      "object-position",
+      ":has()",
+      ":where()",
+      "shape()"
+    ],
+    "tokenCount": 5674
+  },
+  {
     "id": "spinner",
     "description": "Build a loading spinner that communicates busy state to all users, respects reduced-motion preferences, and animates efficiently.",
     "category": "ui-components",
     "featuresUsed": [
       "prefers-reduced-motion media query",
       "Conic gradients",
-      "<progress>"
+      "<progress>",
+      "Registered custom properties",
+      "background-clip: border-area"
     ],
     "tokenCount": 1519
   },
@@ -1945,7 +2066,19 @@
       "Logical properties",
       "focusgroup"
     ],
-    "tokenCount": 5524
+    "tokenCount": 5751
+  },
+  {
+    "id": "tooltip",
+    "description": "Show a tooltip or supplemental information when a user hovers over, focuses on, or long-presses an interactive element, without requiring a click.",
+    "category": "ui-components",
+    "featuresUsed": [
+      "Interest invokers",
+      "Popover",
+      "popover=\"hint\"",
+      "Anchor positioning"
+    ],
+    "tokenCount": 5237
   },
   {
     "id": "content-first-noise-reduction",
@@ -1957,7 +2090,7 @@
       "Invoker commands",
       "Container scroll-state queries"
     ],
-    "tokenCount": 2157
+    "tokenCount": 2316
   },
   {
     "id": "form-factor-adaptation",
@@ -1971,7 +2104,7 @@
       "Interaction media queries",
       ":has()"
     ],
-    "tokenCount": 1660
+    "tokenCount": 2055
   },
   {
     "id": "natural-interactions",
@@ -1984,7 +2117,7 @@
       "Popover",
       "Anchor positioning"
     ],
-    "tokenCount": 2573
+    "tokenCount": 2724
   },
   {
     "id": "adapt-scrollbar-to-contrast-preferences",
@@ -1994,7 +2127,7 @@
       "scrollbar-color",
       "prefers-contrast media query"
     ],
-    "tokenCount": 840
+    "tokenCount": 910
   },
   {
     "id": "apply-webgl-shaders",
@@ -2003,10 +2136,10 @@
     "featuresUsed": [
       "HTML-in-canvas"
     ],
-    "tokenCount": 3105,
-    "originTrials": [
+    "tokenCount": 3109,
+    "volatileFeatures": [
       {
-        "chromestatus_url": "https://chromestatus.com/feature/5172548013916160",
+        "reason": "recent-single-engine",
         "id": "canvas-html"
       }
     ]
@@ -2049,7 +2182,7 @@
       "Lab and LCH",
       "Relative colors"
     ],
-    "tokenCount": 1108
+    "tokenCount": 1192
   },
   {
     "id": "complex-shapes",
@@ -2066,9 +2199,13 @@
     "description": "Select a readable text color with sufficient contrast on a dynamic background color.",
     "category": "visual-design",
     "featuresUsed": [
-      "contrast-color()"
+      "contrast-color()",
+      "Relative colors",
+      "Text stroke and fill  (compatibility prefixes)",
+      "paint-order",
+      "SVG filters"
     ],
-    "tokenCount": 1965
+    "tokenCount": 2270
   },
   {
     "id": "custom-text-decorations",
@@ -2084,7 +2221,7 @@
       "border-shape",
       "corner-shape"
     ],
-    "tokenCount": 4361,
+    "tokenCount": 4394,
     "volatileFeatures": [
       {
         "reason": "recent-single-engine",
@@ -2100,7 +2237,7 @@
       "scrollbar-color",
       "scrollbar-width"
     ],
-    "tokenCount": 668
+    "tokenCount": 796
   },
   {
     "id": "dark-mode",
@@ -2112,9 +2249,24 @@
       "light-dark()",
       "light-dark() image values",
       "image()",
+      "scrollbar-color",
       "accent-color"
     ],
-    "tokenCount": 4381
+    "tokenCount": 4463
+  },
+  {
+    "id": "element-shape",
+    "description": "Give elements non-rectangular shapes such as triangles, circles, ellipses, polygons, and more, in a way that follows borders, shadows, and hit-testing.",
+    "category": "visual-design",
+    "featuresUsed": [
+      "border-shape",
+      "corner-shape",
+      "border-radius",
+      "polygon() round keyword",
+      "shape()",
+      "random()"
+    ],
+    "tokenCount": 5563
   },
   {
     "id": "equal-width-text-lines",
@@ -2134,10 +2286,10 @@
     "featuresUsed": [
       "HTML-in-canvas"
     ],
-    "tokenCount": 3976,
-    "originTrials": [
+    "tokenCount": 3980,
+    "volatileFeatures": [
       {
-        "chromestatus_url": "https://chromestatus.com/feature/5172548013916160",
+        "reason": "recent-single-engine",
         "id": "canvas-html"
       }
     ]
@@ -2149,10 +2301,10 @@
     "featuresUsed": [
       "HTML-in-canvas"
     ],
-    "tokenCount": 4684,
-    "originTrials": [
+    "tokenCount": 4688,
+    "volatileFeatures": [
       {
-        "chromestatus_url": "https://chromestatus.com/feature/5172548013916160",
+        "reason": "recent-single-engine",
         "id": "canvas-html"
       }
     ]
@@ -2174,10 +2326,10 @@
     "featuresUsed": [
       "HTML-in-canvas"
     ],
-    "tokenCount": 4565,
-    "originTrials": [
+    "tokenCount": 4552,
+    "volatileFeatures": [
       {
-        "chromestatus_url": "https://chromestatus.com/feature/5172548013916160",
+        "reason": "recent-single-engine",
         "id": "canvas-html"
       }
     ]
@@ -2201,13 +2353,16 @@
     "tokenCount": 2142
   },
   {
-    "id": "soft-edge-content-fade",
-    "description": "Apply a transparency gradient to content edges to indicate further scrollable areas or to obscure payment-walled text.",
+    "id": "teaser",
+    "description": "Fade out or blur the end of hard-truncated or payment-walled content so that it blends into the background behind it.",
     "category": "visual-design",
     "featuresUsed": [
-      "Masks"
+      "Masks",
+      "lh unit",
+      "backdrop-filter",
+      "line-clamp"
     ],
-    "tokenCount": 644
+    "tokenCount": 1526
   },
   {
     "id": "typography",
@@ -2249,7 +2404,7 @@
       "Custom properties",
       "aspect-ratio"
     ],
-    "tokenCount": 1020
+    "tokenCount": 1335
   },
   {
     "id": "visually-stable-font-fallbacks",
@@ -2309,7 +2464,7 @@
     "featuresUsed": [
       "document.modelContext"
     ],
-    "tokenCount": 5228,
+    "tokenCount": 6591,
     "originTrials": [
       {
         "chromestatus_url": "https://chromestatus.com/feature/5117755740913664",

@@ -2,11 +2,13 @@
 
 面向 Codex、Claude Code 和 Antigravity 的原生多 Agent 工作流。主会话作为 PM 持续接收需求，按依赖和文件占用协调原生子代理，并组织原型确认、独立 QA 与交付。
 
-本源码为 **xy-workflow 0.4.0**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
+本源码为 **xy-workflow 0.4.2**。插件和 Native Agent Config 现在共用[一个版本源](product/PLUGIN_VERSION)，分别构建、安装和校验。当前为未发布候选，可从工作树离线构建。[发行记录](docs/plans/stable-product-release.md)
+
+七个内置角色沿用[按需 Skill 选择](docs/usage.md#按需选用-skill)。PM 在立项时区分开发与复核的必要依赖，专业 Agent 可在执行中补读适用技能。Native 展示实际读取、缺失及命令核验情况。
 
 ## Agent 管理
 
-在 Codex 或 Claude Code 主会话显式调用插件的 `xy-config open`。支持 MCP Apps 时使用嵌入页，Claude Code 使用交互表单。可管理模型与推理偏好、查看当前项目的任务和 QA、核对版本及预检本端回滚。缺少界面能力时使用 `xy-config browser`。详见[管理入口与范围](docs/usage.md#agent-管理)。
+在 Codex 或 Claude Code 主会话显式调用插件的 `xy-config open`。支持 MCP Apps 时使用嵌入页，Claude Code 使用交互表单。可管理模型与推理偏好、查看共享文件保护或旧版登记、核对版本及预检本端回滚。缺少界面能力时使用 `xy-config browser`。详见[管理入口与范围](docs/usage.md#agent-管理)。
 
 ## 设计原则
 
@@ -16,26 +18,13 @@
 
 ## 当前版本
 
-- **任务证据与项目知识分开保存。** Codex 和 Claude Code 用 Harness 续办当前请求、核对每次验证的原始日志和指定产物。清理临时目录前先核实原件。长期文档只更新变化的主题事实和必要依据，记忆默认不写入。已有材料保留原样，缺少登记时文档基线的旧任务沿原版本核对。[证据查询和恢复](platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
-- **统一派发。** Codex 和 Claude Code 用 `prepare-agent` 准备各类原生任务，按宿主实际可用名额调度，项目上限仅在用户明确设置时生效。领取、创建、绑定后才可签收。已签收但输出丢失时，按[签收恢复](platforms/shared/skills/xy-workflow/references/dispatch.md#deliver-current-task-pack)在原实例只读取回同版任务包。
-- **分批验收和追加。** Codex 和 Claude Code 的普通 Full 请求可将已自查且前置条件满足的功能分批交给各自的独立 QA。其他功能和已获授权的独立追加可同时推进。沿用需求、方案及适用的原型确认，变更影响的部分需复验。同批返工沿用原实例，最终由唯一综合 QA 覆盖全部当前需求和集成结果。[分批交接](platforms/shared/skills/xy-workflow/references/runtime-records.md#ordinary-full-batches)
-- **中断与续办。** Codex 原 PM 恢复或调度时，核实签收和最新回合完成后可自动归还执行名额和写租约，保留原绑定。续派前须重新取得写入资格。Codex 和 Claude Code 都可以直接说「全部释放」或「全部释放并继续」，范围包括本端当前项目的所有会话。仍有写入风险时保留文件保护。[释放与续办](docs/usage.md#执行中断后怎样继续)
-- **调度与自查。** PM 负责需求、计划、派发、进度、证据核对、文档与交付。专业角色调查、实施和自查，Full 由一名独立只读 QA 完成综合验收。仅在插件或宿主异常、正常恢复不可用且用户明确授权本次范围时，才可能[局部接手](product/WORKFLOW.md#implementation-ownership)。当前只支持可验证的 Codex 启动异常。
-- **在办任务跨版本续办。** 使用[新版维护入口](plugins/INSTALL.md#用户级运行时)先核对在办任务和原始来源。切换和回滚都要检查持久数据。校验失败时保留当前版本及占用，无需清空任务池。
-- **并行独立验收。** 双端普通 Full 请求按功能及其依赖划分验收范围。PM 先为容量内就绪且互不冲突的各组派齐独立 QA，再等待结果。已通过的证据经核实后复用。所有批次和跨组影响仍须通过最终集成验收。
-- **恢复与补测。** 恢复视图按任务列出下一步，已退出请求的报告可按请求编号追溯。独立 QA 可按检查项核对原始验证，复用仍有效的结果并定位需要补查的输入和日志。
-- **独立 QA 签收。** 修复跨进程生成任务包时因字段顺序不同而拒收同一份审核任务的问题。签收后仍须由独立 QA 复核并通过验收。
-- **Codex 停止提醒。** 已报告的阻断在状态不变时不再反复提醒。请求、阶段或关键证据变化后重新检查待办。
-- **Claude Code 工具授权。** 同一实例的并行工具调用可以同时核验当前任务。每次调用仍须匹配原件中的有效绑定和执行目录。
-- **只读与取证任务。** PM 可凭请求和任务编号查询缺失证据，核对原生完成事件和结果后提交结算。[结算与恢复](docs/development.md#只读与取证任务结算)
-- **统一发行。** 三端插件和独立配置包使用相同版本。插件中的[组件描述](plugins/maintenance/component.json)绑定离线 ZIP 摘要，未发布时不提供下载地址。
-- **配置与任务记录。** 仅使用当前命令身份、已核验来源和现行任务池格式。旧库存与未识别的原生定义保留原样。
-- **任务池持久化。** Codex 和 Claude Code 各自在官方插件数据目录中保存项目任务、文件占用与回执。清理临时交接目录不影响持久原件。同一宿主的多个会话共享项目占用信息，两个宿主互不感知。并行改动同一仓库时请划分文件范围或使用独立工作树。
-- **绑定后交付。** Codex 子代理首轮只回启动确认，不调用工具。绑定后，PM 将 Harness 首次签发的 `delivery_command` 原样发给同一实例，由 Harness 选择 Python 并核验签收。Claude Code 仍通过私有标准输入接收凭据。[首次交付、重试与未签收核销](docs/development.md#原生绑定与首次交付)
-- **实施范围与验收。** 源码补丁按实际受影响路径核对归属，实施者提交当前改动的验证证据。Full 由本请求的独立 QA 验收。[使用说明](docs/usage.md#原型验证与独立-qa)
-- **派发与恢复。** PM 从[恢复视图](docs/development.md#任务池持久恢复)逐项核对绑定、取包、实施交付和独立 QA 的进度。Codex 会话恢复后可分批核对宿主日志原件。
-- **异常领取核销。** 创建参数尚未发放时可取消准备。发放后若创建结果未知，保留占用。已启动、已结束且未绑定的领取，由原 PM 核验原领取、原实例及宿主终态后核销，凭正式回执释放占用。
-- **原型评审。** 新评审使用当前目录和格式。旧原型可显式通过 `archive-inspect` 只读核验和查找原 HTML 入口。[原型评审说明](docs/usage.md#原型验证与独立-qa)
+[0.4.2 版本说明与验收范围](docs/releases/0.4.2.md) · [使用手册](docs/usage.md)
+
+**C+ 已进入功能冻结。** Codex 和 Claude Code 新委托通过 Harness 会话计划派工，取消全局业务登记和跨 PM 领取。开发 A 时可继续讨论 B，B 明确开工后在容量允许时并行执行。保留立项、共享文件保护、独立 QA 及项目文档同步。详见[会话调度](docs/usage.md#pm-持续接单与调度)与[验证边界](docs/plans/workflow-closure.md#c-会话内多任务并行与跨会话文件保护)。双宿主已完成隔离交付验收，正式安装后的运行验证仍待进行。
+
+### 原生专业角色与并行开发
+
+PM 根据模块和授权范围选择内置 `xy-*` 专业角色。Harness 核对角色、Skill 和模型偏好后交由宿主启动。0.4.2 开发源码支持命名角色及向通用实例注入专业指令两种方式。两者都要求独立隔离。Native Agent Config 可区分已保存偏好与最近一次可核验的执行结果。在同一会话中，互不冲突的工作可动态并行。符合条件的空闲 Writer 可以按需续用，独立 QA 始终使用新实例。具体约束见[角色与复用](docs/usage.md#专业角色与实例复用)。
 
 ## 安装与验证
 

@@ -22,11 +22,7 @@ before further writes. Keep unresolved writes protected.
 The PM owns coordination and project documentation. Assign investigation, implementation,
 self-review and integration checks to the authorized native roles. Workflow instructions and Skills
 are implementation resources regardless of suffix. Follow [implementation ownership](WORKFLOW.md#implementation-ownership)
-and the agent instance lifecycle. Temporary PM execution requires a verified plugin or host failure
-blocking normal recovery, explicit user authorization for this task, revision and exact files,
-and a successful `pm-takeover` by the original Codex PM. Stop on recovery, withdrawal, scope change
-or completion of that portion. Require `pm-return` before redispatch or revision. Authorization
-never transfers. Native Writer verification and independent Full QA remain mandatory.
+and the agent instance lifecycle. When a role cannot launch, preserve protection and report the blocker. No PM takeover is implied. Native Writer verification and independent Full QA remain mandatory.
 New workers/QA receive only the current self-contained task pack, never inherited/copied PM or
 sibling histories or a parent-history fork. Alias binds module/role; independent tasks use new IDs.
 After acceptance and evidence preservation, use actual native close or irreversibly retire when
@@ -136,7 +132,7 @@ affected dispatch; unchanged facts and valid installation evidence do not requir
 
 - Keep one current request handoff and all execution attempts, outputs and review receipts in Harness.
   Never publish a round or batch as a project page, appendix or memory. Preserve existing material.
-  Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#request-evidence)
+  Use [request evidence](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol)
   to recover originals. Only the PM may project accepted facts and screen a reusable memory candidate.
 - If you fix a subtle bug or third-party landmine, put a clear lesson summary in the
   report so the PM can route it through `$xy-project-memory`. If agentmemory is unavailable, the PM places only necessary conclusions in an existing relevant topic or an existing project-standard section after checking applicability and approval; without an existing home, retain the current handoff rather than creating notes/substitute miscellaneous directories or automatically promoting every lesson into a mandatory rule. Current controlled documents and explicit

@@ -3,10 +3,9 @@
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
-import secrets
 import stat
 
-from lib.harness.dispatch import admission_cli, pool_storage
+from lib.harness.dispatch import admission_cli, private_storage
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts.handoff import SCRATCH_ROOT_NAME, validated_scratch_slot
@@ -20,18 +19,6 @@ class MissingSlot(TaskGraphError):
     """仅在首次定位时确认缺失。打开之后节点消失仍是冲突，不能作为缺失降级。"""
 
 
-def supported(source):
-    # 新签发按当前读取器核验签收能力。已签发任务仍沿用原槽和协议。
-    if not source.get("source_sha256"):
-        return False
-    from lib.runtime.safe_text import read_file
-
-    body = read_file(Path(source["source_root"]) / "sources.json")
-    if not body or records.digest(body) != source["source_sha256"]:
-        raise TaskGraphError(ERROR)
-    return RESOURCE in records.decode(body)["payload_sha256"]
-
-
 @contextmanager
 def _directory(facts):
     # 从已签发的完整包定位推导原槽，避免恢复时 TMPDIR 变化将写入引到另一处。
@@ -41,7 +28,7 @@ def _directory(facts):
             or path.name != validated_scratch_slot(request)):
         raise TaskGraphError(ERROR)
     with records._scratch_base_directory(path.parent) as base, records._scratch_directory(path.name, parent=base) as fd:
-        pool_storage.require_private_directory(fd)
+        private_storage.require_private_directory(fd)
         yield fd
 
 
@@ -58,26 +45,6 @@ def _check(info, slot):
     if not ((info.st_size == 0 and info.st_ctime_ns == slot["created"])
             or (info.st_size == 64 and info.st_ctime_ns > slot["created"])):
         raise TaskGraphError(ERROR)
-
-
-def reserve(root, facts):
-    request = facts["identity"]["target"]["request_id"]
-    path = records.scratch_workspace(root, request)["scratch_dir"]
-    if Path(path) != Path(facts["complete"]["path"]).parent:
-        raise TaskGraphError(ERROR)
-    slot = {"nonce": secrets.token_hex(32)}
-    with _directory(facts) as parent:
-        name = _name(slot)
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-        try:
-            info = os.fstat(fd)
-            slot.update(node=[info.st_dev, info.st_ino], created=info.st_ctime_ns)
-            _check(info, slot)
-            os.fsync(fd)
-            os.fsync(parent)
-        finally:
-            os.close(fd)
-    return slot
 
 
 def proof(facts, *, append=None):

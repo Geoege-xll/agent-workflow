@@ -7,6 +7,8 @@ description: Use when a design Agent must statically validate concrete build-fre
 
 # xy-prototype-verify
 
+Check the selected page and its declared dependencies against the reviewed revision first. If any dependency changes, refresh the evidence before requesting visual approval. Static checks cannot supply human approval.
+
 The active concrete page and its in-page developer notes are the design
 evidence. The verifier is read-only: it validates the stable workspace and returns deterministic
 static evidence without creating metadata, reports, screenshots, or revision copies. The prototype

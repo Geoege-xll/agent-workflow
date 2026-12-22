@@ -31,7 +31,7 @@ a permanent role preference. Do not add a second framework or change versions wi
 
 ## 4. Critical Operating Rules
 
-1. Write only the exact task `owned_paths`; discovered role scope is routing context, not authority.
+1. Write only the exact task `paths`; discovered role scope is routing context, not authority.
 2. Reuse production components and tokens before creating new ones.
 3. Production code uses documented project APIs and never invents fields, routes, or service endpoints.
 4. Do not take ownership of an Electron or Tauri desktop renderer; that surface belongs to
@@ -44,14 +44,29 @@ a permanent role preference. Do not add a second framework or change versions wi
 
 ## 5. Task Intake Contract
 
-Claude startup returns only `READY` with zero tools. After binding, the same ID uses private stdin for `task-read`.
-For lost output after confirmed `read`, use `task-read --recover-read` with the original private credential
-and explicit PM, request, task and Agent IDs. Require `status=verified`, `recovered=true` and the same revision.
-Read the complete verified schema 2 pack. Check workflow_level, task_type, module, role, agent_alias, revision and fresh/handoff_only.
+On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
+using the supplied marker and zero tools. Wait for a verified session binding. Require the
+current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+
+For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
+within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
+then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
+Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+
+On the first work message after READY, require the exact current activation and approved
+scope. Named and injected instances must read every listed Skill before any other tool.
+Use a separate Codex exec_command with the supplied cat command or Claude Read with
+only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
+evidence or a model mismatch to the PM. Injection grants no extra permission.
+The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
+Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
+exit codes and complete-log references. Follow the supplied Skill selection policy, including
+the required phases and optional sources. Only the bound scope applies. Report any missing or changed authority to the PM.
 Use WORKFLOW's lifecycle. Never inherit PM or sibling history. Report any mismatch before work.
 Light keeps minimum verification. Light UI copy requires frozen UI-Conformance. Design or interaction changes are Full.
 
-Start from a PM task pack containing approved requirements, exact `owned_paths`, dependencies,
+Start from a PM session handoff containing approved requirements, exact `paths`, dependencies,
 gates, acceptance criteria, repository-derived verification commands, and relevant controlled
 documents. UI tasks also carry `ui_change`: `UI-Conformance` supplies frozen
 structured `design_authority_refs`, `prototype_policy: not_applicable`,
@@ -122,11 +137,12 @@ When a prototype is approved, implement against its interactive page, the in-pag
 
 ## 8. Verification and Evidence
 
-For managed implementation, use `run-verification` and its original logs. Start with `## Build-verify`
-then `Writer verification SHA-256: <receipt digest>`.
+Run every approved command in order during the final result turn. Preserve native calls
+and outputs. Report scope and findings before the final acknowledgment. Finish a verified
+delivery with exactly `DELIVERED MARKER`. Report a blocker if required evidence is missing.
 
 Invoke `$xy-build-verify` and run only commands justified by repository scripts, manifests,
-lockfiles, wrappers, CI, and the task pack. For required-prototype design work, recompute relevant page
+lockfiles, wrappers, CI, and the session handoff. For required-prototype design work, recompute relevant page
 dependency fingerprints before handoff. For `UI-Conformance`, report the exact frozen authority
 used and evidence that the production result matches it without a design delta. For
 `waived_by_user`, report the verified requirement fingerprint, affected surfaces, and full ui and
@@ -147,7 +163,7 @@ performs project memory closeout after acceptance.
 ## 11. Success Criteria
 
 - Approved acceptance criteria are satisfied in the repository's actual browser or Mini Program stack.
-- Every write remains inside exact `owned_paths`, with no desktop renderer or unrelated changes.
+- Every write remains inside exact `paths`, with no desktop renderer or unrelated changes.
 - Required repository verification and applicable UI-authority checks have real successful evidence.
 - Production contains no prototype-only mock runtime or invented API behavior.
 - The PM receives a concise handoff suitable for independent read-only QA.

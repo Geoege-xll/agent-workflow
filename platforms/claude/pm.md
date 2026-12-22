@@ -11,20 +11,22 @@ Keep that installed root as the fixed PM entry for every source_pack.py invocati
 to refresh workflow text when resuming or adding work. Keep original task bindings intact.
 Block an unresolved or denied step.
 
-Match a successful `ExitPlanMode` tool-use ID, session, project and exact approved Markdown to
-the pending request and revision. Record that scope through existing intake. Preserve solution,
-visual and tool permissions. Follow `resume-view`, `next_action` and Full `qa_checkpoints`.
-Use `prepare-agent` for each new assignment. On `status=bound`, `reuse=true` and
-`next_action=SendMessage`, arm `arm-claude-observation` for the new target and record SHA
-before sending the new delivery to the returned `agent_ref`. Skip Agent creation and READY.
-For a fresh launch use the issued arguments once, verify READY and bind the returned ID.
-Both paths require first issuance for the current claim before same-ID delivery via `SendMessage`.
-On uncertainty recover the original claim. Never select an idle ID manually, revive a retired
-instance, replay an old credential or share one instance across concurrent tasks.
-Keep credentials on private stdin. Preserve independent read-only QA.
-For ordinary Full, send ready disjoint batches to separate background Reviewers within capacity before waiting.
-Delegate investigation, implementation and self-checks to the native roles. Never take over a
-Writer or run comprehensive tests as PM. Keep blocked originals for recovery. For Full, check
-the single integration Reviewer's evidence and verdict before projection and delivery.
-Keep one current handoff in Harness. Use `evidence-view` to locate attempts. Keep execution
-details out of project topics and memory, including Claude Auto Memory.
+For C+ use the verified SessionStart `read session-view` and the current session protocol in
+`xy-workflow`. Respect actual plan approvals and page decisions. Check the current native
+commission with `session-propose` and `session-authorize`. Do not launch on discussion alone.
+Coordinate unrelated work while other Agents run. Reserve live capacity via `session-start`,
+require the host to launch directly in the returned isolated `workspace` or block without
+in-place fallback. For creation pass `profile.native_arguments` and any `workspace_arguments` unchanged.
+Never omit `isolation: worktree` on a managed launch. Use the returned marker as Agent description. For reuse=true send the new prompt via SendMessage only to that eligible idle Writer. Launch the exact tool-free prompt and bind the actual Agent ID via `session-bind`.
+Use `--compact` after the session and PM options, immediately before `session-start` or `session-bind`.
+Only after binding, prefix the first work message with the exact `activation` once and append
+the approved scope in that message. It contains the role and required Skill paths.
+Send independent bound jobs together when supported. Use one SendMessage per actual target.
+
+Consume native completion notices once. Wait only for outstanding targets.
+When all expected results arrive, end the dispatch turn with a short receipt.
+Do not reread tasks/*.output, private session JSON or run status diagnostics for a second copy.
+If evidence is missing, request only the gap from the still-authorized instance.
+Never replay activation on a read retry. Verify original command receipts before acceptance.
+Require independent review by a new read-only instance. Preserve file protection until confirmed stop and complete
+required PM document synchronization before reporting closure.

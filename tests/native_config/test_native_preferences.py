@@ -14,10 +14,15 @@ import unittest
 from unittest.mock import patch
 
 from native_config import ModelService, storage
+from native_config.activation import IDENTITY
+
 from native_config import preference_contract as contract
 from native_config.contracts import ConflictError
 from native_config.server import ConsoleServer
 from tests.native_config.test_native_inventory import claude_plugin, write_agent
+
+
+BUILTINS = sorted(IDENTITY["managed_roles"])
 
 
 class NativePreferencesTest(unittest.TestCase):
@@ -38,10 +43,180 @@ class NativePreferencesTest(unittest.TestCase):
                                    "revision": context["revision"], "dispatch_preferences": {"edits": edits or {}, "reset": reset}})
         return service.apply(preview["preview_id"])
 
+    def test_builtin_project_feedback_is_observational_and_isolated(self):
+        self.save({"xy-apple": {"model": "gpt-6", "effort": "high"}}, project=True)
+        def view():
+            ctx = self.service.context("codex", "project", self.project)
+            return ctx["revision"], {r["target"]: r for r in ctx["dispatch_preferences"]["targets"]}
+        revision, rows = view()
+        self.assertFalse(rows["xy-apple"]["invoke_name_verified"])
+        self.assertIn("暂无", rows["xy-apple"]["feedback"]["summary"])
+        path = contract.feedback_path("codex", "xy-apple", self.project, self.home)
+        path.parent.mkdir(mode=0o700)
+        record = dict(mode="injected", role_verified=True, model="gpt-6", effort="high",
+                      requested_model="gpt-6", requested_effort="high", skills=["xy-build-verify"],
+                      skills_read=["xy-build-verify"], status="verified", reason="verified", timestamp=1760000000)
+        path.write_text(json.dumps(record, sort_keys=True))
+        current, rows = view()
+        self.assertEqual(revision, current)
+        self.assertTrue(rows["xy-apple"]["feedback"]["verified"])
+        path.write_text(json.dumps(dict(record, effort="low"), sort_keys=True))
+        self.assertEqual("运行反馈无法核验", view()[1]["xy-apple"]["feedback"]["summary"])
+        path.write_text(json.dumps(record, sort_keys=True))
+        self.assertFalse(rows["xy-apple"]["runtime_verified"])
+        self.assertFalse(rows["xy-apple"]["dispatch_ready"])
+        self.assertIn("暂无", rows["xy-qa"]["feedback"]["summary"])
+        self.assertIn("切换", self.service.context("codex")["dispatch_preferences"]["targets"][1]["feedback"]["summary"])
+        self.save({"xy-apple": {"effort": "medium"}}, project=True)
+        self.assertEqual(["effort"], view()[1]["xy-apple"]["feedback"]["changed"])
+        record.update(status="blocked", reason="evidence", model="gpt-5", skills_read=[])
+        path.write_text(json.dumps(record, sort_keys=True))
+        feedback = view()[1]["xy-apple"]["feedback"]
+        self.assertFalse(feedback["verified"])
+        self.assertEqual(feedback["unread"], ["xy-build-verify"])
+        self.assertEqual(feedback["mismatch"], ["model"])
+        path.write_text("broken")
+        self.assertEqual("运行反馈无法核验", view()[1]["xy-apple"]["feedback"]["summary"])
+
+    def test_skill_feedback_round_trip_groups_dynamic_sources_commands_and_privacy(self):
+        from lib.harness.dispatch import session_feedback
+        target = "xy-apple"
+        groups = dict(default=["xy-code-standards"], required=["xy-build-verify"],
+                      conditional=["xy-apple-guidance"], supplemental=["local-review"])
+        skills = [name for group in groups.values() for name in group]
+        sources = {name: "builtin" if name.startswith("xy-") else "external" for name in skills}
+        profile = dict(host="codex", selector=target, mode="injected", skills=skills,
+                       skill_sources=sources, skill_groups=groups,
+                       skill_commands={"xy-build-verify": "private-command"},
+                       workspace=str(self.project), instance_id="private-identity")
+        observed = dict(role_verified=True, model="gpt-6", effort="high", skills_read=skills,
+                        supplemental_read=["dynamic-review"], supplemental_sources={"dynamic-review": "external"},
+                        skill_commands_verified=["xy-build-verify"], skill_evidence={"notes": "private-evidence"})
+        path = contract.feedback_path("codex", target, self.project, self.home)
+        path.parent.parent.mkdir(exist_ok=True)
+
+        def publish(reason, observation):
+            with patch.dict(os.environ, CODEX_HOME=str(path.parent.parent)):
+                return session_feedback.report(self.project, profile, reason, observation)
+
+        def feedback():
+            ctx = self.service.context("codex", "project", self.project)
+            return next(r["feedback"] for r in ctx["dispatch_preferences"]["targets"] if r["target"] == target)
+
+        self.assertEqual(publish("verified", observed), "verified")
+        saved = path.read_text()
+        self.assertNotIn(str(self.project), saved)
+        self.assertNotIn("private-", saved)
+        result = feedback()
+        self.assertTrue(result["verified"])
+        lines = "\n".join(result["lines"])
+        for phrase in ("角色默认", "任务必需", "条件触发", "补充预选", "xy-build-verify · 内置 · 已读取",
+                       "dynamic-review · 外部 · 动态追加已读取", "命令回执已核验 · xy-build-verify", "不能证明"):
+            self.assertIn(phrase, lines)
+        partial = dict(observed, skills_read=skills[:1], skill_commands_verified=[])
+        self.assertEqual(publish("evidence", partial), "blocked")
+        blocked = feedback()
+        self.assertIn("已阻断", blocked["summary"])
+        self.assertEqual(set(blocked["unread"]), set(skills[1:]))
+        self.assertIn("命令回执未核验 · xy-build-verify", blocked["lines"])
+        prior = path.read_bytes()
+        for invalid in (dict(supplemental_sources={"dynamic-review": str(self.project)}),
+                        dict(supplemental_read=["../secret"], supplemental_sources={"../secret": "external"}),
+                        dict(supplemental_read=[skills[0]], supplemental_sources={skills[0]: "external"}),
+                        dict(skill_commands_verified=["local-review"]), dict(skill_commands_verified=[])):
+            self.assertEqual(publish("verified", dict(observed, **invalid)), "unavailable")
+            self.assertEqual(path.read_bytes(), prior)
+        for invalid in (dict(skill_groups=dict(groups, required=groups["default"])),
+                        dict(skill_groups={}), dict(skill_sources={}), dict(extra_text="private"),
+                        dict(optional_unavailable=["../secret"]), dict(optional_unavailable=skills),
+                        dict(missing_skill=skills[0])):
+            with self.assertRaises(contract.PreferenceError):
+                contract.validate_feedback(dict(json.loads(saved), **invalid))
+        profile["optional_unavailable"] = ["optional-guide"]
+        self.assertEqual(publish("verified", observed), "verified")
+        self.assertIn("预选时不可用的可选 Skill · optional-guide", feedback()["lines"])
+
+    def test_prototype_validator_feedback_is_scoped_to_design_role_and_observation(self):
+        from lib.harness.dispatch import session_feedback
+        name = "xy-prototype-verify"
+        profile = dict(role="xy-uiux", skills=[name], skill_sources={name: "builtin"},
+                       skill_groups=dict(default=[], required=[name], conditional=[], supplemental=[]))
+        observation = dict(skill_commands_verified=[name])
+        self.assertEqual(session_feedback._skill_summary(profile, observation)["skill_commands"], [name])
+        self.assertEqual(session_feedback._skill_summary(profile, {})["skill_commands"], [])
+        self.assertEqual(session_feedback._skill_summary(dict(profile, role="xy-qa"), observation)["skill_commands"], [])
+
+    def test_missing_skill_feedback_is_preflight_only(self):
+        from lib.harness.dispatch import session_feedback, session_roles, session_skills
+        target = "xy-apple"
+        self.save({target: {"model": "gpt-6"}}, project=True)
+        task = dict(role=target, required_skills=["unavailable-guide"])
+        args = (self.project, "codex:private-session", task, "writer", "injected")
+        with patch.dict(os.environ, CODEX_HOME=str(self.home / ".codex")):
+            with self.assertRaises(session_skills.MissingSkill) as failure:
+                session_roles.resolve(*args)
+            self.assertEqual(session_feedback.report_missing(*args, missing=failure.exception.skill_name), "blocked")
+            with patch.object(session_feedback, "_replace", side_effect=OSError("write unavailable")):
+                self.assertEqual(session_feedback.report_missing(*args), "unavailable")
+        ctx = self.service.context("codex", "project", self.project)
+        row = next(r["feedback"] for r in ctx["dispatch_preferences"]["targets"] if r["target"] == target)
+        self.assertEqual(row["reason"], "skill_missing")
+        self.assertIn("unavailable-guide", row["unread"])
+        self.assertIn("必需 Skill 缺失或无法核验 · unavailable-guide", row["lines"])
+        self.assertIn("尚未请求模型与推理档位。", row["lines"])
+        self.assertNotIn("private-session", json.dumps(row))
+        self.assertFalse(row["verified"])
+        self.assertFalse(row["changed"])
+
+    def test_claude_feedback_matches_only_versioned_alias_for_same_family(self):
+        target = "xy-workflow:xy-qa"
+        self.save({target: {"model": "sonnet", "effort": "high"}}, project=True, host="claude")
+        path = contract.feedback_path("claude", target, self.project, self.home)
+        path.parent.mkdir(mode=0o700)
+        record = dict(mode="named", role_verified=True, model="claude-sonnet-4-6", effort="high",
+                      requested_model="sonnet", requested_effort="high", skills=["xy-qa-review"],
+                      skills_read=["xy-qa-review"], status="verified", reason="verified", timestamp=1760000000)
+
+        def feedback(**changes):
+            path.write_text(json.dumps(dict(record, **changes), sort_keys=True))
+            ctx = self.service.context("claude", "project", self.project)
+            return next(r["feedback"] for r in ctx["dispatch_preferences"]["targets"] if r["target"] == target)
+
+        observed = feedback()
+        self.assertTrue(observed["verified"])
+        self.assertEqual(observed["mismatch"], [])
+        self.assertEqual(observed["changed"], [])
+        self.assertIn("模型 · 请求 sonnet · 实测 claude-sonnet-4-6", observed["lines"])
+        self.assertNotIn("不符", observed["summary"])
+        blocked = dict(status="blocked", reason="evidence")
+        self.assertEqual(feedback(**blocked, effort="low")["mismatch"], ["effort"])
+        for wrong in ("claude-opus-4-6", "claude-sonnet-latest", "claude-sonnet-4-6-other"):
+            self.assertEqual(feedback(**blocked, model=wrong)["mismatch"], ["model"])
+
+    def test_claude_form_displays_unverified_feedback_for_qualified_role(self):
+        from native_config import claude_forms
+        target = "xy-workflow:xy-qa"
+        path = contract.feedback_path("claude", target, self.project, self.home)
+        path.parent.mkdir(parents=True, mode=0o700)
+        record = dict(mode="named", role_verified=True, model="opus", effort=None,
+                      requested_model="opus", requested_effort="high", skills=["xy-qa-review"],
+                      skills_read=[], status="unverified", reason="awaiting_result", timestamp=1760000000)
+        path.write_text(json.dumps(record, sort_keys=True))
+        ctx = self.service.context("claude", "project", self.project)
+        row = next(r for r in ctx["dispatch_preferences"]["targets"] if r["target"] == target)
+        def ask(message, properties, required):
+            yield message
+        prompt = next(claude_forms._model_edits(ask, ctx, True, row, []))
+        self.assertIn("原生命名 · 未验证", prompt)
+        self.assertIn("实测 未观察到", prompt)
+        self.assertIn("未核实读取 · xy-qa-review", prompt)
+        self.assertIn("旧记录未区分", prompt)
+        self.assertIn("不能证明", prompt)
+
     def test_no_definition_default_first_save_fixed_root_and_reader_cli(self):
         context = self.service.context("codex")
         self.assertEqual(context["roles"], [])
-        self.assertEqual([row["target"] for row in context["dispatch_preferences"]["targets"]], ["*"])
+        self.assertEqual([row["target"] for row in context["dispatch_preferences"]["targets"]], ["*", *BUILTINS])
         self.assertFalse((self.home / ".codex").exists())
         saved = self.save({"*": {"model": "gpt-6", "effort": "ultra"}})
         self.assertTrue(saved["saved"])
@@ -388,7 +563,7 @@ class NativePreferencesTest(unittest.TestCase):
                 self.assertEqual(
                     [(row["target"], row["field"], row["before"], row["after"], row["effective_before"],
                       row["effective_after"], row["source_before"], row["source_after"]) for row in preview["changes"]],
-                    [(target, "model", "model-a", "model-b", "model-a", "model-b", source, source) for target in targets],
+                    [(target, "model", "model-a", "model-b", "model-a", "model-b", source, source) for target in [*targets, *BUILTINS]],
                 )
                 self.assertEqual(path.read_bytes(), original)
                 saved = self.service.apply(preview["preview_id"])
@@ -415,7 +590,8 @@ class NativePreferencesTest(unittest.TestCase):
             self.assertEqual(first["warnings"], second["warnings"])
             self.assertEqual([(row["target"], row["field"], row["before"], row["after"]) for row in first["changes"]],
                              [("*", "model", "model-a", "model-b"), ("worker", "effort", "high", effort),
-                              ("worker", "model", "model-a", "model-b")])
+                              ("worker", "model", "model-a", "model-b"),
+                              *((role, "model", "model-a", "model-b") for role in BUILTINS)])
             # 两个顺序都分别实际保存同一最终文档，复用同一隔离home而不复制源树。
             one = self.service.apply(first["preview_id"])
             self.assertTrue(one["saved"])
@@ -490,7 +666,8 @@ class NativePreferencesTest(unittest.TestCase):
         self.assertRegex(context["catalog_source_stamp"], r"^[0-9a-f]{64}$")
         preview = request("POST", "/api/preview", {"host": "codex", "revision": context["revision"], "dispatch_preferences": {"edits": {"*": {"model": "gpt-6"}}}})
         self.assertEqual([(row["target"], row["before"], row["after"]) for row in preview["changes"]],
-                         [("*", "gpt-5", "gpt-6"), ("worker", "gpt-5", "gpt-6")])
+                         [("*", "gpt-5", "gpt-6"), ("worker", "gpt-5", "gpt-6"),
+                          *((role, "gpt-5", "gpt-6") for role in BUILTINS)])
         result = request("POST", "/api/apply", {"preview_id": preview["preview_id"]})
         self.assertTrue(result["saved"])
         self.assertEqual(result["results"], [{"role": "dispatch_preferences", "status": "saved"}])

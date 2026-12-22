@@ -152,7 +152,7 @@ Sources support checks as needed; network access is not required for every task.
   with the directory's [Apache-2.0 license](https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/LICENSE.txt).
   It informs visual intent around a real subject, content-driven typography, and restrained
   self-review; its screenshot self-review and any additional confirmation process are not adopted.
-- Paul Bakaus’s [Impeccable](https://github.com/pbakaus/impeccable/tree/b49177d32788f2dc585c42831d845dacf1ebed2c/plugin/skills/impeccable)
+- Paul Bakaus’s [Impeccable](https://github.com/pbakaus/impeccable/tree/df119e726bdb4cb2d3a86a9c45b91eaaaabb5135/plugin/skills/impeccable)
   supplies optional offline design methods, including surface modes, hierarchy and refinement. Read the
   locked Markdown and relevant references through the shared skill-selection contract. The canonical
   vendor directory includes the Apache-2.0 LICENSE and NOTICE.md. The existing design role, project

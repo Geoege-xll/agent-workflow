@@ -30,9 +30,7 @@ CENTRAL_ENV = (
     "AGENT_WORKFLOW_CONFIG_PATH", "AGENT_WORKFLOW_CORE_ROOT",
 )
 HELPERS = frozenset({
-    "lib/task_graph_cli.py", "lib/agent_continuation_cli.py", "lib/documents/context_read.py",
-    # PM 从任务池恢复已登记的原记录，再沿既有准入和更新流程执行；只开放命令入口。
-    "lib/dispatch_admission_cli.py", "lib/task_pool_cli.py",
+    "lib/task_graph_cli.py", "lib/documents/context_read.py",
     "lib/documents/validate_prototype_workspace.py",
     # 同一个反馈 CLI 提供显式项目的 prepare-delivery/open/status/stop 与离线 prepare/validate。
     # prepare-delivery 仅准备受管文件入口；open 验证准备后登记已允许源并启动本机受限服务，
@@ -230,59 +228,9 @@ class _AnchoredWorkerImports:
         exec(compile(body, module.__file__, "exec", dont_inherit=True), module.__dict__)
 
 
-def _worker_source_anchor(source):
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate key")
-        return result
-
-    body = _package_bootstrap_bytes("sources.json")
-    if source["root"] != str(ROOT) or hashlib.sha256(body).hexdigest() != source["manifest_sha256"]:
-        raise ValueError("invalid original source")
-    metadata = json.loads(body, object_pairs_hook=unique)
-    if (metadata["schema_version"] != 1 or metadata["product"] != "workflow-core"
-            or metadata["plugin_name"] != "xy-workflow" or metadata["host"] != "codex"
-            or metadata["plugin_version"] != source["version"] or codex_worker_source() != source):
-        raise ValueError("invalid original package")
-    return metadata
-
-
 def _codex_worker(args, source, project_node, reject) -> int:
-    """仅由固定引导调用，校验当前执行包后才能加载原池读取器。"""
-    if _AnchoredWorkerImports.namespaces.intersection(sys.modules):
-        return reject(command=True)
-    try:
-        project = _execution_context(args.project)
-        metadata = _worker_source_anchor(source)
-        sys.meta_path.insert(0, _AnchoredWorkerImports(metadata))
-        verify(anchored_metadata=metadata)
-        from lib.harness.dispatch.pool_storage import node_identity
-        if node_identity(project) != project_node:
-            return reject()
-        os.environ["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(ROOT)
-        sys.dont_write_bytecode = True
-        os.chdir(project)
-        from lib.harness.dispatch.task_delivery import DeliveryError, read_task
-    except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, ImportError, SyntaxError):
-        return reject()
-
-    # 引导只证明源包。领取、当前版本、子线程和私有授权必须在原池锁内再次核对。
-    try:
-        result = read_task(project, args.pm_id, args.agent_id, args.request_id, args.task_id,
-                           None, installed="codex", role=args.role, delivery_sha256=args.delivery_sha256)
-    except DeliveryError as exc:
-        if exc.reason == "instance_unverified":
-            return reject()
-        print(json.dumps(exc.diagnostic(), ensure_ascii=False), file=sys.stderr)
-        return 2
-    result["worker_helper"] = (
-        "On this bound instance use the verified reader_source_root/plugins/source_pack.py --worker-data "
-        "<exact plugin_data> helper --project <original project> lib/delivery/qa_handoff_cli.py "
-        "with the original PM, agent, request and task IDs. Never set host variables."
-    )
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+    """Old pinned entry points may reach this runtime, but cannot issue new work."""
+    return reject(command=True)
 
 
 def _execution_context(project: Path | None) -> Path | None:
@@ -470,7 +418,7 @@ def _read_session(path: Path) -> bytes:
 
 def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: bool) -> Path:
     """受信任 SessionStart 发布定位记录。Stop 只复用记录，不准备运行时或任务池。"""
-    from lib.harness.dispatch.pool_storage import store_bytes
+    from lib.harness.dispatch.private_storage import store_bytes
 
     resolver = _runtime_store(json.loads(_package_bootstrap_bytes("sources.json")))
     data = resolver["plugin_data_root"](host)
@@ -495,40 +443,6 @@ def _bound_data(host: str, raw: str, resolver: dict) -> Path:
     if os.environ.setdefault(key, raw) != raw:
         raise ValueError("conflicting native plugin data")
     return resolver["plugin_data_root"](host)
-
-
-def _worker_arguments(argv: list[str]) -> list[str]:
-    # 子实例不是 PM。新 Shell 仅能将签发时给出的本端目录交给原签收、验证入口。
-    # 只允许使用活动读取器，不能进入任意 helper、PM 操作或手工包模式。
-    if len(argv) < 7 or argv[2:4] != ["helper", "--project"]:
-        raise ValueError("expected bound Worker helper")
-    data, project, helper, action = argv[1], argv[4], argv[5], argv[6]
-    metadata = json.loads(_package_bootstrap_bytes("sources.json"))
-    host = metadata["host"]
-    read = host == "claude" and helper == "lib/task_pool_cli.py" and action == "task-read"
-    verify_action = (helper == "lib/delivery/qa_handoff_cli.py"
-                     and action in ("read-standards", "run-verification", "check-verification", "compose"))
-    if not (read or verify_action):
-        raise ValueError("action requires the original PM or delivery command")
-    # 仅接受完整绑定参数。原 CLI 仍在持锁期间校验目录、来源、修订、真实线程或私有 stdin。
-    required = {"--pm-id", "--agent-id", "--request-id", "--task-id"}
-    if read:
-        required.add("--root")
-    fields = {}
-    for i, arg in enumerate(argv[7:], 7):
-        flag = arg.partition("=")[0]
-        if not flag.startswith("--") or not any(name.startswith(flag) for name in required):
-            continue
-        if arg not in required or arg in fields or i + 1 >= len(argv) or argv[i + 1].startswith("--"):
-            raise ValueError("invalid Worker identity argument")
-        fields[arg] = argv[i + 1]
-    if fields.keys() != required or fields.get("--root", project) != project:
-        raise ValueError("expected the original Worker identity and project")
-    root = _execution_context(Path(project))
-    base = _bound_data(host, data, _runtime_store(metadata))
-    if root.is_relative_to(base) or base.is_relative_to(root):
-        raise ValueError("Worker project must be outside plugin data")
-    return argv[2:]
 
 
 def _restore_session(argv: list[str]) -> list[str]:
@@ -601,16 +515,10 @@ def _resolve_runtime() -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["codex-worker"]:
+    if argv[:1] in (["codex-worker"], ["--worker-data"]):
         # 拒绝从普通入口自选来源，也不能回显私有参数。
         return 2
     try:
-        if argv[:1] == ["--worker-data"]:
-            arguments = _worker_arguments(argv)
-            # 不允许 --worker-data 将 helper 重定向到另一个可执行包。升级后先恢复当前命令。
-            if _resolve_runtime() != ROOT:
-                raise ValueError("Worker helper requires the current reader")
-            return _dispatch(arguments)
         argv = _restore_session(argv)
         current = _resolve_runtime()
         if current != ROOT:

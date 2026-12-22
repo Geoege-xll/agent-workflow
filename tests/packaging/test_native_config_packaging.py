@@ -788,7 +788,9 @@ class StandalonePackageTest(unittest.TestCase):
                     self.assertNotIn("token=", json.dumps(readonly))
                     if action == "doctor":
                         self.assertEqual(readonly["component"]["integrity"], "verified")
-                        self.assertEqual(readonly["task_recovery"]["blockers"], [])
+                        self.assertEqual(readonly["service"]["state"], "ready")
+                        self.assertIn("configuration_scope", {item["code"] for item in readonly["diagnostics"]})
+                        self.assertNotIn("task_recovery", readonly)
             # 启动器的隔离不能削弱独立 CLI：手工复用同一 data-dir 却换来源，
             # 仍必须明确拒绝，而非复用旧服务或悄悄重新绑定现有连接记录。
             independent = Path(opened["component"]["root"]) / "scripts/agent_config.sh"
