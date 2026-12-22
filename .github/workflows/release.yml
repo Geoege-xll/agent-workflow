@@ -23,6 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,10 +37,22 @@ jobs:
           set -euo pipefail
           command -v node
           node --version
+      - name: Verify Python and process visibility for guarded runtime cleanup
+        run: |
+          set -euo pipefail
+          python -V
+          echo "AGENT_WORKFLOW_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
+          python -B - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from plugins.runtime_store import _check_idle
+          with TemporaryDirectory() as directory:
+              _check_idle(Path(directory).resolve())
+          PY
       - name: Show current products and retained prototype scope
         run: bash scripts/test_workflow.sh --list current
       - name: Validate plugin, native configuration and retained prototype chain
-        run: bash scripts/test_workflow.sh current
+        run: bash scripts/test_workflow.sh current --shard ${{ matrix.shard }} 4
 
   candidate:
     needs: validate

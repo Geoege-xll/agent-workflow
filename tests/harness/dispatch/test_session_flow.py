@@ -23,6 +23,9 @@ class SessionFlowTest(unittest.TestCase):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = self.home / "project"
         (self.root / "src").mkdir(parents=True)
+        # The read-only case probe needs an existing name on non-Darwin filesystems.
+        # Neither of the independently reserved targets A and B exists yet.
+        (self.root / "src" / "existing.py").touch()
         owner = str(uuid4())
         self.pm = "codex:" + owner
         self.enterContext(patch.dict(os.environ, CODEX_THREAD_ID=owner, CODEX_HOME=str(self.home / ".codex"), PLUGIN_DATA="", CLAUDE_PLUGIN_DATA=""))

@@ -28,7 +28,9 @@ OTHER = {"host": "codex", "agent_id": "/fixture/other"}
 class TaskIntentTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # The state root needs a private parent even on systems using shared /tmp.
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "state"
+        state.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, AWF_TASK_POOL_STATE_HOME=str(state)))
         self.record = self.root / "authoritative.json"
         self.write(graph())

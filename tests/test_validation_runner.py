@@ -196,6 +196,20 @@ import unittest
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertCountEqual(expected, result.stdout.splitlines())
 
+    def test_ci_shards_cover_the_current_gate_exactly_once(self):
+        entry = PACK / "scripts/test_workflow.sh"
+        workflow = (PACK / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("shard: [1, 2, 3, 4]", workflow)
+        self.assertIn("current --shard ${{ matrix.shard }} 4", workflow)
+        modules = []
+        for index in range(1, 5):
+            result = self.invoke("--list", "current", "--shard", str(index), "4", entry=entry)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(result.stdout.strip())
+            modules.extend(result.stdout.splitlines())
+        self.assertCountEqual(repository_targets(), modules)
+        self.assertNotEqual(0, self.invoke("--list", "current", "--shard", "0", "4", entry=entry).returncode)
+
     def test_current_gate_collects_every_repository_module_and_runs_each_case_once(self):
         selectors = ("current", "plugin", "native-config", "prototype", "plans", "packaging", "current")
         expected = repository_targets()

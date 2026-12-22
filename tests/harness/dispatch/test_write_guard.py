@@ -26,6 +26,14 @@ class WriteGuardTest(unittest.TestCase):
     def claim(self, name, files, locks=()):
         return guard.acquire(self.root, name, files, locks)
 
+    def test_empty_parent_with_unknown_case_rules_stays_exclusive(self):
+        (self.root / "src").mkdir()
+        with patch.object(guard.admission_cli, "_directory_case_sensitive", return_value=None):
+            self.claim("first", ["src/A"])
+            self.assertTrue(guard.conflicts(self.root, ["src/B"]))
+            with self.assertRaisesRegex(TaskGraphError, "conflict"):
+                self.claim("second", ["src/B"])
+
     def test_cross_host_race_and_fencing(self):
         self.assertEqual([], guard.view(self.root))
         self.assertFalse(self.home.exists())

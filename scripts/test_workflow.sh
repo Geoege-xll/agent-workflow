@@ -101,6 +101,8 @@ def make_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--list", action="store_true", help="校验后逐行显示实际测试目标，不运行测试")
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
+                        help="按已验证的目标分片，序号从 1 开始")
     parser.add_argument("selectors", nargs="*", metavar="组或节点")
     return parser
 
@@ -249,6 +251,11 @@ def run_selected(args, parser):
         target for target in targets
         if not any(target[:length] in targets for length in range(1, len(target)))
     ]
+    if args.shard:
+        index, total = args.shard
+        if not 1 <= index <= total <= len(plan):
+            parser.error("测试分片须满足 1 <= INDEX <= TOTAL <= 目标数")
+        plan = plan[index - 1::total]
     collected = [(target, resolved[target]) for target in plan]
     if args.list:
         print("\n".join(".".join(target) for target in plan))
