@@ -80,7 +80,7 @@ class NativeSessionTest(unittest.TestCase):
                          acceptance="检查结果", paths=["board"], commands=["cat board"],
                          controlled_document_projection=NO_DOCS)
 
-    def cli(self, action, **kw):
+    def cli(self, action, *, compact=False, **kw):
         if action == "start" or kw.get("phase") == "start":
             kw.setdefault("native_fields", ["agent_type", "fork_turns"] if self.host == "codex" else ["subagent_type"])
             kw.setdefault("isolated_workspace", True)
@@ -88,7 +88,7 @@ class NativeSessionTest(unittest.TestCase):
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps({"id": "A", **kw}).encode()))
         with stdin, patch("sys.stdin", stdin), redirect_stdout(out):
             result = harness_cli.main(self.root, {"host": self.host}, "read" if action == "view" else "write",
-                                      ["session-" + action])
+                                      (["--compact"] if compact else []) + ["session-" + action])
         self.assertEqual(0, result)
         reply = json.loads(out.getvalue())
         if action == "bind" or kw.get("phase") == "bind":
@@ -101,7 +101,7 @@ class NativeSessionTest(unittest.TestCase):
             for row in rows:
                 print(json.dumps(row), file=stream)
 
-    def launch(self, name, *, shared=False, task_id="A", joint=False, opaque=False, contract=False, wrong_name=False, context_cwd=None, **options):
+    def launch(self, name, *, shared=False, task_id="A", joint=False, opaque=False, contract=False, wrong_name=False, context_cwd=None, compact_review=False, **options):
         def stage(phase, **params):
             if joint:
                 return self.cli("integrate", id=task_id, phase=phase, **params)
@@ -127,12 +127,15 @@ class NativeSessionTest(unittest.TestCase):
             dict(type="session_meta", payload=dict(id=thread, cwd=str(self.workspace),
                  source=dict(subagent=dict(thread_spawn=dict(parent_thread_id=self.owner,
                                                             depth=1, agent_path=self.agent, agent_role=start["profile"]["native_arguments"].get("agent_type", "default")))))),
-            dict(type="event_msg", payload=dict(type="task_started", turn_id=turn)),
-            dict(type="event_msg", payload=dict(type="task_complete", turn_id=turn,
+            dict(type="event_msg", payload=dict(type="task_started", turn_id=turn)))
+        if compact_review:
+            self.append(self.child, dict(type="turn_context", payload=dict(turn_id=turn,
+                        cwd=str(self.workspace), sandbox_policy={"type": "read-only"})))
+        self.append(self.child, dict(type="event_msg", payload=dict(type="task_complete", turn_id=turn,
                                                 last_agent_message="READY " + self.marker)))
         if context_cwd is not None:
             self.append(self.child, dict(type="turn_context", payload=dict(cwd=context_cwd)))
-        return stage("bind", agent=self.agent, thread=thread)
+        return stage("bind", compact=compact_review, agent=self.agent, thread=thread)
 
     def terminal(self, result, marker, report=None):
         if result != "PASS":
@@ -149,12 +152,18 @@ class NativeSessionTest(unittest.TestCase):
                     name="exec_command", arguments=json.dumps({"cmd": "cat board"})))
         output = dict(type="response_item", payload=dict(type="function_call_output", call_id=turn,
                       output=json.dumps({"exit_code": 0, "output": "board"})))
+        packet = self.bound and self.bound["instructions"].get("review_packet")
+        if packet:
+            context.update(turn_id=turn, cwd=str(self.workspace), sandbox_policy={"type": "read-only"})
         self.append(self.child, dict(type="event_msg", payload=dict(type="task_started", turn_id=turn)),
                     dict(type="turn_context", payload=context))
         if self.bound:
             self.append(self.child, dict(type="event_msg", payload=dict(
-                type="user_message", message=self.bound["activation"] + "\n" + json.dumps(self.bound["scope"]))))
-            for path in [*self.bound["instructions"]["skill_files"], *extra_reads]:
+                type="user_message", message=packet or self.bound["activation"] + "\n" + json.dumps(self.bound["scope"]))))
+            paths = self.bound["instructions"]["skill_files"]
+            if packet:
+                paths = [self.bound["instructions"]["activation_file"], *paths, packet]
+            for path in [*paths, *extra_reads]:
                 uid = str(uuid4())
                 self.append(self.child, dict(type="response_item", payload=dict(type="function_call",
                     name="exec_command", call_id=uid, arguments=json.dumps({"cmd": "cat -- " + shlex.quote(path)}))),
@@ -195,6 +204,9 @@ class NativeSessionTest(unittest.TestCase):
                     self.assertIn("each matching native completion once", turn["input"][0]["text"])
                 events = session_flow.parallel_turn(self.root, self.pm, [phase, "A"], native_events=True)
                 self.assertIn("Do not wait or poll", events["input"][0]["text"])
+                self.assertIn("SENT only", events["input"][0]["text"])
+                self.assertIn("Report any send error", events["input"][0]["text"])
+                self.assertNotIn("SENT only", turn["input"][0]["text"])
                 self.assertIn(self.agent, events["input"][0]["text"])
                 self.assertEqual({k:v for k,v in turn.items() if k != "input"},
                                  {k:v for k,v in events.items() if k != "input"})
@@ -519,6 +531,28 @@ class NativeSessionTest(unittest.TestCase):
         self.cli("propose", task=spec)
         user_turn(self.home, self.root, self.pm, "确认立项，先只读咨询")
         self.cli("authorize")
+
+    def test_bound_review_packet_cannot_replace_original_writer_transcript(self):
+        self.cli("propose", task=self.spec)
+        self.cli("authorize")
+        self.launch("worker")
+        (self.workspace / "board").write_text("board")
+        original = self.finish("DELIVERED")
+        self.cli("deliver", runs=original)
+        reply = self.launch("reviewer", contract=True, compact_review=True, codex_resume=True,
+                            native_fields=["agent_type", "fork_turns", "task_name"])
+        packet = Path(reply["instructions"]["review_packet"])
+        body = packet.read_bytes()
+        runs = self.finish("PASS")
+        transcript = self.root / original[0]["path"]
+        backup = transcript.with_suffix(".retained")
+        transcript.rename(backup)
+        with self.assertRaises(TaskGraphError):
+            self.cli("review", verdict="PASS", runs=runs)
+        self.assertEqual(packet.read_bytes(), body)
+        self.assertEqual("reviewing", self.cli("view")["tasks"][0]["status"])
+        backup.rename(transcript)
+        self.assertEqual("accepted", self.cli("review", verdict="PASS", runs=runs)["status"])
 
     def test_native_session_round_trip(self):
         self.assertEqual([], self.cli("view")["tasks"])

@@ -578,7 +578,7 @@ class PluginDeliveryTest(unittest.TestCase):
                 call, = (line for line in current.splitlines() if line.startswith("/bin/bash -p "))
                 record, = (Path(env["PLUGIN_DATA"]) / "sessions").glob("*.json")
                 self.assertEqual(["/bin/bash", "-p", str(root / "plugins/xy-harness"),
-                                  "read", "--session-data", str(record), "session-view"],
+                                  "read", "--session-data", str(record), "--compact", "session-view"],
                                  shlex.split(call))
 
         rejected = {

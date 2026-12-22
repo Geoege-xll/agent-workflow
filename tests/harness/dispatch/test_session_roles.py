@@ -52,6 +52,29 @@ class SessionRolesTest(unittest.TestCase):
                     roles.instructions(profile)
         self.assertEqual(5, len(IMPLEMENTER_ROLES))
 
+    def test_codex_ordinary_navigation_uses_current_source_and_fails_closed(self):
+        from lib.runtime.safe_text import read_file
+        normal = roles._codex_reference_ranges(None, True)
+        for name in ("rules.md", "verification-scope.md", "pm-integration.md", "inputs.md",
+                     "implementation-acceptance.md", "closeout.md"):
+            self.assertIn(name + " ", normal)
+        self.assertNotIn("inputs.md", roles._codex_reference_ranges(None, False))
+        path = roles.PACKAGE / "platforms/codex/references/pm-integration.md"
+        method = next(row for row in normal.splitlines() if row.startswith("pm-integration.md "))
+        first, last = map(int, method.split()[1].split("-"))
+        section = "\n".join(path.read_text().splitlines()[first - 1:last])
+        for item in ("requesting-code-review/code-reviewer.md", "review_method", "skills_used",
+                     "approved external paths", "stay pending"):
+            self.assertIn(item, section)
+        fixture = (b"```\n## Native review method\n```\n## Native review method\n"
+                   b"body\n### child\ndetails\n## next\nother")
+        for body, expected in ((fixture, "4-7"), (b"\n" + fixture, "5-8"),
+                               (fixture + b"\n## Native review method\n", None), (None, None)):
+            with patch.object(roles, "read_file", side_effect=lambda p: body if p == path else read_file(p)):
+                rows = roles._codex_reference_ranges(None, True).splitlines()
+            self.assertEqual([r for r in rows if r.startswith("pm-integration.md ")],
+                             [f"pm-integration.md {expected} Native review method"] if expected else [])
+
     def test_activation_projection_keeps_common_policy_and_verified_material(self):
         policy_path = session_skills.policy(False)
         policy = (roles.PACKAGE / policy_path).read_text()
@@ -68,10 +91,20 @@ class SessionRolesTest(unittest.TestCase):
                         profile = roles.resolve(self.root, host + ":pm", task, kind, mode)
                         message, (role_text, files) = roles.activation_bundle(profile, "current")
                         self.assertEqual(host == "codex", "Budget both the combined output" in message)
+                        self.assertEqual(host == "codex" and (role == "xy-qa" or "xy-code-standards" in profile["skills"]),
+                                         "current package line ranges" in message)
                         self.assertIn("every selected or later supplemental Skill in full in its own tool call", message)
                         self.assertIn("Never batch or truncate Skill reads", message)
                         self.assertIn("complete every Skill read listed above in this turn", message)
                         self.assertIn("Reuse only current, inspected ordinary sections", message)
+                        self.assertEqual(role == "xy-qa", "first locate headings" in message)
+                        if role == "xy-qa":
+                            self.assertIn("Read in full when required or unclear", message)
+                            self.assertIn("Always inspect original receipts", message)
+                        template = str(roles.PACKAGE / session_skills.builtin_path("{name}", False))
+                        self.assertIn(template, message)
+                        self.assertIn(str(roles.PACKAGE / "plugins/selected-skills/{name}/SKILL.md"), message)
+                        self.assertIn("References do not count as Skill reads", message)
                         self.assertIn(common, message)
                         self.assertIn(authority, message)
                         self.assertIn(role_text, message)

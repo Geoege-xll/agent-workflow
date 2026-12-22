@@ -265,8 +265,8 @@ def _verify(root, pm, task):
 
 # The adapter still waits for each child event and the normal Harness receipt.
 # Only the redundant model-side wait is omitted on explicitly capable connections.
-_EVENT_RETURN = ("Return immediately after sending. Do not wait or poll. "
-                 "The connected client awaits native completions and verifies the receipts. ")
+_EVENT_RETURN = ("Do not wait or poll. The client tracks completions and verifies receipts. "
+                 "After all sends reply SENT only. Report any send error instead. ")
 
 
 def _start(root, pm, state, task, data):
@@ -445,6 +445,18 @@ def _recover(root, state, save):
         save()
 
 
+def _review_packet(root, task, binding):
+    """One delivery only. An index for QA, never an authorization or a receipt."""
+    path = session_native.activation_path(binding).with_suffix(".review.json")
+    delivery = task["delivery"]
+    packet = dict(marker=binding["marker"], reviewer=binding["agent"], thread=binding["thread"],
+                  workspace=binding["workspace"], approval=task["approval"],
+                  source_baseline=task["source_baseline"], git_bases=task["git_bases"],
+                  writer=task["writer"], writer_workspace=task["writer_workspace"],
+                  delivery=delivery, native_transcript_paths=[str(root / r["path"]) for r in delivery["runs"]])
+    return path, private_storage.json_body(packet)
+
+
 def _bind(root, pm, state, task, data, save):
     from lib.harness.qa import session_delivery
     require(task["status"] == "starting", "no prepared launch")
@@ -464,11 +476,23 @@ def _bind(root, pm, state, task, data, save):
     observed = session_native.observe(root, pm, binding)
     from lib.harness.dispatch import session_workspace
     session_workspace.unchanged(root, task, task["isolation"], workspace=Path(binding["workspace"]))
-    if binding.get("codex_resume"):
+    if (pm.startswith("claude:") and binding.get("managed_worktree")
+            and data.get("_compact_claude_bind") is True):
+        binding["claude_activation_file"] = True
+    if binding.get("codex_resume") or binding.get("claude_activation_file"):
         # A sibling is outside the child's writable root, and never lands in the project.
         path = session_native.activation_path(binding)
         private_storage.store_bytes(path, activation.encode("utf-8"))
         instructions["activation_file"] = str(path)
+        if binding.get("claude_activation_file"):
+            instructions["first_read"] = {"file_path": str(path)}
+        if (pm.startswith("codex:") and data.get("_compact_codex_bind") is True
+                and binding["kind"] == "reviewer" and not task.get("reverify")
+                and not task.get("members") and task.get("delivery")):
+            packet, body = _review_packet(root, task, binding)
+            private_storage.store_bytes(packet, body)
+            binding["review_packet_sha256"] = records.digest(body)
+            instructions["review_packet"] = str(packet)
     if binding["kind"] == "writer":
         _hold(root, pm, state, task, save, task["paths"], task.get("locks", []))
     if not binding["reuse"]:
@@ -595,6 +619,10 @@ def _transition(root, pm, state, action, data, save):
             binding = task["binding"]
             if verdict != "FAIL":
                 require("mode" in binding["profile"], "old binding requires fresh execution")
+                if "review_packet_sha256" in binding:
+                    packet, body = _review_packet(root, task, binding)
+                    require(records.digest(body) == binding["review_packet_sha256"]
+                            and private_storage.read_private_bytes(packet) == body, "review packet changed")
             runtime = session_native.observe(root, pm, binding, verdict, data if verdict != "FAIL" else None)
             if verdict != "FAIL":
                 if not writer and task.get("audit_surfaces"):
@@ -842,6 +870,14 @@ def tool_status(root, pm, agent, cwd, event):
             write_guard.held(root, **task["guard"])
         tool = event.get("tool_name")
         args = event.get("tool_input", {})
+        binding = task["binding"]
+        if binding.get("claude_activation_file") and tool == "Read" and isinstance(args, dict):
+            path = session_native.activation_path(binding)
+            if args.get("file_path") == str(path):
+                if set(args) != {"file_path"}:
+                    return "no_match"
+                expected = session_roles.activation(profile, binding["marker"])
+                return "active" if private_storage.read_private_bytes(path) == expected.encode("utf-8") else "no_match"
         if task["status"] == "consulting":
             return "active" if session_native.consultation_read(profile, cwd, tool, args) else "no_match"
         if tool == "Skill":

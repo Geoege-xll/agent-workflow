@@ -290,6 +290,54 @@ def _selection_rules(policy, role):
     return "".join(selected)
 
 
+def _codex_reference_ranges(packaged, reviewer):
+    """Navigation only. Derive ranges from the running copy, never from project content."""
+    from lib.documents.markdown_headings import atx_section_bounds, heading_ranges
+
+    refs = [
+        ("xy-code-standards", "rules.md", ("Verification policy",
+                                         "Responsibilities, file structure and design patterns",
+                                         "Data semantics and precision")),
+        ("xy-build-verify", "verification-scope.md",
+         ("Determine minimum sufficient verification first", "Verification by change type",
+          "Independent QA review and PM delivery" if reviewer else "Handoff and valid evidence")),
+    ]
+    if reviewer:
+        refs.extend([
+            (None, "pm-integration.md", ("Native review method",)),
+            ("xy-qa-review", "inputs.md", ("Inputs", "Current review scope", "Bound Reviewer decisions",
+                                           "Fixed receipt construction")),
+            ("xy-qa-review", "implementation-acceptance.md",
+             ("Scope, source and verification", "Independent standards coverage")),
+            ("xy-workflow", "closeout.md", ("Session closeout",)),
+        ])
+    rows = []
+    for skill, name, titles in refs:
+        base = Path(session_skills.builtin_path(skill, packaged)).parent if skill else Path("platforms/codex")
+        raw = read_file(PACKAGE / base / "references" / name)
+        if not raw or b"\r" in raw.replace(b"\r\n", b""):
+            continue
+        try:
+            body = raw.decode("utf-8")
+            ranges = []
+            for title in titles:
+                if name in ("inputs.md", "closeout.md"):
+                    # These guides contain nested list fences. Validate all siblings
+                    # before publishing any top-level navigation coordinates.
+                    spans = list(heading_ranges(body, (title,), outline=False, subtree=True))
+                    start, end = spans[0][0], spans[-1][1]
+                else:
+                    start, end = atx_section_bounds(body, title)
+                first = body.count("\n", 0, start) + 1
+                last = body.count("\n", 0, end) + int(body[end - 1] != "\n")
+                ranges.append(f"{first}-{last} {title}")
+        except ValueError:
+            # An ambiguous or missing heading must never produce a partial map.
+            continue
+        rows.append(name + " " + " | ".join(ranges))
+    return "\n".join(rows)
+
+
 def activation_bundle(profile, marker):
     """Render and return the same verified material, scoped to this invocation only."""
     host, mode = profile["host"], profile["mode"]
@@ -310,7 +358,8 @@ def activation_bundle(profile, marker):
     ]
     for path, _ in skills:
         parts.append("cat -- " + shlex.quote(path) if host == "codex" else f"Read(file_path={path!r})")
-    policy_path = session_skills.policy(packaged_host(PACKAGE))
+    packaged = packaged_host(PACKAGE)
+    policy_path = session_skills.policy(packaged)
     policy = _verified_text(profile, policy_path)
     parts.extend(["Professional role", role_text, "Shared Skill selection policy: " + str(PACKAGE / policy_path),
                   _selection_rules(policy, role)])
@@ -325,7 +374,31 @@ def activation_bundle(profile, marker):
             parts.append('Start each reference batch with // @exec: {"max_output_tokens":50000} on its own line. '
                          'Budget both the combined output and individual calls. Split oversized batches. '
                          'Recover missing sections before proceeding.')
+            if role == "xy-qa" or "xy-code-standards" in profile["skills"]:
+                ranges = _codex_reference_ranges(packaged, role == "xy-qa")
+                if ranges:
+                    parts.append(
+                        "Ordinary references only, current package line ranges (inclusive). "
+                        "Use sed -n 'START,ENDp' for needed original text. Check other headings and rule IDs "
+                        "for omissions. Include applicable preambles, dependencies and exceptions. "
+                        "Do not cat whole guides to locate sections or reread unchanged ranges. "
+                        "If missing, changed, ambiguous or required in full, inspect the full source. "
+                        "These hints neither grant access nor replace evidence.\n" + ranges)
+        if role == "xy-qa":
+            parts.append(
+                "For ordinary rules.md, verification-scope.md and closeout.md, first locate headings "
+                "and clause IDs with line numbers. Inspect applicable ranges through the next peer heading, "
+                "including preambles, prerequisites, exceptions and cross-references. Check omissions "
+                "independently. Read in full when required or unclear. Consult host invocation guidance "
+                "for actual invocation or evidence gaps. Always inspect original receipts.")
     parts.append("Selected Skills by group: " + json.dumps(profile["skill_groups"], sort_keys=True, separators=(",", ":")))
+    supplemental_entry = str(PACKAGE / session_skills.builtin_path("{name}", packaged))
+    if not packaged:
+        supplemental_entry += " (managed); selected third-party entries: " + str(
+            PACKAGE / "plugins/selected-skills/{name}/SKILL.md")
+    parts.append("Supplemental built-in Skill entry for this bound runtime: " + supplemental_entry +
+                 ". Substitute only the selected Skill name; read that complete file in its own call before use. "
+                 "Do not substitute a host catalog or another installation's path. References do not count as Skill reads.")
     if profile["external_skills"]:
         paths = {name: spec["path"] for name, spec in profile["external_skills"].items()}
         parts.append("Approved external sources. Read only when selected, one full file per call. "
@@ -349,8 +422,9 @@ def activation_bundle(profile, marker):
                       "inputs via exact cat -- or sed line pages on Codex, or Read on Claude. No other tools.",
                       "Inputs: " + json.dumps(profile["consultation_inputs"]),
                       "Cite concrete evidence locations and unresolved questions. Return feasible options and "
-                      "their costs to the PM. The user decides. End with exactly two lines. Replace {json} with "
-                      "an object with three nonempty string arrays facts, options, tradeoffs.",
-                      "CONSULTATION {json}", f"CONSULTED {marker}"])
+                      "their costs to the PM. The user decides. Return exactly two lines, with a literal LF "
+                      "after the JSON. Use only these three nonempty string arrays. Replace each ... with findings.",
+                      'CONSULTATION {"facts":["..."],"options":["..."],"tradeoffs":["..."]}',
+                      f"CONSULTED {marker}"])
     parts.append(f"End C+ activation {marker}")
     return "\n".join(parts), (role_text, skills)

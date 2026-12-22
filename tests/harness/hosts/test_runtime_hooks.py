@@ -56,8 +56,12 @@ class RuntimeHooksTest(unittest.TestCase):
                 self.assertIn(str(fixed), context)
                 command, = (line for line in context.splitlines() if line.startswith("/bin/bash -p "))
                 record, = (data / "sessions").glob("*.json")
+                if host == "codex":
+                    parent = data / "workflows"
+                    self.assertEqual(0o700, parent.stat().st_mode & 0o777)
+                    self.assertEqual([], list(parent.iterdir()))
                 launcher = ["/bin/bash", "-p", str(fixed / "plugins/xy-harness"), "read", "--session-data", str(record)]
-                identity = ["--pm-id", pm] if host == "claude" else []
+                identity = ["--pm-id", pm] if host == "claude" else ["--compact"]
                 self.assertEqual([*launcher, *identity, "session-view"], shlex.split(command))
                 env["CODEX_THREAD_ID" if host=="codex" else "CLAUDE_CODE_SESSION_ID"] = session
                 before = set(data.rglob("*"))
@@ -66,6 +70,7 @@ class RuntimeHooksTest(unittest.TestCase):
                 self.assertEqual(0, preview.returncode, preview.stderr)
                 self.assertEqual([], json.loads(preview.stdout)["tasks"])
                 if host == "codex":
+                    self.assertIs(json.loads(preview.stdout)["compact"], True)
                     self.assertIn(str(selected / "skills/xy-workflow/SKILL.md"), context)
                     limit = hooks["SessionStart"][0]["hooks"][0]["additionalContextLimit"]
                     self.assertLessEqual(len(context.encode()), limit * 4)

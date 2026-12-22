@@ -2,7 +2,10 @@
 
 For C+ read the [session protocol](../../shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol)
 and [native handoff](../../shared/skills/xy-workflow/references/dispatch.md#session-handoff).
-Use the verified SessionStart Harness from the original project and query `read session-view`.
+Use the verified SessionStart Harness from the original project and query `read --compact session-view`.
+Use `read session-view` for the full view when details are missing. A resumed parent may also receive SessionStart
+for a child copy. Keep the original physical project and its matching record for all Harness
+commands. Never adopt a copy's record or use a compact view as approval or evidence.
 Check current native user intent before commissioning or appending scope. Discussion never
 starts a Writer. Reuse an unambiguous matching commission as project inception confirmation (`立项确认`). Preserve user choices,
 approved pages, source checks, actual host capacity and independent read-only review.
@@ -81,6 +84,41 @@ target until reconciled. Never resend a successful dispatch to get an event.
 Keep all READY, BOUND, command and final receipt checks. Without this event
 consumer use the ordinary model wait path. Keep task intake available.
 
+With `--compact --native-events` submit the returned `app_server_turn` unchanged.
+It already includes the dispatch arguments. Do not replay them, the command output,
+or previous thread history in a second prompt. Empty optional Skill lists or maps
+may be omitted. On resume check the original session and unresolved work first.
+Use full records for missing detail and verification.
+
+When independent results are ready together, handle them in one PM turn with a
+separate Harness call per transition. Check each result before advancing. Stop
+on error and reconcile only outstanding work. Keep user decisions, dependencies,
+verification commands and document synchronization in their original order.
+Do not insert a planning turn between a proposal and the user's confirmation.
+
+On a resident connection with independent ready reviews and sufficient capacity,
+group their start calls in one original-project PM turn. Submit each returned
+launch separately with its own workspace. After matching READY events, group
+only the corresponding bind calls in the original project. Do not wait for an
+unrelated slow target to start a ready one. Never overlap parent turns. A SENT
+reply only ends the dispatch turn. Require native child events and receipts.
+After a delayed completion reconcile the existing turn ID before sending anything
+again. Do not retry writes or restart the PM on a model catalog refresh error.
+
+The activation lists line ranges for frequently used ordinary sections in the
+running package. Use these directly, inspect other applicable headings, and
+read each needed range once. Do not copy the guide or its index into a second
+message. Missing or uncertain boundaries still require the original full text.
+
+For a managed Reviewer, pass the returned `instructions.review_packet` path when
+available. It indexes this delivery's approved scope, baseline and original receipts.
+Read it once after activation and mandatory Skills. Inspect the actual implementation,
+test inputs and original receipts independently. Reopen only missing or changed
+material. Do not repeat the scope in the prompt or read the entire PM plan.
+Use the bound runtime for additional Skills. A pending Reviewer may request missing
+evidence, then rerun verification. A terminal FAIL still requires rework and fresh QA.
+Without a packet, provide the full original handoff.
+
 After disconnection, never resume an evicted child from the PM checkout.
 For a bound idle child awaiting stop, run `read session-parallel stop A` for one
 task at a time. Resume the original parent with that turn's cwd, sole runtime
@@ -118,7 +156,7 @@ A truncated activation cannot authorize delivery. Never substitute a summary.
 
 Place `--compact` after the session and PM options, immediately before `session-start` or
 `session-bind`. In file mode the child reads the activation directly. Do not paste it again.
-Pass the returned `profile.native_arguments` for creation. Only when `reuse=true` send
+For direct creation pass the returned `profile.native_arguments`. Only when `reuse=true` send
 the new readiness prompt to the same eligible Writer using `followup_task`. Keep the verified
 role and Skills. Never reuse a Reviewer. Coordinate unrelated work while waiting. Require the exact
 `READY MARKER` before `session-bind`. Follow [session closeout](../../shared/skills/xy-workflow/references/closeout.md#session-closeout)
@@ -165,6 +203,11 @@ The assigned Reviewer tries Codex native review as
 `host-native-review`, then one `installed-code-review-skill` proven installed and capable,
 then `internal-xy-qa-procedure`, moving forward only on technical unavailability.
 The only Superpowers fallback is the installed `requesting-code-review/code-reviewer.md` prompt.
+Record that prompt under `review_method` when used. A prompt reference alone
+does not execute its parent Skill. For `skills_used`, report every Skill actually
+applied from the bound package or approved external paths, each read in full
+separately before verification. If an applied Skill lacks that evidence, disclose
+the gap and stay pending. Never drop a used Skill to obtain PASS.
 Findings or `FAIL` never switch review method or reviewer. Record any unavailable capability
 and return defects to the Writer before a fresh independent review of corrected work.
 

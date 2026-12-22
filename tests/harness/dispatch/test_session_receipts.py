@@ -405,6 +405,24 @@ class SessionReceiptTest(unittest.TestCase):
         observed = sn.observe(self.root, self.pm, self.binding, "PASS")
         self.assertEqual({"code": "verified"}, observed["skill_evidence"])
 
+    def test_explained_failure_is_final_for_this_reviewer(self):
+        self.binding["kind"] = "reviewer"
+        events = self.codex_evidence("injected", audit_surfaces=["code"])
+        baseline = self.child.read_bytes()
+        for previous in ("FAIL first", "Missing handoff.\n\nFAIL first", "Evidence missing.\r\nFAIL first\r\n"):
+            self.child.write_bytes(baseline)
+            self.turn(previous, *events)
+            sn.observe(self.root, self.pm, self.binding, "FAIL")
+            self.turn('SKILL_EVIDENCE {"code":"verified"}\nPASS first')
+            with self.assertRaisesRegex(TaskGraphError, "superseded native terminal"):
+                sn.observe(self.root, self.pm, self.binding, "PASS")
+        for invalid in ("not FAIL first", "FAIL other", "FAIL first\nnot final"):
+            with self.assertRaises(TaskGraphError):
+                sn._terminal(invalid, "FAIL", "first", {})
+        for strict in ("PASS", "STOPPED", "DELIVERED"):
+            with self.assertRaises(TaskGraphError):
+                sn._terminal("unexpected text\n" + strict + " first", strict, "first", {})
+
     def test_skill_read_does_not_double_as_execution(self):
         path = session_roles.PACKAGE / "platforms/shared/skills/xy-build-verify/SKILL.md"
         command = "cat -- " + shlex.quote(str(path))
@@ -655,6 +673,52 @@ class SessionReceiptTest(unittest.TestCase):
         for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
             self.assertEqual([("input", prefix + "activation")], list(sn._claude_events([invalid])))
 
+    def test_claude_managed_file_activation_exact_first_complete_and_no_replay(self):
+        _, _, event = self.claude()
+        _, paths = self.profile_for("claude", "injected")
+        self.binding.update(marker="xy-" + "a" * 32, managed_worktree=True,
+                            claude_activation_file=True)
+        activation = session_roles.activation(self.profile, self.binding["marker"])
+        target = str(sn.activation_path(self.binding))
+        Path(target).write_text(activation)
+
+        def read(cid, path, text, **extra):
+            call = event("assistant", dict(type="tool_use", name="Read", id=cid,
+                         input=dict(file_path=path, **extra)), True)
+            call["message"].update(stop_reason="tool_use", model="opus", effort="high")
+            return [call, event("user", dict(type="tool_result", tool_use_id=cid,
+                                           content=text), True)]
+
+        skills = [row for i, path in enumerate(paths)
+                  for row in read("skill" + str(i), path, Path(path).read_text())]
+        final = event("assistant", dict(type="text", text="DELIVERED " + self.binding["marker"]), True)
+        final["message"].update(model="opus", effort="high")
+        good = read("activation", target, activation)
+        valid = good + skills + [final]
+        observed = sn._runtime("claude", self.binding, valid, True)
+        self.assertTrue(observed["role_verified"])
+        self.assertEqual(set(self.profile["skills"]), set(observed["skills_read"]))
+        bad_streams = {
+            "wrong path": read("activation", target + ".wrong", activation) + skills + [final],
+            "truncated output": read("activation", target, activation[:80]) + skills + [final],
+            "changed output": read("activation", target, activation.replace("Read", "READ", 1)) + skills + [final],
+            "offset": read("activation", target, activation, offset=1) + skills + [final],
+            "limit": read("activation", target, activation, limit=99999) + skills + [final],
+            "skill before activation": skills + good + [final],
+            "missing skills": good + [final],
+            "replayed file": good + skills + read("again", target, activation) + [final],
+            "inline substitution": [event("user", dict(type="text", text=activation), True)] + skills + [final],
+        }
+        for name, stream in bad_streams.items():
+            with self.subTest(name=name), self.assertRaises(TaskGraphError):
+                sn._runtime("claude", self.binding, stream, True)
+
+        Path(target).write_text(activation + "changed")
+        with self.assertRaises(TaskGraphError):
+            sn._runtime("claude", self.binding, valid, True)
+        with self.assertRaises(TaskGraphError):
+            sn._runtime("claude", dict(self.binding, managed_worktree=False), valid, True)
+
     def test_claude_error_requires_new_read_id_and_no_intervening_work(self):
         launch, child, event = self.claude()
         activation, paths = self.profile_for("claude", "injected")
@@ -740,6 +804,42 @@ class SessionReceiptTest(unittest.TestCase):
             self.append(self.child, final)
             with self.assertRaisesRegex(TaskGraphError, "preferences changed"):
                 sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+
+    def test_claude_activation_file_tool_guard_preserves_bound_authority(self):
+        from contextlib import nullcontext
+        from lib.harness.dispatch import session_flow as flow
+        self.profile_for("claude", "injected")
+        self.binding.update(marker="xy-" + "b" * 32, managed_worktree=True,
+                            claude_activation_file=True)
+        cwd = Path(self.binding["workspace"])
+        target = str(sn.activation_path(self.binding))
+        task = dict(binding=self.binding, status="writing", guard={})
+        state = dict(agents=[self.agent], tasks={"A": task}, history=[])
+        event = dict(agent_type="general-purpose", tool_name="Read", tool_input={"file_path": target})
+        with patch.object(flow, "_plan", side_effect=lambda *a, **k: nullcontext((state, None))), \
+             patch.object(sn, "claude_tool_preferences", return_value=True), \
+             patch.object(flow.session_protected, "check_history"), \
+             patch.object(flow, "_verify"), \
+             patch.object(flow, "_dependencies", return_value=True) as dependencies, \
+             patch.object(flow.write_guard, "held") as held, \
+             patch.object(flow.private_storage, "read_private_bytes", return_value=session_roles.activation(self.profile, self.binding["marker"]).encode()) as read:
+            invoke = lambda **kw: flow.tool_status(self.root, "claude:" + self.owner,
+                kw.get("agent", self.agent), kw.get("cwd", cwd), kw.get("event", event))
+            self.assertEqual("active", invoke())
+            held.assert_called_once()
+            self.assertNotEqual("active", invoke(cwd=cwd / "other"))
+            self.assertNotEqual("active", invoke(agent="unbound"))
+            self.assertNotEqual("active", invoke(event={**event, "agent_type": "other"}))
+            self.assertEqual("no_match", invoke(event={**event, "tool_input": {"file_path": target, "limit": 1}}))
+            read.return_value = b"replaced"
+            self.assertEqual("no_match", invoke())
+            dependencies.return_value = False
+            self.assertEqual("inactive", invoke())
+            dependencies.return_value = True
+            held.side_effect = TaskGraphError("lost guard")
+            with self.assertRaisesRegex(TaskGraphError, "lost guard"):
+                invoke()
 
 
 class LiteralExecWrapperTest(unittest.TestCase):

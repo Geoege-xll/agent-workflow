@@ -75,8 +75,10 @@ for `write session-bind` with `{"id":"export","agent":"ACTUAL_ID"}`. On Codex al
 After successful binding, choose the activation method returned for this child.
 For Codex CLI inherited cwd with native task names, opt into `codex_resume: true` at
 start and follow the Codex PM guide. When bind returns `instructions.activation_file`,
-require a separate complete native `cat --` of that exact path before any other tool.
-Otherwise, begin the first work message to that same child with the decoded
+require a separate complete native `cat --` on Codex or Claude Read with the exact
+`instructions.first_read` object before any other tool. Pass the file path once.
+Never transcribe, page or replay this file. Keep each subsequent Skill read independent.
+For an inline binding, begin the first work message to that same child with the decoded
 `activation` string, exactly once, byte for byte. No greeting, wrapper, Markdown fence or
 summary may precede it. Append the bound scope, solution, acceptance criteria, standards and
 marker. Give each new Reviewer the actual delivery, affected paths, immutable inputs, approved

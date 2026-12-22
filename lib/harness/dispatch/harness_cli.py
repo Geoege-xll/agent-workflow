@@ -32,6 +32,8 @@ def session_command(entry: Path, host: str, pm_id: str, *arguments: str,
     project = session_project or Path(arguments[1])
     record = session_data(entry, host, pm_id, project, publish=session_project is not None)
     command = ["/bin/bash", "-p", str(entry / launcher), "read", "--session-data", str(record)]
+    if host == "codex" and session_project is not None and arguments == ("session-view",):
+        command.append("--compact")
     if host == "claude":
         command.extend(("--pm-id", pm_id))
     return shlex.join([*command, *arguments])
@@ -52,7 +54,7 @@ def _identity(host: str, asserted: str | None) -> str:
     return pm_id
 
 
-def _compact_handoff(action, result):
+def _compact_handoff(action, result, *, native_events=False):
     """Project the verified reply for the PM without mutating the saved binding."""
     if action == "session-view":
         # Scheduling only. Keep every task and blocker, never feed this projection
@@ -69,7 +71,19 @@ def _compact_handoff(action, result):
         return dict(result, tasks=rows, compact=True)
     if action == "session-start":
         profile = {k: v for k, v in result["profile"].items() if k != "resources"}
-        return dict(result, profile=profile)
+        reply = dict(result, profile=profile)
+        if native_events and "app_server_turn" in reply:
+            # The resident client submits the complete turn verbatim. CLI
+            # resumes are a different transport and would duplicate the launch.
+            reply.pop("cli_arguments", None)
+            reply.pop("prompt", None)
+            # The resident turn already carries the exact spawn arguments.
+            # Retain the effective settings, provenance and Skill requirements.
+            profile.pop("native_arguments", None)
+            for key in ("external_skills", "skill_commands", "optional_unavailable"):
+                if not profile.get(key):
+                    profile.pop(key, None)
+        return reply
     # Inline activation already contains the full role. In file mode the child
     # must read it from the verified sibling file before using any other tool.
     instructions = {k: v for k, v in result["instructions"].items() if k != "role_text"}
@@ -116,6 +130,11 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
                 raise ValueError("session payload exceeds 1 MiB")
             try:
                 payload = records.decode(raw)
+                if args.action == "session-bind":
+                    if not isinstance(payload, dict) or "_compact_claude_bind" in payload or "_compact_codex_bind" in payload:
+                        raise ValueError("expected a binding object without internal options")
+                    if args.compact and host in ("claude", "codex"):
+                        payload[f"_compact_{host}_bind"] = True
                 if args.native_events:
                     if not isinstance(payload, dict) or "native_events" in payload:
                         raise ValueError("expected one object with no duplicate event option")
@@ -124,7 +143,7 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
             except (KeyError, TypeError, AttributeError) as exc:
                 raise ValueError("invalid session data or missing native evidence") from exc
         if args.compact:
-            result = _compact_handoff(args.action, result)
+            result = _compact_handoff(args.action, result, native_events=args.native_events)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
     if args.action in {"source", "permissions", "prepare-permissions"}:

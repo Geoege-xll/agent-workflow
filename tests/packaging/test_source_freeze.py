@@ -67,6 +67,21 @@ class SourceFreezeTest(unittest.TestCase):
         self.assertNotIn("activation", file_mode)
         self.assertEqual(file_mode["instructions"]["activation_file"], "/bound/activation")
         self.assertEqual(invoke("session-bind", bound, compact=False), bound)
+        launch.update(prompt="READY", cli_arguments=["resume"], app_server_turn={"input": ["READY"]})
+        resident = harness_cli._compact_handoff("session-start", launch, native_events=True)
+        self.assertNotIn("cli_arguments", resident)
+        self.assertNotIn("prompt", resident)
+        self.assertEqual(resident["app_server_turn"], launch["app_server_turn"])
+        self.assertNotIn("native_arguments", resident["profile"])
+        self.assertIn("native_arguments", launch["profile"])
+        launch["profile"].update(external_skills={}, skill_commands={"build": ["make"]},
+                                 optional_unavailable=["extra"], model="test", effort="low")
+        projected = harness_cli._compact_handoff("session-start", launch, native_events=True)
+        self.assertNotIn("external_skills", projected["profile"])
+        for key in ("skill_commands", "optional_unavailable", "model", "effort"):
+            self.assertEqual(projected["profile"][key], launch["profile"][key])
+        self.assertIn("native_arguments", invoke("session-start", launch)["profile"])
+        self.assertEqual(invoke("session-start", launch)["cli_arguments"], ["resume"])
         with self.assertRaises(ValueError):
             invoke("session-close", {})
 

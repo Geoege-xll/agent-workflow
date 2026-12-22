@@ -19,8 +19,11 @@ require the host to launch directly in the returned isolated `workspace` or bloc
 in-place fallback. For creation pass `profile.native_arguments` and any `workspace_arguments` unchanged.
 Never omit `isolation: worktree` on a managed launch. Use the returned marker as Agent description. For reuse=true send the new prompt via SendMessage only to that eligible idle Writer. Launch the exact tool-free prompt and bind the actual Agent ID via `session-bind`.
 Use `--compact` after the session and PM options, immediately before `session-start` or `session-bind`.
-Only after binding, prefix the first work message with the exact `activation` once and append
-the approved scope in that message. It contains the role and required Skill paths.
+Only after binding, send the approved scope and marker. For `instructions.activation_file`,
+require the first tool to be one complete Read using exactly `instructions.first_read`.
+Grant Read only for that file, never its parent. Never transcribe the role or activation.
+For inline bindings only, prefix the first work message with the exact `activation` once.
+Require the selected Skill reads after activation in either mode.
 Send independent bound jobs together when supported. Use one SendMessage per actual target.
 
 Consume native completion notices once. Wait only for outstanding targets.

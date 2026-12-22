@@ -1,5 +1,6 @@
 """Session transitions with actual native user logs, session storage and shared guards."""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -113,6 +114,37 @@ class SessionFlowTest(unittest.TestCase):
 
     def status(self):
         return {task["id"]: task["status"] for task in flow.view(self.root, self.pm)["tasks"]}
+
+    def test_codex_review_packet_is_private_bound_and_never_replaces_evidence(self):
+        self.ready("A")
+        self.launch("A", "writer")
+        self.change("deliver", "A")
+        with flow._plan(self.root, self.pm, write=True) as (state, save):
+            state["tasks"]["A"].update(
+                git_bases={}, source_baseline={"files": {"src/A": None}},
+                delivery={"runs": [{"path": "writer.jsonl", "sha256": "a"*64}]})
+            save()
+        launch = self.change("start", "A", isolated_workspace=True, codex_resume=True,
+                             native_fields=["agent_type", "fork_turns", "task_name"],
+                             capacity=dict(host_available_subagents=1))
+        reply = self.change("bind", "A", agent="qa", thread=str(uuid4()), _compact_codex_bind=True)
+        file = Path(reply["instructions"]["review_packet"])
+        self.assertEqual(file.parent, Path(launch["workspace"]).parent)
+        self.assertEqual(0, file.stat().st_mode & 0o077)
+        original = file.read_bytes()
+        packet = json.loads(original)
+        self.assertEqual(packet["marker"], launch["marker"])
+        self.assertEqual(packet["approval"]["scope"], reply["scope"])
+        self.assertEqual(packet["native_transcript_paths"], [str(self.root/"writer.jsonl")])
+        self.assertNotIn("history", packet)
+        file.write_bytes(original + b" ")
+        with self.assertRaisesRegex(TaskGraphError, "review packet changed"):
+            self.change("review", "A", verdict="PASS")
+        self.assertEqual("reviewing", self.status()["A"])
+        file.write_bytes(original)
+        self.change("review", "A", verdict="PASS")
+        session_delivery.validate_runs.assert_called()
+        session_delivery.review.assert_called_once()
 
     def test_direct_native_cwd_is_checked_before_guard_acquisition(self):
         self.ready("A")

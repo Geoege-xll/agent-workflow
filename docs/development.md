@@ -10,9 +10,9 @@
 
 [第三轮专项](plans/workflow-closure.md#第三轮-token-与执行效率专项)还支持在已核实的身份参数后使用 `--compact session-view`。该只读视图标记 `compact=true`，保留所有任务及阻塞，只投影当前绑定的角色、标记、实例、线程、工作区、种类与复用状态。原件核查、冲突处理和恢复仍使用默认完整回执。比较真实用量时按 Codex 线程与响应 ID 去重，对照每个线程的终值。Claude 恢复会话只取最后的累计 `modelUsage`，不要累加中间快照。
 
-只有持续接收子线程原生事件的 Codex app-server 客户端可在动作前加 `--native-events`。适用于 `write` 下启用 `codex_resume` 的 `session-start`，以及 `read` 下的 `session-parallel probe` 和 `session-parallel dispatch`。客户端从派发开始收集各目标当前回合，去重并等齐成功通知，再核验原始 READY、BOUND 或交付回执。断线后对已结束当前回合的绑定实例使用 `read session-parallel stop A`，将返回的工作区和沙箱用于原 PM 恢复，按原样送出该回合。已有 STOPPED 时直接核验 `write session-stop`，不能重发、改写历史或通过此选项跳过停止确认。详见 [Codex PM 约定](../platforms/codex/references/pm-integration.md#native-completion-events-and-recovery)。
+只有持续接收子线程原生事件的 Codex app-server 客户端可在动作前加 `--native-events`。适用于 `write` 下启用 `codex_resume` 的 `session-start`，以及 `read` 下的 `session-parallel probe` 和 `session-parallel dispatch`。在容量足够且多个独立审核已就绪时，PM 可在一个回合逐项调用启动命令。每次派发仍使用各自的工作区和启动参数。收到匹配的 READY 后，已就绪任务可在一个回合分别绑定，逐项检查，遇错停止并核对未完成项。无需为凑批等待无关目标。SENT 只表明发送回合结束。客户端从派发开始收集各目标当前回合，去重并等齐成功通知，再核验原始 READY、BOUND 或交付回执。断线后对已结束当前回合的绑定实例使用 `read session-parallel stop A`，将返回的工作区和沙箱用于原 PM 恢复，按原样送出该回合。已有 STOPPED 时直接核验 `write session-stop`，不能重发、改写历史或通过此选项跳过停止确认。详见 [Codex PM 约定](../platforms/codex/references/pm-integration.md#native-completion-events-and-recovery)。
 
-0.4.2 已功能冻结，仅对照[前轮基线](plans/workflow-closure.md#最新候选优化专项)验证本轮最新候选，不扩大到跨版本测试或正式安装。参见[安装前源码审计](plans/workflow-closure.md#042-安装前源码审计)。仅查打包源码引用和双端 Harness 分发可运行 `python3 -B -m unittest tests.packaging.test_source_freeze`。该模块不生成归档。比较测试登记时分别使用 `bash scripts/test_workflow.sh --list current` 和 `bash scripts/test_workflow.sh --list full`。省略 `--list` 会执行包含构建与候选步骤的测试。
+0.4.2 已功能冻结，仅对照[前轮基线](plans/workflow-closure.md#最新候选优化专项)验证本轮最新候选，已进入[本机双宿主安装验证](plans/workflow-closure.md#双宿主安装验证)，不扩大到跨版本测试。参见[安装前源码审计](plans/workflow-closure.md#042-安装前源码审计)。仅查打包源码引用和双端 Harness 分发可运行 `python3 -B -m unittest tests.packaging.test_source_freeze`。该模块不生成归档。比较测试登记时分别使用 `bash scripts/test_workflow.sh --list current` 和 `bash scripts/test_workflow.sh --list full`。省略 `--list` 会执行包含构建与候选步骤的测试。
 
 选择纯源码用例前还需检查基类、初始化、共享夹具和间接调用。`tests.native_config.test_version_view` 通过 `RuntimePair` 构建、解包并激活隔离候选，只能在允许候选验证的阶段执行。
 
@@ -22,7 +22,9 @@
 
 [安装前综合验收](plans/workflow-closure.md#安装前综合验收)按原生子日志分别核对 READY、激活、工具调用、交付与复审。并行证据须保留同一 PM 的追加顺序和两个工作时段。Claude CLI 测试应让宿主、工作树钩子、验证器使用同一隔离配置及插件数据根。启动回执不明确时先放弃未绑定的预留，换新标记重新派发。禁止放宽受管工具权限来完成验收。
 
-本轮在临时目录验证版本页与运行时存储。使用各自独立的配置、插件数据和测试工程，禁止写入正式安装。真实 CLI 登录验证与隔离配置发现分别记录。只核对本轮父子线程的角色、回执、模型和强度，未报告的字段保持未知。检查同一消息分段回执时须保留工具调用和原始事件。构建期间冻结来源，校验七份 ZIP 及清单；构建通过不会自动写入运行验收。禁止提交时连同在临时仓库创建提交的夹具一起排除。
+复核 Codex 调度成本时，保留同一原生 PM 及其直接子线程。分别统计从会话创建和首个明确委托到最终状态检查的时间，按原生响应 ID 去重。重新启动、等候和补证都计入，记录缓存命中与非缓存输入。只批量处理已经就绪且互不依赖的结果，每个状态变更保留独立调用与回执。紧接提案的人工确认、文档同步和原始证据核验不能合并省略。
+
+隔离回归在临时目录验证版本页与运行时存储，使用独立配置、插件数据和测试工程，不写入正式安装。本机安装验证单独执行，必须区分固定插件入口和受管运行时。记录清单摘要、之前版本和在途任务，先预检再激活，保留回滚来源。真实 CLI 登录验证与隔离配置发现分别记录。只核对本轮父子线程的角色、回执、模型和强度，未报告的字段保持未知。检查同一消息分段回执时须保留工具调用和原始事件。构建期间冻结来源，校验七份 ZIP 及清单；构建通过不会自动写入运行验收。禁止提交时连同在临时仓库创建提交的夹具一起排除。
 
 先读[开发计划](plans/workflow-closure.md#c-会话内多任务并行与跨会话文件保护)和[架构说明](ARCHITECTURE.md#c-会话调度)。源码级回归可定向运行以下模块，使用临时项目、隔离存储和宿主格式日志，不启动客户端或构建插件。
 
@@ -183,6 +185,10 @@ Harness 在各次交接与验收时核对本轮审定的文档基线。`.gitigno
 
 ## 会话派工与证据
 
+Codex 常驻客户端使用 `--compact --native-events session-start` 且获得 `app_server_turn` 时，直接提交该完整回合。此时精简结果省略重复的 `profile.native_arguments` 和为空的可选 Skill 字段，具体包括 `external_skills`、`skill_commands`、`optional_unavailable`。非空声明仍需核验。直接创建、普通精简模式和完整结果保留原字段。连接中断后先核对原线程和未决事件，不重复派发成功的任务。
+
+长参考资料的交接可给出标题和行范围。以单项实现复核为例，按当前绑定版本定位宿主的 Native review method、验收的 Bound Reviewer decisions 和 Fixed receipt construction，以及 Session closeout。Reviewer 仍需自行查找遗漏，读取适用条款的完整上下文及例外。按规范路径、当前指纹和覆盖区间复用同一审核中的普通资料。要求全文、来源变化、边界不清或输出截断时补齐原文。不得合并激活、必读 Skill 或验收命令的原生回执。
+
 [会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)给出立项、追加及中断处理步骤。[原生派工](../platforms/shared/skills/xy-workflow/references/dispatch.md)约束隔离、角色、模型和复用。按[交付验收](../platforms/shared/skills/xy-workflow/references/closeout.md)核对实际命令、独立 Reviewer、项目文档和当前修订。
 
 REQ-462 至 REQ-467 的源码复核须覆盖两种启动方式。验证无角色选择字段时的 Codex 通用实例和 Claude Code 的 `general-purpose` 身份，确保都执行同一份获准角色。核对完整激活消息、本轮逐文件读取、实际模型和推理档位。显式值无法核实时不能通过验收。配置页应能区别已请求、实测、阻断和证据不足。复用时更换标记，旧输入或旧读取记录不能证明当前轮次生效。
@@ -239,7 +245,7 @@ bash scripts/test_workflow.sh current
 
 稳定性复核先比对 `--list current` 和 `--list full` 的模块集合，确认交付组同时收集 `test_source_freeze`、`test_inflight_upgrade`。构建与逐字节比对期间保持输入不变。宿主数据根、回环服务与保护存储隔离到临时目录。历史独立图测试使用封存登记夹具，缺登记仍须拒绝。
 
-运行时延取同组首末原生事件的时间差，保留长尾或中断记录。Codex 按线程和响应去重，非缓存输入扣除缓存读取。Claude 只读最后一份累计 `modelUsage`，单列 PM 是否重读任务输出及脚本如何传入包内指令。详见[安装前稳定性复核](plans/workflow-closure.md#安装前最终稳定性复核)。
+运行时延取同组首末原生事件的时间差，保留长尾或中断记录。Codex 按线程和响应去重，非缓存输入扣除缓存读取。分别记录全程和正式委托起的用量、PM 回合、等待调用及 Writer 工具窗口交集。统计普通参考时，将工具输出解包后与对应运行版本的原文逐项比对。同一线程对同一文件重复返回全文单独计数。搜索标题、节选和必读 Skill 不计作普通参考整篇返回。Claude 只读最后一份累计 `modelUsage`，单列 PM 是否重读任务输出及脚本如何传入包内指令。详见[安装前稳定性复核](plans/workflow-closure.md#安装前最终稳定性复核)。
 
 按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及已登记的 `harness/` 子目录中的测试。
 

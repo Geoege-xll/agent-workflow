@@ -42,8 +42,11 @@ If either condition fails, abandon the reservation. Never use this session for u
 Require `subagent_type` in both modes. Claude auto mode selects the qualified role. Injected
 mode uses `general-purpose` with the same tool restrictions and workspace isolation.
 Confirm `isolated_workspace: true` only for host-enforced confinement. Report observed
-`native_fields`. After binding, prefix the first work message with the exact `activation`
-returned by Harness and append the approved scope. Require new Skill reads and runtime
+`native_fields`. Bind with `--compact session-bind` and JSON `{"id":"TASK","agent":"ACTUAL_ID"}`.
+For a managed file binding, pass the exact `instructions.activation_file` path to that Agent.
+Its first tool must be Read with exactly the returned `instructions.first_read` object.
+Authorize that file alone. Append the approved scope and marker. Never transcribe the file.
+For an inline binding prefix the first work message with the exact `activation` returned by Harness. Require new Skill reads and runtime
 evidence for explicit settings even on Writer reuse.
 
 Pass the returned `profile.native_arguments` for creation. Only when `reuse=true` send

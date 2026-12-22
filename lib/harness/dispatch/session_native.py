@@ -90,20 +90,16 @@ def parallel_message(root, pm, task, phase):
     files = [str(path)] + [name for name, _ in skills]
     scope = json.dumps(task["approval"]["scope"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     message = (
-        f"PM verified {profile['role']} {marker} in {binding['workspace']}. "
-        "Read activation first, then each Skill, in order. Use separate native reads. "
-        "For functions.exec use only these two lines, replacing PATH with each quoted path:\n"
+        f"PM verified {profile['role']} in {binding['workspace']}. "
+        "Read activation then Skills in order, one functions.exec each. Substitute each quoted PATH:\n"
         '// @exec: {"max_output_tokens":50000}\n'
         'text(await tools.exec_command({cmd:"cat -- PATH",max_output_tokens:50000}));\n'
         f"Paths: {json.dumps([shlex.quote(p) for p in files], ensure_ascii=False)}. "
-        "For long ordinary references such as verification-scope.md, locate headings first. "
-        "Read applicable sections once including prerequisites and exceptions. "
-        "Read the whole file if required or uncertain. "
-        "Batch independent authorized reads in one functions.exec, checking each result. "
-        "Work only within the approved scope. "
-        "Run each approved verification command literally, once per native shell call. "
-        'For functions.exec use exactly text(await tools.exec_command({cmd:"COMMAND"})); '
-        "with the approved command in place of COMMAND. Never combine verification calls. "
+        "For ordinary references (rules.md, verification-scope.md), locate headings first, "
+        "read applicable ranges including prerequisites and exceptions once, full text if required or unclear. "
+        "Batch independent authorized reads only, checking each. Stay in scope. "
+        'For each literal approved verification command use its own functions.exec: '
+        'text(await tools.exec_command({cmd:"COMMAND"})); Never combine verification calls. '
         f"On success reply exactly DELIVERED {marker}. Approved task data: {scope}")
     return dict(target=agent, message=message)
 
@@ -709,7 +705,11 @@ def _attest(host, binding, events, success, profile, observed, verified_ids, rev
     missing = set()
     turn = None
     activation_call = None
-    file_activation = host == "codex" and binding.get("codex_resume")
+    claude_file = binding.get("claude_activation_file", False)
+    if claude_file:
+        require(host == "claude" and binding.get("managed_worktree") is True,
+                "Claude file activation requires the bound managed workspace")
+    file_activation = claude_file or (host == "codex" and binding.get("codex_resume"))
     for kind, item in stream(events):
         if kind == "turn":
             turn = item
@@ -751,6 +751,19 @@ def _attest(host, binding, events, success, profile, observed, verified_ids, rev
                     read = set(observed["skills_read"]).union(observed["supplemental_read"])
                     require(set(review.get("skills_used", [])) <= read,
                             "unobserved Reviewer Skill before verified command")
+            if claude_file:
+                args = item.get("input")
+                path = activation_path(binding)
+                if not observed["role_verified"]:
+                    require(item.get("name") == "Read" and args == {"file_path": str(path)}
+                            and not activation_call and isinstance(call_id, str) and call_id and call_id not in seen
+                            and read_file(path) == activation.encode("utf-8"),
+                            "expected the bound Claude activation read first")
+                    activation_call = call_id
+                    seen.add(call_id)
+                    continue
+                require(not (isinstance(args, dict) and args.get("file_path") == str(path)),
+                        "replayed role activation")
             if file_activation and not observed["role_verified"]:
                 args = codex_shell_arguments(item)
                 require(args and not activation_call and call_id and call_id not in seen
@@ -799,7 +812,7 @@ def _attest(host, binding, events, success, profile, observed, verified_ids, rev
             call_id = item.get("call_id" if host == "codex" else "tool_use_id")
             if activation_call:
                 require(call_id == activation_call and _read_succeeded(host, item, activation),
-                        "Codex activation read failed")
+                        "Claude activation read failed" if claude_file else "Codex activation read failed")
                 observed["role_verified"] = True
                 activation_call = None
                 continue
@@ -861,8 +874,16 @@ def _attest(host, binding, events, success, profile, observed, verified_ids, rev
     return observed
 
 
+def _last_line(message):
+    return message.rstrip().rsplit("\n", 1)[-1].strip() if isinstance(message, str) else ""
+
+
 def _terminal(terminal, result, marker, profile):
     evidence = None
+    # A Reviewer may explain a failure above the terminal line. A success
+    # or a confirmed stop still requires its entire exact receipt.
+    if result == "FAIL":
+        terminal = _last_line(terminal)
     if result == "CONSULTED":
         require(isinstance(terminal, str) and terminal.startswith("CONSULTATION ")
                 and terminal.count("\n") == 1, "missing native consultation report")
@@ -928,7 +949,7 @@ def observe(root, pm, binding, result=None, data=None):
     require(len(turns) >= 2, "missing current terminal result")
     evidence = _terminal(turns[-1], result, marker, profile)
     if result in ("DELIVERED", "PASS", "CONSULTED"):
-        require(not any(t in ("FAIL " + marker, "STOPPED " + marker) for t in turns[1:-1]),
+        require(not any(_last_line(t) in ("FAIL " + marker, "STOPPED " + marker) for t in turns[1:-1]),
                 "superseded native terminal result")
     if result == "CONSULTED":
         require(not any(str(t).endswith(" " + marker) for t in turns[1:-1]), "duplicate consultation result")

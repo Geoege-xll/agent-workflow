@@ -423,6 +423,14 @@ def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: 
     resolver = _runtime_store(json.loads(_package_bootstrap_bytes("sources.json")))
     data = resolver["plugin_data_root"](host)
     _session_directory(data, project, entry, create=publish)
+    if publish and host == "codex":
+        # A sandbox grant can create the exact session leaf only if its parent exists.
+        # The trusted hook prepares no PM plan, guard or project file.
+        parent = data / "workflows"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("unsafe workflow directory")
     path, expected = _session_binding(entry, host, pm_id, project, data)
     try:
         actual = _read_session(path)
