@@ -37,22 +37,33 @@ jobs:
           set -euo pipefail
           command -v node
           node --version
-      - name: Verify Python and process visibility for guarded runtime cleanup
+      - name: Select the configured Python for validation
         run: |
           set -euo pipefail
           python -V
           echo "AGENT_WORKFLOW_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
-          python -B - <<'PY'
-          from pathlib import Path
-          from tempfile import TemporaryDirectory
-          from plugins.runtime_store import _check_idle
-          with TemporaryDirectory() as directory:
-              _check_idle(Path(directory).resolve())
-          PY
       - name: Show current products and retained prototype scope
         run: bash scripts/test_workflow.sh --list current
       - name: Validate plugin, native configuration and retained prototype chain
+        if: runner.os == 'macOS'
         run: bash scripts/test_workflow.sh current --shard ${{ matrix.shard }} 4
+      - name: Validate under an isolated unprivileged Linux account
+        if: runner.os == 'Linux'
+        # The runner owns protected service processes with unreadable /proc/*/cwd.
+        # Keep the real same-user process checks and run all children under one fresh UID.
+        run: |
+          set -euo pipefail
+          sudo /usr/sbin/useradd --create-home --shell /bin/bash awftest
+          as_test=(sudo -Hu awftest -- env "PATH=$PATH" "AGENT_WORKFLOW_PYTHON=$AGENT_WORKFLOW_PYTHON")
+          "${as_test[@]}" mkdir /home/awftest/project
+          tar -cf - . | "${as_test[@]}" tar -xf - -C /home/awftest/project
+          "${as_test[@]}" bash -ec '
+            cd "$HOME/project"
+            test "$(git rev-parse HEAD)" = "$1"
+            node --version
+            python -B -c "from plugins.runtime_store import _check_idle; from pathlib import Path; _check_idle(Path.cwd() / \"idle-probe\")"
+            bash scripts/test_workflow.sh current --shard ${{ matrix.shard }} 4
+          ' bash "$GITHUB_SHA"
 
   candidate:
     needs: validate
