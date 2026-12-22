@@ -1,12 +1,12 @@
 # xy-workflow 使用手册
 
-工作流通过 Codex、Claude Code 和 Antigravity 的官方插件运行。当前为未发布候选，插件与配套的独立配置组件共用版本。[版本与安装入口](../README.md) · [发行记录](plans/stable-product-release.md)
+工作流通过 Codex、Claude Code 和 Antigravity 的官方插件运行。插件与独立配置组件共用版本，分别安装。[版本与安装入口](../README.md) · [发行记录](plans/stable-product-release.md)
 
 运行 helper 需要已有 Python 3.11+ 和 Bash。各客户端分别管理安装范围与启用状态，项目级设置可能覆盖用户级默认。Windows 原生适配暂停。[插件安装说明](../plugins/INSTALL.md)
 
 ## 安装与会话入口
 
-正式发布后，可通过官方客户端安装远程 stable。Codex 使用 Git 市场的 `--ref xy-workflow-codex-stable`，Claude 使用 Git URL 的 `#xy-workflow-claude-stable`，两者正式市场名均为 `xy-workflow`；AGY 使用 GitHub `tree/xy-workflow-antigravity-stable` URL。具体完整命令与检查步骤见安装说明；不要把不同宿主的分支语法互换。安装不需要中央运行时、项目登记、TUI、Homebrew 或 npm 安装步骤。
+可通过官方客户端安装远程 stable。Codex 使用 Git 市场的 `--ref xy-workflow-codex-stable`，Claude 使用 Git URL 的 `#xy-workflow-claude-stable`，两者正式市场名均为 `xy-workflow`；AGY 使用 GitHub `tree/xy-workflow-antigravity-stable` URL。具体完整命令与检查步骤见安装说明；不要把不同宿主的分支语法互换。安装不需要中央运行时、项目登记、TUI、Homebrew 或 npm 安装步骤。
 
 开发用 `xy-workflow-local` 与远程 stable 及预发行 alpha 来源分开，旧安装不会自动迁移。按官方客户端确认来源与范围，停用旧候选或使用其卸载流程移除，避免两个同名插件同时启用。源码构建及临时加载仅供开发，见[开发手册](development.md)。
 
@@ -14,7 +14,7 @@
 
 各宿主的新会话、原生子代理和指定模型运行分别留有验收记录。按对应宿主及版本查阅。[原生验收记录](archive/plugin-v3-native-acceptance.md)
 
-市场刷新与已安装插件更新按宿主分别处理，具体步骤见[安装说明](../plugins/INSTALL.md)。插件更新前先收尾或交接活动任务；当前版本尚无活动任务跨缓存更新的自动资源保留协议。仓库清理和本机安装不代表自动替换其他用户、其他项目或所有旧安装。
+市场刷新与已安装插件更新按宿主分别处理，具体步骤见[安装说明](../plugins/INSTALL.md)。插件更新前先收尾或交接活动任务。Codex 与 Claude Code 的受管更新须预检原任务、来源和文件保护，并保留可回滚的上一代归档。仓库清理和本机安装不代表自动替换其他用户、其他项目或所有旧安装。
 
 ## 项目接入
 
