@@ -258,7 +258,7 @@ import unittest
         # 只锁定产品和权限边界，不在测试里实现 YAML 解析器或一套发行系统。
         workflow = (PACK / ".github/workflows/release.yml").read_text(encoding="utf-8")
         for fragment in ("  pull_request:", "  push:", "branches: [main, 'codex/plugin-v3-*']",
-                         "os: [ubuntu-latest, macos-latest]", "python-version: '3.11'",
+                         "os: [ubuntu-latest, macos-26-intel]", "python-version: '3.11'",
                          "run: bash scripts/test_workflow.sh --list current",
                          "run: bash scripts/test_workflow.sh current", "    needs: validate",
                          "packaging/build_candidates.py", "command -v node", "overwrite: false",
