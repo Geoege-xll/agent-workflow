@@ -94,15 +94,25 @@ class RemoteInstallSmokeContractTest(unittest.TestCase):
     def test_runner_boundary_refuses_local_machine_redirected_home_and_credentials(self):
         good = {"HOME": "/home/runner", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                 "GITHUB_SHA": "a" * 40}
+        # 离线合同使用模拟账号，不能探测真实 runner 的登录文件。
+        login_files = set()
         with patch.object(SMOKE.pwd, "getpwuid", return_value=types.SimpleNamespace(pw_dir="/home/runner")), \
                 patch.object(SMOKE.platform, "system", return_value="Linux"), \
-                patch.object(SMOKE.platform, "machine", return_value="x86_64"):
-            self.assertEqual(Path("/home/runner").resolve(), SMOKE.require_fresh_runner(good))
+                patch.object(SMOKE.platform, "machine", return_value="x86_64"), \
+                patch.object(Path, "exists", autospec=True, side_effect=login_files.__contains__):
+            home = Path("/home/runner").resolve()
+            self.assertEqual(home, SMOKE.require_fresh_runner(good))
             for change in ({"GITHUB_ACTIONS": "false"}, {"RUNNER_ENVIRONMENT": "self-hosted"},
                            {"HOME": "/tmp/fake-home"}, {"CODEX_HOME": "/tmp/fake-codex"},
                            {"OPENAI_API_KEY": "test-only-secret"}, {"GITHUB_SHA": "main"}):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     SMOKE.require_fresh_runner({**good, **change})
+            for name in (".codex/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json"):
+                with self.subTest(name=name):
+                    login_files.add(home / name)
+                    with self.assertRaisesRegex(ValueError, "已有模型登录记录"):
+                        SMOKE.require_fresh_runner(good)
+                    login_files.clear()
 
     def test_cache_verification_uses_full_source_bound_file_closure(self):
         with tempfile.TemporaryDirectory(prefix="native-smoke-contract-") as temporary:
