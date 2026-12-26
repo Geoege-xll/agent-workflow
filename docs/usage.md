@@ -30,7 +30,7 @@ PM 使用会话中明确的实际项目目录。插件权威资源从当前安�
 
 ### C+ 新委托
 
-本节描述 [0.4.5 开发版](plans/workflow-closure.md#045-原生会话与故障恢复)。正式版仍为 0.4.2，两端当时的加载范围见[安装验证记录](plans/workflow-closure.md#双宿主安装验证)。Codex 首次使用时请在官方 `/hooks` 逐项审阅本插件的 SessionStart 和 Stop。Claude 受管工作树还需要宿主允许本轮的工作树钩子及精确文件访问。直接用自然语言交代目标即可。[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol)供开发和排障时查阅。
+本节适用于 [0.4.5](releases/0.4.5.md)。Codex 首次使用时请在官方 `/hooks` 逐项审阅本插件的 SessionStart 和 Stop。Claude 受管工作树还需要宿主允许本轮的工作树钩子及精确文件访问。直接用自然语言交代目标即可。[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol)供开发和排障时查阅。
 
 | 你可以怎么说 | 实际处理 |
 |---|---|

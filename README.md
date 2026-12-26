@@ -1,8 +1,21 @@
 # xy-workflow
 
-**让主会话持续接收需求，让专业 Agent 并行交付。** xy-workflow 复用 Codex、Claude Code 和 Antigravity 的原生插件能力，为开发团队补充立项确认、文件保护、独立 QA 和项目文档同步。
+**在一个会话里讨论需求、并行开发、评审原型和验收交付。**
 
-本源码为 **xy-workflow 0.4.5**，正在开发[原生会话与故障恢复](docs/plans/workflow-closure.md#045-原生会话与故障恢复)，延续 [0.4.3 原型交付与评审](docs/releases/0.4.3.md)的工作。[下载正式版 0.4.2](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.2) · [版本说明](docs/releases/0.4.2.md) · [安装指南](plugins/INSTALL.md) · [使用手册](docs/usage.md)
+xy-workflow 是 Codex、Claude Code 和 Antigravity 的工作流扩展。你在主会话决定做什么、何时开始。主会话负责协调专业 Agent，跟踪每项任务的修改、测试和独立验收结果。
+
+本源码为 **xy-workflow 0.4.5**。[下载正式版](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5) · [本版变化](docs/releases/0.4.5.md) · [安装与验证](#安装与验证) · [使用手册](docs/usage.md) · [接入已有项目](docs/usage.md#项目接入)
+
+## 0.4.5 有哪些变化
+
+| 使用场景 | 现在的工作方式 |
+|---|---|
+| 多模块开发 | Codex 和 Claude Code 默认在项目根目录派发任务。开发前核对已有修改，同一文件的冲突修改按顺序集成。 |
+| 独立验收 | 宿主管理沙箱与工具权限。独立 QA 不得修改交付内容。证据缺失时先补证，保留仍然有效的交付。 |
+| 会话中断 | 恢复时核对当前修订、运行状态和文件保护。未确认停止的任务继续保留保护。 |
+| 原型评审 | 首次制作时同步通用画布。本机打开具体 HTML 即可进入对应评审，复制完整目录可离线浏览。 |
+
+> Codex 和 Claude Code 支持受管派发与独立 QA。Antigravity 提供插件与 Skill，暂未开放受管派发。
 
 ## 在同一会话推进两个需求
 
@@ -15,15 +28,19 @@
 | “指标确认了，按这个方案追加开发。” | 检查依赖、独占资源和宿主容量。同文件可并行，写前复核最新内容，冲突修改按顺序集成。 |
 | “两项都完成了吗？” | 分开报告实现、验证、QA 及文档状态。缺少原始验证记录时继续补证。 |
 
-0.4.2 取消全局任务池。Codex 和 Claude Code 各自由当前 PM 调度，跨会话协调独占资源。0.4.5 开发版默认向真实项目根派发，包括原型任务。双端继承宿主权限。绑定的开发代理先复核工作区和暂存区，再直接修改和验证，独立 QA 核对原始证据并复验。隔离续接的并行追加仍需常驻连接，仅支持串行恢复时按顺序执行。[派发与恢复](docs/usage.md#c-新委托) · Antigravity 暂未开放受管派工。
+范围独立的任务可以并行。实际并发量取决于宿主容量和资源占用。需要通过常驻连接恢复的并行任务，在不支持该能力的环境中按顺序恢复。[派发与恢复](docs/usage.md#c-新委托)
 
 ## 从原型进入评审
 
-在 Codex 和 Claude Code 中确认先做原型后，打开 PM 提供的具体 HTML。使用页面目录切换原稿，在画布中缩放、平移并操作业务控件。右上角的「进入评审」在新标签页打开同一份稿件。评审意见交回设计 Agent 整改，最终确认仍由你决定。[交付与恢复说明](docs/usage.md#原型验证与独立-qa)
+1. **在本机评审。** 确认先做原型后，打开主会话交付的 HTML。通过左侧目录切换页面，在画布上缩放、平移和操作控件。
+2. **提出修改。** 点击右上角「进入评审」，在新标签页查看同一份原稿。服务过期时选择「恢复评审」。设计 Agent 根据意见修改，最终确认由你决定。
+3. **分享给他人。** 复制整个原型目录，保留 `xy-viewer` 和页面依赖。对方可以离线浏览和操作原型，无法从副本进入你的本机评审中心。分享前请检查原型中的示例数据。
+
+[原型交付与恢复说明](docs/usage.md#原型验证与独立-qa)
 
 ## 安装与验证
 
-使用 macOS 或 Linux，准备对应的官方客户端、Bash 和 Python 3.11+。Windows 原生分发暂停。按所用宿主选择一组命令。已使用 `xy-workflow-local` 或 alpha 的用户，请先[核对安装来源并交接在途任务](plugins/INSTALL.md#更新旧来源与卸载)，避免同时启用同名插件。
+使用 macOS 或 Linux，准备对应的官方客户端、Bash 和 Python 3.11+。Windows 原生分发暂停。按所用宿主选择一组命令。已使用本地候选、`xy-workflow-local` 或 alpha 的用户，请先[核对安装来源并交接在途任务](plugins/INSTALL.md#更新旧来源与卸载)，避免同时启用同名插件。
 
 ### Codex
 
@@ -64,7 +81,7 @@ agy plugin list --json
 | Apple 与 Android | `xy-apple`、`xy-android` |
 | Web、服务端与桌面 | `xy-web`、`xy-backend`、`xy-desktop` |
 | 设计与原型 | `xy-uiux` |
-| 独立只读验收 | `xy-qa` |
+| 独立验收，禁止改动交付内容 | `xy-qa` |
 
 - **按需读取。** 必需 Skill 由执行实例完整读取。普通参考可按章节查阅，缺失、变更或适用范围不明确时补读原文。了解[角色与复用](docs/usage.md#专业角色与实例复用)和[Skill 选择](docs/usage.md#按需选用-skill)。
 - **交付与恢复。** Full 流程由新的 QA 实例独立验证。涉及项目资料的变更同步更新对应文档与索引。换会话时从项目资料恢复范围，重新核实授权和运行证据。参阅[工作流规范](product/WORKFLOW.md)。
@@ -72,7 +89,7 @@ agy plugin list --json
 
 ## Agent 管理
 
-[Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.2) 与插件共用[版本号](product/PLUGIN_VERSION)，单独安装和校验。普通工作流无需启动配置服务。
+[Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.5) 与插件共用[版本号](product/PLUGIN_VERSION)，单独安装和校验。普通工作流无需启动配置服务。
 
 在主会话选择插件的 `xy-config open`。可用界面取决于当前连接的 MCP Apps 或交互表单能力。需要独立浏览器控制台时显式选择 `xy-config browser`。模型和推理偏好保存后，仍需核对实际派发记录。
 

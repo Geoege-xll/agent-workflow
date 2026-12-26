@@ -1,6 +1,6 @@
 # xy-workflow 0.4.5
 
-本包为 `xy-workflow 0.4.5`。源码开发中，尚未发布，正式基线为 0.4.2。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.5`。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
@@ -64,7 +64,7 @@ Specialist，新 API／迁移才读 What's New；本机资源不随插件复制�
 
 Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用本端生效包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。迁离前先核验原物理包，迁离后由生效包执行，仍逐项核验本次授权、来源证明和 native ID。旧命令全部退出且进程占用核查通过后才可清理旧运行时。
 
-0.4.2 开发源码中，命名角色和注入专业指令共用内置 `xy-*` 定义、默认 Skill 及角色级偏好。注入使用通用子实例，不能据此声称宿主加载了命名定义。两者都要求宿主执行隔离，交付前核验本轮激活与实际调用依据。
+命名角色和注入专业指令共用内置 `xy-*` 定义、默认 Skill 及角色级偏好。注入使用通用子实例，不能据此声称宿主加载了命名定义。两者都要求宿主执行隔离，交付前核验本轮激活与实际调用依据。
 
 `xy-config doctor` 报告实际来源和逐角色诊断。只认可当前模板，已存在的模型、推理、自定义额外字段和项目定义受保护。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
 

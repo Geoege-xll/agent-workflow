@@ -1,25 +1,25 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.4.5`。该源码尚在开发，以下正式分支和下载链接对应已发布的 0.4.2。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.4.5`。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
 
 ## 如何选择下载包
 
-直接执行下文的官方客户端命令即可从 Git 安装。手动下载时，请在 [0.4.2 发行页](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.2) 选择对应宿主。
+直接执行下文的官方客户端命令即可从 Git 安装。手动下载时，请在 [0.4.5 发行页](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5) 选择对应宿主。
 
 | 文件 | 用途 |
 |---|---|
-| `xy-workflow-<宿主>-0.4.2.zip` | 单个宿主的插件目录 |
-| `xy-workflow-<宿主>-0.4.2-local-source.zip` | 完整本地来源，供本地加载或验证。Codex 与 Claude 的本地市场名为 `xy-workflow-local` |
+| `xy-workflow-<宿主>-0.4.5.zip` | 单个宿主的插件目录 |
+| `xy-workflow-<宿主>-0.4.5-local-source.zip` | 完整本地来源，供本地加载或验证。Codex 与 Claude 的本地市场名为 `xy-workflow-local` |
 | `SHA256SUMS` 与 `candidate-manifest.json` | 校验下载字节，核对构建提交、宿主和包类型 |
 
-需要管理模型时再按[配置入口](#安装后的模型配置入口)准备 [Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.2)。GitHub 自动生成的源码压缩包供源码查阅和开发使用。
+需要管理模型时再按[配置入口](#安装后的模型配置入口)准备 [Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.5)。GitHub 自动生成的源码压缩包供源码查阅和开发使用。
 
 ## C+ 迁移检查
 
-0.4.2 在 Codex 与 Claude Code 中按会话调度。新会话需分别核对固定入口、活动运行时和配套组件。并行派发依赖宿主保留各子线程及其独立工作目录。切换前分别检查 Codex 与 Claude 的旧执行者、未完成发布及隔离工作区。确认停写或有效隔离后再切换。两个宿主共用当前系统账户的 `.xy-workflow-guards`。旧运行时不认识这些保护，检测到非空或不可信保护记录时禁止切换到不兼容版本。不能通过删除记录解决占用。
+0.4.5 在 Codex 与 Claude Code 中按会话调度。新会话需分别核对固定入口、活动运行时和配套组件。默认在项目根目录派发。切换安装来源前，请保留在途任务使用的插件路径、工作目录和运行记录。切换前分别检查 Codex 与 Claude 的旧执行者、未完成发布及隔离工作区。确认停写或有效隔离后再切换。两个宿主共用当前系统账户的 `.xy-workflow-guards`。旧运行时不认识这些保护，检测到非空或不可信保护记录时禁止切换到不兼容版本。不能通过删除记录解决占用。
 
 新会话计划和执行副本位于本端数据根的 `workflows`。保留项目资料、旧任务原件及在办证据，不要手工清理这些目录。新业务通过 SessionStart 的 Harness 会话入口处理。
 
@@ -225,7 +225,7 @@ bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" veri
 
 status/doctor 不准备组件、创建连接或权限记录，不启动 HTTP、浏览器或模型查询。普通业务无需组件或 MCP；显式维护不读取整份 WORKFLOW、不建业务任务图或派发子代理。插件缓存角色只读，各平台可写原生字段和覆盖范围见[原生配置说明](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/agent-configuration.md)。
 
-0.4.2 的运行反馈由配套 Native 组件显示。安装或读取偏好不会验证实际模型。请按宿主和项目查看最近调用的证据状态，区分命名派发和通用实例加载专业角色。
+0.4.5 的运行反馈由配套 Native 组件显示。安装或读取偏好不会验证实际模型。请按宿主和项目查看最近调用的证据状态，区分命名派发和通用实例加载专业角色。
 
 既有组件功能提供本机模型目录、用户／项目调用偏好和工作流项目启停；准确发行状态以 Release 资产与固定描述为准，不从源码版本推断已经安装。配置页默认进入“调用偏好”，原生定义文件为独立模式；Codex 零原生文件或 Claude 仅有只读插件角色时仍有通用偏好入口。纯只读解析器随插件交付，不需要常驻配置服务。
 
