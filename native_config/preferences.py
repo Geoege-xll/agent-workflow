@@ -64,7 +64,8 @@ def capabilities(host):
                        ["low", "medium", "high", "xhigh", "max", "ultra"],
             "effort_capability_status": "unsupported" if host == "antigravity" else "model_dependent_unverified",
             "dispatch_schema_status": "unverified" if host == "antigravity" else "host_tool_must_confirm",
-            "reason": "调用方必须逐项核对当前原生工具参数；未支持的已配置参数阻断派发，不可静默丢弃。",
+            "reason": ("调用参数须由当前宿主确认。自动派发时，不支持的可选项沿用宿主默认，强制项不满足时停止该次派发。"
+                       if host != "antigravity" else "当前宿主的派发参数尚未核实。"),
             "runtime_verified": False}
 
 

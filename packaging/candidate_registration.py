@@ -13,7 +13,7 @@ from publish_plugin_sources import HOSTS, IDENTITY, MANIFEST, MARKET, archive_fi
 from publish_plugin_sources import validate_local_source
 from build_candidates import candidate_version, validate_component_metadata
 from build_plugin import HOST_RESOURCE_TARGETS, validate_manifest
-from product.release_channels import VERSION_SOURCE, version_from_bytes
+from product.release_channels import VERSION_SOURCE, compare_versions, version_from_bytes
 from scripts.verify_claude_candidate import file_bytes, parse_json, physical_path, verify_tree
 
 
@@ -73,7 +73,63 @@ def pinned_bytes(root, row):
     return body
 
 
-def host_request(root, host, project, manifest, index, version_body):
+def check_tree(root, files):
+    verify_tree(root, {path: (hashlib.sha256(body).digest(), len(body), int(mode, 8) & 0o111)
+                       for path, (body, mode) in files.items()})
+
+
+def codex_install_action(installed, plugin):
+    """只读核对实际安装目标。版本变化仍须经过原有的在途保护与宿主审阅。"""
+    root = directory(installed)
+    current = version_from_bytes(file_bytes(root / VERSION_SOURCE))
+    manifest = parse_json(file_bytes(root / MANIFEST["codex"]))
+    if (not isinstance(manifest, dict) or manifest.get("name") != IDENTITY["plugin_name"]
+            or manifest.get("version") != current):
+        raise ValueError("Codex 安装来源或版本不一致")
+    order = compare_versions(current, version_from_bytes(plugin[VERSION_SOURCE][0]))
+    if order > 0:
+        raise ValueError("Codex 已安装版本较新，请单独核对回退材料")
+    if order < 0:
+        return "upgrade"
+    try:
+        check_tree(root, plugin)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Codex 同版本载荷不同，禁止覆盖。使用独立候选市场或发布新版本") from exc
+    return "reuse"
+
+
+def check_codex_hooks(installed, plugin_id, hooks, notifications, *, thread_id, turn_id):
+    """核对当前 App Server 客户端的发现结果与一次新会话的实际同步通知。无信任写入或持久凭证。"""
+    name, _, market = plugin_id.partition("@")
+    if not thread_id or not turn_id or name != IDENTITY["plugin_name"] or not market:
+        raise ValueError("缺少当前 Codex 插件、线程或回合")
+    source = str(directory(installed) / "hooks/hooks.json")
+    expected = ["sessionStart", "stop"]
+    selected = [h for h in hooks if h.get("pluginId") == plugin_id]
+    if (len(selected) != len(expected) or {h.get("eventName") for h in selected} != set(expected)
+            or any(h.get("source") != "plugin" or h.get("sourcePath") != source
+                   or h.get("handlerType") != "command" or h.get("async") is not False
+                   or h.get("enabled") is not True or h.get("trustStatus") != "trusted"
+                   for h in selected)):
+        raise ValueError("请在 /hooks 核对本次安装的来源、启用状态及信任")
+    completed = []
+    for message in notifications:
+        if message.get("method") != "hook/completed":
+            continue
+        params = message["params"]
+        run = params["run"]
+        if (params.get("threadId"), params.get("turnId"), run.get("sourcePath")) != (thread_id, turn_id, source):
+            continue
+        if (run.get("source") != "plugin" or run.get("executionMode") != "sync"
+                or run.get("handlerType") != "command" or run.get("status") != "completed"):
+            raise ValueError("Codex Hook 未成功执行，保留原安装，检查 /hooks 及插件内容")
+        completed.append(run["eventName"])
+    if completed != expected:
+        raise ValueError("缺少同一新回合唯一且有序的 SessionStart 和 Stop 完成通知")
+    return completed
+
+
+def host_request(root, host, project, manifest, index, version_body, *, codex_installed=None):
     version = manifest["versions"]["workflow"]
     plugin_row = index[host, "plugin"]
     local_row = index[host, "local-source"]
@@ -96,7 +152,7 @@ def host_request(root, host, project, manifest, index, version_body):
     if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
         raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
     review_events = {"codex": ["SessionStart", "Stop"],
-                     "claude": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"],
+                     "claude": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"],
                      "antigravity": ["PreToolUse", "PreInvocation", "Stop"]}[host]
     host_source = Path(__file__).resolve().parents[1] / "platforms" / host
     if host == "antigravity":
@@ -133,8 +189,7 @@ def host_request(root, host, project, manifest, index, version_body):
     expected_tree = {str(prefix / path): pair for path, pair in plugin.items()}
     if host in MARKET:
         expected_tree[MARKET[host]] = local[MARKET[host]]
-    verify_tree(market, {path: (hashlib.sha256(body).digest(), len(body), int(mode, 8) & 0o111)
-                         for path, (body, mode) in expected_tree.items()})
+    check_tree(market, expected_tree)
 
     request = {
         "host": host, "test_project": str(project), "plugin_name": name, "plugin_version": version,
@@ -164,7 +219,13 @@ def host_request(root, host, project, manifest, index, version_body):
             "plugins": {request["plugin_id"]: {"enabled": True}, stable_id: {"enabled": False}},
         }
         request["native_review"] = {"owner": "codex_user", "entry": "/hooks", "events": review_events,
-                                    "declaration_sha256": digest(plugin[hook_file][0])}
+                                    "declaration_sha256": digest(plugin[hook_file][0]),
+                                    "verification": ["hooks/list", "hook/completed"]}
+        target = Path(request["registration_target"]["plugin_directory"])
+        if target.exists() and any(target.iterdir()):
+            request["registration_target"]["action"] = codex_install_action(target, plugin)
+        if codex_installed is not None:
+            request["installed_action"] = codex_install_action(codex_installed, plugin)
     else:
         request["install_folder"] = str(plugin_root)
         request["registration_target"] = {"scope": "project", "plugin_directory": project_target(project, Path(".agents/plugins") / name, folder=True)}
@@ -173,7 +234,7 @@ def host_request(root, host, project, manifest, index, version_body):
     return request
 
 
-def prepare(candidate_dir, manifest_sha256, projects):
+def prepare(candidate_dir, manifest_sha256, projects, *, codex_installed=None):
     """成功仅表示输入核对完成；宿主尚须独立核实实际范围、恢复材料并审阅登记。"""
     root = directory(candidate_dir)
     manifest, index = frozen_manifest(root, manifest_sha256)
@@ -188,7 +249,8 @@ def prepare(candidate_dir, manifest_sha256, projects):
     version = manifest["versions"]["workflow"]
     if version_from_bytes(version_body) != version or parse_json(native["BUILD.json"][0])["version"] != version:
         raise ValueError("独立组件与候选版本源不符")
-    requests = [host_request(root, host, targets[host], manifest, index, version_body) for host in HOSTS]
+    requests = [host_request(root, host, targets[host], manifest, index, version_body,
+                             codex_installed=codex_installed) for host in HOSTS]
     return {"status": "pending_independent_maintenance", "candidate_manifest": str(root / "candidate-manifest.json"),
             "manifest_sha256": manifest_sha256, "source": manifest["source"], "requests": requests,
             "maintenance_prerequisites": ["recheck_frozen_inputs_at_use", "confirm_native_scope_for_each_project",
@@ -201,11 +263,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--candidate-dir", required=True, help="含原始七包和 workflow/local 的冻结物理目录")
     parser.add_argument("--manifest-sha256", required=True, help="由独立授权记录提供的清单 SHA-256")
+    parser.add_argument("--codex-installed-root", help="官方客户端报告的现有 Codex 插件物理目录")
     for host in HOSTS:
         parser.add_argument("--" + host + "-project", required=True, help="该宿主的实际验收项目物理绝对路径")
     args = parser.parse_args()
     try:
-        result = prepare(args.candidate_dir, args.manifest_sha256, {h: getattr(args, h + "_project") for h in HOSTS})
+        result = prepare(args.candidate_dir, args.manifest_sha256, {h: getattr(args, h + "_project") for h in HOSTS},
+                         codex_installed=args.codex_installed_root)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, zipfile.BadZipFile) as error:
         print(json.dumps({"status": "rejected", "error": str(error)}, ensure_ascii=False), file=sys.stderr)
         return 1

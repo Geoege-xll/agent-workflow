@@ -1,12 +1,14 @@
-# xy-workflow 0.4.2
+# xy-workflow 0.4.5
 
-本包为 `xy-workflow 0.4.2`。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.5`。源码开发中，尚未发布，正式基线为 0.4.2。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。保留原生立项、可验证隔离、共享文件保护、独立复审及项目资料同步。操作见包内 `skills/xy-workflow/references/runtime-records.md`。并行任务按独立范围、实际容量和依赖派工。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。
+Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。明确的原生用户委托可直接立项，技术重试复用同范围有效决定。新增范围独立核对，复验、原型验收和生产授权分别判断。操作见包内 `skills/xy-workflow/references/runtime-records.md`。按独立范围、实际容量和依赖并行派工，同一 PM 可动态追加。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。
 
-主会话组织需求、确认、计划、调度、进度、证据核对、项目文档和交付。专业角色负责调查、实施与自查，PM 不自行综合测试或主动接管。仅当插件或宿主异常且正常恢复不可用，并取得用户对本次任务和文件的明确授权时，原 Codex PM 才可按包内 `product/WORKFLOW.md#implementation-ownership` 限域执行。归还后仍由专业角色核验交付，Full 保留唯一独立只读综合 QA。Claude Code 遇到异常保留原件并按原流程恢复。
+Codex 和 Claude Code 日常派发及原型制作默认在真实项目根执行。开发代理继承宿主权限，持锁直接开发和验证。保留官方插件存储、原生回执、独立 QA 和显式隔离选项。
+
+主会话负责需求、确认、计划、调度、进度、证据核对、获准的文档与模板操作和交付。专业角色负责调查、实施与自查，Full 保留唯一独立只读综合 QA。失败后 PM 只能诊断、重试或报告阻塞，不接管业务开发、不发起测试或代替 QA。Claude 专用 PM 使用 `PreToolUse` 复核工具范围，Codex 插件只注册 `SessionStart` 和静默 `Stop`。受管入口按会话校验，通用原生工具仍受宿主权限约束。详见包内 `product/WORKFLOW.md#implementation-ownership`。
 
 插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
 
@@ -68,7 +70,7 @@ Codex 的七份受管原生定义生成到非发现目录 `native-agent-template
 
 Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` 的 SolidGlass 静态主题，完整 MIT 许可随包保留，业务原稿保持独立。原型普通滚轮由业务页面滚动；鼠标平移使用 Space 拖动或中键，Ctrl/Cmd 滚轮缩放。响应式长页保持可用设计视口，不把 iframe 撑成整页高度。
 
-唯一纯标准库只读合同 `native_config/preference_contract.py` 逐字节投影为插件的 `plugins/dispatch_preferences.py`，记录来源及投影摘要。PM 在派发前通过 `source_pack.py dispatch-preferences` 读取用户／项目偏好，无偏好时沿宿主默认；有偏好时只映射实际原生工具支持的字段，异常不静默回退。它不启动或准备组件、HTTP/MCP，不写设置，不改变业务确认、角色权限或当前主会话模型；维护 Skill 分支不进入该业务步骤。
+唯一纯标准库只读合同 `native_config/preference_contract.py` 逐字节投影为插件的 `plugins/dispatch_preferences.py`，记录来源及投影摘要。Codex 和 Claude Code 的 `session-start` 直接读取用户和项目偏好，`source_pack.py dispatch-preferences` 可独立查询。自动模式对缺失、损坏或无法映射的可选偏好沿用宿主默认，回退项见 `profile.host_defaults`。用户强制指定时传 `strict_preferences: true` 并核对实际设置。它不启动或准备组件、HTTP/MCP，不写设置，不改变业务确认、角色权限或当前主会话模型；维护 Skill 分支不进入该业务步骤。
 
 工作流的核心 Skill 和精选入口由 `lib/skills/role_skills.py` 管理。跨产品安装身份由 `product/command_identity.json` 约束。远程分发与组件可用性以真实 Release 资产和
 `plugins/maintenance/component.json` 为准，本机是否已切换以客户端列表和实际安装回执为准；先完成当前活动任务。
@@ -88,7 +90,7 @@ Codex 和 Claude Code 的 PM 始终以宿主安装的固定物理根调用下列
 ```text
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py resource product/WORKFLOW.md
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py resource platforms/shared/skills/xy-workflow/SKILL.md
-bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <absolute-project> lib/task_graph_cli.py validate --input <absolute-task-file>
+bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <absolute-project> lib/documents/knowledge.py memory-screen --root <absolute-project>
 ```
 
 `resource` 返回打包资源绝对路径与 SHA-256，不读取项目配置。`helper` 仅运行白名单 helper，以真实项目为 cwd，不创建 Agent 或虚构批准。项目使用实际验证的 `project.yaml` 或 `.awf/project.yaml`，不要从插件目录推断项目。
@@ -98,7 +100,6 @@ bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source
 ```text
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <absolute-project> plugins/project_context.py inspect
 bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <absolute-project> plugins/project_context.py apply --adapter .awf/project.yaml
-bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <absolute-project> plugins/project_context.py init --adapter .awf/project.yaml --input <decisions.json> --output <new-graph.json>
 ```
 
 inspect 只读；显式 apply 只创建缺失 adapter，复用已有有效配置而不重写，不创建 PROJECT、规范、计划、HTML、指令文件、中央登记或桥。adapter 本身不是批准，不增加确认阶段；初始化仍保留原批准、门禁与所有权。多个 adapter、危险节点或旧中央绑定明确拒绝，不自动清理旧标记绕过来源检查。缺少必要规范、宿主能力或外部 Skill 时保留真实阻断原因。

@@ -41,6 +41,7 @@
     host = window.PrototypeCanvasHost.create({ boot, model, reviewing, announce, onNavigate(entry) {
       if (!reviewing) {
         $("open-review").href = `/review/${encodeURIComponent(entry.name)}`;
+        $("open-review").hidden = false;
         selectNavigation(entry.name);
         $("page-contract-content").replaceChildren();
       }

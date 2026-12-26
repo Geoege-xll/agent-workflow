@@ -32,8 +32,6 @@ def inventory(host):
                  "plugins/runtime_store.py", "plugins/task_view.py", "plugins/xy-harness",
                  "lib/harness/dispatch/harness_cli.py"):
         files[name] = name
-    if host == "codex":
-        files["plugins/codex_worker.py"] = "plugins/codex_worker.py"
     files[builder.PREFERENCE_PROJECTION] = builder.PREFERENCE_SOURCE
     profile, _ = builder.load_host_profile(ROOT, host)
     for item in profile["resources"]:
@@ -82,8 +80,7 @@ class SourceFreezeTest(unittest.TestCase):
             self.assertEqual(projected["profile"][key], launch["profile"][key])
         self.assertIn("native_arguments", invoke("session-start", launch)["profile"])
         self.assertEqual(invoke("session-start", launch)["cli_arguments"], ["resume"])
-        with self.assertRaises(ValueError):
-            invoke("session-close", {})
+        self.assertEqual(invoke("session-close", {"status": "closed"}), {"status": "closed"})
 
     def test_compact_view_is_a_read_only_scheduling_snapshot(self):
         owner = "00000000-0000-4000-8000-000000000001"
@@ -111,37 +108,6 @@ class SourceFreezeTest(unittest.TestCase):
                 view["tasks"][0]["binding"] = binding
             self.assertEqual(state, view)
             self.assertEqual(before, json.dumps(state))
-
-    def test_upgrade_uses_one_original_generation_for_grant_and_execution(self):
-        from lib.harness.dispatch import execution_slots, legacy_index, private_storage, state_contract, task_delivery
-        from lib.harness.task_graph.model import TaskGraphError
-
-        index = ROOT / "pm" / "index.json"
-        ref = dict(host="codex", agent_id="writer")
-        claim = dict(previous_sha256="a" * 64)
-        target = dict(task_id="A", request_id="A", record="original")
-        identity = dict(legacy_index.index_scope(ROOT, "pm"), target=target, agent_ref=ref, claim=claim,
-                        role="xy-web", source={})
-        grant = dict(facts=dict(identity=identity, thread="id", revision=[1, None]),
-                     authorization="signed", accepted="ok")
-        original = index.with_name("original.json")
-        with mock.patch.object(task_delivery, "_file", return_value=original) as locate, \
-             mock.patch.object(private_storage, "read_private_bytes", return_value=b'{"schema_version":2}'), \
-             mock.patch.object(task_delivery, "_read_original", return_value=grant) as load, \
-             mock.patch.object(state_contract, "_check_packs"), \
-             mock.patch.object(execution_slots, "verify", return_value=None) as verify:
-            for detached in (None, (object(), 1)):
-                locate.reset_mock()
-                load.reset_mock()
-                verify.reset_mock()
-                state_contract._delivery(ROOT, index, target, ref, claim, "xy-web", {}, "bound", {}, detached=detached)
-                locate.assert_called_once_with(index, ref, historical_claim=claim["previous_sha256"])
-                load.assert_called_once_with(original, ref)
-                self.assertEqual(verify.call_args.args[-1], original.with_suffix(".issued"))
-                self.assertIs(verify.call_args.kwargs.get("detached"), detached and detached[0])
-            load.return_value = None
-            with self.assertRaisesRegex(TaskGraphError, "incomplete delivery"):
-                state_contract._delivery(ROOT, index, target, ref, claim, "xy-web", {}, "bound", {})
 
     def test_session_entry_does_not_load_historical_claims(self):
         # A fresh interpreter avoids imports performed by other test modules.

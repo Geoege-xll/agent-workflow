@@ -34,7 +34,7 @@ def make_source(root, names=TEST_NAMES, *, version=None, role_body="角色正文
     files = {VERSION_SOURCE: (version + "\n").encode("ascii"),
              "product/command_identity.json": json.dumps(preparation.IDENTITY).encode(),
              "roles/source.md": b"canonical role\n", "product/ROLES.yaml": b"roles: canonical\n",
-             "lib/python_runtime.sh": b"runtime\n", "plugins/codex_worker.py": b"entry\n",
+             "lib/python_runtime.sh": b"runtime\n", "plugins/source_pack.py": b"entry\n",
              "platforms/codex/WORKER_CONSTRAINTS.md": b"constraints\n", "plugins/codex/native-agent-context.md": b"context\n",
              ".codex-plugin/plugin.json": json.dumps({"name": "xy-workflow", "version": version}).encode()}
     if managed:
@@ -48,7 +48,7 @@ def make_source(root, names=TEST_NAMES, *, version=None, role_body="角色正文
         files["roles/" + name + ".md"] = b"canonical role\n"
         instructions = (files["plugins/codex/native-agent-context.md"].decode().replace("__XY_WORKFLOW_CODEX_ROLE__", name)
                         .replace("__XY_RUNTIME_SHA256__", hashlib.sha256(files["lib/python_runtime.sh"]).hexdigest())
-                        .replace("__XY_ENTRY_SHA256__", hashlib.sha256(files["plugins/codex_worker.py"]).hexdigest())
+                        .replace("__XY_ENTRY_SHA256__", hashlib.sha256(files["plugins/source_pack.py"]).hexdigest())
                         if managed else "资源绝对根是：__XY_WORKFLOW_PLUGIN_ROOT__\n" + role_body)
         document = {"name": name, "description": "角色 " + name, "developer_instructions": instructions}
         body = ("\n".join(key + " = " + json.dumps(value, ensure_ascii=False) for key, value in document.items()) + "\n").encode()

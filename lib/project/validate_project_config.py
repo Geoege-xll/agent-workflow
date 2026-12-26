@@ -35,7 +35,6 @@ from lib.project.project_discovery import (
 POSITIVE_ORCHESTRATION_KEYS = {
     "max_concurrent_subagents",
     "max_parallel_writers",
-    "max_writers_per_path",
     "max_depth",
 }
 MEMORY_KEYS = {
@@ -506,8 +505,6 @@ def validate_with_profile(
             errors.append(f"orchestration.{key} must be an integer >= 1")
             continue
         orchestration[key] = int(value)
-    if orchestration.get("max_writers_per_path", 1) != 1:
-        errors.append("orchestration.max_writers_per_path must remain 1")
     if orchestration.get("max_depth", 1) != 1:
         errors.append("orchestration.max_depth must remain 1 (nested delegation is disabled)")
     writers = orchestration.get("max_parallel_writers")

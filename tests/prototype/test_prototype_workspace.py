@@ -319,6 +319,26 @@ class PrototypeWorkspaceValidatorTest(unittest.TestCase):
     def test_validator_entrypoint_exists(self) -> None:
         self.assertTrue(VALIDATOR.is_file(), "missing future prototype validator entrypoint")
 
+    def test_isolated_writer_copy_does_not_issue_delivery_fingerprints(self):
+        from lib.documents.prototype_file_entry import prepared_page
+        with tempfile.TemporaryDirectory() as folder:
+            root = write_valid_project(Path(folder).resolve())
+            bind_requirement_documents(root)
+            root = root.rename(root.with_name("xy-" + "a" * 32))
+            page = root / PROTOTYPE_RELATIVE / "settings.html"
+            page.write_bytes(prepared_page(page.read_bytes()))
+            args = ["verify", ".", str(PROTOTYPE_RELATIVE), "--adapter", "project.yaml",
+                    "--standalone", "--json", "--page", page.name]
+            out = io.StringIO()
+            with (contextlib.chdir(root), mock.patch("plugins.source_pack.verify", return_value={"host": "codex"}),
+                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(0, validator_module.main([*args, "--writer-copy"]))
+                self.assertEqual({"writer_copy_only": True, "checked": [str(PROTOTYPE_RELATIVE / page.name)]},
+                                 json.loads(out.getvalue()))
+                self.assertNotEqual(0, validator_module.main(args))
+                (page.parent / ".xy-prototype-entry").mkdir()
+                self.assertNotEqual(0, validator_module.main([*args, "--writer-copy"]))
+
     def test_repository_concrete_pages_use_standalone_source_validation(self) -> None:
         """本仓库只有实际业务原稿走standalone，不把交付/评审工具壳当成第二份原稿。"""
         # standalone 的对象是明确登记的业务原稿。prototype-delivery/workspace 已获
@@ -739,6 +759,72 @@ class PrototypeWorkspaceValidatorTest(unittest.TestCase):
                         page.unlink()
                     page.write_bytes(body)
 
+    def test_citations_do_not_supply_a_second_review_source_or_resource(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = write_valid_project(Path(folder).resolve())
+            source, _ = bind_requirement_documents(project)
+            flow = project / "flow.md"
+            flow.write_text("# Flow\n")
+            source.write_text("[Flow](../../flow.md)\n# Main\n")
+            sibling = source.with_name("reference.md")
+            sibling.write_text("# Purpose\n")
+            page = self.page(project)
+            nav = '<a data-prototype-document="markdown" href="../../../flow.md" target="_blank" rel="noopener">Flow</a>'
+            note = '<a href="../../plans/reference.md#purpose">Purpose</a>'
+            text = page.read_text().replace('<a data-prototype-document="html"', nav + '<a data-prototype-document="html"')
+            text = text.replace("</details>", note + "</details>")
+
+            def capture(html):
+                page.write_text(html)
+                return validator_module.capture_selected_pages(project, PROTOTYPE_RELATIVE.as_posix(),
+                    pages=[page.name], adapter="project.yaml")
+
+            result = capture(text)
+            self.assertIn("docs/plans/settings.md", result["files"])
+            self.assertNotIn("flow.md", result["files"])
+            self.assertNotIn("docs/plans/reference.md", result["files"])
+            self.assertEqual(result["pages"], capture(text)["pages"])
+            for bad in (text.replace(nav, nav + nav), text.replace("settings.md\"", "other.md\""),
+                        text.replace(note, "").replace("</main>", note + "</main>"),
+                        text.replace("#purpose", "#missing"), text.replace("reference.md#purpose", "../../flow.md"),
+                        text.replace(note, '<img src="../../plans/reference.md">'),
+                        text.replace(note, '<a href="https://example.com/a.md">bad</a>'),
+                        text.replace(note, '<a href="../../../flow.md">bad</a>')):
+                with self.subTest(html=bad[-80:]), self.assertRaises(validator_module.ValidationError):
+                    capture(bad)
+            source.write_text("`[Flow](../../flow.md)`\n")
+            with self.assertRaises(validator_module.ValidationError):
+                capture(text)
+            source.write_text("[Flow](../../flow.md)\n")
+            sibling.unlink()
+            sibling.symlink_to(source)
+            with self.assertRaises(validator_module.ValidationError):
+                capture(text)
+
+    def test_dialog_controller_in_external_script_is_a_checked_dependency(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = write_valid_project(Path(folder).resolve())
+            page = self.page(project)
+            script = page.with_name("actions.js")
+            html = page.read_text()
+            before, controller = html.split("<script>")
+            code, after = controller.split("</script>")
+            page.write_text(before + '<script src="actions.js" defer></script>' + after)
+            def capture():
+                return validator_module.capture_selected_pages(project, PROTOTYPE_RELATIVE.as_posix(),
+                    pages=[page.name], adapter="project.yaml")["pages"]
+            for body in ("", "   "):
+                script.write_text(body)
+                with self.assertRaises(validator_module.ValidationError):
+                    capture()
+            script.write_text(code)
+            original = capture()
+            script.write_text(code + "\n// new revision")
+            self.assertNotEqual(original, capture())
+            script.unlink()
+            with self.assertRaises(validator_module.ValidationError):
+                capture()
+
     def test_requirement_navigation_only_allows_explicit_markdown_and_optional_historical_html(self) -> None:
         """普通链接、资源引用和伪装槽位不能继承 plans 导航的窄权限。"""
         with tempfile.TemporaryDirectory(prefix="prototype-requirement-navigation-") as temporary:
@@ -948,6 +1034,21 @@ class PrototypeWorkspaceValidatorTest(unittest.TestCase):
                     PAGE_HTML.count(f'data-contract-for="{control_id}"'),
                     "each interactive control needs exactly one contract mapping",
                 )
+
+    def test_dialog_handler_ends_at_its_own_brace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = write_valid_project(Path(folder).resolve())
+            page = self.page(project)
+            action = "settingsDialog.showModal();"
+            nested = 'if (flag) { log({value: "})"}); } /* } */ '
+            self.replace_once(page, action, nested + action)
+            def capture():
+                validator_module.capture_selected_pages(project, PROTOTYPE_RELATIVE.as_posix(),
+                    pages=[page.name], adapter="project.yaml")
+            capture()
+            self.replace_once(page, action, "}); unrelated(() => { " + action)
+            with self.assertRaisesRegex(validator_module.ValidationError, "no proven mapped open"):
+                capture()
 
     def test_dialog_pages_require_demonstrable_open_and_close_behavior(self) -> None:
         for case, behavior in (
@@ -1248,6 +1349,22 @@ class PrototypeWorkspaceValidatorTest(unittest.TestCase):
                 project = write_valid_project(Path(temporary))
                 mutation(project)
                 self.assert_rejected_without_mutation(project, case)
+
+    def test_css_image_data_is_part_of_the_stylesheet_fingerprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = write_valid_project(Path(folder).resolve())
+            style = self.prototype(project) / "prototype.css"
+            def capture(rule):
+                style.write_text(PROTOTYPE_CSS + rule)
+                return validator_module.capture_selected_pages(project, str(PROTOTYPE_RELATIVE),
+                    pages=["settings.html"], adapter="project.yaml")["pages"]
+            icon = "data:image/svg+xml,%3Csvg width='16'/%3E"
+            rule = 'body { background-image:url("' + icon + '"); }'
+            self.assertNotEqual(capture(rule), capture(rule.replace("16", "20")))
+            for invalid in ('@import url("' + icon + '");', rule.replace("image/svg+xml", "text/html"),
+                            rule.replace(icon, "https://example.invalid/icon.svg")):
+                with self.subTest(rule=invalid), self.assertRaises(validator_module.ValidationError):
+                    capture(invalid)
 
     def test_local_relative_css_url_is_allowed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prototype-local-css-url-") as temporary:

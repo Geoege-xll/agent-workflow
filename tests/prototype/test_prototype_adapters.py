@@ -103,9 +103,13 @@ class PrototypeAdapterTest(unittest.TestCase):
         skill = (PACK / "platforms/shared/skills/xy-prototype-verify/SKILL.md").read_text(encoding="utf-8")
         commands = [command for command in re.findall(r"```bash\n(.*?)```", skill, re.S)
                     if "validate_prototype_workspace.py" in command]
-        self.assertEqual(1, len(commands))
+        self.assertEqual(2, len(commands))
+        isolated, = [c for c in commands if "--writer-copy" in c]
+        self.assertIn("-I -B -X utf8 <physical-plugin-root>/lib/documents/validate_prototype_workspace.py .", isolated)
+        self.assertIn("--adapter <selected-project-adapter> --standalone --json --writer-copy --page", isolated)
         # 验证宿主、已选项目和具体页面参数在同一条受检命令上联通，防止退回裸 helper。
-        command = " ".join(commands[0].replace(chr(92) + "\n", " ").split())
+        normal, = [c for c in commands if "--writer-copy" not in c]
+        command = " ".join(normal.replace(chr(92) + "\n", " ").split())
         self.assertIn("plugins/source_pack.py helper --project <physical-project-root> "
                       "lib/documents/validate_prototype_workspace.py", command)
         self.assertIn("--adapter <selected-project-adapter>", command)

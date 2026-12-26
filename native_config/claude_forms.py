@@ -90,11 +90,18 @@ def _correct_model(ask, model):
 def _model_edits(ask, context, preference, row, models):
     capabilities = (context["dispatch_preferences"] if preference else context)["capabilities"]
     overrides = row["overrides"]
-    model_description = f"当前覆盖值：{_display(overrides.get('model'))}。"
     effective = row.get("effective", {})
     sources = row.get("sources", {})
-    if preference:
-        model_description += f"预计调用值：{effective.get('model') or '继承宿主'}，来源：{sources.get('model', '宿主')}。"
+
+    def description(field):
+        text = f"当前覆盖值：{_display(overrides.get(field))}。"
+        if preference:
+            value = effective.get(field)
+            predicted = "继承宿主" if value in (None, "inherit") else value
+            text += f"预计调用值：{predicted}，来源：{sources.get(field, '宿主')}。"
+        return text
+
+    model_description = description("model")
     catalog = {str(i): item["id"] for i, item in enumerate(models[:64])}
     keep_clear = [("keep", "保留当前覆盖值"), ("clear", "清除当前覆盖值")]
     if preference and capabilities["model_format"] == "alias":
@@ -110,7 +117,7 @@ def _model_edits(ask, context, preference, row, models):
         }
         required = ["model"]
     if capabilities.get("effort"):
-        effort_description = f"当前覆盖值：{_display(overrides.get('effort'))}。"
+        effort_description = description("effort")
         if capabilities["effort_capability_status"] == "model_dependent_unverified":
             effort_description += "实际模型和调用对档位的支持须由宿主确认。"
         properties["effort"] = _choice("推理档位", keep_clear + [(item, item) for item in capabilities["efforts"]],
@@ -191,9 +198,9 @@ def configure(service, host, project_for_call, *, legacy):
     if project_label is not None:
         scopes.append(("project", project_label))
     if project is not None:
-        scopes.append(("tasks", "当前项目 · 文件保护"))
+        scopes.append(("tasks", "当前项目 · 资源保护"))
     scopes.append(("versions", "本端版本管理"))
-    scope_prompt = "选择模型设置范围，或查看项目文件保护与本端版本。实际运行参数须以宿主观测为准。"
+    scope_prompt = "选择模型设置范围，或查看项目资源保护与本端版本。实际运行参数须以宿主观测为准。"
     if host == "codex":
         scope_prompt = ("当前 Codex 未提供嵌入式编辑器所需的 MCP Apps 能力。"
                         "你可以在此原生表单中预览变更并确认保存。\n" + scope_prompt)
@@ -305,6 +312,6 @@ def _tasks(ask, service, host, project, project_for_call):
         view = service.management("task_view", host, "project", project)
         choices = [("close", "关闭"), ("refresh", "刷新")]
         message = f"当前项目 · {project}\n{view['message']}"
-        answer = yield from ask(message, {"action": _choice("文件保护", choices, default="close")}, ("action",))
+        answer = yield from ask(message, {"action": _choice("资源保护", choices, default="close")}, ("action",))
         if not answer or answer["action"] == "close":
             return _viewed()

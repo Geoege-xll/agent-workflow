@@ -523,7 +523,7 @@ presentation.close();
         script = r"""
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const source=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-function run(file) {
+function run(file,legacy=0) {
  const documentEvents=new Map(),windowEvents=new Map(),messages=[],scrollCalls=[];
  class Node {
   constructor(tag='DIV'){this.tagName=tag;this.style={};this.dataset={};this.attrs={};this.children=[];this.classes=new Set();this.classList={add:v=>this.classes.add(v),toggle(){},remove(){}};this.textContent='Long content';this.innerText='Long content';this.id='';}
@@ -540,15 +540,22 @@ function run(file) {
  querySelector(selector){return {'[data-prototype-page-content]':root,'.prototype-frame':frame,'.prototype-stage':stage}[selector]??null;},
  querySelectorAll(selector){return ['[data-prototype-page-content]','[id]','[data-prototype-review-source]'].includes(selector)?[root]:[];},createElement:tag=>new Node(tag.toUpperCase()),addEventListener:(type,fn)=>documentEvents.set(type,fn)};
  const parent={postMessage:value=>messages.push(value)},window={parent,location:{protocol:file?'file:':'http:',pathname:'/docs/prototype/settings.html'},XYFilePageContext:{name:'settings.html',nonce:'b'.repeat(48)},addEventListener:(type,fn)=>windowEvents.set(type,fn)};
+ if(legacy)document.querySelectorAll=selector=>selector==='main'?Array(legacy).fill(root):[];
  const context={window,parent,document,location:window.location,URL,Element:Node,HTMLElement:Node,getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1',colorScheme:'light'}),ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},requestAnimationFrame:()=>1,setTimeout:()=>1,innerWidth:800,innerHeight:600};
  vm.runInNewContext(source.presentation,context);
  vm.runInNewContext(file?source.file:source.review,context);
+ if(legacy>1){assert.equal(windowEvents.has('message'),false);return;}
  assert.equal(html.classes.has('prototype-canvas-embedded'),false,'握手前不启用透明派生样式');
  windowEvents.get('message')({source:parent,origin:file?'null':'http://127.0.0.1:12345',data:file?{type:'xy-file:connect',page:'settings.html',nonce:'b'.repeat(48)}:{type:'prototype-review:connect',version:5,page:'docs/prototype/settings.html',token:'a'.repeat(48),mode:'browse'}});
  assert.equal(html.style.overscrollBehavior,'contain');assert.deepEqual(nested.style,{overflow:'auto',overscrollBehavior:'auto'},'不得修改业务nested scrollport');
  assert.equal(messages.find(value=>value.type.endsWith(':ready')).colorScheme,'light');
  assert.equal(html.classes.has('prototype-canvas-embedded'),true);assert.equal(stage.classes.has('prototype-canvas-stage'),true);
  assert.equal(frame.classes.has('prototype-canvas-stage'),false,'业务画板本身不应用透明背景');
+ if(file){
+   const fragment=nonce=>windowEvents.get('message')({source:parent,origin:'null',data:{type:'xy-file:fragment',page:'settings.html',nonce,hash:'#library'}});
+   fragment('wrong');assert.equal(window.location.hash,undefined);
+   fragment('b'.repeat(48));assert.equal(window.location.hash,'#library');
+ }
  assert.equal(messages.some(value=>value.type.endsWith(':size')),false,'responsive长内容不再向父层上报整页高度');
  if(!file) {
   const locate=()=>windowEvents.get('message')({source:parent,origin:'http://127.0.0.1:12345',data:{type:'prototype-review:review',version:5,page:'docs/prototype/settings.html',token:'a'.repeat(48),action:'locate',request:'root-location',target:{scope:'node',page:'docs/prototype/settings.html',locator:{type:'id',id:'design'}}}});
@@ -582,7 +589,7 @@ function run(file) {
  }
  windowEvents.get('blur')();before=gestures().length;documentEvents.get('pointerdown')(event());documentEvents.get('pointermove')(event({clientX:80}));assert.equal(gestures().length,before,'失焦后没有残留Space/pan');
 }
-run(true);run(false);
+run(true);run(false);run(true,1);run(true,2);
 """
         result = subprocess.run(["node", "-e", script], input=json.dumps({
             "presentation": (TEMPLATES / "canvas-presentation.js").read_text(encoding="utf-8"),
@@ -623,7 +630,7 @@ const context={window,parent:window,location:{protocol:'file:',href:original,ass
         script = r"""
 const vm=require('node:vm'),assert=require('node:assert/strict'),{webcrypto}=require('node:crypto');
 const source=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-async function run(file) {
+async function run(file,portable=false,local=false) {
  const elements=new Map(),events=new Map();let focused='',assigned='';
  function node(){return {children:[],style:{},attrs:{},dataset:{},hidden:false,listeners:new Map(),classList:{contains(){return false;}},addEventListener(type,fn){this.listeners.set(type,fn);},append(...items){for(const item of items){item.parentElement=this;this.children.push(item);}},replaceChildren(){this.children=[];},setAttribute(k,v){this.attrs[k]=v;},getAttribute(k){return this.attrs[k];},removeAttribute(k){delete this.attrs[k];},querySelectorAll(){return this.children;},focus(){focused=this.id;},showModal(){},close(){}};}
  const get=id=>{if(!elements.has(id)){const value=node();value.id=id;elements.set(id,value);}return elements.get(id);};
@@ -633,7 +640,7 @@ async function run(file) {
  const digest=await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(new URL('.',original).href));
  const directory_sha256=Buffer.from(digest).toString('hex'),context={review_id:'a'.repeat(64)};
  const boot={schema_version:5,context,pages};
- const window={addEventListener(){},XYFileDeliveryEntry:{state:{name:'settings.html',originalFileURL:original,catalog:{schema_version:1,directory_sha256,pages}}},
+ const window={addEventListener(type,fn){events.set('window:'+type,fn);},XYFileDeliveryEntry:{state:{name:'settings.html',originalFileURL:original,catalog:{schema_version:1,directory_sha256,pages}}},
  PrototypeCanvasPresentation:{create:()=>({select(){},read(){},close(){}})},
  PrototypeReviewCamera:{create:options=>({fit(){options.write({x:0,y:0,k:1});},zoom(){},close(){}})},
  PrototypeReviewState:{parseStartup:()=>boot,create:()=>({state:{page:pages[0].path,cameras:{}},setStorageMessage(){}})},
@@ -643,10 +650,40 @@ async function run(file) {
  querySelectorAll:selector=>selector==='script#prototype-review-data'?[{type:'application/json',textContent:'boot'}]:[get('prototype-preview')],
  querySelector:()=>({nextSibling:null}),addEventListener(type,fn){events.set(type,fn);}};
  get('review-workspace').insertBefore=()=>{};
+ let binding=null;
+ if(local){
+   const state=window.XYFileDeliveryEntry.state;
+   state.portable=state.catalog.portable=true;
+   state.mount='file:///fixture/prototype/xy-viewer/';
+   document.head={append(script){
+     assert.equal(script.src,'file:///fixture/prototype/.xy-prototype-entry/catalog.js');
+     state.catalog={schema_version:1,directory_sha256,pages:pages.map(p=>({...p,binding}))};
+     script.remove=()=>{};script.onload();
+   }};
+ }
+ if(portable){
+   const state=window.XYFileDeliveryEntry.state;
+   state.portable=state.catalog.portable=true;
+   state.catalog.directory_sha256='0'.repeat(64);
+   pages[0].binding={request_id:'local',review_id:'a'.repeat(64),instance:'b'.repeat(48),origin:'http://127.0.0.1:3210'};
+ }
  const location={protocol:file?'file:':'http:',href:original,pathname:'/delivery/settings.html',assign(value){assigned=value;}};
  const runtime={window,parent:window,document,location,crypto:webcrypto,URL,URLSearchParams,TextEncoder,history:{replaceState(){}},setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){}};
  const fake=window.PrototypeCanvasPresentation;vm.runInNewContext(source.presentation,runtime);window.PrototypeCanvasPresentation={...window.PrototypeCanvasPresentation,...fake};
+ if(file)vm.runInNewContext(source.host,runtime);
  await vm.runInNewContext(file?source.file:source.live,runtime);await new Promise(resolve=>setImmediate(resolve));
+ if(portable){assert.equal(get('open-review').hidden,true);assert.equal(get('open-review').attrs.href,undefined);}
+ if(local){
+   const link=get('open-review'),refresh=events.get('window:focus');
+   assert.equal(link.href,'#review-recovery');
+   link.listeners.get('click')({preventDefault(){}});
+   assert.match(get('recovery-request').value,/settings.html/);
+   binding={request_id:'first',review_id:'a'.repeat(64),instance:'b'.repeat(48),origin:'http://127.0.0.1:3210'};
+   await refresh();
+   assert.equal(link.href,binding.origin+'/_entry-review/'+binding.instance+'/'+binding.review_id+'/settings.html');
+   binding=null;await refresh();
+   assert.equal(link.href,'#review-recovery');
+ }
  const toggle=get('navigation-toggle'),nav=get('delivery-navigation');
  toggle.listeners.get('click')();assert.equal(nav.hidden,false);assert.equal(toggle.attrs['aria-expanded'],'true');
  const event={key:'Escape',preventDefault(){this.prevented=true;}};events.get('keydown')(event);
@@ -654,18 +691,80 @@ async function run(file) {
  toggle.listeners.get('click')();const groups=get('prototype-pages').children;assert.equal(groups.length,2);
  assert.equal(groups[0].children[0].textContent,'用户');assert.equal(groups[0].open,true);assert.equal(groups[1].open,false);
  const firstSubgroup=groups[0].children[1];assert.equal(firstSubgroup.children.length,3);assert.equal(firstSubgroup.children[1].attrs['aria-current'],'page');
+ if(file){
+   const preview=get('prototype-preview'),src=preview.src;
+   assert.match(src,/settings\.html#xy-file-nonce=/);
+   preview.setAttribute('aria-busy','false');
+   firstSubgroup.children[1].listeners.get('click')({button:0,preventDefault(){}});
+   assert.equal(nav.hidden,true);assert.equal(focused,'navigation-toggle');
+   assert.ok(preview.src===src,'重选当前页不得重置 iframe 握手');
+   assert.equal(preview.attrs['aria-busy'],'false');assert.equal(assigned,'');
+   const nonce=new URLSearchParams(new URL(src).hash.slice(1)).get('xy-file-nonce');
+   const intent=(target,credential=nonce)=>events.get('window:message')({source:preview.contentWindow,origin:'null',data:{type:'xy-file:navigate',page:'settings.html',nonce:credential,target}});
+   intent('orders.html','wrong');assert.equal(assigned,'');
+   for(const target of ['missing.html?x','../details.html','/details.html','//host/details.html','file:///details.html','details.html?xy-file-nonce=bad','details.html#%62ridge=fake','details.html?token=bad','details.html%3Fx']){
+     intent(target);assert.equal(assigned,'');
+   }
+   intent('settings.html?libraries=none#list');assert.equal(assigned,original+'?libraries=none#list');
+   intent('./details.html?libraries=none#list');assert.equal(assigned,'file:///fixture/prototype/details.html?libraries=none#list');
+   location.href=original+'?libraries=none#list';window.XYFileDeliveryEntry.state.originalFileURL=location.href;
+   await vm.runInNewContext(source.file,runtime);const childLocation=new URL(preview.src);
+   assert.equal(childLocation.search,'?libraries=none');
+   const childWindow={},scripts=[];
+   vm.runInNewContext(source.entry,{window:childWindow,parent:window,location:childLocation,URL,URLSearchParams,history:{replaceState(_,__,href){childLocation.href=href;}},
+     document:{currentScript:{src:'file:///fixture/prototype/.xy-prototype-entry/file-entry.js'},createElement:()=>({}),head:{append(script){scripts.push(script);}}}});
+   assert.equal(childLocation.href,location.href);assert.equal(scripts.length,2);assert.equal(childWindow.XYFilePageContext.name,'settings.html');
+   toggle.listeners.get('click')();
+ }
  const link=groups[1].children[1].children[1];assert.equal(link.dataset.page,'details.html');
  const click={button:0,preventDefault(){this.prevented=true;}};link.listeners.get('click')(click);
  assert.equal(click.prevented,true);assert.equal(nav.hidden,true);assert.equal(toggle.attrs['aria-expanded'],'false');assert.equal(focused,'navigation-toggle');
  if(file)assert.equal(assigned,'file:///fixture/prototype/details.html');else {assert.equal(link.attrs['aria-current'],'page');assert.equal(firstSubgroup.children[1].attrs['aria-current'],undefined);assert.equal(groups[1].open,true);}
 }
-(async()=>{await run(true);await run(false);})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{await run(true);await run(true,true);await run(true,false,true);await run(false);})().catch(error=>{console.error(error);process.exitCode=1;});
 """
         result = subprocess.run(["node", "-e", script], input=json.dumps({
             "file": (TEMPLATES / "file-delivery.js").read_text(encoding="utf-8"),
+            "entry": (TEMPLATES / "file-entry.js").read_text(),
+            "host": (TEMPLATES / "canvas-host.js").read_text(),
             "presentation": (TEMPLATES / "canvas-presentation.js").read_text(),
             "live": (TEMPLATES / "live-workspace.js").read_text(encoding="utf-8")}),
             text=True, capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_http_sibling_state_changes_use_the_registered_bridge_and_discard_late_messages(self) -> None:
+        scenario = r"""
+const assert=require('node:assert/strict'),vm=require('node:vm'),src=require('node:fs').readFileSync(0,'utf8');
+const nodes=new Map(),messages=[],origin='http://127.0.0.1:12345';
+const node=()=>({style:{},append(){},replaceChildren(){},setAttribute(){},addEventListener(type,fn){this[type]=fn;}});
+const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+const preview=get('prototype-preview');preview.contentWindow={postMessage:data=>messages.push(data)};
+const model={state:{cameras:{}},subscribe(){},setPage(path){this.state.page=path;},clearCatalog(){},setCatalog(){return true;}};
+const window={addEventListener(type,fn){this[type]=fn;},
+  PrototypeCanvasPresentation:{create:()=>({select(){},matchColorScheme(){}})},
+  PrototypeReviewCamera:{create:()=>({restore(){},fit(){}})}};
+vm.runInNewContext(src,{window,location:{origin},URL,URLSearchParams,document:{getElementById:get,createElement:node},setTimeout:()=>1,clearTimeout(){}});
+const pages=['settings','orders','other'].map((stem,i)=>{const name=stem+'.html',path=(i===2?'elsewhere/':'docs/')+name;
+  return {name,path,label:stem,url:'/content/cap/'+path+'#bridge='+String(i+1).repeat(48)};});
+const host=window.PrototypeCanvasHost.create({boot:{pages},model,announce(){}});
+let current;
+function emit(type,data={}) {window.message({source:preview.contentWindow,origin:'null',data:{...current,type:'prototype-review:'+type,...data}});}
+function connect(){preview.load();current=messages.at(-1);emit('ready');emit('catalog',{nodes:[]});}
+function intent(target,patch={}) {emit('intent',{intent:'navigate',target,...patch});}
+host.navigate(pages[0].path);connect();
+assert.equal(preview.src,origin+'/content/cap/docs/settings.html');assert.equal(current.token,'1'.repeat(48));
+for(const target of ['../orders.html','//outside/orders.html','orders.html?xy-file-page=other','missing.html','orders.html#bridge=bad','other.html']){
+  intent(target);assert.equal(model.state.page,pages[0].path);
+}
+intent('orders.html?libraries=none#list');assert.equal(preview.src,origin+'/content/cap/docs/orders.html?libraries=none#list');connect();
+assert.equal(current.token,'2'.repeat(48));const previous=current.navigationId;
+intent('?libraries=all#card');connect();assert.equal(preview.src,origin+'/content/cap/docs/orders.html?libraries=all#card');
+assert.notEqual(previous,current.navigationId);intent('settings.html',{navigationId:previous});assert.equal(model.state.page,pages[1].path);
+intent('orders.html?libraries=all#next');assert.equal(preview.src,origin+'/content/cap/docs/orders.html?libraries=all#next');
+intent('settings.html');connect();assert.equal(model.state.page,pages[0].path);
+"""
+        result = subprocess.run(["node", "-e", scenario], input=(TEMPLATES / "canvas-host.js").read_text(),
+                                text=True, capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_review_labels_keep_independent_numbers_and_payload(self) -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .model import TaskGraphError
@@ -61,3 +61,15 @@ def nonempty_string(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TaskGraphError(f"{label} must be a non-empty string")
     return value.strip()
+
+
+def _scope_path(root: Path, name: str) -> Path:
+    """列举目录前先逐段拒绝链接与 .git 元数据。"""
+    path = root
+    for part in Path(safe_relative_path(name, "verification scope")).parts:
+        if part.casefold() == ".git":
+            raise TaskGraphError("verification scope must not include Git metadata")
+        path /= part
+        if path.is_symlink():
+            raise TaskGraphError("verification scope must not use symlinks")
+    return path

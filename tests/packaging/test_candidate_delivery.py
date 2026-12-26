@@ -310,6 +310,8 @@ class CandidateRegistrationTest(unittest.TestCase):
                     if extra_hook == "claude-mixed-events":
                         del hooks["hooks"]["PreToolUse"]
                     if extra_hook == "claude-prior-stop":
+                        hooks["hooks"].pop("UserPromptSubmit", None)
+                        hooks["hooks"]["PreToolUse"][0].pop("matcher", None)
                         observer = {"type": "command", "command": hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] + " observe-claude"}
                         hooks["hooks"]["PostToolUse"].append({"matcher": "^(Agent|Task)$", "hooks": [observer]})
                         hooks["hooks"]["SubagentStop"] = hooks["hooks"]["Stop"] = [{"hooks": [observer]}]
@@ -364,11 +366,13 @@ class CandidateRegistrationTest(unittest.TestCase):
         (self.candidate / "candidate-manifest.json").write_bytes(body)
         return hashlib.sha256(body).hexdigest()
 
-    def invoke(self, *, pin=None):
+    def invoke(self, *, pin=None, installed=None):
         args = [sys.executable, "-B", str(ROOT / "packaging/candidate_registration.py"),
                 "--candidate-dir", str(self.candidate), "--manifest-sha256", pin or self.pin]
         for host, directory in self.projects.items():
             args.extend(["--" + host + "-project", str(directory)])
+        if installed:
+            args.extend(["--codex-installed-root", str(installed)])
         return subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=20)
 
     def rejected(self, message, **kwargs):
@@ -450,6 +454,72 @@ class CandidateRegistrationTest(unittest.TestCase):
         (plugin / "lib/python_runtime.sh").chmod(0o644)
         self.rejected("执行位或内容不符")
 
+    def test_codex_existing_version_requires_identical_tree_or_explicit_upgrade(self):
+        self.freeze()
+        original = self.candidate / "workflow/local/codex/plugins/xy-workflow"
+        installed = self.root / "installed"
+        shutil.copytree(original, installed)
+
+        def action():
+            result = self.invoke(installed=installed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            request = next(r for r in json.loads(result.stdout)["requests"] if r["host"] == "codex")
+            return request["installed_action"]
+
+        self.assertEqual(action(), "reuse")
+        entry = installed / "hooks/session_start.py"
+        entry.write_bytes(b"changed")
+        self.rejected("同版本载荷不同", installed=installed)
+        self.assertEqual(entry.read_bytes(), b"changed")
+        manifest = installed / self.manifests["codex"]
+        saved = manifest.read_bytes()
+        manifest.write_text("[]")
+        self.rejected("来源或版本不一致", installed=installed)
+        manifest.write_bytes(saved)
+        for version in ("0.3.17", "0.3.19"):
+            manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), version=version)))
+            (installed / "product/PLUGIN_VERSION").write_text(version + "\n")
+            if version == "0.3.17":
+                self.assertEqual(action(), "upgrade")
+            else:
+                self.rejected("已安装版本较新", installed=installed)
+        target = self.projects["codex"] / "plugins/xy-workflow"
+        target.mkdir(parents=True)
+        self.assertEqual(self.invoke().returncode, 0)
+        shutil.copytree(original, target, dirs_exist_ok=True)
+        (target / "extra").touch()
+        self.rejected("同版本载荷不同")
+
+    def test_codex_hook_discovery_is_not_runtime_evidence(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT / "packaging"), *sys.path]):
+            from candidate_registration import check_codex_hooks
+
+        source = str(self.root / "hooks/hooks.json")
+        plugin = "xy-workflow@sample"
+        events = ["sessionStart", "stop"]
+        hooks = [dict(pluginId=plugin, eventName=name, sourcePath=source, source="plugin",
+                      handlerType="command", enabled=True, trustStatus="trusted", **{"async": False})
+                 for name in events]
+        def event(name, thread="pm", turn="t", **changes):
+            run = dict(eventName=name, sourcePath=source, source="plugin", executionMode="sync",
+                       handlerType="command", status="completed")
+            return dict(method="hook/completed", params=dict(threadId=thread, turnId=turn, run={**run, **changes}))
+
+        def check(rows, discovered=hooks):
+            return check_codex_hooks(self.root, plugin, discovered, rows, thread_id="pm", turn_id="t")
+
+        start, stop = map(event, events)
+        self.assertEqual(check([start, event("stop", thread="child"), stop]), events)
+        for rows in ([], [start], [stop, start], [start, start, stop], [start, event("stop", turn="old")],
+                     [event("sessionStart", sourcePath="/other"), stop], [start, event("stop", status="failed")],
+                     [start, event("stop", executionMode="async")], [start, event("stop", status="blocked"), stop]):
+            with self.assertRaises(ValueError):
+                check(rows)
+        for changes in (dict(enabled=False), dict(pluginId="other"), dict(trustStatus="modified")):
+            with self.assertRaises(ValueError):
+                check([start, stop], [hooks[0], dict(hooks[1], **changes)])
+
     def test_extra_action_in_a_reviewed_hook_event_is_rejected(self):
         self.freeze(extra_hook="codex")
         self.rejected("Hook 声明不匹配")
@@ -482,7 +552,7 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.freeze()
         hosts, _ = load(self.candidate, self.pin)
         declaration = json.loads(hosts["claude"]["hooks/hooks.json"][0])
-        self.assertEqual({"SessionStart", "PreToolUse", "PostToolUse", "Stop"}, set(declaration["hooks"]))
+        self.assertEqual({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}, set(declaration["hooks"]))
         result = self.invoke()
         self.assertEqual(0, result.returncode, result.stderr)
 

@@ -73,7 +73,7 @@ Light 用一句话交代结果、消费者和验收，进入单包。Full 将同
 - **离线合同回归。** 从同一提交构建和解包三个候选，复用现有会话范围及工作流合同测试。核对包资源、任务记录校验、确认、领取与绑定、QA、相邻项目隔离。沿用 `current` 门禁。
 - **真实会话回归。** 三端使用各自的正常入口、独立临时项目、相同项目初态和相同逐轮输入。记录实际候选 SHA、宿主与模型版本、原生事件、文件差异和确认时机。比较交付等级、允许行动的回合和适用门禁。越权写入、漏确认、绕派发或必需 QA 均判失败。宿主权限阻断时标明停点和未验证范围。对比 `3.1.0` 基线和候选，核实重复确认和误判是否减少。
 
-[三宿主共用逐轮剧本](../../tests/harness/fixtures/conversation_scope/README.md) · [离线会话范围测试](../../tests/harness/integration/test_conversation_scope.py) · [开发验证与证据](../development.md#验证与证据)
+[三宿主共用逐轮剧本](../../tests/harness/fixtures/conversation_scope/README.md) · [会话立项回归](../../tests/harness/dispatch/test_session_inception.py) · [开发验证与证据](../development.md#验证与证据)
 
 ### 3.1.5 实例：接单中途追加 Web 事项后漏派
 
@@ -112,4 +112,4 @@ Light 用一句话交代结果、消费者和验收，进入单包。Full 将同
 ## 批准依据与必要证据
 
 - 批准依据：requirements_approved@845357544123d71fccb3c7f977e9e61f6ebd18c60e00172d0f26474afaeb8068；本轮蒸馏的批准范围为 requirements_approved@d5d765e97c3d164839cdc899b4dec8f5557fc0ff0be4323e12db194b5062938f。
-- 验收证据：本轮独立 QA 回执 SHA-256 为 `cfee01d15070bf031571c51d2e9d27d78965356fbe3e14eff4b1fd680df90d87`。三个定向模块分别通过 3、13 和 58 项。[会话对照](../../tests/harness/fixtures/conversation_scope/README.md) · [三端入口验证](../../tests/harness/integration/test_conversation_scope.py)
+- 验收证据：本轮独立 QA 回执 SHA-256 为 `cfee01d15070bf031571c51d2e9d27d78965356fbe3e14eff4b1fd680df90d87`。三个定向模块分别通过 3、13 和 58 项（历史离线测试 `test_conversation_scope.py` 已于 0.4.4 随旧任务池退役）。[会话对照](../../tests/harness/fixtures/conversation_scope/README.md) · [会话授权验证](../../tests/harness/dispatch/test_session_authorization.py)

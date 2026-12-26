@@ -84,5 +84,8 @@ class RuntimeHooksTest(unittest.TestCase):
                 self.assertNotIn("hookSpecificOutput", failure)
                 self.assertEqual({}, invoke("Stop", **stop))
                 if host == "claude":
-                    denied = invoke("PreToolUse", agent_type="xy-workflow:xy-backend", agent_id="unbound")
-                    self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                    delegated = invoke("PreToolUse", agent_type="xy-workflow:xy-backend", agent_id="unbound")
+                    self.assertEqual({}, delegated)
+                    delegated = invoke("PreToolUse", agent_type="xy-workflow:pm", tool_name="Bash",
+                                       tool_input={"command": "ssh -G fixture"})
+                    self.assertEqual({}, delegated)

@@ -28,6 +28,54 @@ class PrototypeFileEntryTest(unittest.TestCase):
     def prepare(self, pages=None):
         return entry.prepare_delivery(self.project, "project.yaml", pages or [self.page], data_dir=self.data)
 
+    def test_restore_portable_catalog_without_importing_dead_bindings(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            project = write_valid_project(home / "fixture").resolve()
+            bind_requirement_documents(project)
+            page = project / self.page
+            second = page.with_name("other.html")
+            second.write_bytes(page.read_bytes())
+            both = [self.page, str(second.relative_to(project))]
+            old = home / ".codex/plugins/data/xy-workflow-old/prototype-reviews"
+            new = home / ".claude/plugins/data/xy-workflow-local/prototype-reviews"
+            entry.prepare_delivery(project, "project.yaml", both, data_dir=old, group="业务/设置")
+            link = page.parent / entry.MOUNT
+            viewer = page.parent / entry.VIEWER
+            original = second.read_bytes()
+            shutil.rmtree(old)
+            with mock.patch.object(Path, "home", return_value=home):
+                def repair():
+                    entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=new)
+
+                script = viewer / "file-page.js"
+                before = script.read_bytes()
+                script.write_bytes(b"local edit")
+                with self.assertRaises(entry.PreparationError):
+                    repair()
+                self.assertEqual(script.read_bytes(), b"local edit")
+                script.write_bytes(before)
+                old_link = os.readlink(link)
+                original_cas = entry._cas
+                def fail_page(fd, name, *args, **kwargs):
+                    if name == page.name:
+                        raise ValueError("interrupted")
+                    return original_cas(fd, name, *args, **kwargs)
+                with mock.patch.object(entry, "_cas", side_effect=fail_page):
+                    with self.assertRaisesRegex(ValueError, "interrupted"):
+                        repair()
+                self.assertEqual(os.readlink(link), old_link)
+                repair()
+                self.assertFalse(old.exists())
+                self.assertEqual(link.resolve(), new / review.project_id(project) / "delivery")
+                link.unlink()
+                repair()
+                value = entry.require_prepared(project, "project.yaml", both, data_dir=new)
+                self.assertEqual([p["path"] for p in value["pages"]], both)
+                self.assertTrue(all(p["binding"] is None and len(p["groups"]) == 2 for p in value["pages"]))
+                self.assertEqual(original, second.read_bytes())
+
     def test_historical_mount_is_diagnosed_without_reading_or_rewriting_its_root(self):
         from lib.prototype.feedback import validate_feedback
         from lib.documents.prototype_live import capture_live, register_live
@@ -75,6 +123,36 @@ class PrototypeFileEntryTest(unittest.TestCase):
             self.assertEqual(old_link, os.readlink(mount))
             self.assertEqual(project_before, tree_snapshot(project))
             self.assertEqual(archive_before, tree_snapshot(legacy))
+
+    def test_official_counterpart_preserves_physical_mount_and_exact_review(self):
+        from lib.documents.prototype_live import capture_live, register_live
+
+        with tempfile.TemporaryDirectory(prefix="prototype-host-switch-") as directory:
+            home = Path(directory).resolve()
+            project = write_valid_project(home / "fixture").resolve()
+            bind_requirement_documents(project)
+            page = project / self.page
+            page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>"))
+            previous = home / ".claude/plugins/data/xy-workflow/prototype-reviews"
+            current = home / ".codex/plugins/data/xy-workflow/prototype-reviews"
+            entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=previous)
+            args = (project, "project.yaml", "docs/plans/settings.md", "cross-host", [self.page])
+            context, _, _, _ = capture_live(*args, data_dir=previous)
+            register_live(project, context, data_dir=previous)
+            link = page.parent / entry.MOUNT
+            old = (os.readlink(link), link.lstat().st_ino)
+            with (mock.patch.object(Path, "home", return_value=home),
+                  mock.patch.object(review, "default_data_dir", return_value=current)):
+                self.assertEqual(previous, entry.prepared_delivery(project, "project.yaml", [self.page])[1])
+                self.assertEqual(previous, review.request_data_dir(project, "cross-host",
+                                 review_id=context["review_id"], live=True))
+                workspace.capture_selected_pages(project, str(Path(self.page).parent),
+                                                pages=[Path(self.page).name], adapter="project.yaml")
+                entry.prepare_delivery(project, "project.yaml", [self.page])
+                self.assertFalse(current.exists())
+                with self.assertRaisesRegex(ValueError, "另一数据目录"):
+                    entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=current)
+            self.assertEqual(old, (os.readlink(link), link.lstat().st_ino))
 
     def test_exact_tag_ignores_comment_example_and_preserves_original_source_keys(self):
         body = ('<!doctype html><html><head><!--' + entry.ENTRY + '-->' + entry.ENTRY + '</head><body><main data-prototype-page-content><p>中文匿名节点</p></main></body></html>').encode()
@@ -250,6 +328,136 @@ class PrototypeFileEntryTest(unittest.TestCase):
             with self.assertRaises(ValueError): entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
         finally: linked.unlink(missing_ok=True)
 
+    def test_portable_delivery_has_no_live_bindings_and_preserves_business_home(self):
+        self.prepare()
+        home = self.prototype / "index.html"
+        before = home.read_bytes() if home.exists() else None
+        try:
+            home.unlink(missing_ok=True)
+            self.prepare()
+            self.assertFalse(home.exists())
+            home.write_bytes(b"business home")
+            self.prepare()
+            self.assertEqual(b"business home", home.read_bytes())
+            viewer = self.prototype / entry.VIEWER
+            self.assertFalse(viewer.is_symlink())
+            self.assertTrue(all(f.is_file() and not f.is_symlink() for f in viewer.iterdir()))
+            raw = (viewer / "catalog.js").read_bytes()
+            catalog = json.loads(raw[len(entry.CATALOG_PREFIX):-3])
+            self.assertTrue(catalog["portable"])
+            self.assertTrue(all(page["binding"] is None for page in catalog["pages"]))
+            for key in (b"review_id", b"request_id", b"instance", b"127.0.0.1", str(self.base).encode()):
+                self.assertNotIn(key, raw)
+            tool = viewer / "file-page.js"
+            original = tool.read_bytes()
+            tool.unlink()
+            with self.assertRaises(entry.PreparationError):
+                entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
+            self.prepare()
+            self.assertEqual(original, tool.read_bytes())
+            try:
+                tool.write_bytes(b"local edits")
+                with self.assertRaises(entry.PreparationError):
+                    self.prepare()
+                self.assertEqual(b"local edits", tool.read_bytes())
+            finally:
+                tool.write_bytes(original)
+        finally:
+            if before is not None:
+                home.write_bytes(before)
+            else:
+                home.unlink(missing_ok=True)
+
+    def test_mixed_catalog_only_shares_prepared_pages_and_rejects_viewer_swap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            project = write_valid_project(base / "project").resolve()
+            bind_requirement_documents(project)
+            page = project / self.page
+            page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>"))
+            other = page.with_name("details.html")
+            other.write_bytes(page.read_bytes())
+            paths = [self.page, other.relative_to(project).as_posix()]
+            data = base / "private"
+            viewer = page.parent / entry.VIEWER
+            entry.prepare_delivery(project, "project.yaml", paths, data_dir=data, legacy=True)
+            self.assertFalse(viewer.exists())
+            original = page.read_bytes()
+            self.assertIn(entry.LEGACY_ENTRY.encode(), original)
+            write_catalog = entry._write_catalog
+
+            def swap(fd, value):
+                viewer.rename(base / "moved")
+                viewer.mkdir()
+                write_catalog(fd, value)
+
+            with mock.patch.object(entry, "_write_catalog", side_effect=swap):
+                with self.assertRaises(ValueError):
+                    entry.prepare_delivery(project, "project.yaml", paths[:1], data_dir=data)
+            self.assertEqual(original, page.read_bytes())
+            self.assertTrue(viewer.is_dir())
+            viewer.rmdir()
+            entry.prepare_delivery(project, "project.yaml", paths[:1], data_dir=data)
+            self.assertEqual(original, other.read_bytes())
+            self.assertEqual(2, len(entry.require_prepared(project, "project.yaml", paths, data_dir=data)["pages"]))
+            def shared():
+                raw = (viewer / "catalog.js").read_bytes()
+                return [p["name"] for p in json.loads(raw[len(entry.CATALOG_PREFIX):-3])["pages"]]
+            self.assertEqual([page.name], shared())
+            other.write_bytes(entry.prepared_page(original))
+            with self.assertRaises(entry.PreparationError):
+                entry.require_prepared(project, "project.yaml", paths, data_dir=data)
+            other.write_bytes(original)
+            entry.prepare_delivery(project, "project.yaml", paths[1:], data_dir=data)
+            self.assertEqual([page.name, other.name], shared())
+            viewer.rename(base / "lost")
+            new = page.with_name("new.html")
+            new.write_bytes(entry.strip_entry(original))
+            entry.prepare_delivery(project, "project.yaml", [new.relative_to(project).as_posix()], data_dir=data)
+            self.assertEqual([page.name, other.name, new.name], shared())
+            entry.require_prepared(project, "project.yaml", paths, data_dir=data)
+
+    def test_dangling_legacy_mount_repairs_only_the_selected_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            project = write_valid_project(base).resolve()
+            bind_requirement_documents(project)
+            page = project / self.page
+            original = page.read_bytes()
+            page.write_bytes(entry.prepared_page(original, legacy=True))
+            mount = page.parent / entry.MOUNT
+            data = base / "private"
+            target = data / review.project_id(project) / "delivery"
+            mount.symlink_to(target)
+            before = tree_snapshot(project)
+            for options in (dict(data_dir=base / "foreign"), dict(data_dir=data, legacy=True)):
+                with self.subTest(options=options), self.assertRaises(entry.PreparationError):
+                    entry.prepare_delivery(project, "project.yaml", [self.page], **options)
+                self.assertEqual(before, tree_snapshot(project))
+            with mock.patch.object(entry, "_write_catalog", side_effect=ValueError("interrupted")):
+                with self.assertRaisesRegex(ValueError, "interrupted"):
+                    entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=data)
+            self.assertEqual(entry.prepared_page(original, legacy=True), page.read_bytes())
+            self.assertFalse((page.parent / entry.VIEWER).exists())
+            entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=data)
+            self.assertEqual(target, mount.readlink())
+            self.assertEqual(entry.prepared_page(original), page.read_bytes())
+            entry.require_prepared(project, "project.yaml", [self.page], data_dir=data)
+
+    def test_legacy_entry_upgrade_preserves_exact_business_bytes(self):
+        self.prepare()
+        path = self.project / self.page
+        original = path.read_bytes()
+        legacy = original.replace(entry.ENTRY.encode(), entry.LEGACY_ENTRY.encode(), 1)
+        self.assertEqual(entry.strip_entry(original), entry.strip_entry(legacy))
+        self.assertEqual(original, entry.prepared_page(legacy))
+        path.write_bytes(legacy)
+        try:
+            self.prepare()
+            self.assertEqual(original, path.read_bytes())
+        finally:
+            path.write_bytes(original)
+
     def test_cas_conflict_does_not_overwrite_user_bytes(self):
         fd = workspace._open_root(self.prototype, "条件写入负控")
         try:
@@ -280,6 +488,13 @@ class PrototypeFileEntryTest(unittest.TestCase):
             entry.publish_binding(self.project, "project.yaml", [page], context, {"instance": digit * 48, "port": 43210}, data_dir=self.data)
         merged = entry.require_prepared(self.project, "project.yaml", [self.page, details], data_dir=self.data)
         self.assertEqual({self.page: "page-a", details: "page-b"}, {page["path"]: page["binding"]["request_id"] for page in merged["pages"]})
+        entry.withdraw_binding(self.project, dict(context=context, instance="f" * 48), self.data)
+        self.assertEqual(merged, entry.require_prepared(self.project, "project.yaml", [details], data_dir=self.data))
+        entry.withdraw_binding(self.project, dict(context=context, instance="b" * 48), self.data)
+        result = entry.require_prepared(self.project, "project.yaml", [details], data_dir=self.data)
+        bindings = {page["path"]: page["binding"] for page in result["pages"]}
+        self.assertIsNone(bindings[details])
+        self.assertEqual(bindings[self.page]["request_id"], "page-a")
 
     def test_multifile_failure_restores_unchanged_output_and_preserves_user_edit(self):
         details = str(Path(self.page).with_name("details.html"))
@@ -350,7 +565,12 @@ class PrototypeFileEntryTest(unittest.TestCase):
                 registered = next(page for page in value["pages"] if page["path"] == self.page)
                 page = {**registered, "label": "长" * 1024, "viewport": {"width": size, "height": size}}
                 path.write_bytes(entry.CATALOG_PREFIX + review.json_bytes({**value, "pages": [page]}) + b");\n")
-                if accepted: entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
+                if accepted:
+                    # Valid catalog fields still require an identical portable projection.
+                    valid = entry._catalog_bytes({**value, "pages": [page]})
+                    self.assertEqual(valid, path.read_bytes())
+                    with self.assertRaisesRegex(entry.PreparationError, "catalog.js"):
+                        entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
                 else:
                     with self.assertRaises(entry.PreparationError): entry.require_prepared(self.project, "project.yaml", [self.page], data_dir=self.data)
         finally: path.write_bytes(raw)
@@ -380,6 +600,8 @@ class PrototypeFileEntryTest(unittest.TestCase):
         self.prepare()
         catalog_path = self.prototype / entry.MOUNT / "catalog.js"
         original_catalog = catalog_path.read_bytes()
+        portable_path = self.prototype / entry.VIEWER / "catalog.js"
+        original_portable = portable_path.read_bytes()
         source = entry.strip_entry((self.project / self.page).read_bytes())
         generated = []
         try:
@@ -406,6 +628,7 @@ class PrototypeFileEntryTest(unittest.TestCase):
             self.assertEqual(current, catalog_path.read_bytes())
         finally:
             catalog_path.write_bytes(original_catalog)
+            portable_path.write_bytes(original_portable)
             for path in generated:
                 if entry.strip_entry(path.read_bytes()) == source: path.unlink()
 

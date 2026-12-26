@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import copy
-import importlib
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,11 +16,7 @@ from lib.project.validate_project_config import validate_docs
 from lib.documents.validate_project_docs import validate as validate_documents
 from lib.documents.plan_documents import SECTIONS, parse_plan, validate_selected_plans
 from lib.documents.validate_prototype_workspace import ValidationError, validate_workspace
-from tests.documents import test_design_standards_lifecycle as design_cases
 from tests.prototype import test_prototype_workspace as prototype_cases
-from tests.harness.qa import test_qa_handoff as qa_cases
-# 保护路径反例必须先具备当前schema 2身份，才能验证真实设计边界，避免被旧格式拒绝掩盖。
-from tests.harness.task_graph.test_scheduler_boundaries import v2_graph
 
 
 PACK = Path(__file__).resolve().parents[2]
@@ -500,14 +494,6 @@ class PlanAndShallowDocsTest(unittest.TestCase):
         self.assertTrue(any("重复索引同一计划" in error for error in validate_documents(self.config, self.root)))
         self.assertEqual(before, {path: path.read_bytes() for path in before})
 
-
-    @staticmethod
-    def document_applier():
-        # 通过真实脚本采用的 lib 搜索路径加载事务，避免复制发布器或用替身绕过磁盘行为。
-        with patch.object(sys, "path", [str(PACK), *sys.path]):
-            return importlib.import_module("lib.hosts.apply_antigravity_setup")
-
-
     def test_leaf_domain_cannot_be_relabelled(self) -> None:
         leaf = self.standards / "DESIGN_FOUNDATIONS.md"
         leaf.write_text(leaf.read_text().replace("Domain: design", "Domain: engineering"))
@@ -564,42 +550,6 @@ class PlanAndShallowDocsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual("design", standard_domain(path, "docs/standards"))
                 self.assertFalse(canonical_standard_path(path, "docs/standards"))
-
-    def test_production_writer_cannot_edit_design_through_case_alias(self) -> None:
-        helper = design_cases.DesignStandardsLifecycleTest()
-        for path in ("docs/standards/design_foundations.md", "docs/STANDARDS/DESIGN_FOUNDATIONS.md"):
-            with self.subTest(path=path):
-                payload = v2_graph(helper.fixture(production=True))
-                payload["tasks"][1]["owned_paths"] = [path]
-                for document in payload["tasks"][1]["controlled_document_access"]["documents"]:
-                    document["applies_to"] = [path]
-                self.assertNotEqual(0, helper.invoke(payload).returncode)
-
-    def test_ui_agent_cannot_write_engineering_leaf_in_flat_root(self) -> None:
-        helper = design_cases.DesignStandardsLifecycleTest()
-        payload = v2_graph(helper.fixture())
-        payload["tasks"][0]["owned_paths"] = ["docs/standards/GENERAL.md"]
-        self.assertIn("standards_only owns only exact", helper.invoke(payload).stderr)
-
-    def test_all_selected_standards_must_be_registered_even_outside_required_domain(self) -> None:
-        helper = design_cases.DesignStandardsLifecycleTest()
-        for path in ("docs/standards/engineering/HIDDEN.md", "docs/standards/HIDDEN.md", "docs/standards/design/OLD.md"):
-            with self.subTest(path=path):
-                payload = v2_graph(helper.fixture())
-                documents = payload["tasks"][0]["controlled_document_access"]["documents"]
-                document = copy.deepcopy(documents[1])
-                document.update(path=path, rule_ids=["rogue-rule"])
-                documents.append(document)
-                self.assertIn("absent from contract", helper.invoke(payload).stderr)
-
-    def test_qa_rejects_domain_spoofing_and_case_alias(self) -> None:
-        helper = qa_cases.QAHandoffValidationTest()
-        helper.setUp()
-        for path in ("docs/standards/DESIGN_FOUNDATIONS.md", "docs/standards/design_foundations.md", "docs/standards/engineering/GENERAL.md"):
-            with self.subTest(path=path):
-                payload = copy.deepcopy(helper.payload)
-                payload["standards_policy_coverage"]["rule_checks"][0]["source_path"] = path
-                self.assertNotEqual(0, helper.invoke(payload).returncode)
 
     def test_prototype_assets_cannot_hide_an_unreviewed_page_or_plan(self) -> None:
         for relative in ("ignored.HTML", "ignored.htm", "assets/ignored.HTML", "assets/task.MD"):

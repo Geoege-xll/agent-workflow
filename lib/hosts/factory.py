@@ -69,6 +69,13 @@ def packaged_host(root: Path = ROOT, *, provenance: dict | None = None,
     return host
 
 
+def packaged_payload(root: Path, host: str) -> dict:
+    """Verify host identity once for a batch. Consumers must hash the actual bytes they use."""
+    meta = _object(read_file(root / "sources.json"), "sources.json")
+    packaged_host(root, provenance=meta, expected=host)
+    return meta["payload_sha256"]
+
+
 def dispatch_policy(pm_id: str | None = None, *, reference_host: str | None = None) -> DispatchPolicy:
     host = packaged_host()
     # 源码的旧测试和本地入口一直用 PM/候选身份演练 AGY。实体包只接受自己的装配，

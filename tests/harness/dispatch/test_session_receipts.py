@@ -14,6 +14,30 @@ from tests.harness.dispatch.session_fixtures import user_turn
 
 
 class SessionReceiptTest(unittest.TestCase):
+    def test_isolated_claude_logs_require_matching_private_host_root(self):
+        config = self.home / "isolated"
+        data = config / "plugins/data/xy-workflow-inline"
+        data.mkdir(parents=True)
+        projects = config / "projects"
+        parent = projects / "test"
+        parent.mkdir(parents=True)
+        log = parent / (self.owner + ".jsonl")
+        log.write_text("{}\n")
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(config), CLAUDE_PLUGIN_DATA=str(data)):
+            self.assertEqual(log, sn.host_events._prepared_parent("claude", self.owner))
+            self.assertEqual({"CLAUDE_PLUGIN_DATA": str(data)}, sn.design_resource_env("claude"))
+            with patch.dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.home)):
+                with self.assertRaises(TaskGraphError):
+                    sn.host_events._prepared_parent("claude", self.owner)
+            projects.chmod(0o777)
+            with self.assertRaises(TaskGraphError):
+                sn.host_events._prepared_parent("claude", self.owner)
+            projects.chmod(0o700)
+            real = projects.rename(config / "moved")
+            projects.symlink_to(real, target_is_directory=True)
+            with self.assertRaises(TaskGraphError):
+                sn.host_events._prepared_parent("claude", self.owner)
+
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.home / ".codex"),
@@ -65,19 +89,12 @@ class SessionReceiptTest(unittest.TestCase):
     def reuse(self):
         self.binding.update(reuse=True, marker="second", initial_marker="first", previous_marker="first")
 
-    def test_codex_parent_turn_uses_requested_workspace_and_confined_policy(self):
-        for writable in (False, True):
-            turn = sn.codex_turn("codex:" + self.owner, self.root, "literal", writable=writable)
-            self.assertEqual(self.owner, turn["threadId"])
-            self.assertEqual(str(self.root), turn["cwd"])
-            self.assertEqual([str(self.root)], turn["runtimeWorkspaceRoots"])
-            self.assertEqual([dict(type="text", text="literal")], turn["input"])
-            self.assertFalse(turn["sandboxPolicy"]["networkAccess"])
-            self.assertEqual("workspaceWrite" if writable else "readOnly", turn["sandboxPolicy"]["type"])
-            if writable:
-                self.assertEqual([], turn["sandboxPolicy"]["writableRoots"])
-                self.assertTrue(turn["sandboxPolicy"]["excludeSlashTmp"])
-                self.assertTrue(turn["sandboxPolicy"]["excludeTmpdirEnvVar"])
+    def test_codex_parent_turn_uses_requested_workspace_and_host_policy(self):
+        turn = sn.codex_turn("codex:" + self.owner, self.root, "literal")
+        self.assertEqual(self.owner, turn["threadId"])
+        self.assertEqual(str(self.root), turn["cwd"])
+        self.assertEqual(set(turn), {"threadId", "cwd", "input"})
+        self.assertEqual([dict(type="text", text="literal")], turn["input"])
 
     def test_parallel_message_checks_idle_receipts_and_activation_before_dispatch(self):
         self.profile_for("codex", "injected")
@@ -90,8 +107,8 @@ class SessionReceiptTest(unittest.TestCase):
             probe = sn.parallel_message(self.root, "codex:" + self.owner, task, "probe")
             self.assertEqual(self.agent, probe["target"])
             self.assertIn("BOUND " + marker, probe["message"])
-            with self.assertRaises(TaskGraphError):
-                sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
+            with patch.object(sn, "read_file", return_value=session_roles.activation(self.profile, marker).encode()):
+                direct = sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
             logs.return_value = (["READY " + marker, "BOUND " + marker], [], None)
             with patch.object(sn, "read_file", return_value=b"changed"):
                 with self.assertRaisesRegex(TaskGraphError, "activation changed"):
@@ -100,6 +117,7 @@ class SessionReceiptTest(unittest.TestCase):
                   patch.object(session_roles, "_verified_material", wraps=session_roles._verified_material) as verify):
                 message = sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")["message"]
             verify.assert_called_once_with(self.profile)
+            self.assertEqual(direct["message"], message)
             self.assertIn("DELIVERED " + marker, message)
             self.assertIn("Batch independent authorized reads", message)
             self.assertIn("Never combine verification calls", message)
@@ -107,26 +125,43 @@ class SessionReceiptTest(unittest.TestCase):
             self.assertEqual(json.loads(scope), task["approval"]["scope"])
             for skill in self.profile["skills"]:
                 self.assertIn(skill + "/SKILL.md", message)
+            self.binding["review_standards"] = {"/project/approved.html": "a" * 64}
+            original = session_roles.bound_activation_bundle(self.binding)[0]
+            with patch.object(sn, "read_file", return_value=original.encode()):
+                sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
             logs.return_value = (["READY " + marker, "BOUND " + marker, "BOUND " + marker], [], None)
             with self.assertRaises(TaskGraphError):
                 sn.parallel_message(self.root, "codex:" + self.owner, task, "dispatch")
 
-    def test_codex_resume_sandbox_policy_is_confined(self):
-        policy = dict(type="workspace-write", exclude_tmpdir_env_var=True,
-                      exclude_slash_tmp=True, writable_roots=[])
-        context = dict(cwd=self.binding["workspace"], sandbox_policy=policy)
-        sn._check_resume_context(context, self.binding)
-        for bad in ({**context, "cwd": str(self.root)},
-                    {**context, "sandbox_policy": {**policy, "writable_roots": ["/tmp"]}},
-                    *[{**context, "sandbox_policy": {**policy, field: False}}
-                      for field in ("exclude_tmpdir_env_var", "exclude_slash_tmp")]):
-            with self.subTest(context=bad), self.assertRaises(TaskGraphError):
-                sn._check_resume_context(bad, self.binding)
-        self.binding["kind"] = "reviewer"
+    def test_parallel_preflight_rejects_pending_or_repeated_followup(self):
+        self.codex()
+        def check():
+            return sn._codex(self.root, self.owner, self.agent, self.thread, self.binding, preflight=True)
+        self.assertEqual(["READY first"], check()[0])
+        args = dict(target=self.agent, message="Use no tools. Do no work. Reply exactly BOUND first")
+        call = dict(type="response_item", payload=dict(type="function_call", namespace="collaboration",
+                    name="followup_task", call_id="probe", arguments=json.dumps(args)))
+        self.append(self.parent, call)
         with self.assertRaises(TaskGraphError):
-            sn._check_resume_context(context, self.binding)
-        sn._check_resume_context(dict(cwd=self.binding["workspace"],
-                                     sandbox_policy={"type": "read-only"}), self.binding)
+            check()
+        self.append(self.parent, dict(type="event_msg", payload=dict(type="item_completed", thread_id=self.owner,
+                    item=dict(type="SubAgentActivity", kind="interacted", id="probe", agent_path=self.agent,
+                              agent_thread_id=self.thread))))
+        with self.assertRaises(TaskGraphError):
+            check()
+        self.turn("BOUND first")
+        self.assertEqual(["READY first", "BOUND first"], check()[0])
+        self.append(self.parent, call)
+        with self.assertRaises(TaskGraphError):
+            check()
+
+    def test_codex_resume_keeps_cwd_and_inherits_host_policy(self):
+        for kind in ("writer", "reviewer"):
+            self.binding["kind"] = kind
+            for policy in (None, {"type": "workspace-write", "writable_roots": ["/tmp"]}, {"type": "read-only"}):
+                sn._check_resume_context(dict(cwd=self.binding["workspace"], sandbox_policy=policy), self.binding)
+            with self.assertRaises(TaskGraphError):
+                sn._check_resume_context(dict(cwd=str(self.root)), self.binding)
 
     def test_codex_resume_activation_file_requires_complete_first_read(self):
         events = self.codex_evidence("injected")
@@ -145,6 +180,26 @@ class SessionReceiptTest(unittest.TestCase):
             with self.subTest(first=first), self.assertRaises(TaskGraphError):
                 sn._runtime("codex", self.binding, stream[:2] + first + stream[4:], True)
 
+    def test_browser_review_preserves_isolated_workspace_without_imposing_policy(self):
+        binding = dict(self.binding, kind="reviewer", browser_scratch="/private/browser-scratch",
+                       workspace="/private/reviewer-copy")
+        sn._check_resume_context(dict(cwd=binding["workspace"]), binding)
+        with self.assertRaises(TaskGraphError):
+            sn._check_resume_context(dict(cwd="/private/original"), binding)
+
+    def ready_reused_codex(self):
+        self.reuse()
+        self.invoke("followup_task", "interacted", "second", target=self.agent)
+        self.turn("READY second")
+
+    def test_legacy_reviewer_binding_inherits_current_host_permissions(self):
+        binding = dict(self.binding, kind="reviewer", shared_workspace=True,
+                       host_permissions=True, review_no_escalation=True)
+        turn = sn.shared_turn("codex:pm", binding, "review")
+        self.assertEqual({"threadId", "cwd", "input"}, set(turn["app_server_turn"]))
+        self.assertEqual(["--cd", binding["workspace"], "resume", "pm"], turn["cli_arguments"])
+        sn._check_resume_context(dict(cwd=binding["workspace"], approval_policy="on-request"), binding)
+
     def test_codex_explicit_options_and_reuse(self):
         self.codex()
         sn.observe(self.root, self.pm, self.binding)
@@ -153,9 +208,7 @@ class SessionReceiptTest(unittest.TestCase):
                 sn.observe(self.root, self.pm, dict(self.binding, profile={**self.profile, key: "changed"}))
         self.turn("DELIVERED first")
         sn.observe(self.root, self.pm, self.binding, "DELIVERED")
-        self.reuse()
-        self.invoke("followup_task", "interacted", "second", target=self.agent)
-        self.turn("READY second")
+        self.ready_reused_codex()
         sn.observe(self.root, self.pm, self.binding)
         with self.assertRaises(TaskGraphError):
             sn.observe(self.root, self.pm, dict(self.binding, kind="reviewer"))
@@ -205,6 +258,37 @@ class SessionReceiptTest(unittest.TestCase):
             self.append(self.child, event("assistant", dict(type="text", text=text), True))
 
         return launch, child, event
+
+    def test_claude_report_needs_one_successful_same_agent_delivery(self):
+        launch, child, event = self.claude()
+        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
+               subagent_type=self.profile["selector"], model="test-model", effort="high")
+
+        def handback(text, cid):
+            call = event("assistant", dict(type="tool_use", id=cid, name="SubagentHandback",
+                                           input=dict(message=text)), True)
+            call["message"]["stop_reason"] = "tool_use"
+            result = event("user", dict(type="tool_result", tool_use_id=cid, content="ack"), True)
+            result.update(sourceToolAssistantUUID=call["uuid"], toolUseResult=dict(success=True))
+            return call, result
+
+        call, ack = handback("READY first", "toolu_ready")
+        for rows in ([call], [call, dict(ack, agentId="another")],
+                     [call, dict(ack, sourceToolAssistantUUID="another")],
+                     [call, dict(ack, toolUseResult=None)], [call, dict(ack, toolUseResult=dict(success=False))],
+                     [call, dict(ack, message=dict(ack["message"], content=[dict(
+                         ack["message"]["content"][0], is_error=True)]))],
+                     [call, ack, call, ack], handback("READY first with extra text", "toolu_extra"),
+                     [event("assistant", dict(type="tool_use", name="Read"), True), call, ack]):
+            self.child.write_bytes(b"")
+            self.append(self.child, *rows)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding)
+        self.child.write_bytes(b"")
+        self.append(self.child, call, ack)
+        sn.observe(self.root, self.pm, self.binding)
+        self.append(self.child, *handback("STOPPED first", "toolu_stop"))
+        sn.observe(self.root, self.pm, self.binding, "STOPPED")
 
     def test_claude_role_options_and_followup(self):
         launch, child, _ = self.claude()
@@ -276,7 +360,7 @@ class SessionReceiptTest(unittest.TestCase):
         events = self.codex_evidence("injected")
         baseline = self.child.read_bytes()
         consultation = dict(facts=["src/app.py returns active"], options=["keep"], tradeoffs=["legacy behavior"])
-        terminal = "CONSULTATION " + json.dumps(consultation) + "\nCONSULTED first"
+        terminal = "CONSULTATION " + json.dumps(consultation, indent=2) + "\nCONSULTED first"
         read = self.command("cat -- src/app.py", path.read_text())
         nested = self.command("cat -- src/app.py", path.read_text())
         nested[0]["payload"].update(namespace="collaboration", name="spawn_agent")
@@ -287,7 +371,7 @@ class SessionReceiptTest(unittest.TestCase):
             self.turn(terminal, *events, *extra)
             with self.assertRaises(TaskGraphError):
                 sn.observe(self.root, self.pm, self.binding, "CONSULTED")
-        for broken in ("CONSULTED first", terminal.replace('["keep"]', '[]'), "PASS first"):
+        for broken in ("CONSULTED first", terminal.replace('"keep"', '""'), "PASS first"):
             self.child.write_bytes(baseline)
             self.turn(broken, *events, *read)
             with self.assertRaises(TaskGraphError):
@@ -303,6 +387,136 @@ class SessionReceiptTest(unittest.TestCase):
         self.turn(terminal, *events[:1])
         with self.assertRaises(TaskGraphError):
             sn.observe(self.root, self.pm, self.binding, "CONSULTED")
+
+    def test_consultation_references_follow_selected_skill_and_never_replace_project_facts(self):
+        workspace = Path(self.binding["workspace"])
+        workspace.mkdir()
+        source = workspace / "page"
+        source.write_text("page content")
+        skills = session_roles.PACKAGE / "platforms/shared/skills"
+        reference = skills / "xy-ui-design/references/foundations-rules.md"
+        policy = skills / "xy-workflow/references/skill-selection.md"
+        other = skills / "xy-code-standards/references/rules.md"
+        copy = self.home / "other/xy-ui-design/references" / reference.name
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(reference.read_bytes())
+        spec = dict(role="xy-uiux", paths=[], inputs=["page"], solution_consultation=True)
+        for host in ("codex", "claude"):
+            profile = session_roles.resolve(self.root, host + ":" + self.owner, spec, "consultant", "injected")
+            profile.update(model=None, effort=None)
+            binding = dict(self.binding, kind="consultant", profile=profile)
+            activation = session_roles.activation(profile, "first")
+            paths = session_roles.instructions(profile)["skill_files"]
+
+            def read(path):
+                if host == "codex":
+                    return self.command("cat -- " + shlex.quote(str(path)), Path(path).read_text())
+                cid = str(uuid4())
+                call = dict(type="tool_use", id=cid, name="Read", input=dict(file_path=str(path)))
+                result = dict(type="tool_result", tool_use_id=cid, content=Path(path).read_text())
+                return [dict(type="assistant", message=dict(role="assistant", content=[call])),
+                        dict(type="user", message=dict(role="user", content=[result]))]
+
+            start = (dict(type="event_msg", payload=dict(type="user_message", message=activation))
+                     if host == "codex" else dict(type="user", message=dict(role="user", content=activation)))
+            activated = [start] + [row for path in paths for row in read(path)]
+            for guide in (reference, policy):
+                self.assertTrue(sn.consultation_read(profile, workspace, "Read", dict(file_path=str(guide))))
+                self.assertTrue(sn._shared_read(binding, str(guide), paths))
+            nested = dict(profile, consultation_inputs=["product/WORKFLOW.md"])
+            self.assertEqual((session_roles.PACKAGE / "product/WORKFLOW.md", True),
+                             sn._consultation_input(nested, session_roles.PACKAGE, "product/WORKFLOW.md"))
+            with self.assertRaisesRegex(TaskGraphError, "missing consultation evidence"):
+                sn._runtime(host, binding, activated + read(reference) + read(policy), True)
+            verified = sn._runtime(host, binding, activated + read(reference) + read(policy) + read(source), True)
+            self.assertEqual(["page"], verified["consultation_reads"])
+            for bad in (copy, other, reference.parent / ".." / "references" / reference.name):
+                self.assertFalse(sn.consultation_read(profile, workspace, "Read", dict(file_path=str(bad))))
+                self.assertFalse(sn._shared_read(binding, str(bad), paths))
+                with self.assertRaisesRegex(TaskGraphError, "outside consultation scope"):
+                    sn._runtime(host, binding, activated + read(bad) + read(source), True)
+
+    def test_selected_design_requires_original_and_contiguous_pinned_pages(self):
+        from lib.skills.selected_skills import read_selected_chunk, skill_path
+        root = session_roles.PACKAGE
+        workspace = Path(self.binding["workspace"])
+        workspace.mkdir()
+        fact = workspace / "page"
+        fact.write_text("existing design")
+        for host in ("codex", "claude"):
+            profile = session_roles.resolve(self.root, host + ":pm", dict(
+                role="xy-uiux", paths=[], inputs=["page"], solution_consultation=True,
+                skill_triggers=["design"]), "consultant", "injected")
+            binding = dict(self.binding, kind="consultant", profile=profile)
+            activation = session_roles.activation(profile, "first")
+            start = (dict(type="event_msg", payload=dict(type="user_message", message=activation))
+                     if host == "codex" else dict(type="user", message=dict(role="user", content=activation)))
+
+            def call(target, result=None):
+                shell = result is not None
+                if not shell:
+                    result = Path(target).read_text()
+                if host == "codex":
+                    return self.command(target if shell else "cat -- " + shlex.quote(str(target)), result)
+                uid = str(uuid4())
+                tool = dict(type="tool_use", id=uid, name="Bash" if shell else "Read",
+                            input=dict(command=target) if shell else dict(file_path=str(target)))
+                output = dict(type="tool_result", tool_use_id=uid, content=result)
+                return [dict(type="assistant", message=dict(role="assistant", content=[tool])),
+                        dict(type="user", message=dict(role="user", content=[output]))]
+
+            prefix = [start]
+            for path in session_roles.instructions(profile)["skill_files"]:
+                prefix.extend(call(path))
+            prefix.extend(call(fact))
+            command = (f'bash "{root}/lib/python_runtime.sh" -B -X utf8 "{root}/plugins/source_pack.py" '
+                       'selected-skills read xy-impeccable --offset {} --length 4000')
+            pages = []
+            offset = 0
+            while True:
+                page = read_selected_chunk(root, "xy-impeccable", offset, 4000)
+                body = json.dumps(page, ensure_ascii=False, sort_keys=True)
+                pages.extend(call(command.format(offset), body))
+                if page["eof"]:
+                    break
+                offset = page["next_offset"]
+            self.assertTrue(sn.consultation_read(profile, workspace, "Bash", dict(command=command.format(0))))
+            for bad in ([], pages[:2], pages[2:], pages[:-2] + call(command.format(offset), body[:-5]),
+                        call(command.format(0) + "; echo other", body)):
+                with self.assertRaises(TaskGraphError):
+                    sn._runtime(host, binding, prefix + bad, True)
+            original = root / skill_path("xy-impeccable")
+            for good in (pages, call(original) + call(original.parent / "reference/layout.md")):
+                result = sn._runtime(host, binding, prefix + good, True)
+                self.assertEqual(["page"], result["consultation_reads"])
+
+    def test_native_budget_is_json_and_cannot_hide_a_second_call(self):
+        events = self.codex_evidence("injected")[:2]
+        for index, path in enumerate(session_roles.instructions(self.profile)["skill_files"]):
+            header = ['{ "max_output_tokens": 50000 }', '{"yield_time_ms":10000,"max_output_tokens":50000}'][index]
+            src = '// @exec: ' + header + '\ntext((await tools.exec_command({cmd:"cat -- ' + path + '"})).output)'
+            call = dict(type="custom_tool_call", name="exec", call_id=path, input=src)
+            output = dict(type="custom_tool_call_output", call_id=path, output=[
+                dict(type="input_text", text="Script completed\nWall time 0.0 seconds\nOutput:\n"),
+                dict(type="input_text", text=Path(path).read_text())])
+            events.extend(dict(type="response_item", payload=item) for item in (call, output))
+            for invalid in (src + ";other()", src.replace("50000", "false"), src.replace("50000", "0,\"extra\":1")):
+                self.assertIsNone(sn._projected_skill_path(dict(call, input=invalid)))
+        self.turn("DELIVERED first", *events)
+        self.assertEqual(self.profile["skills"], sn.observe(self.root, self.pm, self.binding, "DELIVERED")["skills_read"])
+
+    def test_shared_qa_inherits_host_permissions_and_stops_need_a_unique_generation(self):
+        binding = dict(self.binding, kind="reviewer", shared_workspace=True, host_permissions=True)
+        result = sn.shared_turn("codex:pm", binding, "review")
+        self.assertNotIn("sandboxPolicy", result["app_server_turn"])
+        self.assertNotIn("--sandbox", result["cli_arguments"])
+        for policy in (None, {"type": "workspace-write"}):
+            sn._check_resume_context(dict(cwd=binding["workspace"], sandbox_policy=policy), binding)
+        for word in ("READY", "STOPPED"):
+            value = word + " first"
+            self.assertEqual(value, sn._acknowledgment("  " + value + "\n", binding, False))
+            for text in ("未停止写入。\n" + value, "FAIL first\n" + value, word + " other", value + "\n" + value):
+                self.assertNotEqual(value, sn._acknowledgment(text, binding, False))
 
     def test_claude_read_only_consultation(self):
         self.binding["kind"] = "consultant"
@@ -349,12 +563,45 @@ class SessionReceiptTest(unittest.TestCase):
                               supplemental_sources={}, skill_commands_verified=[]), observed)
         with self.assertRaises(TaskGraphError):
             sn.observe(self.root, self.pm, dict(self.binding, profile={**self.profile, "mode": "named"}))
-        self.reuse()
-        self.invoke("followup_task", "interacted", "second", target=self.agent)
-        self.turn("READY second")
+        self.ready_reused_codex()
         self.turn("DELIVERED second", *events)
         with self.assertRaisesRegex(TaskGraphError, "activation"):
             sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+    def test_bound_child_must_finish_its_current_role_and_skills_before_any_work(self):
+        events = self.codex_evidence("named")
+        baseline = self.child.read_bytes()
+        context, activation, *skills = events
+        original = activation["payload"]["message"]
+        role = session_roles.instructions(self.profile)["role_text"]
+        self.assertIn(role, original)
+        claimed = dict(type="event_msg", payload=dict(type="user_message",
+                       message=original.replace(role, "I read the assigned role")))
+        search = dict(type="response_item", payload=dict(type="web_search_call", id="native-search"))
+        for attempt in ([context, claimed, *skills], [context, activation],
+                        [context, activation, search, *skills],
+                        [context, activation, skills[0], search, *skills[1:]]):
+            self.child.write_bytes(baseline)
+            self.turn("DELIVERED first", *attempt)
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+
+        self.child.write_bytes(baseline)
+        self.turn("DELIVERED first", *events)
+        sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.ready_reused_codex()
+        current = dict(type="event_msg", payload=dict(type="user_message",
+                       message=session_roles.activation(self.profile, "second")))
+        bound = self.child.read_bytes()
+        self.turn("DELIVERED second", context, current)
+        with self.assertRaisesRegex(TaskGraphError, "unverified Skill reads"):
+            sn.observe(self.root, self.pm, self.binding, "DELIVERED")
+        self.child.write_bytes(bound)
+        fresh = []
+        for path in session_roles.instructions(self.profile)["skill_files"]:
+            fresh.extend(self.command('/bin/cat -- "' + path + '"', Path(path).read_text()))
+        self.turn("DELIVERED second", context, current, *fresh)
+        self.assertEqual(self.profile["skills"], sn.observe(self.root, self.pm, self.binding, "DELIVERED")["skills_read"])
 
     def test_codex_supplemental_read_requires_exact_trusted_source_and_content(self):
         events = self.codex_evidence("named")
@@ -394,6 +641,9 @@ class SessionReceiptTest(unittest.TestCase):
         self.binding["kind"] = "reviewer"
         events = self.codex_evidence("injected", audit_surfaces=["code"])
         baseline = self.child.read_bytes()
+        self.turn('[Audit result] PASS\nSKILL_EVIDENCE {"code":"verified"}\nPASS first', *events)
+        with self.assertRaisesRegex(TaskGraphError, "Start the bound response with 'SKILL_EVIDENCE '"):
+            sn.observe(self.root, self.pm, self.binding, "PASS")
         for terminal in ("PASS first", "SKILL_EVIDENCE []\nPASS first", "SKILL_EVIDENCE {\nPASS first",
                          "SKILL_EVIDENCE {}\nPASS old", 'SKILL_EVIDENCE {"a":1,"a":2}\nPASS first'):
             self.child.write_bytes(baseline)
@@ -412,7 +662,8 @@ class SessionReceiptTest(unittest.TestCase):
         for previous in ("FAIL first", "Missing handoff.\n\nFAIL first", "Evidence missing.\r\nFAIL first\r\n"):
             self.child.write_bytes(baseline)
             self.turn(previous, *events)
-            sn.observe(self.root, self.pm, self.binding, "FAIL")
+            failure = sn.observe(self.root, self.pm, self.binding, "FAIL")
+            self.assertEqual(failure["finding"], previous.rstrip().rpartition("\n")[0].rstrip())
             self.turn('SKILL_EVIDENCE {"code":"verified"}\nPASS first')
             with self.assertRaisesRegex(TaskGraphError, "superseded native terminal"):
                 sn.observe(self.root, self.pm, self.binding, "PASS")
@@ -463,6 +714,42 @@ class SessionReceiptTest(unittest.TestCase):
             observed = sn._runtime("codex", inherited, sn._codex(
                 self.root, self.owner, self.agent, self.thread, self.binding)[2], True)
             self.assertIsNone(observed[missing])
+
+    def test_skill_read_can_use_one_host_command_with_exact_visible_output(self):
+        events = self.codex_evidence("injected")
+        path = session_roles.instructions(self.profile)["skill_files"][0]
+        body = Path(path).read_text()
+        call = dict(type="response_item", payload=dict(type="custom_tool_call", call_id="helper",
+                    name="exec", input='await eval(load("reader"))()'))
+        command = dict(type="CommandExecution", id="native", process_id="42", status="completed", exit_code=0,
+                       cwd=self.binding["workspace"], command=["/bin/zsh", "-lc", "cat -- " + shlex.quote(path)],
+                       aggregated_output=body)
+
+        def read(item, visible, count=1):
+            row = dict(type="event_msg", payload=dict(type="item_completed", item=item, thread_id=self.thread))
+            projected = sn._codex_child(1, row, execution_thread=self.thread)
+            output = dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id="helper",
+                          output=[dict(type="input_text", text=value) for value in ("Script completed", visible)]))
+            begin = dict(type="event_msg", payload=dict(type="task_started", turn_id="review"))
+            completions = [projected]
+            if count == 2:
+                second = dict(row, payload=dict(row["payload"], item=dict(item, id="other", process_id="43")))
+                completions.append(sn._codex_child(1, second, execution_thread=self.thread))
+            stream = [begin, *events[:2], call, *completions, output, *events[4:]]
+            _, reads = sn._settled("codex", stream, workspace=self.binding["workspace"])
+            return sn._runtime("codex", self.binding, stream, True, host_reads=reads)
+
+        self.assertEqual(self.profile["skills"], read(command, body)["skills_read"])
+        uri = Path(command["cwd"]).as_uri()
+        self.assertEqual(self.profile["skills"], read(dict(command, cwd=uri), body)["skills_read"])
+        call["payload"]["input"] = 'text((await tools.exec_command({cmd:"cat -- ' + path + '"})).output)'
+        self.assertEqual(self.profile["skills"], read(command, body)["skills_read"])
+        for changes, visible, count in (({}, body, 2), ({}, body[:40], 1), (dict(exit_code=1), body, 1),
+                (dict(cwd=uri.replace("file://", "file://remote")), body, 1), (dict(cwd=uri + "/other"), body, 1),
+                (dict(aggregated_output="changed"), body, 1), (dict(cwd="/wrong"), body, 1),
+                (dict(command=["/bin/sh", "-c", "cat -- " + path + "; pwd"]), body, 1)):
+            with self.assertRaises(TaskGraphError):
+                read(dict(command, **changes), visible, count)
 
     def test_page_reads_require_contiguous_current_skill_text(self):
         events = self.codex_evidence("named")
@@ -564,6 +851,112 @@ class SessionReceiptTest(unittest.TestCase):
         verified = sn.observe(self.root, self.pm, self.binding, "PASS", data)
         _audit_skills(self.profile, verified)
         self.assertEqual(["xy-code-standards"], verified["supplemental_read"])
+
+    def test_reviewer_requires_current_complete_project_standards_on_both_hosts(self):
+        workspace = Path(self.binding["workspace"])
+        workspace.mkdir()
+        rule = workspace / "工程规范.md"
+        rule.write_text("rule\nexception\n")
+        for host in ("codex", "claude"):
+            profile = session_roles.resolve(self.root, host + ":" + self.owner, {}, "reviewer", "injected")
+            binding = dict(self.binding, kind="reviewer", profile=profile,
+                           review_standards={str(rule): sn.records.digest(rule.read_bytes())})
+            activation = session_roles.bound_activation_bundle(binding)[0]
+            self.assertIn(str(rule), activation)
+
+            def read(path, contents, line=None):
+                if host == "codex":
+                    cmd = f"sed -n '{line},{line}p' " if line else "cat -- "
+                    return self.command(cmd + shlex.quote(str(path)), contents)
+                args = dict(file_path=str(path))
+                if line:
+                    args.update(offset=line, limit=1)
+                cid = str(uuid4())
+                call = dict(type="tool_use", id=cid, name="Read", input=args)
+                result = dict(type="tool_result", tool_use_id=cid, content=contents)
+                return [dict(type="assistant", message=dict(role="assistant", content=[call])),
+                        dict(type="user", message=dict(role="user", content=[result]))]
+
+            start = (dict(type="event_msg", payload=dict(type="user_message", message=activation))
+                     if host == "codex" else dict(type="user", message=dict(role="user", content=activation)))
+            events = [start]
+            for path in session_roles.instructions(profile)["skill_files"]:
+                events.extend(read(path, Path(path).read_text()))
+            first = read(rule, "rule\n", 1)
+            last = read(rule, "exception\n", 2)
+            for incomplete in ([], first, last, read(rule, "rule"), read(workspace / "other", rule.read_text())):
+                with self.assertRaises(TaskGraphError):
+                    sn._runtime(host, binding, events + incomplete, True)
+            for full in (first + last, read(rule, rule.read_text())):
+                self.assertEqual([str(rule)], sn._runtime(host, binding, events + full, True)["standards_read"])
+            stale = dict(binding, review_standards={str(rule): "0" * 64})
+            with self.assertRaises(TaskGraphError):
+                sn._runtime(host, stale, events + first + last, True)
+            check = read(rule, rule.read_text())
+            cid = (check[0]["payload"]["call_id"] if host == "codex"
+                   else check[0]["message"]["content"][0]["id"])
+            with self.assertRaisesRegex(TaskGraphError, "verification before project standards"):
+                sn._runtime(host, binding, events + check + first + last, True, verified_ids={cid})
+
+    def test_runtime_model_and_feedback_share_identifier_contract(self):
+        events = self.codex_evidence("injected")
+        events.insert(0, dict(type="event_msg", payload=dict(type="task_started", turn_id=self.thread)))
+        for name in ("vendor/custom+v2", "vendor/custom@v2", "vendor/model[stable]", "v" * 200):
+            self.profile["model"] = events[1]["payload"]["model"] = name
+            self.assertEqual(name, sn._runtime("codex", self.binding, events, True)["model"])
+        for name in ("v" * 201, "vendor/model\n", "a b", "different-model"):
+            events[1]["payload"]["model"] = name
+            with self.assertRaises(TaskGraphError):
+                sn._runtime("codex", self.binding, events, True)
+
+    def test_projected_codex_skill_stdout_is_not_command_success(self):
+        self.binding["kind"] = "reviewer"
+        self.profile.update(session_roles.resolve(self.root, "codex:" + self.owner,
+                            dict(qa_required_skills=["xy-code-standards"]), "reviewer", "injected"))
+        self.profile.update(model="test-model", effort="high")
+        self.codex()
+        activation = session_roles.activation(self.profile, "first")
+        events = [dict(type="turn_context", payload=dict(model="test-model", effort="high")),
+                  dict(type="event_msg", payload=dict(type="user_message", message=activation))]
+        first, second = session_roles.instructions(self.profile)["skill_files"]
+        base = Path(second).parents[2]
+        sources = [
+            'text((await tools.exec_command({cmd:"cat -- ' + first + '",max_output_tokens:30000})).output)',
+            'store("p","' + str(base) + '");text((await tools.exec_command({cmd:`cat -- ${load(\'p\')}/'
+            + str(Path(second).relative_to(base)) + '`})).output)',
+        ]
+        for path, source in zip((first, second), sources):
+            call = dict(type="custom_tool_call", name="exec", call_id=path, input=source)
+            result = dict(type="custom_tool_call_output", call_id=path, output=[
+                dict(type="input_text", text="Script completed\nWall time 0.0 seconds\nOutput:\n"),
+                dict(type="input_text", text=Path(path).read_text())])
+            self.assertIsNone(sn.codex_shell_arguments(call))
+            self.assertIsNone(sn.codex_success_text(result))
+            events.extend(dict(type="response_item", payload=item) for item in (call, result))
+        baseline = self.child.read_bytes()
+        self.turn("PASS first", *events)
+        observed = sn.observe(self.root, self.pm, self.binding, "PASS")
+        self.assertEqual(["xy-qa-review", "xy-code-standards"], observed["skills_read"])
+        budget = '// @exec: {"max_output_tokens":50000}\n'
+        self.child.write_bytes(baseline)
+        budgeted = [dict(row, payload=dict(row["payload"], input=budget + row["payload"]["input"]))
+                    if "input" in row["payload"] else row for row in events]
+        self.turn("PASS first", *budgeted)
+        self.assertEqual(observed, sn.observe(self.root, self.pm, self.binding, "PASS"))
+        for bad in (budget * 2, budget + 'text("extra");', '// @exec: {"max_output_tokens":-1}\n'):
+            self.assertIsNone(sn._projected_skill_path(dict(call, input=bad + source)))
+        for replacement in (dict(call, input=source.replace("load('p')", "load('q')")),
+                            dict(call, input=source + ';text("forged")'), dict(call, call_id=first),
+                            dict(call, input=source.replace(str(base), "/wrong"))):
+            self.child.write_bytes(baseline)
+            self.turn("PASS first", *events[:-2], dict(type="response_item", payload=replacement), events[-1])
+            with self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "PASS")
+        self.child.write_bytes(baseline)
+        result["output"][1]["text"] = "truncated"
+        self.turn("PASS first", *events)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "PASS")
 
     def test_skill_content_requires_complete_matching_text(self):
         events = self.codex_evidence("named")
@@ -673,13 +1066,30 @@ class SessionReceiptTest(unittest.TestCase):
         for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
             self.assertEqual([("input", prefix + "activation")], list(sn._claude_events([invalid])))
 
-    def test_claude_managed_file_activation_exact_first_complete_and_no_replay(self):
+    def test_claude_native_verification_envelope_preserves_exact_payload(self):
+        prefix = "The coordinator sent a message while you were working:\n"
+        suffix = "\n\nAddress this before completing your current task."
+        prompt = "VERIFY one\nDELIVERED xy-test"
+        text = prefix + prompt + suffix
+        row = dict(type="user", message=dict(role="user", content=text),
+                   origin={"kind": "coordinator"}, isMeta=True)
+        self.assertEqual([("input", prompt)], list(sn._claude_events([row])))
+        for changed in (prompt + suffix, text + " ", text + suffix, prefix + text, text[:-1],
+                        prefix + prompt + "extra" + suffix):
+            with self.subTest(changed=changed):
+                self.assertNotEqual([("input", prompt)], list(sn._claude_events(
+                    [dict(row, message=dict(role="user", content=changed))])))
+        for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
+            self.assertEqual([("input", text)], list(sn._claude_events([invalid])))
+
+    def test_claude_shared_file_activation_exact_first_complete_and_no_replay(self):
         _, _, event = self.claude()
         _, paths = self.profile_for("claude", "injected")
-        self.binding.update(marker="xy-" + "a" * 32, managed_worktree=True,
-                            claude_activation_file=True)
+        marker = "xy-" + "a" * 32
+        target = str(self.home / (marker + ".activation.txt"))
+        self.binding.update(marker=marker, shared_workspace=True, claude_start="start1",
+                            claude_shared_activation=target)
         activation = session_roles.activation(self.profile, self.binding["marker"])
-        target = str(sn.activation_path(self.binding))
         Path(target).write_text(activation)
 
         def read(cid, path, text, **extra):
@@ -694,6 +1104,8 @@ class SessionReceiptTest(unittest.TestCase):
         final = event("assistant", dict(type="text", text="DELIVERED " + self.binding["marker"]), True)
         final["message"].update(model="opus", effort="high")
         good = read("activation", target, activation)
+        search = event("assistant", dict(type="server_tool_use", name="web_search", id="search", input={}), True)
+        search["message"].update(stop_reason="tool_use", model="opus", effort="high")
         valid = good + skills + [final]
         observed = sn._runtime("claude", self.binding, valid, True)
         self.assertTrue(observed["role_verified"])
@@ -706,6 +1118,9 @@ class SessionReceiptTest(unittest.TestCase):
             "limit": read("activation", target, activation, limit=99999) + skills + [final],
             "skill before activation": skills + good + [final],
             "missing skills": good + [final],
+            "work before skills": good + [search] + skills + [final],
+            "partial skill": good + read("partial", paths[0], Path(paths[0]).read_text()[:80]) + skills + [final],
+            "wrong skill source": good + read("other", paths[0] + ".wrong", Path(paths[0]).read_text()) + skills + [final],
             "replayed file": good + skills + read("again", target, activation) + [final],
             "inline substitution": [event("user", dict(type="text", text=activation), True)] + skills + [final],
         }
@@ -717,15 +1132,19 @@ class SessionReceiptTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             sn._runtime("claude", self.binding, valid, True)
         with self.assertRaises(TaskGraphError):
-            sn._runtime("claude", dict(self.binding, managed_worktree=False), valid, True)
+            sn._runtime("claude", dict(self.binding, shared_workspace=False), valid, True)
 
-    def test_claude_error_requires_new_read_id_and_no_intervening_work(self):
+    def start_injected_claude(self):
         launch, child, event = self.claude()
         activation, paths = self.profile_for("claude", "injected")
         launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
                subagent_type="general-purpose", model="opus", effort="high")
         child("READY first")
         self.append(self.child, event("user", dict(type="text", text=activation), True))
+        return event, paths
+
+    def test_claude_error_requires_new_read_id_and_no_intervening_work(self):
+        event, paths = self.start_injected_claude()
 
         def tool(cid, path, *, error=False, name="Read"):
             call = event("assistant", dict(type="tool_use", name=name, id=cid, input=dict(file_path=path)), True)
@@ -750,12 +1169,7 @@ class SessionReceiptTest(unittest.TestCase):
         self.assertEqual({self.profile["skills"][0]: 1}, verified["skill_read_failures"])
 
     def test_claude_injected_alias_and_read_results(self):
-        launch, child, event = self.claude()
-        activation, paths = self.profile_for("claude", "injected")
-        launch("Agent", description="first", prompt=sn.prompt("first", "writer"),
-               subagent_type="general-purpose", model="opus", effort="high")
-        child("READY first")
-        self.append(self.child, event("user", dict(type="text", text=activation), True))
+        event, paths = self.start_injected_claude()
         for path in paths:
             cid = str(uuid4())
             call = event("assistant", dict(type="tool_use", name="Read", id=cid,
@@ -806,43 +1220,21 @@ class SessionReceiptTest(unittest.TestCase):
                 sn.observe(self.root, self.pm, self.binding, "DELIVERED")
 
 
-    def test_claude_activation_file_tool_guard_preserves_bound_authority(self):
-        from contextlib import nullcontext
-        from lib.harness.dispatch import session_flow as flow
-        self.profile_for("claude", "injected")
-        self.binding.update(marker="xy-" + "b" * 32, managed_worktree=True,
-                            claude_activation_file=True)
-        cwd = Path(self.binding["workspace"])
-        target = str(sn.activation_path(self.binding))
-        task = dict(binding=self.binding, status="writing", guard={})
-        state = dict(agents=[self.agent], tasks={"A": task}, history=[])
-        event = dict(agent_type="general-purpose", tool_name="Read", tool_input={"file_path": target})
-        with patch.object(flow, "_plan", side_effect=lambda *a, **k: nullcontext((state, None))), \
-             patch.object(sn, "claude_tool_preferences", return_value=True), \
-             patch.object(flow.session_protected, "check_history"), \
-             patch.object(flow, "_verify"), \
-             patch.object(flow, "_dependencies", return_value=True) as dependencies, \
-             patch.object(flow.write_guard, "held") as held, \
-             patch.object(flow.private_storage, "read_private_bytes", return_value=session_roles.activation(self.profile, self.binding["marker"]).encode()) as read:
-            invoke = lambda **kw: flow.tool_status(self.root, "claude:" + self.owner,
-                kw.get("agent", self.agent), kw.get("cwd", cwd), kw.get("event", event))
-            self.assertEqual("active", invoke())
-            held.assert_called_once()
-            self.assertNotEqual("active", invoke(cwd=cwd / "other"))
-            self.assertNotEqual("active", invoke(agent="unbound"))
-            self.assertNotEqual("active", invoke(event={**event, "agent_type": "other"}))
-            self.assertEqual("no_match", invoke(event={**event, "tool_input": {"file_path": target, "limit": 1}}))
-            read.return_value = b"replaced"
-            self.assertEqual("no_match", invoke())
-            dependencies.return_value = False
-            self.assertEqual("inactive", invoke())
-            dependencies.return_value = True
-            held.side_effect = TaskGraphError("lost guard")
-            with self.assertRaisesRegex(TaskGraphError, "lost guard"):
-                invoke()
-
-
 class LiteralExecWrapperTest(unittest.TestCase):
+    def test_literal_arguments_preserve_shell_text_and_reject_expressions(self):
+        def parse(args):
+            return sn.codex_shell_arguments(dict(type="custom_tool_call", name="exec",
+                                                input="text(await tools.exec_command(" + args + "))"))
+
+        command = """printf '%s' "key: value" """
+        expected = dict(cmd=command, workdir="/tmp")
+        self.assertEqual(parse(json.dumps(expected)), expected)
+        self.assertEqual(parse(r"""{cmd:'printf \'%s\' "key: value" ',workdir:'/tmp'}"""), expected)
+        self.assertEqual(parse(r"""{'cmd':'echo \\n'}"""), {"cmd": r"echo \n"})
+        for args in ("{cmd:'one',\"cmd\":\"two\"}", "{cmd:'one' + two}", "{cmd:load('key')}",
+                     "{cmd:'one',...opts}", "{cmd:'a' 'b'}", "{cmd:'unterminated}", r"{cmd:'\x41'}"):
+            self.assertIsNone(parse(args), args)
+
     def test_literal_and_rejections(self):
         source = 'text(await tools.exec_command({cmd:"pwd",workdir:"/tmp"}));'
         call = dict(type="custom_tool_call", name="exec", input=source)

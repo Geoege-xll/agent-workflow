@@ -4,11 +4,11 @@ from __future__ import annotations
 import http.client
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -18,13 +18,100 @@ from lib.documents import prototype_review as review
 from lib.prototype import feedback
 from lib.documents.prototype_live import LiveSource, capture_live, register_live
 from lib.documents.prototype_server import PrototypeServer
-from lib.documents.prototype_service import open_service, service_status, stop_service
+from lib.documents.prototype_service import stop_service, verified_delivery
 from lib.documents.prototype_file_entry import prepare_delivery, ENTRY
 from tests.prototype.test_prototype_live import live_fixture, empty_draft
-from tests.prototype.test_prototype_workspace import tree_snapshot
+from tests.prototype.test_prototype_workspace import tree_snapshot, write_valid_project, bind_requirement_documents
 
 
 class PrototypeServerBindingTest(unittest.TestCase):
+    def test_confined_pm_still_requires_the_matching_management_instance(self):
+        from lib.documents import prototype_service as service
+        connection = dict(pid=31, port=4444, management="test", instance="current", context={"review_id": "r"})
+        ready = dict(pid=31, status="ready", instance="current", review_id="r")
+        with (mock.patch.object(service.os, "kill", side_effect=PermissionError),
+              mock.patch.object(service.http.client, "HTTPConnection") as client):
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(ready).encode()
+            self.assertTrue(service._active(connection))
+            for change in (dict(pid=32), dict(review_id="old"), dict(instance="other"), dict(status="starting")):
+                response.read.return_value = json.dumps({**ready, **change}).encode()
+                with self.assertRaises(ValueError):
+                    service._active(connection)
+            client.return_value.request.side_effect = ConnectionRefusedError
+            with self.assertRaises(ValueError):
+                service._active(connection)
+
+    def test_visual_delivery_requires_the_exact_live_selection_and_unchanged_sources(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        project = write_valid_project(base)
+        bind_requirement_documents(project)
+        data = base / "reviews"
+        plan = "docs/plans/settings.md"
+        pages = ["docs/standards/prototype/settings.html", "docs/standards/prototype/details.html"]
+        original = (project / pages[0]).read_text().replace("<main>", "<main data-prototype-page-content>")
+        for page in pages:
+            (project / page).write_text(original)
+
+        def verify(selection=pages):
+            return verified_delivery(project, "project.yaml", selection, data_dir=data)
+
+        def start(request, selection=pages):
+            self.addCleanup(stop_service, project, request, data_dir=data)
+            result = subprocess.run(
+                [sys.executable, "-B", str(review.TOOL_ROOT / "lib/prototype/feedback_cli.py"), "open",
+                 "--root", str(project), "--request-id", request, "--data-dir", str(data),
+                 "--adapter", "project.yaml", "--plan", plan, "--pages", *selection],
+                text=True, capture_output=True, timeout=20)
+            self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+            return json.loads(result.stdout)
+
+        with self.assertRaises(ValueError):
+            verify()
+        self.assertFalse(data.exists())
+        prepare_delivery(project, "project.yaml", pages, data_dir=data)
+        with self.assertRaises(ValueError):
+            verify()
+        opened = start("visual")
+        self.assertEqual(set(opened), {"status", "request_id", "review_id", "reused", "delivery_url",
+                                       "delivery_urls", "http_delivery_url", "review_url"})
+        with self.assertRaises(ValueError):
+            verify([])
+        before = tree_snapshot(base)
+        expected = {key: opened[key] for key in ("request_id", "review_id", "delivery_urls", "review_url")}
+        self.assertEqual({**expected, "plan_source": plan}, verify())
+        self.assertEqual(before, tree_snapshot(base))
+        with self.assertRaises(ValueError):
+            verify(pages[:1])
+        catalog = data / review.project_id(project) / "delivery/catalog.js"
+        initial = catalog.read_bytes()
+        instance = opened["review_url"].split("/")[-3].encode()
+        catalog.write_bytes(initial.replace(instance, b"f" * len(instance)))
+        with self.assertRaisesRegex(ValueError, "评审实例"):
+            verify()
+        catalog.write_bytes(initial)
+        for name in (plan, "docs/standards/prototype/prototype.css", pages[1]):
+            target = project / name
+            body = target.read_bytes()
+            target.write_bytes(body + b"\n")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                verify()
+            target.write_bytes(body)
+        start("other", pages[:1])
+        with self.assertRaises(ValueError):
+            verify()
+        self.assertEqual("other", verify(pages[:1])["request_id"])
+        self.assertTrue(start("visual")["reused"])
+        self.assertEqual(opened["review_url"], verify()["review_url"])
+        stop_service(project, "visual", data_dir=data)
+        self.assertNotIn(instance, catalog.read_bytes())
+        with self.assertRaises(ValueError):
+            verify()
+        reopened = start("visual")
+        self.assertNotEqual(opened["review_url"], reopened["review_url"])
+        self.assertEqual(reopened["review_url"], verify()["review_url"])
+
     def test_numeric_loopback_bind_has_no_dns_dependency(self):
         """服务只绑定数字环回地址，真实socket启动不应等待任何名称解析器。"""
         source = mock.Mock()

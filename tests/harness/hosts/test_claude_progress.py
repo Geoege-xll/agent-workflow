@@ -32,14 +32,30 @@ class ClaudeProgressTest(unittest.TestCase):
             command.assert_called_once_with(hook.PLUGIN, "claude", "claude:" + start["session_id"],
                                             "session-view", session_project=self.project)
             self.assertIn("session-authorize", context)
+            self.assertNotIn("# Agent Workflow main session", context)
             for changes in (dict(agent_id="child"), dict(agent_type="xy-workflow:xy-qa"), dict(agent_type="other:pm")):
                 self.assertIsNone(hook.hook_output({**start, **changes}))
+        # Default main sessions without plugin agent_type still activate PM and inject main-session rules.
+        plain_start = {k: v for k, v in start.items() if k != "agent_type"}
+        with patch("lib.harness.dispatch.harness_cli.session_command", return_value="read session-view"):
+            fallback_context = hook.hook_output(plain_start)["additionalContext"]
+            self.assertIn("session-authorize", fallback_context)
+            self.assertIn("# Agent Workflow main session", fallback_context)
+        # UserPromptSubmit reminds main sessions (with or without agent_type) and skips children/other agents.
+        prompt = dict(self.event, hook_event_name="UserPromptSubmit")
+        self.assertIn("xy-workflow:xy-workflow", hook.hook_output(prompt)["additionalContext"])
+        plain_prompt = {k: v for k, v in prompt.items() if k != "agent_type"}
+        self.assertIn("xy-workflow:xy-workflow", hook.hook_output(plain_prompt)["additionalContext"])
+        for changes in (dict(agent_id="child"), dict(agent_type="xy-workflow:xy-qa"), dict(agent_type="other:pm")):
+            self.assertIsNone(hook.hook_output({**prompt, **changes}))
         post = dict(self.event, hook_event_name="PostToolUse", tool_name="ExitPlanMode", tool_use_id="call",
                     tool_response=dict(plan="private proposal", isAgent=False))
         context = hook.hook_output(post)["additionalContext"]
         self.assertIn(hook.digest(b"private proposal"), context)
         self.assertNotIn("private proposal", context)
         self.assertIsNone(hook.hook_output(dict(post, is_error=True)))
+        plain_post = {k: v for k, v in post.items() if k != "agent_type"}
+        self.assertIn(hook.digest(b"private proposal"), hook.hook_output(plain_post)["additionalContext"])
 
     def test_silent_stop_only_reads_own_session(self):
         sid = self.event["session_id"]

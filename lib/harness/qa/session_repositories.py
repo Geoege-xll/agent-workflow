@@ -6,10 +6,9 @@ import stat
 
 from lib.delivery.worktree_cli import git, local_objects_only, private_dir, repository, scope
 from lib.harness.dispatch.private_storage import node_identity
-from lib.harness.qa.foundation import _scoped_content
-from lib.harness.qa.verification_inputs import _scope_path
+from lib.harness.qa.projection import _scoped_content
 from lib.harness.task_graph import records
-from lib.harness.task_graph.fields import safe_relative_path
+from lib.harness.task_graph.fields import _scope_path, safe_relative_path
 from lib.harness.task_graph.model import TaskGraphError
 
 

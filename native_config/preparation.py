@@ -140,7 +140,7 @@ def load(root: Path) -> Source:
     # 配置组件只做静态检查。启动器使用的两份原件也纳入准备事务，不能执行包内代码生成预期值。
     context = read(dependencies[2]).decode("utf-8")
     for placeholder, relative in (("__XY_RUNTIME_SHA256__", "lib/python_runtime.sh"),
-                                  ("__XY_ENTRY_SHA256__", "plugins/codex_worker.py")):
+                                  ("__XY_ENTRY_SHA256__", "plugins/source_pack.py")):
         actual = _hash(read(relative))
         if context.count(placeholder) != 1 or sources.get(relative) != actual or source_files.get(relative) != actual:
             raise ConfigError("准备候选引导资源与摘要不匹配")

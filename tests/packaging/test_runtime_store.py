@@ -145,6 +145,31 @@ class RuntimeStoreTest(unittest.TestCase):
         self.assertIn("运行时操作失败", result.stderr)
         return result.stderr
 
+    def test_upgrade_serializes_with_plan_publication_and_checks_joint_review(self):
+        from lib.runtime.platform_fs import directory_lock
+        root = self.store / ("a" * 64)
+        source = root / "codex/lib/harness/dispatch/session_flow.py"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        folder = self.store.parent / "workflows" / ("b" * 64)
+        folder.mkdir(parents=True)
+        path = folder / "plan.json"
+        def guard():
+            return runtime_store._upgrade_guard(self.store, root, None, {}, "codex")
+        for task in (dict(status="starting"), dict(status="awaiting_qa"),
+                     dict(status="accepted", integration=dict(status="reviewing"))):
+            path.write_text(json.dumps(dict(tasks=dict(A=task))))
+            with self.assertRaisesRegex(RuntimeError, "在途"), guard():
+                self.fail("active plan allowed a switch")
+        path.write_text(json.dumps(dict(tasks=dict(A=dict(status="closed")), history=[dict(status="writing")])))
+        with guard(), self.assertRaises(BlockingIOError), directory_lock(self.store.parent, shared=True):
+            self.fail("plan publication raced activation")
+        with directory_lock(self.store.parent, shared=True), self.assertRaises(BlockingIOError), guard():
+            self.fail("activation raced plan publication")
+        path.write_text('{"tasks":{},"tasks":{}}')
+        with self.assertRaisesRegex(RuntimeError, "重复"), guard():
+            self.fail("corrupt plan allowed a switch")
+
     def test_source_shared_guard_compatibility(self):
         from lib.runtime.platform_fs import directory_lock
         folder = self.base / "protected"

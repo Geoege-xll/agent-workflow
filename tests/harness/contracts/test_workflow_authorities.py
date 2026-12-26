@@ -401,6 +401,13 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
         qa = self._role_text("xy-qa")
         communication = self._section(qa, "## 9. Communication Style")
         self.assertIn("[Audit result] PASS | FAIL", communication)
+        skill = (PACK / "platforms/shared/skills/xy-qa-review/SKILL.md").read_text(encoding="utf-8")
+        handoff = self._section(skill, "## Return to PM")
+        bound, standalone = handoff.split("only for a standalone audit.")
+        self.assertIn("SKILL_EVIDENCE ", bound)
+        self.assertIn("PASS MARKER", bound)
+        self.assertNotIn("[Audit result]", bound)
+        self.assertIn("[Audit result] PASS | FAIL", standalone)
 
     def test_catalog_and_schema_name_the_exact_roster_with_pm_separate(self) -> None:
         catalog = (PACK / "product/ROLES.yaml").read_text(encoding="utf-8")
@@ -877,8 +884,8 @@ class ControlledDocumentAccessContractTest(unittest.TestCase):
                 self.assertIn("standards_policy_coverage", body)
                 self.assertIn("base/head", body)
                 self.assertIn("hard", body)
-        self.assertIn("qa_handoff_cli.py validate", qa_skill)
-        self.assertIn("qa_handoff_cli.py validate", workflow)
+        self.assertIn("write session-review", qa_skill)
+        self.assertIn("write session-review", workflow)
 
     def test_implementation_roles_reject_missing_standards_authority(self) -> None:
         for role in ("xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android"):
@@ -1078,9 +1085,10 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
         self.assertIn('"task_graph"', plan)
         workflow = self._text("platforms/shared/skills/xy-workflow/SKILL.md")
         for command in (
-            "task_graph_cli.py validate",
-            "task_graph_cli.py ready",
-            "task_graph_cli.py qa-ready",
+            "session-propose",
+            "session-view",
+            "session-start",
+            "session-review",
         ):
             self.assertIn(command, workflow)
 
@@ -1115,8 +1123,8 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
                 self.assertIn(affirmative, body)
                 self.assertIn(internal, body)
 
-    def test_pm_dispatch_contract_invokes_the_deterministic_task_graph_cli(self) -> None:
-        """DAG 不得只停留在提示词；派发与 QA 前都要有确定性计算入口。"""
+    def test_pm_dispatch_contract_invokes_the_deterministic_session_harness(self) -> None:
+        """派发与 QA 前都要有确定性 C+ Harness 会话入口。"""
 
         for relative in (
             "product/WORKFLOW.md",
@@ -1124,9 +1132,10 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
         ):
             body = self._text(relative)
             for command in (
-                "task_graph_cli.py validate",
-                "task_graph_cli.py ready",
-                "task_graph_cli.py qa-ready",
+                "session-propose",
+                "session-view",
+                "session-start",
+                "session-review",
             ):
                 with self.subTest(source=relative, command=command):
                     self.assertIn(command, body)
@@ -1483,8 +1492,8 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
 class BusinessConfirmationPolicyTest(unittest.TestCase):
     def make_fixture(self):
         """仅复制策略测试实际读取的源码；不依赖宿主安装、不遍历业务工作区。"""
-        temporary = tempfile.TemporaryDirectory(prefix="confirmation-policy-")
-        root = Path(temporary.name).resolve()
+        temporary = self.enterContext(tempfile.TemporaryDirectory(prefix="confirmation-policy-"))
+        root = Path(temporary).resolve()
         pack = root / "package"
         for directory in ("lib", "platforms", "product", "roles"):
             shutil.copytree(PACK / directory, pack / directory, ignore=shutil.ignore_patterns("__pycache__"))
@@ -1492,7 +1501,24 @@ class BusinessConfirmationPolicyTest(unittest.TestCase):
             target = pack / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((PACK / relative).read_bytes())
-        return temporary, root, pack
+        return pack
+
+    def validate_policy(self, addition: str, relative: str = "product/WORKFLOW.md") -> subprocess.CompletedProcess[str]:
+        # Reuse the private source copy only within a test. Each mutation
+        # starts from identical bytes and runs the actual CLI in a fresh process.
+        if not hasattr(self, "_policy_pack"):
+            self._policy_pack = self.make_fixture()
+        pack = self._policy_pack
+        target = pack / relative
+        original = target.read_bytes()
+        try:
+            target.write_text(original.decode("utf-8") + addition, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(pack / "lib/skills/business_confirmation_policy.py"), str(pack), "all"],
+                cwd=pack.parent, text=True, capture_output=True, check=False, timeout=30,
+            )
+        finally:
+            target.write_bytes(original)
 
     def test_business_confirmation_validator_rejects_routine_extra_default_stages(self) -> None:
         mutations = (
@@ -1511,28 +1537,9 @@ class BusinessConfirmationPolicyTest(unittest.TestCase):
             "All Full requests must obtain solution approval.",
             "UI-Conformance tasks have no business confirmation after `requirements_approved`.",
         )
-        for index, mutation in enumerate(mutations):
+        for mutation in mutations:
             with self.subTest(mutation=mutation):
-                temporary, _, pack = self.make_fixture()
-                self.addCleanup(temporary.cleanup)
-                workflow = pack / "product/WORKFLOW.md"
-                workflow.write_text(
-                    workflow.read_text(encoding="utf-8") + "\n" + mutation + "\n",
-                    encoding="utf-8",
-                )
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(pack / "lib/skills/business_confirmation_policy.py"),
-                        str(pack),
-                        "all",
-                    ],
-                    cwd=pack.parent,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    timeout=30,
-                )
+                result = self.validate_policy("\n" + mutation + "\n")
                 self.assertEqual(
                     1,
                     result.returncode,
@@ -1594,27 +1601,7 @@ class BusinessConfirmationPolicyTest(unittest.TestCase):
         )
         for gate_block in invalid_gate_blocks:
             with self.subTest(gate_block=gate_block):
-                temporary, _, pack = self.make_fixture()
-                self.addCleanup(temporary.cleanup)
-                workflow = pack / "product/WORKFLOW.md"
-                workflow.write_text(
-                    workflow.read_text(encoding="utf-8")
-                    + f"\n\n```yaml\n{gate_block}\n```\n",
-                    encoding="utf-8",
-                )
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(pack / "lib/skills/business_confirmation_policy.py"),
-                        str(pack),
-                        "all",
-                    ],
-                    cwd=pack.parent,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    timeout=30,
-                )
+                result = self.validate_policy(f"\n\n```yaml\n{gate_block}\n```\n")
                 self.assertEqual(
                     1,
                     result.returncode,
@@ -1623,12 +1610,8 @@ class BusinessConfirmationPolicyTest(unittest.TestCase):
                 self.assertIn("[ERROR]", result.stderr)
 
     def test_business_confirmation_policy_accepts_supported_gates_and_block_lists(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + """
+        result = self.validate_policy(
+            """
 
 ```yaml
 gates:
@@ -1647,46 +1630,13 @@ additional_business_confirmation:
     - docs/plans/review-windows.md
   resume_condition: The user selects one named option.
 ```
-""",
-            encoding="utf-8",
-        )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
+"""
         )
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_business_confirmation_policy_ignores_negated_confirmation_prose(self) -> None:
         def validate(sentence: str) -> subprocess.CompletedProcess[str]:
-            temporary, _, pack = self.make_fixture()
-            self.addCleanup(temporary.cleanup)
-            workflow = pack / "product/WORKFLOW.md"
-            workflow.write_text(
-                workflow.read_text(encoding="utf-8") + f"\n{sentence}\n",
-                encoding="utf-8",
-            )
-            return subprocess.run(
-                [
-                    sys.executable,
-                    str(pack / "lib/skills/business_confirmation_policy.py"),
-                    str(pack),
-                    "all",
-                ],
-                cwd=pack.parent,
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
+            return self.validate_policy(f"\n{sentence}\n")
 
         for sentence in (
             "QA approval is not required; QA is an automatic evidence state.",
@@ -1701,12 +1651,8 @@ additional_business_confirmation:
         self.assertIn("[ERROR]", positive.stderr)
 
     def test_business_confirmation_policy_allows_a_reasoned_task_scoped_exception(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + """
+        result = self.validate_policy(
+            """
 
 The PM must obtain external review approval for the user-requested handoff.
 
@@ -1720,21 +1666,7 @@ additional_business_confirmation:
   evidence: [docs/plans/review-windows.md]
   resume_condition: The user selects one named option.
 ```
-""",
-            encoding="utf-8",
-        )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
+"""
         )
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
@@ -1754,28 +1686,7 @@ additional_business_confirmation:
             self.assertIn(field, policy_sources)
 
     def test_business_confirmation_policy_rejects_an_unstructured_extra_gate(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + "\nThe PM must obtain architecture approval before implementation.\n",
-            encoding="utf-8",
-        )
-
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
+        result = self.validate_policy("\nThe PM must obtain architecture approval before implementation.\n")
 
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("unstructured additional business confirmation", result.stderr)
@@ -1793,26 +1704,7 @@ additional_business_confirmation:
         for relative in ("product/WORKFLOW.md", "product/GLOBAL_CONSTRAINTS.md"):
             for mutation in mutations:
                 with self.subTest(relative=relative, mutation=mutation):
-                    temporary, _, pack = self.make_fixture()
-                    self.addCleanup(temporary.cleanup)
-                    target = pack / relative
-                    target.write_text(
-                        target.read_text(encoding="utf-8") + "\n" + mutation + "\n",
-                        encoding="utf-8",
-                    )
-                    result = subprocess.run(
-                        [
-                            sys.executable,
-                            str(pack / "lib/skills/business_confirmation_policy.py"),
-                            str(pack),
-                            "all",
-                        ],
-                        cwd=pack.parent,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                        timeout=30,
-                    )
+                    result = self.validate_policy("\n" + mutation + "\n", relative)
                     self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                     self.assertIn(
                         "unstructured additional business confirmation",
@@ -1838,40 +1730,18 @@ additional_business_confirmation:
         )
         for record in records:
             with self.subTest(record=record):
-                temporary, _, pack = self.make_fixture()
-                self.addCleanup(temporary.cleanup)
-                workflow = pack / "product/WORKFLOW.md"
-                workflow.write_text(
-                    workflow.read_text(encoding="utf-8")
-                    + "\nArchitecture approval is required before implementation.\n\n"
+                result = self.validate_policy(
+                    "\nArchitecture approval is required before implementation.\n\n"
                     + "```yaml\n"
                     + record
-                    + "\n```\n",
-                    encoding="utf-8",
-                )
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(pack / "lib/skills/business_confirmation_policy.py"),
-                        str(pack),
-                        "all",
-                    ],
-                    cwd=pack.parent,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    timeout=30,
+                    + "\n```\n"
                 )
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn("additional_business_confirmation", result.stderr)
 
     def test_business_confirmation_policy_validates_machine_gate_records_without_prose(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + """
+        result = self.validate_policy(
+            """
 
 ```yaml
 gates: [architecture-decision]
@@ -1879,21 +1749,7 @@ additional_business_confirmation:
   name: architecture-decision
   reason: Missing the remaining fields.
 ```
-""",
-            encoding="utf-8",
-        )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
+"""
         )
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("incomplete additional_business_confirmation", result.stderr)
@@ -1928,63 +1784,21 @@ additional_business_confirmation:
         )
         for mutation in mutations:
             with self.subTest(mutation=mutation):
-                temporary, _, pack = self.make_fixture()
-                self.addCleanup(temporary.cleanup)
-                workflow = pack / "product/WORKFLOW.md"
-                workflow.write_text(
-                    workflow.read_text(encoding="utf-8")
-                    + "\n```yaml\n"
+                result = self.validate_policy(
+                    "\n```yaml\n"
                     + mutation
-                    + "\n```\n",
-                    encoding="utf-8",
-                )
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(pack / "lib/skills/business_confirmation_policy.py"),
-                        str(pack),
-                        "all",
-                    ],
-                    cwd=pack.parent,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    timeout=30,
+                    + "\n```\n"
                 )
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn("[ERROR]", result.stderr)
 
     def test_business_confirmation_policy_allows_architecture_clarification_without_a_gate(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + "\nThe PM may ask an architecture question and present options as clarification.\n",
-            encoding="utf-8",
-        )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
+        result = self.validate_policy("\nThe PM may ask an architecture question and present options as clarification.\n")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_business_confirmation_policy_rejects_an_incomplete_exception_record(self) -> None:
-        temporary, _, pack = self.make_fixture()
-        self.addCleanup(temporary.cleanup)
-        workflow = pack / "product/WORKFLOW.md"
-        workflow.write_text(
-            workflow.read_text(encoding="utf-8")
-            + """
+        result = self.validate_policy(
+            """
 
 The PM must obtain architecture approval before implementation.
 
@@ -1993,22 +1807,7 @@ additional_business_confirmation:
   name: architecture-decision
   reason: Migration boundary is unresolved.
 ```
-""",
-            encoding="utf-8",
-        )
-
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(pack / "lib/skills/business_confirmation_policy.py"),
-                str(pack),
-                "all",
-            ],
-            cwd=pack.parent,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=30,
+"""
         )
 
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)

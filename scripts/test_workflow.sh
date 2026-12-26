@@ -29,7 +29,7 @@ import unittest
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
 TEST_DIRECTORIES = ("harness", "documents", "prototype", "native_config", "packaging")
-HARNESS_DIRECTORIES = ("task_graph", "dispatch", "settlement", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime")
+HARNESS_DIRECTORIES = ("dispatch", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime")
 TEST_PACKAGES = (*TEST_DIRECTORIES, *("harness." + name for name in HARNESS_DIRECTORIES))
 TEST_MODULE = r"test_[A-Za-z0-9_]+"
 TEST_TARGET = re.compile(
@@ -46,24 +46,23 @@ def modules(*names):
 # 下方统一按模块和真实用例去重，避免重复执行写入临时项目的集成测试。
 GROUPS = {
     "plugin": modules(
-        "agent_continuation", "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
-        "astra_instruction_adaptation", "batch_reporting", "batch_workflow", "bootstrap_routing",
+        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
+        "astra_instruction_adaptation", "bootstrap_routing",
         "capacity_defaults", "claude_authorization", "claude_candidate_source", "claude_first_install",
-        "claude_progress", "claude_stream", "codex_mcp_location", "context_read",
-        "continuous_intake_capabilities", "conversation_scope", "design_standards_lifecycle", "document_projection",
-        "evidence_workflow", "foundation_qa", "harness_entry", "lifecycle_integration",
-        "light_ui_copy", "native_usage", "platform_fs", "plugin_delivery",
-        "plugin_maintenance_contract", "plugin_resources", "plugin_workflow_contract", "plugin_worktree_delivery",
-        "pm_dispatch_contract", "production_only_revisions", "profile_context",
-        "project_discovery", "project_id_initialization", "project_reading", "qa_handoff",
-        "qa_rule_routing", "reuse_metrics", "review_target", "rule_boundary_contracts",
-        "runtime_and_discovery", "runtime_hooks", "runtime_store", "scheduler_boundaries",
-        "selected_skills", "session_confirmation", "session_delivery", "session_flow",
-        "session_inception", "session_native", "session_protected", "session_receipts", "session_roles",
-        "session_workspace", "shared_memory_contract", "task_assessment", "task_graph",
-        "task_graph_init", "task_graph_records", "task_intent", "task_view",
-        "version_view", "workflow_authorities", "workflow_closure", "workflow_integration",
-        "worktree_delivery", "write_guard", "writer_native_receipts",
+        "claude_progress", "claude_stream", "codex_mcp_location", "compact_handoff", "context_read",
+        "continuous_intake_capabilities", "document_projection",
+        "evidence_workflow", "harness_entry", "lifecycle_integration",
+        "native_evidence_human", "native_two_repo_acceptance", "native_usage", "platform_fs", "plugin_delivery",
+        "plugin_maintenance_contract", "plugin_resources",
+        "pm_dispatch_contract", "profile_context",
+        "project_discovery", "project_id_initialization", "project_reading",
+        "qa_rule_routing", "reuse_metrics", "rule_boundary_contracts",
+        "runtime_and_discovery", "runtime_hooks", "runtime_store",
+        "selected_skills", "session_acceptance", "session_authorization", "session_auto_evidence",
+        "session_confirmation", "session_delivery", "session_flow", "session_recovery", "session_shared_authority",
+        "session_inception", "session_native", "session_pm", "session_protected", "session_receipts", "session_roles",
+        "session_shared_git", "session_workspace", "shared_memory_contract", "shared_workspace", "task_assessment",
+        "task_view", "version_view", "workflow_authorities", "workflow_integration", "write_guard",
     ),
     "native-config": modules(
         "native_config", "native_preparation", "native_preferences", "native_inventory",

@@ -320,6 +320,16 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual({"agent": "pm"}, json.loads((root / "settings.json").read_bytes()))
                     header, _ = builder.split_frontmatter((root / "agents/pm.md").read_bytes())
                     self.assertNotIn(b"model:", header)
+                    for role in builder.ROLE_SKILLS:
+                        worker, instructions = builder.split_frontmatter((root / "agents" / (role + ".md")).read_bytes())
+                        self.assertIn(b"SubagentHandback", instructions)
+                        self.assertNotRegex(worker, rb"(?m)^(tools|permissionMode|hooks|mcpServers):")
+                        self.assertIn(b"disallowedTools:\n  - Agent\n", worker)
+                        if role == "xy-qa":
+                            for tool in (b"Write", b"Edit", b"NotebookEdit"):
+                                self.assertIn(b"  - " + tool + b"\n", worker)
+                        else:
+                            self.assertNotIn(b"  - Write\n", worker)
                     self.assertNotIn(b"tools:", header)
                     self.assertNotIn(b"permissionMode:", header)
                     self.assertNotIn(b"skills:", header)
@@ -391,7 +401,7 @@ class PluginDeliveryTest(unittest.TestCase):
                     self.assertEqual("codex-managed-role-bootstrap-v1", projection["transform"])
                     expected = (root / builder.CODEX_NATIVE_CONTEXT).read_text()
                     for token, resource in (("__XY_RUNTIME_SHA256__", "lib/python_runtime.sh"),
-                                            ("__XY_ENTRY_SHA256__", "plugins/codex_worker.py")):
+                                            ("__XY_ENTRY_SHA256__", "plugins/source_pack.py")):
                         expected = expected.replace(token, hashlib.sha256((root / resource).read_bytes()).hexdigest())
                     self.assertEqual(expected.replace(builder.CODEX_NATIVE_ROLE_PLACEHOLDER, item["name"]), instructions)
                     self.assertNotIn("```python", instructions)
@@ -438,7 +448,8 @@ class PluginDeliveryTest(unittest.TestCase):
             },
             "claude": {
                 "SessionStart": [command_group(claude_entry, matcher="^(startup|resume|clear|compact|fork)$")],
-                "PreToolUse": [command_group(claude_entry)],
+                "UserPromptSubmit": [command_group(claude_entry)],
+                "PreToolUse": [command_group(claude_entry, matcher="^(Agent|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$")],
                 "PostToolUse": [command_group(claude_entry, matcher="^ExitPlanMode$")],
                 "Stop": [command_group(claude_entry + " quiet-stop", timeout=2)],
             },
@@ -570,6 +581,19 @@ class PluginDeliveryTest(unittest.TestCase):
                 size = len(current.encode("utf-8"))
                 print(f"Codex SessionStart {source}: {size}/{limit} bytes", flush=True)
                 self.assertLessEqual(size, limit)
+                self.assertIn("JSON on stdin only", current)
+                self.assertIn('{"ids":["A","B"]}', current)
+                self.assertIn("independent QA", current)
+                self.assertIn("session-pm-check report TASK", current)
+                self.assertIn("source, --compact session-view, known reports", current)
+                self.assertIn("one functions.exec with serial tools.exec_command", current)
+                self.assertIn('session-propose send {"task":SPEC}', current)
+                self.assertIn("yield_time_ms:30000", current)
+                self.assertIn("functions.wait. For an exec_command session_id", current)
+                self.assertIn("write_stdin with empty chars", current)
+                self.assertIn("Split on dependencies or size risk", current)
+                self.assertIn("Stop on denial, error, pending or truncated output", current)
+                self.assertIn("Never batch writes or evidence", current)
                 native = f"{identity}Native SessionStart source: {source}. Physical working directory: {cwd}.\n\n"
                 self.assertEqual(1, current.count(native))
                 if native_only is None:
@@ -655,10 +679,9 @@ class PluginDeliveryTest(unittest.TestCase):
             builder.validate_manifest("codex", manifest, "3.0.0-alpha.1")
 
     def test_package_has_no_external_links_installers_or_paused_delivery_assets(self):
-        # 根层仅保留两个 helper 和两个启动依赖。
+        # 根层仅保留公开文档校验 helper 和两个启动依赖。
         public_root = {
             "__init__.py", "python_runtime.sh",
-            "task_graph_cli.py",
             "validate_project_docs.py",
         }
         self.assertEqual(public_root, {path.name for path in (PACK / "lib").iterdir()
@@ -689,13 +712,13 @@ class PluginDeliveryTest(unittest.TestCase):
                 for relative in ("templates/docs/ARCHITECTURE.md", "lib/documents/markdown_headings.py",
                                  "lib/documents/markdown_links.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
-                # 共享任务记录在三个包中均须可结算和复核，AGY 取证代码只随其宿主交付。
-                for relative in ("lib/harness/settlement/result.py", "lib/harness/settlement/closeout.py",
-                                 "lib/harness/dispatch/session_flow.py", "lib/harness/dispatch/session_roles.py",
+                # C+ 会话调度、交付与原型模块在三个包中保持一致，AGY 取证代码只随其宿主交付。
+                for relative in ("lib/harness/dispatch/session_flow.py", "lib/harness/dispatch/session_roles.py",
                                  "lib/harness/dispatch/session_native.py", "lib/harness/dispatch/session_workspace.py",
+                                 "lib/harness/dispatch/native_tools.py", "lib/harness/dispatch/session_skills.py",
+                                 "lib/harness/dispatch/session_auto_evidence.py",
                                  "lib/harness/dispatch/write_guard.py", "lib/harness/qa/session_delivery.py",
-                                 "lib/harness/qa/writer_outcome.py",
-                                 "lib/harness/qa/projection.py", "lib/harness/feedback/replan.py",
+                                 "lib/harness/qa/projection.py",
                                  "lib/prototype/review_assembly.py"):
                     self.assertEqual((PACK / relative).read_bytes(), files.read(relative))
                 agy_dispatch = "lib/hosts/antigravity_dispatch.py"
@@ -846,7 +869,7 @@ class PluginDeliveryTest(unittest.TestCase):
                     metadata = json.loads(files.read("sources.json"))
                     self.assertEqual("workflow-core", metadata["product"])
                     self.assertNotIn("model_service_included", metadata)
-                    self.assertIn("lib/task_graph_cli.py", files.namelist())
+                    self.assertIn("lib/harness/dispatch/harness_cli.py", files.namelist())
                     self.assertIn(builder.PREFERENCE_PROJECTION, files.namelist())
                     self.assertNotIn("product/VERSION", files.namelist())
                     self.assertNotIn("product/VERSION", metadata["source_files"])
@@ -917,11 +940,11 @@ class PluginDeliveryTest(unittest.TestCase):
                 self.assertEqual(1, sources["schema_version"])
                 metadata = json.loads((root / "sources.json").read_bytes())
                 # 验收按需导入快照。仅遍历清单无法发现漏装，隔离导入还要排除开发仓兜底。
-                snapshot = "lib/harness/qa/acceptance_snapshot.py"
+                snapshot = "lib/harness/qa/session_delivery.py"
                 self.assertEqual(metadata["source_files"][snapshot], sources["files"][snapshot])
                 probe = ("import sys; sys.path.insert(0, sys.argv[1]); "
-                         "from lib.harness.qa import acceptance_snapshot; "
-                         "print(acceptance_snapshot.__file__)")
+                         "from lib.harness.qa import session_delivery; "
+                         "print(session_delivery.__file__)")
                 imported = subprocess.run(
                     ["bash", str(root / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8", "-c", probe, str(root)],
                     cwd=self.root, env=isolated_environment(self.root), capture_output=True, text=True, timeout=60)
@@ -954,7 +977,7 @@ import importlib.util
 import sys
 sys.path.insert(0, sys.argv[1])
 from lib.harness.dispatch.session_flow import permissions
-from lib.harness.task_graph.model import Task, TaskGraphError
+from lib.harness.task_graph.model import TaskGraphError, exclusive_locks
 for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototype_feedback"):
     assert importlib.util.find_spec(name) is None
 """
@@ -1401,7 +1424,6 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
         from tests.prototype.test_prototype_workspace import (
             INDEX_HTML, PROTOTYPE_CSS, PAGE_HTML, bind_requirement_documents, tree_snapshot,
         )
-        from tests.harness.integration.test_plugin_workflow_contract import visual_request
 
         for host, root in self.installed.items():
             with self.subTest(host=host):
@@ -1459,41 +1481,6 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
                 retired = invoke("lib/documents/requirement_html.py", "render")
                 self.assertEqual(2, retired.returncode)
                 self.assertIn("invalid choice", retired.stderr)
-                # 原有实际任务图消费刚取得的证据；没有用户视觉批准仍然不能 ready。
-                value, _ = visual_request("UI-Page")
-                value = json.loads(json.dumps(value).replace("b" * 64, fingerprint))
-                for task in value["tasks"]:
-                    if "controlled_document_access" in task:
-                        task["controlled_document_access"]["adapter"] = ".awf/project.yaml"
-                current = project / "current.json"
-                current.write_text(json.dumps(value), encoding="utf-8")
-                waiting = invoke("lib/task_graph_cli.py", "ready", "--input", current)
-                self.assertEqual(0, waiting.returncode, waiting.stderr)
-                self.assertEqual([], json.loads(waiting.stdout)["ready"])
-                # 单独补入视觉门值缺少本页批准来源，不能用于放行生产任务。
-                unverified = project / "unverified.json"
-                bare_gate = "visual_approved:settings@" + fingerprint
-                unverified.write_text(json.dumps({**value, "approved_gates": [*value["approved_gates"], bare_gate]}),
-                                      encoding="utf-8")
-                blocked = invoke("lib/task_graph_cli.py", "ready", "--input", unverified)
-                self.assertEqual(0, blocked.returncode, blocked.stderr)
-                self.assertEqual([], json.loads(blocked.stdout)["ready"])
-                # 使用已解包的正式入口登记页面批准，绑定需求、具体文件及本次读取的依赖摘要。
-                web = value["tasks"][1]
-                approval = {"request_id": web["request_id"], "task_id": web["id"], "authority_id": "settings",
-                            "path": "docs/standards/prototype/settings.html",
-                            "requirements_fingerprint": value["requirements_fingerprint"],
-                            "previous_fingerprint": fingerprint, "dependency_fingerprint": fingerprint,
-                            "approval_ref": "user:fixture/settings", "changed_scope": ["设置页导航"],
-                            "interactions": ["从原型索引打开设置页"]}
-                patch = project / "visual-approval.json"
-                patch.write_text(json.dumps({"approve_visuals": [approval]}), encoding="utf-8")
-                approved = invoke("lib/task_graph_cli.py", "update", "--input", current, "--root", project,
-                                  "--expect-sha256", hashlib.sha256(current.read_bytes()).hexdigest(), "--patch", patch)
-                self.assertEqual(0, approved.returncode, approved.stderr)
-                ready = invoke("lib/task_graph_cli.py", "ready", "--input", current)
-                self.assertEqual(0, ready.returncode, ready.stderr)
-                self.assertEqual(["web"], json.loads(ready.stdout)["ready"])
                 (prototype / "prototype.css").write_text(PROTOTYPE_CSS + "\nbody { color: red; }", encoding="utf-8")
                 stale = invoke("lib/documents/validate_prototype_workspace.py", *arguments,
                                "--expect", "settings.html=" + fingerprint)
@@ -1566,7 +1553,7 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
                 self.assertEqual("prepared", prepared["status"])
                 prepared_source = concrete.read_bytes()
                 self.assertTrue((prototype / ".xy-prototype-entry").is_symlink())
-                self.assertIn(b'.xy-prototype-entry/entry.js', prepared_source)
+                self.assertIn(b'xy-viewer/entry.js', prepared_source)
                 # 同一次准备必须幂等，不改变用户业务字节或重复插入活动标签。
                 self.assertEqual("prepared", helper("lib/prototype/feedback_cli.py", "prepare-delivery",
                     "--root", project, "--adapter", adapter, "--pages", page, "--data-dir", data)["status"])
@@ -1662,7 +1649,7 @@ for name in ("lib.dispatch_admission", "lib.task_graph", "lib.documents.prototyp
                     served = read_http(content_url.path).decode("utf-8")
                     self.assertIn("产品页面内容", served)
                     self.assertIn('data-prototype-review-bridge="5"', served)
-                    self.assertNotIn('<script src=".xy-prototype-entry/entry.js"', re.sub(r'<!--.*?-->', '', served, flags=re.S))
+                    self.assertNotIn('<script src="xy-viewer/entry.js"', re.sub(r'<!--.*?-->', '', served, flags=re.S))
                     self.assertNotIn('data-prototype-review-bridge="5"', concrete.read_text(encoding="utf-8"))
                     self.assertNotIn("tool-theme.css", served)
                     self.assertNotIn("tool-theme.css", concrete.read_text(encoding="utf-8"))

@@ -24,6 +24,25 @@ class WorkspaceTest(unittest.TestCase):
     def land(self):
         return ws.land(self.root, self.work, self.task, self.base)
 
+    def test_shared_root_is_never_a_copy_landing_or_host_edit_target(self):
+        snapshot = ws.shared(self.root, self.task)
+        self.assertEqual(snapshot["root"], snapshot["workspace"])
+        self.assertFalse(ws.writable_target(self.root, snapshot, "src/user"))
+        with patch.object(ws, "_install", side_effect=AssertionError("must not install")):
+            with self.assertRaises(TaskGraphError):
+                ws.land(self.root, self.root, self.task, snapshot)
+            with self.assertRaises(TaskGraphError):
+                ws.rebase(self.root, self.root, self.task, snapshot)
+            with self.assertRaises(TaskGraphError):
+                ws.land(self.root, self.root, self.task, self.base)
+        self.assertEqual("uncommitted", (self.root / "src/user").read_text())
+        self.assertFalse(ws._journal(self.work, self.base).exists())
+        (self.root / "other").write_text("parallel task")
+        self.assertEqual([], ws.verify(self.root, self.task, snapshot, readonly=True))
+        (self.root / "docs").write_text("input changed")
+        with self.assertRaisesRegex(TaskGraphError, "baseline"):
+            ws.verify(self.root, self.task, snapshot, readonly=True)
+
     def test_covered_inputs_are_read_once_per_source_snapshot(self):
         scope = {"paths": ["src"], "inputs": ["src/user"]}
         with patch.object(ws, "_content", wraps=ws._content) as read:
@@ -141,6 +160,32 @@ class WorkspaceTest(unittest.TestCase):
         (self.work / "docs").write_text("new")
         with self.assertRaises(TaskGraphError):
             self.land()
+
+    def test_feedback_rebase_allows_only_the_exact_prepared_tag(self):
+        from lib.documents.prototype_file_entry import prepared_page
+        name = "src/settings.html"
+        task = dict(id="ui", paths=[name], inputs=["docs"], rectifications={"review": {}})
+        copy = self.work.parent / "ui"
+        baseline = ws.create(self.root, copy, task)
+        original = b"<!doctype html><html><head></head><body>Settings</body></html>"
+        (copy / name).write_bytes(original)
+        ws.land(self.root, copy, task, baseline)
+        preparation = dict(before=ws.page_nodes(self.root, [name]))
+        for changed in (original + b" ", prepared_page(original) + b" "):
+            (self.root / name).write_bytes(changed)
+            preparation["after"] = ws.page_nodes(self.root, [name])
+            with self.assertRaises(TaskGraphError):
+                ws.rebase(self.root, copy, task, baseline, preparation=preparation)
+            self.assertEqual(original, (copy / name).read_bytes())
+        (self.root / name).write_bytes(prepared_page(original))
+        preparation["after"] = ws.page_nodes(self.root, [name])
+        with self.assertRaises(TaskGraphError):
+            ws.rebase(self.root, copy, task, baseline)
+        updated = ws.rebase(self.root, copy, task, baseline, preparation=preparation)
+        self.assertEqual(prepared_page(original), (copy / name).read_bytes())
+        ws.unchanged(self.root, task, updated, workspace=copy)
+        (copy / name).write_bytes(prepared_page(original).replace(b"Settings", b"Revised"))
+        self.assertEqual([name], ws.land(self.root, copy, task, updated))
 
     def test_rebase_keeps_two_separate_landing_batches(self):
         with self.assertRaisesRegex(TaskGraphError, "completed landing"):

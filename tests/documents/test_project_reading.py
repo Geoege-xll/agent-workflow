@@ -6,7 +6,6 @@ import tempfile
 import unittest
 
 from lib.documents import project_reading as reading
-from lib.harness.task_graph.initialize import _selected_leaf_documents
 from lib.harness.task_graph.model import TaskGraphError
 
 
@@ -29,8 +28,11 @@ class ProjectReadingTest(unittest.TestCase):
         leaf = {"path": self.path, "domain": "engineering",
                 "content_fingerprint": hashlib.sha256(self.text.encode()).hexdigest(),
                 "rule_ids": ["focus", "base", "unused"]}
-        selection = [{"path": self.path, "mode": "targeted", "reason": "keyboard", "rule_ids": ["focus"]}]
-        self.docs = _selected_leaf_documents(selection, {self.path: leaf}, "writer")
+        self.docs = [{
+            "path": self.path, "mode": "targeted", "reason": "keyboard",
+            "sections_or_queries": ["focus"], "content_fingerprint": leaf["content_fingerprint"],
+            "applies_to": [], "rule_ids": ["focus"],
+        }]
         self.pack = {"task": {"id": "web", "request_id": "r", "task_type": "writer",
                               "agent_ref": {"agent_id": "writer", "host": "codex"},
                               "controlled_document_access": {"documents": self.docs}},
@@ -113,10 +115,6 @@ class ProjectReadingTest(unittest.TestCase):
             self.docs[0]["sections_or_queries"] = [selector]
             with self.assertRaisesRegex(TaskGraphError, "unresolved"):
                 self.page()
-        leaf = self.pack["standards_contract"]["leaves"][0]
-        with self.assertRaises(TaskGraphError):
-            _selected_leaf_documents([{"path": self.path, "rule_ids": ["unknown"], "mode": "targeted",
-                                       "reason": "x"}], {self.path: leaf}, "writer")
         with self.assertRaisesRegex(TaskGraphError, "ambiguous"):
             reading.outline(self.text + "- [focus] [hard] Duplicate\n", self.path)
         path = self.root / self.path

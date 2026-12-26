@@ -31,8 +31,8 @@ independent QA. Full and actually required independent review/mandatory checks r
   configuration isolated. Migrate or incrementally synchronize retained data to the corresponding baseline as
   authorized; do not clean shared resources for this verification. For actual new resources, use original
   input/output contracts and `acceptance_evidence` to explain purpose, location, owner, reuse entry point and
-  retention/reclamation conditions. When a temporary directory is genuinely necessary, use
-  `task_graph_cli.py scratch --root <project-root> --request-id <request-id>` and reuse it in place throughout
+  retention/reclamation conditions. When a temporary directory is genuinely necessary, allocate one
+  bounded scratch directory outside the project and reuse it in place throughout
   the task. Do not create isolated test databases, private package repositories or copied source/artifact
   directories per round (such as `-v2`, `-r1`, `replay`, `before`, `packages-qa*`).
 - Verify pure documentation/static prototypes by delivery type, without inventing program-build requirements.
@@ -67,17 +67,7 @@ independent QA. Full and actually required independent review/mandatory checks r
 
 When drafting the Task Pack, the PM maps each acceptance criterion to an actual command or the smallest selectable case. Identify checks the user, project CI/Hook or delivery contract requires on every run. To reuse required coverage after a copy revision, trace the original check's dependencies from its actual entry point: source, resources, test implementation, build configuration, dependencies and runtime environment. A test class name or a changed file's extension alone is insufficient. Honor the original pack's explicit rerun requirements for the current version. If they need revision, the PM follows the existing controlled amendment and same-instance intake procedures.
 
-When the relevant files can be enumerated and reuse across revisions is expected, add optional `inputs` to the command's existing `{run, expected}` entry. List exact project-relative files, including test implementations, resources, scripts and dependency configuration affecting the command. Set `check` to the actual project-supported command string. In the native runtime, use the existing fingerprint entry point and hand off the recorded inputs with the actual command, target, environment, result and complete log.
-
-```bash
-graph_helper() {
-  bash "$plugin_root/lib/python_runtime.sh" -B -X utf8 "$plugin_root/plugins/source_pack.py" \
-    helper --project "$root" lib/task_graph_cli.py "$@"
-}
-graph_helper fingerprints --root "$root" --input "$task_pack" --check-command "$check" > "$input_snapshot"
-# Compare with the original mapping. Exit 0 means the declared files match, 1 lists changes, and 2 means comparison is unreliable.
-graph_helper fingerprints --root "$root" --input "$current_pack" --check-command "$check" --source "$input_snapshot"
-```
+When the relevant files can be enumerated and reuse across revisions is expected, add optional `inputs` to the command's existing `{run, expected}` entry. List exact project-relative files, including test implementations, resources, scripts and dependency configuration affecting the command. Set `check` to the actual project-supported command string. In the C+ runtime, the Harness tracks file baselines and input fingerprints during `session-start`, `session-deliver` and `session-review`; hand off the recorded inputs with the actual command, target, environment, result and complete log.
 
 Confirm that inputs were stable before and after the original run. Concurrent writes or a missing baseline prevent attributing today's state to that run. Fingerprints establish only the bytes of the named files. Check omitted dependencies, environment changes, remote service state and new implicit resources separately. Hand off the original resolvable log, exit code, actual coverage and target environment. For aggregate logs, check the subcases that actually ran, selectors, shared dependencies and original build evidence. Hand off applicable evidence directly without reruns to backfill fingerprints or split logs. Reuse covered logic cases with matching inputs and environment. For changed packaged copy, recompile the affected target and verify the new text and affected cases through its real loading entry point. Fill specific gaps for unknown inputs or expanded acceptance. Rerun a whole group only when mandatory or when reliable separation is impossible, and retain the reason.
 
@@ -211,8 +201,8 @@ Hand off in the existing Validation section with resolvable complete logs for QA
   with `check-verification --writer-evidence --summary`. Trace missing dependencies and inspect the
   underlying logs before reuse. Short and full output reference the same evidence. Preserve mandatory
   checks and independent judgment even when all declared inputs match.
-- For selected-byte evidence generation/recheck, reuse existing `task_graph_cli.py fingerprints` from
-  `xy-workflow/references/runtime-records.md`, selecting existing receipt fields directly instead of writing
+- For selected-byte evidence recheck, rely on the C+ Harness baseline and snapshot verification from
+  `xy-workflow/references/runtime-records.md` instead of writing
   another temporary verifier or recomputing whole-repository fingerprints. It proves only selected-file matches.
   Check original commands, exit codes, actual build/runnable and QA evidence under this policy; tool success
   does not automatically grant a delivery state.

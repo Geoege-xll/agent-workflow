@@ -121,7 +121,9 @@
     const sections = Array.from(notes?.childNodes || [])
       .filter((node) => node.nodeType === 3 || node.nodeType === 1 && !["SUMMARY", "SCRIPT", "STYLE", "TEMPLATE"].includes(node.tagName))
       .map((node) => node.textContent.trim()).filter(Boolean);
-    const link = document.querySelector('nav.prototype-requirement-links a[data-prototype-document="markdown"]');
+    const source = document.body.dataset.prototypePlanSource;
+    const link = Array.from(document.querySelectorAll('nav.prototype-requirement-links a[data-prototype-document="markdown"]'))
+      .find((anchor) => source && decodeURIComponent(new URL(anchor.href).pathname).endsWith("/" + source));
     // 父壳自己决定允许打开的已登记文档。子页只传原有链接的片段，永远不提供协议、路径或新窗口目标。
     return { sections, fragment: link ? new URL(link.href).hash : null };
   }

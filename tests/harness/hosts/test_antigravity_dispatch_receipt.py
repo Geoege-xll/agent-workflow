@@ -9,7 +9,18 @@ from unittest import mock
 from lib.hosts import antigravity_dispatch
 from lib.hosts.dispatch_contract import AGY_NATIVE_HANDOFF_PROMPT
 from lib.harness.task_graph.model import TaskGraphError
-from tests.harness.task_graph.test_task_graph_records import graph
+
+
+def graph():
+    return {
+        "schema_version": 2,
+        "request_id": "request-1",
+        "standards_contract": {},
+        "tasks": [{
+            "id": "api", "request_id": "request-1", "task_type": "writer", "role": "xy-backend",
+            "state": "DECLARED", "owned_paths": ["src/one"], "input_contracts": [],
+        }],
+    }
 
 
 class AntigravityDispatchReceiptTests(unittest.TestCase):

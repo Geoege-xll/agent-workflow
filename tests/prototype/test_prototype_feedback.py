@@ -385,6 +385,29 @@ class PrototypeFeedbackTest(unittest.TestCase):
             with self.subTest(version=version, review=context["review_id"]), self.assertRaises(ValueError):
                 self.validate(envelope(context, version))
 
+    def test_unnumbered_plan_preserves_identity_and_cannot_authorize_invented_ids(self):
+        from lib.documents import prototype_live as live
+        args = (self.project, "project.yaml", "docs/plans/settings.md", "plain-plan", [self.page])
+        self.plan.write_text("## 需求与验收\n确认后保存，取消不写入。\n")
+        context, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
+        self.assertEqual(context["requirements"], [])
+        prepared = feedback.prepare_review(*args, data_dir=self.data_dir)
+        envelope = {
+            "schema_version": 4, "review": {k: prepared["context"][k] for k in ("review_id", "request_id")},
+            "anchors": [], "items": [{"id": "item-1", "number": 1, "operation": "modify",
+                "message": "显示取消状态", "target": {"scope": "page", "page": self.page}}]}
+        self.assertEqual("current", feedback.validate_feedback(self.project, "project.yaml", envelope,
+                                                              data_dir=self.data_dir)["status"])
+        envelope["items"][0]["req_ids"] = ["REQ-999"]
+        with self.assertRaises(ValueError):
+            feedback.validate_feedback(self.project, "project.yaml", envelope, data_dir=self.data_dir)
+        self.plan.write_text("确认后保存，取消后询问。")
+        revised, _, _, _ = live.capture_live(*args, data_dir=self.data_dir)
+        self.assertNotEqual(context["review_id"], revised["review_id"])
+        self.plan.write_text("  \n")
+        with self.assertRaises(ValueError):
+            live.capture_live(*args, data_dir=self.data_dir)
+
     def test_new_review_rejects_empty_duplicate_and_misplaced_current_requirements(self):
         from lib.documents import prototype_live as live
 

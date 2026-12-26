@@ -1,4 +1,4 @@
-"""Copy declared inputs only. The host must confine the child to this private copy.
+"""Scoped snapshots for shared roots and private copies.
 
 Landing runs after verified stop, while the PM still holds the destination guard.
 The sibling intent is private to the PM and pins the batch across interruptions.
@@ -15,10 +15,9 @@ import tempfile
 import unicodedata
 
 from lib.harness.dispatch import private_storage, session_protected
-from lib.harness.qa.verification_inputs import _scope_path
 from lib.harness.qa.session_delivery import _bases
 from lib.harness.qa.session_repositories import is_metadata
-from lib.harness.task_graph.fields import is_within, paths_overlap, safe_relative_path
+from lib.harness.task_graph.fields import _scope_path, is_within, paths_overlap, safe_relative_path
 from lib.harness.task_graph.model import TaskGraphError
 
 
@@ -35,7 +34,7 @@ def _checked(function):
         except (OSError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, TaskGraphError):
                 raise
-            raise TaskGraphError(f"isolated workspace unavailable: {exc}") from exc
+            raise TaskGraphError(f"workspace unavailable: {exc}") from exc
     return call
 
 
@@ -51,10 +50,30 @@ def _scope(root, task):
     if decision := task.get("controlled_document_projection"):
         from lib.harness.dispatch.document_projection import paths as projection_paths
         inputs.extend(projection_paths(root, task.get("adapter", "project.yaml"), decision))
-    if task.get("prototype"):
-        inputs.append(task["prototype"])
-    return {key: sorted({safe_relative_path(p, key) for p in entries})
-            for key, entries in (("paths", paths), ("inputs", inputs))}
+    catalog = session_protected.review_catalog(root, task) if task.get("reverify") else {}
+    if task.get("reverify") and "absent_catalog" in task.get("binding", {}):
+        _require(catalog == task["binding"]["absent_catalog"], "workspace baseline changed: project standards changed during reverification")
+    sources = dict(catalog.get("sources", {}))
+    for member in task.get("members", [{"scope": task}]):
+        spec = member["scope"]
+        if page := spec.get("prototype"):
+            from lib.documents.validate_prototype_workspace import capture_selected_pages
+            from lib.runtime.safe_text import read_file
+            adapter = spec.get("adapter", "project.yaml")
+            base = Path(page).parent
+            files = (capture_selected_pages(root, str(base), pages=[Path(page).name], adapter=adapter)["files"]
+                     if (root / adapter).exists() else {page: read_file(root / page)})
+            for name, body in files.items():
+                if name == page or (name.endswith(".css") and Path(name).is_relative_to(base)):
+                    _require(not any(paths_overlap(_key(name), _key(p)) for p in paths),
+                             "production work must preserve approved design inputs")
+                    sources[name] = hashlib.sha256(body).hexdigest()
+    inputs.extend(sources)
+    scope = {key: sorted({safe_relative_path(p, key) for p in entries})
+             for key, entries in (("paths", paths), ("inputs", inputs))}
+    if sources:
+        scope["review_standards"] = sources
+    return scope
 
 
 def _content(path, name):
@@ -76,6 +95,9 @@ def _key(name):
 
 
 def _scan(root, scope=None, copy=None):
+    if copy is not None:
+        _require(not copy.resolve().is_relative_to(root.resolve()) and
+                 not root.resolve().is_relative_to(copy.resolve()), "unsafe workspace copy")
     files, nodes, aliases = {}, {}, {}
     expanded = set()
 
@@ -116,6 +138,38 @@ def _scan(root, scope=None, copy=None):
                     visit(str(p), False)
             visit(name, True)
     return files, nodes
+
+
+@_checked
+def shared(root, task):
+    """Pin only approved files and inputs. Never walk or copy the entire project."""
+    scope = _scope(root, task)
+    git = _bases(root, task)
+    files, nodes = _scan(root, scope)
+    identity = _id(root)
+    snapshot = dict(shared=True, root=identity, workspace=identity, git=git, scope=scope,
+                    files=files, nodes=nodes, task=task["id"])
+    unchanged(root, task, snapshot, workspace=root)
+    return snapshot
+
+
+@_checked
+def writer_snapshot(root, task, baseline):
+    """Freeze direct native edits within the approved scope, preserving input identity."""
+    current = shared(root, task)
+    _require(all(current[key] == baseline[key] for key in
+                 ("root", "workspace", "shared", "git", "scope", "task")), "shared workspace changed")
+    for name in baseline["nodes"].keys() | current["nodes"].keys():
+        if not _may_change(current["scope"], name, mkdir=name not in baseline["nodes"]
+                           and current["files"].get(name) == ["dir"]):
+            _require(all(current[key].get(name) == baseline[key].get(name) for key in ("files", "nodes")),
+                     f"shared input changed: {name}")
+    return current
+
+
+def _separate(root, workspace, baseline):
+    _require(not baseline.get("shared") and not workspace.resolve().is_relative_to(root)
+             and not root.is_relative_to(workspace.resolve()), "private workspace required")
 
 
 @_checked
@@ -172,7 +226,7 @@ def writable_target(workspace, baseline, file_path):
 
 
 def _writable_target(workspace, baseline, file_path):
-    if not isinstance(file_path, str) or not file_path or _id(workspace) != baseline["workspace"]:
+    if baseline.get("shared") or not isinstance(file_path, str) or not file_path or _id(workspace) != baseline["workspace"]:
         return False
     target = workspace / file_path
     if target == workspace or not target.is_relative_to(workspace):
@@ -202,9 +256,15 @@ def _fingerprint(*items):
 
 
 @_checked
-def rebase(root, workspace, task, previous_baseline):
+def page_nodes(root, pages):
+    return {name: _content(_scope_path(root, name), name)[1] for name in pages}
+
+
+@_checked
+def rebase(root, workspace, task, previous_baseline, *, preparation=None):
     """Reuse only the exact physical copy of this Writer's last completed batch."""
     old = previous_baseline
+    _separate(root, workspace, old)
     _require(_id(root) == old["root"] and _id(workspace) == old["workspace"]
              and task.get("id") == old["task"] and _scope(root, task) == old["scope"]
              and _bases(root, task) == old["git"], "workspace identity, task or scope changed")
@@ -212,14 +272,35 @@ def rebase(root, workspace, task, previous_baseline):
     _require(raw, "reuse requires a completed landing")
     files, nodes = _scan(root, old["scope"])
     actual, copies = _scan(workspace)
-    _require(files == actual and json.loads(raw) == {"batch": _fingerprint(old, actual),
-             "completed": _fingerprint(nodes, copies)}, "workspace drift since delivery")
+    original = nodes.copy()
+    refresh = []
+    if preparation and task.get("rectifications"):
+        from lib.documents.prototype_file_entry import prepared_page
+        for name, before in preparation["before"].items():
+            _require(name.endswith(".html") and name in task["paths"] and _may_change(old["scope"], name)
+                     and nodes[name] == preparation["after"][name], "prepared prototype changed")
+            original[name] = before
+            if before != nodes[name]:
+                body = _content(_scope_path(workspace, name), name)[2]
+                candidates = (prepared_page(body), prepared_page(body, legacy=True))
+                _require(any(body != candidate and files[name] == [
+                    "file", actual[name][1], hashlib.sha256(candidate).hexdigest()] for candidate in candidates),
+                    "unexpected change during prototype preparation")
+                refresh.append(name)
+    _require(files == {**actual, **{name: files[name] for name in refresh}}
+             and json.loads(raw) == {"batch": _fingerprint(old, actual),
+             "completed": _fingerprint(original, copies)}, "workspace drift since delivery")
+    # Mirror only the PM's verified tag into the idle copy. Never copy a tool mount.
+    for name in refresh:
+        _install(workspace, root, name, actual[name], files[name], copies[name])
+        copies[name] = _content(workspace / name, name)[1]
     updated = dict(old, files=files, nodes=nodes, copies=copies, batch=secrets.token_hex(16))
     unchanged(root, task, updated, workspace=workspace)
     return updated
 
 
 def _changes(workspace, task, baseline, readonly=False):
+    _separate(Path(baseline["root"][0]), workspace, baseline)
     scope = _scope(Path(baseline["root"][0]), task)
     _require(_id(workspace) == baseline["workspace"] and scope == baseline["scope"],
              "workspace identity or scope changed")
@@ -241,6 +322,10 @@ def _changes(workspace, task, baseline, readonly=False):
 
 @_checked
 def verify(workspace, task, baseline, *, readonly=False):
+    if baseline.get("shared"):
+        _require(readonly, "shared writes require a verified native patch")
+        unchanged(workspace, task, baseline, workspace=workspace)
+        return []
     after, _, changes = _changes(workspace, task, baseline, readonly)
     return [n for n in changes if (after.get(n) or baseline["files"][n])[0] == "file"]
 
@@ -298,6 +383,7 @@ def _install(root, workspace, name, old, new, original):
 
 @_checked
 def land(root, workspace, task, baseline):
+    _separate(root, workspace, baseline)
     _require(_id(root) == baseline["root"] and _bases(root, task) == baseline["git"],
              "destination or Git baseline changed")
     before = baseline["files"]
@@ -341,6 +427,10 @@ def unchanged(root, task, baseline, *, workspace=None):
              and _scan(root, baseline["scope"]) == (baseline["files"], baseline["nodes"]),
              "workspace baseline changed")
     if workspace is not None:
+        if baseline.get("shared"):
+            _require(root == workspace and baseline["root"] == baseline["workspace"]
+                     and task["id"] == baseline["task"], "shared workspace changed")
+            return True
         _require(_id(workspace) == baseline["workspace"]
                  and _scan(workspace) == (baseline["files"], baseline["copies"]),
                  "isolated workspace changed")

@@ -48,13 +48,15 @@ Gradle, SDK, architecture, or library version lock.
 
 On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
 using the supplied marker and zero tools. Wait for a verified session binding. Require the
-current role, Skills, isolated workspace, authorized paths, revision and approved commands.
+current role, Skills, bound workspace, authorized paths, revision and approved commands.
+Use native tools with inherited host permissions. A bound Writer edits the project
+directly within the approved task and verifies the result before delivery.
 
 For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
-within an authorized Full implementation, require `solution_consultation: true`, `task_type: read_only`,
+on a standalone assessment or an unresolved implementation choice, require `solution_consultation: true`, `task_type: read_only`,
 scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
 then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
-Return the two-line `CONSULTATION` report and `CONSULTED MARKER` to the PM. The user decides.
+Return one `CONSULTATION` JSON object and end with `CONSULTED MARKER` on its own line. The user decides.
 
 On the first work message after READY, require the exact current activation and approved
 scope. Named and injected instances must read every listed Skill before any other tool.

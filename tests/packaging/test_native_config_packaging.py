@@ -242,7 +242,7 @@ class StandalonePackageTest(unittest.TestCase):
         child.stdin.write(json.dumps(message).encode() + b"\n")
         child.stdin.flush()
 
-    def test_extracted_package_real_http_save_and_optional_stdio_share_same_core(self):
+    def start_detached_server(self):
         installed = self.unpack()
         environment = dict(os.environ)
         environment.pop("PYTHONPATH", None)
@@ -250,6 +250,10 @@ class StandalonePackageTest(unittest.TestCase):
                                   env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.children.append(server)
         started = self.read_line(server)
+        return installed, environment, server, started
+
+    def test_extracted_package_real_http_save_and_optional_stdio_share_same_core(self):
+        installed, environment, server, started = self.start_detached_server()
         parsed = urlsplit(started["url"])
         launch = parse_qs(parsed.fragment)
         self.assertEqual(launch["host"], ["codex"])
@@ -495,14 +499,7 @@ class StandalonePackageTest(unittest.TestCase):
 
     def test_detached_package_consumes_session_and_exact_static_resource_closure(self):
         """包外真实 HTTP 消费派生会话、页面脚本及共享主题与完整许可闭包。"""
-        installed = self.unpack()
-        environment = dict(os.environ)
-        environment.pop("PYTHONPATH", None)
-        server = subprocess.Popen(self.command(installed, "serve", "--idle-timeout", "0"),
-            cwd=self.base, env=environment, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.children.append(server)
-        started = self.read_line(server)
+        installed, environment, _, started = self.start_detached_server()
         parsed = urlsplit(started["url"])
         origin = f"http://127.0.0.1:{parsed.port}"
 

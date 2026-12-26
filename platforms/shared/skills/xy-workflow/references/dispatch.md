@@ -1,34 +1,80 @@
 ## Session handoff
 
 Use the [current session protocol](runtime-records.md#current-session-protocol).
+Before reserving a batch, compare `read permissions` dispatch requirements with actual
+host capabilities. Storage `ready` never proves host access. Verify the frozen commands
+can demonstrate each criterion, including details the host may strip from output.
+Check the intended role's paths, tools and hooks. Recheck `permission_scope` and the
+returned context before spawning, including joint review. In unattended runs arrange
+exact permissions up front. Do not probe by executing work, broaden permissions or
+assume an interactive approval will arrive. Report missing capabilities before dispatch.
 For a ready `queued` Writer or consultant, or an `awaiting_qa` Reviewer, call `write session-start`.
 For both `session-start` and `session-bind`, use `--compact` immediately before the action,
 after the verified session and PM options. This omits resource hashes and duplicate role text
 from the PM reply only. Use the returned activation or activation file, never reconstruct it.
-Report current free capacity, any configured limits and the native creation tool fields actually
-observed. Example for Codex with named roles and enforced workspace isolation:
+Compact output also supports integration start/bind.
+On a CLI-only Codex connection use `--compact --launch-transport cli` for these
+handoffs. This retains exact CLI parameters and omits the duplicate app-server payload.
+For app-server dispatch without native events use `--compact --launch-transport app-server`.
+Keep the default transport on a resident connection with native events.
+Let the host allocate slots. Report any explicit project limits and the native creation tool fields actually
+observed. Example for an ordinary Codex launch on the physical project root:
 
 ```json
-{"id":"export","capacity":{"host_available_subagents":2},"native_fields":["agent_type","task_name","fork_turns","model","reasoning_effort"],"isolated_workspace":true,"mode":"auto"}
+{"id":"export","native_fields":["agent_type","task_name","fork_turns","model","reasoning_effort"],"mode":"auto"}
 ```
 
-For prototype work, resolve the adapter's standards root before proposing any page.
+Omit `isolated_workspace` for shared execution. Require the native child to stay at that
+root. Inherit host permissions. On Claude preserve the dedicated PM and native tool receipts.
+The [shared Writer protocol](#shared-writer-changes) keeps business edits with the bound Writer.
+Consultants use scoped input snapshots without business write reservations.
+Reviewers and consultants never submit changes. Both hosts manage tool permissions
+and approvals. Use the current PM and project root for ordinary independent QA.
+Read the original receipts and perform the exact approved foreground checks.
+If Claude supplies SubagentHandback as the required report channel, send the exact
+terminal response once in its message field. Wait for successful delivery. Do not
+duplicate the response in ordinary text or treat a launch notification as a report.
+Do not authorize a QA edit or a redirected command. Coordinate explicit exclusive
+mutations even when the files differ. For a joint review
+include every member's exclusive resources.
+
+Prototype creation and rework follow the same workspace selection. Resolve the adapter’s standards root before proposing any page.
 Use concrete HTML files directly under its `prototype/` directory. Declare the approved
 read-only dependencies in `inputs`, including linked requirement documents and styles.
 Keep visual acceptance with the user. For every role, send the exact approved commands
 and scope. Give QA the actual Writer evidence and the required audit surfaces.
 
 Confirm `isolated_workspace: true` only if the host can start and confine the child in the exact
-returned directory. A reservation grants no work authority. If isolation fails, withhold all work
-and use `write session-abandon` with the exact `id` and `marker`. A late READY cannot bind it.
+returned directory. Retain isolation for Claude worktrees and explicit `codex_resume` launches. A reservation grants no work authority.
+If launch fails, distinguish no creation from a live unbound child. Withhold all work, reconcile
+the native outcome and use `write session-abandon` only for an unbound reservation with the exact
+`id` and `marker`. For an unused launch without exclusive resources the marker suffices. For exclusive resources omit the agent only if native evidence rules out creation.
+To verify an existing child get a tool-free `STOPPED MARKER` in a new turn and include its `agent`
+and, on Codex, its `thread`. This can close a verified unused instance that did not
+finish readiness. An aborted turn alone proves neither stop nor delivery.
+A late READY cannot bind it. Stop a bound instance through its original binding.
 
-`auto` selects named dispatch if the selector field is available. Use `named` to require direct
+After an interrupted review use `write session-recover` with `{}` in the original PM.
+Check `retained` and `next_actions` against the native outcome. Each suggestion names an
+existing session action and its data. Recheck current host fields and capacity for a new start.
+Abandon only the verified unused reservation. A stopped independent review can suggest
+`retry` with `review_only: true` if the delivery remains current. Triage actual findings
+before retrying. Restart joint QA from the lead with a fresh independent reviewer.
+
+`auto` prefers named dispatch if the selector field is available. Use `named` to require direct
 host selection, or `injected` to load the verified role on a generic instance. In either case,
 the approved professional role determines the preference key and Skills. Never silently substitute
-a role, mode or setting after a failed launch. Report only supported fields. Claude requires
+a role, mode or setting after a failed launch. Report only supported fields. On a shared
+Claude root require a fresh named role. Use injection and reuse on Claude only with
+verified isolation. Claude requires
 `subagent_type` in both modes and exposes `model` and `effort` depending on the client.
 For Claude effort include observed `claude_version` of at least `2.1.292`.
 
+Automatic dispatch reports unsupported optional overrides in `profile.host_defaults`. A missing
+Codex definition can use the same verified role through injection. Conflicting definitions,
+missing required Skills or unverifiable role content still block the affected launch.
+For mandatory settings pass `strict_preferences: true` and verify the actual requested values
+before creating the child. Explicit named and injected modes retain strict option checks.
 Use the returned `profile.native_arguments` exactly on initial creation. Preserve the resolved selector, model and
 effort. A missing optional model delegates to the host. Do not infer that a client applied the
 setting solely from a launch request.
@@ -37,20 +83,22 @@ Pass returned `workspace_arguments` unchanged when present. Keep `cli_arguments`
 and use the exact returned name. It binds the initial marker, prompt, resolved profile and
 workspace to the observed native launch. This is an additional public launch contract when
 the host stores an opaque message. Never claim to have verified the hidden text.
-With a persistent Codex app-server, apply each returned `app_server_turn` only to
-the original parent. Use the Codex PM guide's `read session-parallel probe A B`
-then `read session-parallel dispatch A B` for fresh bound Writers. The parent sends
-all follow-ups before waiting. Consume matching native completion notices once. Wait only
-for outstanding targets. Verify each original receipt and handle blockers separately. For live intake, probe and dispatch A alone first.
-When B is approved during A's work, launch, bind, probe and dispatch only B.
+On a shared Codex launch with `task_name`, use each returned `app_server_turn` only on
+the original parent, or use the same PM’s serial `cli_arguments` and `cli_prompt`.
+Keep the role, host permissions and scope fixed. Do not combine those
+alternatives. Neither grants write permission. For multiple ready shared Codex Writers,
+bind all first and use `read session-parallel dispatch A B` once instead of forwarding
+their individual bind prompts. Each child gets only its own activation and scope.
+Send all follow-ups before waiting. Do not probe shared Writers. For isolated resume,
+dispatch fresh bound Writers after verified READY. If an optional legacy probe was sent,
+verify its BOUND receipt first. Consume matching native completion notices once. Wait only
+for outstanding targets. Verify each original receipt and handle blockers separately.
+When B is approved during A's work, launch, bind and dispatch only B.
 A connected Codex client consuming native completion events may handle the wait
 as described in the Codex PM guide. Preserve all readiness and evidence checks.
-For disconnected Codex instances use the original isolated root and sandbox for
+For disconnected Codex resume instances use the original isolated root and inherited host permissions for
 each individual stop or reuse turn. Never inherit the PM checkout or another task's root.
 Single-target dispatch returns without waiting. Track both native completions. Keep the connection alive and the copies distinct.
-Claude sessions explicitly started with the managed worktree settings from the Claude PM guide
-may request `managed_worktree: true` with the native `isolation` field. Complete one worktree
-creation before starting another. Already bound jobs may continue in parallel.
 
 Require the returned `workspace` as the native child cwd. The child must have no write access to
 the PM checkout, parent plan, sibling copies or guard data. If the host cannot enforce this, block
@@ -60,18 +108,21 @@ the affected launch. A shell directory change or tool cwd override does not esta
   the returned `task_name` when present (otherwise a unique name) and the returned `prompt` as message. Pass `agent_type` only for named
   creation. Without that field, Codex auto mode uses injected dispatch. Claude Code uses
   `Agent`, the marker as description, the exact prompt and either a qualified named selector
-  or `general-purpose` for injection. Generic children must have the same enforced isolation
+  or `general-purpose` for injection. Generic children must have the same enforced permissions
   and scope controls as named children. Record the actual mode.
 - To request serial reuse, supply the exact `reuse_agent` offered by `read session-view` for that
   task. Verify idle status, same authorization, dependency revisions, role, Skill sources,
-  preferences and isolated workspace. For `reuse=true`, send only the new prompt to that exact
+  preferences and workspace contract. For `reuse=true`, send only the new prompt to that exact
   child via Codex `followup_task` or Claude `SendMessage`. Never create a second child for this
   reservation. If the host cannot resume it, reconcile status before requesting another launch.
   Never use one instance for concurrent work or reuse a Reviewer or consultant.
 
-Require exactly `READY MARKER` on this readiness turn with no tools. Use the returned ID
-for `write session-bind` with `{"id":"export","agent":"ACTUAL_ID"}`. On Codex also supply
-`thread` as the child thread UUID. Verify the native parent, workspace and instance.
+Request a tool-free `READY MARKER`. A fresh Codex task with a matching native name,
+literal launch and verified parent and child may acknowledge just `READY`.
+Opaque launches and resumed generations still require the marker. Use the returned ID
+for `write session-bind` with `{"id":"export","agent":"ACTUAL_ID"}`. For managed Codex task names, pass only `{"id":"export"}`.
+The parent launch supplies the child identity. Otherwise supply the native agent path.
+Any explicit `thread` must match the child UUID. Verify the native parent, workspace and instance.
 After successful binding, choose the activation method returned for this child.
 For Codex CLI inherited cwd with native task names, opt into `codex_resume: true` at
 start and follow the Codex PM guide. When bind returns `instructions.activation_file`,
@@ -83,8 +134,16 @@ For an inline binding, begin the first work message to that same child with the 
 summary may precede it. Append the bound scope, solution, acceptance criteria, standards and
 marker. Give each new Reviewer the actual delivery, affected paths, immutable inputs, approved
 checks, risks and audit surfaces. They check it read-only and independently identify omissions.
-On a recoverable read failure, continue the pending binding without repeating activation.
-A changed source, permission or scope requires renewed checks.
+For both file activation and inline handoff, proactively supply the bound physical workspace's
+absolute path, exact root-relative locations of approved inputs and original evidence sources,
+read-only Skill and required package-instruction boundaries, key snapshots, per-item goals and
+original commands. Use the bound root's absolute path to check paths. Pass the original command
+verbatim as Bash `command`; never replace relative `cd` paths with absolute paths or add prefixes.
+Stop if the native cwd does not match the bound root.
+Independent reverify requires the Reviewer to obtain original run evidence;
+never require the PM to run checks first. Keep binding before activation and grant no extra permissions.
+Continue the same instance without replaying activation only before any terminal result,
+for recoverable missing context within the original scope and authorization. A changed source, permission or scope requires renewed checks.
 
 Both modes require fresh evidence on every generation, including reuse. Before any other tool,
 read each Skill in the activation with a separate Codex `exec_command` using the exact
@@ -94,31 +153,42 @@ Require successful outputs matching the entire Skill text. A pasted Skill, prior
 Block successful delivery if any work turn lacks evidence for explicit settings or conflicts with them.
 Only report a host-selected named identity when verified. A Writer cannot review its own delivery.
 
-A guard covers only cooperating writers. Before dispatch reconcile old writers on both hosts.
-If the host cannot enforce the scope of edits, shell commands, generators or integration, use
-verified isolation and recheck the protected destination before applying changes. Block the affected
-write if safety is uncertain. Preserve all pre-existing edits. On a bind conflict do not send work.
-Recheck capacity, dependency revisions and actual guarded files before proceeding.
+Paths describe scope. Same-file work and historical file entries never reserve a resource.
+Preserve all pre-existing edits. On a bind conflict do not send work.
+Recheck capacity, dependency revisions and current file baselines and exclusive resources before proceeding.
 
 Follow [session closeout](closeout.md#session-closeout) for the exact terminal messages and evidence.
 
+### Shared Writer changes
+
+After binding and required Skill reads, use native development tools under host
+permissions. Edit directly in the approved project scope after reading the latest contents.
+Preserve user changes. Run the approved checks separately in order and return
+`DELIVERED MARKER`. The PM verifies native evidence and frozen inputs, then
+assigns a fresh independent Reviewer for production work. Keep existing patch
+receipts only for compatibility with earlier handoffs.
+
 ### Read-only design consultation
 
-For an authorized Full implementation, ask a specialist to verify facts that affect an
-unresolved solution choice. Keep discussion-only requests in the conversation. A prototype-only
-commission does not authorize implementation consultation. Use `write session-propose` and
-the normal admission steps. Require a current user instruction commissioning the implementation
-and asking for consultation first, or present the exact scope and obtain the adjacent
-`确认立项，先只读咨询` reply returned by the proposal. This authorizes only the consultation.
-For example, `请实现星河看板，先只读咨询` matches the goal below. An external Skill always
-requires preview of its source and an adjacent confirmation. Do not ask for solution approval
-at this stage. For appended work use the returned `确认追加，先只读咨询` prompt.
+On Codex and Claude Code dispatch the domain specialist for commissioned analysis,
+consulting, assessments, domain audits and proposals. The PM interprets the request in context.
+For an unconditional standalone assessment use the complete original request as `goal`,
+specify scoped inputs and follow `write session-propose` and `write session-authorize`.
+Honor refusals, conditions and scope limits. The Full read-only pack grants no implementation
+authority and needs no business write lock. Use the same route for unresolved technical or
+design questions during authorized development. Preview external Skill sources for confirmation.
+
+Resolve the selected adapter's docs.* paths first. Put the applicable index, original
+engineering and DESIGN_*.md leaves, dependencies and approved design references in
+`inputs`. Include relevant project, plan and architecture originals as needed. If a
+required source is missing or changed, reconcile only the affected scope. See
+[project standards reading](runtime-records.md#project-standards-reading).
 
 Example task for an interaction question (replace the input with the actual project path):
 
 ```json
 {
-  "id": "submit-state", "revision": 1, "goal": "星河看板",
+  "id": "submit-state", "revision": 1, "goal": "请评估提交失败后的表单交互并提出优化方案",
   "solution": "Compare ways to retain form values after failed submission.",
   "acceptance": "Locate the current reset and compare recovery options and costs.",
   "workflow_level": "Full", "task_type": "read_only", "solution_consultation": true,
@@ -127,17 +197,24 @@ Example task for an interaction question (replace the input with the actual proj
 }
 ```
 
-Use `xy-uiux` with `design_ui` for interaction facts. For technical facts select the owning
+Use `xy-uiux` with `design_ui` for visual and interaction judgments. Require `xy-ui-design`.
+For polish or hierarchy set `skill_triggers: ["design"]` to select `xy-impeccable`.
+Distinguish source-based findings from observed rendering and identify missing evidence. For technical facts select the owning
 `xy-android`, `xy-apple`, `xy-backend`, `xy-desktop` or `xy-web` role with `non_ui`.
 In both cases omit `ui` or set it to `none`. Omit prototype, design mode, UI change,
 standards exceptions, Writer decisions and write contracts. Declare concrete input files or
-narrow directories. Start and bind a fresh isolated consultant using the handoff above.
-After mandatory Skill reads, inspect at least one nonempty text file from the declared inputs.
+narrow directories. Start and bind a fresh read-only consultant using the handoff above.
+After mandatory Skill reads, check applicable Markdown originals under the selected
+built-in Skills' bound `references/` directories. Independently inspect at least one
+nonempty text file from the declared project inputs. Package references cannot satisfy
+that requirement. When xy-impeccable is selected, the consultant must independently
+read the complete pinned original and applicable references as described in
+[Skill selection](skill-selection.md#impeccable-design-guidance).
 For example use Codex `cat -- src/Submit.tsx` or `sed -n '1,80p' src/Submit.tsx`, or Claude
-`Read` with the absolute isolated file path and optional line range. Preserve actual outputs.
+`Read` with the absolute path of the bound input and any supported line range. Preserve actual outputs.
 Do not delegate, edit, build, test, activate prototype verification or generate HTML.
 
-Return exactly two lines. Replace the example facts with observed locations and findings,
+Return one JSON object, optionally multiline, then the exact marker on its own final line. Replace the example facts with observed locations and findings,
 include unresolved questions where relevant and use the actual marker.
 
 ```text
@@ -147,7 +224,7 @@ CONSULTED MARKER
 
 Call `write session-consult` with the task ID after the native result. Check `consulted`,
 `runtime.consultation` and `runtime.consultation_reads`. The PM presents the choices and a
-recommendation to the user. Wait for the user's decision and separate Writer admission.
+recommendation to the user. Finish standalone advice here. Obtain separate Writer authority before any edits.
 A consultation cannot satisfy a dependency, prototype acceptance, approval or independent QA.
 
 ## Scope and controlled reading
@@ -185,19 +262,8 @@ With no project leaves and a missing index, create no empty index. Every Writer 
 `standards-conformance`. A decision of `skip` means do not open the body.
 In C+ pass selected read-only files through inputs and retain the access decision in the approved handoff.
 
-For existing schema 2 graph handoffs, use `lib/task_graph_cli.py validate`,
-`lib/task_graph_cli.py ready` and `lib/task_graph_cli.py qa-ready` on the same graph before
-the corresponding decisions. For C+ use session-propose and session-view for live readiness,
-then session-start and session-bind. A historical graph never authorizes a session.
-
-For that existing graph only, set `workflow_graph` to its absolute path. Chain the successful
-snapshot producer to this check with `&&`. Replace `ready` with `qa-ready` at the QA stage.
-Stop on missing or invalid input. Never fall back to a previous snapshot.
-
-```bash
-bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py validate --input "${workflow_graph:?set the resolved task graph path}" &&
-  bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" helper --project "<absolute-project>" lib/task_graph_cli.py ready --input "${workflow_graph}"
-```
+For C+ dispatch and QA readiness, use `session-propose` and `session-view` for live readiness,
+then `session-start`, `session-bind`, and `session-review` / `session-integrate`. A historical graph never authorizes a session.
 
 To diagnose interpreter selection, ask the packaged launcher for the actual executable.
 

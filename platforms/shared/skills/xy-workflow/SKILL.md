@@ -13,10 +13,15 @@ After a dispatch, keep processing new user instructions and child requests. On r
 
 Use [the current session protocol](references/runtime-records.md#current-session-protocol) and
 [native handoff](references/dispatch.md#session-handoff) for new managed implementation.
-Only the PM controls the plan. Require a host-enforced isolated child workspace for each Writer
-and Reviewer. Without the exact isolated launch directory and a binding that confines writes,
-block dispatch. Never fall back to the original checkout. Use the SessionStart Harness entry and `read session-view`.
+Only the PM controls the plan. Default to the physical project root, including prototype work.
+Inherit native host permissions. Use [shared Writer changes](references/dispatch.md#shared-writer-changes).
+Use explicit isolation for Claude worktrees, legacy Codex resume and checks needing
+a writable copy. Block launch if the host cannot prove the required protection.
+Use the SessionStart Harness entry and `read session-view`.
 Restore current facts, approvals, protected paths and open checks after compaction.
+Before selecting ready tasks, follow a recover next_action once per new event via
+`write session-recover` with `{}`. Schedule its ready list. Do not poll or stop unrelated work.
+Preserve explicit user model or effort requirements with `strict_preferences: true`.
 A different session reconciles the project documents and actual changes before seeking or reusing
 applicable authority. Never claim another PM's work, transfer a PASS, or clear a guard on timeout.
 
@@ -30,6 +35,10 @@ Retrieve the original if needed. Reuse valid decisions. Ask only about material 
   Skip Skills, initialization, saved plans and dispatch. Respect denied reads. Deliver only any
   separately requested fact, artifact or solution. Discussion of B leaves A running on its own authority.
 - **Explicit assessment.** The PM uses [xy-task-assessment](../xy-task-assessment/SKILL.md) to clarify, stress-test or assess a proposal. Check facts and present recommendations, consequences and work splits. Implementation requires an explicit commission for this request.
+- **Professional assessment.** For domain analysis, consulting, audits and recommendations,
+  [dispatch the specialist read-only](references/dispatch.md#read-only-design-consultation).
+  PM assessment covers requirements and coordination. Use `xy-uiux` and `xy-ui-design` for
+  visual refinement, prioritizing `xy-impeccable`. Derive write scope separately from user authority.
 - **Prototype only.** Confirm unclear page scope or acceptance first. Reuse a still-valid confirmation.
   Resolve material behavior choices before design. Apply the UI rules below at design handoff.
   Deliver statically verified pages, handle feedback and check dependency fingerprints.
@@ -37,7 +46,7 @@ Retrieve the original if needed. Reuse valid decisions. Ask only about material 
 - **Authorized development.** Require explicit authorization. In commissioned development, “先做原型” releases
   dependent implementation only after goal, solution and page approvals. A design choice alone
   authorizes no production work.
-- **Existing work review.** Follow the standalone audit branch. Classify any later repair separately.
+- **Independent quality review.** Follow the standalone audit branch. Classify any later repair separately.
 
 **Selecting other Skills.** When the next step actually calls for choosing or using a Skill,
 apply the [shared selection policy](references/skill-selection.md) first. Ordinary discussion,
@@ -91,8 +100,8 @@ Restrict `standards_only` to authorized standards leaves.
 **Dispatch.** Verify package, adapter, permissions, selector, preferences, gates and live capacity.
 Use [dispatch](references/dispatch.md) for the applicable operation.
 Native roles investigate, implement and self-check. PM owns plans, project documentation, evidence
-checks and delivery. Never run comprehensive tests as PM or initiate takeover. Use `session-start` and the returned
-`profile.native_arguments` for named or injected creation. Require host confinement. After binding,
+checks and delivery. Never test, edit business files or take over as PM. Diagnose, retry or report a failed dispatch.
+Use `session-start` and the returned `profile.native_arguments` for named or injected creation. Verify the bound project root or explicit isolated copy. After binding,
 prefix the assignment with the exact activation and require actual Skill reads. Allow serial Writer reuse only for an explicitly eligible ID.
 Require a new readiness acknowledgment and binding before each assignment. Deliver the
 bound role and required Skill files. Always start a fresh Reviewer. The Reviewer must be independent of the Writer.

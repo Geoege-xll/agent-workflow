@@ -1,5 +1,6 @@
-"""双端用户事件在未登记且无原实例凭据的项目上立项。"""
+"""双端用户事件在未登记且无原实例凭据的项目上立项与快照冻结。"""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import host_events, session_inception as inception
+from lib.harness.dispatch import host_events, native_evidence, session_inception as inception
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch.session_fixtures import user_turn
 
@@ -17,10 +18,10 @@ class SessionInceptionTest(unittest.TestCase):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = self.home / "project"
         self.root.mkdir()
+        self.enterContext(patch("lib.harness.dispatch.write_guard.storage_root", return_value=self.home / "guards"))
         self.enterContext(patch.object(host_events.native, "_codex_sessions", return_value=self.home / ".codex/sessions"))
         self.enterContext(patch.object(host_events, "_claude_projects", return_value=self.home / ".claude/projects"))
         self.host = self.enterContext(patch("lib.hosts.factory.packaged_host", return_value="codex"))
-        self.enterContext(patch("lib.harness.dispatch.private_storage.legacy_project_dir", side_effect=AssertionError))
         self.task = dict(id="task-a", goal="星河看板", revision=1, paths=["src/a"], solution="新增看板",
                          acceptance="列出当日数据")
         self.session("codex")
@@ -34,6 +35,57 @@ class SessionInceptionTest(unittest.TestCase):
 
     def turn(self, text):
         user_turn(self.home, self.root, self.pm, text)
+
+    def test_only_linked_claude_skill_companion_preserves_real_user_turn(self):
+        self.session("claude")
+        owner = self.pm.split(":")[1]
+        self.turn("请实现星河看板")
+        path = self.home / ".claude/projects/test" / (owner + ".jsonl")
+
+        def actor():
+            return native_evidence._actor(self.root, self.pm, "claude")
+
+        initial = actor()
+
+        def row(kind, uid, **fields):
+            return dict(type=kind, uuid=uid, sessionId=owner, cwd=str(self.root), isSidechain=False,
+                        message=dict(role=kind, content=[fields.pop("block")]), **fields)
+
+        call = row("assistant", "a", block=dict(type="tool_use", id="s", name="Skill"))
+        result = row("user", "b", parentUuid="a", sourceToolAssistantUUID="a",
+                     block=dict(type="tool_result", tool_use_id="s"))
+        companion = row("user", "c", parentUuid="b", sourceToolUseID="s", isMeta=True, turnCompanion=True,
+                        block=dict(type="text", text="Base directory for this skill: /tmp/test"))
+        original = path.read_text()
+
+        def append(*rows):
+            path.write_text(original + "".join(json.dumps(r) + "\n" for r in rows))
+
+        append(call, result, companion)
+        self.assertEqual(initial, actor())
+        for chain in [(companion,), (call, result, companion, companion),
+                      (call, result, dict(companion, sourceToolUseID="other")),
+                      (call, result, dict(companion, parentUuid="other")),
+                      (call, result, dict(companion, turnCompanion=False))]:
+            append(*chain)
+            with self.assertRaises(TaskGraphError):
+                actor()
+
+    def test_natural_language_instructions_and_constraints_authorize_without_rigid_keywords(self):
+        for host in ("codex", "claude"):
+            self.session(host)
+            for text, ui, paths in (
+                ("允许本次使用工作流，直接开发，不用做原型。保留已有未提交改动，完成两个入口的筛选区修改和回归验证。", "direct", ["src/a"]),
+                ("我在当前会话明确授权使用 xy-workflow 插件，重新派工并完成全部35个正式HTML原型的精修，仅修改原型，不修改生产代码，不提交推送。直接开始，不要再反复让我确认。", "prototype_only", ["mock.html"]),
+                ("好，按刚才讨论的方案直接动手吧", "none", ["src/a"]),
+            ):
+                with self.subTest(host=host, ui=ui):
+                    self.turn(text)
+                    spec = dict(self.task, ui=ui, paths=paths)
+                    proposal = inception.propose(self.root, self.pm, spec)
+                    self.assertEqual("direct", proposal["authorization"])
+                    approval = inception.authorize(self.root, self.pm, spec, proposal)
+                    self.assertEqual(proposal["anchor"], approval["key"])
 
     def test_natural_direct_and_addition(self):
         for host in ("codex", "claude"):
@@ -52,65 +104,42 @@ class SessionInceptionTest(unittest.TestCase):
                     with self.assertRaises(TaskGraphError):
                         inception.verify(self.root, self.pm, dict(task, **{field: value}), approval)
 
-    def test_confirmation_only_after_exact_proposal(self):
+    def test_authorization_requires_unchanged_snapshot_and_valid_anchor(self):
         for host in ("claude", "codex"):
             self.session(host)
-            for text in ("同事说请实现星河看板", "先不要开发星河看板", "写计划", "讨论星河看板", "等我批准"):
-                self.turn(text)
-                plan = inception.propose(self.root, self.pm, self.task)
-                self.assertEqual("needs_inception", plan["authorization"])
-                with self.assertRaises(TaskGraphError):
-                    inception.authorize(self.root, self.pm, self.task, plan)
-            self.turn("按刚才这个方案开工")
+            self.turn("讨论星河看板")
+            plan = inception.propose(self.root, self.pm, self.task)
+            self.turn("行，开始做吧")
             with self.assertRaises(TaskGraphError):
                 inception.authorize(self.root, self.pm, dict(self.task, paths=["src/b"]), plan)
-            inception.authorize(self.root, self.pm, self.task, plan)
-            self.turn("按刚才这个方案开工")
             with self.assertRaises(TaskGraphError):
-                inception.authorize(self.root, self.pm, self.task, plan)
+                inception.authorize(self.root, self.pm, self.task, dict(plan, anchor="foreign-anchor"))
+            approval = inception.authorize(self.root, self.pm, self.task, plan)
+            self.assertNotEqual(plan["anchor"], approval["key"])
 
-    def test_external_skill_sources_require_specific_proposal_and_cannot_be_swapped(self):
-        task = dict(self.task, skill_sources={"custom": {"path": "/custom/SKILL.md", "sha256": "a"*64}})
-        self.turn("请实现星河看板")
+    def test_external_skill_sources_cannot_be_swapped_after_proposal(self):
+        task = dict(self.task, skill_sources={"custom": {"path": "/custom/SKILL.md", "sha256": "a" * 64}})
+        self.turn("请按自定义规范实现星河看板")
         plan = inception.propose(self.root, self.pm, task)
-        self.assertEqual("needs_inception", plan["authorization"])
-        with self.assertRaises(TaskGraphError):
-            inception.authorize(self.root, self.pm, task, plan)
-        self.turn("按刚才这个方案开工")
+        self.assertEqual("direct", plan["authorization"])
         with self.assertRaises(TaskGraphError):
             inception.authorize(self.root, self.pm, dict(task, skill_sources={}), plan)
-        inception.authorize(self.root, self.pm, task, plan)
+        approval = inception.authorize(self.root, self.pm, task, plan)
+        with self.assertRaises(TaskGraphError):
+            inception.verify(self.root, self.pm, dict(task, skill_sources={}), approval)
 
-    def test_route_or_intake_alone_cannot_confirm_material_decision(self):
-        for host in ("codex", "claude"):
-            for ui, partial in (("direct", "直接开发"), ("none", "确认添加任务")):
-                self.session(host)
-                self.turn("请实现星河看板")
-                spec = dict(self.task, ui=ui, solution_decisions=[dict(id="cache", content="离线可读")])
-                plan = inception.propose(self.root, self.pm, spec)
-                self.turn(partial)
-                with self.assertRaises(TaskGraphError):
-                    inception.authorize(self.root, self.pm, spec, plan)
-                new = inception.propose(self.root, self.pm, spec)
-                self.turn(new["inception_reply"])
-                inception.authorize(self.root, self.pm, spec, new)
-
-    def test_material_solution_requires_current_content_and_confirmation(self):
-        self.turn("请实现星河看板")
+    def test_material_solution_freezes_content_and_rejects_mutation(self):
+        self.turn("请实现星河看板，网络异常时显示上次同步结果")
         choice = dict(id="offline", content="网络异常时显示上次同步结果")
         spec = dict(self.task, solution_decisions=[choice])
         plan = inception.propose(self.root, self.pm, spec)
         self.assertTrue(plan["solution_gates"]["offline"].startswith("solution_approved:offline@"))
-        self.assertEqual("needs_inception", plan["authorization"])
-        with self.assertRaises(TaskGraphError):
-            inception.authorize(self.root, self.pm, spec, plan)
-        self.turn("按刚才这个方案开工")
         approval = inception.authorize(self.root, self.pm, spec, plan)
         choice["content"] = "网络异常时清空列表"
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, spec, approval)
 
-    def test_upstream_exception_requires_exact_approval_in_session_flow(self):
+    def test_upstream_exception_preserves_protected_boundaries_and_standards_pins(self):
         from lib.harness.dispatch import session_flow as flow, write_guard
         from tests.harness.dispatch.test_session_flow import NO_DOCS
         from tests.harness.dispatch.test_session_protected import protected_task
@@ -120,28 +149,29 @@ class SessionInceptionTest(unittest.TestCase):
         task = dict(self.task, **protected_task(self.root), role="xy-backend",
                     controlled_document_projection=NO_DOCS,
                     solution_decisions=[dict(id="offline", content="网络异常时显示上次同步结果")])
-        expected = "确认立项，同意上述方案，批准例外 exceptional:upstream-fix"
         for host in ("codex", "claude"):
             self.session(host)
-            for answer in ("确认立项", "按刚才这个方案开工", "确认立项，同意上述方案",
-                           expected.replace("upstream-fix", "other"), expected):
-                with self.subTest(host=host, answer=answer):
-                    self.turn("请实现星河看板")
-                    plan = flow.change(self.root, self.pm, "propose", {"task": task})
-                    self.assertEqual("needs_inception", plan["authorization"])
-                    self.assertEqual(expected, plan["inception_reply"])
-                    with self.assertRaises(TaskGraphError):
-                        flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
-                    self.turn(answer)
-                    if answer != expected:
-                        with self.assertRaises(TaskGraphError):
-                            flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
-                        continue
-                    queued = flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
-                    self.assertEqual("queued", queued["status"])
+            self.turn("请实现星河看板，并批准上游受保护目录例外")
+            plan = flow.change(self.root, self.pm, "propose", {"task": task})
+            self.assertEqual("direct", plan["authorization"])
+            self.assertEqual(["exceptional:upstream-fix"], plan["exception_gates"])
+            queued = flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+            self.assertEqual("queued", queued["status"])
+            with flow._plan(self.root, self.pm, write=False) as (state, _):
+                old = dict(state["tasks"][task["id"]], status="closed")
+            prior = old["approval"]["scope"]
+            omitted_keys = {"controlled_document_projection", "standards_contract", "controlled_document_access"}
+            retry = {k: v for k, v in prior.items() if k not in omitted_keys}
+            for change in ({"paths": ["other.py"]}, {"solution_decisions": []}):
+                with self.assertRaisesRegex(TaskGraphError, "five decision fields"):
+                    flow._writer_defaults(self.root, self.pm, dict(retry, **change), old)
+            restored = dict(retry)
+            flow._writer_defaults(self.root, self.pm, restored, old)
+            for key in omitted_keys:
+                self.assertEqual(prior[key], restored[key])
+                self.assertIsNot(prior[key], restored[key])
             self.turn("请追加其他接口")
-            omitted = dict(task, id="new-task", goal="其他接口", append=True, standards_exceptions=[],
-                           standards_contract=dict(task["standards_contract"], protected_paths=[]))
+            omitted = dict(task, id="new-task", goal="其他接口", append=True, standards_exceptions=[])
             with self.assertRaisesRegex(TaskGraphError, "protected path"):
                 flow.change(self.root, self.pm, "propose", {"task": omitted})
             index = self.root / task["standards_contract"]["index_path"]
@@ -158,18 +188,15 @@ class SessionInceptionTest(unittest.TestCase):
                 inception.propose(self.root, self.pm, dict(self.task, ui=ui))
         task = dict(self.task, ui="direct")
         plan = inception.propose(self.root, self.pm, task)
-        with self.assertRaises(TaskGraphError):
-            inception.authorize(self.root, self.pm, task, plan)
-        self.turn("直接开发")
         inception.authorize(self.root, self.pm, task, plan)
-        self.turn("请先做星河看板原型，验收后再开发")
+        self.turn("先做星河看板原型，验收后再开发")
         proto = dict(self.task, ui="prototype_first", paths=["mock.html"])
         inception.authorize(self.root, self.pm, proto, inception.propose(self.root, self.pm, proto))
         page = self.root / "mock.html"
         page.write_text("<main>approved</main>")
         task = dict(self.task, ui="accepted_prototype", prototype="mock.html")
         plan = inception.propose(self.root, self.pm, task)
-        self.turn("验收原型并按方案开发")
+        self.turn("这版原型可以了，开始开发吧")
         approval = inception.authorize(self.root, self.pm, task, plan)
         page.write_text("<main>changed</main>")
         with self.assertRaises(TaskGraphError):

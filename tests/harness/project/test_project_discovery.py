@@ -26,6 +26,46 @@ from lib.documents.validate_project_docs import validate as validate_project_doc
 PACK = Path(__file__).resolve().parents[3]
 
 
+def _tree_snapshot(root: Path) -> tuple[tuple[object, ...], ...]:
+    entries: list[tuple[object, ...]] = []
+    for path in sorted((root, *root.rglob("*")), key=lambda item: item.as_posix()):
+        info = path.lstat()
+        relative = "." if path == root else path.relative_to(root).as_posix()
+        kind = stat.S_IFMT(info.st_mode)
+        payload: bytes | str | None = None
+        if stat.S_ISREG(info.st_mode):
+            payload = path.read_bytes()
+        elif stat.S_ISLNK(info.st_mode):
+            payload = os.readlink(path)
+        entries.append(
+            (
+                relative,
+                kind,
+                stat.S_IMODE(info.st_mode),
+                info.st_size,
+                info.st_mtime_ns,
+                payload,
+            )
+        )
+    return tuple(entries)
+
+
+class _ProjectFixture(unittest.TestCase):
+    @staticmethod
+    def _write_tree(root: Path, files: dict[str, str]) -> None:
+        for relative, body in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body, encoding="utf-8")
+
+    def _discover_files(self, files: dict[str, str]) -> ProjectProfile:
+        temporary = self.enterContext(tempfile.TemporaryDirectory(prefix="project-discovery-"))
+        root = Path(temporary) / "project"
+        root.mkdir()
+        self._write_tree(root, files)
+        return discover_project(root)
+
+
 class ProjectDocumentModelContractTest(unittest.TestCase):
     """PROJECT 只索引当前功能；删除墓碑可检索但不得继续成为当前真相。"""
 
@@ -377,31 +417,11 @@ class ProjectConfigDiscoveryContractTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        before = tuple(
-            sorted(
-                (
-                    path.relative_to(self.root).as_posix(),
-                    stat.S_IFMT(path.lstat().st_mode),
-                    path.lstat().st_mode & 0o777,
-                    path.read_bytes() if path.is_file() else None,
-                )
-                for path in self.root.rglob("*")
-            )
-        )
+        before = _tree_snapshot(self.root)
         result = self._invoke()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stderr, r"workspace.discovery must be auto")
-        after = tuple(
-            sorted(
-                (
-                    path.relative_to(self.root).as_posix(),
-                    stat.S_IFMT(path.lstat().st_mode),
-                    path.lstat().st_mode & 0o777,
-                    path.read_bytes() if path.is_file() else None,
-                )
-                for path in self.root.rglob("*")
-            )
-        )
+        after = _tree_snapshot(self.root)
         self.assertEqual(before, after)
         self.assertFalse(any(path.name == "__pycache__" for path in self.root.rglob("*")))
 
@@ -411,17 +431,7 @@ class ProjectConfigDiscoveryContractTest(unittest.TestCase):
         self.config.write_text(
             self._base_config("workspace:\n  discovery: auto"), encoding="utf-8"
         )
-        before = tuple(
-            sorted(
-                (
-                    path.relative_to(self.root).as_posix(),
-                    stat.S_IFMT(path.lstat().st_mode),
-                    path.lstat().st_mode & 0o777,
-                    path.read_bytes() if path.is_file() else None,
-                )
-                for path in self.root.rglob("*")
-            )
-        )
+        before = _tree_snapshot(self.root)
 
         code = (
             "import sys; "
@@ -440,38 +450,13 @@ class ProjectConfigDiscoveryContractTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        after = tuple(
-            sorted(
-                (
-                    path.relative_to(self.root).as_posix(),
-                    stat.S_IFMT(path.lstat().st_mode),
-                    path.lstat().st_mode & 0o777,
-                    path.read_bytes() if path.is_file() else None,
-                )
-                for path in self.root.rglob("*")
-            )
-        )
+        after = _tree_snapshot(self.root)
         self.assertEqual(before, after)
         self.assertFalse(any(path.name == "__pycache__" for path in self.root.rglob("*")))
 
 
-class ProjectClassificationContractTest(unittest.TestCase):
+class ProjectClassificationContractTest(_ProjectFixture):
     """Task 3: deterministic role classification above the safe scanner."""
-
-    @staticmethod
-    def _write_tree(root: Path, files: dict[str, str]) -> None:
-        for relative, body in files.items():
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
-
-    def _discover_files(self, files: dict[str, str]) -> ProjectProfile:
-        temporary = tempfile.TemporaryDirectory(prefix="project-classification-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name) / "project"
-        root.mkdir()
-        self._write_tree(root, files)
-        return discover_project(root)
 
     @staticmethod
     def _module_pairs(profile: ProjectProfile) -> tuple[tuple[str, str], ...]:
@@ -1186,11 +1171,11 @@ class ProjectClassificationContractTest(unittest.TestCase):
                 ),
             },
         )
-        before = ProjectDiscoveryContractTest._tree_snapshot(root)
+        before = _tree_snapshot(root)
         first = discover_project(root)
-        middle = ProjectDiscoveryContractTest._tree_snapshot(root)
+        middle = _tree_snapshot(root)
         second = discover_project(root)
-        after = ProjectDiscoveryContractTest._tree_snapshot(root)
+        after = _tree_snapshot(root)
 
         self.assertEqual(first, second)
         self.assertEqual(before, middle)
@@ -1243,66 +1228,29 @@ class ProjectClassificationContractTest(unittest.TestCase):
         )
         self.assertNotIn("xy-desktop", profile.primary_roles)
 
-    def test_xcode_product_type_text_without_a_native_target_is_not_an_app(self) -> None:
-        profile = self._discover_files(
-            {
-                "Fixture.xcodeproj/project.pbxproj": (
-                    "// !$*UTF8*$!\n"
-                    "{\n"
-                    "  objects = {\n"
-                    "    C1 = {\n"
+    def test_xcode_application_product_type_must_share_its_native_target_object(self) -> None:
+        framework = (
+            "    F1 = {\n"
+            "      isa = PBXNativeTarget;\n"
+            '      productType = "com.apple.product-type.framework";\n'
+            "    };\n"
+        )
+        for target in ("", framework):
+            with self.subTest(native_target="framework" if target else "absent"):
+                project = (
+                    "// !$*UTF8*$!\n{\n  objects = {\n"
+                    + target
+                    + "    C1 = {\n"
                     "      isa = XCBuildConfiguration;\n"
                     '      productType = "com.apple.product-type.application";\n'
-                    "    };\n"
-                    "  };\n"
-                    "}\n"
+                    "    };\n  };\n}\n"
                 )
-            }
-        )
-        self.assertNotIn("xy-apple", profile.primary_roles)
-
-    def test_xcode_application_product_type_must_share_its_native_target_object(
-        self,
-    ) -> None:
-        profile = self._discover_files(
-            {
-                "Fixture.xcodeproj/project.pbxproj": (
-                    "// !$*UTF8*$!\n"
-                    "{\n"
-                    "  objects = {\n"
-                    "    F1 = {\n"
-                    "      isa = PBXNativeTarget;\n"
-                    '      productType = "com.apple.product-type.framework";\n'
-                    "    };\n"
-                    "    C1 = {\n"
-                    "      isa = XCBuildConfiguration;\n"
-                    '      productType = "com.apple.product-type.application";\n'
-                    "    };\n"
-                    "  };\n"
-                    "}\n"
-                )
-            }
-        )
-        self.assertNotIn("xy-apple", profile.primary_roles)
+                profile = self._discover_files({"Fixture.xcodeproj/project.pbxproj": project})
+                self.assertNotIn("xy-apple", profile.primary_roles)
 
 
-class ProjectVerificationCommandContractTest(unittest.TestCase):
+class ProjectVerificationCommandContractTest(_ProjectFixture):
     """Task 4: repository-native verification commands from direct evidence."""
-
-    @staticmethod
-    def _write_tree(root: Path, files: dict[str, str]) -> None:
-        for relative, body in files.items():
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
-
-    def _discover_files(self, files: dict[str, str]) -> ProjectProfile:
-        temporary = tempfile.TemporaryDirectory(prefix="project-commands-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name) / "project"
-        root.mkdir()
-        self._write_tree(root, files)
-        return discover_project(root)
 
     @staticmethod
     def _commands(
@@ -1897,13 +1845,13 @@ class ProjectVerificationCommandContractTest(unittest.TestCase):
                 "notes/mvnw": "not attached to a Maven module\n",
             },
         )
-        before = ProjectDiscoveryContractTest._tree_snapshot(root)
+        before = _tree_snapshot(root)
 
         first = discover_project(root)
         second = discover_project(root)
 
         self.assertEqual(first, second)
-        self.assertEqual(before, ProjectDiscoveryContractTest._tree_snapshot(root))
+        self.assertEqual(before, _tree_snapshot(root))
         self.assertEqual(
             {("mvn", "test"), ("mvn", "package")},
             {argv for _, argv, _ in self._commands(first, "maven")},
@@ -1925,47 +1873,8 @@ class ProjectVerificationCommandContractTest(unittest.TestCase):
         self.assertFalse(any("notes/mvnw" in command.evidence_paths for command in first.verification_commands))
 
 
-class ProjectDiscoveryContractTest(unittest.TestCase):
+class ProjectDiscoveryContractTest(_ProjectFixture):
     maxDiff = None
-
-    @staticmethod
-    def _write_tree(root: Path, files: dict[str, str]) -> None:
-        for relative, body in files.items():
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
-
-    @staticmethod
-    def _tree_snapshot(root: Path) -> tuple[tuple[object, ...], ...]:
-        entries: list[tuple[object, ...]] = []
-        for path in sorted((root, *root.rglob("*")), key=lambda item: item.as_posix()):
-            info = path.lstat()
-            relative = "." if path == root else path.relative_to(root).as_posix()
-            kind = stat.S_IFMT(info.st_mode)
-            payload: bytes | str | None = None
-            if stat.S_ISREG(info.st_mode):
-                payload = path.read_bytes()
-            elif stat.S_ISLNK(info.st_mode):
-                payload = os.readlink(path)
-            entries.append(
-                (
-                    relative,
-                    kind,
-                    stat.S_IMODE(info.st_mode),
-                    info.st_size,
-                    info.st_mtime_ns,
-                    payload,
-                )
-            )
-        return tuple(entries)
-
-    def _discover_files(self, files: dict[str, str]) -> ProjectProfile:
-        temporary = tempfile.TemporaryDirectory(prefix="project-discovery-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name) / "project"
-        root.mkdir()
-        self._write_tree(root, files)
-        return discover_project(root)
 
     def test_table_driven_repository_manifests_produce_typed_profiles(self) -> None:
         cases = {
@@ -2257,14 +2166,14 @@ class ProjectDiscoveryContractTest(unittest.TestCase):
                 "notes/readme.txt": "not a module\n",
             },
         )
-        before = self._tree_snapshot(root)
+        before = _tree_snapshot(root)
 
         first = discover_project(root)
         second = discover_project(root)
 
         self.assertEqual(first, second)
         self.assertEqual(tuple(sorted(first.module_roots)), first.module_roots)
-        self.assertEqual(before, self._tree_snapshot(root))
+        self.assertEqual(before, _tree_snapshot(root))
         self.assertFalse(any(path.name == "__pycache__" for path in root.rglob("*")))
 
     def test_unknown_and_ignored_trees_are_not_assigned_or_parsed(self) -> None:

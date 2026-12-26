@@ -9,7 +9,7 @@ from unittest.mock import patch
 from lib.harness.dispatch import session_protected as protected
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
-from tests.harness.task_graph.test_task_graph_init import ADAPTER, BUILTIN_ENGINEERING, MINI, PACK, decisions
+from tests.harness.dispatch.fixtures import ADAPTER, BUILTIN_ENGINEERING, MINI, PACK, decisions
 
 
 def protected_task(root):
@@ -39,108 +39,8 @@ def protected_task(root):
 class SessionProtectedTests(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.guards = directory / "guards"
-        self.enterContext(patch.object(protected.write_guard, "storage_root", return_value=self.guards))
         self.root = directory / "project"
         self.task = protected_task(self.root)
-
-    def test_cross_host_inherits_only_protection_never_pm_plan_or_exception(self):
-        import os
-        from uuid import uuid4
-        from lib.harness.dispatch import host_events, session_flow as flow
-        from tests.harness.dispatch.session_fixtures import user_turn
-        from tests.harness.dispatch.test_session_flow import NO_DOCS
-
-        home = self.root.parent
-        self.enterContext(patch.object(flow, "user_storage_root", return_value=home / "private"))
-        self.enterContext(patch.object(host_events.native, "_codex_sessions", return_value=home / ".codex/sessions"))
-        self.enterContext(patch.object(host_events, "_claude_projects", return_value=home / ".claude/projects"))
-        task = dict(self.task, id="api", goal="修复接口", revision=1, solution="修复响应",
-                    acceptance="验证响应", role="xy-backend", controlled_document_projection=NO_DOCS)
-        for host, key in (("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID")):
-            owner = str(uuid4())
-            pm = host + ":" + owner
-            with patch("lib.hosts.factory.packaged_host", return_value=host), patch.dict(os.environ, {key: owner}):
-                user_turn(home, self.root, pm, "请修复接口")
-                if host == "claude":
-                    view = flow.view(self.root, pm)
-                    self.assertEqual([], view["tasks"])
-                    self.assertEqual(task["standards_contract"]["protected_paths"], view["inherited_protected_paths"])
-                    omitted = dict(task, standards_exceptions=[],
-                                   standards_contract=dict(task["standards_contract"], protected_paths=[]))
-                    with self.assertRaisesRegex(TaskGraphError, "cannot weaken"):
-                        flow.change(self.root, pm, "propose", dict(task=omitted))
-                proposal = flow.change(self.root, pm, "propose", dict(task=task))
-                with self.assertRaises(TaskGraphError):
-                    flow.change(self.root, pm, "authorize", dict(id="api"))
-                user_turn(home, self.root, pm, proposal["inception_reply"])
-                self.assertEqual("queued", flow.change(self.root, pm, "authorize", dict(id="api"))["status"])
-
-    def test_inheritance_tracks_project_identity_without_sharing_approval(self):
-        protected.snapshot(self.root, self.task)
-        self.assertFalse(self.guards.exists())
-        protected.remember(self.root, self.task)
-        self.assertEqual(self.task["standards_contract"]["protected_paths"], protected.inherited(self.root))
-        file, = self.guards.glob("upstream-*.json")
-        self.assertNotIn("upstream-fix", file.read_text())
-        self.root = self.root.rename(self.root.with_name("renamed"))
-        with self.assertRaisesRegex(TaskGraphError, "cannot weaken"):
-            protected.snapshot(self.root, dict(paths=["SRC/api.py"]))
-        copy = self.root.with_name("independent")
-        copy.mkdir()
-        self.assertEqual([], protected.inherited(copy))
-        with self.assertRaises(TaskGraphError):
-            protected.snapshot(self.root, dict(self.task, standards_exceptions=[]))
-        protected.snapshot(self.root, self.task)
-
-    def test_queued_writer_rechecks_more_restrictive_policy(self):
-        protected.remember(self.root, self.task)
-        narrower = deepcopy(self.task)
-        narrower["standards_contract"]["protected_paths"][0]["allowed_paths"] = []
-        token = protected.write_guard.acquire(self.root, "active", ["src/api.py"])
-        with self.assertRaisesRegex(TaskGraphError, "affected writers"):
-            protected.remember(self.root, narrower)
-        protected.write_guard.release(self.root, "active", token=token, stopped=True)
-        protected.remember(self.root, narrower)
-        with self.assertRaisesRegex(TaskGraphError, "cannot weaken"):
-            protected.snapshot(self.root, self.task)
-
-    def test_nested_checkout_cannot_omit_parent_protection(self):
-        protected.remember(self.root, self.task)
-        child = self.root / "src"
-        child.mkdir()
-        with self.assertRaisesRegex(TaskGraphError, "parent project"):
-            protected.check_inherited(child, dict(paths=["api.py"]))
-        protected.check_inherited(child, dict(paths=["extensions/a.py"]))
-
-    def test_parent_checkout_cannot_bypass_child_rules_with_file_or_directory_grant(self):
-        parent = self.root.parent / "parent"
-        (parent / "apps").mkdir(parents=True)
-        child = self.root.rename(parent / "apps/client")
-        protected.remember(child, self.task)
-        for name in ("apps/client/src/api.py", "apps/client/src", "apps/client", "apps"):
-            with self.subTest(name=name), self.assertRaisesRegex(TaskGraphError, "child project"):
-                protected.check_inherited(parent, dict(paths=[name]))
-        protected.check_inherited(parent, dict(paths=["apps/client/src/extensions/api.py",
-                                                      "apps/client/docs", "apps/other/src/api.py"]))
-        # Moving the checkout preserves the physical key. Damaged records outside
-        # the selected sibling are not enumerated and cannot block its work.
-        child.rename(parent / "apps/renamed")
-        with self.assertRaisesRegex(TaskGraphError, "child project"):
-            protected.check_inherited(parent, dict(paths=["apps/renamed/src/api.py"]))
-        file, = self.guards.glob("upstream-*.json")
-        file.write_text("{}")
-        protected.check_inherited(parent, dict(paths=["apps/other"]))
-
-    def test_missing_or_damaged_inheritance_fails_closed(self):
-        protected.remember(self.root, self.task)
-        file, = self.guards.glob("upstream-*.json")
-        file.write_text("{}")
-        with self.assertRaises(TaskGraphError):
-            protected.inherited(self.root)
-        file.unlink()
-        with self.assertRaises(TaskGraphError):
-            protected.check_inherited(self.root, self.task)
 
     def test_project_only_inputs_and_exception_snapshot(self):
         self.assertEqual(["docs/STANDARDS.md", MINI], protected.inputs(self.task))
@@ -178,6 +78,43 @@ class SessionProtectedTests(unittest.TestCase):
             protected.snapshot(self.root, dict(paths=["src/api.py"]))
         self.assertEqual({}, protected.snapshot(self.root, dict(paths=[], solution_consultation=True)))
 
+    def test_custom_adapter_uses_only_selected_sources_and_dependencies(self):
+        docs = self.root / "docs"
+        (docs / "knowledge").mkdir()
+        (docs / "standards").rename(docs / "knowledge/standards")
+        (docs / "STANDARDS.md").rename(docs / "knowledge/STANDARDS.md")
+        (self.root / "project.yaml").write_text(ADAPTER.replace("docs/", "docs/knowledge/"))
+        contract = self.task["standards_contract"]
+        contract.update(index_path="docs/knowledge/STANDARDS.md", root="docs/knowledge/standards")
+        documents = self.task["controlled_document_access"]["documents"]
+        for entry in [*documents, *contract["leaves"]]:
+            entry["path"] = entry["path"].replace("docs/", "docs/knowledge/")
+        plan = "docs/knowledge/plans/service.md"
+        (self.root / plan).parent.mkdir()
+        (self.root / plan).write_text("已确认接口")
+        documents.append(dict(documents[0], path=plan, content_fingerprint=records.file_digest(self.root, plan)))
+        before = protected.snapshot(self.root, self.task)
+        (docs / "knowledge/standards/DESIGN_WEB.md").write_text("另一个范围")
+        self.assertEqual(before, protected.snapshot(self.root, self.task))
+        (self.root / plan).unlink()
+        with self.assertRaisesRegex(TaskGraphError, "controlled document missing: " + plan):
+            protected.snapshot(self.root, self.task)
+
+    def test_no_index_keeps_notes_and_checks_applicable_design_rules(self):
+        (self.root / "docs/STANDARDS.md").unlink()
+        (self.root / MINI).write_text("保留的历史说明")
+        design = self.root / "docs/standards/DESIGN_APP.md"
+        design.write_text("已确认的设计参数")
+        task = dict(paths=["app/Panel.vue"], ui="direct")
+        self.assertEqual({}, protected.snapshot(self.root, task))
+        design.write_text("- Domain: design\n[design-app-001] [hard] 顶栏布局\n")
+        self.assertEqual({}, protected.snapshot(self.root, dict(paths=["api/handler.py"])))
+        with self.assertRaisesRegex(TaskGraphError, "design standards require a standards index"):
+            protected.snapshot(self.root, task)
+        with self.assertRaisesRegex(TaskGraphError, "design standards require a standards index"):
+            protected.review_catalog(self.root, dict(audit_surfaces=["ui"]))
+        self.assertFalse((self.root / "docs/STANDARDS.md").exists())
+
     def test_only_extension_is_exempt(self):
         self.task["standards_exceptions"] = []
         self.task["paths"] = ["src/extensions/a.py"]
@@ -188,6 +125,54 @@ class SessionProtectedTests(unittest.TestCase):
                 doc["applies_to"] = [path]
             with self.subTest(path=path), self.assertRaises(TaskGraphError):
                 protected.snapshot(self.root, self.task)
+
+    def test_reverification_rejects_unindexed_or_duplicate_applicable_rules(self):
+        task = dict(reverify=True, audit_surfaces=["code"])
+        index = self.root / "docs/STANDARDS.md"
+        index.write_text(f"[mini](standards/{Path(MINI).name})")
+        tree = (self.root / MINI).parent
+        extra = tree / "GUARD.md"
+        extra.write_text("Historical note")
+        (tree / "DESIGN_APP.md").write_text("- Domain: design\n[des-001] [hard] UI")
+        self.assertEqual(set(protected.review_catalog(self.root, task)["sources"]),
+                         {"docs/STANDARDS.md", MINI})
+        extra.write_bytes((self.root / MINI).read_bytes())
+        with self.assertRaisesRegex(TaskGraphError, "not linked"):
+            protected.review_catalog(self.root, task)
+        index.write_text(index.read_text() + " [guard](standards/GUARD.md)")
+        with self.assertRaisesRegex(TaskGraphError, "duplicate standards rule ID eng-mini-001"):
+            protected.review_catalog(self.root, task)
+        extra.write_bytes((PACK / BUILTIN_ENGINEERING).read_bytes())
+        with self.assertRaisesRegex(TaskGraphError, "duplicate standards rule ID"):
+            protected.review_catalog(self.root, task)
+
+    def test_reverification_custom_design_domain_and_cross_domain_dependency(self):
+        from lib.harness.dispatch import session_flow, session_skills, session_workspace
+        adapter = ".awf/project.yaml"
+        (self.root / ".awf").mkdir()
+        (self.root / adapter).write_text(ADAPTER.replace("docs/", "docs/ui/"))
+        tree = self.root / "docs/ui/standards"
+        tree.mkdir(parents=True)
+        index = tree.parent / "STANDARDS.md"
+        index.write_text("[UI](standards/DESIGN_APP.md) [API](standards/MISSING.md)")
+        task = session_flow._skill_scope(dict(id="qa", role="xy-qa", reverify=True, adapter=adapter,
+            paths=[], inputs=["board"], commands=["cat board"], audit_surfaces=["design-standards"]))
+        self.assertEqual(["xy-ui-design"], session_skills.groups(task, "xy-qa", "reviewer")["required"])
+        with self.assertRaisesRegex(TaskGraphError, "DESIGN_APP.md"):
+            protected.review_catalog(self.root, task)
+        leaf = tree / "DESIGN_APP.md"
+        leaf.write_text("- Domain: design\n[des-app] [hard] [tokens](TOKENS.md)")
+        with self.assertRaisesRegex(TaskGraphError, "TOKENS.md"):
+            protected.review_catalog(self.root, task)
+        (tree / "TOKENS.md").write_text("[app](DESIGN_APP.md)")
+        (self.root / "board").write_text("board")
+        isolated = self.root.parent / "isolated"
+        snapshot = session_workspace.create(self.root, isolated, task)
+        self.assertEqual({"STANDARDS.md", "DESIGN_APP.md", "TOKENS.md"},
+                         {p.name for p in isolated.rglob("*.md")})
+        index.write_text("[UI](standards/DESIGN_APP.md)")
+        with self.assertRaisesRegex(TaskGraphError, "workspace baseline changed"):
+            session_workspace.unchanged(self.root, task, snapshot)
 
     def test_exception_scope_must_be_exact(self):
         for edit in [dict(verification_commands=["ignored"]), dict(gate="requirements_approved"),
@@ -235,13 +220,69 @@ class SessionProtectedTests(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "hard rule"):
             protected.snapshot(self.root, self.task)
 
-    def test_approved_boundary_survives_replacement_and_renaming(self):
-        previous = [dict(approval=dict(scope=deepcopy(self.task)))]
-        protected.check_history(self.task, previous)
-        protected.check_history(dict(paths=["elsewhere"]), previous)
-        for allowed in [["src/extensions", "src/api.py"], ["src"]]:
-            self.task["standards_contract"]["protected_paths"][0]["allowed_paths"] = allowed
-            with self.assertRaises(TaskGraphError):
-                protected.check_history(self.task, previous)
-        with self.assertRaises(TaskGraphError):
-            protected.check_history(dict(paths=["SRC/api.py"]), previous)
+    def test_propose_auto_derives_standards_contract_and_freezes_digests(self):
+        from lib.harness.dispatch import session_flow
+        from tests.harness.dispatch.test_session_flow import NO_DOCS
+        from tests.harness.dispatch.test_session_inception import SessionInceptionTest
+
+        design_leaf = self.root / "docs/standards/DESIGN_APP.md"
+        design_leaf.write_text("- Domain: design\n[des-app-001] [hard] 保持一致间距\n")
+        (self.root / "docs/STANDARDS.md").write_text(
+            f"# 规范索引\n- [工程](standards/{Path(MINI).name})\n- [设计](standards/DESIGN_APP.md)\n"
+        )
+        # Non-UI backend derives engineering only (project + builtin).
+        eng_spec = dict(paths=["src/api.py"], commands=["check"], role="xy-backend")
+        contract, access = protected.derive_standards(self.root, eng_spec)
+        self.assertEqual("docs/STANDARDS.md", contract["index_path"])
+        self.assertEqual("docs/standards", contract["root"])
+        self.assertIn("eng-mini-001", contract["required_engineering_rule_ids"])
+        self.assertEqual([], contract["required_design_rule_ids"])
+        self.assertIn(BUILTIN_ENGINEERING, {leaf["path"] for leaf in contract["leaves"]})
+        self.assertIn(MINI, {leaf["path"] for leaf in contract["leaves"]})
+        self.assertNotIn("docs/standards/DESIGN_APP.md", {leaf["path"] for leaf in contract["leaves"]})
+        protected.snapshot(self.root, dict(eng_spec, standards_contract=contract, controlled_document_access=access))
+
+        # Production UI derives both engineering and design domains.
+        ui_spec = dict(paths=["web/App.tsx"], commands=["check"], role="xy-web", ui="direct")
+        ui_contract, ui_access = protected.derive_standards(self.root, ui_spec)
+        self.assertIn("eng-mini-001", ui_contract["required_engineering_rule_ids"])
+        self.assertIn("des-app-001", ui_contract["required_design_rule_ids"])
+        protected.snapshot(self.root, dict(ui_spec, standards_contract=ui_contract, controlled_document_access=ui_access))
+
+        # Prototype designer derives design domain only.
+        proto_spec = dict(paths=["docs/standards/prototype/home.html"], commands=["check"],
+                          role="xy-uiux", ui="prototype_only")
+        proto_contract, proto_access = protected.derive_standards(self.root, proto_spec)
+        self.assertEqual([], proto_contract["required_engineering_rule_ids"])
+        self.assertIn("des-app-001", proto_contract["required_design_rule_ids"])
+        protected.snapshot(self.root, dict(proto_spec, standards_contract=proto_contract,
+                                           controlled_document_access=proto_access))
+
+        # Partial or exception-bearing specs are never silently auto-derived.
+        self.assertIsNone(protected.derive_standards(self.root, dict(eng_spec, standards_contract=contract)))
+        self.assertIsNone(protected.derive_standards(self.root, dict(eng_spec, controlled_document_access=access)))
+        self.assertIsNone(protected.derive_standards(self.root, dict(eng_spec, standards_exceptions=[{"gate": "exceptional:x"}])))
+
+        # End-to-end session-propose freezes derived contract and still rejects later drift.
+        fixture = SessionInceptionTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.enterContext(patch.object(session_flow, "user_storage_root", return_value=fixture.home / "private"))
+        (fixture.root / MINI).parent.mkdir(parents=True, exist_ok=True)
+        (fixture.root / "project.yaml").write_text(ADAPTER)
+        (fixture.root / "docs/STANDARDS.md").write_text(f"# 索引\n- [工程](standards/{Path(MINI).name})\n")
+        (fixture.root / MINI).write_text("- Domain: engineering\n[eng-mini-001] [hard] 工程边界\n")
+        fixture.turn("请实现问候接口")
+        proposal = session_flow.change(fixture.root, fixture.pm, "propose", {
+            "task": dict(id="greet", goal="问候接口", role="xy-backend", solution="实现问候工具",
+                         acceptance="返回标准问候语", paths=["src/greet.py"], commands=["check"],
+                         controlled_document_projection=NO_DOCS)
+        })
+        self.assertEqual("direct", proposal["authorization"])
+        self.assertIn("standards_contract", proposal["scope"])
+        self.assertIn("controlled_document_access", proposal["scope"])
+        self.assertIn("eng-mini-001", proposal["scope"]["standards_contract"]["required_engineering_rule_ids"])
+        # Drift after proposal is still caught strictly on authorize.
+        (fixture.root / MINI).write_text("- Domain: engineering\n[eng-mini-001] [hard] 已篡改\n")
+        with self.assertRaisesRegex(TaskGraphError, "fingerprint changed"):
+            session_flow.change(fixture.root, fixture.pm, "authorize", {"id": "greet"})

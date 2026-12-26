@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "product": "native-agent-config",
-  "version": "0.4.2",
+  "version": "0.4.5",
   "channel": "stable",
   "cli_protocol": 1,
   "service_protocol": 2,
-  "release_status": "published",
+  "release_status": "unpublished",
   "artifact": {
-    "name": "native-agent-config-0.4.2.zip",
-    "sha256": "9248a7f2e7c5203329ef2138da9b67edbb494e85cb9c084d03e44a09c5b199e0",
-    "url": "https://github.com/Geoege-xll/agent-workflow/releases/download/native-agent-config-v0.4.2/native-agent-config-0.4.2.zip"
+    "name": "native-agent-config-0.4.5.zip",
+    "sha256": "589dffd19eb7a083acb37f5b1f32e2ecfdb52a011937de0c3e3f0e77ad058c4c",
+    "url": ""
   }
 }

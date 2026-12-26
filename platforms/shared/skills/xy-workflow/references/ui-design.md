@@ -1,6 +1,6 @@
 At project inception (`立项确认`), use the user's chosen route. Offer prototype followed by development after acceptance, direct development, or prototype only when the choice is open. A route choice does not accept any concrete page. Verify the actual prototype and obtain acceptance for the matching pages and version before dependent development. Prototype-only work ends at design delivery. Non-UI work needs no route question.
 
-For a new page or flow, check this request's goal and acceptance first. Take confirmed decisions affecting the prototype from the same requirements topic, including roles, state transitions, permissions, failure messages and recovery. Hand only ready scope to `xy-uiux`. If a material choice remains open, the PM obtains the decision first. Use the prototype to present and test settled behavior. Follow the same order for prototype-only work and stop at design delivery. See [confirming the current request](requirements-confirmation.md).
+For a new page or flow, check this request's goal and acceptance first. Take confirmed decisions affecting the prototype from the same requirements topic, including roles, state transitions, permissions, failure messages and recovery. Hand only ready scope to `xy-uiux`. If a material choice remains open, the PM obtains the decision first. Use the prototype to present and test settled behavior. On retry, reuse settled choices and ask only about changed scope. A revised page still needs acceptance for its current version. See [confirming the current request](requirements-confirmation.md).
 
 At design handoff, the PM [claims each ready independent prototype task](dispatch.md#session-handoff) and binds it to the `xy-uiux` instance actually created by the host. If the task needs a new concrete page, the PM runs the pinned template preparation entry from the currently verified physical plugin before dispatch:
 
@@ -8,7 +8,31 @@ At design handoff, the PM [claims each ready independent prototype task](dispatc
 bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/source_pack.py" prototype-templates provision
 ```
 
-The entry publishes only the package's official HTML/CSS and reuses existing resources once it verifies the same version and bytes. On the actual host, the designer independently locates and uses that version of the template under the [concrete prototype contract](../../xy-ui-design/references/prototype-canvas.md).
+For a PM with a SessionStart locator, insert `--session-data "<record>"` immediately after
+`source_pack.py` for this command and other PM resource calls in the original project.
+For the dedicated Claude PM use the fixed `/bin/bash -p` launcher and `-ISB -X utf8`
+arguments from the Claude PM guide. Provision only the authorized same-version
+package templates. This step does not create or edit project pages.
+Never forward that locator to a child. The entry publishes only the package's official
+HTML/CSS and reuses existing resources once it verifies the same version and bytes.
+Forward the complete bound scope and `instructions.prototype_templates` to the designer.
+In an isolated host, the PM verifies the active source and registry status. Do not ask
+a confined Writer to list plugins, change host preferences or discover another data root.
+The designer independently checks that pair under the [concrete prototype contract](../../xy-ui-design/references/prototype-canvas.md).
+For a managed Writer, approve the [static command for the bound workspace](../../xy-prototype-verify/SKILL.md)
+before dispatch. In shared Claude mode keep the exact `claude_prototype_prefix`
+from `read permissions` and only the approved page arguments. File display cannot
+replace prototype validation. Keep the same command for same-scope revisions.
+
+Assign only the concrete HTML paths. On the shared project root, the designer
+makes [direct edits](dispatch.md#shared-writer-changes) and verifies the result.
+Never copy a workspace or unapproved template into the project. For an explicitly isolated
+binding keep all edits inside the assigned copy.
+The only extra file permitted for a new page is an explicitly authorized missing sibling
+`prototype.css` from the same template pair. Include the approved requirements Markdown,
+existing styles and other dependencies in `inputs`. The PM prepares
+the shared canvas and review in the original project using the
+[session visual protocol](closeout.md#prototype-visual-acceptance).
 
 - Ordinary low-risk Light UI copy uses production_ui with existing UI-Conformance, zero design delta,
   real resolved/frozen authority and engineering/design standards. Retain minimum verification and
@@ -84,7 +108,7 @@ The entry publishes only the package's official HTML/CSS and reuses existing res
   contradictory, or fingerprints mismatch. The PM does not supplement missing browser evidence,
   repeat completed static verification, or create a new confirmation gate.
 - The active concrete page and its in-page developer notes are the design evidence.
-  On Antigravity, use the concrete original that passed static verification. On Codex and Claude Code, explicitly run prepare-delivery to prepare the managed entry, then open to verify it and return the concrete-page file URI in delivery_url/delivery_urls. Canvas and review read the same physical original. Do not generate a navigation index for a new project. An existing index registration applies only to the historical branch and cannot replace concrete-page evidence.
+  On Antigravity, use the concrete original that passed static verification. On Codex and Claude Code, the PM's `session-visual` preparation runs `prepare-delivery` and `open` before freezing delivery. Run this for new and revised originals, including legacy entries, within the approved page list. The PM syncs xy-viewer/ on verified landing and checks it again before service startup. Check the concrete file:// canvas, selected page and collapsed directory. Missing host storage or a failed review keeps the handoff pending. Canvas and review read the same physical original. Do not generate a navigation index for a new project. An existing index registration applies only to the historical branch and cannot replace concrete-page evidence.
 - For `UI-Patch`, `UI-Page`, or `UI-Flow` with `prototype_policy: required`, at `visual_review_ready`, ask once for
   `visual_approved` bound to the concrete changed pages,
   changed scope, declared operation sequence, and verified page dependency fingerprints. Reopen
@@ -93,7 +117,7 @@ The entry publishes only the package's official HTML/CSS and reuses existing res
   not by itself require another user confirmation. Carry non-material changes forward only under
   WORKFLOW's scoped old/new-delta review, retained user approval and verified fingerprint rule.
 - The PM MUST provide a direct link to each concrete changed page.
-- On Antigravity, deliver the concrete page by absolute path or file URI, with the changed scope and steps for the user to confirm. Use the dependency fingerprint from static verification. On Codex and Claude Code, supply the concrete-page file URI delivery_url prepared by prepare-delivery and verified by open. The file shell uses a non-secret binding only to open an HTTP review of the same page in a noopener tab. It holds no control token. If it expires, instruct the user to rerun explicit preparation and open. Do not guess a port or cold-start the service.
+- On Antigravity, deliver the concrete page by absolute path or file URI, with the changed scope and steps for the user to confirm. Use the dependency fingerprint from static verification. On Codex and Claude Code, supply the prepared concrete-page file URIs and the verified review link. The file shell uses a non-secret binding only to open an HTTP review of the same page in a noopener tab. It holds no control token. If it expires, the PM repeats preparation for that scope and refreshes the links. Do not guess a port or cold-start the service.
 - The visual-confirmation workflow MUST NOT generate, persist, attach, or present screenshots.
 - Approval remains in workflow task state. Do not create companion design, mapping, or baseline
   Markdown; a Manifest; a screenshot directory; or a companion approval file.
@@ -120,6 +144,10 @@ The entry publishes only the package's official HTML/CSS and reuses existing res
 
 ## Record visual approval for concrete pages
 
+For a current session task use [session-visual](closeout.md#prototype-visual-acceptance)
+only. The following example applies to an existing graph with a separate production
+task and a graph SHA. Do not create a graph or ask for another decision for a C+ receipt.
+
 Check that the prototype Writer for the same request has delivered, that `prototype_verified` and `visual_review_ready` are complete, and that the user has explicitly answered for the concrete pages, scope and interactions. The PM then submits one separate `approve_visuals` patch using the current graph SHA. Replace the string placeholders below with actual values from this round.
 
 ```json
@@ -139,11 +167,11 @@ Check that the prototype Writer for the same request has delivered, that `protot
 }
 ```
 
-```sh
-bash <plugin-root>/lib/python_runtime.sh -B -X utf8 <plugin-root>/plugins/source_pack.py helper --project <project-root> lib/task_graph_cli.py update --root <project-root> --input <graph.json> --expect-sha256 <current-graph-sha256> --patch -
-```
-
-Supply the patch on standard input if desired. The tool checks the request, task, requirements fingerprint, page ID and physical path, inspects the prototype task owning the page and its prerequisites, and statically recomputes the fingerprint of the page and its local dependencies. A stale graph, obsolete page binding, changed artifact or missing evidence rejects the write. On success, the same graph update records the affected Writers' page authority and gate values and the approval record with the user's source. Other tasks continue under their own current prerequisites.
+Record visual acceptance in the C+ session through `write session-confirm` (first `phase: "prepare"`
+for the managed delivery canvas and review binding, then visual confirmation referencing the user's
+native reply). The Harness checks the request, task, requirements fingerprint, page ID, physical path
+and static local dependencies, rejecting stale bindings or changed artifacts before releasing dependent
+production Writers.
 
 For first registration, use the page fingerprint currently in the graph as `previous_fingerprint`. For rework, the PM first coordinates with active Writers and uses an ordinary status update to return affected tasks to pending. After changing and re-verifying the actual page or dependencies, check the user's authorization for this version against what changed. Submit the same operation with the original binding and new fingerprint. If a registered page's bytes change after approval, redelivering the prototype alone does not release associated Writers for readiness, formal export or new delivery registration. The page fingerprint and approved scope must match again. Resubmitting an unchanged accepted approval with the current graph and page fingerprints is idempotent.
 

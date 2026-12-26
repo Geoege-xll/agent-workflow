@@ -35,7 +35,6 @@ from product.release_channels import (
     CHANNELS, VERSION_SOURCE, distribution_branch, validate_channel, version_channel, version_from_bytes,
 )
 IDENTITY = load_identity(ROOT)
-MARKETPLACE = IDENTITY["marketplaces"]["stable"]
 PLUGIN = IDENTITY["plugin_name"]
 FIXTURES = ROOT / "tests/packaging/fixtures/native-install"
 VERSIONS = {"codex": "0.167.0", "claude": "2.1.311", "antigravity": "1.5.6"}

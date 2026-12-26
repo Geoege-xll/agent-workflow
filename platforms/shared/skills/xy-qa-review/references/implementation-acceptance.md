@@ -127,7 +127,16 @@ mandatory task evidence does. Only PM performs post-PASS project memory closeout
 
 ## Web browser evidence
 
-For a browser evidence gap on an actual Web audit surface, follow the [shared Web tool selection policy](../../xy-build-verify/references/web-browser-verification.md). Verify and reuse project tests and valid Writer evidence first. If additional interaction is necessary, read the bundled `xy-playwright` adapter and canonical Skill in full and prefer the pinned CLI. Other browser tools require a specific capability, environment or user reason. Computer control requires a real desktop need. Preserve the fixed QA entry, prototype automation/screenshot bans, read-only permissions and single Reviewer per QA task. If browser installation, file writes or business state changes exceed permissions, return the gap to the PM for the original Writer to fill.
+For a browser evidence gap on an actual Web audit surface, follow the [shared Web tool selection policy](../../xy-build-verify/references/web-browser-verification.md). Verify and reuse project tests and valid Writer evidence first. If additional interaction is necessary, read the bundled `xy-playwright` adapter and canonical Skill in full and prefer the pinned CLI. Other browser tools require a specific capability, environment or user reason. Computer control requires a real desktop need. Preserve the fixed QA entry, prototype automation/screenshot bans, unchanged delivery and single Reviewer per QA task. If browser installation, file writes or business state changes exceed permissions, return the gap to the PM for the original Writer to fill.
+
+When the host cannot initialize the browser's temporary
+profile, the PM may use the existing isolated Reviewer workspace and the host's
+scratch permissions on the same approved delivery. Keep all project inputs
+unchanged. Run the actual browser check and every approved command independently
+in the final result turn. Cite browser observations in the affected acceptance
+finding and associate the original approved command index with that finding.
+The original command receipt and supplementary browser observations are both
+required when the command alone does not prove runtime behavior.
 
 ## Integration and rework
 

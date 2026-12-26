@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -250,13 +249,6 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         self.environment["AGENT_WORKFLOW_PYTHON"] = str(self.bin / "python3")
         self.environment["PATH"] = str(self.bin) + ":/usr/bin:/bin"
         self.environment["workflow_graph"] = str(self.root / "当前 graph.json")
-        body = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text(
-            encoding="utf-8"
-        )
-        examples = [block for block in re.findall(r"```bash\n(.*?)```", body, re.DOTALL)
-                    if "task_graph_cli.py validate" in block and "&&" in block and "workflow_graph" in block]
-        self.assertEqual(1, len(examples), "应有一个可复用的受保护调度示例")
-        return examples[0].replace("<plugin-root>", str(self.installed)).replace("<absolute-project>", str(self.root)).replace("task_graph_cli.py ready", f"task_graph_cli.py {stage}")
 
     def run_scheduler_example(self, command: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -264,76 +256,20 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
             text=True, capture_output=True, check=False,
         )
 
-    def test_failed_producer_does_not_validate_a_stale_snapshot(self) -> None:
-        self.interpreter("python3", supported=True)
-        command = self.documented_scheduler()
-        graph = Path(self.environment["workflow_graph"])
-        graph.write_text("stale snapshot", encoding="utf-8")
-        # 文件存在不能替代生成成功；若校验误执行，会产生额外错误并覆盖退出码。
-        producer = "bash " + shlex.quote(str(self.installed / "lib/python_runtime.sh")) + " -X utf8 -c 'raise SystemExit(7)'"
-        result = self.run_scheduler_example(producer + " &&\n" + command)
-        self.assertEqual(7, result.returncode, result.stdout + result.stderr)
-        self.assertEqual("", result.stdout + result.stderr)
-        self.assertEqual("stale snapshot", graph.read_text(encoding="utf-8"))
-
-    def test_missing_or_invalid_snapshot_never_runs_a_second_query(self) -> None:
-        self.interpreter("python3", supported=True)
-        for stage in ("ready", "qa-ready"):
-            for content in (None, "{broken JSON"):
-                with self.subTest(stage=stage, content=content):
-                    command = self.documented_scheduler(stage)
-                    graph = Path(self.environment["workflow_graph"])
-                    if content is None:
-                        graph.unlink(missing_ok=True)
-                    else:
-                        graph.write_text(content, encoding="utf-8")
-                    result = self.run_scheduler_example(command)
-                    self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-                    self.assertEqual("", result.stdout)
-                    self.assertEqual(1, result.stderr.count("cannot read task graph JSON"))
-
-    def test_documented_chain_queries_only_the_current_stage_after_validation(self) -> None:
-        self.interpreter("python3", supported=True)
-        # 只读任务无需生产规范合同，用最小合法图隔离命令依赖语义；不伪造 Writer。
-        # 禁用隐式 UTF-8，并让任务 ID 真的包含中文，覆盖 CLI 输出而非仅内联生成。
-        self.environment.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
-        from tests.harness.task_graph.test_scheduler_boundaries import v2_graph
-        payload = v2_graph({
-            "tasks": [{"id": "中文任务", "request_id": "req-helper", "task_type": "read_only",
-                       "owned_paths": [], "state": "DECLARED", "depends_on": [], "blocks": [],
-                       "gates": [], "semantic_locks": []}],
-            "request_id": "req-helper", "capacity": 1, "approved_gates": [],
-            "active_paths": [], "active_semantic_locks": [],
-        })
-        for stage in ("ready", "qa-ready"):
-            with self.subTest(stage=stage):
-                command = self.documented_scheduler(stage)
-                graph = Path(self.environment["workflow_graph"])
-                graph.write_text(json.dumps(payload), encoding="utf-8")
-                result = self.run_scheduler_example(command)
-                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                outputs = [json.loads(line) for line in result.stdout.splitlines()]
-                self.assertEqual(2, len(outputs), outputs)
-                self.assertEqual({"status": "valid"}, outputs[0])
-                expected = {"ready": ["中文任务"]} if stage == "ready" else {
-                    "qa_ready": False, "request_id": "req-helper"}
-                self.assertEqual(expected, outputs[1])
-
     def test_documented_diagnostic_resolves_an_existing_runtime_without_path_guesses(self) -> None:
+        from tests.harness.dispatch.package_fixtures import plugin_fixture
+        installed = plugin_fixture(self.root)
         self.interpreter("python3", supported=False)
         self.interpreter("python3.11", supported=True)
-        self.documented_scheduler()
-        # 调度示例夹具会加入系统目录来提供 Git 等工具。诊断命令只需要从 PATH 找到 Bash，
-        # 因此单独提供 Bash 并隔离系统目录，确保版本回退只在本用例控制的 Python 候选中进行。
         (self.bin / "bash").symlink_to("/bin/bash")
-        self.environment.pop("AGENT_WORKFLOW_PYTHON")
+        self.environment.pop("AGENT_WORKFLOW_PYTHON", None)
         self.environment["PATH"] = str(self.bin)
         body = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text(
             encoding="utf-8"
         )
         diagnostic = next(block for block in re.findall(r"```bash\n(.*?)```", body, re.DOTALL)
                           if "print(sys.executable)" in block)
-        result = self.run_scheduler_example(diagnostic.replace("<plugin-root>", str(self.installed)))
+        result = self.run_scheduler_example(diagnostic.replace("<plugin-root>", str(installed)))
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(str(Path(sys.executable)) + "\n", result.stdout)
 

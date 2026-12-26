@@ -9,10 +9,11 @@ from lib.harness.task_graph.model import TaskGraphError
 
 
 MAX_RECORD = 64 * 1024 * 1024
-# 子会话还要容纳首行身份和终态。单文件预算与父会话一次扫描的预算相同。
-MAX_CHILD = 128 * 1024 * 1024
 CHUNK = 64 * 1024
-_IMAGE = re.compile(rb'"image_url"\s*:\s*"data:image/[\w.+-]+;base64,[A-Za-z0-9+/]*\Z')
+_IMAGE = re.compile(
+    rb'(?:"image_url"\s*:\s*"data:image/[\w.+-]+;base64,|'
+    rb'"type"\s*:\s*"base64"\s*,\s*"media_type"\s*:\s*"image/[\w.+-]+"\s*,\s*"data"\s*:\s*")[A-Za-z0-9+/]*\Z'
+)
 _BASE64 = re.compile(rb'[A-Za-z0-9+/]+')
 
 
@@ -25,9 +26,9 @@ class Record(NamedTuple):
 def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, compact=True):
     """Consume one physical row within a snapshot, returning None for an incomplete tail.
 
-    Only custom tool result images may be shortened in the projection. Both
-    digests cover the original bytes, including the newline. The caller owns
-    the stream and must discard the pending prefix on incomplete input.
+    Only inline Base64 image chunks inside non-decision tool outputs may be shortened in
+    the in-memory projection. Both digests cover the original bytes, including the newline.
+    The caller owns the stream and must discard the pending prefix on incomplete input.
     """
     start = stream.tell()
     digest = hashlib.sha256()
@@ -35,12 +36,10 @@ def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, com
     size = 0
     image = False
     while size < remaining:
-        block = stream.readline(min(CHUNK, remaining - size, limit + 1 - size))
+        block = stream.readline(min(CHUNK, remaining - size))
         if not block:
             return None
         size += len(block)
-        if size > limit:
-            raise TaskGraphError(f"native {source} log has an oversized record")
         digest.update(block)
         if prefix is not None:
             prefix.update(block)
@@ -51,6 +50,8 @@ def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, com
             if image:
                 continue
         image = False
+        if len(body) + len(block) > limit:
+            raise TaskGraphError(f"native {source} log has an oversized record")
         body.extend(block)
         if block.endswith(b"\n"):
             break
@@ -58,7 +59,7 @@ def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, com
         return None
 
     row = records.decode(body.decode("utf-8"))
-    if len(body) != size and not _custom_result(row):
+    if len(body) != size and not _compactable_result(row):
         # 其他事件可能参与继承回执的规范化摘要，不能以投影替代原值。
         stream.seek(start)
         full = read_record(stream, size, source=source, limit=limit, compact=False)
@@ -70,7 +71,22 @@ def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, com
     return Record(row, size, digest.hexdigest())
 
 
-def _custom_result(row):
-    return (isinstance(row, dict) and row.get("type") == "response_item"
-            and isinstance(row.get("payload"), dict)
-            and row["payload"].get("type") == "custom_tool_call_output")
+def _compactable_result(row):
+    if not isinstance(row, dict):
+        return False
+    if row.get("type") == "response_item" and isinstance(row.get("payload"), dict):
+        payload = row["payload"]
+        kind = payload.get("type")
+        if kind == "custom_tool_call_output":
+            return True
+        if kind == "function_call_output":
+            output = payload.get("output")
+            return isinstance(output, list) or (isinstance(output, str) and '"answers"' not in output)
+    if row.get("type") == "user" and isinstance(row.get("message"), dict):
+        content = row["message"].get("content")
+        tur = row.get("toolUseResult")
+        if (isinstance(content, list) and content
+                and all(isinstance(item, dict) and item.get("type") == "tool_result" for item in content)
+                and not (isinstance(tur, dict) and "answers" in tur)):
+            return True
+    return False

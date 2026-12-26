@@ -171,15 +171,35 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertEqual(self.cli("trial-close", "--transaction", trial["transaction"], "--confirm",
                                   trial["close_receipt"])["status"], "trial_absent")
 
-    def test_interrupted_copy_close_verifies_partial_bytes_and_preserves_foreign_data(self):
+    def trial_arguments(self):
+        from native_config.cli import parser
+
+        preview = self.cli("preview", *self.arguments)
+        return parser().parse_args(["candidate", "trial-create", *self.arguments,
+                                    "--confirm", preview["preview_sha256"]])
+
+    def interrupted_trial(self, args, owner, method, interrupt):
         from contextlib import redirect_stderr
         import io
         import shutil
         from native_config.candidates import maintenance
-        from native_config.cli import parser
-        review = self.cli("preview", *self.arguments)
-        args = parser().parse_args(["candidate", "trial-create", *self.arguments, "--confirm", review["preview_sha256"]])
+
+        trace = io.StringIO()
+        with redirect_stderr(trace), mock.patch.object(owner, method, side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                maintenance.execute(args)
+        receipt = json.loads(trace.getvalue().splitlines()[-1])
+        root = Path(receipt["trial_root"])
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, root.with_name(root.name + ".closing"), ignore_errors=True)
+        return root, ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
+
+    def test_interrupted_copy_close_verifies_partial_bytes_and_preserves_foreign_data(self):
+        from native_config.candidates import maintenance
+
+        args = self.trial_arguments()
         observe = maintenance.object_id
+
         def stop_mid_copy(fd, name):
             observed = observe(fd, name)
             if name == "reserved.zip" and observed and observed[3] != hashlib.sha256(b"").hexdigest():
@@ -190,14 +210,7 @@ class CandidateTrialTest(unittest.TestCase):
                     os.close(writer)
                 raise KeyboardInterrupt
             return observed
-        trace = io.StringIO()
-        with redirect_stderr(trace), mock.patch.object(maintenance, "object_id", side_effect=stop_mid_copy):
-            with self.assertRaises(KeyboardInterrupt):
-                maintenance.execute(args)
-        receipt = json.loads(trace.getvalue().splitlines()[-1])
-        root = Path(receipt["trial_root"])
-        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
+        root, handle = self.interrupted_trial(args, maintenance, "object_id", stop_mid_copy)
         partial = root / "codex/reserved.zip"
         prefix = partial.read_bytes()
         partial.write_bytes(b"unrelated document")
@@ -209,15 +222,9 @@ class CandidateTrialTest(unittest.TestCase):
         self.assertEqual(self.cli("trial-close", *handle)["status"], "trial_absent")
 
     def test_close_recovers_create_interruptions_before_and_after_the_plan(self):
-        from contextlib import redirect_stderr
-        import io
-        import shutil
         from native_config.candidates import maintenance
-        from native_config.cli import parser
 
-        preview = self.cli("preview", *self.arguments)
-        args = parser().parse_args(["candidate", "trial-create", *self.arguments,
-                                    "--confirm", preview["preview_sha256"]])
+        args = self.trial_arguments()
         mkdir, create, move = os.mkdir, maintenance.create_file, maintenance.move_owned
 
         def after_first_host(name, *arguments, **keywords):
@@ -240,19 +247,11 @@ class CandidateTrialTest(unittest.TestCase):
                                          (maintenance, "create_file", after_first_placeholder),
                                          (maintenance, "move_owned", before_first_placeholder_move)):
             with self.subTest(method=method):
-                trace = io.StringIO()
-                with redirect_stderr(trace), mock.patch.object(owner, method, side_effect=interrupt):
-                    with self.assertRaises(KeyboardInterrupt):
-                        maintenance.execute(args)
-                receipt = json.loads(trace.getvalue().splitlines()[-1])
-                root = Path(receipt["trial_root"])
-                self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-                self.addCleanup(shutil.rmtree, root.with_name(root.name + ".closing"), ignore_errors=True)
+                root, handle = self.interrupted_trial(args, owner, method, interrupt)
                 self.assertEqual(method == "move_owned", (root / "plan.json").is_file())
                 private_host = next(root.glob(".allocate-*-codex"))
                 unknown = private_host / "registration"
                 unknown.write_bytes(b"")
-                handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
                 self.assertIn("保留现场", self.cli("trial-close", *handle, code=1)["error"])
                 self.assertEqual(b"", unknown.read_bytes())
                 unknown.rename(self.fixture.root / ("preserved-" + method))
@@ -260,15 +259,9 @@ class CandidateTrialTest(unittest.TestCase):
                 self.assertEqual("trial_absent", self.cli("trial-close", *handle)["status"])
 
     def test_close_recovers_unpublished_plan_and_ready_at_every_write_stage(self):
-        from contextlib import redirect_stderr
-        import io
-        import shutil
         from native_config.candidates import maintenance
-        from native_config.cli import parser
 
-        preview = self.cli("preview", *self.arguments)
-        args = parser().parse_args(["candidate", "trial-create", *self.arguments,
-                                    "--confirm", preview["preview_sha256"]])
+        args = self.trial_arguments()
         create = maintenance.create_file
         for metadata in ("plan.json", "ready"):
             for size in (0, 11, None):
@@ -279,19 +272,11 @@ class CandidateTrialTest(unittest.TestCase):
                             raise KeyboardInterrupt
                         return create(fd, name, body)
 
-                    trace = io.StringIO()
-                    with redirect_stderr(trace), mock.patch.object(maintenance, "create_file", side_effect=interrupt):
-                        with self.assertRaises(KeyboardInterrupt):
-                            maintenance.execute(args)
-                    receipt = json.loads(trace.getvalue().splitlines()[-1])
-                    root = Path(receipt["trial_root"])
-                    self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-                    self.addCleanup(shutil.rmtree, root.with_name(root.name + ".closing"), ignore_errors=True)
+                    root, handle = self.interrupted_trial(args, maintenance, "create_file", interrupt)
                     final = root / metadata
                     self.assertFalse(final.exists())
                     prepared, = root.glob(f".allocate-*-{metadata}")
                     original = prepared.read_bytes()
-                    handle = ["--transaction", receipt["transaction"], "--confirm", receipt["close_receipt"]]
                     final.write_bytes(b"foreign at official name")
                     self.assertIn("保留现场", self.cli("trial-close", *handle, code=1)["error"])
                     self.assertEqual(b"foreign at official name", final.read_bytes())

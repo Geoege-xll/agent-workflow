@@ -14,15 +14,13 @@ single-task pack. `surface_kind: production_ui`, `ui_change`, and the production
 reviewed Writer. Use `qa_scope: request` for Full. A Light Writer may omit `qa_scope`; if present it
 must be `request`.
 
-Before accepting production UI review, run the pinned task-graph helper's `verify-ui-scope --input
-<current-qa-pack> --source <current-authoritative-source>`: the source is the Full request graph or
-the Light production Writer pack, respectively. Use the actual current source and QA pack bytes, retain
-the returned SHA-256 values, and independently establish their provenance and current scope from the
-request and implementation evidence. A self-declared digest or this comparison alone cannot authenticate
+Before accepting production UI review, verify the frozen UI projection, prototype/design-standard
+provenance, and actual changed files against the current C+ `session-view` / `review_context` and
+delivered originals. Retain verified digests and independently establish their provenance and current
+scope from the request and implementation evidence. A self-declared digest alone cannot authenticate
 a substituted or stale source. Missing source, an empty or altered projection, a mismatch, or inability
-to establish current source provenance is FAIL. Plain `validate` checks structure only and cannot prove
-that a projection is complete. This comparison is not required solely because a non-production review
-mentions UI or accessibility.
+to establish current source provenance is FAIL. This comparison is not required solely because a
+non-production review mentions UI or accessibility.
 
 Ordinary Light copy enters this review only when PM actually selects independent QA. Still verify
 production_ui, zero design delta and real frozen UI-Conformance authority; do not disguise it as non_ui.

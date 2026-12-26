@@ -4,7 +4,6 @@ from __future__ import annotations
 import atexit
 import copy
 from functools import lru_cache
-import json
 import os
 from pathlib import Path
 import shutil
@@ -78,14 +77,19 @@ class PrototypeLiveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="live-review-roots-") as directory:
             base = Path(directory).resolve()
             current, history = base / "current", base / "historical"
-            register_live(self.project, self.context, data_dir=history)
-            with live_directory(self.context, history) as (path, _):
+            # 跨根验证使用未挂载的独立原稿，其他测试可能已将共享夹具绑定到它们的根。
+            project = write_valid_project(base)
+            bind_requirement_documents(project)
+            context, _, _, _ = capture_live(project, "project.yaml", "docs/plans/settings.md",
+                                             "live-test", [self.page], data_dir=current)
+            register_live(project, context, data_dir=history)
+            with live_directory(context, history) as (path, _):
                 metadata = path / "metadata.json"
                 metadata.chmod(0o600); metadata.write_bytes(b"conflicting historical metadata")
-            migration = history / self.context["project_id"] / self.context["request_id"] / "migrations" / "old"
+            migration = history / context["project_id"] / context["request_id"] / "migrations" / "old"
             migration.mkdir(parents=True); (migration / "state.json").write_text('{"status":"prepared"}')
             before = tree_snapshot(history)
-            reference = {key: self.context[key] for key in ("request_id", "review_id")}
+            reference = {key: context[key] for key in ("request_id", "review_id")}
             envelope = {"schema_version": 5, "review": reference, "anchors": [], "items": []}
             real = review._data_root
 
@@ -96,12 +100,12 @@ class PrototypeLiveTest(unittest.TestCase):
             with (mock.patch.object(review, "default_data_dir", return_value=current),
                   mock.patch.object(review, "_data_root", side_effect=selected)):
                 with self.assertRaisesRegex(ValueError, "没有找到精确"):
-                    resolve_live(self.project, reference)
+                    resolve_live(project, reference)
                 self.assertFalse(current.exists())
-                register_live(self.project, self.context)
-                register_live(self.project, self.context)
-                self.assertEqual(self.context, resolve_live(self.project, reference))
-                self.assertEqual("current", feedback.validate_feedback(self.project, "project.yaml", envelope)["status"])
+                register_live(project, context)
+                register_live(project, context)
+                self.assertEqual(context, resolve_live(project, reference))
+                self.assertEqual("current", feedback.validate_feedback(project, "project.yaml", envelope)["status"])
             self.assertEqual(before, tree_snapshot(history))
 
     def test_draft_cas_source_change_retains_original_and_precise_reference(self):

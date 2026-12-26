@@ -1,6 +1,6 @@
 ---
 name: xy-ui-design
-description: "For xy-uiux to design high-fidelity interactive HTML prototypes in prototype mode or maintain authorized design standards in standards_only mode; production implementation and QA consume applicable rules only under existing design authority, without creating prototypes or gaining write authority."
+description: "For xy-uiux to assess UI quality read-only, design high-fidelity interactive HTML prototypes in prototype mode or maintain authorized design standards in standards_only mode; production implementation and QA consume applicable rules only under existing design authority, without creating prototypes or gaining write authority."
 ---
 
 <!-- agent-workflow-pack:managed-skill -->
@@ -18,7 +18,7 @@ Follow the current Task Pack, applicable project standards, and the permanent re
 user's prototype choice, UI-Conformance, approvals, or the single independent QA route. The PM's
 selected `design_mode` determines the applicable stage; preloading does not require every branch.
 
-While the solution remains undecided, the designer may gather options and evidence of existing interactions under explicit read-only consultation from the PM. Return them to the PM for one proposal. Start making pages only after receiving the formal design Task Pack with confirmed scope and the behavior those pages depend on. In the original design handoff, map REQ items to concrete HTML and corresponding state anchors so the PM can update the original requirements topic. Return new behavior, such as permissions or failure recovery, to the PM first.
+For a commissioned UI assessment, inspect the approved inputs read-only. Distinguish source inferences from actual rendered evidence. For visual refinement apply [design method selection](../xy-workflow/references/skill-selection.md#design-method-selection-for-xy-uiux). Ask the PM to coordinate technical evidence as needed. Return them to the PM for one proposal. Start making pages only after receiving the formal design Task Pack with confirmed scope and the behavior those pages depend on. In the original design handoff, map REQ items to concrete HTML and corresponding state anchors so the PM can update the original requirements topic. Return new behavior, such as permissions or failure recovery, to the PM first.
 
 - `prototype`: Work only within the currently authorized required-prototype scope and deliver
   stable, build-free, directly openable, high-fidelity interactive HTML. Early wireframes serve only
@@ -49,6 +49,6 @@ Production implementation takes its scope from the current Writer pack. QA deriv
 
 `xy-uiux` reads the design analysis, refinement, self-check and delivery clauses in design quality for the authorized mode. Follow [design method selection for xy-uiux](../xy-workflow/references/skill-selection.md#design-method-selection-for-xy-uiux) for the assessed task, and include any design guidance used in the existing handoff. Combine applicable foundation and component rules, actual links from the project index and analysis of relevant pages. Prioritize approved requirements and project rules and check actual values and mappings when needed.
 
-Use the [prototype canvas](references/prototype-canvas.md) to organize prototype pages and verify concrete pages under the [static verification contract](../xy-prototype-verify/SKILL.md). Antigravity delivers concrete HTML directly. Codex and Claude Code prepare a managed delivery entry under the [feedback consumption contract](references/prototype-feedback.md). Do not generate, save, attach, or present screenshots. Do not automate prototype browser operations by default. Apply only the existing verification contract’s exceptions for an explicit user request or diagnosis of a specific failure.
+Use the [prototype canvas](references/prototype-canvas.md) and official page template for new prototypes. Verify concrete pages under the [static verification contract](../xy-prototype-verify/SKILL.md). Antigravity delivers concrete HTML directly. In Codex and Claude Code sessions the isolated designer hands off HTML to the PM. The PM runs [managed preparation](../xy-workflow/references/closeout.md#prototype-visual-acceptance) in the original project before visual review. The [feedback contract](references/prototype-feedback.md) describes the shared tools and feedback formats. Do not generate, save, attach, or present screenshots. Do not automate prototype browser operations by default. Apply only the existing verification contract’s exceptions for an explicit user request or diagnosis of a specific failure.
 
 <!-- workflow-contract: references/prototype-canvas.md -->

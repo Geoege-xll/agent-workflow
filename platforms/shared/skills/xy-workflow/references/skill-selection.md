@@ -111,6 +111,13 @@ Changed source fingerprints require a fresh check rather than combining bytes fr
 
 ## Design method selection for xy-uiux
 
+Use `xy-ui-design` for every read-only UI assessment. Prioritize `xy-impeccable` for
+visual polish, typography, spacing and hierarchy. Use `xy-apple-guidance` for relevant Apple
+platform questions. For missing production runtime evidence, coordinate the owning technical
+role through the PM, using `xy-playwright` or `agent-desktop` only within authorized checks.
+Label source-based inferences separately from observed rendering. Use `xy-prototype-verify`
+when creating prototypes.
+
 When the assessed task asks `xy-uiux` to make a design judgment, it must use at least one of the two bundled design resources for that judgment. Choose based on the actual questions in the current Task Pack and follow the approved requirements, project standards and applicable platform rules.
 
 | Question in the current task | Resource to use |
@@ -122,6 +129,18 @@ When the assessed task asks `xy-uiux` to make a design judgment, it must use at 
 For execution-only work, such as applying approved copy or redelivering a verified prototype, use the approved instructions directly. When a resource is used, identify it and say which judgment it informed in the existing handoff to the PM. If a needed reference is unavailable or a focused query yields no applicable guidance after refinement, report the affected question and the evidence gap to the PM.
 
 ## Impeccable design guidance
+
+For bound prototype Writers, the PM forwards `instructions.design_resource_env`
+from the current binding. If the native directory variable is missing, use that exact
+name and value only for each `selected-skills read` invocation, including pagination.
+Stop on conflicting values. Never export it globally, infer a directory, share the PM
+session record or request broader access.
+
+When a consultation lacks the host data directory or cannot run the paged reader,
+read the pinned Impeccable original and applicable Markdown references directly
+from this physical package with Codex cat or sed, or Claude Read. Read every line.
+Do not switch sources on a digest conflict. PM summaries and forwarded text cannot
+replace the consultant's own reads. Report missing or inconsistent resources.
 
 `xy-uiux`, `xy-web`, `xy-apple`, `xy-android`, `xy-desktop` and `xy-qa` can use these offline references within an authorized UI design, implementation or review task. For design judgments assigned to `xy-uiux`, apply [its design method selection rule](#design-method-selection-for-xy-uiux). For implementation and independent QA, load a reference only for a specific question left open by the approved design, project standards and applicable platform guidance.
 

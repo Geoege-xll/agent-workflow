@@ -60,6 +60,10 @@ def prepare_review(root: str | Path, adapter: str, plan: str, request_id: str,
     review.require_external_data_dir(root, data_dir)
     tool, tools = review.capture_tool()
     context, _, files, navigation = capture_review(root, adapter, plan, request_id, pages, tool=tool, data_dir=data_dir)
+    if data_dir is None:
+        from lib.documents.prototype_file_entry import entry_present, mounted_store
+        if any(entry_present(files[p["path"]]) for p in context["pages"]):
+            data_dir = mounted_store(root, context["prototype_root"])
     published = review.publish_bundle(context, files, tools, navigation, data_dir=data_dir)
     review_url = (Path(published["bundle_path"]) / "index.html").as_uri() + "#" + urlencode({"page": navigation[0]["name"]})
     return {"status": "ready", "context": context, "review_url": review_url, **published}
@@ -71,6 +75,11 @@ def validate_feedback(root: str | Path, adapter: str, feedback: dict, *,
     # 公开 Python API 与 CLI 使用同样的限额和封闭字段，不信任调用方已做前端校验。
     if len(_json_bytes(feedback)) > MAX_FEEDBACK_BYTES:
         raise FeedbackError("反馈文件超过 1 MiB 限额")
+    if isinstance(feedback, dict) and type(feedback.get("schema_version")) is int and feedback["schema_version"] in (4, 5):
+        from lib.documents.prototype_handoff import check_review_reference
+        reference = check_review_reference(feedback.get("review"))
+        data_dir = review.request_data_dir(root, reference["request_id"], data_dir,
+                                           review_id=reference["review_id"], live=feedback["schema_version"] == 5)
     if isinstance(feedback, dict) and type(feedback.get("schema_version")) is int and feedback["schema_version"] == 5:
         # 活动源只读取独立live元数据，不把旧不可变包或最新服务指针当作来源身份。
         from lib.documents.prototype_live import validate_live_feedback

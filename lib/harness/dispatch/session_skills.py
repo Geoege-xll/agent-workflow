@@ -3,8 +3,8 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from lib.harness.task_graph.model import TaskGraphError
-from lib.hosts.factory import packaged_host
+from lib.harness.task_graph.model import TaskGraphError, require
+from lib.hosts.factory import packaged_payload
 from lib.runtime.safe_text import read_file
 from lib.skills.role_skills import CORE_SKILLS, SELECTED_SKILLS, ROLE_SKILLS
 
@@ -42,6 +42,16 @@ def groups(task, role, kind):
     for key, names in selected.items():
         if not isinstance(names, list) or len(names) > 32 or not all(map(_name, names)):
             raise TaskGraphError("invalid Skill names")
+        if kind == "writer" and key == "conditional" and task.get("ui") in ("direct", "accepted_prototype"):
+            names = ["xy-ui-design", *names]
+        if kind == "reviewer" and key == "required":
+            surfaces = task.get("audit_surfaces", [])
+            if not isinstance(surfaces, list) or not all(isinstance(item, str) for item in surfaces):
+                raise TaskGraphError("invalid audit surfaces")
+            if {"code", "engineering-conformance"}.intersection(surfaces):
+                names = [*names, "xy-code-standards"]
+            if {"ui", "accessibility", "design-standards"}.intersection(surfaces):
+                names = [*names, "xy-ui-design"]
         selected[key] = [name for name in dict.fromkeys(names) if name not in seen]
         seen.update(names)
     commands = task.get(prefix + "skill_commands", {})
@@ -85,14 +95,12 @@ def policy(packaged):
     return str(Path(builtin_path("xy-workflow", packaged)).parent / "references/skill-selection.md")
 
 
-def material(package, packaged, host, external, name):
+def material(package, payload, external, name):
     """Read only a single named resource. Never discover or follow neighbouring files."""
     if name in BUILTINS:
-        path = builtin_path(name, packaged)
-        if packaged:
-            packaged_host(package, expected=host, resources=(path,))
+        path = builtin_path(name, payload is not None)
         body = read_file(package / path)
-        if body:
+        if body and (payload is None or sha256(body).hexdigest() == payload.get(path)):
             return path, body
     elif name in external:
         path = external[name]["path"]
@@ -118,14 +126,16 @@ def select(package, packaged, host, task, role, kind):
             raise TaskGraphError("a bundled Skill cannot also be an external Skill")
     commands = task.get(("qa_" if kind == "reviewer" else "") + "skill_commands", {})
     sources, resources, unavailable = {}, {}, []
+    payload = packaged_payload(package, host) if packaged else None
     prototype = kind == "writer" and task.get("ui") in ("prototype_only", "prototype_first")
     for key, names in selected.items():
         available = []
         for name in names:
             try:
-                path, body = material(package, packaged, host, external, name)
+                path, body = material(package, payload, external, name)
             except (ValueError, OSError) as exc:
-                if key in ("default", "required") or name in commands or (prototype and name == "xy-prototype-verify"):
+                if (key in ("default", "required") or name in commands or (prototype and name == "xy-prototype-verify")
+                        or kind == "writer" and task.get("ui") in ("direct", "accepted_prototype") and name == "xy-ui-design"):
                     raise MissingSkill(name) from exc
                 unavailable.append(name)
                 continue
@@ -135,3 +145,64 @@ def select(package, packaged, host, task, role, kind):
         selected[key] = available
     return dict(skills=list(sources), skill_groups=selected, skill_sources=sources, external_skills=external,
                 skill_commands=dict(commands), resources=resources, optional_unavailable=unavailable)
+
+
+class SkillReads:
+    """Read progress for one bound generation, never reused across agents or retries."""
+
+    def __init__(self, host, profile, files, observed):
+        self.host = host
+        self.observed = observed
+        self.paths = {path: (skill, body) for (path, body), skill in zip(files, profile["skills"], strict=True)}
+        self.missing = dict.fromkeys(profile["skills"])
+        require(len(self.paths) == len(self.missing) == len(files), "ambiguous bound Skill sources")
+        self.pending = {}
+        self.next_line = {}
+
+    @property
+    def ready(self):
+        return not self.missing
+
+    def request(self, call_id, call_type, material, first, limit, projected):
+        self.pending[call_id] = (*material, first, limit, call_type, projected)
+
+    def receive(self, call_id, item):
+        from lib.harness.dispatch.native_tools import _read_status, codex_shell_output
+        skill, expected, source, first, limit, call_type, projected = self.pending.pop(call_id)
+        if self.host == "codex":
+            require(item["type"] == call_type + "_output", "mismatched Skill result type")
+        if projected:
+            require(codex_shell_output(item) == expected and skill not in self.next_line,
+                    "incomplete or mismatched projected Skill read")
+        else:
+            lines = expected.replace("\r\n", "\n").splitlines(keepends=True)
+            part = lines[first-1:first-1+limit] if limit else lines[first-1:]
+            status = (_read_status(self.host, item, "".join(part), first)
+                      if first == self.next_line.get(skill, 1) and part else "invalid")
+            if status != "verified":
+                if source is not None:
+                    return
+                require(status == "failed" and skill in self.missing
+                        and not any(other[0] == skill for other in self.pending.values()),
+                        "native Skill read failed")
+                self.next_line.pop(skill, None)
+                failures = self.observed.setdefault("skill_read_failures", {})
+                failures[skill] = failures.get(skill, 0) + 1
+                return
+            self.next_line[skill] = first + len(part)
+            if self.next_line[skill] <= len(lines):
+                return
+        if source is None:
+            require(skill in self.missing, "duplicate pending Skill read")
+            del self.missing[skill]
+            self.observed["skills_read"].append(skill)
+        elif skill not in self.observed["supplemental_sources"]:
+            require(len(self.observed["supplemental_read"]) < 32, "too many supplemental Skills")
+            self.observed["supplemental_read"].append(skill)
+            self.observed["supplemental_sources"][skill] = source
+
+    def verify(self):
+        require(not self.missing.keys() & self.observed.get("skill_read_failures", {}).keys(),
+                "native Skill read failed, restart the file with a fresh call")
+        require(self.ready and not any(entry[2] is None for entry in self.pending.values()),
+                "unverified Skill reads")

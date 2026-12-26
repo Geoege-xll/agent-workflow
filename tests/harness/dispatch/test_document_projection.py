@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from lib.harness.dispatch import document_projection as projection
 from lib.harness.task_graph.model import TaskGraphError
-from tests.harness.task_graph.test_task_graph_init import ADAPTER
+from tests.harness.dispatch.fixtures import ADAPTER
 
 
 INDEX = "docs/navigation/HOME.md"
@@ -82,7 +82,7 @@ class DocumentProjectionTest(unittest.TestCase):
                 projection.validate(item)
 
     def test_reject_before_any_document_read(self):
-        with patch("lib.harness.qa.foundation._scoped_content") as read:
+        with patch("lib.harness.qa.projection._scoped_content") as read:
             for name in (INDEX, "docs/plans/a.md", "docs/records/../HOME.md", "/tmp/a.md",
                          "./" + TOPIC, TOPIC + "/", "docs/records/.hidden.md", "docs/records/raw.json",
                          "docs/records/a\0.md", "docs/STANDARDS.md", "docs/other/ARCHITECTURE.md"):

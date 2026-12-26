@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
+from .preference_contract import MODEL_ID, EFFORT_ID
 
 HOSTS = ("codex", "claude", "antigravity")
 FIELDS = ("model", "effort")
@@ -13,8 +13,6 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_INVENTORY_BYTES = 16 * 1024 * 1024
 MAX_AGENTS = 512
 MAX_BATCH = 64
-MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@\[\]-]{0,199}\Z")
-EFFORT_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CLAUDE_ALIASES = ("sonnet", "opus", "haiku", "fable")
 AGY_TIERS = ("inherit", "flash_lite", "flash", "pro")

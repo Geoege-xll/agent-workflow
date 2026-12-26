@@ -331,9 +331,23 @@ class SelectedSkillsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selected.load_playwright_archives(manifest, [archives[0]] * 3)
 
+    def test_playwright_native_worker_keeps_host_permissions(self):
+        import os
+        with mock.patch.object(runtime, "snapshot") as snapshot, \
+                mock.patch.object(runtime, "node_runtime", return_value=("/node", "v22", True)), \
+                mock.patch.object(runtime.os, "execve") as execute:
+            for key in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+                with mock.patch.dict(os.environ, {key: "00000000-0000-4000-8000-000000000001"}, clear=True):
+                    self.assertEqual(0, runtime.run(["--", "open"], PACK))
+                    self.assertEqual(execute.call_args.args[1], ["/node", str(PACK / runtime.ENTRY), "open"])
+            self.assertEqual(snapshot.call_count, 2)
+            self.assertEqual(execute.call_count, 2)
+
     def test_playwright_launcher_forwards_only_fixed_entry_and_environment(self):
         import os
         current = Path.cwd()
+        # Standalone operator without an active PM or inherited plugin data.
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
         with mock.patch.object(runtime, "snapshot", return_value=(self.original_lock, {})), \
              mock.patch.object(runtime, "node_runtime", return_value=("/existing/node", "v22.0.0", True)), \
              mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/existing/cache"}), \

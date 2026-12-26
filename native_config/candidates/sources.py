@@ -63,10 +63,15 @@ _CLAUDE_ARCHIVED_HOOKS = (
     {"hooks": _CLAUDE_OBSERVER_EVENTS},
     {"hooks": {event: groups for event, groups in _CLAUDE_OBSERVER_EVENTS.items() if event != "SubagentStop"}},
 )
-_CLAUDE_CURRENT_HOOKS = {"hooks": {
+_CLAUDE_PRE_044_HOOKS = {"hooks": {
     **{name: _CLAUDE_LEGACY_HOOKS["hooks"][name] for name in ("SessionStart", "PreToolUse")},
     "PostToolUse": [{"matcher": "^ExitPlanMode$", "hooks": [_CLAUDE_ENTRY]}],
     "Stop": _CLAUDE_LEGACY_HOOKS["hooks"]["Stop"],
+}}
+_CLAUDE_CURRENT_HOOKS = {"hooks": {
+    **_CLAUDE_PRE_044_HOOKS["hooks"],
+    "UserPromptSubmit": [{"hooks": [_CLAUDE_ENTRY]}],
+    "PreToolUse": [{"matcher": "^(Agent|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$", "hooks": [_CLAUDE_ENTRY]}],
 }}
 HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": tuple(_CLAUDE_CURRENT_HOOKS["hooks"]), "antigravity": ()}
 
@@ -174,9 +179,12 @@ def checked_hooks(host, plugin):
     declaration = unique_json(plugin[HOOK_FILE][0])
     if host == "claude":
         # load 已核对稳定版三段版本和归档内的版本原件。规范化 JSON 保留整数与浮点的区别。
-        prior = (VERSION_SOURCE in plugin and
-                 tuple(map(int, version_from_bytes(plugin[VERSION_SOURCE][0]).split("."))) < (0, 4, 1))
+        version = (tuple(map(int, version_from_bytes(plugin[VERSION_SOURCE][0]).split(".")))
+                   if VERSION_SOURCE in plugin else ())
+        prior = bool(version and version < (0, 4, 1))
+        pre_044 = bool(version and version < (0, 4, 4))
         if (json_bytes(declaration) == json_bytes(_CLAUDE_CURRENT_HOOKS)
+                or pre_044 and json_bytes(declaration) == json_bytes(_CLAUDE_PRE_044_HOOKS)
                 or prior and declaration in (_CLAUDE_PRIOR_HOOKS, _CLAUDE_LEGACY_HOOKS)):
             expected_resources = {HOOK_FILE, _CLAUDE_START_SCRIPT}
         elif prior and declaration in _CLAUDE_ARCHIVED_HOOKS:

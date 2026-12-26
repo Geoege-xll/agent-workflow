@@ -1190,7 +1190,7 @@
     detail.append(facts, node("h4", "", "职责摘要"), node("p", "definition-description", row.description || "宿主未提供职责说明。"));
     refreshFieldDisplays();
   }
-  const panelLabels = {tasks:"文件保护", versions:"版本管理", diagnostics:"诊断与帮助", activation:"工作流启停"};
+  const panelLabels = {tasks:"资源保护", versions:"版本管理", diagnostics:"诊断与帮助", activation:"工作流启停"};
   const panelOwner = new RequestOwner();
   let panelKey = null, rollback = null;
 
@@ -1211,7 +1211,7 @@
   }
   function showTasks(data) {
     if (!["empty","ok","blocked","unavailable"].includes(data.status) || typeof data.message !== "string") {
-      throw new Error("无法核验项目文件保护状态");
+      throw new Error("无法核验项目资源保护状态");
     }
     $("task-status").textContent = data.message;
   }

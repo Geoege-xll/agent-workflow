@@ -33,15 +33,46 @@ class SessionFlowTest(unittest.TestCase):
         self.enterContext(patch.object(host_events.native, "_codex_sessions", return_value=self.home / ".codex/sessions"))
         self.enterContext(patch.object(flow, "user_storage_root", return_value=self.home / "private"))
         self.enterContext(patch.object(write_guard, "storage_root", return_value=self.home / "guards"))
-        self.enterContext(patch.object(flow.private_storage, "legacy_project_dir", side_effect=AssertionError))
-        audit = dict(skills_used=["xy-qa-review"], covered_audit_surfaces=["standards-conformance"],
+        audit = dict(skills_used=["xy-qa-review", "xy-code-standards"], covered_audit_surfaces=["standards-conformance"],
                      unavailable_required_skills=[], uncovered_audit_surfaces=[])
         self.observe = self.enterContext(patch.object(flow.session_native, "observe", autospec=True,
-            return_value=dict(skills_read=["xy-qa-review"], skill_evidence=audit)))
+            return_value=dict(skills_read=["xy-qa-review", "xy-code-standards"], skill_evidence=audit)))
         for method in ("prepare", "validate_runs", "deliver", "review", "close", "current", "delivery_current"):
             self.enterContext(patch.object(session_delivery, method, autospec=True, return_value=True))
 
         session_delivery.review.side_effect = lambda root, task, data: task.update(review={"sha256": "a" * 64})
+
+    def test_missing_proposal_envelope_is_not_a_native_evidence_failure(self):
+        state = {"tasks": {}, "proposals": {}}
+        with self.assertRaisesRegex(TaskGraphError, "session-start requires.*native_fields"):
+            flow._transition(self.root, self.pm, state, "start", {"task_id": "probe"}, self.fail)
+        for payload in ({"id": "probe", "reverify": True}, {"task": None}, {"task": []}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(TaskGraphError, "session-propose expects"):
+                flow._intake(self.root, self.pm, state, "propose", payload, self.fail)
+        with self.assertRaisesRegex(TaskGraphError, "session-propose requires task.id"):
+            flow._intake(self.root, self.pm, state, "propose", {"task": {}}, self.fail)
+        self.assertEqual(state, {"tasks": {}, "proposals": {}})
+
+    def test_reverify_reports_forbidden_implementation_fields(self):
+        spec = dict(id="verify", revision=1, goal="复验", solution="核对输出",
+                    acceptance="逐项核对导出内容；逐项核对格式", reverify=True,
+                    paths=[], inputs=["src"], commands=["check"])
+        fields = dict(acceptance_items=["内容", "格式"], dependencies=[],
+                      document_paths=[], controlled_document_projection=NO_DOCS)
+        for extra in ({key: value} for key, value in fields.items()):
+            with self.subTest(fields=list(extra)), self.assertRaisesRegex(
+                    TaskGraphError, "omit non-read-only reverification fields: " + next(iter(extra))):
+                flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
+                             {"task": {**spec, **extra}}, lambda: None)
+        with self.assertRaisesRegex(TaskGraphError,
+                "omit non-read-only reverification fields: " + ", ".join(sorted(fields))):
+            flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
+                         {"task": {**spec, **fields}}, lambda: None)
+        for extra in (dict(paths=["src"]), dict(inputs=[]), dict(commands=[]),
+                      dict(role="xy-backend"), dict(reverify=False)):
+            with self.subTest(extra=extra), self.assertRaises(TaskGraphError):
+                flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
+                             {"task": {**spec, **extra}}, lambda: None)
 
     def test_stop_turn_retains_bound_workspace_and_checks_history(self):
         from contextlib import nullcontext
@@ -58,16 +89,14 @@ class SessionFlowTest(unittest.TestCase):
             history.assert_called_once_with(self.root, self.pm.partition(":")[2],
                                             "worker", "thread", binding, stopping=True)
             self.assertEqual(turn["cwd"], binding["workspace"])
-            self.assertEqual(turn["runtimeWorkspaceRoots"], [binding["workspace"]])
-            self.assertEqual(turn["sandboxPolicy"]["type"], "workspaceWrite")
+            self.assertEqual(set(turn), {"threadId", "input", "cwd"})
             self.assertIn("STOPPED xy-marker", turn["input"][0]["text"])
             self.assertIn("Never wait before sending", turn["input"][0]["text"])
             binding["kind"] = "reviewer"
             state["tasks"]["A"]["status"] = "reviewing"
             qa = flow.parallel_turn(self.root, self.pm, ["stop", "A"])
             self.assertEqual(qa["cwd"], binding["workspace"])
-            self.assertEqual(qa["runtimeWorkspaceRoots"], [binding["workspace"]])
-            self.assertEqual(qa["sandboxPolicy"], dict(type="readOnly", networkAccess=False))
+            self.assertEqual(set(qa), {"threadId", "input", "cwd"})
             with self.assertRaises(TaskGraphError):
                 flow.parallel_turn(self.root, self.pm, ["stop", "A", "B"])
         with patch.object(flow, "_plan", return_value=nullcontext((state, None))), \
@@ -86,11 +115,118 @@ class SessionFlowTest(unittest.TestCase):
             with self.assertRaisesRegex(TaskGraphError, "identity changed"):
                 flow.parallel_turn(self.root, self.pm, ["stop", "A"])
 
+    def test_read_permissions_previews_the_frozen_launch_without_reserving(self):
+        self.ready("A")
+        path = flow.location(self.root, self.pm) / "plan.json"
+        before = path.read_bytes()
+        result = flow.permissions(self.root, self.pm)
+        self.assertEqual(before, path.read_bytes())
+        self.assertEqual("unverified", result["host_access"])
+        scope, = result["dispatch"]
+        self.assertEqual(["check"], scope["commands"])
+        self.assertFalse(scope["read_only"])
+        self.assertEqual(scope, self.start("A")["permission_scope"])
+
     def test_unavailable_feedback_does_not_expand_or_block_required_permissions(self):
         with patch.object(flow.session_feedback, "destination", side_effect=ValueError):
             plan = flow.permissions(self.root, self.pm, prepare=True)
         self.assertIsNone(plan["optional_feedback_directory"])
         self.assertEqual([plan["session"], plan["shared_guard"]], plan["writable_roots"])
+
+    def shared_parallel_writers(self):
+        for name in ("A", "B"):
+            self.ready(name)
+            self.change("start", name, native_fields=["fork_turns", "task_name"],
+                        capacity={"host_available_subagents": 2})
+            self.change("bind", name, agent="writer-" + name, thread="thread-" + name)
+
+    def test_shared_parallel_dispatch_preserves_independent_authority_and_inherited_permissions(self):
+        self.shared_parallel_writers()
+        guards = write_guard.view(self.root)
+        result = flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+        turn = result["app_server_turn"]
+        self.assertEqual(set(turn), {"threadId", "input", "cwd"})
+        self.assertEqual(["--cd", str(self.root), "resume", self.pm.partition(":")[2]], result["cli_arguments"])
+        prompt = result["cli_prompt"]
+        self.assertEqual(prompt, turn["input"][0]["text"])
+        self.assertIn("before waiting for any target", prompt)
+        self.assertIn("timeout_ms=120000", prompt)
+        resident = flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"], native_events=True)
+        self.assertNotIn("timeout_ms", resident["cli_prompt"])
+        messages = json.loads(prompt[prompt.index('[{"target"'):])
+        self.assertEqual(["writer-A", "writer-B"], [row["target"] for row in messages])
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            for name, other, row in zip(("A", "B"), ("B", "A"), messages):
+                task = state["tasks"][name]
+                self.assertIn(task["binding"]["shared_activation_file"], row["message"])
+                self.assertNotIn(state["tasks"][other]["binding"]["shared_activation_file"], row["message"])
+                self.assertIn(json.dumps(task["approval"]["scope"], ensure_ascii=False), row["message"])
+                self.assertNotIn("src/" + other, row["message"])
+        self.assertEqual(guards, write_guard.view(self.root))
+
+    def test_shared_parallel_dispatch_rejects_invalid_batch_before_parent_turn(self):
+        self.shared_parallel_writers()
+        with patch.object(flow.session_native, "shared_turn") as turn:
+            for args in (["dispatch", "A", "A"], ["dispatch", "A", "missing"], ["probe", "A", "B"]):
+                with self.subTest(args=args), self.assertRaises(TaskGraphError):
+                    flow.parallel_turn(self.root, self.pm, args)
+                turn.assert_not_called()
+            with flow._plan(self.root, self.pm, write=False) as (state, _):
+                file = Path(state["tasks"]["B"]["binding"]["shared_activation_file"])
+            file.write_text("changed authority")
+            with self.assertRaisesRegex(TaskGraphError, "authority file"):
+                flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+            turn.assert_not_called()
+
+    def test_shared_parallel_dispatch_rejects_used_generation_and_sent_followup(self):
+        self.shared_parallel_writers()
+        with patch.object(flow.session_native, "shared_turn") as turn:
+            self.observe.side_effect = TaskGraphError("already used native instance")
+            with self.assertRaisesRegex(TaskGraphError, "already used"):
+                flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+            self.observe.side_effect = None
+            with flow._plan(self.root, self.pm, write=False) as (state, _):
+                binding = state["tasks"]["A"]["binding"]
+            row = dict(type="response_item", payload=dict(type="function_call", namespace="collaboration",
+                       name="followup_task", arguments=json.dumps(dict(target=binding["agent"],
+                       message="Read " + binding["shared_activation_file"]))))
+            def parent_rows(path, select):
+                value = select(1, row)
+                return [value] if value is not None else []
+            with patch.object(flow.session_native, "_rows", side_effect=parent_rows):
+                with self.assertRaisesRegex(TaskGraphError, "already dispatched"):
+                    flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+            turn.assert_not_called()
+
+    def test_shared_parallel_dispatch_rechecks_live_guard_and_project_baseline(self):
+        self.shared_parallel_writers()
+        with patch.object(flow.session_native, "shared_turn") as turn:
+            path = self.root / "src/B"
+            path.write_text("concurrent edit")
+            with self.assertRaises(TaskGraphError):
+                flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+            path.unlink()
+            with flow._plan(self.root, self.pm, write=False) as (state, _):
+                guard = state["tasks"]["B"]["guard"]
+            write_guard.release(self.root, **guard, stopped=True)
+            with self.assertRaisesRegex(TaskGraphError, "stale write guard"):
+                flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+            turn.assert_not_called()
+
+    def test_shared_parallel_dispatch_rejects_duplicate_native_identity(self):
+        from contextlib import nullcontext
+        from copy import deepcopy
+        self.shared_parallel_writers()
+        with flow._plan(self.root, self.pm, write=False) as (original, _):
+            original = deepcopy(original)
+        with patch.object(flow.session_native, "shared_turn") as turn:
+            for key in ("agent", "thread"):
+                state = deepcopy(original)
+                state["tasks"]["B"]["binding"][key] = state["tasks"]["A"]["binding"][key]
+                with self.subTest(key=key), patch.object(flow, "_plan", return_value=nullcontext((state, None))):
+                    with self.assertRaisesRegex(TaskGraphError, "distinct identities"):
+                        flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
+                turn.assert_not_called()
 
     def turn(self, text):
         user_turn(self.home, self.root, self.pm, text)
@@ -99,7 +235,7 @@ class SessionFlowTest(unittest.TestCase):
         return flow.change(self.root, self.pm, action, {"id": name, **data})
 
     def propose(self, name, **options):
-        task = dict(id=name, role="xy-backend", revision=1, goal="模块" + name, paths=["src/" + name], commands=["check"],
+        task = dict(id=name, role="xy-backend", revision=1, goal="模块" + name, locks=["ddl:" + name.lower()], paths=["src/" + name], commands=["check"],
                     solution="添加模块", acceptance="检查模块", controlled_document_projection=NO_DOCS)
         return flow.change(self.root, self.pm, "propose", {"task": {**task, **options}})
 
@@ -115,8 +251,84 @@ class SessionFlowTest(unittest.TestCase):
         self.start(name)
         self.change("bind", name, agent=agent)
 
+    def pass_review(self, name):
+        # Simulate the bound Reviewer's successful run in these state-machine
+        # fixtures. Transcript provenance is exercised in test_session_native.
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            task = state["tasks"][name]
+        criterion, = task["acceptance_items"]
+        command, = task["commands"]
+        self.observe.return_value["skill_evidence"]["acceptance_results"] = [
+            dict(task_id=name, item=criterion, verdict="PASS", run_index=0,
+                 finding="Module check completed successfully.", uncovered_reason="")]
+        runs = [dict(agent_id=task["reviewer"], command=command, exit_code=0, sha256="c" * 64, path=name + ".jsonl")]
+        return self.change("review", name, verdict="PASS", runs=runs)
+
+    def test_existing_plan_read_requires_private_directory_and_original_file(self):
+        with self.assertRaisesRegex(TaskGraphError, "missing original session directory"):
+            with flow._plan(self.root, self.pm, write=False, require_existing=True):
+                self.fail("no original session")
+        with flow._plan(self.root, self.pm, write=True):
+            pass
+        with self.assertRaisesRegex(TaskGraphError, "missing original session plan"):
+            with flow._plan(self.root, self.pm, write=False, require_existing=True):
+                self.fail("empty directory is not a plan")
+        self.ready("A")
+        with flow._plan(self.root, self.pm, write=False, require_existing=True) as (state, _):
+            self.assertEqual(state["tasks"]["A"]["status"], "queued")
+
     def status(self):
         return {task["id"]: task["status"] for task in flow.view(self.root, self.pm)["tasks"]}
+
+    def test_same_file_parallel_writers_recheck_user_changes(self):
+        for name in ("A", "B"):
+            self.ready(name, paths=["src/existing.py"], locks=["prototype:course-plan"])
+            self.change("start", name, native_fields=["fork_turns"], capacity={"host_available_subagents": 3})
+        self.change("bind", "A", agent="writer-a", thread="a")
+        self.assertFalse(write_guard.view(self.root))
+        (self.root / "src/existing.py").write_text("user change")
+        with self.assertRaisesRegex(TaskGraphError, "baseline changed"):
+            self.change("bind", "B", agent="writer-b", thread="b")
+        self.assertEqual("user change", (self.root / "src/existing.py").read_text())
+
+    def test_joint_summary_is_reused_only_inside_one_view(self):
+        self.ready("A")
+        self.ready("B", request_id="A")
+        with patch.object(flow.session_integration, "_summary", wraps=flow.session_integration._summary) as summary:
+            rows = flow.view(self.root, self.pm)["tasks"]
+            self.assertEqual(1, summary.call_count)
+            self.assertEqual([["A", "B"]] * 2, [row["integration"]["members"] for row in rows])
+            flow.view(self.root, self.pm)
+            self.assertEqual(2, summary.call_count)
+
+    def test_joint_shared_reviewer_cannot_use_a_replacement_guard(self):
+        for name in ("A", "B"):
+            self.ready(name, request_id="A")
+            self.launch(name, name.lower())
+            self.change("deliver", name)
+            self.launch(name, "qa-" + name)
+            self.pass_review(name)
+        with flow._plan(self.root, self.pm, write=True) as (state, save):
+            for task in state["tasks"].values():
+                task.update(source_baseline=dict(files={}), document_baseline={},
+                            delivery=dict(repositories=[], runs=[], changed=[], snapshot=dict(files={})))
+                task["review"]["runs"] = []
+            save()
+        self.change("integrate", "A", phase="start", native_fields=["fork_turns"],
+                    capacity={"host_available_subagents": 1})
+        self.change("integrate", "A", phase="bind", agent="joint", thread="thread")
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            original = state["tasks"]["A"]["integration"]["guard"]
+        write_guard.release(self.root, **original, stopped=True)
+        token = write_guard.acquire(self.root, original["owner"], ["ddl:a", "ddl:b"])
+        self.observe.reset_mock()
+        for verdict in ("PASS", "FAIL"):
+            with self.assertRaisesRegex(TaskGraphError, "stale write guard"):
+                self.change("integrate", "A", phase="review", verdict=verdict, runs=[])
+        self.observe.assert_not_called()
+        self.assertTrue(write_guard.held(self.root, original["owner"], token))
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            self.assertEqual("reviewing", state["tasks"]["A"]["integration"]["status"])
 
     def test_codex_review_packet_is_private_bound_and_never_replaces_evidence(self):
         self.ready("A")
@@ -142,10 +354,10 @@ class SessionFlowTest(unittest.TestCase):
         self.assertNotIn("history", packet)
         file.write_bytes(original + b" ")
         with self.assertRaisesRegex(TaskGraphError, "review packet changed"):
-            self.change("review", "A", verdict="PASS")
+            self.pass_review("A")
         self.assertEqual("reviewing", self.status()["A"])
         file.write_bytes(original)
-        self.change("review", "A", verdict="PASS")
+        self.pass_review("A")
         session_delivery.validate_runs.assert_called()
         session_delivery.review.assert_called_once()
 
@@ -170,6 +382,7 @@ class SessionFlowTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             self.propose("A", audit_surfaces=["ui", "ui"])
         proposal = self.propose("A", required_skills=["xy-mobile-ui"], audit_surfaces=["ui"])
+        self.assertEqual(["xy-code-standards"], proposal["scope"]["qa_required_skills"])
         self.assertEqual(["standards-conformance", "ui"], proposal["scope"]["audit_surfaces"])
         self.change("authorize", "A")
         with flow._plan(self.root, self.pm, write=True) as (state, save):
@@ -179,7 +392,7 @@ class SessionFlowTest(unittest.TestCase):
             self.start("A")
 
     def test_design_standards_writer_uses_only_selected_leaves_without_prototype(self):
-        from tests.harness.task_graph.test_task_graph_init import ADAPTER
+        from tests.harness.dispatch.fixtures import ADAPTER
         (self.root / "project.yaml").write_text(ADAPTER)
         self.turn("开发模块A")
         for path in ("docs/standards", "docs/standards/prototype/a.html", "src/A"):
@@ -206,6 +419,9 @@ class SessionFlowTest(unittest.TestCase):
         runtime["skills_read"].append("xy-mobile-ui")
         runtime["skill_evidence"]["skills_used"].append("xy-mobile-ui")
         flow._audit_skills(profile, runtime)
+        extra = dict(runtime["skill_evidence"], integration=True)
+        with self.assertRaisesRegex(TaskGraphError, "unexpected .*integration.*bound Reviewer"):
+            flow._audit_skills(profile, dict(runtime, skill_evidence=extra))
         for key in ("uncovered_audit_surfaces", "unavailable_required_skills"):
             with self.assertRaises(TaskGraphError):
                 flow._audit_skills(profile, dict(runtime, skill_evidence={
@@ -232,8 +448,6 @@ class SessionFlowTest(unittest.TestCase):
         self.launch("A", "a")
         self.turn("讨论模块B")
         self.propose("B", append=True)
-        with self.assertRaises(TaskGraphError):
-            self.change("authorize", "B")
         self.assertEqual({"A": "writing"}, self.status())
         self.assertEqual(1, len(write_guard.view(self.root)))
         self.turn("按这个方案追加")
@@ -249,14 +463,16 @@ class SessionFlowTest(unittest.TestCase):
         self.change("bind", "C", agent="c")
         self.assertEqual({"A": "awaiting_qa", "B": "writing", "C": "writing"}, self.status())
 
-    def test_only_unbound_launches_reserve_reported_free_slots(self):
+    def test_host_owns_slots_and_project_can_limit_writers(self):
         self.ready("A")
         self.start("A")
         self.ready("B")
         options = dict(isolated_workspace=True, native_fields=["fork_turns"],
                        capacity=dict(host_available_subagents=1))
-        with self.assertRaisesRegex(TaskGraphError, "slot"):
-            self.change("start", "B", **options)
+        self.change("start", "B", **options)
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            marker = state["tasks"]["B"]["binding"]["marker"]
+        self.change("abandon", "B", marker=marker)
         with patch.object(flow.session_roles, "_verified_material",
                           wraps=flow.session_roles._verified_material) as material:
             bound = self.change("bind", "A", agent="a")
@@ -282,10 +498,26 @@ class SessionFlowTest(unittest.TestCase):
         self.assertEqual("reviewer", launch["kind"])
         self.assertEqual("xy-qa", launch["profile"]["native_arguments"]["agent_type"])
 
+    def test_reconcile_before_scheduling_blocked_writer(self):
+        self.ready("A")
+        self.launch("A", "a")
+        self.ready("B", paths=["src/A"], locks=["ddl:a"])
+        status = flow.view(self.root, self.pm)
+        self.assertEqual([], status["ready"])
+        action = next(r for r in status["tasks"] if r["id"] == "B")["next_action"]
+        self.assertEqual("recover", action["action"])
+        self.observe.side_effect = TaskGraphError("missing stop evidence")
+        result = flow.change(self.root, self.pm, **action)
+        self.assertEqual("missing stop evidence", result["retained"][0]["reason"])
+        self.assertEqual([], result["ready"])
+        self.observe.side_effect = None
+        self.assertEqual(["B"], flow.change(self.root, self.pm, **action)["ready"])
+
     def test_conflict_and_resume_wait_for_stop(self):
         self.ready("A")
         self.launch("A", "a")
-        self.ready("B", paths=["src/A"])
+        self.ready("B", paths=["src/A"], locks=["ddl:a"])
+        self.observe.side_effect = TaskGraphError("missing stop evidence")
         with self.assertRaisesRegex(TaskGraphError, "conflict"):
             self.start("B")
         self.turn("暂停A")
@@ -304,7 +536,7 @@ class SessionFlowTest(unittest.TestCase):
         self.change("stop", "A")
         self.assertFalse(write_guard.view(self.root))
         self.start("B")
-        token = write_guard.acquire(self.root, "other", ["src/A"])
+        token = write_guard.acquire(self.root, "other", ["ddl:a"])
         with self.assertRaisesRegex(TaskGraphError, "conflict"):
             self.change("bind", "B", agent="b")
         write_guard.release(self.root, "other", token, stopped=True)
@@ -332,7 +564,7 @@ class SessionFlowTest(unittest.TestCase):
             self.assertEqual(phase, self.status()["A"])
             if phase == "awaiting_qa":
                 self.launch("A", "qa")
-                self.change("review", "A", verdict="PASS")
+                self.pass_review("A")
         session_delivery.prepare.assert_called_once()
         self.assertFalse(write_guard.view(self.root))
 
@@ -352,6 +584,23 @@ class SessionFlowTest(unittest.TestCase):
         self.turn(b["inception_reply"])
         self.change("authorize", "B")
 
+    def test_qa_dependency_waits_only_after_independent_writer(self):
+        self.ready("A")
+        self.ready("B", qa_dependencies=["A"])
+        self.launch("B", "web")
+        self.change("deliver", "B")
+        self.assertFalse(write_guard.view(self.root))
+        with self.assertRaisesRegex(TaskGraphError, "dependency"):
+            self.start("B")
+        self.launch("A", "api")
+        self.change("deliver", "A")
+        self.launch("A", "qa")
+        self.pass_review("A")
+        self.assertEqual("reviewer", self.start("B")["kind"])
+        session_delivery.current.return_value = False
+        with self.assertRaisesRegex(TaskGraphError, "dependency"):
+            self.change("bind", "B", agent="qa2")
+
     def test_separate_qa_and_stale_dependency(self):
         self.ready("A")
         self.launch("A", "a")
@@ -365,7 +614,7 @@ class SessionFlowTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "fresh"):
             self.change("bind", "A", agent="a")
         self.change("bind", "A", agent="reviewer")
-        self.change("review", "A", verdict="PASS")
+        self.pass_review("A")
         session_delivery.review.assert_called_once()
         self.change("close", "A", controlled_document_projection=NO_DOCS)
         session_delivery.close.assert_called_once()
@@ -378,6 +627,14 @@ class SessionFlowTest(unittest.TestCase):
         self.change("stop", "B")
         self.assertEqual("failed", self.status()["B"])
         self.assertFalse(write_guard.view(self.root))
+
+    def test_isolated_reviewer_can_stop_after_writer_releases_ddl(self):
+        self.ready("A", locks=["ddl:orders"])
+        self.launch("A", "writer")
+        self.change("deliver", "A")
+        self.launch("A", "reviewer")
+        self.assertFalse(write_guard.view(self.root))
+        self.assertEqual("failed", self.change("stop", "A")["status"])
 
     def test_reviewer_failure_requires_new_execution(self):
         self.ready("A")
@@ -398,7 +655,7 @@ class SessionFlowTest(unittest.TestCase):
         self.launch("A", "a")
         self.ready("B")
         self.start("B")
-        with patch.object(write_guard, "check", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+        with patch.object(write_guard, "held", side_effect=OSError("interrupted")), self.assertRaises(OSError):
             self.change("bind", "B", agent="b")
         self.assertTrue(flow.view(self.root, self.pm)["interrupted"])
         self.assertEqual(2, len(write_guard.view(self.root)))
@@ -406,6 +663,48 @@ class SessionFlowTest(unittest.TestCase):
         self.assertFalse(flow.view(self.root, self.pm)["interrupted"])
         self.assertEqual(2, len(write_guard.view(self.root)))
         self.assertEqual({"A": "writing", "B": "writing"}, self.status())
+
+    def test_recover_verified_stop_before_release_preserves_other_writer(self):
+        self.ready("A")
+        self.launch("A", "a")
+        self.ready("B")
+        self.launch("B", "b")
+        other = write_guard.conflicts(self.root, ["ddl:b"])
+        with patch.object(write_guard, "release", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            self.change("stop", "A")
+        self.assertEqual({"A": "failed", "B": "writing"}, self.status())
+        self.assertTrue(flow.view(self.root, self.pm)["interrupted"])
+        self.assertEqual(2, len(write_guard.view(self.root)))
+        self.observe.reset_mock()
+        self.change("retry", "A")
+        self.observe.assert_not_called()
+        self.assertFalse(flow.view(self.root, self.pm)["interrupted"])
+        self.assertFalse(write_guard.conflicts(self.root, ["ddl:a"]))
+        self.assertEqual(other, write_guard.conflicts(self.root, ["ddl:b"]))
+        self.assertEqual({"A": "queued", "B": "writing"}, self.status())
+
+    def test_recover_after_release_never_unlocks_replacement_generation(self):
+        self.ready("A")
+        self.launch("A", "a")
+        owner, = write_guard.conflicts(self.root, ["ddl:a"])
+        release = write_guard.release
+
+        def interrupt_after_release(*args, **kwargs):
+            release(*args, **kwargs)
+            raise OSError("interrupted after release")
+
+        with patch.object(write_guard, "release", interrupt_after_release), self.assertRaises(OSError):
+            self.change("stop", "A")
+        self.assertFalse(write_guard.view(self.root))
+        replacement = write_guard.acquire(self.root, owner, ["ddl:a"])
+        self.change("retry", "A")
+        self.assertTrue(write_guard.held(self.root, owner, replacement))
+        self.assertFalse(flow.view(self.root, self.pm)["interrupted"])
+        self.assertNotIn("A", flow.view(self.root, self.pm)["ready"])
+        self.ready("B")
+        self.assertEqual(["B"], flow.view(self.root, self.pm)["ready"])
+        release(self.root, owner, replacement, stopped=True)
+        self.assertIn("A", flow.view(self.root, self.pm)["ready"])
 
     def test_replacing_cancelled_request_requires_fresh_scope_and_instance(self):
         self.ready("A")
@@ -442,7 +741,7 @@ class SessionFlowTest(unittest.TestCase):
 
     def test_pm_projection_stays_protected_until_successful_close(self):
         from tests.harness.dispatch.test_document_projection import decision
-        from tests.harness.task_graph.test_task_graph_init import ADAPTER
+        from tests.harness.dispatch.fixtures import ADAPTER
 
         self.enterContext(patch.object(session_delivery, "reviewed", return_value=True))
         (self.root / "project.yaml").write_text(ADAPTER)
@@ -454,7 +753,7 @@ class SessionFlowTest(unittest.TestCase):
         self.launch("A", "a")
         self.change("deliver", "A")
         self.launch("A", "qa")
-        self.change("review", "A", verdict="PASS")
+        self.pass_review("A")
         with self.assertRaises(TaskGraphError):
             self.change("close", "A", **projection)
         self.change("documents", "A", **projection)
@@ -462,8 +761,7 @@ class SessionFlowTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "pending documentation"):
             self.change("close", "A", **projection)
         self.assertEqual("documenting", self.status()["A"])
-        with self.assertRaisesRegex(TaskGraphError, "conflict"):
-            write_guard.acquire(self.root, "other-session", ["docs/PROJECT.md"])
+        self.assertFalse(write_guard.view(self.root))
         session_delivery.close.side_effect = None
         self.change("close", "A", **projection)
         self.assertFalse(write_guard.view(self.root))
@@ -476,7 +774,7 @@ class SessionFlowTest(unittest.TestCase):
             self.launch(name, name.lower())
         guards = write_guard.view(self.root)
         self.assertEqual(2, len(guards))
-        self.assertEqual({("src/A",), ("src/B",)}, {tuple(row["paths"]) for row in guards})
+        self.assertEqual({("ddl:a",), ("ddl:b",)}, {tuple(row["locks"]) for row in guards})
         with flow._plan(self.root, self.pm, write=False) as (state, _):
             tasks = {name: state["tasks"][name] for name in ("A", "B")}
         workspaces = {name: Path(task["writer_workspace"]) for name, task in tasks.items()}
@@ -501,3 +799,12 @@ class SessionFlowTest(unittest.TestCase):
                 self.assertEqual([guards[0]], write_guard.view(self.root))
         self.assertFalse(write_guard.view(self.root))
         self.assertEqual({"A": "awaiting_qa", "B": "awaiting_qa"}, self.status())
+
+    def test_propose_rejects_writable_path_locked_by_readonly_inputs(self):
+        self.turn("请实现模块A")
+        for inputs in (["src/A"], ["src"]):
+            with self.subTest(inputs=inputs), self.assertRaisesRegex(TaskGraphError, "read-only task.inputs"):
+                self.propose("A", inputs=inputs)
+        # A read-only input strictly inside a writable parent directory remains permitted.
+        proposal = self.propose("A", paths=["src"], inputs=["src/existing.py"])
+        self.assertEqual("direct", proposal["authorization"])

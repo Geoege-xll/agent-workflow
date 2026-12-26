@@ -36,7 +36,7 @@ class RuleBoundaryContractTest(unittest.TestCase):
                 self.assertIn("scope", " ".join(body[:end].split()))
                 self.assertIn("standards", branch)
                 if "xy-qa-review" in relative:
-                    self.assertIn("qa_handoff_cli.py validate", body[end:])
+                    self.assertIn("write session-review", body[end:])
                 else:
                     self.assertIn("handoff", branch)
 

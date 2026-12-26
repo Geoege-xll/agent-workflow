@@ -24,23 +24,91 @@ class ConfirmationTest(unittest.TestCase):
                              options=["本地", "云端"], evidence=["设备存在剩余空间"], resume_condition="采用本地缓存")
         self.task.update(role="xy-backend", commands=["check"], controlled_document_projection=NO_DOCS)
 
-    def test_native_confirmation_required_even_for_direct_or_solution_reply(self):
+    def prototype_runs(self, actor, workspace, command):
+        import json
+        from lib.harness.task_graph import records
+        runs = delivery_fixture.SessionDocumentTest.runs(self, actor)
+        run = runs["runs"][0]
+        transcript = self.root / run["path"]
+        call, response = map(json.loads, transcript.read_text().splitlines())
+        call["payload"]["arguments"] = json.dumps(dict(cmd=command, workdir=str(workspace)))
+        transcript.write_text(json.dumps(call) + "\n" + json.dumps(response))
+        run.update(command=command, sha256=records.digest(transcript.read_bytes()))
+        return runs
+
+    def test_shared_proposal_resolves_only_adapter_and_pins_page_check(self):
+        self.root = write_valid_project(self.home)
+        (self.root / "project.yaml").unlink()
+        bind_requirement_documents(self.root, adapter=".awf/project.yaml")
+        task = dict(self.task, paths=["docs/standards/prototype/settings.html"], commands=[], ui="prototype_only")
+        del task["revision"], task["role"]
         for host in ("codex", "claude"):
-            for text in ("确认立项", "按刚才这个方案开工", "确认立项，确认 cache，采用本地缓存"):
-                self.session(host)
-                self.turn("请实现星河看板")
-                task = dict(self.task, additional_business_confirmation=self.question)
-                proposal = flow.change(self.root, self.pm, "propose", {"task": task})
-                self.assertEqual("needs_inception", proposal["authorization"])
-                with self.assertRaises(TaskGraphError):
-                    flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
-                self.turn(text)
-                if text == proposal["inception_reply"]:
-                    result = flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
-                    self.assertEqual("queued", result["status"])
-                else:
+            self.session(host)
+            self.turn("请制作星河看板，仅制作原型")
+            with patch("lib.harness.dispatch.session_claude_guard.prototype_prefix", return_value=["/trusted"]):
+                scope = flow.change(self.root, self.pm, "propose", {"task": task})["scope"]
+            self.assertEqual(".awf/project.yaml", scope["adapter"])
+            self.assertEqual("xy-uiux", scope["role"])
+            self.assertEqual(1, scope["revision"])
+            self.assertIn("--page settings.html", scope["commands"][0])
+            with self.assertRaisesRegex(TaskGraphError, "--writer-copy"):
+                delivery.require_prototype_command(self.root, scope, host, shared=False)
+            self.assertIn("--adapter .awf/project.yaml", scope["commands"][0])
+            with self.assertRaisesRegex(TaskGraphError, "inside standards_contract"):
+                flow.change(self.root, self.pm, "propose", {"task": dict(task, protected_paths=[])})
+
+    def test_cat_only_prototype_does_not_reserve_a_writer(self):
+        self.root = write_valid_project(self.home)
+        bind_requirement_documents(self.root)
+        name = "docs/standards/prototype/settings.html"
+        task = dict(self.task, role="xy-uiux", paths=[name], commands=["cat " + name], ui="prototype_only")
+        self.turn("请制作星河看板，仅制作原型")
+        flow.change(self.root, self.pm, "propose", {"task": task})
+        flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+        with self.assertRaisesRegex(TaskGraphError, "expected approved xy-prototype-verify command"):
+            flow.change(self.root, self.pm, "start", dict(id=task["id"], capacity={"host_available_subagents": 1}))
+        self.assertFalse(write_guard.view(self.root))
+
+    def test_prototype_command_is_bound_to_package_workspace_adapter_and_all_pages(self):
+        from lib.harness.dispatch import session_claude_guard
+        self.root = write_valid_project(self.home)
+        bind_requirement_documents(self.root)
+        base = "docs/standards/prototype/"
+        task = dict(role="xy-uiux", ui="prototype_first", paths=[base + n for n in
+                    ("one.html", "two.html", "prototype.css")])
+        with patch.object(session_claude_guard, "prototype_prefix", side_effect=lambda root: ["/trusted", "."]):
+            for host in ("codex", "claude"):
+                for shared in (True, False):
+                    expected = delivery.prototype_command(self.root, task, host, shared=shared)
+                    self.assertEqual("--writer-copy" in expected, not shared)
+                    self.assertEqual(expected.startswith("/trusted "), host == "claude" and shared)
+                    self.assertTrue(expected.endswith("--page one.html --page two.html"))
+                    check = lambda **kw: delivery.require_prototype_command(
+                        self.root, dict(task, **kw), host, shared=shared)
+                    self.assertEqual(check(commands=[expected]), expected)
+                    for invalid in ("cat " + base + "one.html", expected.partition(" ")[2],
+                                    expected.replace("project.yaml", "other.yaml"),
+                                    expected.replace("docs/standards", "elsewhere"),
+                                    expected.removesuffix(" --page two.html"), expected + " --page three.html",
+                                    expected + " || true", expected + " --writer-copy" if shared else
+                                    expected.replace(" --writer-copy", "")):
+                        with self.subTest(host=host, shared=shared, invalid=invalid), self.assertRaises(TaskGraphError):
+                            check(commands=[invalid])
                     with self.assertRaises(TaskGraphError):
-                        flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
+                        check(commands=[expected, "cat one"], skill_commands={"xy-prototype-verify": "cat one"})
+
+    def test_business_confirmation_freezes_snapshot_and_consumes_turn(self):
+        for host in ("codex", "claude"):
+            self.session(host)
+            self.turn("采用本地缓存，直接开始实现星河看板")
+            task = dict(self.task, additional_business_confirmation=self.question)
+            proposal = flow.change(self.root, self.pm, "propose", {"task": task})
+            self.assertEqual("direct", proposal["authorization"])
+            self.assertIn("cache", proposal["business_question"])
+            result = flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
+            self.assertEqual("queued", result["status"])
+            with self.assertRaises(TaskGraphError):
+                flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
 
     def test_confirmations_do_not_cross_scopes(self):
         self.turn("请实现星河看板")
@@ -68,6 +136,12 @@ class ConfirmationTest(unittest.TestCase):
         self.turn(proposal["inception_reply"])
         approval = inception.authorize(self.root, self.pm, task, proposal)
         css = (self.root / path).with_name("prototype.css")
+        from lib.harness.dispatch import session_workspace
+        for spec in (task, dict(paths=[], members=[dict(scope=task)])):
+            scope = session_workspace._scope(self.root, spec)
+            self.assertIn(path, scope["review_standards"])
+            self.assertIn(str(css.relative_to(self.root)), scope["review_standards"])
+            self.assertTrue(scope["review_standards"].keys() <= set(scope["inputs"]))
         css.write_text(css.read_text() + "/* changed */")
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, task, approval)
@@ -103,42 +177,283 @@ class ConfirmationTest(unittest.TestCase):
             })
         self.assertFalse(write_guard.view(self.root))
 
-    def test_visual_confirmation_is_current_and_cannot_stand_for_qa(self):
+    def test_new_page_requires_pinned_template_pair_and_visible_canvas(self):
+        from lib.documents import prototype_templates
+        from lib.hosts import factory
+        from product.release_channels import VERSION_SOURCE
+        self.root = write_valid_project(self.home)
+        bind_requirement_documents(self.root)
+        name = "docs/standards/prototype/new.html"
+        style = "docs/standards/prototype/prototype.css"
+        plan = "docs/plans/settings.md"
+        task = dict(self.task, ui="prototype_first", role="xy-uiux", paths=[name, style],
+                    inputs=[plan], commands=["cat orders"])
+        self.enterContext(patch.object(prototype_templates, "user_storage_root", return_value=self.home / "templates"))
+        with self.assertRaisesRegex(TaskGraphError, "preserve existing"):
+            delivery.prototype_templates(self.root, task)
+        (self.root / style).unlink()
+        with self.assertRaisesRegex(TaskGraphError, "provision"):
+            delivery.prototype_templates(self.root, task)
+        assets = {key: (factory.ROOT / "templates/prototype" / key).read_bytes()
+                  for key in ("page.html", "prototype.css")}
+        version = (factory.ROOT / VERSION_SOURCE).read_text().strip()
+        pair = prototype_templates.resolve_resources("templates", "prototype", version, assets, provision=True)
+        task["prototype_templates"] = delivery.prototype_templates(self.root, task)
+        self.assertEqual(pair["sha256"], task["prototype_templates"]["sha256"])
+        pin = task["prototype_templates"]
+        located = delivery.bound_templates(pin)
+        self.assertEqual(set(located), {"host", "plugin_root", "plugin_version", "pair_sha256", "assets", "status"})
+        self.assertEqual(located["pair_sha256"], pair["sha256"])
+        self.assertEqual(located["assets"], pair["assets"])
+        self.assertEqual(located["plugin_root"], str(factory.ROOT))
+        for field in ("version", "sha256", "css"):
+            with self.subTest(field=field), self.assertRaises(TaskGraphError):
+                delivery.bound_templates({**pin, field: "changed"})
+        with patch.object(prototype_templates, "user_storage_root", return_value=self.home / "other-host"):
+            with self.assertRaisesRegex(TaskGraphError, "provision"):
+                delivery.bound_templates(pin)
+        delivery.prepare(self.root, task)
+        (self.root / style).write_bytes(assets["prototype.css"])
+        page = self.root / name
+        html = (assets["page.html"].decode().replace('data-prototype-plan-source=""',
+                f'data-prototype-plan-source="{plan}"').replace('<span>尚未绑定需求文档</span>',
+                '<a href="../../plans/settings.md" data-prototype-document="markdown" target="_blank" rel="noopener">需求</a>')
+                .replace('<div class="prototype-placeholder"><p>产品页面内容</p></div>', '<p>真实订单列表</p>'))
+        page.write_text(html)
+        self.assertEqual(plan, delivery.stage_prototype(self.root, task)["plan"])
+        self.assertEqual(task["prototype_templates"], delivery.prototype_templates(self.root, task))
+        for before, after in [('prototype-stage', 'custom-stage'), ('prototype-frame', 'custom-frame'),
+                              ('class="prototype-stage"', 'class="prototype-stage" hidden'),
+                              ('data-prototype-page-content', 'data-prototype-page-content hidden'),
+                              ('真实订单列表', '产品页面内容'), ('href="prototype.css"', 'href="other.css"')]:
+            with self.subTest(after=after), self.assertRaises(TaskGraphError):
+                page.write_text(html.replace(before, after))
+                delivery.stage_prototype(self.root, task)
+        page.write_text(html)
+        (self.root / style).write_text("body{}")
+        with self.assertRaisesRegex(TaskGraphError, "stylesheet"):
+            delivery.stage_prototype(self.root, task)
+
+        (self.root / style).write_bytes(assets["prototype.css"])
+        # Exercise the real proposal, guarded bind and isolated landing. Only the
+        # host event observer is substituted. Native evidence is covered separately.
+        for host in ("codex", "claude"):
+            self.session(host)
+            name = f"docs/standards/prototype/{host}.html"
+            task = dict(self.task, id=host, ui="prototype_only", role="xy-uiux", paths=[name],
+                        inputs=[plan, style])
+            task["commands"] = [delivery.prototype_command(self.root, task, host, shared=False)]
+            def change(action, **data):
+                return flow.change(self.root, self.pm, action, dict(id=host, **data))
+            self.turn("请制作星河看板，仅制作原型")
+            change("propose", task=task)
+            change("authorize")
+            launch = change("start", isolated_workspace=True, native_fields=["agent_type", "fork_turns", "subagent_type", "isolation", "cwd", "model", "reasoning_effort", "effort"],
+                            capacity={"host_available_subagents": 1})
+            from pathlib import Path
+            workspace = Path(launch["workspace"])
+            with patch.object(flow.session_native, "observe", return_value={}):
+                change("bind", agent="artist")
+                (workspace / name).write_text(html)
+                self.source = workspace / name
+                runs = self.prototype_runs("artist", workspace, task["commands"][0])
+                self.assertEqual("awaiting_preparation", change("deliver", **runs)["status"])
+                self.assertFalse(write_guard.view(self.root))
+
+    def test_shared_prepared_page_stays_in_place_and_reuses_only_exact_pm_transform(self):
+        from lib.documents import prototype_file_entry, prototype_review
+        from lib.harness.dispatch import session_workspace as ws, shared_workspace as shared
+        self.root = write_valid_project(self.home)
+        bind_requirement_documents(self.root)
+        self.enterContext(patch.object(prototype_review, "default_data_dir", return_value=self.home / "reviews"))
+        name = "docs/standards/prototype/settings.html"
+        page = self.root / name
+        page.write_text(page.read_text().replace("<main>", "<main data-prototype-page-content>"))
+        original = page.read_bytes()
+        task = dict(id="settings", goal="设置", revision=1, ui="prototype_only", paths=[name],
+                    inputs=["docs/plans/settings.md", "docs/standards/prototype/prototype.css"],
+                    source_baseline={"files": {name: ["existing", 0]}}, binding=dict(kind="writer"))
+        shared.reserve(self.root, task, None)
+        previous = dict(baseline=task["isolation"], preparation=dict(before=ws.page_nodes(self.root, [name])))
+        before = delivery.stage_prototype(self.root, task)
+        prototype_file_entry.prepare_delivery(self.root, "project.yaml", [name])
+        after = previous["preparation"]["after"] = ws.page_nodes(self.root, [name])
+        prepared = page.read_bytes()
+        self.assertEqual(prototype_file_entry.prepared_page(original), prepared)
+        with patch.object(ws, "_scan", side_effect=AssertionError("no worktree copy")):
+            self.assertEqual(before, delivery.stage_prototype(self.root, task))
+        asset = page.parent / "xy-viewer/file-page.js"
+        asset.unlink()
+        self.assertEqual(before, delivery.stage_prototype(self.root, task))
+        self.assertFalse(asset.exists())
+        with self.assertRaises(TaskGraphError):
+            delivery.prototype_evidence(self.root, task, managed=True)
+        prototype_file_entry.prepare_delivery(self.root, "project.yaml", [name])
+        self.assertTrue(asset.is_file())
+        with self.assertRaises(TaskGraphError):
+            shared.reserve(self.root, task, previous)
+        task["rectifications"] = {"review": {"review_id": "bound"}}
+        shared.reserve(self.root, task, previous)
+        self.assertEqual(after[name], task["isolation"]["nodes"][name])
+        self.assertEqual(prepared, page.read_bytes())
+        page.write_bytes(prepared.replace(b"</body>", b"<!-- extra -->\n</body>"))
+        with self.assertRaisesRegex(TaskGraphError, "prepared prototype changed"):
+            shared.reserve(self.root, task, previous)
+        previous["preparation"]["after"] = ws.page_nodes(self.root, [name])
+        with self.assertRaisesRegex(TaskGraphError, "unexpected prototype change"):
+            shared.reserve(self.root, task, previous)
+        mount = page.parent / ".xy-prototype-entry"
+        mount.rename(page.parent / ".prior-entry")
+        with patch.object(ws, "_scan", side_effect=AssertionError("no worktree copy")):
+            with self.assertRaises(TaskGraphError):
+                delivery.stage_prototype(self.root, task)
+
+    def test_visual_feedback_requeues_only_current_authorized_changes(self):
+        task, _, _, _, _, ready = self._prepared_visual()
+        key = task["id"]
+        ref = {k: ready[k] for k in ("request_id", "review_id")}
+        feedback = dict(schema_version=5, review=ref, anchors=[], items=[dict(id="item-1", number=1,
+            operation="modify", target=dict(scope="page", page=task["paths"][0]), message="补充说明")])
+        def retry(**kwargs):
+            return flow.change(self.root, self.pm, "retry", dict(id=key, **kwargs))
+        for invalid in ({}, dict(feedback={**feedback, "items": []}),
+                        dict(feedback={**feedback, "schema_version": 4}),
+                        dict(feedback={**feedback, "review": {**ref, "request_id": "other"}}),
+                        dict(feedback=feedback, paths=["other"])):
+            with self.subTest(fields=list(invalid)), self.assertRaises(TaskGraphError):
+                retry(**invalid)
+        result = retry(feedback=feedback)
+        self.assertEqual("queued", result["status"])
+        self.assertEqual(ref, result["rectifications"]["review"])
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            queued = state["tasks"][key]
+            self.assertEqual(queued["approval"], state["history"][-1]["approval"])
+            self.assertEqual(queued["idle_writer"], state["history"][-1]["idle_writer"])
+            self.assertNotIn("visual_preview", queued)
+            self.assertNotIn("review", queued)
+        with self.assertRaises(TaskGraphError):
+            retry(feedback=feedback)
+        with flow._plan(self.root, self.pm, write=True) as (state, save):
+            state["tasks"][key]["status"] = "failed"
+            save()
+        self.assertEqual(result["rectifications"], retry()["rectifications"])
+        self.assertFalse(write_guard.view(self.root))
+
+    def _prepared_visual(self):
         self.root = write_valid_project(self.home)
         bind_requirement_documents(self.root)
         path = "docs/standards/prototype/settings.html"
         self.source = self.root / path
-        task = dict(self.task, ui="prototype_only", role="xy-uiux", paths=[path], commands=["cat orders"])
+        from lib.documents import prototype_review, prototype_service
+        from lib.harness.dispatch import session_workspace
+        self.enterContext(patch.object(prototype_review, "default_data_dir", return_value=self.home / "reviews"))
+        self.source.write_text(self.source.read_text().replace("<main>", "<main data-prototype-page-content>"))
+        plan = "docs/plans/settings.md"
+        from tests.harness.dispatch.test_document_projection import decision
+        topic = self.root / plan
+        original = (topic.read_text().replace("已验收版本：none", "已验收版本：v1")
+                    .replace("暂无基线。", "旧行为。").replace("本夹具不授予批准。", "- 批准依据：用户委托\n- 验收证据：" + "a" * 64))
+        topic.write_text(original)
+        (self.root / "docs/PROJECT.md").write_text("# 项目\n## 主题目录\n- [设置](plans/settings.md)\n")
+        projection = dict(controlled_document_projection=decision(plan))
+        task = dict(self.task, ui="prototype_only", role="xy-uiux", paths=[path], **projection,
+                    inputs=[plan, "docs/plans/settings.html", "docs/standards/prototype/prototype.css"])
         self.turn("请制作星河看板，仅制作原型")
+        task["commands"] = [delivery.prototype_command(self.root, task, "codex", shared=False)]
         proposal = inception.propose(self.root, self.pm, task)
         approval = inception.authorize(self.root, self.pm, task, proposal)
-        task.update(status="awaiting_visual", generation=1, writer="author", approval=approval)
+        workspace = self.home / "isolated"
+        task.update(status="writing", generation=1, writer="author", writer_workspace=str(workspace), approval=approval, depends_on_versions={},
+                    binding=dict(kind="writer", profile={"mode": "named"}, workspace=str(workspace)))
         delivery.prepare(self.root, task)
-        task["prototype_evidence"] = delivery.prototype_evidence(self.root, task)
-        delivery.deliver(self.root, task, delivery_fixture.SessionDocumentTest.runs(self, "author"))
+        task["isolation"] = session_workspace.create(self.root, workspace, task)
         with flow._plan(self.root, self.pm, write=True) as (state, save):
             state["tasks"][task["id"]] = task
             save()
 
-        def visual(phase):
-            return flow.change(self.root, self.pm, "visual", dict(id=task["id"], phase=phase))
+        def visual(phase, **kwargs):
+            return flow.change(self.root, self.pm, "visual", dict(id=task["id"], phase=phase, **kwargs))
 
-        preview = visual("preview")
-        self.turn("确认立项")
+        runs = self.prototype_runs("author", workspace, task["commands"][0])
+        with patch.object(flow.session_native, "observe", return_value={}):
+            receipt = flow.change(self.root, self.pm, "deliver", dict(id=task["id"], **runs))
+        self.assertEqual("awaiting_preparation", receipt["status"])
+        with self.assertRaises(TaskGraphError):
+            visual("preview")
+        with self.assertRaises(TaskGraphError):
+            visual("prepare", plan="docs/plans/other.md")
+        self.assertEqual(receipt["canvas"], "prepared")
+        self.assertTrue((self.source.parent / "xy-viewer/entry.js").is_file())
+        self.assertTrue((self.source.parent / ".xy-prototype-entry").is_symlink())
+        self.assertIn(b'xy-viewer/entry.js', self.source.read_bytes())
+        self.assertEqual("stopped", prototype_service.service_status(self.root, task["id"])["status"])
+        with patch.object(prototype_service, "open_service", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(TaskGraphError, "offline"):
+                visual("prepare", plan=plan)
+        self.assertFalse(write_guard.view(self.root))
+        self.addCleanup(prototype_service.stop_service, self.root, task["id"])
+        ready = visual("prepare", plan=plan)
+        self.assertEqual("awaiting_visual", ready["status"])
+        self.assertEqual([self.source.as_uri()], ready["delivery_urls"])
+        return task, plan, projection, original, visual, ready
+
+    def test_unique_visual_acceptance_requires_subsequent_human_turn_and_accepts_natural_reply(self):
+        task, _, _, _, visual, _ = self._prepared_visual()
+        visual("preview")
+        # Same turn as preview cannot self-accept the prototype.
         with self.assertRaises(TaskGraphError):
             visual("confirm")
-        self.turn(preview["reply"])
+        self.turn("这版原型挺好，确认通过，继续吧")
+        self.assertEqual("confirmed", visual("preview")["authorization"])
+        self.assertEqual("accepted", visual("confirm")["status"])
+        # Already accepted / consumed turn cannot confirm twice.
         with self.assertRaises(TaskGraphError):
             visual("confirm")
-        self.turn(visual("preview")["reply"])
-        self.assertIn("visual_approval", visual("confirm"))
+
+    def test_visual_confirmation_is_current_and_cannot_stand_for_qa(self):
+        from lib.documents import prototype_service
+        from lib.harness.dispatch import session_workspace
+        task, plan, projection, original, visual, ready = self._prepared_visual()
+        topic = self.root / plan
+        old = visual("preview")
+        self.assertEqual(old["review_url"], ready["review_url"])
+        prototype_service.stop_service(self.root, task["id"])
+        self.turn("原型验收通过")
         with self.assertRaises(TaskGraphError):
             visual("confirm")
-        for action, verb in (("pause", "暂停"), ("resume", "继续")):
-            self.turn(verb + task["id"])
+        reopened = visual("prepare", plan=plan)
+        self.assertNotEqual(old["review_url"], reopened["review_url"])
+        with self.assertRaises(TaskGraphError):
+            visual("confirm")
+        # Existing managed pages are copied without their external mount on subsequent revisions.
+        isolated = self.home / "revised"
+        session_workspace.create(self.root, isolated, task)
+        self.assertEqual(plan, delivery.stage_prototype(isolated, task)["plan"])
+        visual("preview")
+        # Cannot confirm in the same turn as preview.
+        with self.assertRaises(TaskGraphError):
+            visual("confirm")
+        self.turn("确认这版原型没问题")
+        digest = visual("confirm")["visual_approval"]
+        with self.assertRaises(TaskGraphError):
+            visual("confirm")
+        prototype_service.stop_service(self.root, task["id"])
+        for action, msg in (("pause", "先暂停一下这个任务"), ("resume", "继续推进刚才的任务")):
+            self.turn(msg)
             flow.change(self.root, self.pm, action, dict(id=task["id"]))
         self.assertEqual("accepted", flow.view(self.root, self.pm)["tasks"][0]["status"])
-        flow.change(self.root, self.pm, "close", dict(id=task["id"], controlled_document_projection=NO_DOCS))
+        flow.change(self.root, self.pm, "documents", dict(id=task["id"], **projection))
+        updated = original.replace("版本：v1", "版本：v2").replace("旧行为。", "新增原型。旧行为。").rstrip() + " " + digest + "\n"
+        topic.write_text(updated.replace("打开设置。", "擅改范围。"))
+        with self.assertRaises(TaskGraphError):
+            flow.change(self.root, self.pm, "close", dict(id=task["id"], **projection))
+        topic.write_text(updated)
+        with self.assertRaisesRegex(TaskGraphError, "historical delivery"):
+            flow.change(self.root, self.pm, "close", dict(id=task["id"], **projection))
+        self.assertEqual("documenting", flow.view(self.root, self.pm)["tasks"][0]["status"])
+        topic.write_text(updated.replace("新增原型。旧行为。", "新增原型。\n\n旧行为。"))
+        flow.change(self.root, self.pm, "close", dict(id=task["id"], **projection))
+        self.assertFalse(write_guard.view(self.root))
         self.assertEqual("closed", flow.view(self.root, self.pm)["tasks"][0]["status"])
         css = self.source.with_name("prototype.css")
         css.write_text(css.read_text() + "/* changed */")

@@ -113,7 +113,7 @@ class PluginUi:
         metadata = {"ui": {"resourceUri": APP_RESOURCE, "visibility": ["model"]}} if self.app else None
         if self.agy_global:
             metadata[AGY_EXTENSION] = {"entrypoints": [{"type": "global", "title": "模型设置"}]}
-        tools = [_tool(LAUNCH_TOOL, "Agent 管理", "在当前宿主打开模型与推理设置、项目文件保护、版本管理。",
+        tools = [_tool(LAUNCH_TOOL, "Agent 管理", "在当前宿主打开模型与推理设置、项目资源保护、版本管理。",
                        {}, ui=metadata)]
         if not self.app:
             return tools
@@ -134,7 +134,7 @@ class PluginUi:
         ])
         if self.host == "codex":
             tools.extend([
-                _tool("task_view", "文件保护", "刷新当前项目的文件保护状态。", {"scope": SCOPE},
+                _tool("task_view", "资源保护", "刷新当前项目的资源保护状态。", {"scope": SCOPE},
                       ui=ui_only, readonly=True),
                 _tool("version_view", "版本管理", "核对本端组件与生效构建。", {"scope": SCOPE},
                       ui=ui_only, readonly=True),

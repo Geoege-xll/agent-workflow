@@ -30,7 +30,6 @@ from lib.skills.qa_review_policy import validate_pack_qa_review_policy
 from lib.skills.role_skills import CORE_SKILLS, IMPLEMENTER_ROLES, ROLE_SKILLS, SELECTED_SKILLS
 from lib.hosts.factory import ENTRY as HOST_ADAPTER_ENTRY, MANIFESTS
 
-from lib.harness.dispatch.managed_delivery import pinned_context
 from lib.documents.prototype_review import LIVE_TOOL_ASSETS as PROTOTYPE_LIVE_TOOL_ASSETS
 from lib.prototype.review_assembly import V4_TOOL_ASSETS as PROTOTYPE_V4_TOOL_ASSETS
 from product.command_identity import load_identity
@@ -113,43 +112,29 @@ PRODUCT_FILES = (
     "__init__.py", "command_identity.json", "command_identity.py", "release_channels.py",
 )
 LIB_FILES = (
-    # 根层仅保留直接使用的公开 CLI 与解释器入口。各端装入同一组归属模块。
+    # 根层仅保留直接使用的公开 CLI 与解释器入口。各端装入同一组 C+ 归属模块。
     "__init__.py", "python_runtime.sh",
-    "task_graph_cli.py", "validate_project_docs.py",
+    "validate_project_docs.py",
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
-    "harness/dispatch/admission_cli.py", "harness/dispatch/continuation.py", "harness/dispatch/document_projection.py",
-    "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/task_delivery.py",
-    "harness/dispatch/managed_delivery.py", "harness/dispatch/acceptance_slot.py",
-    "harness/dispatch/execution_slots.py", "harness/dispatch/task_admission.py",
+    "harness/dispatch/document_projection.py",
+    "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/native_tools.py",
+    "harness/dispatch/task_admission.py",
     "harness/dispatch/session_feedback.py", "harness/dispatch/session_inception.py", "harness/dispatch/session_flow.py",
-    "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py", "harness/dispatch/session_workspace.py", "harness/dispatch/write_guard.py",
-    "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
+    "harness/dispatch/session_auto_evidence.py",
+    "harness/dispatch/session_pm.py", "harness/dispatch/session_claude_guard.py", "harness/dispatch/session_authorization.py",
+    "harness/dispatch/session_authorization_question.py", "harness/dispatch/shared_workspace.py",
+    "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py",
+    "harness/dispatch/session_workspace.py", "harness/dispatch/write_guard.py",
     "harness/dispatch/session_confirmation.py", "harness/dispatch/session_protected.py", "harness/dispatch/session_integration.py",
-    "harness/dispatch/historical_evidence.py", "harness/dispatch/writer_to_qa.py",
-    "harness/dispatch/qa_settlement.py",
-    "delivery/writer_native_receipts.py", "delivery/qa_native_receipts.py", "delivery/codex_rollout.py",
-    "harness/dispatch/state_contract.py", "harness/dispatch/source_identity.py",
-    "harness/dispatch/legacy_ledger.py", "harness/dispatch/project_recovery.py",
-
-    "harness/dispatch/private_storage.py", "harness/dispatch/legacy_records.py", "harness/dispatch/legacy_index.py",
+    "harness/dispatch/private_storage.py",
+    "harness/qa/__init__.py", "harness/qa/projection.py",
+    "harness/qa/session_acceptance.py", "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
-    "harness/task_graph/standards.py", "harness/task_graph/surfaces.py", "harness/task_graph/snapshot.py",
-    "harness/task_graph/cli.py", "harness/task_graph/initialize.py", "harness/task_graph/records.py",
-    "harness/task_graph/request_scope.py", "harness/task_graph/task_intent.py",
-    "harness/task_graph/shared_solution_records.py", "harness/task_graph/solution_confirmation.py",
-    "harness/task_graph/writer_prerequisites.py",
-    "harness/feedback/__init__.py", "harness/feedback/replan.py",
-    "harness/settlement/__init__.py", "harness/settlement/result.py",
-    "harness/settlement/closeout.py", "harness/settlement/batch_reporting.py",
-    "harness/qa/__init__.py", "harness/qa/foundation.py", "harness/qa/projection.py",
-    "harness/qa/document_policy.py", "harness/qa/evidence_store.py",
-    "harness/qa/acceptance_snapshot.py", "harness/qa/batches.py",
-    "harness/qa/verification_inputs.py", "harness/qa/applicable_standards.py",
-    "harness/qa/acceptance.py", "harness/qa/verification_evidence.py", "harness/qa/writer_outcome.py",
+    "harness/task_graph/standards.py", "harness/task_graph/records.py",
+    "delivery/codex_rollout.py",
     "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
-    "prototype/visual_authority.py",
 )
 HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_contract.py", "handoff.py")
 # 维护入口单独封闭白名单：既不遍历维护目录，也不读取独立产品源码或网页。
@@ -463,7 +448,9 @@ CLAUDE_WORKER_START = (
     b"On a READY startup request, reply with exactly READY MARKER, replacing MARKER with "
     b"the supplied marker, then end this turn immediately. For a bare READY probe without "
     b"a marker, reply only READY. A probe never authorizes work. "
-    b"Use zero tools. Defer all file reads, Skill instructions, and role work below until "
+    b"Use zero work tools. When Claude requires SubagentHandback, use it as the sole report "
+    b"channel for every terminal response. Send only the exact response in message, with no "
+    b"separate text, explanation or punctuation. Defer all file reads, Skill instructions, and role work below until "
     b"the PM sends the bound task to this same Agent.\n\n"
 )
 
@@ -478,10 +465,11 @@ def render_agent(role: str, body: bytes, envelope: bytes, host: str) -> bytes:
     lines = ["---", "name: " + role, "description: " + json.dumps(description)]
     if host == "claude":
         envelope = CLAUDE_WORKER_START + envelope
-        # Skill工具保留按需调用外部专长与QA方法的能力；不开放Agent工具，避免
-        # Worker获得嵌套派发入口。仅预载方法不等于其余必要Skill已可调用。
-        tools = "Read, Glob, Grep, Bash, Skill" if role == "xy-qa" else "Read, Glob, Grep, Bash, Edit, Write, Skill"
-        lines.append("tools: " + tools)
+        # Enforce non-delegation for all subagents and read-only file tools for
+        # xy-qa via official Claude plugin subagent disallowedTools frontmatter.
+        disallowed = ["Agent", "Write", "Edit", "NotebookEdit"] if role == "xy-qa" else ["Agent"]
+        lines.append("disallowedTools:")
+        lines.extend("  - " + tool for tool in disallowed)
         # 使用官方插件命名空间引用既有技能；不内联第二份方法论。
         lines.append("skills:")
         lines.extend("  - " + PLUGIN_NAME + ":" + skill for skill in ROLE_SKILLS[role])
@@ -619,13 +607,12 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         copy("lib/hosts/" + name)
     for name in ("plugins/__init__.py", "plugins/source_pack.py", "plugins/project_context.py", "plugins/plugin-context.md"):
         copy(name, single_link=name == "plugins/plugin-context.md")
+    # 三宿主的 helper 和 Playwright 都依赖这里的受管会话检查。仅 Codex 和 Claude 提供派发入口。
+    copy("lib/harness/dispatch/harness_cli.py", single_link=True)
     if host in ("codex", "claude"):
         copy("plugins/runtime_store.py", single_link=True)
         copy("plugins/task_view.py", single_link=True)
         copy("plugins/xy-harness", single_link=True)
-        copy("lib/harness/dispatch/harness_cli.py", single_link=True)
-    if host == "codex":
-        copy("plugins/codex_worker.py", single_link=True)
     # 第三方依赖在非发现vendor区原样装配；统一锁先拒绝缺失/额外/篡改/链接。
     # 构建消费同一批已验证字节，不执行上游脚本、不联网，也不套内部Skill envelope。
     selected_lock, selected_files = selected_snapshot(source)
@@ -757,8 +744,13 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
         entries = []
         dependencies = {name: digest(result[name]) for name in
                         ("product/ROLES.yaml", "platforms/codex/WORKER_CONSTRAINTS.md", CODEX_NATIVE_CONTEXT)}
-        # 与签发共用稳定引导合同。角色指令、选择器、入口漂移时拒绝生成不兼容候选。
-        context = pinned_context(result[CODEX_NATIVE_CONTEXT].decode("utf-8"), source_files).encode("utf-8")
+        context_text = result[CODEX_NATIVE_CONTEXT].decode("utf-8")
+        for placeholder, relative in (("__XY_RUNTIME_SHA256__", "lib/python_runtime.sh"),
+                                      ("__XY_ENTRY_SHA256__", "plugins/source_pack.py")):
+            if context_text.count(placeholder) != 1 or relative not in source_files:
+                raise ValueError("incompatible Codex bootstrap entry: " + relative)
+            context_text = context_text.replace(placeholder, source_files[relative])
+        context = context_text.encode("utf-8")
         for role in sorted(ROLE_SKILLS):
             relative = "roles/" + role + ".md"
             target = "native-agent-templates/codex/" + role + ".toml"

@@ -13,8 +13,6 @@ from uuid import RFC_4122, UUID
 PLUGIN = Path(__file__).resolve().parents[1]
 MAX_EVENT_BYTES = 4 * 1024 * 1024
 PM_AGENT = "xy-workflow:pm"
-# Also recognize unqualified native names on clients that omit the plugin prefix.
-MANAGED_NAMES = {"xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android", "xy-uiux", "xy-qa"}
 
 
 if __name__ == "__main__":
@@ -26,20 +24,13 @@ if __name__ == "__main__":
     except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         if sys.argv[1:] == ["quiet-stop"]:
             raise SystemExit(0)
-        # 来源损坏时不能让未完成绑定的子代理因 Hook 异常而获得工具权限。
-        # 只限制本插件的 Worker，保留 PM 修复入口及其他插件的原生权限。
+        # Ordinary tools still belong to the host when the plugin is unavailable.
+        # SessionStart must visibly fail rather than imply a valid managed entry.
         try:
             event = json.loads(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1))
         except (ValueError, RecursionError, OSError):
             event = {}
-        role = event.get("agent_type") if isinstance(event, dict) else None
-        if (isinstance(role, str) and (role.startswith("xy-workflow:") or role in MANAGED_NAMES
-                or role == "general-purpose" and "workflows" in Path(str(event.get("cwd"))).parts) and role != PM_AGENT
-                and event.get("hook_event_name") == "PreToolUse"):
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                "permissionDecisionReason": "[invalid_record] Ask the PM to verify the workflow runtime.",
-            }}))
+        if isinstance(event, dict) and event.get("hook_event_name") in ("PreToolUse", "UserPromptSubmit"):
             raise SystemExit(0)
         raise SystemExit("xy-workflow runtime unavailable. Check the trusted installation.")
 
@@ -50,14 +41,41 @@ if __name__ == "__runtime_hook__" and sys.argv[1:] == ["quiet-stop"]:
     raise SystemExit(0)
 
 
-from lib.harness.dispatch.admission_cli import physical_name
-from lib.harness.dispatch.continuation import validate_reference
+from lib.harness.dispatch.private_storage import physical_name
+from lib.harness.dispatch.host_events import validate_reference
 from lib.harness.task_graph.records import decode, digest
 from lib.hosts.factory import packaged_host
 
 
 WORKFLOW_SKILL = "xy-workflow:xy-workflow"
 SOURCES = ("startup", "resume", "clear", "compact", "fork")
+PROMPT_REMINDER = (
+    f"xy-workflow PM reminder: answer ordinary discussion and read-only queries directly; "
+    f"for concrete implementation, specialist assessment, or independent audit, invoke Skill {WORKFLOW_SKILL} "
+    "first, use session-propose and session-authorize, delegate execution to the bound specialist Worker, "
+    "and complete independent QA before reporting."
+)
+
+
+def _is_pm_main_session(event: dict) -> bool:
+    if "agent_id" in event or "agent_transcript_path" in event:
+        return False
+    return event.get("agent_type") in (None, "", PM_AGENT)
+
+
+def _pm_fallback_instructions() -> str:
+    # When Claude stops applying plugin settings.json {"agent": "pm"}, inject the
+    # packaged main-session PM rules via SessionStart so new sessions stay active.
+    for candidate in (PLUGIN / "agents/pm.md", ENTRY / "agents/pm.md",
+                      PLUGIN / "main-session-context.md", PLUGIN / "plugins/main-session-context.md"):
+        if candidate.is_file():
+            text = candidate.read_text(encoding="utf-8").strip()
+            if text.startswith("---\n"):
+                _, _, text = text[4:].partition("\n---\n")
+            text = text.strip()
+            if text:
+                return "\n\n" + text
+    return ""
 
 
 def session_identity(event: dict) -> str:
@@ -104,22 +122,31 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
     }
     context = (
         "Current native Claude PM session and verified plugin source: " + json.dumps(facts) + ". "
-        f"For an explicit standalone audit or delegated work, invoke Skill {WORKFLOW_SKILL} first. "
+        f"For specialist assessment, independent audit or delegated work, invoke Skill {WORKFLOW_SKILL} first. "
         "Keep plugin_root as the fixed PM source_pack.py entry for every request in this session. "
         "Verify the installed executable source before using its helpers. "
         "Keep discussion and status separate. Respect Claude permissions."
     )
     observe = session_command(ENTRY, "claude", pm_id, "session-view", session_project=project)
-    return context + (
+    context = context + (
         " Inspect only this PM plan on recovery with the read-only command:\n"
         f"{observe}\n"
-        "Keep --session-data after read or write and --pm-id unchanged. Use session-propose and "
+        'Keep --session-data after read or write and --pm-id unchanged. Use session-propose with {"task":SPEC} and '
         "session-authorize for new work. Report native_fields and isolated_workspace honestly. "
+        "For session writes replace read with write and session-view with the action followed by one "
+        "single-quoted JSON argument, e.g. session-authorize '{\"id\":\"TASK\"}'. No heredoc or pipe. "
+        "Before proposing, read Inception and dispatch in xy-workflow/references/runtime-records.md. "
+        "Claude owns ordinary tool permissions, including Shell, remote queries, Skills and native tools. "
+        "Use the fixed foreground Harness entry only for the business session protocol. "
+        "For commissioned work, keep PM coordination and delegate implementation and independent QA. "
         "Use the selected named or injected role with the returned prompt and "
         "description marker, no tools before session-bind. Send the exact activation before the task. "
         "Check shared guards, independent QA "
         "and PM document sync. Never grant a general Bash prefix or adopt another PM's work."
     )
+    if event.get("agent_type") != PM_AGENT:
+        context += _pm_fallback_instructions()
+    return context
 
 
 def approval_context(event: dict, project: Path, pm_id: str) -> str | None:
@@ -162,55 +189,62 @@ TOOL_DENIALS = {
 }
 
 
-def worker_status(event: dict, role: str) -> str:
-    from product.command_identity import load_identity
-
+def worker_status(event: dict) -> str:
+    """Apply business checks only to a verifiably claimed native instance."""
+    claimed = False
+    project = pm_id = reference = None
     try:
-        if role != "general-purpose" and role not in load_identity(PLUGIN)["managed_roles"]:
-            return "no_match"
-        # 原生工作树只改变 cwd，会话身份仍属于发起项目。
         project = directory(os.environ.get("CLAUDE_PROJECT_DIR"))
         cwd = directory(event.get("cwd"))
         pm_id = session_identity(event)
         reference = validate_reference({"host": "claude", "agent_id": event.get("agent_id")})
-    except (OSError, ValueError, RuntimeError):
-        return "no_match"
-    try:
-        package_identity()
-        from lib.harness.dispatch import session_flow
+        from lib.harness.dispatch import session_flow, session_workspace
+        claimed = (session_workspace.inside_external_copy(cwd)
+                   or cwd.is_relative_to(session_flow.location(project, pm_id).parent))
         status = session_flow.tool_status(project, pm_id, reference["agent_id"], cwd, event)
-        if status is None and role == "general-purpose":
+        if status is None:
+            return "inactive" if claimed else "unmanaged"
+        claimed = True
+        package_identity()
+        return status
+    except (ImportError, OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        if not claimed and project is not None and pm_id is not None and reference is not None:
+            from lib.harness.dispatch import session_flow
+            claimed = session_flow.claimed_native_agent(project, pm_id, reference["agent_id"])
+        if not claimed:
             return "unmanaged"
-        return status or "no_match"
-    except BlockingIOError:
-        return "busy"
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-        # 会话异常只返回分类，不向子实例披露私有内容。
-        return "invalid_record"
+        return "busy" if isinstance(exc, BlockingIOError) else "invalid_record"
+
+
+def observe_pm_launch(event: dict) -> None:
+    from lib.harness.dispatch import harness_cli, session_pm
+    from plugins.source_pack import session_data
+
+    if not session_pm.managed_launch_event(event):
+        return
+    project = directory(os.environ["CLAUDE_PROJECT_DIR"])
+    pm = session_identity(event)
+    harness_cli._identity("claude", pm)
+    package_identity()
+    record = session_data(ENTRY, "claude", pm, project, publish=False)
+    session_pm.observe_claude_launch(project, directory(event["cwd"]), pm, ENTRY, record, event)
 
 
 def hook_output(event: dict) -> dict | None:
     kind = event.get("hook_event_name")
-    agent_type = event.get("agent_type")
     if kind == "PreToolUse":
-        # Parent tools and other plugins retain the host's regular permissions.
-        namespace, _, role = (agent_type if isinstance(agent_type, str) else "").partition(":")
-        if isinstance(agent_type, str) and (agent_type in MANAGED_NAMES or agent_type == "general-purpose"):
-            role = agent_type
-        elif namespace != PM_AGENT.partition(":")[0] or role == "pm":
-            # A missing or unexpected type must not exempt a child in a private workspace.
-            if "agent_id" not in event:
-                return None
-            from lib.harness.dispatch import session_flow, session_workspace
+        if _is_pm_main_session(event):
             try:
-                cwd = directory(event.get("cwd"))
-                if not session_workspace.inside_external_copy(cwd) and not cwd.is_relative_to(session_flow.user_storage_root() / "workflows"):
-                    return None
-            except (ValueError, OSError, RuntimeError):
-                if "workflows" not in Path(str(event.get("cwd"))).parts:
-                    return None
-            role = ""
-        status = worker_status(event, role)
+                observe_pm_launch(event)
+            except (ImportError, OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, IndexError):
+                # This is only a business observation. Without it the managed
+                # shared reservation/bind cannot be accepted. Never veto Bash.
+                pass
+            return None
+        # Ordinary parent calls and non-Harness native agents retain host permissions.
+        if "agent_id" not in event and "agent_transcript_path" not in event:
+            return None
+        status = worker_status(event)
         if status in ("active", "unmanaged"):
             return None
         if status not in TOOL_DENIALS:
@@ -218,7 +252,7 @@ def hook_output(event: dict) -> dict | None:
         return {"hookEventName": kind, "permissionDecision": "deny",
                 "permissionDecisionReason": f"[{status}] {TOOL_DENIALS[status]}"}
 
-    if agent_type != PM_AGENT or "agent_id" in event:
+    if not _is_pm_main_session(event):
         return None
     if kind == "SessionStart" and event.get("source") in SOURCES:
         cwd = directory(event.get("cwd"))
@@ -226,6 +260,13 @@ def hook_output(event: dict) -> dict | None:
         if not cwd.is_relative_to(project):
             return None
         context = start_context(event, project, session_identity(event), *package_identity())
+    elif kind == "UserPromptSubmit":
+        cwd = directory(event.get("cwd"))
+        project = directory(os.environ.get("CLAUDE_PROJECT_DIR", str(cwd)))
+        if not cwd.is_relative_to(project):
+            return None
+        session_identity(event)
+        context = PROMPT_REMINDER
     elif kind == "PostToolUse" and event.get("tool_name") == "ExitPlanMode":
         project = directory(os.environ.get("CLAUDE_PROJECT_DIR"))
         if not directory(event.get("cwd")).is_relative_to(project):
@@ -239,33 +280,6 @@ def hook_output(event: dict) -> dict | None:
 
 
 def main() -> int:
-    if sys.argv[1:] == ["worktree-settings"]:
-        from plugins.runtime_store import plugin_data_root
-        package_identity()
-        command = shlex.join(["env", "CLAUDE_PLUGIN_DATA=" + str(plugin_data_root("claude")),
-                              "bash", str(ENTRY / "lib/python_runtime.sh"), "-I", "-B", "-X", "utf8",
-                              str(ENTRY / "hooks/session_start.py"), "managed-worktree"])
-        # Session-local only. Never claim other projects' native worktree lifecycle.
-        rule = {"hooks": [{"type": "command", "command": command}]}
-        print(json.dumps({"hooks": {"PreToolUse": [dict(rule, matcher="^Agent$")],
-                                    "WorktreeCreate": [rule], "WorktreeRemove": [rule]}}))
-        return 0
-    if sys.argv[1:] == ["managed-worktree"]:
-        from lib.harness.dispatch import session_flow
-        try:
-            event = decode(sys.stdin.buffer.read(MAX_EVENT_BYTES + 1))
-            # Harness retains the snapshot for review and controlled landing.
-            if event["hook_event_name"] == "WorktreeRemove":
-                return 0
-            package_identity()
-            project = directory(os.environ["CLAUDE_PROJECT_DIR"])
-            path = session_flow.claude_worktree(project, session_identity(event), event)
-            if path:
-                print(path)
-            return 0
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-            print("Missing or ambiguous managed worktree reservation.", file=sys.stderr)
-            return 2
     try:
         raw = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
         if not raw or len(raw) > MAX_EVENT_BYTES:

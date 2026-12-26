@@ -581,6 +581,8 @@ class PageParser(HTMLParser):
         self.requirement_nav_count = 0
         self.navigation_stack: list[bool] = []
         self.requirement_links: list[tuple[str, str]] = []
+        self.note_links: list[str] = []
+        self.external_scripts: list[str] = []
         self.element_stack: list[str] = []
         self.details_summary_seen: list[bool] = []
 
@@ -607,6 +609,9 @@ class PageParser(HTMLParser):
             if tag != "body":
                 raise ValidationError(f"requirement source must be declared on body in {self.label}")
             self.plan_source = attrs["data-prototype-plan-source"]
+        if (tag == "script" and attrs.get("src") and "data-xy-delivery-entry" not in attrs
+                and attrs.get("type", "").strip().lower() in {"", "module", "text/javascript", "application/javascript"}):
+            self.external_scripts.append(attrs["src"])
         if "prototype-requirement-links" in classes:
             if tag != "nav":
                 raise ValidationError(f"requirement links must use a nav element in {self.label}")
@@ -732,7 +737,12 @@ class PageParser(HTMLParser):
         for attribute in ("href", "src"):
             if attribute in attrs:
                 if tag == "a" and attribute == "href" and in_requirement_navigation:
-                    # 跨原型根的唯一例外在专用文档边界核验，绝不进入渲染资源闭包。
+                    continue
+                if (tag == "a" and attribute == "href" and self.contract_depth
+                        and urlsplit(attrs[attribute]).path.endswith(".md")):
+                    # Developer notes become plain text in the delivery shell.
+                    # A citation never supplies a render resource or a review plan.
+                    self.note_links.append(attrs[attribute])
                     continue
                 # 导航仍须通过本地路径和文件安全检查，但不是渲染资源。
                 # 不把互链页面或薄目录纳入当前页指纹，避免无关页面修改污染证据。
@@ -937,11 +947,11 @@ def _validate_page_structure(parser: PageParser) -> None:
             f"contract target is not an interactive control in {label}: "
             f"{noninteractive_targets[0]}"
         )
-    _validate_dialog_wiring(parser)
 
 
 CSS_COMMENT_PATTERN = re.compile(r"/\*.*?\*/", re.DOTALL)
-CSS_URL_PATTERN = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE | re.DOTALL)
+CSS_URL_PATTERN = re.compile(r"(@import\s*)?url\(\s*(['\"]?)(.*?)\2\s*\)", re.IGNORECASE | re.DOTALL)
+CSS_IMAGE_DATA = re.compile(r"data:image/(?:svg\+xml|png|gif|jpeg|webp|avif)(?:;charset=utf-8)?(?:;base64)?,.", re.I)
 CSS_IMPORT_PATTERN = re.compile(
     r"@import\s+(?!url\()(['\"])(.*?)\1",
     re.IGNORECASE | re.DOTALL,
@@ -950,7 +960,13 @@ CSS_IMPORT_PATTERN = re.compile(
 
 def _css_references(body: str) -> list[str]:
     body = CSS_COMMENT_PATTERN.sub("", body)
-    references = [match.group(2).strip() for match in CSS_URL_PATTERN.finditer(body)]
+    references = []
+    for match in CSS_URL_PATTERN.finditer(body):
+        reference = match.group(3).strip()
+        # Image bytes are already covered by the enclosing CSS fingerprint.
+        # @import always requires a local stylesheet, even for a data URL.
+        if match.group(1) or not CSS_IMAGE_DATA.match(reference):
+            references.append(reference)
     references.extend(match.group(2).strip() for match in CSS_IMPORT_PATTERN.finditer(body))
     return references
 
@@ -1197,8 +1213,7 @@ ELEMENT_BINDING_PATTERN = re.compile(
 DIRECT_CLICK_HANDLER_PATTERN = re.compile(
     r"document\s*\.\s*getElementById\s*\(\s*(['\"])([^'\"]*)\1\s*\)"
     r"\s*\.\s*addEventListener\s*\(\s*(['\"])([^'\"]*)\3\s*,"
-    r"\s*\(\s*\)\s*=>\s*\{(?P<body>.*?)\}\s*\)",
-    re.DOTALL,
+    r"\s*\(\s*\)\s*=>\s*\{",
 )
 
 
@@ -1353,8 +1368,17 @@ def _validate_dialog_wiring(parser: PageParser) -> None:
                 f"dialog event control is not an interactive control in {label}: "
                 f"{control_id}"
             )
-        body_start, body_end = match.span("body")
-        body_code = code_only[body_start:body_end]
+        # A nested call with an object argument can also end in }). Match the
+        # handler's own closing brace using the already masked lexical view.
+        depth = 1
+        for end in range(match.end(), len(code_only)):
+            char = code_only[end]
+            depth += (char == "{") - (char == "}")
+            if not depth:
+                break
+        else:
+            raise ValidationError(f"unterminated dialog handler in {label}: {control_id}")
+        body_code = code_only[match.end():end]
         for variable, dialog_id in dialog_variables.items():
             escaped = re.escape(variable)
             if re.search(rf"\b{escaped}\s*\.\s*showModal\s*\(", body_code):
@@ -1387,6 +1411,8 @@ class DependencyValidator:
         self.navigation = navigation
         # 独立评审只捕获实际渲染闭包；业务导航不是自动选页或复制整个工作区的权限。
         self.selected_pages = selected_pages
+        self.writer_pages = frozenset()
+        self.shared_pages = frozenset()
         self.visited: set[PurePosixPath] = set()
         self.total_size = 0
         self.contents: dict[PurePosixPath, bytes] = {}
@@ -1487,20 +1513,32 @@ class DependencyValidator:
                 # 普通依赖继续no-follow拒绝所有链接。只有原HTML包含精确受管首脚本，
                 # 且当前项目的私有挂载、属主、版本和整个工具摘要都已验证，才将这一个
                 # 工具引用排除出业务渲染闭包；公开catalog变化不能重绑业务指纹。
-                from lib.documents.prototype_file_entry import entry_present, verify_mount
+                from lib.documents.prototype_file_entry import entry_present, portable_entry, verify_mount
                 if entry_present(raw):
                     if self.navigation is None: raise ValidationError("managed entry requires explicit project context")
-                    verify_mount(self.prototype_fd, self.navigation.project,
-                        self.navigation.prototype.relative_to(self.navigation.project).as_posix())
-                    parser.references.remove(("src", ".xy-prototype-entry/entry.js"))
-                if parser.plan_source or parser.requirement_links:
+                    portable = portable_entry(raw)
+                    if target not in self.writer_pages:
+                        verify_mount(self.prototype_fd, self.navigation.project,
+                            self.navigation.prototype.relative_to(self.navigation.project).as_posix(), portable=portable,
+                            repair=target in self.shared_pages)
+                    parser.references.remove(("src", "xy-viewer/entry.js" if portable else ".xy-prototype-entry/entry.js"))
+                if parser.plan_source or parser.requirement_links or parser.note_links:
                     if self.navigation is None:
                         raise ValidationError("requirement navigation needs the configured project context")
                     try:
-                        self.navigation.validate(target, parser.plan_source, parser.requirement_links)
+                        self.navigation.validate(target, parser.plan_source, parser.requirement_links,
+                                                 tuple(parser.note_links))
                     except (OSError, ValueError) as exc:
                         raise ValidationError(f"{target} requirement navigation: {exc}") from exc
                 _validate_references(self, target, parser.references, depth=depth)
+                if parser.dialog_ids:
+                    # External controllers are fingerprinted but never executed here.
+                    # Only inline controllers expose click handlers to the HTML parser.
+                    scripts = (_resolve_local_reference(target, src, str(target)) for src in parser.external_scripts)
+                    if (any(part.strip() for part in parser.script_parts)
+                            or not any(src and src.suffix.lower() in {".js", ".mjs", ".cjs"}
+                                       and self.contents[src].strip() for src in scripts)):
+                        _validate_dialog_wiring(parser)
                 self.validate_css_body(target, "\n".join(parser.style_parts), depth=depth)
                 self.validate_javascript_body(target, "\n".join(parser.script_parts), depth=depth)
 
@@ -1738,7 +1776,8 @@ def validate_workspace(
 
 
 def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str, *,
-                           pages: list[str], adapter: str) -> dict:
+                           pages: list[str], adapter: str, writer_copy: bool = False, preparing: bool = False,
+                           shared_writer: bool = False) -> dict:
     """捕获明确页面的真实渲染闭包，不要求项目拥有通用查看器或索引。
 
     与历史 index 校验共用解析、no-follow 文件读取和 v1 指纹域；只有
@@ -1760,6 +1799,14 @@ def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str
         root_identity = os.fstat(prototype_fd)
         navigation = RequirementNavigation(Path(project_root), prototype, adapter=adapter)
         dependencies = DependencyValidator(prototype_fd, navigation=navigation, selected_pages=True)
+        if shared_writer:
+            dependencies.shared_pages = frozenset(PurePosixPath(name) for name in pages)
+        if writer_copy or preparing:
+            # The publisher checks the mount under lock before and after replacing the
+            # selected tags. Linked pages and delivery checks still require a live mount.
+            if writer_copy and ".xy-prototype-entry" in os.listdir(prototype_fd):
+                raise ValidationError("unexpected managed mount in Writer copy")
+            dependencies.writer_pages = frozenset(PurePosixPath(name) for name in pages)
         result = []
         for name in sorted(pages):
             source = PurePosixPath(name)
@@ -1780,7 +1827,8 @@ def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str
             os.close(current_fd)
         # 每份字节来自刚才验证的同一捕获，不按普通路径重新读取资源。
         files = {(prototype / path).as_posix(): body for path, body in dependencies.contents.items()}
-        for path, (expected_digest, expected_identity) in navigation.inputs.items():
+        for path in navigation.delivery_inputs:
+            expected_digest, expected_identity = navigation.inputs[path]
             body, actual_identity = snapshot_navigation(path)
             if digest_navigation(body) != expected_digest or actual_identity != expected_identity:
                 raise ValidationError("requirement navigation changed during capture")
@@ -1851,7 +1899,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("project_root")
     parser.add_argument("prototype_root")
     parser.add_argument("--adapter", help="explicitly selected project-relative adapter; required for requirements navigation")
+    parser.add_argument("--data-dir", type=Path, help="explicitly authorized historical review store")
     parser.add_argument("--json", action="store_true", dest="json_output")
+    parser.add_argument("--writer-copy", action="store_true", help="仅在已绑定的隔离副本做静态验证，不签发交付指纹")
     parser.add_argument("--standalone", action="store_true", help="新交付：验证显式原稿，不要求index或工具副本；省略仅用于历史index工作区")
     parser.add_argument("--page", action="append", help="concrete page relative to the prototype root; repeatable")
     parser.add_argument("--expect", action="append", default=[], metavar="PAGE=SHA256")
@@ -1869,8 +1919,35 @@ def main(argv: list[str]) -> int:
             if name in expected and expected[name] != fingerprint.lower():
                 raise ValidationError(f"conflicting expected fingerprints for page: {name}")
             expected[name] = fingerprint.lower()
-        result = validate_workspace(args.project_root, args.prototype_root, pages=args.page, expected=expected,
-                                    adapter=args.adapter, standalone=args.standalone)
+        if args.writer_copy:
+            from plugins.source_pack import verify
+            root = Path.cwd()
+            if (args.project_root != "." or not args.standalone or not args.json_output or not args.adapter
+                    or not args.page or expected or not re.fullmatch(r"xy-[0-9a-f]{32}", root.name)
+                    or verify()["host"] not in {"codex", "claude"}):
+                raise ValidationError("expected an isolated Writer copy and explicit static checks")
+            checked = capture_selected_pages(root, args.prototype_root, pages=args.page,
+                                             adapter=args.adapter, writer_copy=True)
+            result = {"writer_copy_only": True, "checked": [page["path"] for page in checked["pages"]]}
+        else:
+            from contextlib import nullcontext
+            from lib.documents.prototype_file_entry import PreparationError
+            from lib.documents.prototype_review import selected_mount_data_dir
+            selection = (selected_mount_data_dir(Path(args.project_root).absolute(), args.data_dir)
+                         if args.data_dir is not None else nullcontext())
+            with selection:
+                try:
+                    result = validate_workspace(args.project_root, args.prototype_root, pages=args.page, expected=expected,
+                                                adapter=args.adapter, standalone=args.standalone)
+                except PreparationError:
+                    if not (args.project_root == "." and sys.flags.isolated and args.standalone
+                            and args.json_output and args.adapter and args.page and not expected):
+                        raise
+                    # Only a shared Writer may report a static check pending PM repair.
+                    # Do not issue a delivery fingerprint for that result.
+                    checked = capture_selected_pages(Path.cwd(), args.prototype_root, pages=args.page,
+                                                     adapter=args.adapter, shared_writer=True)
+                    result = {"checked": [page["path"] for page in checked["pages"]]}
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1

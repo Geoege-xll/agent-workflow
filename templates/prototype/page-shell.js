@@ -13,6 +13,7 @@
   if (roots.length !== 1) return;
   const root = roots[0], sourceAttr = "data-prototype-review-source";
   let session = "", page = "", mode = "browse", selected = null, overlay = null, hover = null, frame = 0;
+  let navigationId = 0;
   let presentation = { anchors: [], items: [], showAnchors: true, showItems: true, activeAnchor: null, activeItem: null };
   const runtimeKeys = new WeakMap(); let runtimeSequence = 0;
   let nodes = new Map(), pan = null, space = false, panMoved = false, temporary = false;
@@ -62,17 +63,18 @@
   }
   function metadata(node) {
     const mappings = Array.from(document.querySelectorAll("[data-contract-for]")).filter((entry) => entry.getAttribute("data-contract-for") === node.id);
-    const mapping = stableId(node.id) && unique("id", node.id) === node && mappings.length === 1 ? mappings[0] : null;
+    const source = target(node);
+    const mapping = source && stableId(node.id) && unique("id", node.id) === node && mappings.length === 1 ? mappings[0] : null;
     const interactionId = mapping?.getAttribute("id");
     const refs = mapping ? [mapping, ...mapping.querySelectorAll("[data-interface-ref]")].map((entry) => entry.getAttribute("data-interface-ref")).filter(Boolean) : [];
     const text = excerpt(node);
-    return { key: keyFor(node), target: target(node), text,
+    return { key: keyFor(node), target: source, text,
       label: Array.from(`${node.tagName.toLowerCase()} · ${node.getAttribute("aria-label") || text || node.getAttribute("alt") || "容器"}`).slice(0, 120).join(""),
-      has_parent: Boolean(parentNode(node)), req_ids: [...new Set((node.getAttribute("data-req-ids") || "").split(/\s+/).filter(Boolean))],
+      has_parent: Boolean(parentNode(node)), req_ids: source ? [...new Set((node.getAttribute("data-req-ids") || "").split(/\s+/).filter(Boolean))] : [],
       interaction_text: mapping ? Array.from(mapping.textContent.trim()).slice(0, 4000).join("") : "",
       interaction_id: stableId(interactionId) && unique("id", interactionId) === mapping ? interactionId : "", interface_refs: [...new Set(refs)] };
   }
-  const send = (type, body = {}) => { if (session) window.parent.postMessage({ type: `prototype-review:${type}`, version, page, token: session, ...body }, targetOrigin); };
+  const send = (type, body = {}) => { if (session) window.parent.postMessage({ type: `prototype-review:${type}`, version, page, token: session, ...(live ? { navigationId } : {}), ...body }, targetOrigin); };
   function catalog() {
     nodes = new Map();
     for (const node of [root, ...root.querySelectorAll("*")]) if (meaningful(node) && visible(node)) nodes.set(keyFor(node), node);
@@ -176,6 +178,7 @@
       if (session || !/^[a-f0-9]{32,128}$/.test(data.token) || (live
         ? data.page !== injected.getAttribute("data-prototype-review-page") || data.token !== injected.getAttribute("data-prototype-review-token")
         : !window.location.pathname.endsWith(`/${data.page}`))) return;
+      if (live) navigationId = data.navigationId ?? 0;
       page = data.page; session = data.token; mode = data.mode === "annotate" ? "annotate" : "browse";
       embed(); document.body.classList.toggle("pr-annotating", mode === "annotate");
       send("ready", live ? { colorScheme: getComputedStyle(document.documentElement).colorScheme } : {}); catalog(); return;

@@ -27,14 +27,13 @@ Light tasks without an actual isolation need and read-only reviews do not acquir
 
 1. Resolve the main branch from explicit configuration, local `origin/HEAD`, or one unambiguous
    existing `main`/`master`. Never guess from the current feature branch, fetch implicitly, or invent
-   a main branch. `worktree_cli.py target --repo <checkout> --config <project.yaml>` is read-only.
+   a main branch. Use read-only Git inspection to confirm the target checkout and branch.
 2. Pin its full commit ID as `target_base`. Inspect the actual current branch and dirty scope.
    Do not stash, reset, stage unrelated files, or silently omit approved earlier work. When needed,
    PM prepares only attributable authorized changes as a local checkpoint in an isolated checkout;
    overlap or an explicit no-commit policy requires a bounded alternative or a reported blocker.
-3. Prefer host-native isolated subagents when available. Otherwise the portable creation command is
-   `worktree_cli.py create --repo <checkout> --path <new-absolute-root> --base <full-commit-id>`.
-   It creates a detached checkout outside the original worktree, never a branch switch. Verify
+3. Prefer host-native isolated subagents (`isolated_workspace: true`) when available, or create a
+   detached Git worktree outside the original checkout without switching the main branch. Verify
    actual root, common Git directory, base, and host write permissions before allowing edits.
 4. Each independently deliverable writer unit has one root; keep serial implementation steps within
    that unit rather than allocating a new worktree for every small step. The integration root is separate.
@@ -80,13 +79,13 @@ Light tasks without an actual isolation need and read-only reviews do not acquir
   production fixes, run force/reset operations or discard another unit. Preserve failed worktrees.
 - Verification runs on the composed result. Reuse still-valid unit evidence, but select concrete
   cross-feature checks for interactions and mandatory project rules. No automatic full-suite rerun.
-  `task_graph_cli.py qa-ready` remains the entry to the same single QA; for isolated requests it also
-  requires successful verification pinned to the integrated head. JSON assertions do not replace
-  actual Git inspection, source review or real log inspection by PM/QA.
+  C+ `session-review` / `session-integrate` remains the entry to the same single independent QA; for
+  isolated requests it also requires successful verification pinned to the integrated head. JSON
+  assertions do not replace actual Git inspection, source review or real log inspection by PM/QA.
 - QA audits the combined request diff, applicable standards and concrete prototype authority in the
-  integration root; no default new browser/prototype audit or separate reviewer per branch. Export the
-  actual range with `worktree_cli.py inspect --repo <integration-root> --base <target-base> --head <head>`.
-  Its binary/full-index/no-renames/no-external-diff SHA-256 is the `scope_ref.repositories` record.
+  integration root; no default new browser/prototype audit or separate reviewer per branch. Inspect the
+  actual Git range (`base..head`) with binary/full-index/no-renames diff so the exact changed paths and
+  diff fingerprint are bound in the review scope.
   After all requested work and dependencies finish, accept only a valid current `qa_handoff` PASS.
   Record `QA_PASSED` through the exclusive [`accept_request` operation](runtime-records.md#current-session-protocol).
   Final delivery checks the original accepted task pack and handoff against the complete actual Git
@@ -122,12 +121,10 @@ interview. Local candidate commits and default commit assessment do not by thems
 - In auto mode, the actual target project's `parallel_worktrees.merge: auto` supplies
   `mode: auto` and `source: project:parallel_worktrees.merge`. Preserve explicit user opt-outs and
   stricter repository policy. All task, QA, scope and Git checks still apply.
-- Use `worktree_cli.py merge-ready --repo <main-checkout> --config <project.yaml> --input <delivery.json>`
-  for a read-only final check, then `worktree_cli.py merge` with the same arguments. Prefix all commands
-  with the verified plugin helper wrapper, using `lib/delivery/worktree_cli.py` and the actual project directory.
-  The command accepts only a clean checkout already on the resolved target branch and a fast-forward
-  from the pinned target base to the exact reviewed candidate. It never checks out another branch,
-  creates a speculative merge commit, resolves conflicts, pushes, force-updates or overwrites ignored files.
+- Before integrating locally, run a read-only check confirming the main checkout is clean, already on
+  the resolved target branch, and fast-forwards cleanly from the pinned target base to the exact
+  reviewed candidate. Never check out another branch, create a speculative merge commit, resolve
+  conflicts silently, push, force-update or overwrite ignored files.
 - Every current-request task and required predecessor must be complete, every applicable gate
   satisfied, all writer checkpoints incorporated, and all actual changes attributable to the request
   or validated PM projection. Missing/failed/stale evidence, changed writer/integration heads, dirty

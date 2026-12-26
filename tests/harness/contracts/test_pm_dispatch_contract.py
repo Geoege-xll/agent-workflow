@@ -32,10 +32,14 @@ class PMDispatchContractTest(unittest.TestCase):
                 self.assertNotIn("unless the user explicitly assigns the scope to the PM", route)
                 integration = (root / f"platforms/{host}/references/pm-integration.md").read_text(encoding="utf-8")
                 for instructions in (route, integration):
+                    self.assertIn("xy-uiux", instructions)
+                    self.assertIn("xy-ui-design", instructions)
                     self.assertIn("SessionStart", instructions)
                     self.assertIn("session-view", instructions)
                     self.assertNotIn("pool prepare-agent", instructions)
                 self.assertIn("Keep A active during discussion of B", route)
+                self.assertIn("solution_consultation", route)
+                self.assertIn("xy-impeccable", route)
                 self.assertIn("actual free slots", route)
                 self.assertIn("actual host capacity", integration)
                 self.assertIn("session-bind", integration)
@@ -47,7 +51,8 @@ class PMDispatchContractTest(unittest.TestCase):
                     self.assertIn("Do not reread tasks/*.output", route)
                     self.assertIn("Verify original command receipts before acceptance", route)
                     self.assertIn("agentId", integration)
-                    self.assertIn("managed_worktree", integration)
+                    self.assertNotIn("worktree-settings", integration)
+                    self.assertNotIn("managed_worktree", integration)
 
                 # A stale canonical reference must not authorize a different action from the
                 # one in the discovered Skill. Exercise the packaged resolver outside the repo.
@@ -58,9 +63,11 @@ class PMDispatchContractTest(unittest.TestCase):
                 for name, terms in (
                     ("closeout.md", ("write session-deliver", "write session-review",
                                      "write session-documents", "write session-close",
-                                     "actual native command", "fresh independent Reviewer")),
+                                     "actual native command", "fresh independent Reviewer",
+                                     '"auto_evidence":true', "Omit `runs` entirely", "session-retry",
+                                     '"phase":"review"', "new joint Reviewer")),
                     ("runtime-records.md", ("read session-view", "read session-parallel",
-                                            "isolated_workspace: true", "inherited_protected_paths")),
+                                            "isolated_workspace: true", "ddl:shop:orders")),
                     ("dispatch.md", ("session-abandon", "write session-bind", "native parent",
                                      "before waiting", "fresh evidence on every generation",
                                      "When B is approved during A's work")),

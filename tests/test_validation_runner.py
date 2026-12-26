@@ -40,7 +40,7 @@ def repository_targets(root=PACK):
     """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
     tests = root / "tests"
     paths = [*tests.glob("test_*.py"), *tests.glob("*/test_*.py")]
-    for directory in ("task_graph", "dispatch", "settlement", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime"):
+    for directory in ("dispatch", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime"):
         paths.extend((tests / "harness" / directory).glob("test_*.py"))
     return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
 
@@ -429,22 +429,19 @@ import unittest
 
     def test_nested_harness_selectors_resolve_each_node_once(self):
         modules = (
-            "tests.harness.task_graph.test_task_graph",
-            "tests.harness.qa.test_foundation_qa",
-            "tests.harness.qa.test_review_target",
+            "tests.harness.dispatch.test_session_flow",
             "tests.harness.qa.test_qa_rule_routing",
-            "tests.harness.qa.test_qa_handoff",
+            "tests.harness.qa.test_session_delivery",
             "tests.harness.project.test_profile_context",
             "tests.harness.project.test_project_discovery",
             "tests.harness.project.test_project_id_initialization",
-            "tests.harness.task_graph.test_scheduler_boundaries",
-            "tests.harness.task_graph.test_task_intent",
-            "tests.harness.dispatch.test_agent_continuation",
-            "tests.harness.delivery.test_worktree_delivery",
+            "tests.harness.dispatch.test_session_native",
+            "tests.harness.dispatch.test_session_pm",
+            "tests.harness.delivery.test_native_usage",
             "tests.harness.hosts.test_antigravity_dispatch_receipt",
             "tests.harness.runtime.test_selected_skills",
-            "tests.harness.contracts.test_light_ui_copy",
-            "tests.harness.integration.test_conversation_scope",
+            "tests.harness.contracts.test_pm_dispatch_contract",
+            "tests.harness.integration.test_reuse_metrics",
         )
         names = []
         for module in modules:
@@ -530,8 +527,8 @@ import unittest
         self.assertEqual([], self.recorded_cases())
 
     def test_discovery_excludes_linked_workflow_directories_at_either_level(self):
-        module = "tests.harness.task_graph.test_task_graph"
-        for relative in ("harness/task_graph", "harness"):
+        module = "tests.harness.dispatch.test_session_flow"
+        for relative in ("harness/dispatch", "harness"):
             with self.subTest(relative=relative):
                 directory = self.source / "tests" / relative
                 real = directory.rename(self.root / "linked-package")
@@ -539,8 +536,8 @@ import unittest
                 listed = self.invoke("--list", "full")
                 self.assertEqual(0, listed.returncode, listed.stderr)
                 self.assertNotIn(module, listed.stdout.splitlines())
-                for selector in (module, "tests.workflow.task_graph.test_task_graph",
-                                 "tests.workflow.test_task_graph", "tests.test_task_graph"):
+                for selector in (module, "tests.workflow.dispatch.test_session_flow",
+                                 "tests.workflow.test_session_flow", "tests.test_session_flow"):
                     rejected = self.invoke("plans", selector)
                     self.assertEqual(2, rejected.returncode, rejected.stderr)
                     self.assertEqual([], self.recorded_cases())
@@ -556,7 +553,7 @@ import unittest
         self.assertEqual(0, listed.returncode, listed.stderr)
         self.assertEqual([modules[1]], listed.stdout.splitlines())
 
-        modules += ("tests.harness.task_graph.test_same",)
+        modules += ("tests.harness.qa.test_same",)
         self.write_case(modules[-1], ("test_ok",))
         for ambiguous in ("tests.test_same", harness_alias):
             rejected = self.invoke(*modules, ambiguous)
@@ -582,7 +579,7 @@ import unittest
     def test_real_existing_node_runs_through_repository_entry(self):
         # 受控夹具只能证明调度边界；另经真实入口执行既有生产消费者，证明当前
         # 源根、真实 python_runtime.sh 和 unittest 节点能一起运行，而非仅录制 mock。
-        target = "tests.test_light_ui_copy.LightUICopyContractTest.test_light_ui_uses_real_conformance_contract_without_full_graph_or_approval"
+        target = "tests.test_qa_rule_routing.QaRuleRoutingTest.test_read_only_routes_reach_original_applicable_rules"
         result = self.invoke(target, entry=PACK / "scripts/test_workflow.sh")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("Ran 1 test", result.stderr)

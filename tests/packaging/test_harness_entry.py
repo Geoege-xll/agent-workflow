@@ -3,13 +3,14 @@
 import json
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from uuid import uuid4
 
-from tests.harness.task_graph.test_task_graph_init import ADAPTER
+from tests.harness.dispatch.fixtures import ADAPTER
 from tests.packaging.test_plugin_delivery import builder, isolated_environment
 from tests.packaging.test_runtime_store import build_pair
 
@@ -99,6 +100,17 @@ class HarnessEntryTest(unittest.TestCase):
         source = [sys.executable, "-IB", root / "plugins/source_pack.py", *read[4:6]]
         resource = "product/WORKFLOW.md"
         self.assertEqual(str(root / resource), self.invoke([*source, "resource", resource])["path"])
+        # Running from a real subdirectory of the bound project without CLAUDE_PROJECT_DIR succeeds.
+        subdir = self.project / "docs" / "standards" / "prototype"
+        subdir.mkdir(parents=True)
+        sub_plan = self.invoke([*read[:-1], "permissions"], cwd=subdir)
+        self.assertEqual(str(self.project), sub_plan["project"])
+        outside = self.project.parent / "sibling-project"
+        outside.mkdir()
+        self.invoke(read, cwd=outside, expected=2)
+        escape = subdir / "escape"
+        escape.symlink_to(outside)
+        self.invoke(read, cwd=escape, expected=2)
         self.invoke(read, cwd=self.project.parent, expected=2)
         self.invoke([*read[:4], *read[6:]], expected=2)
         write = [*read[:3], "write", *read[4:-1], "prepare-permissions"]
@@ -112,6 +124,83 @@ class HarnessEntryTest(unittest.TestCase):
             self.assertFalse((moved / "workflows").exists())
         finally:
             moved.rename(data)
+        previous = root.rename(root.with_name(root.name + "-previous"))
+        try:
+            shutil.copytree(previous, root)
+            # In-place plugin update at the same physical path preserves the SessionStart
+            # locator seamlessly without interrupting open PM sessions.
+            self.env["CLAUDE_CODE_SESSION_ID"] = self.pm.split(":")[1]
+            self.assertEqual([], self.invoke(read)["tasks"])
+            self.assertEqual([], self.invoke([*read[:-1], "--compact", "session-view"])["tasks"])
+            recover = [*write[:-1], "session-recover"]
+            self.assertEqual([], self.invoke(recover, stdin="{}")["recovered"])
+            self.assertEqual([], self.invoke([*recover, "{}"])["recovered"])
+            self.invoke([*recover, '{"id":"forged"}'], expected=2)
+            self.invoke([*recover, "{}", "{}"], expected=2)
+            # Wrong session identity or tampered package still fails closed.
+            self.env["CLAUDE_CODE_SESSION_ID"] = str(uuid4())
+            self.invoke(read, expected=2)
+            self.env["CLAUDE_CODE_SESSION_ID"] = self.pm.split(":")[1]
+            # Missing SessionStart record without a verified native transcript fails closed.
+            record.unlink()
+            self.invoke(read, expected=2)
+            # With a verified native main Claude transcript under an isolated CLAUDE_CONFIG_DIR,
+            # auto-rebind restores the SessionStart locator seamlessly after data cleanup.
+            claude_cfg = self.project.parent / "claude-cfg"
+            cfg_data = claude_cfg / "plugins" / "data" / "xy-workflow-xy-workflow-local"
+            cfg_proj = claude_cfg / "projects" / "proj"
+            cfg_proj.mkdir(parents=True)
+            claude_cfg.chmod(0o700)
+            (claude_cfg / "projects").chmod(0o700)
+            sid = self.pm.split(":")[1]
+            transcript = cfg_proj / f"{sid}.jsonl"
+            transcript.write_text(json.dumps({
+                "type": "user",
+                "sessionId": sid,
+                "isSidechain": False,
+                "cwd": str(self.project),
+                "entrypoint": "cli",
+                "userType": "external",
+                "uuid": str(uuid4()),
+                "message": {"role": "user", "content": "继续任务"},
+            }) + "\n", encoding="utf-8")
+            transcript.chmod(0o600)
+            missing_locator = cfg_data / "sessions" / ("0" * 64 + ".json")
+            self.env["CLAUDE_CONFIG_DIR"] = str(claude_cfg)
+            rebound_read = [*read[:5], str(missing_locator), *read[6:]]
+            self.assertEqual([], self.invoke(rebound_read)["tasks"])
+            self.assertEqual(1, len(list((cfg_data / "sessions").glob("*.json"))))
+            # Read-only sandbox (read-only sessions/ dir -> EACCES/EPERM) still serves verified read commands.
+            for f in (cfg_data / "sessions").glob("*.json"):
+                f.unlink()
+            (cfg_data / "sessions").chmod(0o500)
+            try:
+                self.assertEqual([], self.invoke(rebound_read)["tasks"])
+            finally:
+                (cfg_data / "sessions").chmod(0o700)
+            # Subagent / sidechain transcripts are never allowed to auto-rebind as PM.
+            transcript.write_text(json.dumps({
+                "type": "user",
+                "sessionId": sid,
+                "isSidechain": True,
+                "agentId": "sub-1",
+                "cwd": str(self.project),
+                "uuid": str(uuid4()),
+                "message": {"role": "user", "content": "subagent"},
+            }) + "\n", encoding="utf-8")
+            for f in (cfg_data / "sessions").glob("*.json"):
+                f.unlink()
+            self.invoke(rebound_read, expected=2)
+            self.env.pop("CLAUDE_CONFIG_DIR", None)
+            # Re-seed original record for corruption check below.
+            self.env["CLAUDE_PLUGIN_DATA"] = str(data)
+            self.env["CLAUDE_PROJECT_DIR"] = str(self.project)
+            start()
+            self.env.pop("CLAUDE_PLUGIN_DATA")
+            self.env.pop("CLAUDE_PROJECT_DIR")
+        finally:
+            shutil.rmtree(root)
+            previous.rename(root)
         record.write_text("[]")
         self.invoke(read, expected=2)
 

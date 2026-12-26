@@ -5,17 +5,43 @@ and [native handoff](../../shared/skills/xy-workflow/references/dispatch.md#sess
 Use the verified SessionStart Harness from the original project and query `read --compact session-view`.
 Use `read session-view` for the full view when details are missing. A resumed parent may also receive SessionStart
 for a child copy. Keep the original physical project and its matching record for all Harness
-commands. Never adopt a copy's record or use a compact view as approval or evidence.
+commands. After reinstall, resume the original PM with SessionStart enabled. Use the fresh
+command for all actions. A stale locator can only read session-view after the fresh record exists.
+Never adopt a copy's record or use a compact view as approval or evidence.
 Check current native user intent before commissioning or appending scope. Discussion never
 starts a Writer. Reuse an unambiguous matching commission as project inception confirmation (`立项确认`). Preserve user choices,
 approved pages, source checks, actual host capacity and independent read-only review.
 
-For new instances include `task_name` in observed native fields when supported. Use `spawn_agent`
+For independent PM status reads already determined in this session (for example,
+the final report checks for two known tasks), prefer one `functions.exec` when available.
+Reuse the fixed entry and session argument. Await a separate `tools.exec_command`
+for each read in order, keeping each complete result. Stop before the next read
+on denial, error, pending execution, incomplete output or unexpected state.
+Never join shell commands. Keep decisions that depend on a prior result, writes,
+approvals, dispatch, evidence collection and QA checks outside this grouped read.
+If output may exceed the tool budget, use separate calls.
+
+For new instances include `task_name` in observed native fields when supported. Multi-agent
+dispatch requires Codex `multi_agent_v2` (`collaboration.spawn_agent` with `fork_turns` and
+`task_name`); if Codex defaults to legacy `multi_agent_v1`, enable `multi_agent_v2` via
+`--enable multi_agent_v2` or `[features] multi_agent_v2 = true` in `~/.codex/config.toml`. Use `spawn_agent`
 with `fork_turns: "none"`, the exact returned task name if provided (otherwise a fresh name) and the exact returned prompt as
-`message`. Use the native `/root/TASK_NAME` as `agent` and child thread UUID as `thread`. Bind a direct child of the current thread in the assigned isolated
+`message`. Bind by task id when the managed task name is available. The native started event supplies the child thread UUID. Explicit `agent` and `thread` must match native activity. Bind a direct child of the current thread in the assigned
 workspace. Keep the original native exec_command call and completed output for each check.
 
-Keep the PM identity and Harness operations anchored to the original project. Require the host to start the direct child with its native
+Keep the PM identity and Harness operations anchored to the original project. Ordinary launches
+default to the physical project root. Compare every native child turn with the returned
+`required_context`. Require the bound cwd. Inherit host approval, network and filesystem settings.
+Dispatch independent reviewers and consultants directly in the current project
+with the same native mechanism as Writers. Read-only describes their duties.
+Do not switch the parent policy, start another CLI or change project trust for QA.
+Keep the common project root even when only its subdirectories are Git repositories.
+Verify the original evidence and unchanged delivery before accepting a review.
+The bound Writer [edits directly](../../shared/skills/xy-workflow/references/dispatch.md#shared-writer-changes).
+SessionStart and silent Stop cannot intercept arbitrary PM shell, patch or browser calls.
+Keep the PM on coordination and authorized document or template work. Never run a missing test or review on behalf of a child.
+
+For an isolated binding require the host to start the direct child with its native
 cwd set to the exact isolated `workspace` from `session-start`. Block dispatch if the host cannot
 confine the child there. Never fall back to the original checkout or substitute a tool cwd.
 
@@ -26,35 +52,66 @@ Confirm `isolated_workspace: true` only for host-enforced confinement. Report ob
 returned by Harness and append the approved scope. Require new Skill reads and runtime
 evidence for explicit settings even on Writer reuse.
 
+### Shared native turns
+
+For concurrent shared Writers wait for their separate READY receipts and bind
+each once. Leave them idle until the original PM calls `read session-parallel dispatch A B`
+using the actual IDs. Use its single parent turn, with all follow-ups
+before any wait. Never also send the individual bind prompts. A probe belongs
+only to isolated resume. Verify overlapping work from the child timelines.
+For CLI-only launch, bind, patch and integration start/bind use
+`--compact --launch-transport cli` to avoid carrying duplicate transport data.
+
+When the creation tool exposes `task_name`, `session-start` provides the original
+PM with a native launch turn. Use its `app_server_turn` on the current connection
+or pass its exact `cli_arguments` and `cli_prompt` to a serial resume of that PM.
+Use the next returned turn after binding. The Writer edits and verifies in that assignment.
+For a shared binding with `instructions.activation_file`, the child's first tool call
+must read that exact private file in full, followed by the assigned Skills in order.
+Use the actual host session identity and the bound project. Keep the original
+child path and thread UUID. Run the approved checks separately and retain their results.
+Use a literal command and display the complete result. For a yielded script
+wait on that cell in the same turn. For a running process display each complete
+`write_stdin` result with the original session ID. Avoid stored helper functions,
+dynamic evaluation and output projections. A progress summary cannot prove process exit.
+An explicit `session-recover` checks bound jobs even without exclusive locks.
+Inspect each retained reason before retrying. A verified stop never supplies QA evidence.
+For an interrupted QA launch, check the original child before following any
+`next_actions` suggestion. An unbound, tool-free stopped child can be abandoned
+with its verified identity. A bound reviewer needs a fresh review. An explicit
+host exit can settle a tracked process even if a poll only displayed progress.
+A nonzero exit still fails the check. A visible, complete single-file Skill
+read cannot substitute for a command receipt.
+
 ### Concurrent Writers on one Codex PM
 
-Use a persistent Codex app-server connection when the host inherits cwd and can keep
+For the isolated resume protocol use a persistent Codex app-server connection when the host inherits cwd and can keep
 the native children resident. Keep the same parent thread and role configuration.
 Never send direct turn input to a v2 child or open concurrent CLI resumes of one PM.
 
 1. For each approved independent Writer request `codex_resume: true` without a native
    cwd field, with native task names and real free capacity. Use the returned
    `app_server_turn` as the parent `turn/start` parameters for that launch only.
-   Preserve its cwd, sole runtime workspace root, sandbox and exclusions. Keep the
+   Preserve its cwd, role and inherited permissions. Keep the
    PM limited to dispatch. Bind the matching direct child after its no-tool READY.
-2. Accept new user requests in the original project on a read-only PM turn. Keep
+2. Accept new user requests in the original project on a PM turn. Keep
    the first Writer bound while proposing and authorizing the new scope. Prepare
    and bind the next independent Writer separately. Never recreate the connection.
-3. From the original project, use the verified Harness `read session-parallel probe A B`
-   with the actual distinct task IDs. Submit the returned JSON to parent `turn/start`.
-   The PM sends one no-tool check per target. Wait for every exact `BOUND MARKER`.
-4. Run `read session-parallel dispatch A B` with the same IDs. Submit its result
+3. After verified READY and binding, run `read session-parallel dispatch A B` from
+   the original project with the actual distinct IDs. The older isolated
+   `read session-parallel probe A B` is optional. If used, verify each tool-free
+   `BOUND MARKER` before dispatch. Submit the dispatch result
    immediately as a single parent `turn/start`. The PM must forward each exact
-   follow-up before waiting for any result. Keep this parent read-only. Do not
+   follow-up before waiting for any result. Do not
    cache or replay turns. Recheck live status if interrupted.
-5. Record each child's own commands and outputs, deliver independently and use a
+4. Record each child's own commands and outputs, deliver independently and use a
    fresh read-only Reviewer per task. Verify actual work overlap in the child
    timelines before reporting concurrency. Idle residency alone is insufficient.
 
-For incremental work, apply steps 1–4 to A alone (probe A, then dispatch A).
+For incremental work, apply steps 1–3 to A alone.
 Single-target dispatch tells the parent to return immediately after sending.
-When the user adds B, process the new instruction on the original read-only PM.
-Authorize B separately, then apply steps 1–4 only to B. Keep A running. Do not
+When the user adds B, process the new instruction on the original PM.
+Authorize B separately, then apply steps 1–3 only to B. Keep A running. Do not
 resend A or wait for its completion before dispatching B. Use each matching native
 completion once. Wait only for outstanding targets and verify each receipt independently. A parent turn ending does not prove child completion.
 
@@ -81,7 +138,7 @@ turn IDs from dispatch, consumes each successful completion once, including thos
 before parent return, and waits for outstanding targets only. Apply the same
 rule to QA follow-ups. A missing, failed, stale or ambiguous event blocks that
 target until reconciled. Never resend a successful dispatch to get an event.
-Keep all READY, BOUND, command and final receipt checks. Without this event
+Verify READY, any BOUND, commands and final receipts. Without this event
 consumer use the ordinary model wait path. Keep task intake available.
 
 With `--compact --native-events` submit the returned `app_server_turn` unchanged.
@@ -121,8 +178,7 @@ Without a packet, provide the full original handoff.
 
 After disconnection, never resume an evicted child from the PM checkout.
 For a bound idle child awaiting stop, run `read session-parallel stop A` for one
-task at a time. Resume the original parent with that turn's cwd, sole runtime
-root and sandbox. Forward the returned turn unchanged. Require the exact
+task at a time. Resume the original parent with that turn's cwd and inherited permissions. Forward the returned turn unchanged. Require the exact
 STOPPED marker and `write session-stop` before releasing the protection.
 Send the stop command first. Keep the client connected until the child's own turn
 finishes even if its parent returns early. Reconcile before retrying. A cancelled
@@ -136,10 +192,9 @@ in-flight cancellation and protected stopping in force.
 When the CLI inherits cwd and supports native `task_name`, request `codex_resume: true`
 without a cwd field. Use the same PM UUID. Pass the returned `cli_arguments` as an argv
 array to `codex exec` on every launch and follow-up, preserving role configuration.
-Enable subagents on the initial PM session. The sandbox and `--cd` precede `resume`.
-Writers receive only the private copy as a writable root, excluding both temporary roots.
-QA runs read-only. Never grant additional write roots. Run Harness operations from the original
-PM project. Serialize resumes of a single PM. Stop if the host cannot enforce these limits.
+Enable subagents on the initial PM session. Pass `--cd` before `resume`.
+Keep QA independent and the reviewed files unchanged. Run Harness operations from
+the original PM project. Serialize resumes of a single PM.
 
 After binding, instruct that child to read `instructions.activation_file` first with
 `cat -- ABSOLUTE_PATH`, then each selected Skill separately. For a literal functions.exec
@@ -161,13 +216,15 @@ the new readiness prompt to the same eligible Writer using `followup_task`. Keep
 role and Skills. Never reuse a Reviewer. Coordinate unrelated work while waiting. Require the exact
 `READY MARKER` before `session-bind`. Follow [session closeout](../../shared/skills/xy-workflow/references/closeout.md#session-closeout)
 for actual evidence, PM-only document synchronization and completion. Never treat Stop,
-a stale process ID or an old receipt as authority to release protected files.
+a stale process ID or an old receipt as authority to release exclusive non-file resources.
 
 ### Scope and closeout
 
 Internal orchestration records are not user-facing output.
 Never paste raw workflow YAML or DAG JSON into user messages.
 Use ordinary language to describe the decision, affected scope, risks and remaining checks.
+Route professional assessments by domain through [read-only consultation](../../shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation).
+Use `xy-uiux` with `xy-ui-design` for visual assessment and `xy-qa` for independent quality review.
 Ordinary discussion stays in the conversation. An explicit request to clarify requirements, stress-test or assess a proposal uses `$xy-workflow:xy-task-assessment` and does not authorize implementation.
 For every delegated implementation, use `$xy-workflow:xy-task-assessment` before classification. Standalone read-only audits end with their scoped conclusions. Reuse explicit approval for unchanged
 scope and obtain only unresolved material decisions, including solution choices and applicable
@@ -218,7 +275,7 @@ model/effort and native override layers; preserve them through supported invocat
 than introducing review-specific defaults or silently using another CLI profile.
 
 For a CLI whose current help confirms the options, read-only invocation has the form
-`codex --sandbox read-only --ask-for-approval never review <scope-options>`.
+`codex review <scope-options>`.
 This invocation must remain inside existing host/project permissions and trust; do not widen them
 to make review launch. `--uncommitted` covers staged, unstaged and untracked changes; `--commit`
 covers that commit's introduced change; `--base` compares against the selected base branch's

@@ -28,6 +28,37 @@ class SessionRolesTest(unittest.TestCase):
         path.write_text(json.dumps(dict(empty_document(host), **options)))
         return path
 
+    def test_shared_skill_host_context_is_one_pinned_file(self):
+        from lib.harness.dispatch.session_native import _shared_read
+        package = self.root.parent / "package"
+        context = package / "plugins/plugin-context.md"
+        context.parent.mkdir(parents=True)
+        context.write_text("bound resource")
+        sibling = context.with_name("unrelated.md")
+        sibling.write_bytes(context.read_bytes())
+        binding = dict(workspace=str(self.root), shared_inputs=[],
+                       profile=dict(resources={"plugins/plugin-context.md": sha256(context.read_bytes()).hexdigest()}))
+        with patch.object(roles, "PACKAGE", package), patch.object(roles, "supplemental_material", return_value=None):
+            self.assertTrue(_shared_read(binding, str(context), ()))
+            self.assertFalse(_shared_read(binding, str(sibling), ()))
+            context.write_text("changed")
+            self.assertFalse(_shared_read(binding, str(context), ()))
+            context.unlink()
+            context.symlink_to(sibling)
+            self.assertFalse(_shared_read(binding, str(context), ()))
+
+    def test_review_surfaces_require_independent_skill_reads_on_both_hosts(self):
+        task = dict(role="xy-web", audit_surfaces=["code", "ui", "accessibility"],
+                    qa_supplemental_skills=["xy-ui-design"], qa_skill_triggers=["web"])
+        for host in ("codex", "claude"):
+            review = roles.resolve(self.root, host + ":pm", task, "reviewer")
+            self.assertEqual(dict(default=["xy-qa-review"], required=["xy-code-standards", "xy-ui-design"],
+                                  conditional=["xy-web-guidance"], supplemental=[]), review["skill_groups"])
+            design = roles.resolve(self.root, host + ":pm", dict(task, audit_surfaces=["design-standards"]),
+                                   "reviewer")
+            self.assertEqual(["xy-ui-design"], design["skill_groups"]["required"])
+        self.assertNotIn("qa_required_skills", task)
+
     def test_seven_roles_use_exact_skill_sets_and_complete_instructions(self):
         for host in ("codex", "claude"):
             for role in ROLE_SKILLS:
@@ -54,11 +85,11 @@ class SessionRolesTest(unittest.TestCase):
 
     def test_codex_ordinary_navigation_uses_current_source_and_fails_closed(self):
         from lib.runtime.safe_text import read_file
-        normal = roles._codex_reference_ranges(None, True)
+        normal = roles._reference_ranges("codex", None, True)
         for name in ("rules.md", "verification-scope.md", "pm-integration.md", "inputs.md",
                      "implementation-acceptance.md", "closeout.md"):
             self.assertIn(name + " ", normal)
-        self.assertNotIn("inputs.md", roles._codex_reference_ranges(None, False))
+        self.assertNotIn("inputs.md", roles._reference_ranges("codex", None, False))
         path = roles.PACKAGE / "platforms/codex/references/pm-integration.md"
         method = next(row for row in normal.splitlines() if row.startswith("pm-integration.md "))
         first, last = map(int, method.split()[1].split("-"))
@@ -71,9 +102,68 @@ class SessionRolesTest(unittest.TestCase):
         for body, expected in ((fixture, "4-7"), (b"\n" + fixture, "5-8"),
                                (fixture + b"\n## Native review method\n", None), (None, None)):
             with patch.object(roles, "read_file", side_effect=lambda p: body if p == path else read_file(p)):
-                rows = roles._codex_reference_ranges(None, True).splitlines()
+                rows = roles._reference_ranges("codex", None, True).splitlines()
             self.assertEqual([r for r in rows if r.startswith("pm-integration.md ")],
                              [f"pm-integration.md {expected} Native review method"] if expected else [])
+
+    def test_review_reference_coordinates_cover_current_originals_on_both_hosts(self):
+        from lib.documents.validate_project_docs import STANDARD_RULE_RE
+
+        for host in ("codex", "claude"):
+            rows = roles._reference_ranges(host, None, True).splitlines()
+            for (relative, _), row in zip(roles._ordinary_references(host, None, True), rows, strict=True):
+                with self.subTest(host=host, reference=relative.name):
+                    path = roles.PACKAGE / relative
+                    prefix = (str(path) if host == "claude" else relative.name) + " "
+                    self.assertTrue(row.startswith(prefix))
+                    lines = path.read_text().splitlines()
+                    covered = []
+                    for section in row.removeprefix(prefix).split(" | "):
+                        position, title = section.split(" ", 1)
+                        first, last = map(int, position.split("+" if host == "claude" else "-"))
+                        if host == "claude":
+                            last += first - 1
+                        original = lines[first - 1:last]
+                        self.assertEqual(last - first + 1, len(original))
+                        self.assertTrue(title.startswith(original[0].lstrip("# ")), section)
+                        for rule, _ in STANDARD_RULE_RE.findall("\n".join(original)):
+                            if relative.name == "rules.md":
+                                self.assertIn(rule, title)
+                        covered.extend(original)
+                    if relative.name == "pm-integration.md":
+                        self.assertEqual(covered[0].lstrip("# "), "Native review method")
+                        self.assertNotIn("### Verify the installed executable source", covered)
+                    else:
+                        self.assertEqual(covered, lines)
+
+    def test_claude_reference_coordinates_follow_bound_package_or_keep_only_read_path(self):
+        package = self.root / "retained package"
+        path = package / "platforms/claude/references/pm-integration.md"
+        path.parent.mkdir(parents=True)
+        fixture = "### Native review method\r\nbody\r\n#### nested\r\ndetails"
+        for body, expected in ((fixture, " 1+4 Native review method"),
+                               ("other\n" + fixture, " 2+4 Native review method"),
+                               (fixture + "\n" + fixture, ""), (fixture.replace("\r\n", "\r"), ""), ("", "")):
+            path.write_bytes(body.encode())
+            rows = roles._reference_ranges("claude", None, True, package=package).splitlines()
+            self.assertIn(str(path) + expected, rows)
+            self.assertTrue(all(row.startswith(str(package)) for row in rows))
+
+    def test_qa_navigation_ignores_example_headings_and_drops_ambiguous_maps(self):
+        package = self.root / "bound"
+        path = package / "platforms/shared/skills/xy-workflow/references/closeout.md"
+        path.parent.mkdir(parents=True)
+        body = "Context\n## Session closeout\n- Example\n\n  ```md\n  ## Hidden\n  ```\n## More\nBody"
+        for host, label, coordinates in (("codex", path.name, "1-1 Preamble | 2-7 Session closeout | 8-9 More"),
+                                          ("claude", str(path), "1+1 Preamble | 2+6 Session closeout | 8+2 More")):
+            with self.subTest(host=host):
+                path.write_text(body)
+                rows = roles._reference_ranges(host, None, True, package=package).splitlines()
+                self.assertIn(label + " " + coordinates, rows)
+                path.write_text(body + "\n## More")
+                rows = roles._reference_ranges(host, None, True, package=package).splitlines()
+                self.assertEqual([row for row in rows if row.startswith(label)],
+                                 [label] if host == "claude" else [])
 
     def test_activation_projection_keeps_common_policy_and_verified_material(self):
         policy_path = session_skills.policy(False)
@@ -91,7 +181,12 @@ class SessionRolesTest(unittest.TestCase):
                         profile = roles.resolve(self.root, host + ":pm", task, kind, mode)
                         message, (role_text, files) = roles.activation_bundle(profile, "current")
                         self.assertEqual(host == "codex", "Budget both the combined output" in message)
-                        self.assertEqual(host == "codex" and (role == "xy-qa" or "xy-code-standards" in profile["skills"]),
+                        if host == "codex":
+                            shared, _ = roles.activation_bundle(profile, "current", shared_nonce="bound")
+                            self.assertIn("Never put multiple tools.exec_command calls", shared)
+                            self.assertNotIn("Start each reference batch", shared)
+                            self.assertNotIn("Budget both the combined output", shared)
+                        self.assertEqual(role == "xy-qa" or (host == "codex" and "xy-code-standards" in profile["skills"]),
                                          "current package line ranges" in message)
                         self.assertIn("every selected or later supplemental Skill in full in its own tool call", message)
                         self.assertIn("Never batch or truncate Skill reads", message)
@@ -99,8 +194,14 @@ class SessionRolesTest(unittest.TestCase):
                         self.assertIn("Reuse only current, inspected ordinary sections", message)
                         self.assertEqual(role == "xy-qa", "first locate headings" in message)
                         if role == "xy-qa":
+                            from lib.documents.markdown_headings import atx_section_bounds
+                            guide = (roles.PACKAGE / "platforms" / host / "references/pm-integration.md").read_text()
+                            lo, hi = atx_section_bounds(guide, "Native review method")
+                            self.assertEqual(1, message.count(guide[lo:hi]))
                             self.assertIn("Read in full when required or unclear", message)
                             self.assertIn("Always inspect original receipts", message)
+                            self.assertIn("Combine adjacent needed ranges", message)
+                            self.assertEqual(host == "claude", "offset+limit" in message)
                         template = str(roles.PACKAGE / session_skills.builtin_path("{name}", False))
                         self.assertIn(template, message)
                         self.assertIn(str(roles.PACKAGE / "plugins/selected-skills/{name}/SKILL.md"), message)
@@ -214,6 +315,57 @@ class SessionRolesTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             roles.resolve(self.root, "codex:pm", {"role": "xy-web"}, "writer")
 
+    def test_production_ui_requires_design_without_changing_non_ui_defaults(self):
+        for host in ("codex", "claude"):
+            for role in IMPLEMENTER_ROLES:
+                for ui in ("direct", "accepted_prototype", "none"):
+                    profile = roles.resolve(self.root, host + ":pm", dict(role=role, ui=ui), "writer")
+                    self.assertEqual(list(ROLE_SKILLS[role]), profile["skill_groups"]["default"])
+                    self.assertEqual(ui != "none", "xy-ui-design" in profile["skill_groups"]["conditional"])
+
+    def test_named_model_and_effort_overrides_cannot_replace_explicit_choices(self):
+        definition = dict(model="custom", model_reasoning_effort="high")
+        for args in ({}, dict(model="custom"), dict(reasoning_effort="high")):
+            roles._check_overrides(definition, args)
+        for args in (dict(model="other"), dict(reasoning_effort="low")):
+            with self.assertRaisesRegex(TaskGraphError, "role conflicts"):
+                roles._check_overrides(definition, args)
+
+    def test_missing_definition_is_optional_but_ambiguous_roles_are_not(self):
+        directory = Path(os.environ["CODEX_HOME"])
+        args = (self.root, "xy-web", directory, "unused")
+        self.assertIsNone(roles._codex_definition(*args, optional=True))
+        with self.assertRaisesRegex(TaskGraphError, "missing named"):
+            roles._codex_definition(*args)
+        directory.mkdir()
+        (directory / "config.toml").write_text("[agents.xy-web]")
+        with self.assertRaisesRegex(TaskGraphError, "conflicting"):
+            roles._codex_definition(*args, optional=True)
+
+    def test_invalid_optional_preferences_do_not_replace_role_or_rewrite_settings(self):
+        for host in ("codex", "claude"):
+            path = self.preferences(host)
+            path.write_text("broken")
+            profile = roles.resolve(self.root, host + ":pm", {}, "reviewer", automatic=True)
+            self.assertEqual("xy-qa", profile["role"])
+            self.assertEqual(["effort", "model"], profile["host_defaults"])
+            roles.verify_profile(self.root, host + ":pm", {}, dict(profile=profile, kind="reviewer"))
+            self.assertEqual("broken", path.read_text())
+            with self.assertRaises(TaskGraphError):
+                roles.resolve(self.root, host + ":pm", {}, "reviewer")
+
+    def test_oversized_json_integer_keeps_optional_host_defaults_and_strict_failure(self):
+        for host in ("codex", "claude"):
+            path = self.preferences(host)
+            original = '{"schema_version":' + '1' * 5000 + '}'
+            path.write_text(original)
+            args = (self.root, host + ":pm", {}, "reviewer")
+            profile = roles.resolve(*args, automatic=True)
+            self.assertEqual(["effort", "model"], profile["host_defaults"])
+            with self.assertRaises(TaskGraphError):
+                roles.resolve(*args)
+            self.assertEqual(original, path.read_text())
+
     def test_claude_qualified_preference_and_client_capability(self):
         self.preferences("claude", agents={"xy-workflow:xy-qa": dict(model="sonnet", effort="high")})
         profile = roles.resolve(self.root, "claude:pm", {}, "reviewer")
@@ -223,6 +375,9 @@ class SessionRolesTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             roles.check_options(profile, fields, dict(isolated_workspace=True, claude_version="2.1.291"))
         roles.check_options(profile, fields, dict(isolated_workspace=True, claude_version="2.1.292"))
+        roles.adapt_preferences(profile, fields, dict(claude_version="2.1.291"))
+        self.assertEqual(dict(subagent_type="xy-workflow:xy-qa", model="sonnet"), profile["native_arguments"])
+        roles.verify_profile(self.root, "claude:pm", {}, dict(profile=profile, kind="reviewer"))
 
     def test_injection_preserves_host_specific_creation_requirements(self):
         for host, required in (("codex", "fork_turns"), ("claude", "subagent_type")):
@@ -249,7 +404,7 @@ class SessionRolesTest(unittest.TestCase):
         self.assertIn(session_skills.policy(False), roles.activation(writer, "first"))
         self.assertNotIn("SKILL_EVIDENCE", roles.activation(writer, "first"))
         reviewer = roles.resolve(self.root, "claude:pm", task, "reviewer")
-        self.assertEqual(["xy-qa-review", "xy-code-standards", "xy-web-guidance"], reviewer["skills"])
+        self.assertEqual(["xy-qa-review", "xy-code-standards", "xy-ui-design", "xy-web-guidance"], reviewer["skills"])
         activation = roles.activation(reviewer, "second")
         self.assertIn("SKILL_EVIDENCE {json}\nPASS second", activation)
         self.assertIn("accessibility", activation)
@@ -257,6 +412,55 @@ class SessionRolesTest(unittest.TestCase):
             with self.assertRaises(session_skills.MissingSkill) as error:
                 roles.resolve(self.root, "codex:pm", dict(task, **invalid), "writer")
             self.assertEqual("absent", error.exception.skill_name)
+
+    def test_single_and_joint_v2_reviewers_receive_results_contract(self):
+        plain = dict(id="A", role="xy-backend", audit_surfaces=["standards-conformance"],
+                     acceptance="检查结果", paths=["board"], commands=["cat board"])
+        single = dict(plain, id="B", acceptance_version=2, acceptance_items=["检查结果"])
+        joint = dict(plain, members=[dict(scope=plain), dict(scope=single)])
+        for pm in ("claude:pm", "codex:pm"):
+            def activation(task, role="reviewer"):
+                return roles.activation(roles.resolve(self.root, pm, task, role), "second")
+
+            self.assertNotIn("acceptance_results", activation(plain))
+            self.assertIn("only four string arrays", activation(plain))
+            self.assertIn("For explicit acceptance_items", activation(dict(plain, acceptance_items=["检查结果"])))
+            self.assertNotIn("acceptance_results", activation(single, "writer"))
+            for task in (single, joint):
+                prompt = activation(task)
+                self.assertIn("only acceptance_results and four string arrays", prompt)
+                for text in ("including a single item", "members in a joint review", "acceptance_results",
+                             "run_index", "uncovered_reason", "SKILL_EVIDENCE {json}\nPASS second"):
+                    self.assertIn(text, prompt)
+
+    def test_claude_shared_single_and_joint_qa_resolve_references_without_shell(self):
+        def scope(name):
+            return dict(id=name, role="xy-backend", paths=[name], commands=["/bin/cat -- " + name],
+                        audit_surfaces=["standards-conformance"], acceptance_version=2,
+                        acceptance_items=["verify " + name])
+
+        single = scope("W")
+        joint = dict(single, members=[dict(scope=single), dict(scope=scope("S"))],
+                     commands=single["commands"] + scope("S")["commands"])
+        paths = ["platforms/claude/references/pm-integration.md"]
+        for skill, name in (("xy-code-standards", "rules"), ("xy-build-verify", "verification-scope"),
+                            ("xy-qa-review", "inputs"), ("xy-qa-review", "implementation-acceptance"),
+                            ("xy-workflow", "closeout")):
+            paths.append(f"platforms/shared/skills/{skill}/references/{name}.md")
+        packaged = {path.removeprefix("platforms/shared/") for path in paths}
+        self.assertEqual(packaged, {str(path) for path, _ in roles._ordinary_references("claude", "claude", True)})
+
+        pm = "claude:pm"
+        for task in (single, joint):
+            with self.subTest(commands=task["commands"]):
+                profile = roles.resolve(self.root, pm, task, "reviewer")
+                prompt, _ = roles.activation_bundle(profile, "qa", shared_nonce="bound", host_permissions=True)
+                self.assertIn("Use Read directly", prompt)
+                self.assertIn("Keep independent review read-only", prompt)
+                self.assertIn("acceptance_results", prompt)
+                for path in paths:
+                    reference = str(roles.PACKAGE / path)
+                    self.assertTrue(any(line.startswith(reference + " ") for line in prompt.splitlines()))
 
     def test_external_source_requires_exact_file_and_name(self):
         path = self.root / "skill root" / "xy-mobile-ui" / "SKILL.md"
@@ -296,6 +500,19 @@ class SessionRolesTest(unittest.TestCase):
             spec["sha256"] = sha256(path.read_bytes()).hexdigest()
             with self.assertRaises(session_skills.MissingSkill):
                 roles.resolve(self.root, "codex:pm", task, "writer")
+
+    def test_visual_assessment_binds_design_on_both_hosts(self):
+        task = dict(goal="现在的客户端的 UI风格和设计还是不够细腻, 尤其是细节, 需要进一步优化, 需要你评估提出优化方案",
+                    solution_consultation=True, surface_kind="design_ui", inputs=["src"], paths=[],
+                    skill_triggers=["design"])
+        self.assertEqual("xy-uiux", roles.writer_role(self.root, task))
+        for host, selector in (("claude", "subagent_type"), ("codex", "agent_type")):
+            with self.subTest(host=host):
+                profile = roles.resolve(self.root, host + ":pm", task, "consultant")
+                self.assertEqual("xy-uiux" if host == "codex" else "xy-workflow:xy-uiux",
+                                 profile["native_arguments"][selector])
+                self.assertEqual(["xy-ui-design", "xy-impeccable"], profile["skills"])
+                self.assertIn("observed rendering", roles.activation(profile, "assessment"))
 
     def test_read_only_consultation_is_not_a_writer_or_reviewer(self):
         base = dict(solution_consultation=True, paths=[], inputs=["src"], commands=[])

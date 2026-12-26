@@ -30,13 +30,15 @@ class CapacityDefaultsTest(unittest.TestCase):
                 lines = adapter.read_text(encoding="utf-8").splitlines()
                 policy = "\n".join(section_lines(lines, "orchestration"))
                 self.assertNotRegex(policy, r"(?m)^\s*(max_concurrent_subagents|max_parallel_writers):")
-                for key in ("max_writers_per_path", "max_depth"):
-                    self.assertRegex(policy, rf"(?m)^  {key}:\s*1\s*(?:#.*)?$")
+                self.assertNotIn("max_writers_per_path", policy)
+                self.assertRegex(policy, r"(?m)^  max_depth:\s*1\s*(?:#.*)?$")
                 self.assertEqual("confirm", settings(lines)["merge"])
 
     def test_optional_limits_are_independent_and_validated(self) -> None:
         original = self.adapter.read_text(encoding="utf-8")
         for limits, rejection in (
+            ("  max_writers_per_path: 1", None),
+            ("  max_writers_per_path: 2", None),
             ("  max_concurrent_subagents: 3", None),
             ("  max_parallel_writers: 2", None),
             ("  max_concurrent_subagents: 3\n  max_parallel_writers: 2", None),

@@ -6,7 +6,10 @@
   let connected = false, space = false, pan = null, panMoved = false;
   const send = (type, body = {}) => { if (connected) parent.postMessage({ type: `xy-file:${type}`, page: context.name, nonce: context.nonce, ...body }, "*"); };
   function start() {
-    const root = document.querySelector("[data-prototype-page-content]"); if (!root) return;
+    const marked = document.querySelectorAll("[data-prototype-page-content]");
+    const roots = marked.length ? marked : document.querySelectorAll("main");
+    if (roots.length !== 1) return;
+    const root = roots[0];
     // 保留stage/frame本身的布局约束，仅隐藏外围说明与导航；不把祖先变为contents。
     const frame = document.querySelector(".prototype-frame") || root;
     const stage = frame.parentElement?.closest(".prototype-stage");
@@ -25,7 +28,10 @@
     const measure = () => { if (document.body.dataset.prototypeDisplay !== "fixed") return;
       const r = frame.getBoundingClientRect(); send("size", { display: "fixed", width: r.width, height: r.height }); };
     window.addEventListener("message", (event) => { const data = event.data;
-      if (event.source !== parent || event.origin !== "null" || data?.type !== "xy-file:connect" || data.page !== context.name || data.nonce !== context.nonce) return;
+      if (event.source !== parent || event.origin !== "null" || data?.page !== context.name || data.nonce !== context.nonce) return;
+      if (connected && data.type === "xy-file:fragment" && typeof data.hash === "string"
+          && (data.hash === "" || data.hash.startsWith("#"))) location.hash = data.hash;
+      if (data.type !== "xy-file:connect") return;
       if (connected) return;
       connected = true;
       // 只有本轮只读握手通过后，才启用与 HTTP 评审共用的根及舞台背景规则。
@@ -36,6 +42,17 @@
       document.head.append(stylesheet);
       send("ready", { colorScheme: getComputedStyle(document.documentElement).colorScheme }); measure(); send("contract", window.PrototypeCanvasPresentation.readNotes()); });
     new ResizeObserver(measure).observe(frame);
+    // The file frame disallows real submissions. Preserve the local submit
+    // handlers (including Enter on a form's default button) without sending data.
+    window.addEventListener("click", (event) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      const button = event.target.closest?.("button, input");
+      const form = button?.form;
+      if (!form || !["submit", "image"].includes(button.type) || button.disabled) return;
+      event.preventDefault();
+      if (!form.noValidate && !button.formNoValidate && !form.reportValidity()) return;
+      form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button }));
+    });
     document.addEventListener("click", (event) => { if (panMoved) { event.preventDefault(); event.stopImmediatePropagation(); return; } const link = event.target.closest?.("a[href]"); if (!link || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const href = link.getAttribute("href"); if (!href || href.startsWith("#")) return; event.preventDefault(); send("navigate", { target: href }); }, true);
     document.addEventListener("keydown", (event) => { if (event.code === "Space" && !event.target.closest("input,textarea,select,button,a,[contenteditable]")) { space = true; event.preventDefault(); } });

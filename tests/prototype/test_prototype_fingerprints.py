@@ -157,7 +157,8 @@ class PrototypeFingerprintTest(unittest.TestCase):
                 self.assertIn("external dependency", stderr)
 
     def test_unicode_namespace_export_rejects_external_and_missing_modules(self) -> None:
-        for reference in ["https://cdn.example.test/module.js", "missing.js"]:
+        for reference in ("https://cdn.example.test/module.js", "missing.js",
+                          r"\x68ttps://cdn.example.test/module.js", r"\u006dissing.js"):
             with self.subTest(reference=reference):
                 (self.prototype / "prototype.js").write_text(
                     f'export * as 名称 from "{reference}";', encoding="utf-8")
@@ -208,16 +209,6 @@ class PrototypeFingerprintTest(unittest.TestCase):
                 before = self.fingerprints()
                 feature.write_text(feature.read_text(encoding="utf-8") + "\n// change", encoding="utf-8")
                 self.assertNotEqual(before, self.fingerprints())
-
-    def test_escaped_export_module_specifiers_are_checked_as_decoded_paths(self) -> None:
-        for reference in [r"\x68ttps://cdn.example.test/module.js", r"\u006dissing.js"]:
-            with self.subTest(reference=reference):
-                (self.prototype / "prototype.js").write_text(
-                    f'export * as 名称 from "{reference}";', encoding="utf-8")
-                code, stdout, stderr = self.run_cli("--json")
-                self.assertEqual(1, code)
-                self.assertEqual("", stdout)
-                self.assertIn("[ERROR]", stderr)
 
     def test_unsupported_export_names_fail_closed(self) -> None:
         for header in ["export * as call() from", "export * as (名称) from", r"export * as \uZZZZ from"]:
@@ -337,6 +328,13 @@ class PrototypeFingerprintTest(unittest.TestCase):
             'const value = 1; export { value as import };', encoding="utf-8")
         self.fingerprints()
 
+    def assert_only_reports_changed(self, before):
+        after = self.fingerprints()
+        settings = (PROTOTYPE_RELATIVE / "settings.html").as_posix()
+        reports = (PROTOTYPE_RELATIVE / "reports.html").as_posix()
+        self.assertEqual(before[settings], after[settings])
+        self.assertNotEqual(before[reports], after[reports])
+
     def test_navigation_index_and_unreferenced_shared_js_do_not_pollute_page_hash(self) -> None:
         self.add_page()
         self.rewrite("settings.html", "</main>", '<a href="reports.html">Reports</a></main>')
@@ -345,11 +343,7 @@ class PrototypeFingerprintTest(unittest.TestCase):
         self.rewrite("reports.html", "<h1>Settings</h1>", "<h1>Reports</h1>")
         self.rewrite("index.html", "<h1>Prototype</h1>", "<h1>Updated index</h1>")
         (self.prototype / "prototype.js").write_text("const ready = true;", encoding="utf-8")
-        after = self.fingerprints()
-        settings = (PROTOTYPE_RELATIVE / "settings.html").as_posix()
-        reports = (PROTOTYPE_RELATIVE / "reports.html").as_posix()
-        self.assertEqual(before[settings], after[settings])
-        self.assertNotEqual(before[reports], after[reports])
+        self.assert_only_reports_changed(before)
 
     def test_shared_resource_invalidates_each_consumer(self) -> None:
         self.add_page()
@@ -399,11 +393,7 @@ class PrototypeFingerprintTest(unittest.TestCase):
         self.rewrite('index.html', 'src="settings.html"', 'src="reports.html"')
         self.assertEqual(before, self.fingerprints())
         self.rewrite('reports.html', '<h1>Settings</h1>', '<h1>Reports</h1>')
-        after = self.fingerprints()
-        settings = (PROTOTYPE_RELATIVE / 'settings.html').as_posix()
-        reports = (PROTOTYPE_RELATIVE / 'reports.html').as_posix()
-        self.assertEqual(before[settings], after[settings])
-        self.assertNotEqual(before[reports], after[reports])
+        self.assert_only_reports_changed(before)
         self.rewrite('reports.html', '</head>', '<script src="https://example.test/unsafe.js"></script></head>')
         code, stdout, stderr = self.run_cli('--json', '--page', 'settings.html')
         self.assertEqual(1, code)

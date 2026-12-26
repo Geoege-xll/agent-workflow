@@ -43,6 +43,34 @@ class NativePreferencesTest(unittest.TestCase):
                                    "revision": context["revision"], "dispatch_preferences": {"edits": edits or {}, "reset": reset}})
         return service.apply(preview["preview_id"])
 
+    def test_saved_roles_map_to_native_launch_without_claiming_adoption(self):
+        from lib.harness.dispatch import session_roles
+
+        for host, variable, option in (("codex", "CODEX_HOME", "reasoning_effort"),
+                                       ("claude", "CLAUDE_CONFIG_DIR", "effort")):
+            prefix = "xy-workflow:" if host == "claude" else ""
+            model = "opus" if host == "claude" else "vendor/custom+v2@stable[1]"
+            names = [prefix + role for role in BUILTINS]
+            user = {name: {"model": model, "effort": "medium"} for name in names}
+            self.save({"*": {"effort": "low"}, **user}, host=host)
+            saved = self.save({"*": {"effort": "high"}, names[0]: {"model": "inherit"}},
+                              host=host, project=True)
+            self.assertFalse(saved["effect"]["runtime_verified"])
+            rows = {row["target"]: row for row in saved["context"]["dispatch_preferences"]["targets"]}
+            with patch.dict(os.environ, {variable: str(contract.host_root(host, self.home))}):
+                for role, name in zip(BUILTINS, names, strict=True):
+                    task = dict(role=role)
+                    if role == "xy-uiux":
+                        task["ui"] = "prototype_only"
+                    kind = "reviewer" if role == "xy-qa" else "writer"
+                    profile = session_roles.resolve(self.project, host + ":pm", task, kind)
+                    self.assertEqual(name, profile["selector"])
+                    self.assertEqual(rows[name]["sources"], profile["sources"])
+                    self.assertEqual("high", profile["native_arguments"][option])
+                    self.assertEqual(None if name == names[0] else model,
+                                     profile["native_arguments"].get("model"))
+                    self.assertFalse(rows[name]["runtime_verified"])
+
     def test_builtin_project_feedback_is_observational_and_isolated(self):
         self.save({"xy-apple": {"model": "gpt-6", "effort": "high"}}, project=True)
         def view():
@@ -196,8 +224,9 @@ class NativePreferencesTest(unittest.TestCase):
     def test_claude_form_displays_unverified_feedback_for_qualified_role(self):
         from native_config import claude_forms
         target = "xy-workflow:xy-qa"
+        self.save({"*": {"effort": "medium"}}, host="claude")
         path = contract.feedback_path("claude", target, self.project, self.home)
-        path.parent.mkdir(parents=True, mode=0o700)
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         record = dict(mode="named", role_verified=True, model="opus", effort=None,
                       requested_model="opus", requested_effort="high", skills=["xy-qa-review"],
                       skills_read=[], status="unverified", reason="awaiting_result", timestamp=1760000000)
@@ -205,6 +234,7 @@ class NativePreferencesTest(unittest.TestCase):
         ctx = self.service.context("claude", "project", self.project)
         row = next(r for r in ctx["dispatch_preferences"]["targets"] if r["target"] == target)
         def ask(message, properties, required):
+            self.assertIn("预计调用值：medium，来源：user_default", properties["effort"]["description"])
             yield message
         prompt = next(claude_forms._model_edits(ask, ctx, True, row, []))
         self.assertIn("原生命名 · 未验证", prompt)

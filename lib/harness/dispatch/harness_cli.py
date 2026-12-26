@@ -7,13 +7,101 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import stat
 import sys
 from uuid import RFC_4122, UUID
 
 
 READ = frozenset({"permissions", "source"})
 WRITE = frozenset({"prepare-permissions"})
+SESSION_READ = frozenset({"session-view", "session-parallel", "session-pm-check"})
+
+
+def _registered_project(data, contexts):
+    """A SessionStart locator is a veto only, never proof of an execution grant."""
+    directory = data / "sessions"
+    if not os.path.lexists(directory):
+        return False
+    if not data.is_absolute() or directory.resolve(strict=True) != directory:
+        raise ValueError("unsafe SessionStart directory")
+    info = directory.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("unsafe SessionStart directory")
+    nodes = {(info.st_dev, info.st_ino)
+             for path in contexts for info in (entry.stat() for entry in (path, *path.parents))}
+    for file in directory.iterdir():
+        if file.suffix != ".json":
+            continue
+        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536
+                    or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ValueError("unsafe SessionStart record")
+            body = stream.read(65537)
+        if file.name != sha256(body).hexdigest() + ".json":
+            raise ValueError("changed SessionStart record")
+        try:
+            version, host, pm, _, identities = json.loads(body)
+            _, (project, device, inode), storage = identities
+            if (version != 1 or host not in {"codex", "claude"} or not pm.startswith(host + ":")
+                    or not Path(project).is_absolute() or storage[0] != str(data)):
+                raise ValueError("invalid SessionStart binding")
+        except (IndexError, TypeError, AttributeError) as exc:
+            raise ValueError("invalid SessionStart record") from exc
+        if any(path.is_relative_to(project) for path in contexts) or (device, inode) in nodes:
+            return True
+    return False
+
+
+def managed_invocation(project=None):
+    """Do not grant operator privileges for an omitted or malformed session locator."""
+    if any(name in os.environ for name in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID",
+                                           "CLAUDE_PROJECT_DIR", "CLAUDECODE")):
+        return True
+    contexts = {Path.cwd()}
+    if project is not None:
+        contexts.add(Path(project).resolve(strict=True))
+    return any(_registered_project(Path(os.environ[name]), contexts)
+               for name in ("PLUGIN_DATA", "CLAUDE_PLUGIN_DATA") if os.environ.get(name))
+
+
+def pm_source_command(project, args):
+    """Only inspection and package templates via the PM's SessionStart locator.
+
+    Bootstrap calls this from the verified source bytes before runtime selection.
+    Keep this predicate independent of local imports. The invoked command still
+    verifies the package, full arguments, project and actual host permissions.
+    """
+    if not args:
+        return False
+    if args[0] in {"resource", "dispatch-preferences", "document-resources", "prototype-templates"}:
+        return True
+    if args[0] == "selected-skills":
+        return (args[1:2] == ["read"] or args[1:] in (["check"], ["shared-reference", "locate"])
+                or args[1:2] == ["query"] and len(args) >= 4)
+    if args[0] == "apple-skills":
+        return len(args) >= 2 and args[1] in {"read", "check"}
+    if args[0] == "xy-web-guidance":
+        query = args[2:] if args[1:2] == ["--"] else args[1:]
+        return bool(query) and query[0] in {"search", "retrieve", "list"}
+    if args[:3] != ["helper", "--project", str(project)] or len(args) < 4:
+        return False
+    for index, arg in enumerate(args[4:], start=4):
+        option, equal, value = arg.partition("=")
+        if option.startswith("--") and any(k.startswith(option) for k in ("--project", "--root")):
+            if option != "--root" or (value if equal else next(iter(args[index+1:]), None)) != str(project):
+                return False
+    if args[3] in {"lib/documents/context_read.py", "lib/project/validate_project_config.py",
+                   "lib/validate_project_docs.py"}:
+        return True
+    if len(args) == 4:
+        return False
+    return args[4] in {
+        "lib/documents/knowledge.py": {"memory-screen"},
+        "plugins/project_context.py": {"inspect"},
+    }.get(args[3], ())
 
 
 def session_command(entry: Path, host: str, pm_id: str, *arguments: str,
@@ -54,21 +142,45 @@ def _identity(host: str, asserted: str | None) -> str:
     return pm_id
 
 
-def _compact_handoff(action, result, *, native_events=False):
+def _compact_status(row):
+    """Keep the same dispatch identity on task and joint-review status rows."""
+    if "binding" not in row:
+        return row
+    binding = row["binding"]
+    identity = {key: binding[key] for key in
+                ("kind", "marker", "agent", "thread", "workspace", "reuse") if key in binding}
+    return dict(row, binding=dict(identity, role=binding["profile"]["role"]))
+
+
+def _compact_handoff(action, result, *, native_events=False, launch_transport="both"):
     """Project the verified reply for the PM without mutating the saved binding."""
+    if action == "session-retry":
+        # The designer receives the verified changes once, at bind.
+        reply = dict(result)
+        if feedback := reply.pop("rectifications", None):
+            reply.update(review_id=feedback["review"]["review_id"], change_count=len(feedback["changes"]))
+        return reply
     if action == "session-view":
         # Scheduling only. Keep every task and blocker, never feed this projection
         # back into authorization, handoff, recovery or receipt verification.
+        joints = {task["id"]: task["integration"] for task in result["tasks"] if "integration" in task}
         rows = []
         for task in result["tasks"]:
-            row = dict(task)
-            if "binding" in task:
-                binding = task["binding"]
-                row["binding"] = {key: binding[key] for key in
-                                  ("kind", "marker", "agent", "thread", "workspace", "reuse") if key in binding}
-                row["binding"]["role"] = binding["profile"]["role"]
+            row = _compact_status(task)
+            if "integration" in task:
+                # Keep the roster and reviewer once on the lead, regardless of row order.
+                # Every member retains its own status, retry action and receipt digest.
+                job = task["integration"]
+                lead = job.get("lead")
+                if lead != task["id"] and job == joints.get(lead):
+                    summary = {k: v for k, v in job.items() if k not in {"members", "binding"}}
+                else:
+                    summary = _compact_status(job)
+                row = dict(row, integration=summary)
             rows.append(row)
         return dict(result, tasks=rows, compact=True)
+    if action == "session-deliver":
+        return _launch_transport(dict(result), launch_transport)
     if action == "session-start":
         profile = {k: v for k, v in result["profile"].items() if k != "resources"}
         reply = dict(result, profile=profile)
@@ -76,6 +188,8 @@ def _compact_handoff(action, result, *, native_events=False):
             # The resident client submits the complete turn verbatim. CLI
             # resumes are a different transport and would duplicate the launch.
             reply.pop("cli_arguments", None)
+            if _duplicate_cli_prompt(reply):
+                reply.pop("cli_prompt")
             reply.pop("prompt", None)
             # The resident turn already carries the exact spawn arguments.
             # Retain the effective settings, provenance and Skill requirements.
@@ -83,14 +197,63 @@ def _compact_handoff(action, result, *, native_events=False):
             for key in ("external_skills", "skill_commands", "optional_unavailable"):
                 if not profile.get(key):
                     profile.pop(key, None)
-        return reply
+        return _launch_transport(reply, launch_transport)
     # Inline activation already contains the full role. In file mode the child
-    # must read it from the verified sibling file before using any other tool.
+    # must read it from the verified private file before using any other tool.
     instructions = {k: v for k, v in result["instructions"].items() if k != "role_text"}
     reply = dict(result, instructions=instructions)
     if instructions.get("activation_file"):
         reply.pop("activation")
+    return _launch_transport(reply, launch_transport)
+
+
+def _duplicate_cli_prompt(reply):
+    # The child's READY prompt alone cannot replace the parent's spawn or follow-up.
+    prompt = reply.get("cli_prompt")
+    turn = reply.get("app_server_turn")
+    return (isinstance(prompt, str) and bool(prompt) and isinstance(turn, dict)
+            and turn.get("input") == [{"type": "text", "text": prompt}])
+
+
+def _launch_transport(reply, transport):
+    if transport == "cli" and reply.get("cli_arguments") and _duplicate_cli_prompt(reply):
+        reply.pop("app_server_turn", None)
+    elif transport == "app-server" and _duplicate_cli_prompt(reply):
+        reply.pop("cli_prompt")
+        reply.pop("cli_arguments", None)
     return reply
+
+
+def session_payload(raw):
+    from lib.harness.task_graph import records
+    if len(raw) > 1048576:
+        raise ValueError("session payload exceeds 1 MiB")
+    value = records.decode(raw)
+    json.dumps(value, allow_nan=False)  # Reject NaN, infinities and overflowing exponents.
+    if not isinstance(value, dict):
+        raise ValueError("expected a JSON object for this session action")
+    return value
+
+
+def claude_invocation(command):
+    """Parse the same literal foreground call for PM scope and native start receipts."""
+    lines = command.split("\n")
+    head = lines[0]
+    raw = None
+    if len(lines) == 3 and head.endswith(" <<'XY_JSON'") and lines[2] == "XY_JSON":
+        head = head.removesuffix(" <<'XY_JSON'")
+        raw = lines[1]
+    elif len(lines) != 1:
+        raise ValueError("expected one foreground command")
+    words = shlex.split(head)
+    # Accept shell-equivalent literal quoting and spacing. Operators, variable
+    # expansion and substitutions remain outside this private CLI invocation.
+    literal = r"""(?:[A-Za-z0-9_@%+=:,./-]|'[^']*'|"[^"$`\\!]*")+"""
+    if not head.isprintable() or not re.fullmatch(r" *" + literal + r"(?: +" + literal + r")* *", head):
+        raise ValueError("expected literal command arguments")
+    if raw is None and len(words) >= 2 and words[-2].startswith("session-") and words[-1].startswith("{"):
+        raw = words.pop()
+    return words, None if raw is None else session_payload(raw.encode())
 
 
 def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
@@ -100,37 +263,58 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
     parser.add_argument("--pm-id", action="append", default=[], help="current PM from SessionStart")
     parser.add_argument("--native-events", action="store_true",
                         help="resident Codex client awaits child completions for session-start or session-parallel")
-    parser.add_argument("--compact", action="store_true", help="reduce output for session-view, session-start or session-bind")
+    parser.add_argument("--compact", action="store_true", help="reduce session-view/start/bind/retry or session-integrate start/bind output (Claude also accepts final delivery)")
+    parser.add_argument("--launch-transport", choices=("both", "cli", "app-server"), default="both",
+                        help="compact Codex dispatch: select one complete launch transport when available")
     from lib.harness.dispatch import session_flow
-    actions = READ | {"session-view", "session-parallel"} if mode == "read" else WRITE | {"session-" + a for a in session_flow.ACTIONS}
+    actions = READ | SESSION_READ if mode == "read" else WRITE | {"session-" + a for a in session_flow.ACTIONS}
     parser.add_argument("action", choices=sorted(actions))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if args.compact and args.action not in {"session-view", "session-start", "session-bind"}:
-        raise ValueError("compact output is only available for session-view, session-start and session-bind")
+    compact_actions = {"session-view", "session-start", "session-bind", "session-integrate",
+                       "session-deliver", "session-retry"}
+    args.compact = args.compact and args.action in compact_actions
     if args.project not in ([], [str(project)]) or len(args.pm_id) > 1:
         raise ValueError("project mismatch or repeated Harness identity")
     host = metadata["host"]
+    if args.launch_transport != "both" and (host != "codex"
+            or args.action not in {"session-start", "session-bind", "session-integrate", "session-deliver"} or args.native_events):
+        raise ValueError("CLI launch transport requires compact Codex dispatch without native events")
+    if args.launch_transport != "both":
+        args.compact = True
     if args.native_events and (host != "codex" or args.action not in {"session-start", "session-parallel"}):
         raise ValueError("native completion events require Codex session-start or session-parallel")
     pm_id = _identity(host, next(iter(args.pm_id), None))
     if args.action.startswith("session-"):
+        compact_action = args.action
+        native_events = args.native_events
         from lib.harness.dispatch import native_evidence
-        from lib.harness.task_graph import records
-        if args.arguments and args.action != "session-parallel":
-            raise ValueError("session commands use only JSON stdin for writes")
+        inline = mode == "write" and host == "claude" and len(args.arguments) == 1
+        if args.arguments and not inline and args.action not in {"session-parallel", "session-pm-check"}:
+            raise ValueError("expected one JSON argument for Claude session writes or JSON on stdin")
         native_evidence._check_actor(project, pm_id, host)
-        if args.action == "session-parallel":
+        if args.action == "session-pm-check":
+            from lib.harness.dispatch import session_pm
+            result = session_pm.check(project, pm_id, args.arguments)
+        elif args.action == "session-parallel":
             result = session_flow.parallel_turn(project, pm_id, args.arguments, native_events=args.native_events)
         elif mode == "read":
             result = session_flow.view(project, pm_id)
         else:
-            raw = sys.stdin.buffer.read(1048577)
-            if len(raw) > 1048576:
-                raise ValueError("session payload exceeds 1 MiB")
+            raw = args.arguments[0].encode() if inline else sys.stdin.buffer.read(1048577)
             try:
-                payload = records.decode(raw)
-                if args.action == "session-bind":
+                payload = session_payload(raw)
+                if (args.launch_transport != "both" and isinstance(payload, dict)
+                        and payload.get("native_events", False) is not False):
+                    raise ValueError("CLI launch transport requires compact Codex dispatch without native events")
+                if args.action == "session-integrate" and args.compact:
+                    if not isinstance(payload, dict) or payload.get("phase") not in {"start", "bind"}:
+                        raise ValueError("compact integration requires phase start or bind")
+                if args.action == "session-integrate" and isinstance(payload, dict) and payload.get("phase") in {"start", "bind"}:
+                    compact_action = "session-" + payload["phase"]
+                if args.action == "session-deliver" and args.compact and host != "claude":
+                    raise ValueError("compact delivery requires Claude final delivery")
+                if compact_action == "session-bind":
                     if not isinstance(payload, dict) or "_compact_claude_bind" in payload or "_compact_codex_bind" in payload:
                         raise ValueError("expected a binding object without internal options")
                     if args.compact and host in ("claude", "codex"):
@@ -140,10 +324,14 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
                         raise ValueError("expected one object with no duplicate event option")
                     payload["native_events"] = True
                 result = session_flow.change(project, pm_id, args.action.removeprefix("session-"), payload)
+                if host == "codex" and compact_action == "session-start":
+                    # A validated JSON event request uses the same resident transport as the flag.
+                    native_events = payload.get("native_events") is True
             except (KeyError, TypeError, AttributeError) as exc:
                 raise ValueError("invalid session data or missing native evidence") from exc
         if args.compact:
-            result = _compact_handoff(args.action, result, native_events=args.native_events)
+            result = _compact_handoff(compact_action, result, native_events=native_events,
+                                      launch_transport=args.launch_transport)
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
     if args.action in {"source", "permissions", "prepare-permissions"}:

@@ -163,7 +163,7 @@ memory.
 
 ## Screen a reusable fact
 
-The PM may use the verified package helper `lib/task_graph_cli.py memory-screen --root PROJECT`
+The PM may use the verified package helper `lib/documents/knowledge.py memory-screen --root PROJECT`
 with optional `--input FILE`. With no selection it returns `skipped`. Select exactly one visible
 line from the configured accepted topic's delivered-behavior section or a project standard rule
 with ID and severity. Supply the one-based line number and current file digest in UTF-8 JSON.

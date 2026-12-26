@@ -14,7 +14,12 @@ _CHANGES = ("added", "updated", "replaced", "reimplemented", "removed", "restore
 
 def validate(value: dict) -> dict:
     if not isinstance(value, dict) or set(value) != _FIELDS:
-        raise TaskGraphError("controlled_document_projection requires exactly the five decision fields")
+        raise TaskGraphError(
+            "controlled_document_projection requires exactly the five decision fields: "
+            + ", ".join(sorted(_FIELDS))
+            + ' (e.g. {"project_docs_update":"not_required","project_index_update":"not_required",'
+              '"change_type":"none","affected_features":[],"reason":"..."})'
+        )
     for field in ("project_docs_update", "project_index_update"):
         if value[field] not in ("required", "not_required"):
             raise TaskGraphError(f"{field} must be required or not_required")
@@ -84,26 +89,3 @@ def verify(root: Path, adapter: str, value: dict, before: dict, after: dict | No
 
 
 FIELD = "controlled_document_projection"
-
-
-def assess(task, fields):
-    """新 Full 合同及范围修订必须由 PM 明示决定，不能从文件扩展名推断。"""
-    if task.get("task_type") == "writer" and task.get("workflow_level", "Full") == "Full":
-        validate(fields.get(FIELD))
-
-
-def required_paths(root, payload, qa):
-    if qa.get("qa_batch", {}).get("kind") == "batch" or qa.get("qa_batch_parent") or qa.get("workflow_level") != "Full":
-        return set()
-    names = set()
-    for writer in payload["tasks"]:
-        if (writer["request_id"] == qa["request_id"] and writer["task_type"] == "writer"
-                and FIELD in writer):
-            adapter = writer.get("controlled_document_access", {}).get("adapter")
-            names.update(paths(root, adapter, writer[FIELD]))
-    return names
-
-
-def pending(root, payload, qa):
-    selected = set(qa.get("qa_projection_baselines", {})) | required_paths(root, payload, qa)
-    return selected - {entry["path"] for entry in qa.get("qa_projection", {}).get("documents", [])}

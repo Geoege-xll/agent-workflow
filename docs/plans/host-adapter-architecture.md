@@ -143,7 +143,7 @@ Codex 和 Claude Code 的会话计划、工作区、文档交接及保护边界�
 | Hook 只读查询 | 物理项目根、PM 身份。返回已登记记录的快照，包含记录身份、任务及请求 ID、执行根、状态、角色、所有权、领取凭据和绑定引用。 | 只读打开已存在的索引，一次查询下完成锁内读取。不返回内部索引、文件句柄或写入口。索引缺失、原件损坏与空结果保留可区分的诊断。 |
 
 
-**已有记录格式继续兼容。** 原任务 `schema_version: 2`、领取回执 `schema_version: 1` 和保存过的 `antigravity_claim`、`dispatch_marker`、`agent_ref` 都按原合同解释。公共兼容校验保留 AGY 历史字段的格式和语义，包括父子身份不能相同。读取历史记录只需要这部分数据校验。原生日志解析和新的 AGY 操作从 AGY 实现进入。公开 `update`、覆盖导出、首次绑定、释放和独立 QA 的保护要一起迁移，避免只改 `bind` 时漏掉旁路。移除非 AGY 包里的 AGY 原生校验前，先核对现有脚本和已记录调用方是否直接使用该能力，并为发现的合法调用保留同等的入口行为。[历史字段与控制操作](../../lib/harness/task_graph/task_intent.py) · [公开更新和导出](../../lib/task_graph_cli.py) · [记录发布保护](../../lib/harness/task_graph/records.py)
+**已有记录格式继续兼容。** 原任务 `schema_version: 2`、领取回执 `schema_version: 1` 和保存过的 `antigravity_claim`、`dispatch_marker`、`agent_ref` 都按原合同解释。公共兼容校验保留 AGY 历史字段的格式和语义，包括父子身份不能相同。读取历史记录只需要这部分数据校验。原生日志解析和新的 AGY 操作从 AGY 实现进入。公开 `update`、覆盖导出、首次绑定、释放和独立 QA 的保护要一起迁移，避免只改 `bind` 时漏掉旁路。移除非 AGY 包里的 AGY 原生校验前，先核对现有脚本和已记录调用方是否直接使用该能力，并为发现的合法调用保留同等的入口行为。[宿主派发契约](../../lib/hosts/dispatch_contract.py) · [记录存储](../../lib/harness/task_graph/records.py)
 
 ### 调用偏好的迁移边界
 

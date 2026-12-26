@@ -12,13 +12,13 @@ def _result(host, status, message):
 
 
 def _project(host, root):
-    from lib.harness.dispatch import admission_cli, write_guard
+    from lib.harness.dispatch import private_storage, write_guard
 
-    root = admission_cli._project_directory(str(root))
+    root = private_storage._project_directory(str(root))
     count = len(write_guard.view(root))
     if count:
-        return _result(host, "ok", f"当前有 {count} 项文件保护，进度和独立 QA 请在各自会话查看")
-    return _result(host, "empty", "当前无文件保护，进度和独立 QA 请在各自会话查看")
+        return _result(host, "ok", f"当前有 {count} 项资源保护，进度和独立 QA 请在各自会话查看")
+    return _result(host, "empty", "当前无资源保护，进度和独立 QA 请在各自会话查看")
 
 
 if __name__ == "__main__":
