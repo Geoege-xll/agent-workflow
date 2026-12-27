@@ -90,7 +90,7 @@
     // 登记页切换使用正常顶层file导航，刷新/新标签评审始终对应当前具体物理HTML。
     if (entry.name !== state.name) { location.assign(new URL(entry.name, state.originalFileURL).href); return; }
     current = entry; clearTimeout(readyTimer); nonce = secureHandshake ? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), (value) => value.toString(16).padStart(2, "0")).join("") : "";
-    presentation.select(entry); cameraValue = null; camera.fit();
+    presentation.select(entry); cameraValue = null;
     $("current-page-title").textContent = entry.label; document.title = `${entry.label} · 原型交付`; preview.title = entry.label;
     $("page-contract-content").replaceChildren(); $("prototype-empty").hidden = true; preview.hidden = false; preview.setAttribute("aria-busy", "true");
     const original = new URL(state.originalFileURL || location.href);
@@ -102,7 +102,7 @@
       // 整个crypto缺失时不能建立安全随机握手，也不能用弱随机冒充可信连接。
       // 直接显示当前物理原稿并保留其原生滚动/业务行为；不发送握手、不等待ready，
       // 不启用旧目录、评审或依赖子页消息的开发说明。此退化只承诺原稿可读。
-      preview.src = url.href;
+      camera.fit(); preview.src = url.href;
       preview.setAttribute("aria-busy", "false");
       $("open-developer").disabled = true; $("navigation-toggle").disabled = true;
       $("open-review").removeAttribute("href"); $("open-review").setAttribute("aria-disabled", "true");
@@ -111,8 +111,9 @@
     const handshake = new URLSearchParams({ "xy-file-nonce": nonce, "xy-file-page": entry.name });
     if (url.hash) handshake.set("xy-file-fragment", url.hash);
     url.hash = handshake;
-    preview.src = url.href;
     updateReview(entry);
+    // 标题和评审入口都已完成布局后再取首次适应尺寸，离线入口也采用同一相机。
+    camera.fit(); preview.src = url.href;
     selectNavigation(entry.name);
     announce("正在载入当前原稿……"); readyTimer = setTimeout(() => fail("设计页通信超时，请重新准备交付入口后打开；原稿保持。"), 7000);
   }

@@ -1,7 +1,7 @@
 """Keep ordinary AGY tools independent from the unsupported managed write protocol."""
 from pathlib import Path
 
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.contracts import TaskGraphError
 from lib.hosts import antigravity_dispatch as native, antigravity_progress as progress
 from lib.hosts.antigravity_dispatch import _brain_roots, _FULL_LOG, _LOG
 from lib.hosts.antigravity_dispatch import UNSUPPORTED

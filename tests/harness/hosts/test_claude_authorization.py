@@ -110,17 +110,17 @@ class ClaudeAuthorizationTest(unittest.TestCase):
             child = dict(event, **fields)
             with self.subTest(role=fields):
                 self.refused(child)
-                with patch.object(flow, "directory_lock", side_effect=DirectoryLockBusy(str(self.root))):
+                with patch.object(flow.private_storage, "directory_lock", side_effect=DirectoryLockBusy(str(self.root))):
                     self.refused(child, "busy")
                 for failure in (PermissionError(str(self.root)), OSError(str(self.root)), ValueError(str(self.root))):
-                    with patch.object(flow.private_storage, "read_private_bytes", side_effect=failure):
+                    with patch.object(flow.private_storage, "read_plan", side_effect=failure):
                         self.assertIsNone(hook.hook_output(child))
         self.assertFalse((self.root / "a").exists())
 
     def test_unreadable_plan_cannot_supply_identity_and_inconsistent_binding_is_rejected(self):
         event = self.shared_child()
         for child in (event, dict(event, agent_type="general-purpose")):
-            with patch.object(flow.private_storage, "read_private_bytes", return_value=None):
+            with patch.object(flow.private_storage, "read_plan", return_value=None):
                 self.assertIsNone(hook.hook_output(child))
             with patch.object(os.path, "lexists", return_value=False):
                 self.assertIsNone(hook.hook_output(child))
@@ -138,13 +138,13 @@ class ClaudeAuthorizationTest(unittest.TestCase):
         import sys
         event = self.shared_child()
         folder = flow.location(self.root, hook.session_identity(event))
-        lock = flow.directory_lock
+        lock = flow.private_storage.directory_lock
         # Use a second descriptor with the timeout already expired. Exercise
         # the real non-blocking flock without delaying the suite five seconds.
         def immediate(path, *, shared, deadline):
             return lock(path, shared=shared, deadline=0)
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))
-        with stdin, lock(folder), patch.object(flow, "directory_lock", side_effect=immediate), \
+        with stdin, lock(folder), patch.object(flow.private_storage, "directory_lock", side_effect=immediate), \
                 patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(hook.main(), 0)
         result = json.loads(output.getvalue())["hookSpecificOutput"]
@@ -168,7 +168,7 @@ class ClaudeAuthorizationTest(unittest.TestCase):
         nested = self.root / "workflows"
         nested.mkdir()
         self.assertIsNone(hook.hook_output(dict(other, cwd=str(nested))))
-        with patch.object(flow, "directory_lock", side_effect=BlockingIOError()):
+        with patch.object(flow.private_storage, "directory_lock", side_effect=BlockingIOError()):
             self.assertIsNone(hook.hook_output(dict(other, cwd=str(nested))))
 
     def test_writer_tools_require_active_binding_and_matching_workspace(self):

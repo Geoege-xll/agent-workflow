@@ -10,8 +10,8 @@ from urllib.parse import unquote
 from lib.documents.markdown_headings import ATX_HEADING, visible_markdown_lines
 from lib.documents.standard_paths import builtin_source_path, canonical_standard_path
 from lib.documents.validate_project_docs import MARKDOWN_LINK_RE, STANDARD_RULE_RE, validate_rule_definitions
-from lib.harness.task_graph.fields import safe_relative_path
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.scope_fields import safe_relative_path
+from lib.runtime.contracts import TaskGraphError
 from lib.runtime.safe_text import read_file
 
 

@@ -1,10 +1,10 @@
-# xy-workflow 0.4.5
+# xy-workflow 0.4.51
 
-本包为 `xy-workflow 0.4.5`。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.51`。源码开发中，尚未发布，正式基线为 0.4.5。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。明确的原生用户委托可直接立项，技术重试复用同范围有效决定。新增范围独立核对，复验、原型验收和生产授权分别判断。操作见包内 `skills/xy-workflow/references/runtime-records.md`。按独立范围、实际容量和依赖并行派工，同一 PM 可动态追加。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。
+Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。明确的原生用户委托可直接立项，技术重试复用同范围有效决定。新增范围独立核对，复验、原型验收和生产授权分别判断。操作见包内 `skills/xy-workflow/references/runtime-records.md`。按独立范围、实际容量和依赖并行派工，同一 PM 可动态追加。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。私有计划使用有界不可变原件与原子提交指针，旧单体 JSON 仅在正式保存时迁移；不支持新格式的旧运行时不得回退接管。
 
 Codex 和 Claude Code 日常派发及原型制作默认在真实项目根执行。开发代理继承宿主权限，持锁直接开发和验证。保留官方插件存储、原生回执、独立 QA 和显式隔离选项。
 

@@ -317,7 +317,7 @@ def main(*, shared_rule_reader: Callable[[str], tuple[Path, bytes] | None] | Non
     try:
         if args.rule_map:
             from lib.documents.project_reading import outline
-            from lib.harness.task_graph.fields import safe_relative_path
+            from lib.runtime.scope_fields import safe_relative_path
             if (args.find is not None or args.lines or args.max_matches or args.section or args.heading
                     or args.outline or args.subtree or args.require_shared_rule or args.task_pack
                     or args.expect_sha256 or args.offset or args.path.suffix != ".md"):

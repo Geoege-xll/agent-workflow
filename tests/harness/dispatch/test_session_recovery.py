@@ -36,7 +36,7 @@ class FailureRecoveryTest(unittest.TestCase):
             return deepcopy(state["tasks"]["A"]), finding
 
     def test_uncovered_review_never_defaults_to_writer_rework(self):
-        finding = 'SKILL_EVIDENCE {"acceptance_results":[{"task_id":"A","item":"检查结果","verdict":"UNCOVERED"}]}'
+        finding = 'SKILL_EVIDENCE {"acceptance_results":[{"task_id":"A","item":"检查结果","verdict":"UNCOVERED","finding":"","run_index":null,"uncovered_reason":"未取得必要证据"}]}'
         failed, _ = self.failed_delivery(finding)
         row, = self.cli("view", compact=True)["tasks"]
         self.assertEqual("evidence_gap", row["review_issue"])
@@ -53,7 +53,7 @@ class FailureRecoveryTest(unittest.TestCase):
 
     def test_explicit_defect_can_still_rework_with_the_frozen_scope(self):
         failed, _ = self.failed_delivery(
-            'SKILL_EVIDENCE {"acceptance_results":[{"task_id":"A","item":"检查结果","verdict":"UNCOVERED"}]}')
+            'SKILL_EVIDENCE {"acceptance_results":[{"task_id":"A","item":"检查结果","verdict":"UNCOVERED","finding":"","run_index":null,"uncovered_reason":"未取得必要证据"}]}')
         for reason in ("   ", True, "x" * 1025):
             with self.assertRaisesRegex(TaskGraphError, "rework_reason"):
                 self.cli("retry", rework_reason=reason)

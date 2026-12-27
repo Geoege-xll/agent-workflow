@@ -2,7 +2,8 @@
 from pathlib import Path
 from copy import deepcopy
 
-from lib.harness.dispatch import document_projection, session_native, session_protected, session_workspace, task_admission
+from lib.documents import document_projection
+from lib.harness.dispatch import session_native, session_protected, session_workspace, task_admission
 from lib.harness.qa import session_acceptance, session_delivery
 from lib.harness.task_graph.model import TaskGraphError, require
 
@@ -108,6 +109,7 @@ def can_retry_review(tasks, task):
     """The same structural gates serve status hints and actual retry."""
     binding = task.get("binding", {})
     return bool(task["status"] == "failed" and _production(task)
+                and task.get("review_issue") != "implementation_defect"
                 and binding.get("kind") == "reviewer"
                 and binding.get("agent") == task.get("reviewer") != task.get("writer")
                 and task.get("writer") and task.get("delivery")
@@ -140,7 +142,8 @@ def _summary(root, pm, tasks, task, checked=None):
             info["status"] = "recheck_required"
     if phase == "failed" and job.get("review_issue"):
         info["review_issue"] = job["review_issue"]
-    elif phase in {"failed", "abandoned"}:
+    if phase == "abandoned" or phase == "failed" and (not job.get("review_issue")
+            or job.get("reviewer_runtime", {}).get("finding") == ""):
         info["next_action"] = dict(action="integrate", data=dict(id=group[0]["id"], phase="start"))
     return info
 
@@ -166,6 +169,8 @@ def transition(root, pm, state, lead, data, save):
     require(len(group) > 1 and group[0] is lead, "use request lead for joint review")
     if phase == "start":
         mutable(tasks, lead)
+        for member in group:
+            flow.session_inception.verify_current_decision(root, pm, member, tasks, controls=state.get("decision_controls"))
         job = _aggregate(root, pm, tasks, group)
         prior = lead.get("integration")
         if prior:
@@ -217,6 +222,7 @@ def transition(root, pm, state, lead, data, save):
             flow._release(state, job)
             return dict(id=lead["id"], status="accepted", review=job["sha256"], runtime=runtime)
         job["status"] = "failed"
+        job["reviewer_runtime"] = runtime  # 保留原生异议事实；空报告可重新独立复验。
         if issue := session_acceptance.rejection(job, runtime):
             job["review_issue"] = issue
     flow._release(state, job)

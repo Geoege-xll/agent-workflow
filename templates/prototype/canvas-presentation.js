@@ -57,17 +57,20 @@
       if (scheme === "light" || scheme === "only light") preview.style.colorScheme = "light";
       if (scheme === "dark" || scheme === "only dark") preview.style.colorScheme = "dark";
     }
-    const observer = new ResizeObserver(() => {
+    function syncArea() {
       const next = readArea();
-      if (next.width === area.width && next.height === area.height) return;
+      if (next.width === area.width && next.height === area.height) return false;
       area = next;
       if (!declared() && !measured) resizeToArea();
-      onResize();
-    });
+      return true;
+    }
+    const observer = new ResizeObserver(() => { if (syncArea()) onResize(); });
     observer.observe(viewport);
     if (toolbar) observer.observe(toolbar);
     select(entry);
-    return Object.freeze({ select, resize, read: () => size, readArea, matchColorScheme, close() { observer.disconnect(); } });
+    // 点击适应或首次握手时，布局可能已变化而 ResizeObserver 尚未派发；
+    // 相机读取尺寸前同步可用区，使响应式画板与当前工具条边界属于同一布局。
+    return Object.freeze({ select, resize, read() { syncArea(); return size; }, readArea, matchColorScheme, close() { observer.disconnect(); } });
   }
   function navigation(pages, href, choose) {
     const nav = document.getElementById("prototype-pages");

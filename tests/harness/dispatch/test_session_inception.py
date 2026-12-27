@@ -201,3 +201,83 @@ class SessionInceptionTest(unittest.TestCase):
         page.write_text("<main>changed</main>")
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, task, approval)
+
+    def test_plan_capacity_is_separate_from_ordinary_private_records(self):
+        from lib.harness.dispatch import private_storage, session_flow as flow
+        from lib.runtime import safe_text
+
+        self.enterContext(patch.object(flow, "user_storage_root", return_value=self.home / "private"))
+        with flow._plan(self.root, self.pm, write=True) as (state, _):
+            state["history"].append({"snapshot": "中文" * 750_000})
+        path = flow.location(self.root, self.pm) / "plan.json"
+        legacy = json.dumps(state, sort_keys=True, ensure_ascii=False).encode()
+        private_storage.store_bytes(path, legacy)
+        self.assertGreater(len(legacy), private_storage.MAX_INDEX_BYTES)
+        with flow._plan(self.root, self.pm, write=False, require_existing=True) as (loaded, _):
+            self.assertEqual(state, loaded)
+        self.assertEqual(legacy, path.read_bytes())
+        for reader in (private_storage.read_private_bytes, safe_text.read_file):
+            with self.assertRaisesRegex(ValueError, "exceeds safe read size"):
+                reader(path)
+        with flow._plan(self.root, self.pm, write=True) as (_, save):
+            save()
+        self.assertEqual(state, private_storage.read_plan(path))
+        self.assertLess(path.stat().st_size, private_storage.MAX_INDEX_BYTES)
+        self.assertTrue(all(file.stat().st_size <= private_storage.MAX_INDEX_BYTES
+                            for file in (path.parent / "plan-objects").iterdir()))
+        with self.assertRaisesRegex(TaskGraphError, "private record exceeds"):
+            private_storage.json_body(state)
+
+    def test_plan_read_write_limit_and_atomic_failure_preserve_original(self):
+        from lib.harness.dispatch import private_storage
+
+        path = self.home / "plan.json"
+        state = {"history": ["中文", '"quotes"']}
+        private_storage.save_plan(path, state)
+        original = path.read_bytes()
+        self.assertEqual(state, private_storage.read_plan(path))
+        private_storage.save_plan(path, state)
+        self.assertEqual(original, path.read_bytes())
+        with patch.object(os, "replace", side_effect=OSError("injected replacement failure")):
+            with self.assertRaisesRegex(OSError, "injected replacement failure"):
+                private_storage.save_plan(path, {"history": state["history"] + ["new"]})
+        self.assertEqual(original, path.read_bytes())
+        self.assertEqual(state, private_storage.read_plan(path))
+        self.assertEqual([], list(self.home.glob(".private-write-*")))
+        # 真实兼容上限先核对字节数；稀疏文件无需分配大量测试数据。
+        oversized = self.home / "oversized.json"
+        with oversized.open("wb") as stream:
+            stream.truncate(private_storage.MAX_PLAN_BYTES + 1)
+        oversized.chmod(0o600)
+        with self.assertRaisesRegex(TaskGraphError, f"safe size limit of {private_storage.MAX_PLAN_BYTES} bytes"):
+            private_storage.read_plan(oversized)
+        self.assertEqual(0o600, path.stat().st_mode & 0o777)
+
+    def test_plan_reader_retains_file_privacy_and_safe_json(self):
+        from lib.harness.dispatch import private_storage
+
+        path = self.home / "plan.json"
+        self.assertIsNone(private_storage.read_plan(path))
+        private_storage.save_plan(path, {"history": []})
+        path.chmod(0o644)
+        with self.assertRaisesRegex(TaskGraphError, "must be private"):
+            private_storage.read_plan(path)
+        path.chmod(0o600)
+        alias = self.home / "alias.json"
+        alias.symlink_to(path)
+        with self.assertRaisesRegex(ValueError, "single-link regular file"):
+            private_storage.read_plan(alias)
+        alias.unlink()
+        os.link(path, alias)
+        with self.assertRaisesRegex(ValueError, "single-link regular file"):
+            private_storage.read_plan(path)
+        alias.unlink()
+        path.write_bytes(b'{"history": [], "history": []}')
+        with self.assertRaisesRegex(TaskGraphError, "duplicate JSON key"):
+            private_storage.read_plan(path)
+        path.write_bytes(b'[]')
+        with self.assertRaisesRegex(TaskGraphError, "must be a JSON object"):
+            private_storage.read_plan(path)
+        with self.assertRaisesRegex(TaskGraphError, "must be a JSON object"):
+            private_storage.save_plan(path, [])
+        self.assertEqual(b'[]', path.read_bytes())

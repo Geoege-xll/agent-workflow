@@ -36,7 +36,8 @@ terminal response once in its message field. Wait for successful delivery. Do no
 duplicate the response in ordinary text or treat a launch notification as a report.
 Do not authorize a QA edit or a redirected command. Coordinate explicit exclusive
 mutations even when the files differ. For a joint review
-include every member's exclusive resources.
+include every member's exclusive resources. Use the bound `recipient` and original task order.
+Check each member's own Writer delta and the separate composed `joint_baseline` snapshot for the union.
 
 Prototype creation and rework follow the same workspace selection. Resolve the adapter’s standards root before proposing any page.
 Use concrete HTML files directly under its `prototype/` directory. Declare the approved
@@ -53,9 +54,13 @@ To verify an existing child get a tool-free `STOPPED MARKER` in a new turn and i
 and, on Codex, its `thread`. This can close a verified unused instance that did not
 finish readiness. An aborted turn alone proves neither stop nor delivery.
 A late READY cannot bind it. Stop a bound instance through its original binding.
+Only a complete native control receipt with the original marker participates in state. A blocked work
+report beginning with READY or discussing a STOPPED marker is ordinary text. Obtain a separate
+completed tool-free STOPPED response from the original child and settle all native work before release.
 
 After an interrupted review use `write session-recover` with `{}` in the original PM.
-Check `retained` and `next_actions` against the native outcome. Each suggestion names an
+Check `retained` and `next_actions` against the native outcome. The host adapter owns turn format,
+wait/poll and native process settlement. Harness uses the verified result to decide state and resource ownership. Each suggestion names an
 existing session action and its data. Recheck current host fields and capacity for a new start.
 Abandon only the verified unused reservation. A stopped independent review can suggest
 `retry` with `review_only: true` if the delivery remains current. Triage actual findings
@@ -125,10 +130,20 @@ The parent launch supplies the child identity. Otherwise supply the native agent
 Any explicit `thread` must match the child UUID. Verify the native parent, workspace and instance.
 After successful binding, choose the activation method returned for this child.
 For Codex CLI inherited cwd with native task names, opt into `codex_resume: true` at
-start and follow the Codex PM guide. When bind returns `instructions.activation_file`,
-require a separate complete native `cat --` on Codex or Claude Read with the exact
-`instructions.first_read` object before any other tool. Pass the file path once.
-Never transcribe, page or replay this file. Keep each subsequent Skill read independent.
+start and follow the Codex PM guide. For a file activation, send the host-specific first read
+from the verified binding for that exact child:
+
+- **Codex:** use the exact absolute path returned in `instructions.activation_file` as the
+  argument to a separate, complete native `exec_command` with `cat -- ABSOLUTE_PATH`.
+  The returned shared native message retains that field in its JSON `instructions` and
+  includes the literal shell-quoted command derived from the same value as the child's
+  first tool call, then the Skills. This also applies to parallel dispatch.
+- **Claude Code:** use the native `Read` tool with the exact `instructions.first_read` object
+  returned for that child, before any other tool. Then read the Skills with native `Read`.
+
+Send the bound work message once and perform the complete activation read once using
+the appropriate host's native method. Never transcribe, page or replay the activation
+file. Keep each subsequent Skill read independent.
 For an inline binding, begin the first work message to that same child with the decoded
 `activation` string, exactly once, byte for byte. No greeting, wrapper, Markdown fence or
 summary may precede it. Append the bound scope, solution, acceptance criteria, standards and

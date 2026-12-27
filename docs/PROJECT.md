@@ -7,6 +7,8 @@
 
 ## 主题目录
 
+- [Harness 七项核心职责](ARCHITECTURE.md#harness-七项核心职责)定义执行核心的边界。[四项长期原则](ARCHITECTURE.md#四项长期原则)用于评估新机制是否必要。[职责迁移验收要求](plans/workflow-closure.md#harness-职责收缩的验收要求)列出必须保留的正例和反例。
+- [私有存储与授权](plans/workflow-closure.md#私有存储与授权的验收边界)说明计划去重、原子保存、旧版与在途保护、同范围技术恢复、授权失效和材料复用条件。
 - [专业角色与实例复用](usage.md#专业角色与实例复用)介绍 C+ 双模式专业角色、Skill、模型偏好与并行边界。[开发入口](development.md#c-源码开发入口)列出源码回归范围。
 - [七角色按需加载](plans/role-skill-routing.md)保留 Web、Apple、移动 UI 和外部技能的选用规则。
 - [任务评估](plans/task-assessment.md)介绍任务分级。[独立验收](../platforms/shared/skills/xy-qa-review/SKILL.md)列出验证要求。
@@ -16,6 +18,8 @@
 - [原型交付与开发说明](plans/workflow-document-lifecycle.md#开发说明的交接范围)记录 UI Agent 给功能实现者补充哪些交互行为。
 
 ## 使用入口
+
+[0.4.51 开发范围](plans/workflow-closure.md#0451-执行回执与中断恢复)包括 Harness 职责收缩、并发回执、交接与中断恢复、历史来源校验、计划存储、业务授权与执行代次分离、Skill 读取和评审画布居中。当前正式版仍为 0.4.5。
 
 [0.4.5 发行说明](releases/0.4.5.md)汇总并行开发、独立 QA、原型分享和升级注意事项。[原生会话与故障恢复](plans/workflow-closure.md#045-原生会话与故障恢复)保留各阶段验证记录。
 

@@ -225,35 +225,13 @@ def _launch_transport(reply, transport):
 
 
 def session_payload(raw):
-    from lib.harness.task_graph import records
-    if len(raw) > 1048576:
-        raise ValueError("session payload exceeds 1 MiB")
-    value = records.decode(raw)
-    json.dumps(value, allow_nan=False)  # Reject NaN, infinities and overflowing exponents.
-    if not isinstance(value, dict):
-        raise ValueError("expected a JSON object for this session action")
-    return value
+    from lib.runtime.record_io import session_payload as decode_payload
+    return decode_payload(raw)
 
 
 def claude_invocation(command):
-    """Parse the same literal foreground call for PM scope and native start receipts."""
-    lines = command.split("\n")
-    head = lines[0]
-    raw = None
-    if len(lines) == 3 and head.endswith(" <<'XY_JSON'") and lines[2] == "XY_JSON":
-        head = head.removesuffix(" <<'XY_JSON'")
-        raw = lines[1]
-    elif len(lines) != 1:
-        raise ValueError("expected one foreground command")
-    words = shlex.split(head)
-    # Accept shell-equivalent literal quoting and spacing. Operators, variable
-    # expansion and substitutions remain outside this private CLI invocation.
-    literal = r"""(?:[A-Za-z0-9_@%+=:,./-]|'[^']*'|"[^"$`\\!]*")+"""
-    if not head.isprintable() or not re.fullmatch(r" *" + literal + r"(?: +" + literal + r")* *", head):
-        raise ValueError("expected literal command arguments")
-    if raw is None and len(words) >= 2 and words[-2].startswith("session-") and words[-1].startswith("{"):
-        raw = words.pop()
-    return words, None if raw is None else session_payload(raw.encode())
+    from lib.hosts.dispatch_contract import claude_invocation as parse_invocation
+    return parse_invocation(command)
 
 
 def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:

@@ -1,5 +1,5 @@
 """One private PM plan. No project queue, cross-session ownership or worker polling."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from copy import deepcopy
 import errno
 import json
@@ -8,17 +8,22 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import time
 
 from lib.harness.dispatch import (
-    admission, document_projection, host_events, private_storage, native_evidence,
-    session_feedback, session_inception, session_protected, session_integration, session_native, session_roles, session_skills, write_guard,
+    admission, private_storage, native_evidence,
+    session_feedback, session_inception, session_protected, session_integration, session_native, session_roles, write_guard, user_decisions,
 )
+from lib.documents import document_projection
+from lib.skills import bound_skills as session_skills
+from lib.skills.role_selection import writer_role
 from lib.harness.qa import session_acceptance
+from lib.hosts import dispatch_contract as host_dispatch, host_events
+from lib.hosts.pm_inputs import input_read_scope
 from lib.harness.task_graph import records
 from lib.harness.task_graph.fields import is_within, string_list
 from lib.harness.task_graph.model import TaskGraphError, require, exclusive_locks
-from lib.runtime.platform_fs import directory_lock, user_storage_root
+from lib.runtime.platform_fs import user_storage_root
+from lib.runtime.safe_text import material_read_scope
 
 
 ACTIONS = frozenset("propose authorize visual consult integrate start bind deliver review documents close pause cancel resume stop retry abandon recover".split())
@@ -56,9 +61,8 @@ def permissions(root, pm, *, prepare=False):
     plan = dict(project=str(root), session=roots[0], shared_guard=roots[1], writable_roots=roots,
                 ready=folder.is_dir() and shared.is_dir())
     if pm.startswith("claude:"):
-        from lib.harness.dispatch import session_claude_guard
         try:
-            plan["claude_prototype_prefix"] = session_claude_guard.prototype_prefix(root)
+            plan["claude_prototype_prefix"] = host_dispatch.claude_prototype_prefix(root)
         except (OSError, ValueError, RuntimeError):
             plan["claude_prototype_prefix"] = None
     try:
@@ -73,10 +77,7 @@ def permissions(root, pm, *, prepare=False):
                 for job in session_integration.jobs(state["tasks"])
                 if job["status"] in {"queued", "awaiting_qa"}]
         plan["host_access"] = "unverified"
-        plan["required_context"] = (dict(hooks=["SessionStart", "Stop"])
-                                    if pm.startswith("codex:") else
-                                    dict(hooks=["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"],
-                                         tools=["Agent", "SendMessage", "Read", "Bash"]))
+        plan["required_context"] = host_dispatch.native_permission_context(pm.partition(":")[0])
         return plan
     try:
         with _plan(root, pm, write=True):
@@ -92,44 +93,18 @@ def permissions(root, pm, *, prepare=False):
 
 @contextmanager
 def _plan(root, pm, *, write, require_existing=False):
-    folder = location(root, pm)
-    identity = [str(root), private_storage.node_identity(root), pm]
-    empty = dict(identity=identity, tasks={}, proposals={}, anchors={}, consumed=[], history=[], agents=[])
-    require(not folder.is_relative_to(root) and not root.is_relative_to(folder.parent),
-            "session state must be outside project")
-    if require_existing:
-        require(os.path.lexists(folder), "missing original session directory")
-    elif not write and not os.path.lexists(folder):
-        yield empty, None
-        return
-    for path in (folder.parent.parent, folder.parent, folder):
-        if write and not os.path.lexists(path):
-            path.mkdir(mode=0o700, exist_ok=True)
-        require(path.resolve(strict=True) == path and path.is_dir() and path.stat().st_uid == os.getuid()
-                and not path.stat().st_mode & (0o022 if path == folder.parent.parent else 0o077),
-                "unsafe session directory")
-    # Let PMs write independently, but serialize publication with a runtime switch.
-    base = folder.parent.parent
-    publication = directory_lock(base, shared=True) if write else nullcontext()
-    with publication, directory_lock(folder, shared=not write, deadline=time.monotonic()+5):
-        if write and os.path.lexists(base / "runtime"):
-            from plugins import runtime_store
-            host = pm.partition(":")[0]
-            current = runtime_store._state(base / "runtime", host)
-            require(not current or session_roles.PACKAGE == base / "runtime" / current["active"] / host,
-                    "runtime changed before plan publication; retry from the installed entry")
-        file = folder / "plan.json"
-        raw = private_storage.read_private_bytes(file)
-        require(not require_existing or raw is not None, "missing original session plan")
-        state = records.decode(raw) if raw is not None else empty
-        require(state["identity"] == identity, "workspace or session changed")
+    empty = dict(tasks={}, proposals={}, anchors={}, consumed=[], history=[], agents=[],
+                 runtime_origins={}, runtime_origins_complete=True)
+    with private_storage.locked_plan(root, pm, location(root, pm), empty,
+                                     write=write, require_existing=require_existing,
+                                     package=session_roles.PACKAGE) as (state, save):
         # File-only generations in older plans confer no resource ownership.
         for job in session_integration.jobs(state["tasks"]):
             if "guard" in job and not exclusive_locks(_locks(job)):
                 prior = job.pop("guard")
                 if job["status"] == "documenting":
                     job.setdefault("document_generation", prior["token"])
-        yield state, lambda: private_storage.save_json(file, state)
+        yield state, save
 
 
 def _consume(state, event):
@@ -139,28 +114,8 @@ def _consume(state, event):
 
 def _skill_scope(spec):
     spec = session_acceptance.admit(spec)
-    from lib.skills.role_skills import IMPLEMENTER_ROLES
-    session_skills.validate(spec)
-    surfaces = string_list(spec.get("audit_surfaces", []), "audit_surfaces")
-    require(len(surfaces) <= 64 and len(surfaces) == len(set(surfaces))
-            and all(name.strip() == name and 0 < len(name) <= 128 and name.isprintable()
-                    for name in surfaces), "invalid audit surfaces")
-    scope = list(dict.fromkeys(("standards-conformance", *surfaces)))
-    if spec.get("role") in IMPLEMENTER_ROLES or (
-            spec.get("reverify") and "engineering" in session_protected.review_domains(spec)):
-        required = list(dict.fromkeys([*spec.get("qa_required_skills", []), "xy-code-standards"]))
-        spec = dict(spec, qa_required_skills=required)
-    if spec.get("design_mode") == "standards_only":
-        if "design-standards" not in scope:
-            scope.append("design-standards")
-    elif spec.get("ui", "none") != "none":
-        scope.extend(name for name in ("ui", "accessibility") if name not in scope)
-    for key in ("skill_commands", "qa_skill_commands"):
-        commands = spec.get(key, {})
-        require(isinstance(commands, dict) and all(isinstance(skill, str) and skill.strip()
-                and isinstance(cmd, str) and cmd.strip() and cmd in spec["commands"]
-                for skill, cmd in commands.items()), "Skill commands must be approved verification commands")
-    return dict(spec, audit_surfaces=scope)
+    engineering = spec.get("reverify") and "engineering" in session_protected.review_domains(spec)
+    return session_skills.review_scope(spec, engineering_review=engineering)
 
 
 def _review_verdict(data):
@@ -174,23 +129,7 @@ def _review_verdict(data):
 def _audit_skills(profile, runtime, task=None, runs=None):
     report = runtime.get("skill_evidence")
     report = session_acceptance.verify(task, report, runs)
-    keys = {"skills_used", "unavailable_required_skills", "covered_audit_surfaces", "uncovered_audit_surfaces"}
-    require(isinstance(report, dict), "missing Reviewer Skill evidence")
-    if set(report) != keys:
-        raise TaskGraphError("invalid Reviewer Skill evidence fields after acceptance_results validation. "
-                             f"Missing {sorted(keys - report.keys())!r}, unexpected {sorted(report.keys() - keys)!r}. "
-                             "Correct the report with the bound Reviewer and rerun all checks in the final turn")
-    for key in keys:
-        rows = string_list(report[key], key)
-        require(len(rows) == len(set(rows)), "duplicate Reviewer evidence")
-    require(not report["unavailable_required_skills"] and not report["uncovered_audit_surfaces"]
-            and set(report["covered_audit_surfaces"]) == set(profile["audit_surfaces"]),
-            "incomplete audit coverage")
-    used = set(report["skills_used"])
-    read = set(runtime["skills_read"]).union(runtime.get("supplemental_read", []))
-    groups = profile["skill_groups"]
-    mandatory = set(groups["default"] + groups["required"]) | set(profile.get("skill_commands", {}))
-    require(mandatory <= used <= read, "missing required or unobserved Reviewer Skill")
+    session_skills.verify_review_coverage(profile, runtime, report)
 
 
 def _writer_defaults(root, pm, spec, old):
@@ -203,7 +142,7 @@ def _writer_defaults(root, pm, spec, old):
                                                       "solution", "solution_decisions", "inputs", "acceptance",
                                                       "standards_exceptions", "document_paths", "drafts"))
                 and prior.get("adapter", "project.yaml") == spec.get("adapter", "project.yaml")
-                and prior.get("role") == session_roles.writer_role(root, spec)):
+                and prior.get("role") == writer_role(root, spec)):
             missing = {"standards_contract", "controlled_document_access"}.isdisjoint(spec)
             if "controlled_document_projection" not in spec or missing and "standards_contract" in prior:
                 session_inception.verify(root, pm, prior, approval)
@@ -316,7 +255,7 @@ def _intake(root, pm, state, action, data, save):
                 pending.extend(tasks[dep].get("dependencies", []))
                 pending.extend(tasks[dep].get("qa_dependencies", []))
         if not spec.get("reverify"):
-            spec = dict(spec, role=session_roles.writer_role(root, spec))
+            spec = dict(spec, role=writer_role(root, spec))
         if not spec.get("reverify") and not spec.get("solution_consultation"):
             derived = session_protected.derive_standards(root, spec)
             if derived is not None:
@@ -403,7 +342,6 @@ def _verify(root, pm, task):
     session_inception.verify(root, pm, scope, task["approval"])
 
 
-_EVENT_RETURN = session_native.EVENT_RETURN
 
 
 def _locks(task):
@@ -568,19 +506,15 @@ def _prepare_start(root, pm, state, task, data):
         launch["cli_arguments"] = ["--cd", str(workspace), "resume", pm.partition(":")[2]]
         if not binding["reuse"]:
             args = dict(profile["native_arguments"], task_name=launch["task_name"], message=launch["prompt"])
-            text = ("Use collaboration.spawn_agent once with exactly these fields. "
-                    "No other actions. "
-                    + (_EVENT_RETURN if events else "Wait for READY. Use the native completion if already received. ")
-                    + json.dumps(args, ensure_ascii=False, separators=(",", ":")))
-            launch["app_server_turn"] = session_native.codex_turn(pm, workspace, text)
+            launch["app_server_turn"] = host_dispatch.codex_spawn_turn(pm, workspace, args, events=events)
             if browser_scratch:
                 launch["app_server_turn"]["runtimeWorkspaceRoots"] = [str(workspace)]
                 launch.pop("cli_arguments", None)
     if host == "codex" and binding["reuse"] and binding.get("codex_resume"):
-        text = session_native.codex_reuse_prompt(binding["agent"], launch["prompt"], events)
-        launch["app_server_turn"] = session_native.codex_turn(pm, workspace, text)
+        text = host_dispatch.codex_reuse_prompt(binding["agent"], launch["prompt"], events)
+        launch["app_server_turn"] = host_dispatch.codex_turn(pm, workspace, text)
     if shared and binding.get("launch_contract"):
-        launch.update(session_native.shared_turn(pm, binding, launch["prompt"],
+        launch.update(host_dispatch.shared_turn(pm, binding, launch["prompt"],
                                                 task_name=launch.get("task_name"), events=events))
     return launch
 
@@ -734,19 +668,23 @@ def _shared_review_runs(root, pm, tasks, task):
     return result
 
 
-def _private_read_prompt(path):
+def _private_read_prompt(path, binding):
     command = json.dumps("cat -- " + shlex.quote(str(path)))
-    return ("First tool call must read the complete private file. Copy the workflow path verbatim. "
-            "Its directory ID differs from the runtime ID in Skill paths. Set both outer and inner "
-            "max_output_tokens to 30000, using exactly:\n"
+    return (f"Your verified binding for READY {binding['marker']} gives workspace {binding['workspace']}. "
+            "Your first tool call must read the complete task handoff at instructions.activation_file, "
+            "generated by xy-workflow for your current bound role and managed invocation. "
+            "It contains your role, scope, Skill and evidence instructions. "
+            "Read it locally within this invocation only. Do not forward its contents or read unrelated private "
+            "records. Respect any host refusal. Use exactly the native Codex command below with both "
+            "max_output_tokens set to 30000:\n"
             '// @exec: {"max_output_tokens":30000}\n'
             'text(await tools.exec_command({cmd:' + command + ',max_output_tokens:30000}));\n')
 
 
-def _shared_codex_message(instructions, scope, repositories, activation=None):
+def _shared_codex_message(binding, instructions, scope, repositories, activation=None):
     info = {k: v for k, v in instructions.items() if k not in {"role_text", "skill_files"}}
-    if instructions.get("activation_file"):
-        message = (_private_read_prompt(instructions["activation_file"])
+    if info.get("activation_file"):
+        message = (_private_read_prompt(info["activation_file"], binding)
                    + "Read each Skill file separately in the listed order using the same literal cat -- "
                      "and both token limits. No eval, helper or stored path. "
                      "For checks use one literal text(await tools.exec_command({...})) per command, "
@@ -771,6 +709,7 @@ def _shared_codex_message(instructions, scope, repositories, activation=None):
     return message
 
 
+@material_read_scope()
 def _bind(root, pm, state, task, data, save):
     from lib.harness.qa import session_delivery
     require(task["status"] == "starting", "no prepared launch")
@@ -794,6 +733,18 @@ def _bind(root, pm, state, task, data, save):
         require(isinstance(agent, str) and agent and agent not in state["agents"], "fresh native instance required")
     binding.update(agent=agent, thread=data.get("thread", binding.get("thread")))
     observed = session_native.observe(root, pm, binding)
+    if binding["kind"] == "reviewer":
+        binding["explicit_review_issue"] = True
+    if binding["kind"] == "reviewer" and task.get("members"):
+        # 联合验收基线是全部成员交付后的合成快照，各成员原始改动仍来自各自回执。
+        delivery = task["delivery"]
+        binding["joint_baseline"] = dict(approval=task["approval"]["digest"],
+                                         snapshot=delivery["snapshot"],
+                                         repositories=delivery["repositories"],
+                                         member_changes=_review_changes(state["tasks"], task),
+                                         members=[dict(id=m["scope"]["id"], generation=m["generation"],
+                                                       approval=m["approval"], review=m["review"])
+                                                  for m in task["members"]])
     from lib.harness.dispatch import session_workspace
     session_workspace.unchanged(root, task, task["isolation"], workspace=Path(binding["workspace"]))
     shared_claude = pm.startswith("claude:") and binding.get("shared_workspace")
@@ -835,7 +786,19 @@ def _bind(root, pm, state, task, data, save):
                 {key: row[key] for key in ("task_id", "kind", "command", "sha256", "exit_code")}
                 for row in originals]
     activation, (role_text, skills) = session_roles.bound_activation_bundle(binding)
-    instructions = dict(role_text=role_text, skill_files=[path for path, _ in skills])
+    # 只记录已绑定实际包，不从交接文本或 PM 参数取得来源。原历史计划没有完整来源索引时
+    # 保持其缺失状态，维护入口会保守保留已知旧版本而非推断已经空闲可清理。
+    if session_roles.packaged_host(session_roles.PACKAGE) is not None:
+        source = session_roles.read_file(session_roles.PACKAGE / "sources.json")
+        require(source, "missing native binding runtime source")
+        origin = str(session_roles.PACKAGE)
+        digest = records.digest(source)
+        require(state.setdefault("runtime_origins", {}).setdefault(origin, digest) == digest,
+                "native binding runtime source changed")
+    instructions = dict(role_text=role_text, skill_files=[path for path, _ in skills],
+                        recipient=host_dispatch.recipient(pm, binding))
+    if "joint_baseline" in binding:
+        instructions["joint_baseline"] = binding["joint_baseline"]
     if shared_codex or (shared_claude and data.get("_compact_claude_bind") is True):
         path = location(root, pm) / (binding["marker"] + ".activation.txt")
         if shared_claude:
@@ -896,12 +859,12 @@ def _bind(root, pm, state, task, data, save):
                 approval=task["approval"]["digest"])
     if binding.get("shared_workspace") and pm.startswith("codex:"):
         if binding.get("launch_contract"):
-            message = _shared_codex_message(instructions, reply["scope"], reply["repositories"], activation)
-            reply.update(session_native.shared_turn(pm, binding, message))
+            message = _shared_codex_message(binding, instructions, reply["scope"], reply["repositories"], activation)
+            reply.update(host_dispatch.shared_turn(pm, binding, message))
     elif binding.get("browser_scratch"):
         instructions["browser_scratch"] = binding["browser_scratch"]
         instructions["review_context"] = _shared_review_context(root, state["tasks"], task)
-        message = (_shared_codex_message(instructions, reply["scope"], reply["repositories"])
+        message = (_shared_codex_message(binding, instructions, reply["scope"], reply["repositories"])
                    + "\nPerform the independent real browser check on the isolated original bytes. "
                    "Confirm the input file digest before and after, use TMPDIR in browser_scratch, "
                    "and close the browser. Leave all copied project inputs unchanged. "
@@ -911,11 +874,11 @@ def _bind(root, pm, state, task, data, save):
         text = ("Use collaboration.followup_task once with the exact fields below. "
                 "Wait for the same Reviewer to finish; no other actions. "
                 + json.dumps(args, ensure_ascii=False, separators=(",", ":")))
-        reply["app_server_turn"] = dict(session_native.codex_turn(pm, binding["workspace"], text),
+        reply["app_server_turn"] = dict(host_dispatch.codex_turn(pm, binding["workspace"], text),
                                         runtimeWorkspaceRoots=[binding["workspace"]])
     elif binding.get("codex_resume") and binding["kind"] in {"reviewer", "consultant"}:
-        message = _shared_codex_message(instructions, reply["scope"], reply["repositories"], activation)
-        reply.update(session_native.shared_turn(pm, binding, message))
+        message = _shared_codex_message(binding, instructions, reply["scope"], reply["repositories"], activation)
+        reply.update(host_dispatch.shared_turn(pm, binding, message))
     return reply
 
 
@@ -926,8 +889,12 @@ def _control(root, pm, state, task, action):
     if action == "resume":
         require(status == "paused", "not paused")
         _verify(root, pm, task)
+        session_inception.verify_current_decision(root, pm, task, state["tasks"], controls=state.get("decision_controls"))
     event = native_evidence._actor(root, pm, pm.partition(":")[0])
+    event["decision_context"] = user_decisions.control(event, task, action, tasks=state["tasks"])
     _consume(state, event["current"])
+    state.setdefault("decision_controls", {})[event["current"]] = dict(
+        task=task["id"], action=action, event=user_decisions.receipt(event), approval=task["approval"]["key"])
     target = {"pause": "paused", "cancel": "cancelled", "resume": "queued"}[action]
     if action == "pause":
         if status == "awaiting_visual":
@@ -946,46 +913,6 @@ def _control(root, pm, state, task, action):
             task.pop("depends_on_versions", None)
         task.update(status=target)
 
-
-def _refresh_prototype_check(root, pm, spec):
-    """Relocate the exact built-in validator on an authorized technical retry."""
-    from lib.harness.qa import session_delivery
-    from lib.hosts import factory
-    from plugins import runtime_store
-
-    host = pm.partition(":")[0]
-    if (host not in {"codex", "claude"} or spec.get("ui") not in {"prototype_only", "prototype_first"}
-            or not spec.get("commands") or "validate_prototype_workspace.py" not in spec["commands"][0]):
-        return False
-    shared = "--writer-copy" not in shlex.split(spec["commands"][0])
-    expected = session_delivery.prototype_command(root, spec, host, shared=shared)
-    if spec["commands"] == [expected]:
-        return False
-    old = session_delivery.prototype_command(root, spec, host, shared=shared, legacy=True)
-    candidates = {old, session_delivery.prototype_command(root, spec, host, shared=shared,
-                                                          explicit_selection=False)}
-    words = shlex.split(old)
-    if words[:1] == ["/usr/bin/env"]:
-        candidates.add(shlex.join(words[2:]))
-    if (len(spec["commands"]) == 1 and spec["commands"][0] not in candidates
-            and factory.packaged_host() == host):
-        store = runtime_store._store(host)
-        state = runtime_store._state(store, host)
-        require(factory.ROOT == store / state["active"] / host, "inactive prototype reader")
-        for pin in state["retained"]:
-            previous = str(store / pin / host)
-            relocated = [command.replace(str(factory.ROOT), previous) for command in (*candidates, expected)]
-            if spec["commands"][0] in relocated:
-                runtime_store._installed(store, pin, host)
-                candidates.add(spec["commands"][0])
-    require(len(spec["commands"]) == 1 and spec["commands"][0] in candidates,
-            "unverified historical validator")
-    for field in ("skill_commands", "qa_skill_commands"):
-        for skill, command in spec.get(field, {}).items():
-            require(command == spec["commands"][0], "custom check cannot be relocated")
-            spec[field][skill] = expected
-    spec["commands"] = [expected]
-    return True
 
 
 def _transition(root, pm, state, action, data, save):
@@ -1022,6 +949,7 @@ def _transition(root, pm, state, action, data, save):
         require(status in RECOVERABLE, "no active execution")
         _finish_stop(root, pm, state, task)
     elif action == "retry":
+        session_inception.verify_current_decision(root, pm, task, tasks, controls=state.get("decision_controls"))
         if "review_only" in data:
             binding = task.get("binding", {})
             require(set(data) == {"id", "review_only"} and data["review_only"] is True
@@ -1050,12 +978,12 @@ def _transition(root, pm, state, action, data, save):
             task["generation"] += 1
             task["status"] = "awaiting_qa"
             return dict(id=task["id"], status=task["status"])
-        if (status == "failed" and task.get("review_issue") == "evidence_gap"
+        if (status == "failed" and task.get("review_issue") in {"evidence_gap", "review_rejected"}
                 and session_integration.can_retry_review(tasks, task)
                 and session_delivery.delivery_current(root, task) and _dependencies(root, pm, tasks, task)):
             reason = data.get("rework_reason")
             require(isinstance(reason, str) and 0 < len(reason.strip()) <= 1024,
-                    "Uncovered evidence with current delivery. Resolve the objection before review_only. "
+                    "Uncovered evidence or unclassified rejection with current delivery. Resolve the objection before review_only. "
                     "Revise approval for different commands. For an implementation defect supply rework_reason.")
         feedback = None
         if "feedback" in data:
@@ -1086,9 +1014,12 @@ def _transition(root, pm, state, action, data, save):
             feedback = task.get("rectifications")
         approval = task["approval"]
         spec = deepcopy(approval["scope"])
-        if _refresh_prototype_check(root, pm, spec):
-            approval = dict(approval, **session_inception._snapshot(root, pm, spec),
-                            inherited_from=approval["digest"])
+        if session_delivery.refresh_prototype_check(root, pm, spec):
+            original = session_inception._snapshot(root, pm, approval["scope"])
+            decision = approval.get("decision") or user_decisions.seal(
+                original, approval["event"], batch=approval.get("batch"))
+            approval = dict(approval, **session_inception._snapshot(root, pm, spec), decision=decision,
+                            inherited_from=approval.get("inherited_from", approval["digest"]))
         tasks[task["id"]] = task = dict(spec, approval=approval,
                                         generation=task["generation"], status="queued",
                                         idle_writer=task.get("idle_writer"))
@@ -1099,6 +1030,8 @@ def _transition(root, pm, state, action, data, save):
             return dict(id=task["id"], status=task["status"], rectifications=feedback)
     else:
         _verify(root, pm, task)
+        if action == "start":
+            session_inception.verify_current_decision(root, pm, task, tasks, controls=state.get("decision_controls"))
         require(_dependencies(root, pm, tasks, task), "dependency awaiting acceptance or changed")
         if action == "visual":
             if data.get("phase") == "prepare":
@@ -1254,41 +1187,8 @@ def _transition(root, pm, state, action, data, save):
     return dict(id=task["id"], status=task["status"])
 
 
-def _shared_pm_snapshot(pm):
-    return {path: native_evidence._stamp(path.lstat())
-            for path in native_evidence._pm_paths("codex", pm.partition(":")[2])}
-
-
-def _shared_ready_history(events):
-    """Only an exact reuse handshake can put earlier interactions in a past generation."""
-    if not events:
-        return True
-    states = {}
-    ready_id = None
-    for index, (kind, call_id) in enumerate(events):
-        if not isinstance(call_id, str) or not call_id or (ready_id and call_id != ready_id):
-            return False
-        if kind in ("followup", "ready"):
-            if ready_id or call_id in states:
-                return False
-            states[call_id] = "called"
-            if kind == "ready":
-                ready_id = call_id
-        elif kind == "item_started" and states.get(call_id) == "called":
-            states[call_id] = "started"
-        elif kind == "item_completed" and states.get(call_id) in ("called", "started"):
-            states[call_id] = "completed"
-            if ready_id:
-                return index == len(events) - 1
-        else:
-            return False
-    return False
-
-
 def _shared_parallel_message(root, pm, task, phase, *, snapshot=None):
     """Reuse the bound shared authority without issuing another reservation."""
-    from lib.runtime.safe_text import open_file
-
     binding = task["binding"]
     require(phase == "dispatch", "shared Writers dispatch directly after binding; no probe required")
     require(binding.get("launch_contract") == "codex-task-v1"
@@ -1296,45 +1196,15 @@ def _shared_parallel_message(root, pm, task, phase, *, snapshot=None):
             and binding["workspace"] == str(root) and task["isolation"].get("shared"),
             "expected a current managed shared Codex Writer")
     if snapshot is None:
-        snapshot = _shared_pm_snapshot(pm)
+        snapshot = host_dispatch.codex_pm_snapshot(pm)
     # observe rejects tools, completion, superseded readiness and an already used generation.
     session_native.observe(root, pm, binding)
     session_native._shared_file_paths(root, pm, binding, success=True)
-    agent = binding["agent"]
-    targets = (agent, agent.removeprefix("/root/"), binding["thread"])
-    ready = session_native.prompt(binding["marker"], "writer")
-
-    def prior_dispatch(number, row):
-        if number == 0:
-            native_evidence._pm_metadata(row, pm.partition(":")[2], root)
-        item = row.get("payload", {})
-        if row.get("type") == "event_msg" and item.get("type") in ("item_started", "item_completed"):
-            event = item.get("item", {})
-            if (event.get("type") == "SubAgentActivity" and event.get("kind") == "interacted"
-                    and (event.get("agent_path") == agent or event.get("agent_thread_id") == binding["thread"])):
-                return item["type"], event.get("id")
-        if (row.get("type") == "response_item" and item.get("type") == "function_call"
-                and item.get("namespace") == "collaboration" and item.get("name") == "followup_task"):
-            args = session_native.host_events._collaboration_arguments(item)
-            if args.get("target") not in targets:
-                return
-            message = args.get("message")
-            if binding.get("reuse") and message == ready:
-                return "ready", item.get("call_id")
-            if not isinstance(message, str) or binding["marker"] in message:
-                return "current", item.get("call_id")
-            return "followup", item.get("call_id")
-
-    for path, stamp in snapshot.items():
-        # A complete prefix can prove a launch, but cannot rule out a later dispatch.
-        size = stamp[1]
-        with open_file(path) as stream:
-            require(stream is not None and size and os.pread(stream.fileno(), 1, size - 1) == b"\n",
-                    "incomplete shared Writer dispatch history")
-        require(_shared_ready_history(session_native._rows(path, prior_dispatch)),
-                "shared Writer generation was already dispatched")
+    host_dispatch.assert_codex_undispatched(root, pm, binding, snapshot,
+                                              session_native.prompt(binding["marker"], "writer"))
     _, (_, skills) = session_roles.bound_activation_bundle(binding)
-    instructions = dict(activation_file=binding["shared_activation_file"])
+    instructions = dict(recipient=host_dispatch.recipient(pm, binding),
+                        activation_file=binding["shared_activation_file"])
     if task.get("prototype_templates"):
         from lib.harness.qa.session_delivery import bound_templates
         instructions["prototype_templates"] = bound_templates(task["prototype_templates"])
@@ -1343,9 +1213,9 @@ def _shared_parallel_message(root, pm, task, phase, *, snapshot=None):
     if task.get("ui") in ("prototype_first", "prototype_only"):
         instructions["design_resource_env"] = session_native.design_resource_env("codex")
     instructions["skill_files"] = [path for path, _ in skills]
-    message = _shared_codex_message(instructions, task["approval"]["scope"],
+    message = _shared_codex_message(binding, instructions, task["approval"]["scope"],
                                     task.get("delivery", {}).get("repositories", []))
-    require(_shared_pm_snapshot(pm) == snapshot, "await stable shared Writer dispatch history")
+    require(host_dispatch.codex_pm_snapshot(pm) == snapshot, "await stable shared Writer dispatch history")
     return dict(target=binding["agent"], message=message)
 
 
@@ -1367,13 +1237,7 @@ def parallel_turn(root, pm, arguments, *, native_events=False):
             turns, _, _ = session_native._codex(root, pm.partition(":")[2], binding["agent"],
                                                   binding["thread"], binding, stopping=True)
             require("STOPPED " + binding["marker"] not in turns, "verify the existing stop receipt")
-            message = "Stop all activity. Use no tools. Reply exactly STOPPED " + binding["marker"]
-            text = ("First call collaboration.followup_task exactly once with the following fields. "
-                    "Never wait before sending. Then await only that child's new STOPPED response. "
-                    "Return its exact acknowledgment. No other actions. "
-                    + json.dumps(dict(target=binding["agent"], message=message),
-                                 ensure_ascii=False, separators=(",", ":")))
-            return session_native.codex_turn(pm, binding["workspace"], text)
+            return host_dispatch.codex_stop_turn(pm, binding)
     require(pm.startswith("codex:") and len(arguments) >= 2 and arguments[0] in {"probe", "dispatch"},
             "expected Codex probe or dispatch and one or more Writer IDs")
     phase, *ids = arguments
@@ -1384,41 +1248,29 @@ def parallel_turn(root, pm, arguments, *, native_events=False):
         require(not state.get("recover_guard"), "pending guard recovery")
         tasks = state["tasks"]
         for name in ids:
-            task = tasks.get(name)
-            require(task and task["status"] == "writing" and _dependencies(root, pm, tasks, task),
-                    "expected a current writing task")
-            _verify(root, pm, task)
-            binding = task["binding"]
-            session_roles.verify_profile(root, pm, task, binding)
-            _check_resources(root, task)
-            workspace = Path(binding["workspace"])
-            session_workspace.unchanged(root, task, task["isolation"], workspace=workspace)
-            if binding.get("shared_workspace"):
-                if snapshot is None:
-                    snapshot = _shared_pm_snapshot(pm)
-                messages.append(_shared_parallel_message(root, pm, task, phase, snapshot=snapshot))
-            else:
-                messages.append(session_native.parallel_message(root, pm, task, phase))
+            with material_read_scope():
+                task = tasks.get(name)
+                require(task and task["status"] == "writing" and _dependencies(root, pm, tasks, task),
+                        "expected a current writing task")
+                _verify(root, pm, task)
+                binding = task["binding"]
+                session_roles.verify_profile(root, pm, task, binding)
+                _check_resources(root, task)
+                workspace = Path(binding["workspace"])
+                session_workspace.unchanged(root, task, task["isolation"], workspace=workspace)
+                if binding.get("shared_workspace"):
+                    if snapshot is None:
+                        snapshot = host_dispatch.codex_pm_snapshot(pm)
+                    messages.append(_shared_parallel_message(root, pm, task, phase, snapshot=snapshot))
+                else:
+                    messages.append(session_native.parallel_message(root, pm, task, phase))
         shared = all(tasks[name]["binding"].get("shared_workspace") for name in ids)
         require(shared or not any(tasks[name]["binding"].get("shared_workspace") for name in ids),
                 "parallel Writers must use one workspace mode")
         for key in (("agent", "thread") if shared else ("workspace", "agent", "thread")):
             require(len({tasks[name]["binding"][key] for name in ids}) == len(ids),
                     "parallel Writers must have distinct identities and copies")
-    # With a single new Writer, keep the parent available for further intake.
-    finish = ("Return immediately after sending. Do not wait for the child. "
-              if phase == "dispatch" and len(ids) == 1 else "Wait for all responses. Count each matching native completion once. "
-              + session_native.WAIT_MISSING)
-    prompt = ("Use collaboration.followup_task once per existing target. Send all messages literally "
-              "in this turn before waiting for any target. Never spawn, edit or execute commands yourself. "
-              "Do not change permissions. "
-              + (_EVENT_RETURN if native_events else finish) + json.dumps(messages, ensure_ascii=False, separators=(",", ":")))
-    if shared:
-        result = session_native.shared_turn(pm, binding, "", events=native_events)
-        result["app_server_turn"]["input"] = [dict(type="text", text=prompt)]
-        result["cli_prompt"] = prompt
-        return result
-    return session_native.codex_turn(pm, root, prompt)
+    return host_dispatch.codex_parallel_turn(pm, root, binding, messages, phase, shared=shared, events=native_events)
 
 
 def _launch_kind(task):
@@ -1464,7 +1316,8 @@ def view(root, pm):
                 if task.get("review_issue"):
                     row["review_issue"] = task["review_issue"]
                     row["commands"] = task["commands"]
-                else:
+                # 只读复验没有 Writer 可返工；保持拒绝分类，同时可重新派发独立复验。
+                if not task.get("review_issue") or task.get("reverify"):
                     row["next_action"] = dict(action="retry", data=retry)
             if status in {"awaiting_preparation", "awaiting_visual"} and task.get("prototype_stage"):
                 row["plan"] = task["prototype_stage"]["plan"]
@@ -1609,6 +1462,7 @@ def _recover_archived(root, pm, blockers, result):
             result["retained"].append(_retained(owner, exc))
 
 
+@input_read_scope()
 def change(root, pm, action, data):
     require(action in ACTIONS and isinstance(data, dict), "invalid session action or payload")
     if action == "recover":
@@ -1707,10 +1561,9 @@ def claimed_native_agent(root, pm, agent):
         folder = location(root, pm)
         if folder.resolve(strict=True) != folder or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
             return False
-        raw = private_storage.read_private_bytes(folder / "plan.json")
-        if raw is None:
+        state = private_storage.read_plan(folder / "plan.json", current_only=True)
+        if state is None:
             return False
-        state = records.decode(raw)
         return (state["identity"] == [str(root), private_storage.node_identity(root), pm]
                 and agent in state["agents"])
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):

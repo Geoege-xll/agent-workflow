@@ -9,7 +9,7 @@ from contextlib import contextmanager, ExitStack
 from lib.harness.dispatch import private_storage
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import require as _require
-from lib.harness.dispatch.native_tools import approved_pairs, validate_transcript_pair
+from lib.hosts.native_tools import select_receipts
 
 
 def _base(root, pm):
@@ -41,9 +41,9 @@ def _directory(root, path, *, create):
             if current.is_relative_to(session):
                 private_storage.require_private_directory(parent)
             if current == session:
-                raw = private_storage.read_private_bytes(session / 'plan.json')
-                _require(raw is not None, 'automatic evidence requires original session plan')
-                identity = records.decode(raw)['identity']
+                plan = private_storage.read_plan(session / 'plan.json', current_only=True)
+                _require(plan is not None, 'automatic evidence requires original session plan')
+                identity = plan['identity']
                 _require(identity[:2] == [str(root), private_storage.node_identity(root)]
                          and location(root, identity[2]) == session,
                          'automatic evidence belongs to another project or PM')
@@ -62,25 +62,25 @@ def read(root, path):
         return body
 
 
-def prepare(root, pm, binding, events, commands):
+def prepare(root, pm, binding, events, commands, *, terminal=None):
     _require(isinstance(commands, list) and commands and all(isinstance(c, str) and c for c in commands)
              and len(set(commands)) == len(commands), 'automatic evidence requires approved distinct commands')
-    selected = approved_pairs(events, commands)
-    # The full turn was checked for collisions and order. Only the approved
-    # pairs belong to the receipt. Progress and unrelated output can be huge.
+    verified = select_receipts(events, commands, cwd=binding["workspace"], terminal=terminal)
+    selected = [(item.command, *item.events) for item in verified]
+    # 回合已完整检查。仅保存批准命令的原件及其原生进程链；无关输出不入回执。
     identity = [pm, binding['marker'], binding['agent'], binding.get('thread'), binding['workspace'], selected]
     directory = _base(root, pm) / records.digest(private_storage.json_body(identity))
     runs, bodies, ids = [], [], set()
-    for index, (command, call, result) in enumerate(selected):
+    for index, receipt in enumerate(verified):
+        command, chain = receipt.command, receipt.events
         body = b''.join(json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
-                        for event in (call, result))
+                        for event in chain)
         _require(len(body) <= 4 * 1024 * 1024, "automatic evidence exceeds safe read size")
         sha = records.digest(body)
         run = dict(command=command, exit_code=0, agent_id=binding['agent'],
                    path=str(directory / f'{index}-{sha}.jsonl'), sha256=sha)
-        # Reuse the exact ordinary transcript validation before creating any file.
-        cid, _, _ = validate_transcript_pair(run, call, result, binding['workspace'])
-        ids.add(cid)
+        # 原回合索引已校验调用、退出和工作区，直接保存验证过的原件。
+        ids.add(receipt.call_id)
         runs.append(run)
         bodies.append(body)
     return runs, bodies, frozenset(ids)

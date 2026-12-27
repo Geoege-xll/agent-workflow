@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from lib.harness.dispatch import harness_cli, session_flow, session_native
+from lib.hosts import dispatch_contract
 from tests.harness.dispatch import test_session_native as native
 from tests.harness.dispatch import test_shared_workspace as shared
 
@@ -187,7 +188,7 @@ class CompactHandoffTest(unittest.TestCase):
 
     def test_resident_projection_omits_only_the_duplicate_parent_prompt(self):
         binding = dict(workspace=str(self.flow.root), profile=dict(native_arguments={"fork_turns": "none"}))
-        launch = session_native.shared_turn(self.flow.fixture.pm, binding, "READY", task_name="worker", events=True)
+        launch = dispatch_contract.shared_turn(self.flow.fixture.pm, binding, "READY", task_name="worker", events=True)
         launch.update(binding, prompt="READY")
         reply = harness_cli._compact_handoff("session-start", launch, native_events=True)
         self.assertNotIn("cli_prompt", reply)

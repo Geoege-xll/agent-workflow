@@ -8,8 +8,8 @@ from pathlib import Path
 
 from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, NATIVE_CREATION_HOSTS, DispatchPolicy, ManagedCreationDispatch
 from lib.hosts.handoff import HandoffPolicy, SYSTEM_HANDOFF
-from lib.runtime.safe_text import read_file
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.safe_text import read_material as read_file, read_material_json
+from lib.runtime.contracts import TaskGraphError
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +30,13 @@ def _object(body: bytes | None, relative: str) -> dict:
     return value
 
 
+def packaged_metadata(root: Path) -> dict:
+    value = read_material_json(root / "sources.json")
+    if not isinstance(value, dict):
+        raise TaskGraphError("missing or invalid host adapter resource: sources.json")
+    return value
+
+
 def packaged_host(root: Path = ROOT, *, provenance: dict | None = None,
                   expected: str | None = None, resources: tuple[str, ...] = ()) -> str | None:
     """核对实体插件的唯一组装入口及原生清单。源码模式只有真实构建树可用。"""
@@ -38,7 +45,7 @@ def packaged_host(root: Path = ROOT, *, provenance: dict | None = None,
     present = {name for name in markers if (root / name).exists() or (root / name).is_symlink()}
     if not present and provenance is None and expected is None and (root / "packaging/build_plugin.py").is_file():
         return None
-    metadata = provenance if provenance is not None else _object(read_file(root / source_file), source_file)
+    metadata = provenance if provenance is not None else packaged_metadata(root)
     host, payload = metadata.get("host"), metadata.get("payload_sha256")
     if (type(metadata.get("schema_version")) is not int or metadata["schema_version"] != 1
             or metadata.get("product") != "workflow-core" or not isinstance(host, str)
@@ -71,7 +78,7 @@ def packaged_host(root: Path = ROOT, *, provenance: dict | None = None,
 
 def packaged_payload(root: Path, host: str) -> dict:
     """Verify host identity once for a batch. Consumers must hash the actual bytes they use."""
-    meta = _object(read_file(root / "sources.json"), "sources.json")
+    meta = packaged_metadata(root)
     packaged_host(root, provenance=meta, expected=host)
     return meta["payload_sha256"]
 

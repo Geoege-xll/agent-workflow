@@ -1,4 +1,5 @@
 """Session native creation options and serial Writer reuse over host-format JSONL."""
+from itertools import product
 import json
 import os
 import shlex
@@ -10,6 +11,8 @@ from uuid import uuid4
 
 from lib.harness.dispatch import session_native as sn, session_roles
 from lib.harness.task_graph.model import TaskGraphError
+from lib.hosts import native_tools, host_events, native_generation
+from lib.hosts import dispatch_contract, native_processes
 from tests.harness.dispatch.session_fixtures import user_turn
 
 
@@ -24,19 +27,19 @@ class SessionReceiptTest(unittest.TestCase):
         log = parent / (self.owner + ".jsonl")
         log.write_text("{}\n")
         with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(config), CLAUDE_PLUGIN_DATA=str(data)):
-            self.assertEqual(log, sn.host_events._prepared_parent("claude", self.owner))
+            self.assertEqual(log, host_events._prepared_parent("claude", self.owner))
             self.assertEqual({"CLAUDE_PLUGIN_DATA": str(data)}, sn.design_resource_env("claude"))
             with patch.dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.home)):
                 with self.assertRaises(TaskGraphError):
-                    sn.host_events._prepared_parent("claude", self.owner)
+                    host_events._prepared_parent("claude", self.owner)
             projects.chmod(0o777)
             with self.assertRaises(TaskGraphError):
-                sn.host_events._prepared_parent("claude", self.owner)
+                host_events._prepared_parent("claude", self.owner)
             projects.chmod(0o700)
             real = projects.rename(config / "moved")
             projects.symlink_to(real, target_is_directory=True)
             with self.assertRaises(TaskGraphError):
-                sn.host_events._prepared_parent("claude", self.owner)
+                host_events._prepared_parent("claude", self.owner)
 
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -61,7 +64,7 @@ class SessionReceiptTest(unittest.TestCase):
         user_turn(self.home, self.root, self.pm, "start")
         self.parent = next(self.home.rglob("*.jsonl"))
         self.child = self.parent.with_name(self.parent.name.replace(self.owner, self.thread))
-        self.enterContext(patch.object(sn.host_events.native, "_codex_sessions",
+        self.enterContext(patch.object(host_events.native, "_codex_sessions",
                                        return_value=self.home / ".codex/sessions"))
         injected = self.profile.get("mode") == "injected"
         self.invoke("spawn_agent", "started", "first", task_name="api", fork_turns="none",
@@ -90,7 +93,7 @@ class SessionReceiptTest(unittest.TestCase):
         self.binding.update(reuse=True, marker="second", initial_marker="first", previous_marker="first")
 
     def test_codex_parent_turn_uses_requested_workspace_and_host_policy(self):
-        turn = sn.codex_turn("codex:" + self.owner, self.root, "literal")
+        turn = dispatch_contract.codex_turn("codex:" + self.owner, self.root, "literal")
         self.assertEqual(self.owner, turn["threadId"])
         self.assertEqual(str(self.root), turn["cwd"])
         self.assertEqual(set(turn), {"threadId", "cwd", "input"})
@@ -159,9 +162,9 @@ class SessionReceiptTest(unittest.TestCase):
         for kind in ("writer", "reviewer"):
             self.binding["kind"] = kind
             for policy in (None, {"type": "workspace-write", "writable_roots": ["/tmp"]}, {"type": "read-only"}):
-                sn._check_resume_context(dict(cwd=self.binding["workspace"], sandbox_policy=policy), self.binding)
+                native_generation._check_resume_context(dict(cwd=self.binding["workspace"], sandbox_policy=policy), self.binding)
             with self.assertRaises(TaskGraphError):
-                sn._check_resume_context(dict(cwd=str(self.root)), self.binding)
+                native_generation._check_resume_context(dict(cwd=str(self.root)), self.binding)
 
     def test_codex_resume_activation_file_requires_complete_first_read(self):
         events = self.codex_evidence("injected")
@@ -180,12 +183,621 @@ class SessionReceiptTest(unittest.TestCase):
             with self.subTest(first=first), self.assertRaises(TaskGraphError):
                 sn._runtime("codex", self.binding, stream[:2] + first + stream[4:], True)
 
+        cancelled = self.command(command, "")
+        cancelled[1]["payload"]["output"] = "aborted before dispatch"
+        retried = stream[:2] + cancelled + stream[2:]
+        dispatch_contract.settle_native_events("codex", retried)
+        self.assertTrue(sn._runtime("codex", self.binding, retried, True)["role_verified"])
+        with self.assertRaises(TaskGraphError):
+            sn._runtime("codex", self.binding, stream[:2] + cancelled + stream[4:], True)
+        with self.assertRaises(TaskGraphError):
+            sn._runtime("codex", self.binding, stream[:2] + cancelled + cancelled + stream[2:], True)
+
+        skill = json.loads(json.dumps(stream[4:6]))
+        skill[0]["payload"]["call_id"] = skill[1]["payload"]["call_id"] = "cancelled-skill"
+        skill[1]["payload"]["output"] = "aborted before dispatch"
+        observed = sn._runtime("codex", self.binding, stream[:4] + skill + stream[4:], True)
+        self.assertEqual(self.profile["skills"], observed["skills_read"])
+        with self.assertRaises(TaskGraphError):
+            sn._runtime("codex", self.binding, stream[:4] + skill + stream[6:], True)
+
+    def test_codex_first_actual_tool_must_read_bound_activation(self):
+        events = self.codex_evidence("injected")
+        self.binding.update(codex_resume=True, marker="xy-" + "b" * 32)
+        activation = session_roles.activation(self.profile, self.binding["marker"])
+        target = shlex.quote(str(sn.activation_path(self.binding)))
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="activation"))
+        end = dict(type="event_msg", payload=dict(type="task_complete", turn_id="activation"))
+        context = dict(type="turn_context", payload=dict(events[0]["payload"], turn_id="activation",
+                      cwd=self.binding["workspace"]))
+        handoff = dict(type="event_msg", payload=dict(type="user_message", message="Read " + target))
+        prefix = [start, context, handoff]
+        activation_read = self.command("cat -- " + target, activation)
+        skills = events[2:]
+        work = self.command("cat -- src/app.py", "source")
+
+        def attest(*parts):
+            return sn._runtime("codex", self.binding, [*prefix, *parts, end], True)
+
+        self.assertTrue(attest(*activation_read, *skills, *work)["role_verified"])
+        for command in ("pwd", "pwd -P", "/bin/pwd", "/bin/pwd -P",
+                        *(verb + target for verb in ("test -e ", "test -f ", "test -d ", "test -L ",
+                                                     "stat -- ", "realpath -- ")),
+                        "test -d " + shlex.quote(self.binding["workspace"]),
+                        "cat -- src/app.py", "python3 -c 'from pathlib import Path; Path(\"owned\").is_file()'",
+                        "test -f /unbound/path", "test -f " + target + "; cat src/app.py",
+                        "stat -- " + target + " > result", "sed -n '1,2p' " + target,
+                        "head -n 2 " + target, "cat " + target, "cat -- " + target + ".wrong",
+                        "cat -- " + shlex.quote(str(self.root / sn.activation_path(self.binding).name))):
+            with self.subTest(command=command), self.assertRaises(TaskGraphError):
+                attest(*self.command(command, activation), *activation_read, *skills)
+        wrong_cwd = self.command("cat -- " + target, activation)
+        wrong_cwd[0]["payload"]["arguments"] = json.dumps(dict(cmd="cat -- " + target, workdir=str(self.root)))
+        projected = self.command("cat -- " + target, activation)
+        projected[0]["payload"] = dict(type="custom_tool_call", name="exec", namespace="functions",
+                                       call_id=projected[0]["payload"]["call_id"],
+                                       input='text((await tools.exec_command({cmd:' + json.dumps("cat -- " + target) + '})).output)')
+        projected[1]["payload"].update(type="custom_tool_call_output", output=[
+            dict(type="input_text", text="Script completed\nWall time 0 seconds\nOutput:\n"),
+            dict(type="input_text", text=activation)])
+        for incomplete in (skills, activation_read, activation_read + work + skills,
+                           activation_read + skills[:2] + work + skills[2:],
+                           self.command("cat -- " + target, activation[:40]) + activation_read + skills,
+                           wrong_cwd + activation_read + skills, projected + activation_read + skills):
+            with self.assertRaises(TaskGraphError):
+                attest(*incomplete)
+
+        cancelled = self.command("cat -- " + target, "")
+        cancelled[1]["payload"]["output"] = "aborted before dispatch"
+        retry = [*prefix, *cancelled, *activation_read, *skills, *work, end]
+        dispatch_contract.settle_native_events("codex", retry, workspace=self.binding["workspace"])
+        self.assertTrue(sn._runtime("codex", self.binding, retry, True)["role_verified"])
+        for forbidden in (self.command("pwd -P", self.binding["workspace"]), work):
+            with self.assertRaises(TaskGraphError):
+                attest(*cancelled, *forbidden, *activation_read, *skills)
+            forbidden[1]["payload"]["output"] = "aborted before dispatch"
+            with self.assertRaises(TaskGraphError):
+                attest(*forbidden, *activation_read, *skills)
+
+    def test_codex_native_process_exit_does_not_authorize_pre_activation_metadata(self):
+        events = self.codex_evidence("injected")
+        self.binding.update(codex_resume=True, marker="xy-" + "b" * 32)
+        activation = session_roles.activation(self.profile, self.binding["marker"])
+        target = shlex.quote(str(sn.activation_path(self.binding)))
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="activation"))
+        end = dict(type="event_msg", payload=dict(type="task_complete", turn_id="activation"))
+        role = self.command("cat -- " + target, activation)
+        skills = events[2:]
+        metadata = self.command("pwd -P", self.binding["workspace"])
+        running = dict(metadata[1], payload=dict(metadata[1]["payload"],
+                       output=json.dumps(dict(session_id=42, output=""))))
+        completion = dict(type="event_msg", payload=dict(type="item_completed", turn_id="activation", item=dict(
+            type="CommandExecution", id="metadata-execution", process_id="42", status="completed", exit_code=0)))
+        unavailable = dict(metadata[1], payload=dict(metadata[1]["payload"],
+                           output="Warning: truncated output (incomplete)"))
+        began = dict(completion, payload=dict(completion["payload"], type="item_started",
+                     item=dict(completion["payload"]["item"], status="in_progress", exit_code=None)))
+        for fragment in (metadata + role + skills, [metadata[0], completion, unavailable, *role, *skills],
+                         [metadata[0], running, *role, *skills, completion],
+                         [metadata[0], began, unavailable, *role, *skills, completion]):
+            stream = [start, events[0], *fragment, end]
+            _, reads = dispatch_contract.settle_native_events("codex", stream, workspace=self.binding["workspace"])
+            with self.assertRaises(TaskGraphError):
+                sn._runtime("codex", self.binding, stream, True, host_reads=reads)
+
+    def test_auxiliary_truncation_uses_native_exit_without_becoming_command_evidence(self):
+        from lib.harness.dispatch.native_tools import approved_pairs, validate_transcript
+
+        auxiliary = self.command("read-large", "")
+        call_id = auxiliary[0]["payload"]["call_id"]
+        auxiliary[0]["payload"] = dict(type="custom_tool_call", name="exec", namespace="functions",
+                                       call_id=call_id, input='text(await tools.exec_command({cmd:"read-large"}))')
+        warning = "Warning: truncated output (original token count: 30219)\nTotal output lines: 1\n\n{\"chunk_id\":\"partial"
+        auxiliary[1]["payload"] = dict(type="custom_tool_call_output", call_id=call_id, output=[
+            dict(type="input_text", text="Script completed\nWall time 0.1 seconds\nOutput:\n"),
+            dict(type="input_text", text=warning)])
+        completion = dict(type="event_msg", payload=dict(type="item_completed", turn_id="work", item=dict(
+            type="CommandExecution", id="execution", process_id="42", status="completed", exit_code=0)))
+        reread = self.command("read-range", "complete range")
+        formal = self.command("check", "passed")
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="work"))
+        end = dict(type="event_msg", payload=dict(type="task_complete", turn_id="work"))
+        events = [start, auxiliary[0], completion, auxiliary[1], *reread, *formal, end]
+        dispatch_contract.settle_native_events("codex", events)
+        command, *receipt = approved_pairs(events, ["check"])[0]
+        validate_transcript(dict(command=command), receipt, self.binding["workspace"])
+        with self.assertRaises(TaskGraphError):
+            command, *receipt = approved_pairs(events, ["read-large"])[0]
+            validate_transcript(dict(command=command), receipt, self.binding["workspace"])
+        header = "Chunk ID: abc\nWall time: 0.0 seconds\n"
+        for raw, valid in (("output unavailable", True), (json.dumps(dict(exit_code=0)), True),
+                           (json.dumps(dict(exit_code=1)), False),
+                           (json.dumps(dict(exit_code=1, output="failed")), False),
+                           (json.dumps(dict(session_id=99, exit_code=0)), False),
+                           (header + "Process exited with code 0", True),
+                           (header + "Process exited with code 1", False),
+                           (header + "Process exited with code 0\nProcess exited with code 1\nOutput:\n\ntext", False),
+                           (header + "Process exited with code 0\nProcess exited with code 0\nOutput:\n\ntext", False),
+                           (header + "Process exited with code invalid\nOutput:\n\ntext", False)):
+            with self.subTest(raw=raw):
+                receipt = dict(auxiliary[1], payload=dict(auxiliary[1]["payload"], output=[
+                    auxiliary[1]["payload"]["output"][0], dict(type="input_text", text=raw)]))
+                stream = [start, auxiliary[0], completion, receipt, *formal, end]
+                if valid:
+                    dispatch_contract.settle_native_events("codex", stream)
+                    with self.assertRaises(TaskGraphError):
+                        command, *chain = approved_pairs(stream, ["read-large"])[0]
+                        validate_transcript(dict(command=command), chain, self.binding["workspace"])
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", stream)
+        # 标准输出中同形字符串只是内容，不能充当或否定外层终态。
+        raw = header + "Process exited with code 0\nOutput:\n\nProcess exited with code 1\n"
+        receipt = dict(auxiliary[1], payload=dict(auxiliary[1]["payload"], output=[
+            auxiliary[1]["payload"]["output"][0], dict(type="input_text", text=raw)]))
+        dispatch_contract.settle_native_events("codex", [start, auxiliary[0], completion, receipt, end])
+        self.assertEqual("\nProcess exited with code 1\n", native_processes.codex_success_text(receipt["payload"]))
+        incomplete = dict(auxiliary[1], payload=dict(auxiliary[1]["payload"], output=[
+            auxiliary[1]["payload"]["output"][0], dict(type="input_text", text=header + "Process exited with code 0")]))
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", [start, auxiliary[0], incomplete, end])
+        for bad in ([start, *auxiliary, *reread, *formal, end],
+                    [start, auxiliary[0], completion, completion, auxiliary[1], end],
+                    [start, auxiliary[0], dict(completion, payload=dict(completion["payload"],
+                         item=dict(completion["payload"]["item"], exit_code=None))), auxiliary[1], end]):
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", bad)
+
+    def test_failed_script_poll_preserves_only_previously_proven_process_exit(self):
+        from lib.harness.dispatch.native_tools import approved_pairs
+        from lib.hosts.native_processes import process_output_digest
+
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(dict(type=kind, turn_id="work"), **fields))
+
+        def poll(cid, source, header="Script failed", *body):
+            return [dict(type="response_item", payload=dict(type="custom_tool_call", name="exec",
+                         namespace="functions", call_id=cid, input=source)),
+                    dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id=cid,
+                         output=[dict(type="input_text", text=text) for text in (header, *body)]))]
+
+        start, end = event("task_started"), event("task_complete", last_agent_message="work finished")
+        command = self.command("check", "complete output")
+        command[1]["payload"]["output"] = json.dumps(dict(session_id=42, output="complete output"))
+        began = event("item_started", thread_id=self.thread, item=dict(type="CommandExecution", id="execution",
+                      process_id="42", status="in_progress"))
+        done = event("item_completed", thread_id=self.thread, item=dict(type="CommandExecution", id="execution",
+                     process_id="42", status="completed", exit_code=0,
+                     process_output_sha=process_output_digest("complete output")))
+        empty_poll = 'text(await tools.write_stdin({session_id:42,chars:"",yield_time_ms:1000}))'
+        failed = poll("retry", empty_poll, "Script failed\nWall time 0.0 seconds", "poll unavailable")
+        prefix = [start, command[0], began, command[1], done]
+        events = [*prefix, *failed, end]
+        terminal_calls, process_calls = set(), {}
+        dispatch_contract.settle_native_events("codex", events, terminal_calls=terminal_calls, process_calls=process_calls)
+        self.assertNotIn("retry", terminal_calls)
+        self.assertNotIn("retry", process_calls[42])
+        with self.assertRaises(TaskGraphError):
+            approved_pairs(events, ["check"])
+
+        # A prior actual terminal receipt is independently valid. The failed poll
+        # cannot supplement its output, acquire ownership or create another exit.
+        terminal = poll("terminal", empty_poll, "Script completed", json.dumps(dict(exit_code=0, output="")))
+        complete = [*prefix, *terminal, end]
+        self.assertEqual(approved_pairs(complete, ["check"]),
+                         approved_pairs([*complete[:-1], *failed, end], ["check"]))
+
+        failure_header = "Script failed\nWall time 0.0 seconds\nOutput:\n"
+        for raw in (failure_header, [dict(type="input_text", text=failure_header),
+                                     dict(type="input_text", text="poll unavailable")]):
+            verified = [failed[0], dict(failed[1], payload=dict(failed[1]["payload"], output=raw))]
+            dispatch_contract.settle_native_events("codex", [*prefix, *verified, end])
+            self.assertEqual(approved_pairs(complete, ["check"]),
+                             approved_pairs([*complete[:-1], *verified, end], ["check"]))
+        conflict = json.dumps(dict(exit_code=1, output="conflict"))
+        for raw in (failure_header + conflict,
+                    [dict(type="input_text", text=failure_header + conflict)],
+                    [dict(type="input_text", text=failure_header + conflict),
+                     dict(type="input_text", text="poll unavailable")],
+                    [dict(type="input_text", text=failure_header),
+                     dict(type="input_text", text="Warning: truncated output (incomplete)")]):
+            ambiguous = [failed[0], dict(failed[1], payload=dict(failed[1]["payload"], output=raw))]
+            for settled_prefix in (prefix, complete[:-1]):
+                rows = [*settled_prefix, *ambiguous, end]
+                with self.subTest(raw=raw, terminal=settled_prefix is not prefix, consumer="stop"), self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", rows)
+                with self.subTest(raw=raw, terminal=settled_prefix is not prefix, consumer="receipt"), self.assertRaises(TaskGraphError):
+                    approved_pairs(rows, ["check"])
+
+        for alias in ("042", "４２", "٤٢"):
+            aliased = event("item_completed", item=dict(done["payload"]["item"], id="alias",
+                            process_id=alias, status="failed", exit_code=1))
+            for settled_prefix in (prefix, complete[:-1]):
+                rows = [*settled_prefix, aliased, *failed, end]
+                with self.subTest(alias=alias, terminal=settled_prefix is not prefix, consumer="stop"), self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", rows)
+                with self.subTest(alias=alias, terminal=settled_prefix is not prefix, consumer="receipt"), self.assertRaises(TaskGraphError):
+                    approved_pairs(rows, ["check"])
+
+        # The actual stop consumer still needs the separate zero-tool response.
+        self.codex()
+        self.binding.update(host_permissions=True, native_settlement=True)
+        baseline = self.child.read_bytes()
+        self.append(self.child, *events)
+        with self.assertRaises(TaskGraphError):
+            sn.observe(self.root, self.pm, self.binding, "STOPPED")
+        self.turn("STOPPED first")
+        sn.observe(self.root, self.pm, self.binding, "STOPPED")
+
+        # Failed scripts may be ignored only after proving the entire original
+        # script is an isolated poll and its output is an unstructured diagnostic.
+        # In particular, comments and nested renderer output must not hide work
+        # or competing receipts from either real consumer.
+        hidden_launch = 'text(await tools.exec_command({cmd:"other"}));\n' + empty_poll
+        ambiguous_failures = [
+            ("line comment " + repr(separator), poll("retry", "// comment" + separator + hidden_launch))
+            for separator in ("\r", "\u2028", "\u2029")
+        ]
+        ambiguous_failures.extend([
+            ("comment obscures original syntax", poll("retry", "/* hidden syntax */" + empty_poll)),
+            ("structured array", poll("retry", empty_poll, failure_header, "[" + conflict + "]")),
+            ("nested report", poll("retry", empty_poll, failure_header, json.dumps({"details": [[json.loads(conflict)]]}))),
+            ("escaped report key", poll("retry", empty_poll, failure_header, r'[{"exit\u005fcode":1}]')),
+            ("serialized diagnostic", poll("retry", empty_poll, failure_header, json.dumps(json.dumps([json.loads(conflict)])))),
+            ("partial report", poll("retry", empty_poll, failure_header, "diagnostic: [" + conflict[:-1])),
+            ("embedded report", poll("retry", empty_poll, failure_header, "diagnostic: " + conflict)),
+            ("partial renderer output", poll("retry", empty_poll, failure_header, "diagnostic: Warning: truncated output (incomplete)")),
+            ("multiple body blocks", poll("retry", empty_poll, failure_header, "diagnostic", "other diagnostic")),
+        ])
+        for label, ambiguous in ambiguous_failures:
+            rows = [*complete[:-1], *ambiguous, end]
+            self.child.write_bytes(baseline)
+            self.append(self.child, *rows)
+            self.turn("STOPPED first")
+            with self.subTest(label=label, consumer="stop"), self.assertRaises(TaskGraphError):
+                sn.observe(self.root, self.pm, self.binding, "STOPPED")
+            with self.subTest(label=label, consumer="receipt"), self.assertRaises(TaskGraphError):
+                approved_pairs(rows, ["check"])
+
+        for source in (empty_poll, '// @exec: {"max_output_tokens":1000}\n' + empty_poll + ';',
+                       'const result = await tools.write_stdin({session_id:42,chars:\'\'}); text(result);'):
+            retry = poll("retry", source, failure_header, "Error: poll unavailable")
+            rows = [*complete[:-1], *retry, end]
+            self.child.write_bytes(baseline)
+            self.append(self.child, *rows)
+            self.turn("STOPPED first")
+            with self.subTest(source=source):
+                sn.observe(self.root, self.pm, self.binding, "STOPPED")
+                self.assertEqual(approved_pairs(complete, ["check"]), approved_pairs(rows, ["check"]))
+
+        self.child.write_bytes(baseline)
+        foreign = dict(done, payload=dict(done["payload"], thread_id=str(uuid4())))
+        self.append(self.child, *prefix[:-1], foreign, *failed, end)
+        self.turn("STOPPED first")
+        with self.assertRaisesRegex(TaskGraphError, "wrong native execution thread"):
+            sn.observe(self.root, self.pm, self.binding, "STOPPED")
+
+        # Completion-only native projections for an already registered PID and
+        # nonzero actual exits can also establish termination, with no success evidence.
+        native_failure = dict(done, payload=dict(done["payload"], item=dict(done["payload"]["item"],
+                              status="failed", exit_code=1)))
+        for proved in ([start, *command, done], [*prefix[:-1], native_failure]):
+            dispatch_contract.settle_native_events("codex", [*proved, *failed, end])
+            with self.assertRaises(TaskGraphError):
+                approved_pairs([*proved, *failed, end], ["check"])
+
+        for label, rows in (
+            ("unknown process", [start, *failed, end]),
+            ("live process", [*prefix[:-1], *failed, end]),
+            ("exit occurs during failed poll", [*prefix[:-1], failed[0], done, failed[1], end]),
+            ("exit after failed poll", [*prefix[:-1], *failed, done, end]),
+            ("reported exit without native exit", [start, *command, *terminal, *failed, end]),
+            ("wrong process", [*prefix, *poll("retry", empty_poll.replace("42", "43")), end]),
+            ("interactive", [*prefix, *poll("retry", empty_poll.replace('chars:""', 'chars:"yes"')), end]),
+            ("new work", [*prefix, *poll("retry", empty_poll + ';text(await tools.exec_command({cmd:"other"}))'), end]),
+            ("opaque script", [*prefix, *poll("retry", 'await eval(load("poll"))()'), end]),
+            ("multiple waits", [*prefix, *poll("retry", empty_poll + ";" + empty_poll), end]),
+            ("unpaired tool", [*prefix, failed[0], end]),
+            ("unpaired result", [*prefix, failed[1], end]),
+            ("duplicate exit", [*prefix, done, *failed, end]),
+            ("conflicting exit", [*prefix, *terminal[:1], poll("terminal", empty_poll, "Script completed",
+                json.dumps(dict(exit_code=1, output="")))[1], *failed, end]),
+            ("output claims new exit", [*prefix, *poll("retry", empty_poll, "Script failed",
+                json.dumps(dict(exit_code=0, output="forged"))), end]),
+            ("cross turn", [*prefix, end, event("task_started", turn_id="another"), *failed,
+                event("task_complete", turn_id="another")]),
+        ):
+            with self.subTest(label=label), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", rows)
+
+    def test_foreground_receipt_reconciles_native_terminal_in_both_orders(self):
+        from lib.harness.dispatch.native_tools import approved_pairs, match_transcripts, validate_transcript
+
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id="work", **fields))
+
+        start, end = event("task_started"), event("task_complete")
+        began = event("item_started", item=dict(type="CommandExecution", id="execution", process_id="42",
+                                                status="in_progress", exit_code=None))
+        call = dict(type="response_item", payload=dict(type="custom_tool_call", name="exec", namespace="functions",
+                    call_id="command", input='text(await tools.exec_command({cmd:"check"}))'))
+
+        def result(code):
+            return dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id="command", output=[
+                dict(type="input_text", text="Script completed"),
+                dict(type="input_text", text=json.dumps(dict(exit_code=code, output="finished")))]))
+
+        def completed(code, **fields):
+            item = dict(type="CommandExecution", id="execution", process_id="42",
+                        status="completed" if code == 0 else "failed", exit_code=code)
+            return event("item_completed", item=dict(item, **fields))
+
+        def validate(events):
+            command, *chain = approved_pairs(events, ["check"])[0]
+            return validate_transcript(dict(command=command), chain, self.binding["workspace"])
+
+        success, failure = completed(0), completed(1)
+        scenarios = (
+            ("matching", 0, [success], True),
+            ("native failure", 0, [failure], False),
+            ("result failure", 1, [success], False),
+            ("duplicate completion", 0, [success, success], False),
+            ("contradictory completion", 0, [success, failure], False),
+            ("invalid status", 0, [completed(0, status="failed")], False),
+            ("changed process identity", 0, [completed(0, process_id="43")], False),
+            ("changed execution identity", 0, [completed(0, id="foreign")], False),
+            ("wrong turn", 0, [dict(success, payload=dict(success["payload"], turn_id="foreign"))], False),
+        )
+        for scenario, code, completions, valid in scenarios:
+            for native_first in (True, False):
+                response = result(code)
+                middle = [*completions, response] if native_first else [response, *completions]
+                events = [start, call, began, *middle, end]
+                for stage, verify in (("settlement", lambda: dispatch_contract.settle_native_events("codex", events)),
+                                      ("selection", lambda: approved_pairs(events, ["check"])),
+                                      ("validation", lambda: validate(events)),
+                                      ("original match", lambda: match_transcripts(events, [("command", call, response)]))):
+                    with self.subTest(scenario=scenario, native_first=native_first, stage=stage):
+                        if valid:
+                            verify()
+                        else:
+                            with self.assertRaises(TaskGraphError):
+                                verify()
+
+        # 没有匹配的原生启动身份时，结果之后出现的退出不能补齐缺失的前台状态。
+        unavailable = result(0)
+        unavailable["payload"]["output"][1]["text"] = "Warning: truncated output (incomplete)"
+        events = [start, call, unavailable, success, end]
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", events)
+        with self.assertRaises(TaskGraphError):
+            validate(events)
+
+        # 已有独占启动可证明稍晚的真实退出，但不能追溯授予该回执位置的权限。
+        events = [start, call, began, unavailable, success, end]
+        terminal_calls = set()
+        dispatch_contract.settle_native_events("codex", events, terminal_calls=terminal_calls)
+        self.assertNotIn("command", terminal_calls)
+        with self.assertRaises(TaskGraphError):
+            validate(events)
+        # 同一前台调用不能以两个独立的原生退出重复结算。
+        second_start = dict(began, payload=dict(began["payload"], item=dict(began["payload"]["item"],
+                            id="second", process_id="43")))
+        second_completion = completed(0, id="second", process_id="43")
+        for middle in ([success, second_completion, result(0)], [result(0), success, second_completion]):
+            events = [start, call, began, second_start, *middle, end]
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", events)
+
+    def test_overlapping_explicit_foreground_exits_require_consistent_assignment(self):
+        from lib.harness.dispatch.native_tools import approved_pairs, match_transcripts, validate_transcript
+        from lib.hosts.native_processes import process_output_digest
+
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id="work", **fields))
+
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        def call(cid, command):
+            return row("custom_tool_call", cid, name="exec", namespace="functions",
+                       input='text(await tools.exec_command({cmd:' + json.dumps(command) + '}))')
+
+        def receipt(cid, code, body):
+            return row("custom_tool_call_output", cid, output=[
+                dict(type="input_text", text="Script completed"),
+                dict(type="input_text", text=json.dumps(dict(exit_code=code, output=body)))])
+
+        def began(pid):
+            return event("item_started", item=dict(type="CommandExecution", id="execution-" + pid,
+                                                    process_id=pid, status="in_progress", exit_code=None))
+
+        def completed(pid, code, body=None):
+            item = dict(type="CommandExecution", id="execution-" + pid, process_id=pid,
+                        status="completed" if code == 0 else "failed", exit_code=code)
+            if body is not None:
+                item["process_output_sha"] = process_output_digest(body)
+            return event("item_completed", item=item)
+
+        def validate(events):
+            command, *chain = approved_pairs(events, ["check"])[0]
+            validate_transcript(dict(command=command), chain, self.binding["workspace"])
+
+        start, end = event("task_started"), event("task_complete")
+        calls = [call("A", "check"), call("B", "auxiliary"), call("C", "another")]
+        a, b, failing, c = (receipt("A", 0, "first"), receipt("B", 0, "second"),
+                            receipt("B", 1, "failed"), receipt("C", 0, "third"))
+        x, y, z = completed("42", 0, "first"), completed("43", 0, "second"), completed("44", 0, "third")
+        # 真实原生执行可能只投影一部分并发工具。只有明确归属的终态可计入
+        # 回执，不允许把矛盾、无法归属的原生事件或重复分配当成无关命令。
+        scenarios = (
+            ("conflict without digest", [a, b], [began("42")], [completed("42", 1)], False),
+            ("conflicting code despite matching output", [a, b], [began("42")],
+             [completed("42", 1, "first")], False),
+            ("ambiguous status without digest", [a, b], [began("42")], [completed("42", 0)], False),
+            ("ambiguous matching signature", [a, receipt("B", 0, "first")], [began("42")], [x], False),
+            ("unmatched digest", [a, b], [began("42")], [completed("42", 0, "unknown")], False),
+            ("unique signature", [a, b], [began("42")], [x], True),
+            ("unique failed auxiliary", [a, failing], [began("42")], [completed("42", 1, "failed")], True),
+            ("unique status without digest", [a, failing], [began("42")], [completed("42", 1)], True),
+            ("two distinct exits", [a, b], [began("42"), began("43")], [x, y], True),
+            ("two exits resolved jointly", [a, b], [began("42"), began("43")],
+             [completed("42", 0), completed("43", 0, "first")], True),
+            ("two indistinguishable exits", [a, b], [began("42"), began("43")],
+             [completed("42", 0), completed("43", 0)], False),
+            ("two exits for one receipt", [a, b], [began("42"), began("43")],
+             [x, completed("43", 0, "first")], False),
+            ("two exits with one conflict", [a, b], [began("42"), began("43")],
+             [x, completed("43", 1, "second")], False),
+            ("duplicate native completion", [a, b], [began("42")], [x, x], False),
+            ("dangling native start", [a, b], [began("42"), began("43")], [x], False),
+            ("three candidates conflict", [a, failing, c], [began("42")], [completed("42", 2)], False),
+            ("three distinct exits", [a, failing, c], [began("42"), began("43"), began("44")],
+             [x, completed("43", 1, "failed"), z], True),
+        )
+        for label, results, starts, exits, valid in scenarios:
+            for order, middle in (
+                    ("early", [*exits, *results]), ("late", [*results, *exits]),
+                    ("reverse receipts", [*reversed(results), *reversed(exits)]),
+                    ("interleaved", [results[0], *exits, *results[1:]])):
+                events = [start, *calls[:len(results)], *starts, *middle, end]
+                checks = [("settlement", lambda: dispatch_contract.settle_native_events("codex", events))]
+                if (label == "conflict without digest" and order in {"early", "late"}) or (valid and order == "late"):
+                    checks.extend((("automatic", lambda: validate(events)),
+                                   ("manual", lambda: match_transcripts(events, [("A", calls[0], a)]))))
+                for stage, verify in checks:
+                    with self.subTest(case=label, order=order, stage=stage):
+                        if valid:
+                            verify()
+                        else:
+                            with self.assertRaises(TaskGraphError):
+                                verify()
+
+        # 未投影开始事件的并发退出仍须用真实签名核对；没有可能的调用归属的
+        # 独立宿主执行不应反过来否定其它工具的真实回执。
+        for completion, valid in ((x, True), (completed("42", 1), False), (completed("42", 0), False)):
+            for middle in ([completion, a, b], [a, b, completion]):
+                events = [start, *calls[:2], *middle, end]
+                with self.subTest(case="completion only", valid=valid, native_first=middle[0] == completion):
+                    if valid:
+                        dispatch_contract.settle_native_events("codex", events)
+                        validate(events)
+                        match_transcripts(events, [("A", calls[0], a)])
+                    else:
+                        with self.assertRaises(TaskGraphError):
+                            dispatch_contract.settle_native_events("codex", events)
+                        with self.assertRaises(TaskGraphError):
+                            validate(events)
+                        with self.assertRaises(TaskGraphError):
+                            match_transcripts(events, [("A", calls[0], a)])
+        for completion, valid in ((x, True), (completed("42", 1), False), (completed("42", 0), False)):
+            events = [start, calls[0], a, calls[1], completion, b, end]
+            if valid:
+                dispatch_contract.settle_native_events("codex", events)
+                validate(events)
+            else:
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", events)
+        unrelated = [start, began("42"), *calls[:2], a, completed("42", 1), b, end]
+        dispatch_contract.settle_native_events("codex", unrelated)
+        validate(unrelated)
+        match_transcripts(unrelated, [("A", calls[0], a)])
+
+        # 独立的启动身份可结算输出不完整的辅助命令，不应否定随后成功的验收。
+        unavailable = row("custom_tool_call_output", "B", output=[
+            dict(type="input_text", text="Script completed"),
+            dict(type="input_text", text="Warning: truncated output (incomplete)")])
+        for middle in ([y, unavailable, a], [unavailable, a, y]):
+            events = [start, calls[1], began("43"), calls[0], *middle, end]
+            dispatch_contract.settle_native_events("codex", events)
+            validate(events)
+        partial = row("custom_tool_call_output", "B", output=[dict(type="input_text", text="Script completed"),
+                      dict(type="input_text", text=json.dumps(dict(exit_code=1)))])
+        for middle in ([completed("42", 1, "actual"), partial, a], [partial, a, completed("42", 1, "actual")]):
+            events = [start, *calls[:2], began("42"), *middle, end]
+            dispatch_contract.settle_native_events("codex", events)
+            validate(events)
+        image_call = row("custom_tool_call", "image", name="exec", namespace="functions",
+                         input='await eval(load("image"))()')
+        image_result = row("custom_tool_call_output", "image", output=[
+            dict(type="input_text", text="Script completed"), dict(type="input_image", image_url="native-image")])
+        for code, valid in ((0, True), (1, False)):
+            events = [start, calls[0], image_call, began("42"), completed("42", code), image_result, a, end]
+            if valid:
+                dispatch_contract.settle_native_events("codex", events)
+            else:
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", events)
+
+        # 显式轮询用运行回执的真实进程身份，先到及迟到的原生终态均须与轮询状态一致。
+        running = row("custom_tool_call_output", "B", output=[dict(type="input_text", text="Script completed"),
+                      dict(type="input_text", text=json.dumps(dict(session_id=42, output="running")))])
+        poll = row("custom_tool_call", "poll", name="exec", namespace="functions",
+                   input='text(await tools.write_stdin({session_id:42,chars:""}))')
+        for reported_code, native_code in product((0, 1), repeat=2):
+            drain = receipt("poll", reported_code, "finished")
+            native = completed("42", native_code)
+            for middle in ([native, drain], [drain, native]):
+                events = [start, calls[1], running, calls[0], poll, *middle, a, end]
+                with self.subTest(case="explicit poll", reported=reported_code, native=native_code,
+                                  native_first=middle[0] == native):
+                    if reported_code == native_code:
+                        dispatch_contract.settle_native_events("codex", events)
+                        validate(events)
+                    else:
+                        with self.assertRaises(TaskGraphError):
+                            dispatch_contract.settle_native_events("codex", events)
+                        with self.assertRaises(TaskGraphError):
+                            validate(events)
+
+        # 原生启动时多个调用都在等待，B 的运行回执和显式轮询已确定原生身份。
+        # A 独立的前台退出可以有相同签名，不能因此把一次已确认的退出变成竞争归属。
+        for shared_start, native_first, digest_present, conflict in product((False, True), repeat=4):
+            native = completed("42", 0, "first" if digest_present else None)
+            drain = receipt("poll", int(conflict), "first")
+            launches = ([*calls[:2], began("42")] if shared_start
+                        else [calls[1], began("42"), calls[0]])
+            middle = [native, drain] if native_first else [drain, native]
+            events = [start, *launches, running, poll, *middle, a, end]
+            for stage, verify in (("settlement", lambda: dispatch_contract.settle_native_events("codex", events)),
+                                  ("automatic", lambda: validate(events)),
+                                  ("manual", lambda: match_transcripts(events, [("A", calls[0], a)]))):
+                with self.subTest(case="registered poll during overlapping starts", stage=stage,
+                                  shared_start=shared_start, native_first=native_first,
+                                  digest_present=digest_present, conflict=conflict):
+                    if conflict:
+                        with self.assertRaises(TaskGraphError):
+                            verify()
+                    else:
+                        verify()
+
+        # B 的真实身份只能证明 B 已退出，A 仍须提供自己的完整前台终态。
+        missing_status = row("custom_tool_call_output", "A", output=[
+            dict(type="input_text", text="Script completed"),
+            dict(type="input_text", text=json.dumps(dict(output="first")))])
+        truncated = row("custom_tool_call_output", "A", output=[
+            dict(type="input_text", text="Script completed"),
+            dict(type="input_text", text="Warning: truncated output (incomplete)")])
+        for response in (None, missing_status, receipt("A", "0", "first"), truncated):
+            events = [start, *calls[:2], began("42"), running, poll,
+                      completed("42", 0, "first"), receipt("poll", 0, "first")]
+            if response is not None:
+                events.append(response)
+            events.append(end)
+            for stage, verify in (("settlement", lambda: dispatch_contract.settle_native_events("codex", events)),
+                                  ("automatic", lambda: validate(events)),
+                                  ("manual", lambda: match_transcripts(events, [("A", calls[0], response or a)]))):
+                with self.subTest(case="missing independent foreground terminal", stage=stage,
+                                  response=response):
+                    with self.assertRaises(TaskGraphError):
+                        verify()
+
     def test_browser_review_preserves_isolated_workspace_without_imposing_policy(self):
         binding = dict(self.binding, kind="reviewer", browser_scratch="/private/browser-scratch",
                        workspace="/private/reviewer-copy")
-        sn._check_resume_context(dict(cwd=binding["workspace"]), binding)
+        native_generation._check_resume_context(dict(cwd=binding["workspace"]), binding)
         with self.assertRaises(TaskGraphError):
-            sn._check_resume_context(dict(cwd="/private/original"), binding)
+            native_generation._check_resume_context(dict(cwd="/private/original"), binding)
 
     def ready_reused_codex(self):
         self.reuse()
@@ -195,10 +807,10 @@ class SessionReceiptTest(unittest.TestCase):
     def test_legacy_reviewer_binding_inherits_current_host_permissions(self):
         binding = dict(self.binding, kind="reviewer", shared_workspace=True,
                        host_permissions=True, review_no_escalation=True)
-        turn = sn.shared_turn("codex:pm", binding, "review")
+        turn = dispatch_contract.shared_turn("codex:pm", binding, "review")
         self.assertEqual({"threadId", "cwd", "input"}, set(turn["app_server_turn"]))
         self.assertEqual(["--cd", binding["workspace"], "resume", "pm"], turn["cli_arguments"])
-        sn._check_resume_context(dict(cwd=binding["workspace"], approval_policy="on-request"), binding)
+        native_generation._check_resume_context(dict(cwd=binding["workspace"], approval_policy="on-request"), binding)
 
     def test_codex_explicit_options_and_reuse(self):
         self.codex()
@@ -232,7 +844,7 @@ class SessionReceiptTest(unittest.TestCase):
     def claude(self):
         self.pm = "claude:" + self.owner
         user_turn(self.home, self.root, self.pm, "start")
-        self.enterContext(patch.object(sn.host_events, "_claude_projects", return_value=self.home / ".claude/projects"))
+        self.enterContext(patch.object(host_events, "_claude_projects", return_value=self.home / ".claude/projects"))
         self.parent = next(self.home.rglob("*.jsonl"))
         self.agent = self.binding["agent"] = "api"
         self.profile["selector"] = "xy-workflow:xy-backend"
@@ -304,7 +916,7 @@ class SessionReceiptTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             sn.observe(self.root, self.pm, self.binding)
         launch("SendMessage", to=self.agent, message=sn.prompt("second", "writer"))
-        with patch.object(sn.host_events, "_native_events", wraps=sn.host_events._native_events) as read:
+        with patch.object(host_events, "_native_events", wraps=host_events._native_events) as read:
             sn.observe(self.root, self.pm, self.binding)
         self.assertEqual([self.parent, self.child], [call.args[0] for call in read.call_args_list])
         lines = self.parent.read_text().splitlines(keepends=True)
@@ -422,7 +1034,6 @@ class SessionReceiptTest(unittest.TestCase):
             activated = [start] + [row for path in paths for row in read(path)]
             for guide in (reference, policy):
                 self.assertTrue(sn.consultation_read(profile, workspace, "Read", dict(file_path=str(guide))))
-                self.assertTrue(sn._shared_read(binding, str(guide), paths))
             nested = dict(profile, consultation_inputs=["product/WORKFLOW.md"])
             self.assertEqual((session_roles.PACKAGE / "product/WORKFLOW.md", True),
                              sn._consultation_input(nested, session_roles.PACKAGE, "product/WORKFLOW.md"))
@@ -432,7 +1043,6 @@ class SessionReceiptTest(unittest.TestCase):
             self.assertEqual(["page"], verified["consultation_reads"])
             for bad in (copy, other, reference.parent / ".." / "references" / reference.name):
                 self.assertFalse(sn.consultation_read(profile, workspace, "Read", dict(file_path=str(bad))))
-                self.assertFalse(sn._shared_read(binding, str(bad), paths))
                 with self.assertRaisesRegex(TaskGraphError, "outside consultation scope"):
                     sn._runtime(host, binding, activated + read(bad) + read(source), True)
 
@@ -501,22 +1111,22 @@ class SessionReceiptTest(unittest.TestCase):
                 dict(type="input_text", text=Path(path).read_text())])
             events.extend(dict(type="response_item", payload=item) for item in (call, output))
             for invalid in (src + ";other()", src.replace("50000", "false"), src.replace("50000", "0,\"extra\":1")):
-                self.assertIsNone(sn._projected_skill_path(dict(call, input=invalid)))
+                self.assertIsNone(native_processes._projected_skill_path(dict(call, input=invalid)))
         self.turn("DELIVERED first", *events)
         self.assertEqual(self.profile["skills"], sn.observe(self.root, self.pm, self.binding, "DELIVERED")["skills_read"])
 
     def test_shared_qa_inherits_host_permissions_and_stops_need_a_unique_generation(self):
         binding = dict(self.binding, kind="reviewer", shared_workspace=True, host_permissions=True)
-        result = sn.shared_turn("codex:pm", binding, "review")
+        result = dispatch_contract.shared_turn("codex:pm", binding, "review")
         self.assertNotIn("sandboxPolicy", result["app_server_turn"])
         self.assertNotIn("--sandbox", result["cli_arguments"])
         for policy in (None, {"type": "workspace-write"}):
-            sn._check_resume_context(dict(cwd=binding["workspace"], sandbox_policy=policy), binding)
+            native_generation._check_resume_context(dict(cwd=binding["workspace"], sandbox_policy=policy), binding)
         for word in ("READY", "STOPPED"):
             value = word + " first"
-            self.assertEqual(value, sn._acknowledgment("  " + value + "\n", binding, False))
+            self.assertEqual(value, native_generation._acknowledgment("  " + value + "\n", binding, False))
             for text in ("未停止写入。\n" + value, "FAIL first\n" + value, word + " other", value + "\n" + value):
-                self.assertNotEqual(value, sn._acknowledgment(text, binding, False))
+                self.assertNotEqual(value, native_generation._acknowledgment(text, binding, False))
 
     def test_claude_read_only_consultation(self):
         self.binding["kind"] = "consultant"
@@ -553,7 +1163,7 @@ class SessionReceiptTest(unittest.TestCase):
         events = self.codex_evidence("injected")
         self.assertFalse(sn.observe(self.root, self.pm, self.binding)["role_verified"])
         self.turn("DELIVERED first", *events)
-        with (patch.object(sn, "codex_shell_arguments", wraps=sn.codex_shell_arguments) as parse,
+        with (patch.object(native_tools, "codex_shell_arguments", wraps=native_tools.codex_shell_arguments) as parse,
               patch.object(session_roles, "_verified_material", wraps=session_roles._verified_material) as verify):
             observed = sn.observe(self.root, self.pm, self.binding, "DELIVERED")
         self.assertEqual(len(self.profile["skills"]), parse.call_count)
@@ -727,16 +1337,16 @@ class SessionReceiptTest(unittest.TestCase):
 
         def read(item, visible, count=1):
             row = dict(type="event_msg", payload=dict(type="item_completed", item=item, thread_id=self.thread))
-            projected = sn._codex_child(1, row, execution_thread=self.thread)
+            projected = native_generation._codex_child(1, row, execution_thread=self.thread)
             output = dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id="helper",
                           output=[dict(type="input_text", text=value) for value in ("Script completed", visible)]))
             begin = dict(type="event_msg", payload=dict(type="task_started", turn_id="review"))
             completions = [projected]
             if count == 2:
                 second = dict(row, payload=dict(row["payload"], item=dict(item, id="other", process_id="43")))
-                completions.append(sn._codex_child(1, second, execution_thread=self.thread))
+                completions.append(native_generation._codex_child(1, second, execution_thread=self.thread))
             stream = [begin, *events[:2], call, *completions, output, *events[4:]]
-            _, reads = sn._settled("codex", stream, workspace=self.binding["workspace"])
+            _, reads = dispatch_contract.settle_native_events("codex", stream, workspace=self.binding["workspace"])
             return sn._runtime("codex", self.binding, stream, True, host_reads=reads)
 
         self.assertEqual(self.profile["skills"], read(command, body)["skills_read"])
@@ -930,8 +1540,8 @@ class SessionReceiptTest(unittest.TestCase):
             result = dict(type="custom_tool_call_output", call_id=path, output=[
                 dict(type="input_text", text="Script completed\nWall time 0.0 seconds\nOutput:\n"),
                 dict(type="input_text", text=Path(path).read_text())])
-            self.assertIsNone(sn.codex_shell_arguments(call))
-            self.assertIsNone(sn.codex_success_text(result))
+            self.assertIsNone(native_tools.codex_shell_arguments(call))
+            self.assertIsNone(native_processes.codex_success_text(result))
             events.extend(dict(type="response_item", payload=item) for item in (call, result))
         baseline = self.child.read_bytes()
         self.turn("PASS first", *events)
@@ -944,7 +1554,7 @@ class SessionReceiptTest(unittest.TestCase):
         self.turn("PASS first", *budgeted)
         self.assertEqual(observed, sn.observe(self.root, self.pm, self.binding, "PASS"))
         for bad in (budget * 2, budget + 'text("extra");', '// @exec: {"max_output_tokens":-1}\n'):
-            self.assertIsNone(sn._projected_skill_path(dict(call, input=bad + source)))
+            self.assertIsNone(native_processes._projected_skill_path(dict(call, input=bad + source)))
         for replacement in (dict(call, input=source.replace("load('p')", "load('q')")),
                             dict(call, input=source + ';text("forged")'), dict(call, call_id=first),
                             dict(call, input=source.replace(str(base), "/wrong"))):
@@ -1018,6 +1628,456 @@ class SessionReceiptTest(unittest.TestCase):
                     with self.subTest(host=host, position=i), self.assertRaises(TaskGraphError):
                         verify_origin(self.root, dict(runs=[run]), pair[:i] + [extra] + pair[i:], cwd=cwd)
 
+    def test_manual_direct_receipt_requires_one_exact_execution_in_current_turn(self):
+        from lib.harness.dispatch.native_tools import approved_pairs
+        from lib.harness.qa.session_delivery import verify_origin
+
+        cwd = self.binding["workspace"]
+
+        def custom(command, code=0):
+            cid = str(uuid4())
+            return [dict(type="response_item", payload=dict(type="custom_tool_call", call_id=cid,
+                         name="exec", namespace="functions",
+                         input=f"text(await tools.exec_command({json.dumps(dict(cmd=command, workdir=cwd))}))")),
+                    dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id=cid, output=[
+                         dict(type="input_text", text="Script completed"),
+                         dict(type="input_text", text=json.dumps(dict(exit_code=code, output="checked")))]))]
+
+        def claude(command, code=0):
+            cid = str(uuid4())
+            return [dict(type="assistant", cwd=cwd, message=dict(content=[
+                         dict(type="tool_use", id=cid, name="Bash", input=dict(command=command))])),
+                    dict(type="user", cwd=cwd, message=dict(content=[
+                         dict(type="tool_result", tool_use_id=cid, is_error=code != 0, content="checked")]))]
+
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id="work", **fields))
+
+        start, end = event("task_started"), event("task_complete")
+        began = event("item_started", item=dict(type="CommandExecution", id="execution", process_id="42",
+                                                status="in_progress"))
+        done = event("item_completed", item=dict(type="CommandExecution", id="execution", process_id="42",
+                                                 status="completed", exit_code=0))
+        for host, make_pair in (("codex", custom), ("claude", claude)):
+            pair = make_pair("check")
+            duplicate = make_pair("check")
+            failed = make_pair("check", code=1)
+            unrelated = make_pair("check --other")
+            path = self.root / (host + "-unique.jsonl")
+            self.append(path, *pair)
+            run = dict(command="check", path=path.name, sha256=sn.records.digest(path.read_bytes()))
+
+            def verify(events):
+                return verify_origin(self.root, dict(runs=[run]), events, cwd=cwd)
+
+            valid = [pair, [*unrelated, *pair], [*pair, *unrelated]]
+            invalid = [[*pair, *duplicate], [*duplicate, *pair], [*pair, *failed], [*pair, duplicate[0]]]
+            if host == "codex":
+                native_pair = [start, pair[0], began, done, pair[1]]
+                valid.append([*native_pair, end])
+                # 原生成功终态只证明这一调用已结束，不能隐藏同轮另一执行。
+                invalid.append([*native_pair, *duplicate, end])
+                cancelled = self.command("check", "")
+                cancelled[1]["payload"]["output"] = "aborted before dispatch"
+                valid.append([*cancelled, *pair])
+            for index, events in enumerate(valid):
+                with self.subTest(host=host, valid=index):
+                    self.assertEqual([("check", *pair)], approved_pairs(events, ["check"]))
+                    self.assertTrue(verify(events))
+            for index, events in enumerate(invalid):
+                with self.subTest(host=host, duplicate=index):
+                    with self.assertRaisesRegex(TaskGraphError, "matched 2"):
+                        approved_pairs(events, ["check"])
+                    with self.assertRaises(TaskGraphError):
+                        verify(events)
+            # 同名命令的正确结果也不能替代回执所指定的原始调用。
+            for events in (duplicate, unrelated, pair[:1]):
+                with self.subTest(host=host, events=events), self.assertRaises(TaskGraphError):
+                    verify(events)
+
+    def test_approved_receipt_selection_requires_success_in_both_hosts(self):
+        from lib.harness.dispatch.native_tools import approved_pairs
+
+        cwd = self.binding["workspace"]
+        codex = self.command("check", "passed")
+        claude = [dict(type="assistant", cwd=cwd, message=dict(content=[
+                      dict(type="tool_use", id="check", name="Bash", input=dict(command="check"))])),
+                  dict(type="user", cwd=cwd, message=dict(content=[
+                      dict(type="tool_result", tool_use_id="check", is_error=False, content="passed")]))]
+        for pair in (codex, claude):
+            self.assertEqual([("check", *pair)], approved_pairs(pair, ["check"]))
+        for value in (dict(exit_code=1, output="failed"), dict(exit_code=0),
+                      dict(exit_code=0, output="Warning: truncated output (incomplete)")):
+            result = dict(codex[1], payload=dict(codex[1]["payload"], output=json.dumps(value)))
+            with self.subTest(result=value), self.assertRaises(TaskGraphError):
+                approved_pairs([codex[0], result], ["check"])
+        for status in (dict(is_error=True), dict(is_error=False, exit_code=1)):
+            response = dict(claude[1]["message"]["content"][0], **status)
+            result = dict(claude[1], message=dict(content=[response]))
+            with self.subTest(result=status), self.assertRaises(TaskGraphError):
+                approved_pairs([claude[0], result], ["check"])
+
+    def test_manual_receipt_matches_only_the_final_native_turn(self):
+        self.codex()
+        old, current = self.command("check", "earlier"), self.command("check", "current")
+        self.turn("progress", *old)
+        self.turn("DELIVERED first", *current)
+        for label, pair in (("old", old), ("current", current)):
+            path = self.root / (label + ".jsonl")
+            self.append(path, *pair)
+            data = dict(runs=[dict(command="check", path=path.name, sha256=sn.records.digest(path.read_bytes()))])
+            if label == "old":
+                with self.assertRaises(TaskGraphError):
+                    sn.observe(self.root, self.pm, self.binding, "DELIVERED", data=data)
+            else:
+                sn.observe(self.root, self.pm, self.binding, "DELIVERED", data=data)
+
+    def test_approved_command_before_dispatch_cancellation_is_not_execution(self):
+        from lib.harness.dispatch.native_tools import approved_pairs, validate_transcript_pair
+        cancelled = self.command("pwd", "")
+        cancelled[1]["payload"]["output"] = "aborted before dispatch"
+        success = self.command("pwd", "here")
+        events = cancelled + success
+        dispatch_contract.settle_native_events("codex", events)
+        selected = approved_pairs(events, ["pwd"])
+        self.assertEqual([("pwd", *success)], selected)
+        validate_transcript_pair(dict(command="pwd"), *success, self.binding["workspace"])
+        with self.assertRaises(TaskGraphError):
+            approved_pairs(cancelled, ["pwd"])
+        cancelled[1]["payload"]["output"] = json.dumps(dict(exit_code=1, output="failed"))
+        with self.assertRaises(TaskGraphError):
+            approved_pairs(events, ["pwd"])
+
+    def test_long_command_receipt_persists_and_rechecks_the_original_process_chain(self):
+        from lib.harness.dispatch import session_auto_evidence, session_flow
+        from lib.harness.qa.session_delivery import verify_origin, validate_runs
+
+        turn = "work"
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id=turn))
+        end = dict(type="event_msg", payload=dict(type="task_complete", turn_id=turn))
+        command = self.command("pwd", "")
+        command[1]["payload"]["output"] = json.dumps(dict(session_id=42, output="first"))
+
+        def poll(cid, *, chars="", pid=42, terminal=False, code=0):
+            args = dict(session_id=pid, chars=chars)
+            call = dict(type="response_item", payload=dict(type="custom_tool_call", name="exec", namespace="functions",
+                        call_id=cid, input=f"text(await tools.write_stdin({json.dumps(args)}));"))
+            value = dict(exit_code=code, output="done") if terminal else dict(session_id=pid, output="progress")
+            result = dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id=cid,
+                          output=[dict(type="input_text", text="Script completed"),
+                                  dict(type="input_text", text=json.dumps(value))]))
+            return [call, result]
+
+        progress = poll("progress")
+        terminal = poll("terminal", terminal=True)
+        completion = dict(type="event_msg", payload=dict(type="item_completed", turn_id=turn, item=dict(
+            type="CommandExecution", id="execution", process_id="42", status="completed", exit_code=0)))
+        other = self.command("other", "unrelated")
+        events = [start, *command, *progress, *other, terminal[0], completion, terminal[1], end]
+        expected = [event for event in events if event not in other]
+        storage = self.home / "receipt-store"
+        storage.mkdir(mode=0o700)
+        pm = "codex:" + self.owner
+        with patch.object(session_flow, "user_storage_root", return_value=storage):
+            with session_flow._plan(self.root, pm, write=True) as (_, save):
+                save()
+
+            def prepare(source):
+                return session_auto_evidence.prepare(self.root, pm, self.binding, source, ["pwd"])
+
+            runs, bodies, ids = prepare(events)
+            self.assertEqual([expected], [[json.loads(line) for line in body.splitlines()] for body in bodies])
+            session_auto_evidence.publish(self.root, runs, bodies)
+            self.assertEqual(ids, verify_origin(self.root, dict(runs=runs), events, cwd=self.binding["workspace"]))
+            validate_runs(self.root, dict(commands=["pwd"], writer=self.binding["agent"],
+                                           writer_workspace=self.binding["workspace"]), dict(runs=runs), "writer")
+            self.assertEqual((runs, bodies, ids), prepare(events))
+            session_auto_evidence.publish(self.root, runs, bodies)
+            self.assertEqual(1, len(list(storage.rglob("*.jsonl"))))
+
+            for invalid in (
+                [start, *command, *progress, *terminal, end],  # missing native completion
+                [start, *command, progress[0], terminal[0], completion, terminal[1], end],
+                [start, *command, *progress, terminal[0], completion, end],
+                [start, *command, *progress, terminal[0], completion, terminal[1], *terminal, end],
+                [start, *command, *poll("foreign", pid=43), terminal[0], completion, terminal[1], end],
+                [start, *command, *poll("interactive", chars="yes\n"), terminal[0], completion, terminal[1], end],
+                [start, *command, *progress, poll("failed", terminal=True, code=1)[0], completion,
+                 poll("failed", terminal=True, code=1)[1], end],
+                [start, *command, *progress, terminal[0], dict(completion, payload=dict(completion["payload"],
+                 item=dict(completion["payload"]["item"], status="failed", exit_code=1))), terminal[1], end],
+                [start, *command, end, dict(start, payload=dict(type="task_started", turn_id="another")),
+                 *progress, terminal[0], completion, terminal[1], end],
+            ):
+                with self.subTest(source=invalid), self.assertRaises(TaskGraphError):
+                    prepare(invalid)
+
+            # 即使原生终态真实成功，启动或任意轮询的截断输出也不能构成完整回执。
+            warning = "Warning: truncated output (original token count: 120)\nOutput: ..."
+            for stage, receipt in (("launch", command[1]), ("progress", progress[1]), ("terminal", terminal[1])):
+                truncated = json.loads(json.dumps(events))
+                response = truncated[events.index(receipt)]["payload"]
+                output = response["output"]
+                if isinstance(output, str):
+                    response["output"] = json.dumps(dict(json.loads(output), output=warning))
+                else:
+                    block = output[1]
+                    block["text"] = json.dumps(dict(json.loads(block["text"]), output=warning))
+                with self.subTest(stage=stage), self.assertRaisesRegex(TaskGraphError, "truncated native process receipt"):
+                    prepare(truncated)
+
+            # 从持久化原件删除整个进度调用后，即使重新计算摘要，仍不能与原回合匹配。
+            shortened = [event for event in expected if event not in progress]
+            path = self.root / "shortened.jsonl"
+            self.append(path, *shortened)
+            modified = dict(runs[0], path=path.name, sha256=sn.records.digest(path.read_bytes()))
+            with self.assertRaises(TaskGraphError):
+                verify_origin(self.root, dict(runs=[modified]), events, cwd=self.binding["workspace"])
+
+            direct = self.command("check", "passed")
+            duplicate = self.command("check", "passed again")
+            path = self.root / "direct.jsonl"
+            self.append(path, *direct)
+            direct_run = dict(runs[0], command="check", path=path.name,
+                              sha256=sn.records.digest(path.read_bytes()))
+            for submitted, current in (([direct_run, *runs], [*direct, *events[1:-1]]),
+                                       ([*runs, direct_run], [*events[1:-1], *direct])):
+                with self.subTest(commands=[run["command"] for run in submitted]):
+                    self.assertTrue(verify_origin(self.root, dict(runs=submitted), [start, *current, end],
+                                                  cwd=self.binding["workspace"]))
+                    with self.assertRaises(TaskGraphError):
+                        verify_origin(self.root, dict(runs=submitted), [start, *current, *duplicate, end],
+                                      cwd=self.binding["workspace"])
+
+    def test_reused_process_number_selects_only_its_own_native_execution(self):
+        turn = "work"
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id=turn))
+        end = dict(type="event_msg", payload=dict(type="task_complete", turn_id=turn))
+
+        def completion(key, output):
+            return dict(type="event_msg", payload=dict(type="item_completed", turn_id=turn, item=dict(
+                type="CommandExecution", id=key, process_id="42", status="completed", exit_code=0,
+                process_output_sha=native_processes.process_output_digest(output))))
+
+        def launch(command):
+            call, result = self.command(command, "")
+            result["payload"]["output"] = json.dumps(dict(session_id=42, output="launch"))
+            return call, result
+
+        def poll(cid, code=0):
+            call = dict(type="response_item", payload=dict(type="function_call", name="write_stdin",
+                        call_id=cid, arguments=json.dumps(dict(session_id=42, chars=""))))
+            result = dict(type="response_item", payload=dict(type="function_call_output", call_id=cid,
+                          output=json.dumps(dict(exit_code=code, output=cid))))
+            return call, result
+
+        old = self.command("earlier", "old finished")
+        old_exit = completion("old-execution", "old finished")
+        current = launch("approved")
+        current_exit = completion("current-execution", "current full output")
+        current_poll = poll("current-poll")
+        old_events = [old[0], old_exit, old[1]]
+        current_events = [*current, current_exit, *current_poll]
+        events = [start, *old_events, *current_events, end]
+        self.assertEqual([("approved", start, *current_events, end)],
+                         native_tools.approved_pairs(events, ["approved"]))
+        foreground = self.command("foreground", "new foreground")
+        foreground_exit = completion("foreground-execution", "new foreground")
+        dispatch_contract.settle_native_events("codex", [start, *old_events, foreground[0], foreground_exit,
+                                               foreground[1], end])
+        foreground_start = dict(type="event_msg", payload=dict(type="item_started", turn_id=turn, item=dict(
+            type="CommandExecution", id="foreground-execution", status="in_progress")))
+        dispatch_contract.settle_native_events("codex", [start, *old_events, foreground[0], foreground_start,
+                                               foreground[1], foreground_exit, end])
+
+        # 进一步复用同一数值时，两个异步命令的执行原件和尾部消费也必须各自独立。
+        latest = launch("latest")
+        latest_exit = completion("latest-execution", "latest full output")
+        latest_poll = poll("latest-poll")
+        latest_events = [*latest, latest_exit, *latest_poll]
+        self.assertEqual([("approved", start, *current_events, end), ("latest", start, *latest_events, end)],
+                         native_tools.approved_pairs([start, *old_events, *current_events, *latest_events, end],
+                                                     ["approved", "latest"]))
+
+        for label, invalid in (
+            ("overlap", [old[0], current[0], old_exit, old[1], current[1], current_exit, *current_poll]),
+            ("duplicate-event", [*old_events, *current, old_exit, *current_poll]),
+            ("missing-new-exit", [*old_events, *current, *current_poll]),
+            ("wrong-new-exit", [*old_events, *current, current_exit, *poll("failed-poll", code=1)]),
+            ("old-tail-after-new-launch", [*old_events, *current, *poll("old-poll"), current_exit, *current_poll]),
+            ("unconsumed-first", [*current, current_exit, *latest_events]),
+        ):
+            with self.subTest(label=label), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [start, *invalid, end])
+
+    def test_reused_process_number_rejects_stale_running_polls(self):
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id="work", **fields))
+
+        def completion(key, output):
+            return event("item_completed", item=dict(type="CommandExecution", id=key, process_id="42",
+                         status="completed", exit_code=0, process_output_sha=native_processes.process_output_digest(output)))
+
+        def poll(cid, status):
+            call = dict(type="response_item", payload=dict(type="function_call", name="write_stdin", call_id=cid,
+                         arguments=json.dumps(dict(session_id=42, chars=""))))
+            result = dict(type="response_item", payload=dict(type="function_call_output", call_id=cid,
+                          output=json.dumps(dict(status, output="poll"))))
+            return [call, result]
+
+        start, end = event("task_started"), event("task_complete")
+        old = self.command("earlier", "old finished")
+        old_events = [old[0], completion("old-execution", "old finished"), old[1]]
+        current = self.command("approved", "")
+        current[1]["payload"]["output"] = json.dumps(dict(session_id=42, output="launch"))
+        current_exit = completion("current-execution", "current full output")
+        running = poll("running", dict(session_id=42))
+        tail = poll("tail", dict(exit_code=0))
+        # 原生退出到达后仍可能收到本次执行此前产生的运行回执，直至尾部被消费。
+        current_events = [*current, running[0], current_exit, running[1], *tail]
+        valid = [start, *old_events, *current_events, end]
+        self.assertEqual([("approved", start, *current_events, end)], native_tools.approved_pairs(valid, ["approved"]))
+        # 在途旧进度与之后完成的尾部同属本实例。它不复活已消费状态，也不能从正式回执中删掉重叠调用。
+        late_progress = [start, *old_events, *current, running[0], current_exit, *tail, running[1], end]
+        dispatch_contract.settle_native_events("codex", late_progress)
+        with self.assertRaises(TaskGraphError):
+            native_tools.approved_pairs(late_progress, ["approved"])
+        for invalid in (
+            [start, *old_events, *poll("stale-old", dict(session_id=42)), *current_events, end],
+            [start, *old_events, *current_events, *poll("stale-current", dict(session_id=42)), end],
+        ):
+            for verify in (lambda: dispatch_contract.settle_native_events("codex", invalid),
+                           lambda: native_tools.approved_pairs(invalid, ["approved"])):
+                with self.subTest(consumer=verify), self.assertRaises(TaskGraphError):
+                    verify()
+
+    def test_reused_process_number_accepts_independent_late_completion_only(self):
+        def event(kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id="work", **fields))
+
+        def completion(key, code=0):
+            return event("item_completed", item=dict(type="CommandExecution", id=key, process_id="42",
+                         status="completed" if code == 0 else "failed", exit_code=code,
+                         process_output_sha=native_processes.process_output_digest("same output")))
+
+        start, end = event("task_started"), event("task_complete")
+        old = self.command("earlier", "same output")
+        current = self.command("approved", "same output")
+        old_exit, current_exit = completion("old-execution"), completion("current-execution")
+        for old_events in ([old[0], old_exit, old[1]], [*old, old_exit]):
+            for current_events in ([current[0], current_exit, current[1]], [*current, current_exit]):
+                events = [start, *old_events, *current_events, end]
+                with self.subTest(old=old_events, current=current_events):
+                    dispatch_contract.settle_native_events("codex", events)
+                    self.assertEqual([("approved", *current)], native_tools.approved_pairs(events, ["approved"]))
+        for invalid in (
+            [start, *old, old_exit, *current, old_exit, end],
+            [start, *old, old_exit, *current, completion("current-execution", code=1), end],
+            [start, *old, old_exit, *current, *self.command("competing", "same output"), current_exit, end],
+            [start, *old, *current, old_exit, current_exit, end],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", invalid)
+
+    def test_process_number_reuse_across_complete_lifecycles(self):
+        def event(turn, kind, **fields):
+            return dict(type="event_msg", payload=dict(type=kind, turn_id=turn, **fields))
+
+        def lifecycle(turn, name, asynchronous, started, early, *, pid=42, identity=None):
+            launch, result = self.command(name, name)
+            if asynchronous:
+                result["payload"]["output"] = json.dumps(dict(session_id=pid, output="progress"))
+            item = dict(type="CommandExecution", id=identity or name + "-execution", process_id=str(pid))
+            begin = event(turn, "item_started", item=dict(item, status="in_progress"))
+            completion = event(turn, "item_completed", item=dict(item, status="completed", exit_code=0,
+                               process_output_sha=native_processes.process_output_digest(name)))
+            poll = dict(type="response_item", payload=dict(type="function_call", name="write_stdin",
+                        call_id=name + "-poll", arguments=json.dumps(dict(session_id=pid, chars=""))))
+            drained = dict(type="response_item", payload=dict(type="function_call_output", call_id=name + "-poll",
+                           output=json.dumps(dict(exit_code=0, output=name))))
+            return [launch, *([begin] if started else []), *([completion] if early else []), result,
+                    *([poll, drained] if asynchronous else []), *([] if early else [completion])]
+
+        # 两个回合属于同一实例代次；各原生执行与其工具回执须在自己的生命周期内结算。
+        for separate, old_async, old_started, old_early, new_async, new_started, new_early in product((False, True), repeat=7):
+            with self.subTest(separate=separate, old=(old_async, old_started, old_early),
+                              new=(new_async, new_started, new_early)):
+                turn = "second" if separate else "first"
+                old = lifecycle("first", "old", old_async, old_started, old_early)
+                new = lifecycle(turn, "new", new_async, new_started, new_early)
+                boundary = [event("first", "task_complete"), event(turn, "task_started")] if separate else []
+                rows = [event("first", "task_started"), *old, *boundary, *new, event(turn, "task_complete")]
+                settlement = native_processes.settle_stream("codex", list(dispatch_contract._codex_events(rows)))
+                for name, events, asynchronous in (("old", old, old_async), ("new", new, new_async)):
+                    owners = {events[0]["payload"]["call_id"]}
+                    if asynchronous:
+                        owners.add(name + "-poll")
+                    self.assertEqual((42, owners), settlement.process_instances[name + "-execution"])
+
+        # 无旧执行原件，数字身份在新前台启动时即未获准复用。新原件不能补写旧尾部。
+        for separate, new_started, new_early in product((False, True), repeat=3):
+            turn = "second" if separate else "first"
+            old = lifecycle("first", "old-approved", True, False, False)[:-1]
+            new = lifecycle(turn, "new", False, new_started, new_early)
+            boundary = [event("first", "task_complete"), event(turn, "task_started")] if separate else []
+            rows = [event("first", "task_started"), *old, *boundary, *new, event(turn, "task_complete")]
+            with self.subTest(missing_old_origin=True, separate=separate, started=new_started, early=new_early):
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", rows)
+                with self.assertRaises(TaskGraphError):
+                    native_tools.approved_pairs(rows, ["old-approved"])
+
+        # 同一缺旧原件问题亦不能由不透明脚本终态、缺 PID 的开始投影或晚到的开始投影绕过。
+        for shape, early in product(("opaque", "no-start-pid", "late-start"), (False, True)):
+            old = lifecycle("first", "old-approved", True, False, False)[:-1]
+            new = lifecycle("first", "new", False, shape != "opaque", early)
+            if shape == "opaque":
+                cid = new[0]["payload"]["call_id"]
+                new[0]["payload"] = dict(type="custom_tool_call", name="exec", call_id=cid,
+                                         input='await eval(load("shell"))()')
+                result = next(row for row in new if row["type"] == "response_item" and row is not new[0])
+                result["payload"] = dict(type="custom_tool_call_output", call_id=cid, output=[
+                    dict(type="input_text", text="Script completed"),
+                    dict(type="input_text", text=json.dumps(dict(exit_code=0, output="new")))])
+            elif shape == "no-start-pid":
+                new[1]["payload"]["item"].pop("process_id")
+            else:
+                begin = new.pop(1)
+                completion = next(row for row in new if row["type"] == "event_msg")
+                new.remove(completion)
+                new.extend([begin, completion])
+            rows = [event("first", "task_started"), *old, *new, event("first", "task_complete")]
+            with self.subTest(missing_old_origin=shape, early=early), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", rows)
+
+        # 迟到的旧尾部若在下一启动后出现，另一启动需有可独立识别的执行；不存在新启动时仍可直接结算。
+        old = lifecycle("first", "old", True, False, False)
+        other = lifecycle("first", "other", False, False, False, pid=43)
+        for events in (old, [*old[:-1], other[0], old[-1], *other[1:]]):
+            dispatch_contract.settle_native_events("codex", [event("first", "task_started"), *events,
+                                                   event("first", "task_complete")])
+        # 上次开始原件已明确归属原进程，即使其原生终态在新前台启动后才到达，也能结算旧尾部。
+        old = lifecycle("first", "old", True, True, False)
+        other = lifecycle("first", "other", False, False, False, pid=43)
+        events = [*old[:-1], other[0], old[-1], other[1]]
+        dispatch_contract.settle_native_events("codex", [event("first", "task_started"), *events,
+                                               event("first", "task_complete")])
+
+        for separate, new_async, early, invalid in product((False, True), (False, True), (False, True),
+                                                           ("repeat-id", "missing-id", "undrained")):
+            turn = "second" if separate else "first"
+            old = lifecycle("first", "old", True, False, True)
+            new = lifecycle(turn, "new", new_async, False, early,
+                            identity="old-execution" if invalid == "repeat-id" else None)
+            if invalid == "missing-id":
+                next(row for row in new if row["type"] == "event_msg")["payload"]["item"].pop("id")
+            if invalid == "undrained":
+                old = old[:-2]
+            boundary = [event("first", "task_complete"), event(turn, "task_started")] if separate else []
+            with self.subTest(separate=separate, new_async=new_async, early=early, invalid=invalid), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [event("first", "task_started"), *old, *boundary,
+                                                       *new, event(turn, "task_complete")])
+
     def test_command_receipts_use_current_order_and_same_exit_rules_as_reads(self):
         from lib.harness.qa.session_delivery import verify_origin
         first, last = self.command("pwd", "here"), self.command("cat board", "board")
@@ -1031,7 +2091,9 @@ class SessionReceiptTest(unittest.TestCase):
             return verify_origin(self.root, dict(runs=runs), events, cwd=self.binding["workspace"])
 
         self.assertTrue(verify(first + last))
-        for events in (last + first, first + last[:1], first + list(reversed(last))):
+        for events in (last + first, first + last[:1], first + list(reversed(last)),
+                       first + last + self.command("pwd", "again"),
+                       first + last + self.command("cat board", "again")):
             with self.assertRaises(TaskGraphError):
                 verify(events)
         for raw in ('{"exit_code":false,"output":"board"}', 'Process exited with code 0\nboard',
@@ -1047,24 +2109,24 @@ class SessionReceiptTest(unittest.TestCase):
     def test_claude_native_row_effort(self):
         row = dict(type="assistant", effort="medium", perTurnEffort=None,
                    message=dict(role="assistant", content=[], model="native"))
-        self.assertEqual("medium", dict(sn._claude_events([row]))["context"]["effort"])
+        self.assertEqual("medium", dict(dispatch_contract._claude_events([row]))["context"]["effort"])
         for conflict in (dict(row, perTurnEffort="high"), dict(row, message=dict(row["message"], effort="low"))):
             with self.assertRaisesRegex(TaskGraphError, "conflicting Claude effort"):
-                list(sn._claude_events([conflict]))
+                list(dispatch_contract._claude_events([conflict]))
 
     def test_claude_read_numbers_trailing_newline_only_when_present(self):
-        self.assertTrue(sn._full_text("1\ta\n2\t", "a\n", numbered=True))
-        self.assertFalse(sn._full_text("1\ta\n2\t", "a", numbered=True))
-        self.assertFalse(sn._full_text("1\ta\n3\t", "a\n", numbered=True))
-        self.assertFalse(sn._full_text("1\ta\n2\t", "a\nb\n", numbered=True))
+        self.assertTrue(native_tools._full_text("1\ta\n2\t", "a\n", numbered=True))
+        self.assertFalse(native_tools._full_text("1\ta\n2\t", "a", numbered=True))
+        self.assertFalse(native_tools._full_text("1\ta\n3\t", "a\n", numbered=True))
+        self.assertFalse(native_tools._full_text("1\ta\n2\t", "a\nb\n", numbered=True))
 
     def test_claude_coordinator_envelope_requires_native_metadata(self):
         prefix = "The coordinator sent a message while you were working:\n"
         row = dict(type="user", message=dict(role="user", content=prefix + "activation"),
                    origin={"kind": "coordinator"}, isMeta=True)
-        self.assertEqual([("input", "activation")], list(sn._claude_events([row])))
+        self.assertEqual([("input", "activation")], list(dispatch_contract._claude_events([row])))
         for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
-            self.assertEqual([("input", prefix + "activation")], list(sn._claude_events([invalid])))
+            self.assertEqual([("input", prefix + "activation")], list(dispatch_contract._claude_events([invalid])))
 
     def test_claude_native_verification_envelope_preserves_exact_payload(self):
         prefix = "The coordinator sent a message while you were working:\n"
@@ -1073,14 +2135,14 @@ class SessionReceiptTest(unittest.TestCase):
         text = prefix + prompt + suffix
         row = dict(type="user", message=dict(role="user", content=text),
                    origin={"kind": "coordinator"}, isMeta=True)
-        self.assertEqual([("input", prompt)], list(sn._claude_events([row])))
+        self.assertEqual([("input", prompt)], list(dispatch_contract._claude_events([row])))
         for changed in (prompt + suffix, text + " ", text + suffix, prefix + text, text[:-1],
                         prefix + prompt + "extra" + suffix):
             with self.subTest(changed=changed):
-                self.assertNotEqual([("input", prompt)], list(sn._claude_events(
+                self.assertNotEqual([("input", prompt)], list(dispatch_contract._claude_events(
                     [dict(row, message=dict(role="user", content=changed))])))
         for invalid in (dict(row, isMeta=False), dict(row, origin={"kind": "other"})):
-            self.assertEqual([("input", text)], list(sn._claude_events([invalid])))
+            self.assertEqual([("input", text)], list(dispatch_contract._claude_events([invalid])))
 
     def test_claude_shared_file_activation_exact_first_complete_and_no_replay(self):
         _, _, event = self.claude()
@@ -1220,10 +2282,120 @@ class SessionReceiptTest(unittest.TestCase):
                 sn.observe(self.root, self.pm, self.binding, "DELIVERED")
 
 
+class CodexWaitReceiptTest(unittest.TestCase):
+    @staticmethod
+    def row(kind, cid, **fields):
+        return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+    @staticmethod
+    def running(cell):
+        return f"Script running with cell ID {cell}\nWall time 1.0 seconds\nOutput:\n"
+
+    @staticmethod
+    def block(text):
+        return dict(type="input_text", text=text)
+
+    def script(self, cell, command, output):
+        return [self.row("custom_tool_call", cell, name="exec",
+                         input="text(await tools.exec_command(" + json.dumps(dict(cmd=command)) + "))"),
+                self.row("custom_tool_call_output", cell, output=output)]
+
+    def wait(self, cid, cell, output, **options):
+        return [self.row("function_call", cid, name="wait", namespace="functions",
+                         arguments=json.dumps(dict(cell_id=cell, **options))),
+                self.row("function_call_output", cid, output=output)]
+
+    def test_legacy_empty_wait_progress_preserves_original_rows(self):
+        from lib.harness.dispatch.native_tools import validate_transcript_pair
+
+        running = self.running("cell:a")
+        script = self.script("cell:a", "pwd", running)
+        progress = self.wait("progress", "cell:a", running)
+        terminal = [self.block("Script completed"), self.block(json.dumps(dict(exit_code=0, output="here")))]
+        done = self.wait("done", "cell:a", terminal)
+        events = script + progress + done
+        original = json.loads(json.dumps(events))
+
+        call, result = dispatch_contract.join_codex_waits(events)
+        self.assertEqual(original, events)
+        self.assertEqual(terminal, result["payload"]["output"])
+        self.assertEqual([script[1], *progress, *done], result["native_wait_chain"])
+        self.assertIs(progress[1], result["native_wait_chain"][2])
+        validate_transcript_pair(dict(command="pwd"), call, result, "/tmp")
+
+    def test_interleaved_repeated_wait_progress_formats(self):
+        from lib.harness.dispatch.native_tools import validate_transcript_pair
+
+        running_a, running_b = self.running("cell:a"), self.running("cell:b")
+        final = self.block("Script completed")
+        data_a = self.block(json.dumps(dict(exit_code=0, output="here")))
+        data_b = self.block(json.dumps(dict(exit_code=0, output="board")))
+        formats = (running_a, [self.block(running_a)])
+        for initial, progress, repeat in product(formats, repeat=3):
+            with self.subTest(initial=initial, progress=progress, repeat=repeat):
+                script_a = self.script("cell:a", "pwd", initial)
+                script_b = self.script("cell:b", "cat board", [self.block(running_b), data_b])
+                first = self.wait("first", "cell:a", progress)
+                second = self.wait("second", "cell:a", repeat)
+                other = self.wait("other", "cell:b", running_b)
+                partial = self.wait("partial", "cell:a", [self.block(running_a), data_a])
+                done_a = self.wait("done-a", "cell:a", [final])
+                done_b = self.wait("done-b", "cell:b", [final])
+                events = [*script_a, *script_b, first[0], *other, first[1], *second, *partial, *done_b, *done_a]
+                original = json.loads(json.dumps(events))
+
+                joined = dispatch_contract.join_codex_waits(events)
+                self.assertEqual(original, events)
+                self.assertEqual([data_b, data_a], [row["payload"]["output"][0] for row in joined
+                                                    if row["type"] == "native_script_progress"])
+                result_b, result_a = joined[-2:]
+                self.assertEqual([script_a[1], *first, *second, *partial, *done_a],
+                                 result_a["native_wait_chain"])
+                self.assertEqual([script_b[1], *other, *done_b], result_b["native_wait_chain"])
+                self.assertEqual([final, data_a], result_a["payload"]["output"])
+                self.assertEqual([final, data_b], result_b["payload"]["output"])
+                validate_transcript_pair(dict(command="pwd"), script_a[0], result_a, "/tmp")
+                validate_transcript_pair(dict(command="cat board"), script_b[0], result_b, "/tmp")
+
+    def test_invalid_wait_progress_and_terminal_receipts(self):
+        from lib.harness.dispatch.native_tools import validate_transcript_pair
+
+        running_a, running_b = self.running("cell:a"), self.running("cell:b")
+        final = self.block("Script completed")
+        data = self.block(json.dumps(dict(exit_code=0, output="here")))
+        prefix = self.script("cell:a", "pwd", running_a) + self.script("cell:b", "cat board", running_b)
+        done_a = self.wait("done-a", "cell:a", [final, data])
+        done_b = self.wait("done-b", "cell:b", [final, data])
+        for progress in (running_a, [self.block(running_a)]):
+            first = self.wait("first", "cell:a", progress)
+            for label, suffix in (
+                    ("wrong cell", self.wait("wrong", "cell:b", progress) + done_a + done_b),
+                    ("wrong call", self.wait("wrong", "cell:unknown", progress) + done_a + done_b),
+                    ("duplicate call", first + done_a + done_b),
+                    ("duplicate output", first[1:] + done_a + done_b),
+                    ("cancelled", self.wait("cancel", "cell:a", progress, terminate=True) + done_a + done_b),
+                    ("missing wait output", self.wait("missing", "cell:a", progress)[:1] + done_b),
+                    ("unfinished cell", done_b),
+                    ("cross turn", [dict(type="event_msg", payload=dict(type="task_complete"))] + done_a + done_b),
+                    ("aborted", self.wait("abort", "cell:a", "aborted before dispatch") + done_b),
+                    ("string terminal", self.wait("terminal", "cell:a", "Script completed\n" + data["text"]) + done_b),
+                    ("string body", self.wait("body", "cell:a", running_a + data["text"]) + done_a + done_b),
+                    ("truncated header", self.wait("truncated", "cell:a", running_a.split("Output:")[0]) + done_a + done_b)):
+                with self.subTest(progress=progress, case=label), self.assertRaises(TaskGraphError):
+                    dispatch_contract.join_codex_waits(prefix + first + suffix)
+
+            for terminal in ([final], [final, data, data],
+                             [final, self.block(json.dumps(dict(exit_code=0, output="Warning: truncated output (original token count: 120)\nOutput: ...")))],
+                             [final, self.block(json.dumps(dict(exit_code=1, output="failed")))]):
+                with self.subTest(progress=progress, terminal=terminal), self.assertRaises(TaskGraphError):
+                    joined = dispatch_contract.join_codex_waits(prefix + first + done_b + self.wait("done-a", "cell:a", terminal))
+                    validate_transcript_pair(dict(command="pwd"), prefix[0], joined[-1], "/tmp")
+
+
 class LiteralExecWrapperTest(unittest.TestCase):
     def test_literal_arguments_preserve_shell_text_and_reject_expressions(self):
         def parse(args):
-            return sn.codex_shell_arguments(dict(type="custom_tool_call", name="exec",
+            return native_tools.codex_shell_arguments(dict(type="custom_tool_call", name="exec",
                                                 input="text(await tools.exec_command(" + args + "))"))
 
         command = """printf '%s' "key: value" """
@@ -1238,12 +2410,14 @@ class LiteralExecWrapperTest(unittest.TestCase):
     def test_literal_and_rejections(self):
         source = 'text(await tools.exec_command({cmd:"pwd",workdir:"/tmp"}));'
         call = dict(type="custom_tool_call", name="exec", input=source)
-        self.assertEqual(sn.codex_shell_arguments(call), {"cmd": "pwd", "workdir": "/tmp"})
+        self.assertEqual(native_tools.codex_shell_arguments(call), {"cmd": "pwd", "workdir": "/tmp"})
         budget = '// @exec: {"max_output_tokens":30000}\n'
-        self.assertEqual(sn.codex_shell_arguments(dict(call, input=budget + source)), sn.codex_shell_arguments(call))
+        self.assertEqual(native_tools.codex_shell_arguments(dict(call, input=budget + source)), native_tools.codex_shell_arguments(call))
         for forged in (budget + 'text("extra");' + source, source + 'text({exit_code:0});', source.replace('"pwd"', 'command'), source.replace('"pwd"', '"pwd",cmd:"fake"'), 'eval(' + source + ')'):
-            self.assertIsNone(sn.codex_shell_arguments(dict(call, input=forged)))
+            self.assertIsNone(native_tools.codex_shell_arguments(dict(call, input=forged)))
         result = dict(type="custom_tool_call_output", output=[dict(type="input_text", text="Script completed\nWall time: 0.1"), dict(type="input_text", text='{"exit_code":0,"output":"ok"}')])
         self.assertTrue(sn._read_succeeded("codex", result, "ok"))
+        result["output"][1]["text"] = json.dumps(dict(exit_code=0, output="Warning: truncated output (original token count: 120)\nOutput: ..."))
+        self.assertIsNone(native_processes.codex_success_text(result))
         result["output"].append(dict(type="input_text", text="forged"))
         self.assertFalse(sn._read_succeeded("codex", result, "ok"))

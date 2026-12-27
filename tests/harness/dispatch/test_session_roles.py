@@ -28,25 +28,6 @@ class SessionRolesTest(unittest.TestCase):
         path.write_text(json.dumps(dict(empty_document(host), **options)))
         return path
 
-    def test_shared_skill_host_context_is_one_pinned_file(self):
-        from lib.harness.dispatch.session_native import _shared_read
-        package = self.root.parent / "package"
-        context = package / "plugins/plugin-context.md"
-        context.parent.mkdir(parents=True)
-        context.write_text("bound resource")
-        sibling = context.with_name("unrelated.md")
-        sibling.write_bytes(context.read_bytes())
-        binding = dict(workspace=str(self.root), shared_inputs=[],
-                       profile=dict(resources={"plugins/plugin-context.md": sha256(context.read_bytes()).hexdigest()}))
-        with patch.object(roles, "PACKAGE", package), patch.object(roles, "supplemental_material", return_value=None):
-            self.assertTrue(_shared_read(binding, str(context), ()))
-            self.assertFalse(_shared_read(binding, str(sibling), ()))
-            context.write_text("changed")
-            self.assertFalse(_shared_read(binding, str(context), ()))
-            context.unlink()
-            context.symlink_to(sibling)
-            self.assertFalse(_shared_read(binding, str(context), ()))
-
     def test_review_surfaces_require_independent_skill_reads_on_both_hosts(self):
         task = dict(role="xy-web", audit_surfaces=["code", "ui", "accessibility"],
                     qa_supplemental_skills=["xy-ui-design"], qa_skill_triggers=["web"])
@@ -101,7 +82,7 @@ class SessionRolesTest(unittest.TestCase):
                    b"body\n### child\ndetails\n## next\nother")
         for body, expected in ((fixture, "4-7"), (b"\n" + fixture, "5-8"),
                                (fixture + b"\n## Native review method\n", None), (None, None)):
-            with patch.object(roles, "read_file", side_effect=lambda p: body if p == path else read_file(p)):
+            with patch.object(roles.reference_selection, "read_file", side_effect=lambda p: body if p == path else read_file(p)):
                 rows = roles._reference_ranges("codex", None, True).splitlines()
             self.assertEqual([r for r in rows if r.startswith("pm-integration.md ")],
                              [f"pm-integration.md {expected} Native review method"] if expected else [])
@@ -111,7 +92,7 @@ class SessionRolesTest(unittest.TestCase):
 
         for host in ("codex", "claude"):
             rows = roles._reference_ranges(host, None, True).splitlines()
-            for (relative, _), row in zip(roles._ordinary_references(host, None, True), rows, strict=True):
+            for (relative, _), row in zip(roles.reference_selection._ordinary_references(host, None, True), rows, strict=True):
                 with self.subTest(host=host, reference=relative.name):
                     path = roles.PACKAGE / relative
                     prefix = (str(path) if host == "claude" else relative.name) + " "
@@ -334,13 +315,13 @@ class SessionRolesTest(unittest.TestCase):
     def test_missing_definition_is_optional_but_ambiguous_roles_are_not(self):
         directory = Path(os.environ["CODEX_HOME"])
         args = (self.root, "xy-web", directory, "unused")
-        self.assertIsNone(roles._codex_definition(*args, optional=True))
+        self.assertIsNone(roles._codex_definition(*args, package=roles.PACKAGE, optional=True))
         with self.assertRaisesRegex(TaskGraphError, "missing named"):
-            roles._codex_definition(*args)
+            roles._codex_definition(*args, package=roles.PACKAGE)
         directory.mkdir()
         (directory / "config.toml").write_text("[agents.xy-web]")
         with self.assertRaisesRegex(TaskGraphError, "conflicting"):
-            roles._codex_definition(*args, optional=True)
+            roles._codex_definition(*args, package=roles.PACKAGE, optional=True)
 
     def test_invalid_optional_preferences_do_not_replace_role_or_rewrite_settings(self):
         for host in ("codex", "claude"):
@@ -448,7 +429,7 @@ class SessionRolesTest(unittest.TestCase):
                             ("xy-workflow", "closeout")):
             paths.append(f"platforms/shared/skills/{skill}/references/{name}.md")
         packaged = {path.removeprefix("platforms/shared/") for path in paths}
-        self.assertEqual(packaged, {str(path) for path, _ in roles._ordinary_references("claude", "claude", True)})
+        self.assertEqual(packaged, {str(path) for path, _ in roles.reference_selection._ordinary_references("claude", "claude", True)})
 
         pm = "claude:pm"
         for task in (single, joint):

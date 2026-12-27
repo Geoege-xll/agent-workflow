@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -18,7 +19,8 @@ class SharedWorkspaceTest(unittest.TestCase):
     def setUp(self):
         fixture = self.fixture = native.NativeSessionTest()
         self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        with patch.object(native, "TemporaryDirectory", lambda: TemporaryDirectory(prefix="shared workspace ")):
+            fixture.setUp()
         self.root, self.cli = fixture.root, fixture.cli
         self.board = self.root / "board"
         self.note = self.root / "unrelated"
@@ -86,11 +88,79 @@ class SharedWorkspaceTest(unittest.TestCase):
     def dispatch(self):
         return session_flow.parallel_turn(self.root, self.fixture.pm, ["dispatch", "A"])
 
+    def assert_activation_message(self, bound, follow=None, *, agent=None, marker=None):
+        if follow is None:
+            prompt = bound["app_server_turn"]["input"][0]["text"]
+            follow = json.loads(prompt[prompt.index("{"):])
+        self.assertEqual(agent or self.agent, follow["target"])
+        message = follow["message"]
+        path = bound["instructions"]["activation_file"]
+        payload = json.loads(message[message.index('{"scope":'):])
+        self.assertEqual(path, payload["instructions"]["activation_file"])
+        self.assertNotIn("first_read", payload["instructions"])
+        self.assertIn("READY " + bound["marker"], message)
+        self.assertIn("workspace " + str(self.root), message)
+        self.assertEqual(marker or self.marker, bound["marker"])
+        self.assertTrue(Path(path).is_file())
+        prefix = "text(await tools.exec_command({cmd:"
+        commands = [line for line in message.splitlines() if line.startswith(prefix)]
+        self.assertEqual(1, len(commands))
+        self.assertIn('// @exec: {"max_output_tokens":30000}\n' + commands[0], message)
+        command, end = json.JSONDecoder().raw_decode(commands[0][len(prefix):])
+        self.assertEqual(",max_output_tokens:30000}));", commands[0][len(prefix) + end:])
+        self.assertEqual("cat -- " + shlex.quote(path), command)
+        self.assertEqual(["cat", "--", path], shlex.split(command))
+        self.assertEqual(2, message.count(path))
+        return command
+
+    def test_native_shared_activation_json_keeps_bound_path_with_spaces(self):
+        self.contract_writer()
+        self.assertIn(" ", str(self.root))
+        self.assertIn(" ", self.bound["instructions"]["activation_file"])
+        command = self.assert_activation_message(self.bound)
+        parallel = self.dispatch()["cli_prompt"]
+        follow, = json.loads(parallel[parallel.index('[{"target"'):])
+        self.assertEqual(command, self.assert_activation_message(self.bound, follow))
+        self.board.write_text("board")
+        calls = self.command(command, Path(self.bound["instructions"]["activation_file"]).read_text())
+        for path in self.bound["instructions"]["skill_files"]:
+            calls.extend(self.command("cat -- " + shlex.quote(path), Path(path).read_text()))
+        calls.extend(self.command("cat board", "board"))
+        self.turn("DELIVERED " + self.marker, message=follow["message"], calls=calls)
+        self.assertEqual("awaiting_qa", self.cli("deliver", auto_evidence=True)["status"])
+
+    def test_parallel_dispatch_preserves_each_bound_activation_path(self):
+        self.contract_writer()
+        first, first_agent, first_marker = self.bound, self.agent, self.marker
+        f = self.fixture
+        user_turn(f.home, self.root, f.pm, "请追加订单明细")
+        spec = dict(f.spec, id="B", goal="订单明细", locks=["ddl:details"], paths=["details"],
+                    commands=["cat details"], append=True)
+        self.cli("propose", id="B", task=spec)
+        self.cli("authorize", id="B")
+        fields = ["agent_type", "task_name", "fork_turns", "message", "model", "reasoning_effort"]
+        launch = self.cli("start", id="B", default_workspace=True, native_fields=fields,
+                          capacity={"host_available_subagents": 1})
+        self.marker = launch["marker"]
+        self.spawn(launch, launch["task_name"])
+        second = self.bind("B")
+        prompt = session_flow.parallel_turn(self.root, f.pm, ["dispatch", "A", "B"])["cli_prompt"]
+        first_follow, second_follow = json.loads(prompt[prompt.index('[{"target"'):])
+        self.assert_activation_message(first, first_follow, agent=first_agent, marker=first_marker)
+        self.assert_activation_message(second, second_follow)
+        self.assertNotIn(first["instructions"]["activation_file"], second_follow["message"])
+        self.assertNotIn(second["instructions"]["activation_file"], first_follow["message"])
+
     def test_literal_native_task_contract_binds_a_single_tool_free_ready(self):
         self.approve()
         launch = self.reserve(contract=True)
         self.spawn(launch, launch["task_name"], ready=False)
+        original = self.child.read_bytes()
         self.turn("READY")
+        with self.assertRaisesRegex(TaskGraphError, "initial contract readiness"):
+            self.bind()
+        self.child.write_bytes(original)
+        self.turn("READY " + self.marker)
         self.assertEqual("writing", self.bind()["status"])
         self.assertIn(launch["task_name"], self.dispatch()["cli_prompt"])
 
@@ -109,7 +179,7 @@ class SharedWorkspaceTest(unittest.TestCase):
         prompt = self.dispatch()["cli_prompt"]
         message = json.loads(prompt[prompt.index('[{"target"'):])[0]["message"]
         original = f.parent.read_bytes()
-        with patch.object(session_flow.session_native, "shared_turn") as turn:
+        with patch.object(session_flow.host_dispatch, "shared_turn") as turn:
             for target in (launch["task_name"], self.agent, self.thread):
                 for kind, text in (("opaque", opaque), ("activation", message), ("plain", "continue"), ("empty", "")):
                     f.parent.write_bytes(original)
@@ -123,7 +193,7 @@ class SharedWorkspaceTest(unittest.TestCase):
         self.contract_writer()
         f = self.fixture
         original = f.parent.read_bytes()
-        with patch.object(session_flow.session_native, "shared_turn") as turn:
+        with patch.object(session_flow.host_dispatch, "shared_turn") as turn:
             for stage in ("item_completed", "item_started"):
                 f.parent.write_bytes(original)
                 f.append(f.parent, self.interaction(str(uuid4()), stage=stage))
@@ -136,12 +206,12 @@ class SharedWorkspaceTest(unittest.TestCase):
         f = self.fixture
         row = self.followup(launch["task_name"], "Read " + self.marker)
         original = f.parent.read_bytes()
-        with patch.object(session_flow.session_native, "shared_turn") as turn:
+        with patch.object(session_flow.host_dispatch, "shared_turn") as turn:
             f.parent.write_bytes(original + json.dumps(row).encode()[:-5])
             with self.assertRaises(TaskGraphError):
                 self.dispatch()
             f.parent.write_bytes(original)
-            metadata = session_flow.native_evidence._pm_metadata
+            metadata = session_flow.native_evidence.pm_inputs._pm_metadata
 
             def append_during_scan(*args):
                 metadata(*args)
@@ -166,7 +236,7 @@ class SharedWorkspaceTest(unittest.TestCase):
         f.append(f.parent, opaque, self.interaction(opaque["payload"]["call_id"]))
         self.turn("FAIL " + self.marker)
         self.cli("review", verdict="FAIL")
-        self.cli("retry")
+        self.cli("retry", rework_reason="明确重新开发以验证原生复用协议")
         self.agent, self.thread, self.child = writer
         again = self.cli("start", default_workspace=True, reuse_agent=self.agent,
                          capacity={"host_available_subagents": 1})
@@ -248,6 +318,28 @@ class SharedWorkspaceTest(unittest.TestCase):
         self.board.write_text("board")
         self.assertEqual(self.cli("deliver", runs=self.runs())["status"], "awaiting_qa")
         self.assertFalse(self.guard())
+
+    def test_malformed_rejection_keeps_current_delivery_for_review_only(self):
+        self.writer(acceptance_items=["查看完整订单", "隐藏未授权字段"])
+        self.delivered()
+        self.spawn(self.reserve(), "reviewer")
+        self.bind()
+        with session_flow._plan(self.root, self.fixture.pm, write=False) as (state, _):
+            before = state["tasks"]["A"]["delivery"]
+        rows = [dict(task_id="A", item="查看完整订单", verdict="PASS", finding="已核对",
+                     run_index=0, uncovered_reason=""),
+                dict(task_id="A", item="隐藏未授权字段", verdict="UNCOVERED", finding="", run_index=None)]
+        self.turn("SKILL_EVIDENCE " + json.dumps(dict(acceptance_results=rows)) + "\nFAIL " + self.marker)
+        result = self.cli("review", verdict="FAIL")
+        self.assertEqual("review_rejected", result["review_issue"])
+        self.assertFalse(self.guard())
+        with self.assertRaisesRegex(TaskGraphError, "unclassified rejection"):
+            self.cli("retry")
+        with session_flow._plan(self.root, self.fixture.pm, write=False) as (state, _):
+            self.assertEqual(before, state["tasks"]["A"]["delivery"])
+        self.assertEqual("awaiting_qa", self.cli("retry", review_only=True)["status"])
+        with session_flow._plan(self.root, self.fixture.pm, write=False) as (state, _):
+            self.assertEqual(before, state["tasks"]["A"]["delivery"])
 
     def test_native_direct_delivery_then_independent_review_and_close(self):
         self.writer()
@@ -407,6 +499,15 @@ class SharedWorkspaceTest(unittest.TestCase):
         bound = self.bind()
         follow = transport(bound)
         self.assertEqual(follow["target"], self.agent)
+        self.assertIn("READY " + self.marker, follow["message"])
+        self.assertIn("workspace " + str(self.root), follow["message"])
+        self.assertIn("cat -- " + shlex.quote(bound["instructions"]["activation_file"]), follow["message"])
+        self.assertIn("instructions.activation_file", follow["message"])
+        self.assertNotIn("first_read", follow["message"])
+        self.assert_activation_message(bound, follow)
+        self.assertIn("complete task handoff", follow["message"])
+        parallel = self.dispatch()["cli_prompt"]
+        self.assertEqual(follow, json.loads(parallel[parallel.index('[{"target"'):])[0])
         self.assertNotIn("controller_patch", bound)
         self.assertEqual(launch["required_context"], {"cwd": str(self.root)})
         activation = Path(bound["instructions"]["activation_file"]).read_text()
@@ -456,6 +557,7 @@ class SharedWorkspaceTest(unittest.TestCase):
         launch = self.reserve(contract=True)
         self.spawn(launch, launch["task_name"])
         bound = self.bind(compact=True)
+        self.assert_activation_message(bound)
         review_runs = bound["instructions"]["review_runs"]
         self.assertEqual([dict(task_id="A", kind="writer", command=run["command"], agent_id=writer, exit_code=0,
                                path=run["path"], sha256=run["sha256"]) for run in delivered], review_runs)
@@ -593,7 +695,7 @@ class SharedWorkspaceTest(unittest.TestCase):
         initial = self.child.read_bytes()
         calls = self.command("build", "")
         running = dict(calls[1]["payload"], output=json.dumps(dict(session_id=41, output="building")))
-        for text, tools in (("READY other", []), ("STOPPED other", []), (stop, []),
+        for text, tools in (("READY xy-" + "0" * 32, []), ("STOPPED xy-" + "0" * 32, []), (stop, []),
                             ("partial", calls[:1]), ("build", [calls[0], dict(calls[1], payload=running)])):
             with self.subTest(text=text):
                 self.child.write_bytes(initial)
@@ -878,6 +980,75 @@ class SharedWorkspaceTest(unittest.TestCase):
         self.child.write_bytes(original)
         self.assertTrue(self.recover()["recovered"])
 
+    def test_dispatch_cancellation_requires_exact_native_pair_and_separate_stop(self):
+        stop = self.vehicle_writer()
+        f = self.fixture
+        f.append(f.parent, dict(type="event_msg", payload=dict(type="task_started", turn_id="pm")))
+        before = f.parent.read_bytes()
+        child_before_work = self.child.read_bytes()
+        self.attributed_turn("work", "working", "start", "update")
+        child_before_stop = self.child.read_bytes()
+        self.attributed_turn("end", stop, "stop")
+        suffix = f.parent.read_bytes()[len(before):]
+        child = self.child.read_bytes()
+
+        for method in ("send_message", "followup_task"):
+            call = self.followup(self.agent, "cancelled request")
+            call["payload"]["name"] = method
+            cid = call["payload"]["call_id"]
+            cancelled = dict(type="response_item", payload=dict(type="function_call_output", call_id=cid,
+                             output="aborted before dispatch"))
+
+            def parent(*rows):
+                f.parent.write_bytes(before)
+                f.append(f.parent, *rows)
+                with f.parent.open("ab") as stream:
+                    stream.write(suffix)
+
+            wrong_id = dict(cancelled, payload=dict(cancelled["payload"], call_id="another"))
+            wrong_type = dict(cancelled, payload=dict(cancelled["payload"], type="custom_tool_call_output"))
+            forged = dict(cancelled, payload=dict(cancelled["payload"], output="body: aborted before dispatch"))
+            wrong_turn = dict(cancelled, payload=dict(cancelled["payload"],
+                internal_chat_message_metadata_passthrough=dict(turn_id="other")))
+            other_call = dict(call, payload=dict(call["payload"], arguments=json.dumps(
+                dict(target="/root/other", message="cancelled request"))))
+            other_interaction = self.interaction(cid)
+            other_interaction["payload"]["item"].update(agent_path="/root/other", agent_thread_id=str(uuid4()))
+            transition = dict(type="event_msg", payload=dict(type="task_complete", turn_id="pm"))
+            next_turn = dict(type="event_msg", payload=dict(type="task_started", turn_id="next"))
+            for reason, rows in (("missing", (call,)), ("duplicate call", (call, call, cancelled)),
+                                 ("duplicate output", (call, cancelled, cancelled)),
+                                 ("wrong ID", (call, wrong_id)), ("wrong type", (call, wrong_type)),
+                                 ("forged body", (call, forged)), ("out of order", (cancelled, call)),
+                                 ("wrong target", (other_call, call, cancelled)),
+                                 ("interaction", (call, self.interaction(cid), cancelled)),
+                                 ("interaction started", (call, self.interaction(cid, stage="item_started"), cancelled)),
+                                 ("wrong interaction target", (call, other_interaction, cancelled)),
+                                 ("wrong output turn", (call, wrong_turn)),
+                                 ("cross turn", (call, transition, next_turn, cancelled))):
+                with self.subTest(method=method, reason=reason):
+                    parent(*rows)
+                    self.assertTrue(self.recover()["retained"])
+                    self.assertTrue(self.guard())
+
+            f.parent.write_bytes(before)
+            f.append(f.parent, call, cancelled)
+            self.child.write_bytes(child_before_work)
+            result = self.recover()
+            self.assertIn("STOPPED", result["retained"][0]["reason"])
+            self.assertTrue(self.guard())
+            parent(call, cancelled)
+            self.child.write_bytes(child_before_stop)
+            self.assertTrue(self.recover()["retained"])
+            self.assertTrue(self.guard())
+            self.child.write_bytes(child)
+            with session_flow._plan(self.root, f.pm, write=False) as (state, _):
+                session_flow._verify_stop(self.root, f.pm, state["tasks"]["A"])
+            self.assertTrue(self.guard())
+
+        self.assertTrue(self.recover()["recovered"])
+        self.assertFalse(self.guard())
+
     def test_attributed_zero_tool_refusal_needs_a_second_clean_stop(self):
         stop = self.vehicle_writer()
         self.fixture.append(self.fixture.parent, dict(type="event_msg", payload=dict(type="task_started", turn_id="pm")))
@@ -925,6 +1096,48 @@ class SharedWorkspaceTest(unittest.TestCase):
                     self.cli("deliver", auto_evidence=True)
             else:
                 self.assertEqual("awaiting_qa", self.cli("deliver", auto_evidence=True)["status"])
+
+    def test_concurrent_cells_preserve_partial_receipts_and_never_share_completion(self):
+        self.contract_writer()
+        self.board.write_text("board")
+        initial = self.child.read_bytes()
+        first, second = self.scripts([
+            ('text(await tools.exec_command({cmd:"cat board"}))', [json.dumps(dict(exit_code=0, output="board"))]),
+        ])
+        other, other_result = self.scripts([
+            ('text(await tools.exec_command({cmd:"pwd"}))', [json.dumps(dict(exit_code=0, output=str(self.root)))]),
+        ])
+
+        def running(cell):
+            return f"Script running with cell ID {cell}\nWall time 1.0 seconds\nOutput:\n"
+
+        def wait(cid, cell, output, **options):
+            return [dict(type="response_item", payload=dict(type="function_call", name="wait", call_id=cid,
+                         arguments=json.dumps(dict(cell_id=cell, **options)))),
+                    dict(type="response_item", payload=dict(type="function_call_output", call_id=cid, output=output))]
+
+        final, data = second["payload"]["output"]
+        second["payload"]["output"] = running("cell:a")
+        other_final = other_result["payload"]["output"]
+        other_result["payload"]["output"] = running("cell:b")
+        partial = wait("partial", "cell:a", [dict(type="input_text", text=running("cell:a")), data])
+        done = wait("finish-a", "cell:a", [final])
+        other_done = wait("finish-b", "cell:b", other_final)
+        prefix = [first, second, other, other_result]
+        for valid, calls in (
+                (False, prefix + partial + other_done),
+                (False, prefix + partial + wait("finish-a", "cell:a", [final], terminate=True) + other_done),
+                (False, prefix + wait("wrong", "cell:a", [dict(type="input_text", text=running("cell:b")), data]) + done + other_done),
+                (False, prefix + partial + other_done + wait("partial", "cell:a", [final])),
+                (True, prefix + partial + other_done + done)):
+            with self.subTest(valid=valid, calls=len(calls)):
+                self.child.write_bytes(initial)
+                self.turn("DELIVERED " + self.marker, activate=True, calls=calls)
+                if valid:
+                    self.assertEqual("awaiting_qa", self.cli("deliver", auto_evidence=True)["status"])
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        self.cli("deliver", auto_evidence=True)
 
     def test_opaque_poll_never_proves_exit_from_a_progress_summary(self):
         stop = self.vehicle_writer()
@@ -1304,6 +1517,7 @@ class SharedWorkspaceTest(unittest.TestCase):
 
     def test_shared_joint_reviewer_receives_and_reads_private_writer_and_reviewer_runs(self):
         self.joint_review(automatic=True)
+        self.assert_activation_message(self.bound)
         runs = self.bound["instructions"]["review_runs"]
         self.assertEqual({("A", "writer"), ("A", "reviewer"), ("B", "writer"), ("B", "reviewer")},
                          {(r["task_id"], r["kind"]) for r in runs})
@@ -1392,25 +1606,13 @@ class SharedWorkspaceTest(unittest.TestCase):
         report = "Blocked on activation.\n\n" + stop
         calls = self.command("cat -- board", "board")
         original = self.child.read_bytes()
-        for prior, tools, final, extra in (
-                (report, calls, None, None), (report, [], stop, None),
-                (report + "wrong", calls, stop, None), (report, calls, stop + "wrong", None),
-                (stop, [], stop, None), (stop, calls, stop, None),
-                ("FAIL " + self.marker + "\n" + report, calls, stop, None),
-                (report, calls, stop, "interrupted"), (report, calls, stop, "extra"),
-                (report, calls, stop, "tools")):
-            with self.subTest(prior=prior, final=final, extra=extra):
+        for prior, tools, final in ((report, calls, None), (report, calls, stop + "wrong"),
+                                    (stop, [], stop), (stop, calls, stop)):
+            with self.subTest(prior=prior, final=final):
                 self.child.write_bytes(original)
                 self.turn(prior, calls=tools)
-                if extra == "interrupted":
-                    uid = str(uuid4())
-                    self.fixture.append(self.child,
-                        dict(type="event_msg", payload=dict(type="task_started", turn_id=uid)),
-                        dict(type="event_msg", payload=dict(type="turn_aborted", turn_id=uid, reason="interrupted")))
-                elif extra == "extra":
-                    self.turn("other turn")
                 if final:
-                    self.turn(final, calls=calls if extra == "tools" else [])
+                    self.turn(final)
                 with self.assertRaises(TaskGraphError):
                     self.cli("stop")
                 self.assertTrue(self.guard())

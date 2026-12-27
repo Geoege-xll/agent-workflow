@@ -117,6 +117,7 @@ LIB_FILES = (
     "validate_project_docs.py",
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
+    "runtime/contracts.py", "runtime/record_io.py", "runtime/scope_fields.py", "runtime/private_files.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
     "harness/dispatch/document_projection.py",
     "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/native_tools.py",
@@ -128,15 +129,16 @@ LIB_FILES = (
     "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py",
     "harness/dispatch/session_workspace.py", "harness/dispatch/write_guard.py",
     "harness/dispatch/session_confirmation.py", "harness/dispatch/session_protected.py", "harness/dispatch/session_integration.py",
-    "harness/dispatch/private_storage.py",
+    "harness/dispatch/private_storage.py", "harness/dispatch/plan_objects.py", "harness/dispatch/user_decisions.py",
     "harness/qa/__init__.py", "harness/qa/projection.py",
     "harness/qa/session_acceptance.py", "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/records.py",
     "delivery/codex_rollout.py",
-    "prototype/__init__.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
+    "prototype/__init__.py", "prototype/delivery_contract.py", "prototype/feedback.py", "prototype/feedback_cli.py", "prototype/review_assembly.py",
 )
-HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_contract.py", "handoff.py")
+HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_contract.py", "native_processes.py", "host_events.py", "native_tools.py",
+                  "native_questions.py", "pm_inputs.py", "native_generation.py", "document_receipts.py", "role_definitions.py", "handoff.py")
 # 维护入口单独封闭白名单：既不遍历维护目录，也不读取独立产品源码或网页。
 # 新的薄模块必须经显式审查后加入；Skill 不属于九个业务核心或角色预载列表。
 MAINTENANCE_FILES = ("launcher.sh", "launcher.py", "component_store.py", "component.json")

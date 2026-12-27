@@ -1,167 +1,158 @@
-"""私有运行数据目录、协作锁与原子文件发布。"""
+"""私有计划的版本兼容读写与事务锁。"""
 
-from __future__ import annotations
-
-from functools import cache
-import json
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 import os
 from pathlib import Path
-import stat
-import sys
-import tempfile
+import time
 
-from lib.harness.task_graph import records
-from lib.runtime.safe_text import read_file
-from lib.runtime.task_sources import PROJECT_ENV, project_root
-from lib.harness.task_graph.model import TaskGraphError
-
-
-MAX_INDEX_BYTES = 4 * 1024 * 1024  # 与安全读取器一致，写入前避免生成自己不能恢复的索引。
-
-
-def _same_directory(left: Path, right: Path) -> bool:
-    first, second = left.lstat(), right.lstat()
-    if not first.st_ino or not second.st_ino:
-        raise TaskGraphError("filesystem did not provide a reliable directory identity")
-    return (stat.S_ISDIR(first.st_mode) and stat.S_ISDIR(second.st_mode)
-            and not (getattr(first, "st_file_attributes", 0) & 0x400)
-            and not (getattr(second, "st_file_attributes", 0) & 0x400)
-            and (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino))
+from lib.runtime import record_io as records
+from lib.runtime.contracts import TaskGraphError, require
+from lib.harness.dispatch import plan_objects
+from lib.runtime.platform_fs import directory_lock
+from lib.runtime.private_files import (
+    MAX_INDEX_BYTES, _project_directory, physical_name, node_identity,
+    require_private_directory, _require_private_file, read_private_bytes,
+    sync_directory, json_body, save_json, store_bytes,
+)
 
 
-def _absolute(value: object, *, directory: bool = False) -> Path:
-    if not isinstance(value, str) or not value or "\x00" in value:
-        raise TaskGraphError("path must be a canonical absolute path")
-    path = Path(value)
-    if not path.is_absolute() or ".." in path.parts:
-        raise TaskGraphError("path must be a canonical existing absolute path")
-    for component in (path, *path.parents):
-        info = component.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise TaskGraphError("path must not traverse symlinks or reparse points")
-    if not path.samefile(path.resolve(strict=True)):
-        raise TaskGraphError("path physical identity changed during resolution")
-    if directory and not path.is_dir():
-        raise TaskGraphError("root must be an existing directory")
-    return path
+# 仅单体历史计划沿用旧读取上限；新提交和每个不可变原件使用普通记录限额。
+MAX_PLAN_BYTES = 64 * 1024 * 1024
 
 
-def physical_name(path: Path, *, directory: bool = False) -> Path:
-    """核对实际节点，并在 macOS 读取路径原名，供项目及临时原件边界验证。"""
-    path = _absolute(str(path), directory=directory)
-    if sys.platform != "darwin":
-        return path
-    import fcntl
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    if directory:
-        flags |= os.O_DIRECTORY
-    fd = os.open(path, flags)
+def _read_plan(path, *, current_only=False, objects=None, supports_objects=True):
+    raw = plan_objects.read_bytes(path, MAX_PLAN_BYTES)
+    marker = plan_objects.read_bytes(path.with_name(path.name + ".committed"), MAX_INDEX_BYTES)
+    if marker is not None:
+        require(raw is not None, "missing original committed workflow plan")
+        objects = objects or plan_objects.PlanObjects(path)
+        require(marker == objects.owner.encode("ascii"), "workflow plan ownership marker changed")
+    if objects is not None:
+        objects.base_raw = raw
+    if raw is None:
+        require(not os.path.lexists(path.parent / "plan-objects"),
+                "missing original committed workflow plan or unpublished objects; preserve originals for recovery")
+        return None
+    state = records.decode(raw)
+    require(isinstance(state, dict), "workflow plan must be a JSON object")
+    if "format" not in state:
+        require(marker is None, "committed workflow plan cannot fall back to legacy JSON")
+        require(supports_objects or len(raw) <= MAX_INDEX_BYTES,
+                "legacy target may not read this large workflow plan; preserve the original runtime")
+        if objects is not None:
+            objects.base_history = deepcopy(state.get("history", []))
+        return state
+    require(supports_objects, "target runtime cannot read object-backed workflow plans; downgrade refused")
+    require(marker is not None, "missing ownership marker for object-backed workflow plan; preserve originals for recovery")
+    objects = objects or plan_objects.PlanObjects(path)
+    require(set(state) == {"format", "owner", "current", "history", "checksum"}
+            and state["format"] == plan_objects.FORMAT and state["owner"] == objects.owner
+            and state["checksum"] == records.json_digest([objects.owner, state["current"], state["history"]]),
+            "unverified workflow plan commit")
+    current = objects.load(state["current"])
+    require(isinstance(current, dict) and "history" not in current, "invalid current workflow state")
+    if state["history"] is not None:
+        if current_only:
+            objects.verify_reference(state["history"])
+        else:
+            history = objects.load(state["history"])
+            require(isinstance(history, list), "invalid workflow history")
+            current["history"] = history
+            objects.base_history_ref = state["history"]
+    objects.base_history = deepcopy(current.get("history", []))
+    return current
+
+
+def read_plan(path: Path, *, current_only=False, supports_objects=True, objects=None) -> dict | None:
+    """读取旧 JSON 或已发布的完整计划。锁内读写复用本次已核验原件。"""
+    return _read_plan(path, current_only=current_only, supports_objects=supports_objects, objects=objects)
+
+
+def save_plan(path: Path, state: dict, *, objects=None) -> None:
+    """调用者持计划锁。先逐个核对不可变原件，再原子发布小型提交指针。"""
+    require(isinstance(state, dict), "workflow plan must be a JSON object")
+    if objects is None:
+        objects = plan_objects.PlanObjects(path)
+        read_plan(path, objects=objects)
+    history = state.get("history", [])
+    require(isinstance(history, list) and history[:len(objects.base_history)] == objects.base_history,
+            "workflow history is immutable")
+    marker = path.with_name(path.name + ".committed")
+    # A first publication must establish the durable ownership fence before any
+    # objects or commit pointer are written. The pointer is the only commit.
+    # An interrupted first publication with a fence but no pointer is ambiguous
+    # with loss of a previously committed pointer and must fail closed.
+    if objects.base_raw is None and not os.path.lexists(marker):
+        store_bytes(marker, objects.owner.encode("ascii"))
+    current = objects.encode({key: value for key, value in state.items() if key != "history"})
+    history = state.get("history")
+    require("history" not in state or isinstance(history, list), "invalid workflow history")
+    history_ref = objects.encode_history(history) if history is not None else None
+    pointer = dict(format=plan_objects.FORMAT, owner=objects.owner, current=current, history=history_ref,
+                   checksum=records.json_digest([objects.owner, current, history_ref]))
+    raw = plan_objects.body(pointer)
+    require(len(raw) <= MAX_INDEX_BYTES, "workflow plan commit exceeds safe size limit")
+    # 无变化不替换已验证的提交。中途失败仅可能留下未引用原件，旧提交仍有效。
+    objects.verify_unchanged()
+    previous = plan_objects.read_bytes(path, MAX_PLAN_BYTES)
+    require(previous == objects.base_raw, "workflow plan changed before publication")
+    new_fence = not os.path.lexists(marker)
     try:
-        name = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
-        canonical = _absolute(os.fsdecode(name), directory=directory)
-        if not os.path.samestat(os.fstat(fd), canonical.lstat()):
-            raise TaskGraphError("path changed during canonical name lookup")
-        return canonical
-    finally:
-        os.close(fd)
+        if new_fence:
+            store_bytes(marker, objects.owner.encode("ascii"))
+        require(plan_objects.read_bytes(marker, MAX_INDEX_BYTES) == objects.owner.encode("ascii"),
+                "workflow plan ownership marker changed before publication")
+        if previous != raw:
+            store_bytes(path, raw)
+    except OSError:
+        # During legacy migration, the unmodified legacy pointer remains
+        # authoritative after a detected publication failure. A process crash
+        # leaves the fence and requires explicit recovery of the preserved bytes.
+        if (new_fence and previous is not None and "format" not in records.decode(previous)
+                and plan_objects.read_bytes(path, MAX_PLAN_BYTES) == previous
+                and plan_objects.read_bytes(marker, MAX_INDEX_BYTES) == objects.owner.encode("ascii")):
+            marker.unlink()
+            sync_directory(path.parent)
+        raise
+    if previous != raw:
+        objects.base_raw = raw
+        objects.base_history = deepcopy(state.get("history", []))
+        objects.base_history_ref = history_ref
 
 
-def _project_directory(value: object) -> Path:
-    """复用原项目根守卫，并补实际环境根身份检查，防止词法折叠跳过跨根拒绝。"""
-    root = _absolute(value, directory=True)
-    project_root(root)
-    supplied = os.environ.get(PROJECT_ENV)
-    if supplied is not None and not _same_directory(root, _absolute(supplied, directory=True)):
-        raise TaskGraphError("explicit project root differs from the bridge physical project")
-    return physical_name(root, directory=True) if sys.platform == "darwin" else root
-
-
-@cache
-def _fgetattrlist():
-    # 只缓存系统函数。设备号可以复用，不能作为卷标识的缓存键。
-    import ctypes
-
-    read = ctypes.CDLL(None, use_errno=True).fgetattrlist
-    read.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong)
-    read.restype = ctypes.c_int
-    return read
-
-
-def _volume_uuid(fd: int) -> int:
-    """Darwin ATTR_VOL_UUID。仅用已打开的同一节点，不解析挂载点或调用外部命令。"""
-    import ctypes
-    import struct
-
-    # <sys/attr.h>: attrlist, ATTR_BIT_MAP_COUNT=5, ATTR_VOL_INFO | ATTR_VOL_UUID.
-    attrs = struct.pack("=HHIIIII", 5, 0, 0, 0x80040000, 0, 0, 0)
-    buf = ctypes.create_string_buffer(20)  # uint32_t length + uuid_t
-    if _fgetattrlist()(fd, attrs, buf, len(buf), 0):
-        raise TaskGraphError(f"private storage volume UUID unavailable (errno {ctypes.get_errno()})")
-    size, uuid = struct.unpack("=I16s", buf.raw)
-    if size != len(buf) or not any(uuid):
-        raise TaskGraphError("private storage requires a nonempty physical volume UUID")
-    # 高位区分卷 UUID 与普通设备编号，保持节点二元组可比较且可用于目录键。
-    return (1 << 128) | int.from_bytes(uuid, "big")
-
-
-def node_identity(path: Path | int) -> list[int]:
-    """持久凭据按物理卷和 inode 绑定。一次打开内的竞争检测仍用原始 stat。"""
-    if isinstance(path, int):
-        info = os.fstat(path)
-    elif sys.platform == "darwin":
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            return node_identity(fd)
-        finally:
-            os.close(fd)
-    else:
-        info = path.lstat()
-    if not info.st_ino:
-        raise TaskGraphError(f"directory identity is unavailable: {path}")
-    volume = _volume_uuid(path) if sys.platform == "darwin" else info.st_dev
-    return [volume, info.st_ino]
-
-
-def require_private_directory(fd: int) -> None:
-    info = os.fstat(fd)
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise TaskGraphError("private storage requires a private directory owned by the current user")
-
-
-def read_private_bytes(path: Path) -> bytes | None:
-    body = read_file(path)
-    if body is not None:
-        info = path.lstat()
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise TaskGraphError(f"private storage file must be private: {path}")
-    return body
-
-
-def sync_directory(path: Path) -> None:
-    with records._scratch_directory(path) as descriptor:
-        os.fsync(descriptor)
-
-
-def json_body(data: dict) -> bytes:
-    """持池目录协作锁原子替换完整定位表。异常只移除本次创建的私有临时文件。"""
-    body = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    if len(body) > MAX_INDEX_BYTES:
-        raise TaskGraphError("private record exceeds its safe read limit")
-    return body
-
-
-def save_json(file: Path, data: dict) -> None:
-    store_bytes(file, json_body(data))
-
-
-def store_bytes(file: Path, body: bytes) -> None:
-    fd, name = tempfile.mkstemp(dir=file.parent, prefix=".private-write-")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(body)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, file)
-        sync_directory(file.parent)
-    finally:
-        Path(name).unlink(missing_ok=True)
+@contextmanager
+def locked_plan(root, pm, folder, empty, *, write, require_existing, package):
+    identity = [str(root), node_identity(root), pm]
+    empty = dict(identity=identity, **empty)
+    require(not folder.is_relative_to(root) and not root.is_relative_to(folder.parent),
+            "session state must be outside project")
+    if require_existing:
+        require(os.path.lexists(folder), "missing original session directory")
+    elif not write and not os.path.lexists(folder):
+        yield empty, None
+        return
+    for path in (folder.parent.parent, folder.parent, folder):
+        if write and not os.path.lexists(path):
+            path.mkdir(mode=0o700, exist_ok=True)
+        require(path.resolve(strict=True) == path and path.is_dir() and path.stat().st_uid == os.getuid()
+                and not path.stat().st_mode & (0o022 if path == folder.parent.parent else 0o077),
+                "unsafe session directory")
+    # Let PMs write independently, but serialize publication with a runtime switch.
+    base = folder.parent.parent
+    publication = directory_lock(base, shared=True) if write else nullcontext()
+    with publication, directory_lock(folder, shared=not write, deadline=time.monotonic()+5):
+        if write and os.path.lexists(base / "runtime"):
+            from plugins import runtime_store
+            host = pm.partition(":")[0]
+            current = runtime_store._state(base / "runtime", host)
+            require(not current or package == base / "runtime" / current["active"] / host,
+                    "runtime changed before plan publication; retry from the installed entry")
+        file = folder / "plan.json"
+        objects = plan_objects.PlanObjects(file)
+        state = read_plan(file, objects=objects)
+        require(not require_existing or state is not None, "missing original session plan")
+        if state is None:
+            state = empty
+        require(state["identity"] == identity, "workspace or session changed")
+        yield state, (lambda: save_plan(file, state, objects=objects)) if write else None

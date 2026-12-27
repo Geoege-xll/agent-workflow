@@ -53,7 +53,7 @@ class AutoEvidenceTest(unittest.TestCase):
         self.assertNotEqual(runs[0]["path"], new[0]["path"])
 
     def test_saved_result_requires_one_literal_call_and_unmodified_display(self):
-        from lib.harness.dispatch.session_native import codex_shell_arguments
+        from lib.hosts.native_processes import codex_shell_arguments
         start = 'const r=await tools.exec_command({cmd:"check"});'
         call = dict(type="custom_tool_call", name="exec")
         for tail in ("text(r)", "store('check',r);text(r);"):
@@ -135,8 +135,11 @@ class AutoEvidenceTest(unittest.TestCase):
         binding = dict(self.binding, kind='writer', profile=dict(mode='injected', role='xy-backend',
                        selector='xy-backend', host='codex'))
         turns = ['READY xy-current', 'DELIVERED xy-current']
-        # The final turn is single-use. Publication can verify bytes without a second replay.
-        with patch.object(session_native, '_codex', return_value=(turns, iter(pair()), pair())), \
+        work = [dict(type='event_msg', payload=dict(type='task_started', turn_id='work')),
+                *pair(), dict(type='event_msg', payload=dict(type='task_complete', turn_id='work',
+                                                           last_agent_message=turns[-1]))]
+        # The actual host returns a complete final turn. Publication can verify bytes without a second replay.
+        with patch.object(session_native, '_codex', return_value=(turns, iter(work), work)), \
              patch.object(session_native, '_runtime', side_effect=TaskGraphError('runtime rejected') if runtime_error else None,
                           return_value=dict(skills_read=[], skill_commands_verified=[])):
             return session_native.observe(self.root, 'codex:owner', binding, 'DELIVERED', data,

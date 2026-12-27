@@ -20,7 +20,7 @@
   function create({ boot, model, announce, onNavigate = () => {}, reviewing = false }) {
     const $ = (id) => document.getElementById(id), preview = $("prototype-preview"), viewport = $("canvas-viewport");
     const entries = new Map(boot.pages.map((entry) => [entry.path, entry]));
-    const states = new Map();
+    const states = new Map(), manualCameraPages = new Set();
     let frameURL = null, navigationId = 0;
     let current = null, token = "", ready = false, catalogReady = false, views = null, marks = [], closed = false, compactCamera = null;
     let waiters = [], pinnedOrigin = null, activationEpoch = 0;
@@ -62,13 +62,22 @@
         if (frameURL.hash !== url.hash) { frameURL = url; preview.src = url.href; }
         return waitReady();
       }
+      // 草稿中的绝对坐标属于过去的浏览器窗口，无法区分自动适应或手动变换。
+      // 每个页面在本次打开时先按当前可用区适应；仅恢复本次打开中明确手动调整过的页面。
+      if (current) {
+        if (!camera.followsFit && !compactCamera && readCamera()) manualCameraPages.add(current.path);
+        else manualCameraPages.delete(current.path);
+      }
       if (frameURL) navigationId++;
       frameURL = url;
       rejectPending("页面已切换，输入保留，请重试。"); current = entry; compactCamera = null; camera.restore(); presentation.select(entry); ready = false; catalogReady = false; pinnedOrigin = null; marks = []; render();
       token = bridge;
       model.setPage(path); $("current-page-title").textContent = entry.label; document.title = `${entry.label} · ${reviewing ? "原型评审" : "原型交付"}`;
       preview.title = entry.label; preview.hidden = false; preview.setAttribute("aria-busy", "true"); $("prototype-empty").hidden = true;
-      preview.src = url.href; onNavigate(entry); return waitReady();
+      preview.src = url.href; onNavigate(entry);
+      if (manualCameraPages.has(path) && readCamera()) camera.applyCam();
+      else camera.fit();
+      return waitReady();
     }
     function loaded() {
       if (!current || closed) return;
@@ -122,7 +131,7 @@
         if (presentation.resize(data, true)) camera.refresh();
         return;
       }
-      if (data.type === "prototype-review:ready") { ready = true; presentation.matchColorScheme(data.colorScheme); preview.setAttribute("aria-busy", "false"); if (!readCamera()) camera.fit(); else camera.applyCam(); present(); settle(); return; }
+      if (data.type === "prototype-review:ready") { ready = true; presentation.matchColorScheme(data.colorScheme); preview.setAttribute("aria-busy", "false"); camera.refresh(); present(); settle(); return; }
       if (data.type === "prototype-review:catalog") { if (model.setCatalog(current.path, data.nodes)) { catalogReady = true; views?.catalog?.(); settle(); if (typeof data.error === "string" && data.error) announce(data.error.slice(0, 4000)); } return; }
       if (data.type === "prototype-review:contract") { // 只有已经绑定页面才会上报片段。需求入口由父壳从受信启动 URL 的只读能力派生。
         const url = new URL(current.url, location.href);

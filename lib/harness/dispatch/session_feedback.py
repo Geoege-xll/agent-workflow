@@ -6,6 +6,7 @@ import stat
 import time
 
 from lib.harness.dispatch import session_roles
+from lib.skills import role_selection
 
 
 def contract():
@@ -93,9 +94,9 @@ def _skill_summary(profile, observed):
 def report_missing(root, pm, task, kind, mode, missing=None):
     """A failed resolution has no runtime observation or trustworthy source attribution."""
     try:
-        from lib.harness.dispatch import session_skills
+        from lib.skills import bound_skills as session_skills
         host = pm.partition(":")[0]
-        role = session_roles._role(root, task, kind)
+        role = role_selection._role(root, task, kind)
         selector = role if host == "codex" else "xy-workflow:" + role
         groups = session_skills.groups(task, role, kind)
         skills = [name for names in groups.values() for name in names]

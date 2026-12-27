@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.contracts import TaskGraphError
 
 
 # 使用独立容器完成命名升级：旧版原始 ID 也可能恰好长得像哈希名，不能靠正则区分归属。

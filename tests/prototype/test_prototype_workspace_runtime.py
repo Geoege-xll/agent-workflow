@@ -454,7 +454,8 @@ function assertCentered() {
   assert.ok(Math.abs(value.y + 844*value.k/2 - usable.height/2)<1e-9);
   assert.ok(value.y >= 0 && value.y + 844*value.k < usable.height, '完整画板在底部工具条之前');
 }
-modern.fit();assertCentered();
+viewport.scrollLeft=70;viewport.scrollTop=100;
+modern.fit();assertCentered();assert.equal(viewport.scrollLeft,0);assert.equal(viewport.scrollTop,0);
 usable={...usable,height:360};modern.refresh();assertCentered();
 modern.zoom(1.25);const manual=value;usable={width:290,height:48,paddingX:24,paddingY:12};modern.refresh();assert.equal(value,manual);
 modern.fit();assertCentered();assert.ok(value.k>0 && value.k<.08,'极短视口仍能适应完整手机');
@@ -496,6 +497,8 @@ assert.deepEqual(observed,[viewport,toolbar]);assert.equal(presentation.read().h
 assert.equal(presentation.resize({width:852,height:12000},true),false,'长内容不能扩大responsive iframe');assert.equal(preview.style.height,'592px');
 toolbarTop=630;observer();assert.equal(reportedHeight,'532px','只有工具组换行时也先更新子视口，再重算相机');
 rect={top:50,width:800,height:600};toolbarTop=570;observer();assert.equal(preview.style.height,'472px','窗口变化更新可用设计视口');
+toolbarTop=550;assert.equal(presentation.read().height,452,'显式适应先读取当前布局，无需等待观察器回调');
+toolbarTop=570;observer();assert.equal(preview.style.height,'472px');
 presentation.select({display:'fixed',viewport:{width:390,height:844}});assert.equal(preview.style.height,'844px');
 assert.equal(presentation.resize({width:390,height:12000},true),false,'子稿不能覆盖固定声明');assert.equal(preview.style.height,'844px');
 presentation.select({display:'fixed',viewport:null});assert.equal(presentation.resize({width:390,height:844},true),true);
@@ -742,7 +745,7 @@ const preview=get('prototype-preview');preview.contentWindow={postMessage:data=>
 const model={state:{cameras:{}},subscribe(){},setPage(path){this.state.page=path;},clearCatalog(){},setCatalog(){return true;}};
 const window={addEventListener(type,fn){this[type]=fn;},
   PrototypeCanvasPresentation:{create:()=>({select(){},matchColorScheme(){}})},
-  PrototypeReviewCamera:{create:()=>({restore(){},fit(){}})}};
+  PrototypeReviewCamera:{create:()=>({restore(){},fit(){},refresh(){}})}};
 vm.runInNewContext(src,{window,location:{origin},URL,URLSearchParams,document:{getElementById:get,createElement:node},setTimeout:()=>1,clearTimeout(){}});
 const pages=['settings','orders','other'].map((stem,i)=>{const name=stem+'.html',path=(i===2?'elsewhere/':'docs/')+name;
   return {name,path,label:stem,url:'/content/cap/'+path+'#bridge='+String(i+1).repeat(48)};});
@@ -767,6 +770,62 @@ intent('settings.html');connect();assert.equal(model.state.page,pages[0].path);
                                 text=True, capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_live_host_fits_first_entry_and_retains_current_manual_camera(self) -> None:
+        """执行真实共享相机和承载器，恢复旧坐标时仍按当前页面边界首次适应。"""
+        scenario = r"""
+const paths=boot.pages.map(page=>page.path);
+model.setCamera(paths[0],{k:.5,x:800,y:900});
+model.setCamera(paths[1],{k:1,x:-500,y:600});
+model.openEditor({scope:'global'});message('已有反馈');model.completeEditor();
+const initialPayload=JSON.stringify(model.exportPayload());
+const nodes=new Map(),messages=[];
+let viewportRect={top:60,width:900,height:800},toolbarTop=800,observer;
+function node(){return {style:{},children:[],classList:{add(){},remove(){}},append(child){this.children.push(child);},
+  replaceChildren(){this.children=[];},setAttribute(){},addEventListener(type,fn){this[type]=fn;}};}
+const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+const viewport=get('canvas-viewport'),world=get('canvas-world'),preview=get('prototype-preview');
+viewport.getBoundingClientRect=()=>viewportRect;
+get('canvas-floating-controls').getBoundingClientRect=()=>({top:toolbarTop});
+preview.contentWindow={postMessage:data=>messages.push(data)};
+window.addEventListener=(type,fn)=>{window[type]=fn;};window.removeEventListener=()=>{};
+const document={getElementById:get,createElement:node};
+const context={window,document,URL,URLSearchParams,location:{origin:'http://127.0.0.1:12345'},setTimeout:()=>1,clearTimeout(){},
+  ResizeObserver:class{constructor(fn){observer=fn;}observe(){}disconnect(){}}};
+for(const script of [input.presentation,input.camera,input.host]) vm.runInNewContext(script,context);
+const pages=boot.pages.map((page,i)=>({...page,url:'/content/cap/'+page.path+'#bridge='+String(i+1).repeat(64)}));
+const host=window.PrototypeCanvasHost.create({boot:{pages},model,reviewing:true,announce(){}});
+function connect(fixed){
+  preview.load();const bridge=messages.at(-1);
+  const emit=(type,body={})=>window.message({source:preview.contentWindow,origin:'null',data:{...bridge,type:'prototype-review:'+type,...body}});
+  if(fixed) emit('size',{display:'fixed',width:390,height:844});
+  emit('ready');emit('catalog',{nodes:[]});
+}
+function centered(){
+  const cam=host.camera.read(),width=parseFloat(world.style.width),height=parseFloat(world.style.height),available=toolbarTop-viewportRect.top;
+  assert.ok(Math.abs(cam.x+cam.k*width/2-viewportRect.width/2)<1e-9,'水平中心');
+  assert.ok(Math.abs(cam.y+cam.k*height/2-available/2)<1e-9,'工具条之前的垂直中心');
+  assert.ok(cam.y>=0 && cam.y+cam.k*height<=available,'画板底部可见');
+}
+host.navigate(paths[0]);centered();
+toolbarTop=740;connect(true);centered();assert.equal(world.style.height,'844px');
+host.camera.zoom(1.25);host.camera.move(35,-20);const manual=JSON.stringify(host.camera.read());
+toolbarTop=680;observer();assert.equal(JSON.stringify(host.camera.read()),manual,'工具换行保留手动变换');
+host.navigate(paths[1]);connect(false);centered();
+host.navigate(paths[0]);connect(true);assert.equal(JSON.stringify(host.camera.read()),manual,'本次打开的手动相机切页后恢复');
+host.camera.fit();centered();
+host.navigate(paths[1]);connect(false);centered();
+viewportRect={top:75,width:390,height:650};toolbarTop=595;
+host.navigate(paths[0]);connect(true);centered();
+assert.equal(JSON.stringify(model.exportPayload()),initialPayload,'相机不改变反馈载荷');
+"""
+        result = subprocess.run(["node", "-e", STATE_SETUP + scenario], input=json.dumps({
+            "source": (TEMPLATES / "review-state.js").read_text(),
+            "presentation": (TEMPLATES / "canvas-presentation.js").read_text(),
+            "camera": (TEMPLATES / "review-camera.js").read_text(),
+            "host": (TEMPLATES / "canvas-host.js").read_text()}),
+            text=True, capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_review_labels_keep_independent_numbers_and_payload(self) -> None:
         """执行真实清单渲染：R/A 文案不同，底层序号、ID 与反馈载荷保持原样。"""
         scenario = r"""
@@ -789,7 +848,7 @@ model.setCamera(boot.pages[0].path,{x:0,y:0,k:1});
 let receive;window.addEventListener=(type,handler)=>{if(type==='message')receive=handler;};
 window.PrototypeCanvasPresentation={create:()=>({select(){},read:()=>({width:800,height:600}),matchColorScheme(){},close(){}})};
 let cameraIO;
-window.PrototypeReviewCamera={create:options=>{cameraIO=options;return {applyCam(){},fit(){},restore(){},close(){}};}};
+window.PrototypeReviewCamera={create:options=>{cameraIO=options;return {applyCam(){},fit(){},restore(){},refresh(){},close(){}};}};
 get('prototype-preview').contentWindow={postMessage(){}};
 Object.assign(context,{URL,location:{origin:'http://127.0.0.1:12345'},setTimeout:()=>1,clearTimeout(){}});
 vm.runInNewContext(input.host,context);

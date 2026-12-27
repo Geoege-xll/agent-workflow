@@ -1,6 +1,6 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.4.5`。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本页对应 `xy-workflow 0.4.51`。该源码尚在开发，以下正式分支和下载链接对应已发布的 0.4.5。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
@@ -160,6 +160,13 @@ Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。Harne
 用同一工程的 `read session-view` 核对本会话。宿主各自保管会话状态和模型偏好，跨宿主只协调冲突的非文件资源。迁移前确认旧执行已停写或已隔离，保留归属未知的文件。不得把一个宿主的数据根重定向到另一端。详见[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)。
 
 ## 用户级运行时
+
+0.4.51 私有计划保存采用 `plan.json` 提交指针和同一物理计划目录内的 `plan-objects/`
+不可变原件。当前状态与追加历史各有独立引用，交付及审核的大块相同内容按摘要复用。
+每件原件及提交均受 4 MiB 上限约束。已有单体 JSON 保持 64 MiB 的只读兼容，首次正常保存
+才发布新指针。旧格式或原件不可信时保留现有目录及指针进行恢复。已经迁移的计划禁止切换
+至不支持该格式的运行时，即使当前没有在途任务。旧目标对超过 4 MiB 的单体计划也采取
+保守拒绝；不得用删除计划、覆盖指针或恢复旧单体正文绕过预检。回退前保留整个原计划目录。新绑定记录真实的运行时来源摘要，升级预检核对原件且仅按当前状态判断在途占用。历史引用继续保留原实体；缺少完整来源索引的旧计划保守保留已登记旧版本。
 
 在目标宿主的插件环境内执行维护。使用本端实际数据根和已核验的物理插件根 `P`，不要猜测目录、创建共享指针或自行授予权限。缺少宿主数据目录时，请先检查当前插件来源和 SessionStart。
 

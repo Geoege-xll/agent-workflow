@@ -45,7 +45,7 @@ class ConfirmationTest(unittest.TestCase):
         for host in ("codex", "claude"):
             self.session(host)
             self.turn("请制作星河看板，仅制作原型")
-            with patch("lib.harness.dispatch.session_claude_guard.prototype_prefix", return_value=["/trusted"]):
+            with patch("lib.hosts.dispatch_contract.claude_prototype_prefix", return_value=["/trusted"]):
                 scope = flow.change(self.root, self.pm, "propose", {"task": task})["scope"]
             self.assertEqual(".awf/project.yaml", scope["adapter"])
             self.assertEqual("xy-uiux", scope["role"])
@@ -76,7 +76,7 @@ class ConfirmationTest(unittest.TestCase):
         base = "docs/standards/prototype/"
         task = dict(role="xy-uiux", ui="prototype_first", paths=[base + n for n in
                     ("one.html", "two.html", "prototype.css")])
-        with patch.object(session_claude_guard, "prototype_prefix", side_effect=lambda root: ["/trusted", "."]):
+        with patch("lib.hosts.dispatch_contract.claude_prototype_prefix", side_effect=lambda root: ["/trusted", "."]):
             for host in ("codex", "claude"):
                 for shared in (True, False):
                     expected = delivery.prototype_command(self.root, task, host, shared=shared)

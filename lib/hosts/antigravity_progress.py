@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from lib.hosts import antigravity_dispatch as native
 from lib.hosts.dispatch_contract import AGY_CONVERSATION_UUID
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.contracts import TaskGraphError
 from lib.runtime.safe_text import open_file, read_file
 
 

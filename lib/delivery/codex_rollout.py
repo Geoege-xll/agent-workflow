@@ -4,8 +4,8 @@ import hashlib
 import re
 from typing import NamedTuple
 
-from lib.harness.task_graph import records
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime import record_io as records
+from lib.runtime.contracts import TaskGraphError
 
 
 MAX_RECORD = 64 * 1024 * 1024

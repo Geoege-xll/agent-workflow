@@ -166,7 +166,7 @@ class SessionFlowTest(unittest.TestCase):
 
     def test_shared_parallel_dispatch_rejects_invalid_batch_before_parent_turn(self):
         self.shared_parallel_writers()
-        with patch.object(flow.session_native, "shared_turn") as turn:
+        with patch.object(flow.host_dispatch, "shared_turn") as turn:
             for args in (["dispatch", "A", "A"], ["dispatch", "A", "missing"], ["probe", "A", "B"]):
                 with self.subTest(args=args), self.assertRaises(TaskGraphError):
                     flow.parallel_turn(self.root, self.pm, args)
@@ -180,7 +180,7 @@ class SessionFlowTest(unittest.TestCase):
 
     def test_shared_parallel_dispatch_rejects_used_generation_and_sent_followup(self):
         self.shared_parallel_writers()
-        with patch.object(flow.session_native, "shared_turn") as turn:
+        with patch.object(flow.host_dispatch, "shared_turn") as turn:
             self.observe.side_effect = TaskGraphError("already used native instance")
             with self.assertRaisesRegex(TaskGraphError, "already used"):
                 flow.parallel_turn(self.root, self.pm, ["dispatch", "A", "B"])
@@ -200,7 +200,7 @@ class SessionFlowTest(unittest.TestCase):
 
     def test_shared_parallel_dispatch_rechecks_live_guard_and_project_baseline(self):
         self.shared_parallel_writers()
-        with patch.object(flow.session_native, "shared_turn") as turn:
+        with patch.object(flow.host_dispatch, "shared_turn") as turn:
             path = self.root / "src/B"
             path.write_text("concurrent edit")
             with self.assertRaises(TaskGraphError):
@@ -219,7 +219,7 @@ class SessionFlowTest(unittest.TestCase):
         self.shared_parallel_writers()
         with flow._plan(self.root, self.pm, write=False) as (original, _):
             original = deepcopy(original)
-        with patch.object(flow.session_native, "shared_turn") as turn:
+        with patch.object(flow.host_dispatch, "shared_turn") as turn:
             for key in ("agent", "thread"):
                 state = deepcopy(original)
                 state["tasks"]["B"]["binding"][key] = state["tasks"]["A"]["binding"][key]
@@ -808,3 +808,119 @@ class SessionFlowTest(unittest.TestCase):
         # A read-only input strictly inside a writable parent directory remains permitted.
         proposal = self.propose("A", paths=["src"], inputs=["src/existing.py"])
         self.assertEqual("direct", proposal["authorization"])
+
+
+class LargeSessionPlanTest(unittest.TestCase):
+    """容量回归走真实交付与独立审核入口，原生事件仍由现有临时工程夹具提供。"""
+
+    def test_delivery_crosses_legacy_limit_and_remains_reviewable(self):
+        from copy import deepcopy
+        from lib.harness.dispatch import private_storage, session_auto_evidence
+        from lib.harness.task_graph import records
+        from plugins import runtime_store
+        from tests.harness.dispatch.test_shared_workspace import SharedWorkspaceTest
+
+        harness = SharedWorkspaceTest()
+        self.addCleanup(harness.doCleanups)
+        harness.setUp()
+        root, pm = harness.root, harness.fixture.pm
+        bulk = root / "bulk"
+        bulk.mkdir()
+        harness.contract_writer(paths=["board", "bulk"])
+        harness.delivered()
+        launch = harness.reserve(contract=True)
+        harness.spawn(launch, launch["task_name"])
+        harness.bind()
+        self.assertEqual("accepted", harness.cli("review", verdict="PASS", runs=harness.runs(reviewer=True))["status"])
+        harness.cli("close", controlled_document_projection=NO_DOCS)
+        harness.board.write_text("second revision")
+        harness.cli("retry")
+        launch = harness.reserve(contract=True)
+        harness.spawn(launch, launch["task_name"])
+        harness.bind()
+        path = flow.location(root, pm) / "plan.json"
+        legacy_limit = private_storage.MAX_INDEX_BYTES
+
+        # 用真实归档任务扩展历史夹具至旧上限附近，保留当前 Writer 的全部原生绑定。
+        with flow._plan(root, pm, write=True) as (state, save):
+            archive = deepcopy(state["history"][0])
+            encode = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
+            count = (legacy_limit - len(encode(state)) - 8192) // (len(encode(archive)) + 2)
+            state["history"].extend(deepcopy(archive) for _ in range(count))
+            self.assertLess(len(encode(state)), legacy_limit)
+            self.assertGreater(len(encode(state)), legacy_limit - 100_000)
+            history = deepcopy(state["history"])
+            legacy = encode(state)
+        # 仅隔离夹具模拟尚未迁移的旧在途计划。读操作不改变原件或绑定。
+        path.with_name(path.name + ".committed").unlink()
+        private_storage.store_bytes(path, legacy)
+        self.assertLess(path.stat().st_size, legacy_limit)
+        with flow._plan(root, pm, write=False, require_existing=True) as (loaded, _):
+            self.assertEqual(history, loaded["history"])
+        self.assertEqual(legacy, path.read_bytes())
+        harness.board.write_text("finished revision")
+        for index in range(420):
+            (bulk / (f"{index:04d}-" + "source-" * 27)).write_text("source")
+        harness.runs()
+        before = path.read_bytes()
+        original_guard = harness.guard()
+        # 在完成全部依赖后注入提交指针发布失败。同一个原生回执可安全重试。
+        store = private_storage.store_bytes
+        def interrupt(target, data):
+            if target == path:
+                raise OSError("injected commit interruption")
+            store(target, data)
+        with patch.object(private_storage, "store_bytes", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "injected commit interruption"):
+                harness.cli("deliver", auto_evidence=True)
+        self.assertEqual(before, path.read_bytes())
+        self.assertEqual(original_guard, harness.guard())
+        self.assertEqual("awaiting_qa", harness.cli("deliver", auto_evidence=True)["status"])
+        self.assertLess(path.stat().st_size, 4096)
+        self.assertFalse(harness.guard())
+        self.assertTrue(flow.claimed_native_agent(root, pm, harness.agent))
+        self.assertEqual([], harness.recover()["retained"])
+        self.assertEqual("awaiting_qa", harness.cli("view")["tasks"][0]["status"])
+        with self.assertRaisesRegex(RuntimeError, "存在在途派发"):
+            runtime_store._check_workflows(path.parent.parent.parent)
+        with flow._plan(root, pm, write=False, require_existing=True) as (state, _):
+            self.assertEqual(history, state["history"])
+            self.assertEqual(421, len(state["tasks"]["A"]["delivery"]["changed"]))
+            delivered = state["tasks"]["A"]["delivery"]
+
+        launch = harness.reserve(contract=True)
+        harness.spawn(launch, launch["task_name"])
+        bound = harness.bind(compact=True)
+        review_run, = bound["instructions"]["review_runs"]
+        self.assertEqual(delivered["runs"][0]["path"], review_run["path"])
+        oversized_body = b"x" * (legacy_limit + 1)
+        oversized_evidence = Path(review_run["path"]).with_name("1-" + records.digest(oversized_body) + ".jsonl")
+        private_storage.store_bytes(oversized_evidence, oversized_body)
+        with self.assertRaisesRegex(ValueError, "exceeds safe read size"):
+            session_auto_evidence.read(root, oversized_evidence)
+        oversized_evidence.unlink()
+        harness.runs(reviewer=True)
+        self.assertEqual("accepted", harness.cli("review", verdict="PASS", auto_evidence=True)["status"])
+        harness.cli("close", controlled_document_projection=NO_DOCS)
+        runtime_store._check_workflows(path.parent.parent.parent)
+        self.assertFalse(harness.guard())
+        harness.board.write_text("later drift")
+        harness.cli("retry")
+        with flow._plan(root, pm, write=False, require_existing=True) as (state, _):
+            self.assertEqual("queued", state["tasks"]["A"]["status"])
+            self.assertEqual(history, state["history"][:-1])
+            self.assertEqual(delivered, state["history"][-1]["delivery"])
+        # 另一 PM 只能凭已归档的原 Writer 停止证据恢复冲突资源，不能改原计划。
+        launch = harness.reserve(contract=True)
+        harness.spawn(launch, launch["task_name"])
+        harness.bind()
+        owner, = harness.guard()
+        blocked_pm = harness.blocked_pm()
+        original = path.read_bytes()
+        self.assertLess(len(original), 4096)
+        self.assertIn("live rollout", harness.recover(blocked_pm)["retained"][0]["reason"])
+        harness.fixture.parent.unlink()
+        harness.turn("STOPPED " + harness.marker)
+        self.assertEqual([owner["owner"]], harness.recover(blocked_pm)["recovered"])
+        self.assertEqual(original, path.read_bytes())
+        self.assertFalse(harness.guard())

@@ -5,6 +5,7 @@ import os
 import shlex
 from native_config import preference_contract as preferences
 from contextlib import redirect_stdout
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 from lib.harness.dispatch import harness_cli, host_events, session_flow, session_native, write_guard
 from lib.harness.task_graph import records
+from lib.hosts import dispatch_contract, native_processes
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch.session_fixtures import user_turn
 from tests.harness.dispatch.test_session_flow import NO_DOCS
@@ -30,7 +32,7 @@ def restore_legacy_binding(root, pm, name):
 
 class NativeSessionTest(unittest.TestCase):
     def test_codex_projection_keeps_only_verification_events_and_original_receipts(self):
-        project = session_native._codex_child
+        project = session_native.native_generation._codex_child
         meta = dict(type="session_meta", payload=dict(id="child", cwd="/tmp",
                     source={"subagent": {}}, base_instructions="irrelevant"))
         self.assertNotIn("base_instructions", project(0, meta)["payload"])
@@ -40,7 +42,7 @@ class NativeSessionTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "ambiguous child origin"):
             project(1, meta)
         with self.assertRaisesRegex(TaskGraphError, "too many"):
-            project(session_native.MAX_EVENTS, noise)
+            project(session_native.native_generation.MAX_EVENTS, noise)
         self.assertIsNone(project(1, noise))
         self.assertIsNone(project(2, dict(type="event_msg", payload=dict(type="token_count"))))
         policy = dict(type="read-only")
@@ -53,7 +55,7 @@ class NativeSessionTest(unittest.TestCase):
             self.assertIs(tool, project(4, tool))
 
     def test_claude_projection_preserves_response_boundaries_and_unmodified_commands(self):
-        project = session_native._claude_child
+        project = session_native.native_generation._claude_child
         row = dict(type="assistant", message=dict(role="assistant", id="msg", stop_reason="end_turn",
                    content=[dict(type="thinking", thinking="irrelevant"), dict(type="redacted_thinking", data="private")]))
         self.assertEqual(dict(row, message=dict(row["message"], content=[
@@ -64,11 +66,11 @@ class NativeSessionTest(unittest.TestCase):
     def test_single_quoted_native_read_is_still_one_literal_file(self):
         path = "/tmp/role.activation.txt"
         for literal in (path, "'" + path + "'", '"' + path + '"'):
-            self.assertEqual(session_native._cat_path("cat -- " + literal), path)
-            self.assertEqual(session_native._cat_path("/bin/cat -- " + literal), path)
+            self.assertEqual(native_processes._cat_path("cat -- " + literal), path)
+            self.assertEqual(native_processes._cat_path("/bin/cat -- " + literal), path)
         for cmd in ("cat -- '$HOME'/role", "cat -- '/tmp/a' '/tmp/b'",
                     "cat -- '/tmp/a' && echo pass", 'cat -- "$HOME"', "cat -- 'unfinished"):
-            self.assertIsNone(session_native._cat_path(cmd))
+            self.assertIsNone(native_processes._cat_path(cmd))
 
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -278,7 +280,7 @@ class NativeSessionTest(unittest.TestCase):
     def test_parallel_turn_duplicate_and_failed_preflight_emit_no_parent_turn(self):
         self.configured()
         self.launch("writer", native_fields=["agent_type", "fork_turns", "model", "reasoning_effort"])
-        with patch.object(session_flow.session_native, "codex_turn") as turn:
+        with patch.object(session_flow.host_dispatch, "codex_turn") as turn:
             for args in (["probe", "A", "A"], ["probe", "A", "missing"]):
                 with self.subTest(args=args), self.assertRaises(TaskGraphError):
                     session_flow.parallel_turn(self.root, self.pm, args)
@@ -365,6 +367,113 @@ class NativeSessionTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             session_native._codex(*args, stopping=True)
 
+    def test_control_receipts_ignore_ordinary_ready_explanation_but_require_real_stop(self):
+        self.cli("propose", task=self.spec)
+        self.cli("authorize")
+        self.launch("worker")
+        binding = self.cli("view")["tasks"][0]["binding"]
+        baseline = self.child.read_bytes()
+        explanation = "READY 标记和文件名匹配。交接路径中的会话键缺少可核验的宿主绑定，我没有读取该文件。"
+        wrong = "xy-" + "0" * 32
+
+        def turn(message, *tool_events):
+            uid = str(uuid4())
+            self.append(self.child, dict(type="event_msg", payload=dict(type="task_started", turn_id=uid)),
+                        *tool_events, dict(type="event_msg", payload=dict(type="task_complete", turn_id=uid,
+                              last_agent_message=message)))
+
+        # 首次绑定必须实际收到完整 nonce。裸 READY 和普通解释皆无绑定效力。
+        rows = [json.loads(row) for row in baseline.splitlines()]
+        for text in (explanation, "READY", "READY " + wrong, "READY " + self.marker + " extra"):
+            with self.subTest(first=text):
+                self.child.write_bytes(b"")
+                self.append(self.child, *rows[:-1], dict(rows[-1], payload=dict(rows[-1]["payload"],
+                                                                             last_agent_message=text)))
+                with self.assertRaises(TaskGraphError):
+                    session_native.observe(self.root, self.pm, binding)
+        self.child.write_bytes(baseline)
+        session_native.observe(self.root, self.pm, binding)
+        stop = "STOPPED " + self.marker
+        for text in (explanation, "STOPPED " + self.marker + " is the requested reply", "READY notes"):
+            with self.subTest(prose=text):
+                self.child.write_bytes(baseline)
+                turn(text)
+                with self.assertRaises(TaskGraphError):
+                    session_native.observe(self.root, self.pm, binding, "STOPPED")
+                turn(stop)
+                session_native.observe(self.root, self.pm, binding, "STOPPED")
+        for text in ("READY " + self.marker, "READY " + wrong, "STOPPED " + wrong, stop):
+            with self.subTest(conflicting=text):
+                self.child.write_bytes(baseline)
+                turn(text)
+                turn(stop)
+                with self.assertRaises(TaskGraphError):
+                    session_native.observe(self.root, self.pm, binding, "STOPPED")
+        self.child.write_bytes(baseline)
+        turn(explanation, dict(type="response_item", payload=dict(type="function_call", call_id="unfinished",
+                                                                  name="exec_command", arguments='{"cmd":"write"}')))
+        turn(stop)
+        with self.assertRaises(TaskGraphError):
+            session_native.observe(self.root, self.pm, binding, "STOPPED")
+        self.child.write_bytes(baseline)
+        turn(explanation)
+        turn(stop)
+        with self.assertRaises(TaskGraphError):
+            session_native.observe(self.root, self.pm, dict(binding, agent="/root/other"), "STOPPED")
+
+    def test_ordinary_ready_explanation_does_not_supersede_writer_delivery(self):
+        self.cli("propose", task=self.spec)
+        self.cli("authorize")
+        self.launch("worker")
+        binding = self.cli("view")["tasks"][0]["binding"]
+        (self.workspace / "board").write_text("board")
+        self.append(self.child, dict(type="event_msg", payload=dict(type="task_started", turn_id="explanation")),
+                    dict(type="event_msg", payload=dict(type="task_complete", turn_id="explanation",
+                        last_agent_message="READY 标记和文件名匹配。交接路径中的会话键缺少可核验的宿主绑定，我没有读取该文件。")))
+        runs = self.finish("DELIVERED")
+        self.assertEqual("awaiting_qa", self.cli("deliver", runs=runs)["status"])
+        self.assertEqual("DELIVERED", session_native._control("DELIVERED " + self.marker, binding)[0])
+        self.assertIsNone(session_native._control("Explanation\nDELIVERED " + self.marker, binding))
+        fail = "FAIL " + self.marker
+        self.assertEqual(("FAIL", self.marker), session_native._control("Missing evidence\n" + fail, binding))
+        for contradictory in (fail + "\n" + fail, "READY " + self.marker + "\n" + fail,
+                              "PASS " + self.marker + "\n" + fail):
+            self.assertIsNone(session_native._control(contradictory, binding))
+
+    def test_structured_acceptance_and_reviewer_failure_routing_keep_member_identity(self):
+        from lib.harness.qa import session_acceptance
+        text = "核对 //server/share 和 A/B，保持原序；不拆分技术名词"
+        raw = dict(self.spec, acceptance=text)
+        self.assertEqual([text], session_acceptance.admit(raw)["acceptance_items"])
+        items = ["核对 //server/share 和 A/B", "保持原序"]
+        frozen = session_acceptance.admit(dict(raw, acceptance_items=items))
+        self.assertEqual(items, frozen["acceptance_items"])
+        first = dict(frozen, id="A", acceptance_items=[items[0]])
+        second = dict(frozen, id="B", paths=["details"], commands=["cat details"], acceptance_items=[items[1]])
+        job = dict(members=[dict(scope=first), dict(scope=second)], commands=["cat board", "cat details"])
+        rows = [dict(task_id="A", item=items[0], verdict="PASS", finding="原件一致", run_index=0,
+                     uncovered_reason=""),
+                dict(task_id="B", item=items[1], verdict="UNCOVERED", finding="", run_index=None,
+                     uncovered_reason="缺少原件")]
+
+        def classify(result):
+            return session_acceptance.rejection(job, dict(finding="SKILL_EVIDENCE " + json.dumps(
+                dict(acceptance_results=result), ensure_ascii=False)))
+
+        self.assertEqual("evidence_gap", classify(rows))
+        self.assertEqual("review_rejected", classify(rows[::-1]))
+        self.assertEqual("review_rejected", classify([rows[0], dict(rows[1], verdict="FAIL")]))
+        defect = dict(rows[1], verdict="FAIL", finding="实际输出顺序反转", uncovered_reason="", run_index=1)
+        self.assertEqual("implementation_defect", classify([rows[0], defect]))
+        for invalid in ({k: v for k, v in rows[1].items() if k != "uncovered_reason"},
+                        dict(rows[1], uncovered_reason=" "), dict(rows[1], run_index=1),
+                        dict(defect, run_index=0), dict(defect, run_index=False), dict(defect, finding=" ")):
+            with self.subTest(row=invalid):
+                self.assertEqual("review_rejected", classify([rows[0], invalid]))
+        self.assertEqual("review_rejected", classify([dict(rows[0], run_index=1), defect]))
+        self.assertEqual("review_rejected", classify([dict(rows[0], finding=""), rows[1]]))
+        self.assertEqual("review_rejected", session_acceptance.rejection(job, {"finding": ""}))
+
     def test_codex_resume_rejects_cwd_or_missing_task_name(self):
         self.configured()
         for fields in (["fork_turns", "model", "reasoning_effort"],
@@ -380,6 +489,59 @@ class NativeSessionTest(unittest.TestCase):
                             native_fields=["fork_turns", "model", "reasoning_effort", "task_name"])
         self.assertIn("activation", reply)
 
+    def test_script_header_accepts_only_known_text_shapes(self):
+        for header in ("Script completed", "Script running with cell ID cell:build\nWall time 1.0 seconds\nOutput:\n"):
+            typed = dict(type="input_text", text=header)
+            legacy = dict(text=header)
+            for output in (header, [typed], [legacy], [typed, dict(type="input_image", image_url="image")]):
+                with self.subTest(output=output):
+                    self.assertEqual(header, dispatch_contract._script_header(output))
+            for output in (None, "", 1, typed, [], [header], [None], [[typed]], [{}],
+                           [dict(type="input_text")], [dict(text="")], [dict(text=None)], [dict(text=1)],
+                           [dict(type="input_text", text="")], [dict(type="input_text", text=[])],
+                           [dict(type=None, text=header)], [dict(type="text", text=header)],
+                           [dict(type="input_image", text=header)], [dict(legacy, image_url="image")],
+                           [dict(typed, extra=None)], [dict(type="input_image", image_url="image"), typed]):
+                with self.subTest(output=output):
+                    self.assertEqual("", dispatch_contract._script_header(output))
+
+    def test_legacy_script_headers_keep_wait_chain_and_receipt_boundaries(self):
+        from lib.harness.dispatch.native_tools import validate_transcript_pair
+
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        header = "Script running with cell ID cell:build\nWall time 1.0 seconds\nOutput:\n"
+        call = row("custom_tool_call", "build", name="exec", input='text(await tools.exec_command({cmd:"build"}))')
+        yielded = row("custom_tool_call_output", "build", output=[dict(text=header)])
+        wait = row("function_call", "progress", name="wait", arguments=json.dumps(dict(cell_id="cell:build")))
+        progress = row("function_call_output", "progress", output=[dict(text=header)])
+        final_wait = row("function_call", "final", name="wait", arguments=json.dumps(dict(cell_id="cell:build")))
+        data = dict(type="input_text", text=json.dumps(dict(exit_code=0, output="done")))
+        terminal = dict(type="input_text", text="Script completed")
+        for block in (terminal, dict(text="Script completed")):
+            final = row("function_call_output", "final", output=[block, data])
+            events = [call, yielded, wait, progress, final_wait, final]
+            before = records.json_digest(events)
+            original_call, result = dispatch_contract.join_codex_waits(events)
+            self.assertIs(call, original_call)
+            self.assertEqual(events[1:], result["native_wait_chain"])
+            self.assertEqual([block, data], result["payload"]["output"])
+            self.assertEqual(before, records.json_digest(events))
+            dispatch_contract.settle_native_events("codex", [original_call, result])
+            if block == terminal:
+                validate_transcript_pair(dict(command="build"), original_call, result, "/tmp")
+            else:
+                # 历史首块可用于结算，正式命令证据仍须有明确的文本类型。
+                with self.assertRaises(TaskGraphError):
+                    validate_transcript_pair(dict(command="build"), original_call, result, "/tmp")
+
+        for block in (dict(type="input_image", text="Script completed"), dict(terminal, extra=None),
+                      dict(text="Script completed", image_url="image")):
+            final = row("function_call_output", "final", output=[block, data])
+            with self.subTest(block=block), self.assertRaises(TaskGraphError):
+                dispatch_contract.join_codex_waits([call, yielded, wait, progress, final_wait, final])
+
     def test_native_parallel_completion_requires_all_exits_and_file_settlement(self):
         def activity(key, status, code):
             item = dict(type="CommandExecution", id=key, process_id=key, status=status, exit_code=code)
@@ -390,18 +552,667 @@ class NativeSessionTest(unittest.TestCase):
                       output=[dict(text="Script completed")]))
         first = activity("1", "failed", 128)
         last = activity("2", "completed", 0)
-        session_native._settled("codex", [call, first, last, output])
+        dispatch_contract.settle_native_events("codex", [call, first, last, output])
         live = dict(output, payload=dict(output["payload"], output=[dict(text="Script completed"),
                     dict(text=json.dumps({"result": {"value": {"session_id": 42}}}))]))
         with self.assertRaisesRegex(TaskGraphError, "still running"):
-            session_native._settled("codex", [call, first, last, live])
+            dispatch_contract.settle_native_events("codex", [call, first, last, live])
         live["payload"]["output"][1]["text"] = json.dumps({"session_id": 2})
-        session_native._settled("codex", [call, first, last, live])
+        dispatch_contract.settle_native_events("codex", [call, first, last, live])
         for extra in ([], [first], [activity("2", "completed", None)],
                       [last, dict(type="event_msg", payload=dict(type="item_started",
                              item=dict(type="FileChange", id="edit")))]):
             with self.assertRaises(TaskGraphError):
-                session_native._settled("codex", [call, first, *extra, output])
+                dispatch_contract.settle_native_events("codex", [call, first, *extra, output])
+
+    def test_process_settlement_does_not_treat_concurrent_images_as_polls(self):
+        from lib.hosts.native_processes import process_output_digest
+
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        def script(cid, source):
+            return row("custom_tool_call", cid, name="exec", input=source)
+
+        def result(cid, *blocks):
+            return row("custom_tool_call_output", cid, output=[dict(type="input_text", text="Script completed"), *blocks])
+
+        def text(value):
+            return dict(type="input_text", text=json.dumps(value))
+
+        def exited(pid, body):
+            return dict(type="event_msg", payload=dict(type="item_completed", item=dict(type="CommandExecution",
+                        id="exec-" + pid, process_id=pid, status="completed", exit_code=0,
+                        process_output_sha=process_output_digest(body))))
+
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="work"))
+        end = dict(type="event_msg", payload=dict(type="task_complete"))
+        launch = [script("build", 'text(await tools.exec_command({cmd:"build"}))'),
+                  result("build", text(dict(session_id=81, output="")))]
+        cell = [script("shell", 'await eval(load("shell"))()'), script("image", 'await eval(load("image"))()'),
+                exited("82", "other command"),
+                result("image", dict(type="input_image", image_url="native-image")),
+                result("shell", text(dict(exit_code=0, output="other command")))]
+        drain = [exited("81", ""), script("poll", 'await eval(load("poll"))()'),
+                 result("poll", text(["done", 0]))]
+        dispatch_contract.settle_native_events("codex", [start, *launch, *cell, *drain, end])
+        with self.assertRaisesRegex(TaskGraphError, "still running"):
+            dispatch_contract.settle_native_events("codex", [start, *launch, *cell, end])
+        forged = result("shell", text(dict(exit_code=0, output="unmatched command")))
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", [start, *cell[:-1], forged, end])
+
+        # An exit during a dynamic poll is already consumed by that script.
+        # It cannot subsequently authorize a different opaque script through defer().
+        poll_call = script("owned-poll", 'await eval(load("poll"))()')
+        poll_exit = exited("81", "last output")
+        poll_result = result("owned-poll", text(dict(exit_code=0, output="last output")))
+        other_image = [script("other-image", 'await eval(load("image"))()'),
+                       result("other-image", dict(type="input_image", image_url="native-image"))]
+        extra_poll = [script("extra-poll", 'await eval(load("poll"))()'),
+                      result("extra-poll", text(["done", 0]))]
+        detached = [script("other-build", 'text(await tools.exec_command({cmd:"other-build"}))'),
+                    result("other-build", text(dict(session_id=85))), exited("85", ""),
+                    script("other-drain", 'await eval(load("poll"))()'),
+                    result("other-drain", text(["done", 0]))]
+        for parallel in (False, True):
+            poll = [poll_call, *(other_image[:1] if parallel else []), poll_exit,
+                    *(other_image[1:] if parallel else []), poll_result]
+            prefix = [start, *launch, *poll]
+            for subsequent in ([], detached):
+                with self.subTest(parallel=parallel, detached=bool(subsequent), extra_poll=False):
+                    dispatch_contract.settle_native_events("codex", [*prefix, *subsequent, end])
+                with self.subTest(parallel=parallel, detached=bool(subsequent), extra_poll=True):
+                    with self.assertRaisesRegex(TaskGraphError, "missing native process exit evidence"):
+                        dispatch_contract.settle_native_events("codex", [*prefix, *subsequent, *extra_poll, end])
+
+        # 同一原生退出同时处于两个脚本的候选集中时，两种回执顺序都必须拒绝复用。
+        for results in ([extra_poll[1], poll_result], [poll_result, extra_poll[1]]):
+            with self.subTest(reverse=results[0] == extra_poll[1]):
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", [start, *launch, poll_call, extra_poll[0],
+                                                    poll_exit, *results, end])
+
+        # 分离退出和并发脚本自身的退出是两个身份，交错回执仍各自结算一次。
+        independent = exited("82", "last output")
+        for results in ([extra_poll[1], poll_result], [poll_result, extra_poll[1]]):
+            dispatch_contract.settle_native_events("codex", [start, *launch, exited("81", "detached"),
+                                            poll_call, extra_poll[0], independent, *results, end])
+
+        # 显式轮询也只能读取一次；原生退出先到或晚到均不能再次归属动态脚本。
+        literal = [script("literal", 'text(await tools.write_stdin({session_id:81,chars:""}))'),
+                   result("literal", text(dict(exit_code=0, output="last output")))]
+        duplicate = [script("literal-again", 'text(await tools.write_stdin({session_id:81,chars:""}))'),
+                     result("literal-again", text(dict(exit_code=0, output="last output")))]
+        for stream in ([poll_exit, *literal], [literal[0], poll_exit, literal[1]]):
+            dispatch_contract.settle_native_events("codex", [start, *launch, *stream, end])
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [start, *launch, *stream, *duplicate, end])
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", [start, *launch, *literal, poll_call, poll_exit, poll_result, end])
+
+        # 显式轮询 81 时到达的另一个进程的退出仍可由后续轮询读取。
+        other_launch = [script("other-build", 'text(await tools.exec_command({cmd:"other-build"}))'),
+                        result("other-build", text(dict(session_id=85)))]
+        other_exit = exited("85", "detached")
+        dispatch_contract.settle_native_events("codex", [start, *launch, *other_launch, literal[0], other_exit,
+                                        poll_exit, literal[1], *extra_poll, end])
+
+        # 在退出之后收到此前的运行状态，并不等于读取了退出后的尾部输出。
+        running_poll_result = result("literal", text(dict(session_id=81, output="progress")))
+        dispatch_contract.settle_native_events("codex", [start, *launch, literal[0], poll_exit,
+                                        running_poll_result, *extra_poll, end])
+
+        # Completion-only host records need the same coverage even if the
+        # command exit is associated by output digest during a parallel cell.
+        batch = script("batch", 'await Promise.allSettled([tools.exec_command({}),tools.exec_command({})])')
+        batch_result = result("batch", text(dict(exit_code=0, output="first")),
+                              text(dict(exit_code=0, output="second")))
+        image = [script("image", 'await eval(load("image"))()'),
+                 result("image", dict(type="input_image", image_url="native-image"))]
+        for parallel in (False, True):
+            for complete in (False, True):
+                prefix = [start, batch, *image[:1]] if parallel else [start, *image, batch]
+                reports = [exited("83", "first")]
+                if complete:
+                    reports.append(exited("84", "second"))
+                stream = [*prefix, *reports, *(image[1:] if parallel else []), batch_result, end]
+                with self.subTest(parallel=parallel, complete=complete):
+                    if complete:
+                        dispatch_contract.settle_native_events("codex", stream)
+                    else:
+                        with self.assertRaisesRegex(TaskGraphError, "missing native process exit evidence"):
+                            dispatch_contract.settle_native_events("codex", stream)
+
+        # The cell can still be running even after the actual child process was
+        # reported as live in its first output segment and then polled to exit.
+        running = "Script running with cell ID cell:build\nWall time 1.0 seconds\nOutput:\n"
+        yielded = row("custom_tool_call_output", "build", output=[dict(type="input_text", text=running),
+                      text(dict(session_id=91, output=""))])
+        poll = [script("last-poll", 'text(await tools.write_stdin({session_id:91,chars:""}))'),
+                result("last-poll", text(dict(exit_code=0, output="ok")))]
+        wait = row("function_call", "cell-wait", name="wait", arguments=json.dumps(dict(cell_id="cell:build")))
+        final = row("function_call_output", "cell-wait", output=[dict(type="input_text", text="Script completed")])
+        raw = [start, launch[0], yielded, *poll, wait, final, end]
+        dispatch_contract.settle_native_events("codex", dispatch_contract.join_codex_waits(raw))
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.join_codex_waits(raw[:-2] + [end])
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", dispatch_contract.join_codex_waits([start, launch[0], yielded, wait, final, end]))
+
+    def test_process_exit_reservation_and_consumption_follow_one_identity(self):
+        from lib.hosts.native_processes import process_output_digest
+
+        def call(cid, source='await eval(load("poll"))()'):
+            return dict(type="response_item", payload=dict(type="custom_tool_call", call_id=cid,
+                        name="exec", input=source))
+
+        def result(cid, value):
+            return dict(type="response_item", payload=dict(type="custom_tool_call_output", call_id=cid,
+                        output=[dict(type="input_text", text="Script completed"),
+                                dict(type="input_text", text=json.dumps(value))]))
+
+        def exit_event(pid, output):
+            return dict(type="event_msg", payload=dict(type="item_completed", item=dict(type="CommandExecution",
+                        id=f"command-{pid}", process_id=str(pid), status="completed", exit_code=0,
+                        process_output_sha=process_output_digest(output))))
+
+        def launch(cid, pid):
+            return [call(cid, 'text(await tools.exec_command({cmd:"build"}))'),
+                    result(cid, dict(session_id=pid))]
+
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="work"))
+        end = dict(type="event_msg", payload=dict(type="task_complete"))
+        first = launch("first", 81)
+        second = launch("second", 82)
+        native = exit_event(81, "last output")
+        other = exit_event(82, "independent output")
+        owner = [call("owner"), result("owner", dict(exit_code=0, output="last output"))]
+        extra = [call("extra"), result("extra", ["done", 0])]
+        literal = [call("literal", 'text(await tools.write_stdin({session_id:81,chars:""}))'),
+                   result("literal", dict(exit_code=0, output="last output"))]
+        progress = [call("progress"), result("progress", ["observed output", None])]
+        running = [literal[0], result("literal", dict(session_id=81, output="progress"))]
+        opaque_running = [call("opaque-running"), result("opaque-running", dict(session_id=81, output="progress"))]
+        independent = [call("independent"), result("independent", dict(exit_code=0, output="independent output"))]
+        conflict = result("independent", dict(exit_code=0, output="last output"))
+
+        # 同一身份的完成回执可以先于原生退出，但预留只允许一次；原生退出结算后不可再读。
+        for name, events, valid in (
+                ("native-before", [native, *owner], True),
+                ("native-during", [owner[0], native, owner[1]], True),
+                ("native-after", [*owner, native], True),
+                ("native-after-detach", [*extra, native], True),
+                ("no-native", owner, False),
+                ("double-late-sequential", [*owner, *extra, native], False),
+                ("double-late-overlap", [owner[0], extra[0], owner[1], extra[1], native], False),
+                ("double-late-reversed", [extra[0], owner[0], extra[1], owner[1], native], False),
+                ("reserved-then-claim", [*extra, owner[0], native, owner[1]], False),
+                ("reserved-then-overlapping-claim", [extra[0], owner[0], extra[1], native, owner[1]], False),
+                ("reserved-then-detached-drain", [*owner, native, *extra], False),
+                ("reserved-then-literal", [*owner, *literal, native], False),
+                ("reserved-then-late-literal", [*owner, literal[0], native, literal[1]], False),
+                ("literal-then-reserve", [*literal, *extra, native], False),
+                ("literal-then-claim", [*literal, owner[0], native, owner[1]], False),
+                ("literal-late-native", [*literal, native], True),
+                ("reserved-late-running", [*owner, running[0], native, running[1]], True),
+                ("reserved-late-running-no-redrain", [*owner, running[0], native, running[1], *extra], False),
+                ("reserved-late-opaque-running", [*owner, opaque_running[0], native, opaque_running[1]], True),
+                ("reserved-opaque-running-no-reset", [*owner, *opaque_running, *extra, native], False),
+                ("consumed-then-opaque-running", [*owner, native, *opaque_running], False),
+                ("progress-before-terminal", [*progress, *owner, native], True),
+                ("progress-before-detached-drain", [*progress, native, *extra], True),
+                ("progress-overlaps-native-drain", [progress[0], native, progress[1], *extra], True),
+                ("progress-before-detached-drain-duplicate", [*progress, native, *extra, *owner], False),
+                ("progress-without-exit", progress, False),
+                ("late-running-then-detached-drain", [running[0], native, running[1], *extra], True),
+                ("late-running-before-terminal", [*running, *owner, native], True),
+                ("reserved-progress-does-not-reset", [*owner, *progress, *extra, native], False),
+                ("independent-after-reservation", [*owner, native, *second, independent[0], other, independent[1]], True),
+                # 旧预留在新脚本期间结算时，独立退出仍应归属于新脚本；明确匹配旧退出的冲突必须拒绝。
+                ("independent-late-reservation-first", [*owner, independent[0], native, other, independent[1]], True),
+                ("independent-late-reservation-last", [*owner, independent[0], other, native, independent[1]], True),
+                ("conflict-late-reservation-first", [*owner, independent[0], native, other, conflict], False),
+                ("conflict-late-reservation-last", [*owner, independent[0], other, native, conflict], False),
+                ("independent-launch-then-drain", [*owner, second[0], native, second[1], other, *extra], True),
+                ("independent-launch-late-receipt-first", [*owner, second[0], native, other, second[1], *extra], True),
+                ("independent-launch-late-receipt-last", [*owner, second[0], other, native, second[1], *extra], True),
+                # 旧进程退出发生于独立启动期间，仍由其自己的轮询结算。
+                ("live-exit-during-launch-first", [second[0], native, second[1], other, *literal, *extra], True),
+                ("live-exit-during-launch-last", [second[0], native, second[1], *literal, other, *extra], True),
+                ("live-exit-during-launch-duplicate", [second[0], native, second[1], other, *literal, *extra, *owner], False),
+                ("live-exit-during-launch-missing", [second[0], native, second[1], *literal, *extra], False),
+                ("live-exit-during-foreground", [second[0], native, other,
+                    result("second", dict(exit_code=0, output="independent output")), *literal], True),
+                ("live-exit-during-matching-foreground", [second[0], native, exit_event(82, "last output"),
+                    result("second", dict(exit_code=0, output="last output")), *literal], True),
+                ("live-exit-during-opaque-launch", [independent[0], native, other,
+                    result("independent", dict(session_id=82)), *literal, *extra], True),
+                ("live-exit-during-opaque-foreground", [independent[0], native, other, independent[1], *literal], True),
+                ("live-exit-during-matching-opaque-foreground", [independent[0], native,
+                    exit_event(82, "last output"), conflict, *literal], True),
+                ("independent-detached", [*second, native, other, *extra], False),
+                ("ambiguous-live-reservation", [*second, *owner, native, other], False),
+                ("duplicate-native-exit", [*owner, native, native], False)):
+            with self.subTest(case=name):
+                stream = [start, *first, *events, end]
+                if valid:
+                    dispatch_contract.settle_native_events("codex", stream)
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", stream)
+
+        # 原生退出可能早于首次运行回执。进度回执不能消费真实尾部输出。
+        dispatch_contract.settle_native_events("codex", [start, first[0], native, first[1], *extra, end])
+        # 两个真正分离的退出，一次显式轮询与一次动态轮询各结算一个身份。
+        dispatch_contract.settle_native_events("codex", [start, *first, *second, native, other, *literal, *extra, end])
+        for results in ((owner[1], independent[1]), (independent[1], owner[1])):
+            dispatch_contract.settle_native_events("codex", [start, *first, *second, owner[0], independent[0],
+                                            native, other, *results, end])
+        indistinguishable = exit_event(82, "last output")
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", [start, *first, *second, owner[0], extra[0], native,
+                                            indistinguishable, owner[1], extra[1], end])
+
+        # 一份旧预留的迟到退出不能因另一份相同签名的新退出而被掩盖。
+        projection = result("independent", ["last output", 0])
+        for exits in ((native, indistinguishable), (indistinguishable, native)):
+            for receipt in (conflict, projection):
+                with self.subTest(case="equal-signatures-reserved", reverse=exits[0] == indistinguishable,
+                                  projected=receipt == projection):
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", [start, *first, *owner, independent[0],
+                                                        *exits, receipt, end])
+
+        # 同一脚本的完整终态签名组可以关联全部退出；部分组不能靠独占回退补齐。
+        equal_results = result("owner", dict(exit_code=0, output="last output"))
+        equal_results["payload"]["output"].append(dict(type="input_text", text=json.dumps(
+            dict(exit_code=0, output="last output"))))
+        for exits in ((native, indistinguishable), (indistinguishable, native)):
+            dispatch_contract.settle_native_events("codex", [start, owner[0], *exits, equal_results, end])
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [start, owner[0], *exits, owner[1], end])
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [start, *first, *extra, owner[0], *exits, equal_results, end])
+
+        # 启动时的调用归属在回执与原生完成事件交错时仍然有效。
+        foreground = [first[0], result("first", dict(exit_code=0, output="last output"))]
+        for includes_pid in (False, True):
+            def started(pid):
+                item = dict(type="CommandExecution", id=f"command-{pid}", status="inProgress")
+                if includes_pid:
+                    item["process_id"] = str(pid)
+                return dict(type="event_msg", payload=dict(type="item_started", item=item))
+
+            native_start = started(81)
+            for events in ([foreground[0], native_start, native, foreground[1]],
+                           [foreground[0], native_start, foreground[1], native],
+                           [*foreground, native_start, native]):
+                with self.subTest(case="foreground-before-late-script", includes_pid=includes_pid):
+                    dispatch_contract.settle_native_events("codex", [start, *events, end])
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", [start, *events, *owner, end])
+
+            for events in ([foreground[0], native_start, foreground[1], owner[0], native, owner[1]],
+                           [*foreground, native_start, owner[0], native, owner[1]],
+                           [foreground[0], native_start, owner[0], native, owner[1], foreground[1]],
+                           [foreground[0], owner[0], native_start, foreground[1], native, owner[1]],
+                           [foreground[0], owner[0], native_start, native, owner[1], foreground[1]]):
+                with self.subTest(case="foreground-overlapping-late-script", includes_pid=includes_pid):
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", [start, *events, end])
+
+            # 迟到的前台完成即使遇到后续运行回执，仍属于此前的终态。
+            reused = launch("reused", 81)
+            for events in ([*reused, native, *owner], [native, *reused, *owner],
+                           [*reused, *literal, native]):
+                with self.subTest(case="foreground-late-running-reuse", includes_pid=includes_pid):
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", [start, foreground[0], native_start,
+                                                        foreground[1], *events, end])
+
+            # 可选摘要缺失时，后续脚本报告的运行身份也不能改变启动归属。
+            for digest_present in (False, True):
+                completion = exit_event(81, "last output")
+                if not digest_present:
+                    completion["payload"]["item"].pop("process_output_sha")
+                for index, events in enumerate(([*reused, completion, *owner],
+                                                 [*reused, owner[0], completion, owner[1]],
+                                                 [completion, *reused, *owner],
+                                                 [*reused, *literal, completion],
+                                                 [*reused, literal[0], completion, literal[1]])):
+                    with self.subTest(case="late-foreground-optional-digest", includes_pid=includes_pid,
+                                      digest_present=digest_present, order=index):
+                        with self.assertRaises(TaskGraphError):
+                            dispatch_contract.settle_native_events("codex", [start, foreground[0], native_start,
+                                                            foreground[1], *events, end])
+                for index, events in enumerate(([first[0], native_start, first[1], completion, *owner],
+                                                 [first[0], native_start, first[1], owner[0], completion, owner[1]],
+                                                 [first[0], native_start, completion, first[1], *owner],
+                                                 [first[0], native_start, first[1], completion, *literal])):
+                    with self.subTest(case="genuine-running-optional-digest", includes_pid=includes_pid,
+                                      digest_present=digest_present, order=index):
+                        dispatch_contract.settle_native_events("codex", [start, *events, end])
+                        with self.assertRaises(TaskGraphError):
+                            dispatch_contract.settle_native_events("codex", [start, *events, *extra, end])
+                # 即使启动时另有脚本仍未结束，外部报告也不能使该身份变成可轮询的分离退出。
+                for index, events in enumerate(([completion, *owner], [*owner, completion],
+                                                 [completion, *literal], [*literal, completion])):
+                    with self.subTest(case="foreign-running-during-overlap", includes_pid=includes_pid,
+                                      digest_present=digest_present, order=index):
+                        with self.assertRaises(TaskGraphError):
+                            dispatch_contract.settle_native_events("codex", [start, foreground[0], independent[0], native_start,
+                                                            foreground[1], started(82), *reused, *events,
+                                                            other, independent[1], end])
+                # 两个脚本均在原生启动时进入候选集合；结构化运行身份与显式无输入轮询
+                # 可独立确定实际启动。仅依赖不透明终态签名时，竞争归属仍必须拒绝。
+                for calls in ((foreground[0], reused[0]), (reused[0], foreground[0])):
+                    for index, receipts in enumerate(permutations((foreground[1], reused[1], completion))):
+                        for drain in (owner, literal):
+                            with self.subTest(case="competing-start-running-report", includes_pid=includes_pid,
+                                              digest_present=digest_present, calls=calls[0]["payload"]["call_id"],
+                                              order=index,
+                                              drain=drain[0]["payload"]["call_id"]):
+                                stream = [start, *calls, native_start, *receipts, *drain, end]
+                                if drain == literal:
+                                    dispatch_contract.settle_native_events("codex", stream)
+                                else:
+                                    with self.assertRaises(TaskGraphError):
+                                        dispatch_contract.settle_native_events("codex", stream)
+                    for drain in (owner, literal):
+                        with self.subTest(case="competing-start-reserved-before-native", includes_pid=includes_pid,
+                                          digest_present=digest_present, drain=drain[0]["payload"]["call_id"]):
+                            stream = [start, *calls, native_start, foreground[1], reused[1], *drain, completion, end]
+                            if drain == literal:
+                                dispatch_contract.settle_native_events("codex", stream)
+                            else:
+                                with self.assertRaises(TaskGraphError):
+                                    dispatch_contract.settle_native_events("codex", stream)
+                # 运行身份也可能在原生启动投影前报告。既有运行身份不能抹去
+                # 此次启动时另一个前台终态的竞争证据。
+                for prefix in ([*reused, foreground[0]], [foreground[0], *reused]):
+                    for receipts in ((foreground[1], completion), (completion, foreground[1])):
+                        for drain in (owner, literal):
+                            with self.subTest(case="running-before-competing-start", includes_pid=includes_pid,
+                                              digest_present=digest_present, drain=drain[0]["payload"]["call_id"]):
+                                with self.assertRaises(TaskGraphError):
+                                    dispatch_contract.settle_native_events("codex", [start, *prefix, native_start,
+                                                                    *receipts, *drain, end])
+                for drain in (owner, literal):
+                    dispatch_contract.settle_native_events("codex", [start, *reused, native_start, completion, *drain, end])
+
+                # 独立脚本仍可结算自己的真实退出，即使旧前台退出缺少摘要。
+                for exits in ((completion, other), (other, completion)):
+                    dispatch_contract.settle_native_events("codex", [start, foreground[0], native_start, foreground[1],
+                                                    independent[0], started(82), *exits, independent[1], end])
+
+            # 正向对照：前台终态有另一份明确归属的原生退出，因此重叠启动中
+            # 第二个进程的真实运行回执可以证明分离退出，后续仍只允许读取一次。
+            other_literal = [call("other-literal", 'text(await tools.write_stdin({session_id:82,chars:""}))'),
+                             result("other-literal", dict(exit_code=0, output="independent output"))]
+            for digest_present in (False, True):
+                other_completion = exit_event(82, "independent output")
+                if not digest_present:
+                    other_completion["payload"]["item"].pop("process_output_sha")
+                for topology, prefix in (
+                        ("exclusive", [foreground[0], native_start, second[0], started(82)]),
+                        ("foreground-first", [foreground[0], second[0], native_start, started(82)]),
+                        ("running-first", [second[0], foreground[0], native_start, started(82)])):
+                    for index, receipts in enumerate(permutations((foreground[1], second[1], native,
+                                                                  other_completion))):
+                        for drain in (extra, other_literal):
+                            with self.subTest(case="independently-attributed-overlap", includes_pid=includes_pid,
+                                              topology=topology, digest_present=digest_present, order=index,
+                                              drain=drain[0]["payload"]["call_id"]):
+                                stream = [start, *prefix, *receipts, *drain]
+                                dispatch_contract.settle_native_events("codex", [*stream, end])
+                                with self.assertRaises(TaskGraphError):
+                                    dispatch_contract.settle_native_events("codex", [*stream, *owner, end])
+            # 独占启动已有明确的调用归属，即使其完成晚于另一进程的相同终态签名，
+            # 前台回执也必须保留这份归属。另一执行的运行身份仍可读取尾部一次。
+            for foreground_digest in (False, True):
+                for running_digest in (False, True):
+                    foreground_exit = exit_event(81, "last output")
+                    running_exit = exit_event(82, "last output")
+                    for completion, present in ((foreground_exit, foreground_digest),
+                                                (running_exit, running_digest)):
+                        if not present:
+                            completion["payload"]["item"].pop("process_output_sha")
+                    matching_poll = [other_literal[0], result("other-literal",
+                                     dict(exit_code=0, output="last output"))]
+                    projected_poll = [call("projected-poll"), result("projected-poll", ["last output", 0])]
+                    for foreground_call in (foreground[0], call("first")):
+                        for index, receipts in enumerate(permutations((foreground[1], second[1],
+                                                                      foreground_exit, running_exit))):
+                            for drain in (matching_poll, projected_poll):
+                                with self.subTest(case="exclusive-start-matching-signatures", includes_pid=includes_pid,
+                                                  foreground_digest=foreground_digest, running_digest=running_digest,
+                                                  dynamic=foreground_call != foreground[0], order=index,
+                                                  drain=drain[0]["payload"]["call_id"]):
+                                    stream = [start, foreground_call, native_start, second[0], started(82),
+                                              *receipts, *drain]
+                                    dispatch_contract.settle_native_events("codex", [*stream, end])
+                                    with self.assertRaises(TaskGraphError):
+                                        dispatch_contract.settle_native_events("codex", [*stream, *extra, end])
+                                    # 缺少额外的原生事件时，字面前台调用自身的完整终态仍有效，
+                                    # 但不透明前台或不透明轮询依然缺少独立的退出归属证明。
+                                    without_foreground_pair = [event for event in [*stream, end]
+                                                               if event is not foreground_exit and event is not native_start]
+                                    if foreground_call == foreground[0] and drain == matching_poll:
+                                        terminal_calls = set()
+                                        dispatch_contract.settle_native_events("codex", without_foreground_pair,
+                                                                terminal_calls=terminal_calls)
+                                        self.assertIn("first", terminal_calls)
+                                        self.assertNotIn("second", terminal_calls)
+                                    else:
+                                        with self.assertRaises(TaskGraphError):
+                                            dispatch_contract.settle_native_events("codex", without_foreground_pair)
+            for completions in ((native, indistinguishable), (indistinguishable, native)):
+                stream = [start, owner[0], native_start, started(82), *completions]
+                dispatch_contract.settle_native_events("codex", [*stream, equal_results, end])
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", [*stream, owner[1], end])
+
+            # 真实运行回执保留了进程身份，所以启动属于此前的调用不会阻止后续轮询。
+            for events in ([first[0], native_start, native, first[1], *owner],
+                           [first[0], native_start, first[1], owner[0], native, owner[1]]):
+                dispatch_contract.settle_native_events("codex", [start, *events, end])
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", [start, *events, *extra, end])
+
+            # 独立启动及其真实结果可以在此前前台的迟到完成事件前后结算。
+            for exits in ((native, other), (other, native)):
+                dispatch_contract.settle_native_events("codex", [start, foreground[0], native_start, foreground[1],
+                                                independent[0], started(82), *exits, independent[1], end])
+                with self.assertRaises(TaskGraphError):
+                    dispatch_contract.settle_native_events("codex", [start, foreground[0], native_start, foreground[1],
+                                                    independent[0], started(82), *exits, conflict, end])
+
+    def test_process_launch_origin_is_unique_across_cells_and_turns(self):
+        from lib.hosts.native_processes import process_output_digest
+
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        def launch(cid):
+            return row("custom_tool_call", cid, name="exec", input='text(await tools.exec_command({cmd:"build"}))')
+
+        def block(value):
+            return dict(type="input_text", text=json.dumps(value))
+
+        def result(cid, *values):
+            return row("custom_tool_call_output", cid, output=[dict(text="Script completed"),
+                       *(block(value) for value in values)])
+
+        def partial(cid, value):
+            return dict(type="native_script_progress", payload=dict(script_call_id=cid, output=[block(value)]))
+
+        def native(key, kind="item_completed"):
+            item = dict(type="CommandExecution", id=key, process_id="81", status="inProgress")
+            if kind == "item_completed":
+                item.update(status="completed", exit_code=0, process_output_sha=process_output_digest("done"))
+            return dict(type="event_msg", payload=dict(type=kind, item=item))
+
+        def turn(key):
+            return dict(type="event_msg", payload=dict(type="task_started", turn_id=key))
+
+        end = dict(type="event_msg", payload=dict(type="task_complete"))
+        running = dict(session_id=81, output="progress")
+        terminal = dict(exit_code=0, output="done")
+        poll = row("custom_tool_call", "poll", name="exec", input='text(await tools.write_stdin({session_id:81,chars:""}))')
+        drain = [poll, result("poll", terminal)]
+        first = [launch("first"), result("first", running), native("first-exit"), *drain]
+        second = [launch("second"), result("second", running)]
+        # 已登记的运行身份不能被新启动复用；换成 cell 中间段也不能绕过来源校验。
+        for results in ((result("first", running), result("second", running)),
+                        (result("second", running), result("first", running))):
+            for prefix in ([launch("first"), launch("second")],
+                           [launch("first"), partial("first", running), launch("second"),
+                            partial("second", running), native("first-exit"), *drain]):
+                suffix = [] if prefix[-1] == drain[-1] else [native("first-exit"), *drain]
+                with self.subTest(partial=bool(not suffix), first_result=results[0]["payload"]["call_id"]):
+                    with self.assertRaisesRegex(TaskGraphError, "duplicate native process identity"):
+                        dispatch_contract.settle_native_events("codex", [turn("work"), *prefix, *results, *suffix, end])
+        for label, events in (("consumed", [*first, *second]),
+                              ("previous-turn-repeated-execution", [*first, end, turn("next"), launch("second"),
+                                                 native("first-exit"), result("second", terminal)])):
+            with self.subTest(duplicate=label), self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", [turn("work"), *events, end])
+
+        # 同一 cell 的中间回执与最终汇总可重复；已消费后迟到的汇总也属于原启动。
+        dispatch_contract.settle_native_events("codex", [turn("work"), launch("first"), partial("first", running),
+                                        partial("first", running), native("first-exit"), *drain,
+                                        result("first", running), end])
+        # 显式轮询报告相同 ID 属于读取现有进程；真实独立启动允许下一轮复用数值。
+        progress = row("custom_tool_call", "progress", name="exec", input=poll["payload"]["input"])
+        dispatch_contract.settle_native_events("codex", [turn("work"), *first[:2], progress, result("progress", running),
+                                        *first[2:], end])
+        new_poll = row("custom_tool_call", "next-poll", name="exec", input=poll["payload"]["input"])
+        new_start = native("second-exit", "item_started")
+        new_exit = native("second-exit")
+        for receipt, completion in ((result("second", running), new_exit),
+                                    (new_exit, result("second", running))):
+            dispatch_contract.settle_native_events("codex", [turn("work"), *first, end, turn("next"), launch("second"),
+                                            new_start, receipt, completion, new_poll, result("next-poll", terminal), end])
+        dispatch_contract.settle_native_events("codex", [turn("work"), *first, end, turn("next"), launch("second"),
+                                        new_start, new_exit, result("second", terminal), end])
+
+    def test_joined_progress_receipts_keep_one_explicit_launch(self):
+        from lib.hosts.native_processes import codex_shell_arguments, process_output_digest
+
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        def output(kind, cid, header, *values):
+            return row(kind, cid, output=[dict(type="input_text", text=header),
+                        *(dict(type="input_text", text=value) for value in values)])
+
+        cell = "cell:launch"
+        header = f"Script running with cell ID {cell}\nWall time 1.0 seconds\nOutput:\n"
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id="work"))
+        end = dict(type="event_msg", payload=dict(type="task_complete"))
+        launch = row("custom_tool_call", "launch", name="exec", input='text(await tools.exec_command({cmd:"build"}))')
+        running = json.dumps(dict(session_id=81, output="progress"))
+        more = json.dumps(dict(session_id=81, output="more progress"))
+        terminal = json.dumps(dict(exit_code=0, output="done"))
+        yielded = output("custom_tool_call_output", "launch", header, running)
+        wait = row("function_call", "wait", name="wait", arguments=json.dumps(dict(cell_id=cell)))
+        final_wait = row("function_call", "final-wait", name="wait", arguments=json.dumps(dict(cell_id=cell)))
+        final = output("function_call_output", "final-wait", "Script completed")
+        native = dict(type="event_msg", payload=dict(type="item_completed", item=dict(type="CommandExecution",
+                      id="execution", process_id="81", status="completed", exit_code=0,
+                      process_output_sha=process_output_digest("done"))))
+        poll = row("custom_tool_call", "poll", name="exec", input='text(await tools.write_stdin({session_id:81,chars:""}))')
+        drain = [native, poll, output("custom_tool_call_output", "poll", "Script completed", terminal)]
+
+        for name, value, valid in (
+                ("same-process", more, True),
+                ("different-process", json.dumps(dict(session_id=82, output="progress")), False),
+                ("terminal", terminal, False),
+                ("truncated", 'Warning: truncated output (incomplete)', False),
+                ("truncated-running", json.dumps(dict(session_id=81, output="Warning: truncated output (incomplete)")), False)):
+            with self.subTest(case=name):
+                progress = output("function_call_output", "wait", header, value)
+                raw = [start, launch, yielded, wait, progress, *drain, final_wait, final, end]
+                before = records.json_digest(raw)
+                joined = dispatch_contract.join_codex_waits(raw)
+                aggregate = next(event for event in joined if "native_wait_chain" in event)
+                self.assertEqual([yielded, wait, progress, final_wait, final], aggregate["native_wait_chain"])
+                self.assertEqual([running, value], [block["text"] for block in aggregate["payload"]["output"][1:]])
+                self.assertEqual("build", codex_shell_arguments(launch["payload"])["cmd"])
+                self.assertEqual(before, records.json_digest(raw))
+                if valid:
+                    dispatch_contract.settle_native_events("codex", joined)
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", joined)
+
+        terminal_first = output("custom_tool_call_output", "launch", header, terminal)
+        terminal_again = output("function_call_output", "wait", "Script completed", terminal)
+        other = row("custom_tool_call", "another-launch", name="exec", input=launch["payload"]["input"])
+        two_launches = row("custom_tool_call", "launch", name="exec",
+                           input=launch["payload"]["input"] + ";\n" + launch["payload"]["input"])
+        for raw in ([start, launch, terminal_first, wait, terminal_again, end],
+                    [start, two_launches, yielded, wait, output("function_call_output", "wait", "Script completed", more),
+                     *drain, end],
+                    [start, launch, yielded, wait, output("function_call_output", "wait", "Script completed"),
+                     other, output("custom_tool_call_output", "another-launch", "Script completed", running),
+                     *drain, end]):
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", dispatch_contract.join_codex_waits(raw))
+
+    def test_reused_pid_requires_new_execution_even_when_start_projection_is_late(self):
+        def row(kind, cid, **fields):
+            return dict(type="response_item", payload=dict(type=kind, call_id=cid, **fields))
+
+        def launch(cid):
+            return row("custom_tool_call", cid, name="exec", input='text(await tools.exec_command({cmd:"build"}))')
+
+        def result(cid, value):
+            return row("custom_tool_call_output", cid, output=[dict(type="input_text", text="Script completed"),
+                       dict(type="input_text", text=json.dumps(value))])
+
+        def native(key, kind, include_pid=True):
+            item = dict(type="CommandExecution", id=key, status="inProgress")
+            if include_pid:
+                item["process_id"] = "81"
+            if kind == "item_completed":
+                item.update(status="completed", exit_code=0)
+            return dict(type="event_msg", payload=dict(type=kind, item=item))
+
+        def turn(key):
+            return dict(type="event_msg", payload=dict(type="task_started", turn_id=key))
+
+        def poll(cid):
+            return [row("custom_tool_call", cid, name="exec", input='text(await tools.write_stdin({session_id:81,chars:""}))'),
+                    result(cid, dict(exit_code=0, output="done"))]
+
+        end = dict(type="event_msg", payload=dict(type="task_complete"))
+        running = dict(session_id=81, output="progress")
+        first_exit = native("first-execution", "item_completed")
+        base = [turn("first"), launch("first"), native("first-execution", "item_started"),
+                result("first", running), first_exit, *poll("first-poll"), end,
+                turn("second"), launch("second")]
+        receipt = result("second", running)
+        completion = native("second-execution", "item_completed")
+        for includes_pid in (False, True):
+            new_start = native("second-execution", "item_started", includes_pid)
+            for order in ([new_start, receipt], [receipt, new_start]):
+                with self.subTest(includes_pid=includes_pid, running_first=order[0] == receipt):
+                    dispatch_contract.settle_native_events("codex", [*base, *order, completion, *poll("second-poll"), end])
+                    with self.assertRaises(TaskGraphError):
+                        dispatch_contract.settle_native_events("codex", [*base, *order, completion, *poll("second-poll"),
+                                                        *poll("duplicate-poll"), end])
+        # 已完整结算的前一回合允许同代次新完成身份，缺少新原件或重复旧身份依然拒绝。
+        dispatch_contract.settle_native_events("codex", [*base, receipt, completion, *poll("second-poll"), end])
+        for invalid in ([*base, receipt, first_exit, *poll("second-poll"), end],
+                        [*base, receipt, *poll("second-poll"), end],
+                        [row for row in base if row != first_exit] + [receipt, completion, *poll("second-poll"), end]):
+            with self.assertRaises(TaskGraphError):
+                dispatch_contract.settle_native_events("codex", invalid)
+        with self.assertRaises(TaskGraphError):
+            dispatch_contract.settle_native_events("codex", [*base, receipt, native("first-execution", "item_started"),
+                                            first_exit, *poll("second-poll"), end])
 
     def test_codex_start_contract_native_envelope_binds(self):
         self.configured()
@@ -776,6 +1587,15 @@ class NativeSessionTest(unittest.TestCase):
         self.assertEqual(2, len(self.bound["scope"]["members"]))
         self.assertEqual([".", "client"], [r["path"] for r in self.bound["repositories"]])
         self.assertEqual(["orders"], self.bound["scope"]["members"][1]["repositories"][1]["changed_paths"])
+        instructions = self.bound["instructions"]
+        self.assertEqual(self.agent, instructions["recipient"]["agent"])
+        joint = instructions["joint_baseline"]
+        self.assertEqual(["A", "B"], [member["id"] for member in joint["members"]])
+        self.assertIn("board", joint["snapshot"]["files"])
+        self.assertIn("client/orders", joint["snapshot"]["files"])
+        first, second = joint["member_changes"]
+        self.assertIsNone(first["files"]["board"]["before"])
+        self.assertEqual(joint["snapshot"]["files"]["client/orders"], second["files"]["client/orders"]["after"])
         self.assertFalse(write_guard.view(self.root))
         runs = self.finish("PASS", report=dict(covered_audit_surfaces=["standards-conformance", "integration"]))
         self.cli("integrate", phase="review", verdict="PASS", runs=runs)
@@ -858,7 +1678,7 @@ class NativeSessionTest(unittest.TestCase):
         bind_requirement_documents(root)
         self.packaged.return_value = "claude"
         pm = "claude:" + self.owner
-        with patch.object(guard, "prototype_prefix", side_effect=TaskGraphError("missing validator")):
+        with patch("lib.hosts.dispatch_contract.claude_prototype_prefix", side_effect=TaskGraphError("missing validator")):
             self.assertIsNone(session_flow.permissions(root, pm)["claude_prototype_prefix"])
         prefix = session_flow.permissions(root, pm)["claude_prototype_prefix"]
         with patch.dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.home / "private-data")):
@@ -1240,7 +2060,7 @@ class NativeSessionTest(unittest.TestCase):
                 rows = [json.loads(line) for line in original.splitlines()]
                 call = next(row for row in rows if row["message"]["content"][0].get("id") == uid)
                 response = next(row for row in rows if row["message"]["content"][0].get("tool_use_id") == uid)
-                for fault in ("missing", "wrong-path", "truncated", "replayed", "partial-input"):
+                for fault in ("missing", "wrong-path", "truncated", "replayed", "partial-input", "wrong-tool"):
                     damaged = json.loads(json.dumps(rows))
                     if fault == "missing":
                         damaged = [row for row in damaged if row["uuid"] not in {call["uuid"], response["uuid"]}]
@@ -1254,6 +2074,8 @@ class NativeSessionTest(unittest.TestCase):
                             item["input"]["file_path"] = str(self.home / "wrong-original")
                         elif fault == "partial-input":
                             item["input"]["limit"] = 1
+                        elif fault == "wrong-tool":
+                            item.update(name="Bash", input=dict(command="cat -- " + shlex.quote(path)))
                         else:
                             item["content"] = item["content"][:max(1, len(item["content"]) // 2)]
                     child.write_text("\n".join(json.dumps(row) for row in damaged) + "\n")
@@ -1485,11 +2307,18 @@ class NativeSessionTest(unittest.TestCase):
     def test_idle_writer_rework_keeps_workspace_and_rotates_marker(self):
         self.start_worker()
         (self.workspace / "board").write_text("first")
+        self.content = "first"
         writer, child, workspace, marker = self.agent, self.child, self.workspace, self.marker
         self.cli("deliver", runs=self.finish("DELIVERED"))
         self.launch("reviewer")
-        self.finish("FAIL")
-        self.cli("review", verdict="FAIL")
+        item, = self.bound["scope"]["acceptance_items"]
+        report = dict(acceptance_results=[dict(task_id="A", item=item, verdict="FAIL",
+                      finding="The board still contains the incorrect first result.", run_index=0, uncovered_reason="")])
+        failure = "SKILL_EVIDENCE " + json.dumps(report) + "\nFAIL " + self.marker
+        with patch.object(self, "terminal", return_value=failure):
+            self.finish("FAIL")
+        rejection = self.cli("review", verdict="FAIL")
+        self.assertEqual("implementation_defect", rejection["review_issue"])
         self.cli("retry")
         capacity = {"host_available_subagents": 1}
         with self.assertRaises(TaskGraphError):
@@ -1513,6 +2342,7 @@ class NativeSessionTest(unittest.TestCase):
                          last_agent_message="READY " + self.marker)))
         self.cli("bind", agent=writer, thread=thread)
         (workspace / "board").write_text("fixed")
+        self.content = "fixed"
         self.cli("deliver", runs=self.finish("DELIVERED"))
         self.assertEqual("fixed", (self.root / "board").read_text())
 
@@ -1550,7 +2380,7 @@ class CodexLaunchContractTest(unittest.TestCase):
         self.assertRegex(consult, r"^uiux_consult_settings_polish_[0-9a-f]{8}$")
 
     def test_envelope_shape_never_accepts_plaintext_or_empty_messages(self):
-        from lib.harness.dispatch.session_native import _opaque_codex_message
+        from lib.hosts.native_generation import _opaque_codex_message
         for value in (None, "", "unavailable", "wrong startup", "READY first", "gAAAAAshort"):
             self.assertFalse(_opaque_codex_message(value))
         self.assertTrue(_opaque_codex_message("gAAAAA" + "a" * 240 + "=="))
@@ -1581,7 +2411,7 @@ class CodexLaunchContractTest(unittest.TestCase):
                          kind=kind, id=identifier, agent_path=agent, agent_thread_id=thread))
 
         ready = session_native.prompt("new", "writer")
-        text = session_native.codex_reuse_prompt(agent, ready, True)
+        text = dispatch_contract.codex_reuse_prompt(agent, ready, True)
         pm = [dict(type="session_meta", payload={}),
               call("spawn_agent", "launch", task_name=name, fork_turns="none", agent_type="xy-uiux",
                    model="preferred", reasoning_effort="low"), activity("started", "launch"),
@@ -1604,10 +2434,10 @@ class CodexLaunchContractTest(unittest.TestCase):
             def rows(path, select, **kwargs):
                 data = child_rows if kwargs.get("child") else parent_rows
                 return [value for i, row in enumerate(data) if (value := select(i, row)) is not None]
-            with patch.object(session_native.native_evidence, "_pm_paths", return_value=["pm"]), \
-                    patch.object(session_native.native_evidence, "_pm_metadata"), \
+            with patch.object(session_native.native_generation.pm_inputs, "_pm_paths", return_value=["pm"]), \
+                    patch.object(session_native.native_generation.pm_inputs, "_pm_metadata"), \
                     patch.object(host_events, "_child_rollouts", return_value=["child"]), \
-                    patch.object(session_native, "_rows", side_effect=rows):
+                    patch.object(session_native.native_generation, "_rows", side_effect=rows):
                 session_native.observe(Path("/project"), "codex:" + owner, binding)
 
         observe(pm, child)
@@ -1647,8 +2477,8 @@ class CodexLaunchContractTest(unittest.TestCase):
         def rows(path, select, **kwargs):
             return [value for i, row in enumerate(parent_rows) if (value := select(i, row)) is not None]
 
-        with patch.object(session_native.native_evidence, "_pm_paths", return_value=["pm"]), \
-                patch.object(session_native.native_evidence, "_pm_metadata"), \
-                patch.object(session_native, "_rows", side_effect=rows):
+        with patch.object(session_native.native_generation.pm_inputs, "_pm_paths", return_value=["pm"]), \
+                patch.object(session_native.native_generation.pm_inputs, "_pm_metadata"), \
+                patch.object(session_native.native_generation, "_rows", side_effect=rows):
             with self.assertRaisesRegex(TaskGraphError, r"missing matching native launch.*multi_agent_v2"):
                 session_native._codex(Path("/project"), owner, "/root/worker_1", "thread-1", binding)

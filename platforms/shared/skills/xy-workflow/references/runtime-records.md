@@ -68,12 +68,15 @@ name alone. This example assumes the actual project already supplies the named c
 
 Material choices use `solution_decisions`, an array of objects with unique lowercase `id` and
 the exact `content` presented in the proposal. Omit routine choices. A material decision
-needs the corresponding confirmation before dependent work. Never import a prior approval.
-For explicit material choices or external bindings, show the entire proposed decision and
-use the returned `inception_reply` as an example. A route alone such as `直接开发` or an
-intake-only `确认添加任务` cannot confirm that solution. Combine the route and proposed solution
-in the same response, for example `按刚才这个方案直接开发`. Ordinary work without these
-choices keeps the existing direct-commission path.
+needs the corresponding user decision before dependent work. The original PM may authorize
+from a complete direct commission or uniquely linked natural-language reply that explicitly
+decides every applicable material issue, including external bindings. Keep unresolved issues
+pending and clarify their frozen scope. A route alone or an intake-only confirmation cannot
+decide the solution. High-impact operations and renewed cancelled scopes require a separate
+verified choice after freezing the decision. When using the returned `independent_confirmation`
+for a separate question, present its unchanged `question` through the supported native
+synchronous tool, or display its exact `prompt` as a standalone final message and wait for its
+`reply` in the original interactive user turn. Never import a prior approval.
 
 The Writer and Reviewer have separate lists. Default Skills always apply. Trigger names are
 `swiftui`, `web`, `mobile_ui`, `prototype`, `browser` and `design`. The PM lists an essential
@@ -112,9 +115,16 @@ If the host explicitly reports a failed required file read, pause dependent work
 binding, source, permissions and scope still match. Retry with a fresh call ID from line 1
 through EOF before using other tools. A truncated or altered success cannot be repaired by
 selecting a later result. Stop and rebind if prerequisites changed. For missing QA evidence,
-send only the gaps to the same pending Reviewer. Never replay activation. Read missing
-Skills before rerunning all approved
-checks in the new final turn. Never reuse earlier command receipts.
+send only the gaps to the same pending Reviewer. Never replay activation. If the
+latest completed delivery turn already contains a uniquely attributable complete
+group of successful approved commands, capture those originals without executing
+the commands again. Every repeated group must have its full successful command
+sequence and independent native completion evidence. A single repeated command
+requires distinct proven native process boundaries. Reject incomplete, failed,
+ambiguous, overlapping, reordered or cross-turn groups. Manual and automatic
+receipts use this same selection. If the current delivery lacks necessary
+prerequisites or evidence, read missing Skills before running the approved
+checks in the new final turn. Never reuse earlier-generation command receipts.
 
 ## Inception and dispatch
 
@@ -186,12 +196,15 @@ checks in the new final turn. Never reuse earlier command receipts.
 
    Intake freezes a nonempty version 2 checklist for each new production task. Prefer supplying
    `acceptance` with one condition per line and omitting `acceptance_items` so intake derives the
-   ordered list automatically, or supplying `acceptance_items` alone (intake joins them with newlines
-   into `acceptance`). If both are supplied, list each point once in `acceptance_items` in the exact
-   order of `acceptance`. Keep the approved command list. For example, an export task might use `["仅导出选中行","保留原列顺序"]`.
+   ordered list from explicit line boundaries, or supplying `acceptance_items` alone (intake joins them with newlines
+   into `acceptance`). If both are supplied, the PM owns consistency and completeness. The structured list is frozen verbatim.
+   Harness does not split prose on punctuation, conjunctions, paths or technical terms. Keep the approved command list. For example, an export task might use `["仅导出选中行","保留原列顺序"]`.
    Leave the acceptance version to the intake handler. Preserve the list through handoff, independent
    review and joint acceptance. Require the Reviewer's own findings and matching
    command evidence for every item as described in [closeout](closeout.md#individual-acceptance-items).
+   On a failed review, complete ordered member rows may distinguish `UNCOVERED` evidence gaps from `FAIL`
+   implementation defects with concrete findings. An unclassified rejection needs PM triage. Keep the current
+   delivery when only review evidence is missing; route actual implementation defects back to the Writer.
 
    For an architecture text change, include the adapter's exact `ARCHITECTURE.md`
    path in `affected_features` and its full proposed text in `drafts` under that path.
@@ -216,7 +229,18 @@ checks in the new final turn. Never reuse earlier command receipts.
    on a technical retry. For `authorization=confirmed` continue authorization without
    asking again. Check `session-view` after a lost response. Never replay a consumed
    event. One user turn cannot authorize competing proposals. The result `queued`
-   reserves no files or slots.
+   reserves no files or slots. The Harness can return `needs_inception` for a real native
+   user input whose action or affected scope is ambiguous. An earlier refusal, waiting condition
+   or withdrawal cannot be bypassed by proposing or authorizing with PM-provided assertions.
+   The PM determines intent and limitations from the original user language, including
+   paraphrases, negative or conditional replies. The Harness verifies provenance and binds
+   the decision to the frozen proposal. If several pending questions make a plain reply
+   ambiguous, present the applicable proposal again using `session-propose` with its unchanged
+   scope. The result focuses that question and requires a fresh linked response. An exact
+   supported native question can instead identify its own proposal. Use the original pending
+   scope when a valid linked reply exists. Use the existing retry or resume entry for technical
+   attempts within a frozen decision; a new execution generation never inherits another
+   instance's terminal or verification evidence.
 
    For several independent ordinary non-UI commissions on one turn, use a single
    `{"tasks":[SPEC_A,SPEC_B]}` proposal with distinct IDs and goals. Keep all items
@@ -257,13 +281,20 @@ phrases such as `确认立项`, and never require pasting internal replies or JS
 On Claude Code, when an open choice needs confirmation and `session-propose` returns
 `native_question`, you may invoke `AskUserQuestion` with `questions: [native_question]`
 unchanged. On Codex Default mode `request_user_input` is unavailable — confirm
-unresolved choices directly in ordinary chat instead. Never treat a declined native
-question, an unlinked button, an async acknowledgement or pasted JSON as approval.
+ordinary unresolved choices directly in chat. The returned `independent_confirmation` also
+provides a frozen question for material decisions. A natural-language commission or uniquely
+linked reply explicitly settling all applicable material issues may proceed as above. For
+high-impact operations and renewed cancelled scopes, obtain the separate verified choice
+after freezing. When using the independent question in Codex Default mode, show its exact
+`prompt` as a standalone final message, then wait for the exact linked `reply`. This reference
+identifies that specific frozen decision. Never treat a declined native question, an unlinked
+button, an async acknowledgement or pasted JSON as approval.
 
 For an explicitly requested extra decision or an independent unresolved issue, submit
 `additional_business_confirmation` with `name`, `reason`, `decision_scope`, `options`,
 `evidence` and `resume_condition`. The last field is the actual answer that permits work.
-Show the full decision and request the specific choice. Preserve the original user turn.
+For a pending decision, show the full decision and request the specific choice. Preserve the
+original user turn establishing the decision.
 Do not add routine signatures. Reuse identical verified solution decisions within a request
 without reusing the previous commission. A changed decision needs reconciliation.
 

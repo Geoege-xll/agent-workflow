@@ -48,21 +48,14 @@ class SessionAcceptanceTest(unittest.TestCase):
             with self.assertRaises(TaskGraphError):
                 acceptance.validate(dict(self.scope, **overrides))
 
-    def test_v2_cannot_substitute_criteria_even_with_complete_results_for_the_substitute(self):
+    def test_frozen_explicit_criteria_are_the_review_contract(self):
         expected = ["导出仅含选中行", "保留原列顺序"]
-        unrelated = ["页面可打开", "按钮可点击"]
-        single, multi = expected[0], "\n".join(expected)
-        for text, items in ((single, unrelated), (single, unrelated[:1]), (single, expected),
-                            (multi, expected[:1]), (multi, expected[::-1]), (multi, unrelated),
-                            (multi, [expected[0], unrelated[1]]), (multi, expected + unrelated)):
-            with self.subTest(text=text, items=items):
-                spec = dict(self.scope, acceptance=text, acceptance_items=items)
-                with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-                    acceptance.admit(spec)
-                rows = [dict(self.rows[0], item=item, finding="核对输出 " + item) for item in items]
-                task = dict(spec, acceptance_version=2, reviewer=self.task["reviewer"])
-                with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-                    acceptance.verify(task, dict(self.report, acceptance_results=rows), self.runs)
+        task = acceptance.admit(dict(self.task, acceptance="导出及保留顺序", acceptance_items=expected))
+        rows = [dict(self.rows[0], item=item) for item in expected]
+        self.assertEqual(acceptance.verify(task, dict(self.report, acceptance_results=rows), self.runs), self.report)
+        for wrong in (rows[:1], rows[::-1], [dict(rows[0], item="页面可打开"), rows[1]]):
+            with self.assertRaises(TaskGraphError):
+                acceptance.verify(task, dict(self.report, acceptance_results=wrong), self.runs)
 
     def test_v2_exact_single_and_multi_items_bind_their_own_evidence(self):
         expected = ["导出仅含选中行", "保留原列顺序"]
@@ -77,28 +70,18 @@ class SessionAcceptanceTest(unittest.TestCase):
                 with self.assertRaises(TaskGraphError):
                     acceptance.verify(task, dict(self.report, acceptance_results=wrong), self.runs)
 
-    def test_new_multiline_and_inline_proposals_require_complete_list(self):
+    def test_new_proposals_preserve_prose_and_explicit_items(self):
         fixture = self.session_fixture()
         fixture.turn("开发模块A")
         items = self.scope["acceptance_items"]
-        for text in ("\n".join(items), "；".join(items), "、".join(items), "，".join(items),
-                     "并且".join(items), "验收标准：1. 全部订单可见 2. 未授权字段隐藏",
-                     "- [ ] 全部订单可见\n- [ ] 未授权字段隐藏", "（一）全部订单可见（二）未授权字段隐藏"):
-            with self.subTest(text=text):
-                for fields in ({"acceptance_items": items[:1]}, {"acceptance_items": items[::-1]},
-                               {"acceptance_items": [text]}):
-                    with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-                        fixture.propose("A", acceptance=text, **fields)
-                self.assertEqual(acceptance.admit(dict(self.scope, acceptance=text))["acceptance_version"], 2)
         for version in (None, 0, 1, 2, "legacy"):
             with self.assertRaises(TaskGraphError):
                 fixture.propose("A", acceptance="；".join(items), acceptance_version=version)
-        for text in ("支持导出和打印", "A及B", "可导入同时可导出"):
+        for text in ("支持导出和打印", "A及B", "可导入同时可导出", "导出选中行/保留原列顺序；不改变原表"):
             with self.subTest(text=text):
                 raw = dict(paths=["A"], commands=["check"], acceptance=text)
-                self.assertEqual(len(acceptance.admit(raw)["acceptance_items"]), 2)
-        for text in ("全部订单可见；未授权字段隐藏。", "全部订单可见。\n未授权字段隐藏！"):
-            self.assertEqual(acceptance.admit(dict(self.scope, acceptance=text))["acceptance_items"], items)
+                self.assertEqual(acceptance.admit(raw)["acceptance_items"], [text])
+                self.assertEqual(acceptance.admit(dict(raw, acceptance_items=items))["acceptance_items"], items)
         self.assertEqual(fixture.status(), {})
         phrases = ["并发请求仅成功一次", "数据同步以及确认结果，保持顺序"]
         fixture.ready("A", acceptance="\n".join(phrases), acceptance_items=phrases)
@@ -117,61 +100,19 @@ class SessionAcceptanceTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "unsupported acceptance version"):
             acceptance.verify(dict(self.task, acceptance="检查结果", acceptance_version=1), self.report, self.runs)
 
-    def test_symbol_separators_require_individual_items_even_in_markdown_and_mixed_lists(self):
-        items = ["导出选中行", "保留原列顺序"]
-        for joiner in ("+", "&", "/", "＋", "＆", "／", " /", "/ ", " &", " + ", " / ", "、", "；"):
-            for text in (joiner.join(items), "`" + joiner.join(items) + "`"):
-                with self.subTest(text=text):
-                    raw = dict(id="A", role="xy-backend", paths=["a"], commands=["check"], acceptance=text)
-                    for invalid in (dict(acceptance_items=[text]), dict(acceptance_items=items[:1]),
-                                    dict(acceptance_items=items[::-1])):
-                        with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-                            flow._skill_scope(dict(raw, **invalid))
-                    frozen = flow._skill_scope(raw)
-                    self.assertEqual(frozen["acceptance_items"], items)
-                    self.assertEqual(frozen["acceptance_version"], 2)
-        for text in ("导出选中行+保留原列顺序\n不改变原表", "导出选中行/保留原列顺序；不改变原表"):
-            with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-                acceptance.admit(dict(self.scope, acceptance=text, acceptance_items=[text.splitlines()[0], "不改变原表"]))
-            self.assertEqual(acceptance.admit(dict(self.scope, acceptance=text, acceptance_items=items + ["不改变原表"]))
-                             ["acceptance_items"], items + ["不改变原表"])
-
-    def test_unc_roots_are_literals_without_hiding_neighboring_criteria(self):
+    def test_punctuation_and_unc_paths_are_not_acceptance_grammar(self):
         items = ["完整 UNC 根 //server/share 的 lesson.md 解析为 //server/share/lesson.md", "拒绝 ../escape"]
-        raw = dict(self.task, acceptance="\n".join(items), acceptance_items=items)
-        task = acceptance.admit(raw)
-        self.assertEqual(task["acceptance_items"], items)
-        rows = [dict(self.rows[0], item=item) for item in items]
-        self.assertEqual(acceptance.verify(task, dict(self.report, acceptance_results=rows), self.runs), self.report)
-        for wrong in (items[:1], [raw["acceptance"]], items[::-1], ["完整 UNC 根", *items[1:]]):
-            with self.subTest(wrong=wrong), self.assertRaises(TaskGraphError):
-                acceptance.admit(dict(raw, acceptance_items=wrong))
-        for sep in ("/", "//", "；", "+", "&", "／"):
-            text = f"根 //server/share；A{sep}B"
-            acceptance.admit(dict(raw, acceptance=text, acceptance_items=["根 //server/share", "A", "B"]))
-            with self.assertRaises(TaskGraphError):
-                acceptance.admit(dict(raw, acceptance=text, acceptance_items=["根 //server/share", f"A{sep}B"]))
-
-    def test_chinese_text_at_unc_boundaries_does_not_absorb_another_list(self):
-        for text, items in (("A/B和//server/share", ["A", "B", "//server/share"]),
-                            ("A/B 和 `//server/share`", ["A", "B", "//server/share"]),
-                            ("核实 //server/share和 A/B", ["核实 //server/share", "A", "B"])):
-            with self.subTest(text=text):
-                acceptance.admit(dict(self.task, acceptance=text, acceptance_items=items))
-                with self.assertRaises(TaskGraphError):
-                    acceptance.admit(dict(self.task, acceptance=text, acceptance_items=items[:2]))
-        for join in ("和", "及", "并且", "同时", "且", "以及", "并", "；"):
-            for root in ("根//server/share", "核实 `//server/share`", "访问 //server/共享/课程.md"):
-                text = f"{root}{join}A/B"
-                raw = dict(id="A", paths=["board"], commands=["cat board"], acceptance=text)
-                items = [root.replace("`", ""), "A", "B"]
-                with self.subTest(text=text):
-                    self.assertEqual(acceptance.admit(raw)["acceptance_items"], items)
-                    for wrong in ([text], [items[0], "A/B"], items[:2]):
-                        with self.assertRaises(TaskGraphError):
-                            acceptance.admit(dict(raw, acceptance_items=wrong))
-                    frozen = acceptance.admit(dict(raw, acceptance_items=items))
-                    self.assertEqual(frozen["acceptance_items"], items)
+        for joiner in ("+", "&", "/", "＋", "＆", "／", "、", "；", "和", "及"):
+            text = joiner.join(items)
+            raw = dict(self.task, acceptance=text)
+            raw.pop("acceptance_items")
+            self.assertEqual(acceptance.admit(raw)["acceptance_items"], [text])
+            task = acceptance.admit(dict(raw, acceptance_items=items))
+            rows = [dict(self.rows[0], item=item) for item in items]
+            self.assertEqual(acceptance.verify(task, dict(self.report, acceptance_results=rows), self.runs), self.report)
+        raw = dict(self.task, acceptance="\n".join(items))
+        raw.pop("acceptance_items")
+        self.assertEqual(acceptance.admit(raw)["acceptance_items"], items)
 
     def test_paths_urls_and_technical_names_are_single_but_still_need_real_result(self):
         for text in ("读取 src/board.py", "读取 docs/PROJECT.md", "解析 /api/v1/orders", "读取 ./app/main.ts",
@@ -194,17 +135,12 @@ class SessionAcceptanceTest(unittest.TestCase):
                 with self.assertRaises(TaskGraphError):
                     acceptance.verify(dict(task, acceptance_items=["另一个结果"]), report, self.runs)
 
-    def test_batch_cannot_hide_an_unlisted_multi_item_member(self):
+    def test_batch_freezes_each_members_explicit_or_line_based_criteria(self):
         fixture = self.session_fixture()
         fixture.turn("开发模块A和模块B")
         one = dict(id="A", role="xy-backend", revision=1, goal="模块A", paths=["A"], commands=["check"],
                    solution="添加模块", acceptance="检查模块", controlled_document_projection=test_session_flow.NO_DOCS)
         two = dict(one, id="B", goal="模块B", paths=["B"], acceptance="显示结果\n隐藏私密字段")
-        with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-            flow.change(fixture.root, fixture.pm, "propose", {"tasks": [one, dict(two, acceptance_items=["显示结果"])]})
-        with flow._plan(fixture.root, fixture.pm, write=False) as (state, _):
-            self.assertEqual(state["proposals"], {})
-
         proposal = flow.change(fixture.root, fixture.pm, "propose", {"tasks": [one, two]})
         self.assertEqual(proposal["members"][1]["scope"]["acceptance_items"], two["acceptance"].splitlines())
         self.assertEqual([m["scope"]["acceptance_version"] for m in proposal["members"]], [2, 2])
@@ -257,6 +193,60 @@ class SessionAcceptanceTest(unittest.TestCase):
                 acceptance.verify(self.task, dict(self.report, acceptance_results=self.rows),
                                   [dict(self.runs[0], **changed)])
 
+    def test_rejection_validates_every_field_before_classification(self):
+        first, second = self.rows
+        uncovered = dict(second, verdict="UNCOVERED", finding="", run_index=None, uncovered_reason="缺访问")
+        failed = dict(second, verdict="FAIL", finding="未授权字段仍可见", run_index=None)
+
+        def classify(rows):
+            report = dict(self.report, acceptance_results=rows)
+            original = deepcopy(report)
+            result = acceptance.rejection(self.task, {"finding": "SKILL_EVIDENCE " + json.dumps(report)})
+            self.assertEqual(report, original)
+            return result
+
+        self.assertEqual("evidence_gap", classify([first, uncovered]))
+        self.assertEqual("implementation_defect", classify([first, failed]))
+        self.assertEqual("implementation_defect", classify([first, dict(failed, run_index=0)]))
+        for valid in (uncovered, failed):
+            for key in valid:
+                with self.subTest(verdict=valid["verdict"], missing=key):
+                    self.assertEqual("review_rejected", classify([first, {k: v for k, v in valid.items() if k != key}]))
+            for invalid in (dict(valid, unknown="extra"), dict(valid, task_id="B"), dict(valid, item="wrong"),
+                            dict(valid, verdict="UNKNOWN"), dict(valid, finding=[]), dict(valid, uncovered_reason=[]),
+                            dict(valid, run_index=False), dict(valid, run_index=-1), dict(valid, run_index=1),
+                            dict(valid, run_index="0"), dict(valid, run_index=0.0)):
+                with self.subTest(row=invalid):
+                    self.assertEqual("review_rejected", classify([first, invalid]))
+            for invalid_pass in (dict(first, finding=" "), dict(first, run_index=None),
+                                 dict(first, run_index=True), dict(first, uncovered_reason="gap")):
+                self.assertEqual("review_rejected", classify([invalid_pass, valid]))
+        self.assertEqual("review_rejected", classify([first, dict(uncovered, uncovered_reason=" ")]))
+        self.assertEqual("review_rejected", classify([first, dict(uncovered, run_index=0)]))
+        self.assertEqual("review_rejected", classify([first, dict(failed, finding=" ")]))
+        self.assertEqual("review_rejected", classify([first, dict(failed, uncovered_reason="gap")]))
+        for rows in ([], [first], [first, first], [uncovered, first], self.rows):
+            self.assertEqual("review_rejected", classify(rows))
+        self.assertEqual("review_rejected", classify([dict(first, verdict="FAIL", run_index=None),
+                                                     dict(uncovered, uncovered_reason="")]))
+
+    def test_joint_rejection_checks_member_index_and_all_rows_before_classification(self):
+        other = dict(self.scope, id="B", commands=["cat extra"])
+        job = dict(members=[dict(scope=self.scope), dict(scope=other)],
+                   reviewer=self.task["reviewer"], commands=["cat board", "cat extra"])
+        second = [dict(row, task_id="B", run_index=1) for row in self.rows]
+        second[-1].update(verdict="UNCOVERED", run_index=None, uncovered_reason="缺访问")
+
+        def classify(rows):
+            return acceptance.rejection(job, {"finding": "SKILL_EVIDENCE " + json.dumps(
+                dict(self.report, acceptance_results=rows))})
+
+        self.assertEqual("evidence_gap", classify(self.rows + second))
+        self.assertEqual("review_rejected", classify(self.rows + [dict(second[0], run_index=0), second[1]]))
+        concrete = dict(second[-1], verdict="FAIL", finding="字段泄漏", uncovered_reason="", run_index=1)
+        self.assertEqual("implementation_defect", classify(self.rows + [second[0], concrete]))
+        self.assertEqual("review_rejected", classify(self.rows + [second[0], dict(concrete, run_index=0)]))
+
     def test_joint_review_uses_frozen_member_order_and_member_commands(self):
         other = dict(self.scope, id="B", commands=["cat extra"])
         job = dict(members=[dict(scope=self.scope), dict(scope=other)],
@@ -271,7 +261,7 @@ class SessionAcceptanceTest(unittest.TestCase):
             with self.assertRaises(TaskGraphError):
                 acceptance.verify(job, dict(report, acceptance_results=changed), runs)
 
-    def test_omitted_acceptance_derives_from_acceptance_items_and_trailing_period_normalized(self):
+    def test_omitted_acceptance_derives_from_explicit_items(self):
         fixture = self.session_fixture()
         fixture.turn("开发模块A")
         items = ["Returns greeting for non-empty name", "Raises ValueError on empty name"]
@@ -281,10 +271,10 @@ class SessionAcceptanceTest(unittest.TestCase):
         proposal = flow.change(fixture.root, fixture.pm, "propose", {"task": task})
         self.assertEqual(proposal["scope"]["acceptance"], "\n".join(items))
         self.assertEqual(proposal["scope"]["acceptance_items"], items)
-        # English trailing periods match explicit acceptance_items without friction.
+        # Explicit items retain their exact wording independently of prose punctuation.
         admitted = acceptance.admit(dict(self.scope, acceptance="\n".join(i + "." for i in items),
                                          acceptance_items=items))
         self.assertEqual(admitted["acceptance_items"], items)
-        # Empty or mismatched acceptance_items remain rejected.
-        with self.assertRaisesRegex(TaskGraphError, "ordered acceptance_items"):
-            acceptance.admit(dict(self.scope, acceptance=items[0], acceptance_items=items))
+        # An empty list cannot authorize acceptance.
+        with self.assertRaises(TaskGraphError):
+            acceptance.admit(dict(self.scope, acceptance=items[0], acceptance_items=[]))

@@ -48,7 +48,7 @@ def _scope(root, task):
     inputs = [*task.get("inputs", []), *session_protected.inputs(task), task.get("adapter", "project.yaml"),
               *task.get("document_paths", []), *task.get("document_baseline", {})]
     if decision := task.get("controlled_document_projection"):
-        from lib.harness.dispatch.document_projection import paths as projection_paths
+        from lib.documents.document_projection import paths as projection_paths
         inputs.extend(projection_paths(root, task.get("adapter", "project.yaml"), decision))
     catalog = session_protected.review_catalog(root, task) if task.get("reverify") else {}
     if task.get("reverify") and "absent_catalog" in task.get("binding", {}):

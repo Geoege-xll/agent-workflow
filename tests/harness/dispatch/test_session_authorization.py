@@ -228,7 +228,7 @@ class AuthorizationTest(unittest.TestCase):
         self.turn("讨论需求")
         notice("historical")
         self.turn("先登记两个提案")
-        with patch.object(native_evidence, "_cached_skill_notice", return_value=False):
+        with patch.object(native_evidence.pm_inputs, "_cached_skill_notice", return_value=False):
             proposal = self.change("propose", tasks=specs)
             self.turn("好，全部开始吧")
             notice("after-confirmation")
@@ -251,7 +251,7 @@ class AuthorizationTest(unittest.TestCase):
             self.turn("好，按这个范围检查吧")
             if host == "codex":
                 self.append(dict(type="function_call_output", call_id="call_shell", output="failed"))
-            with patch.object(flow.private_storage, "save_json", side_effect=OSError("disk")):
+            with patch.object(flow.private_storage, "save_plan", side_effect=OSError("disk")):
                 with self.assertRaisesRegex(OSError, "disk"):
                     self.change("authorize", id="audit")
             self.assertEqual([], self.state()["consumed"])

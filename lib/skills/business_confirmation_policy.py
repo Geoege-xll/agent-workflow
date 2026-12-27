@@ -20,7 +20,7 @@ from typing import Iterable
 
 # 直接脚本由上方可信 __file__ 引导到核心根，包模式则沿用调用方已选定的固定核心。
 from lib.skills.skill_contracts import expand_skill_contract, verification_scope_errors
-from lib.harness.task_graph.model import SOLUTION_GATE_RE
+from lib.runtime.scope_fields import SOLUTION_GATE_RE
 
 
 # 只有 WORKFLOW 声明这张适用条件表。schema 和全局约束链接同一节；

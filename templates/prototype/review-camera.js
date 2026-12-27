@@ -28,6 +28,12 @@
     const updateManually = (c) => { followingFit = false; update(c); };
     function fit() {
       followingFit = true;
+      if (readArea) {
+        // overflow:hidden 仍允许浏览器为焦点滚动父容器。适应须恢复相机使用的视口原点，
+        // 否则计算得到的居中变换还会被这段原生滚动偏移一次。
+        viewport.scrollLeft = 0;
+        viewport.scrollTop = 0;
+      }
       const size = dimensions();
       if (!readArea) {
         // 历史独立入口继续使用其原有的顶部留白、缩放下限与相机恢复约定。
@@ -96,6 +102,7 @@
       resizeObserver.observe(viewport);
     }
     return Object.freeze({ applyCam, fit, refresh, zoom, move, read, readArea,
+      get followsFit() { return followingFit; },
       resetZoom() { const c = read(); if (c) zoom(1 / c.k); },
       restore() {
         // 换页恢复的是符合旧持久化合同的相机；上一页的临时适应下限不跨页继承。

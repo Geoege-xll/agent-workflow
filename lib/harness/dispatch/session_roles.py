@@ -4,142 +4,23 @@ from pathlib import Path
 import json
 import re
 import shlex
-import tomllib
 
-from lib.harness.dispatch import session_skills
+from lib.skills import bound_skills as session_skills, reference_selection
+from lib.skills.reference_selection import _selection_rules
+from lib.skills.role_selection import writer_role, _role
 from lib.harness.task_graph.fields import is_within, safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError, require as _require
-from lib.hosts.factory import packaged_host, packaged_payload
-from lib.project.project_discovery import discover_project
-from lib.project.validate_project_config import validate_workspace
-from lib.runtime.safe_text import read_file
-from lib.skills.role_skills import IMPLEMENTER_ROLES, ROLE_SKILLS
+from lib.hosts.role_definitions import _codex_definition, _check_overrides
+from lib.hosts.factory import packaged_host, packaged_metadata, packaged_payload
+from lib.hosts.dispatch_contract import _inherit, adapt_preferences, check_options
+from lib.runtime.safe_text import material_read_scope, read_material as read_file
+from lib.skills.role_skills import ROLE_SKILLS
 
 
 PACKAGE = Path(__file__).resolve().parents[3]
 
 
-def _engineering(root, task):
-    adapter = task.get("adapter", "project.yaml")
-    _require(adapter in ("project.yaml", ".awf/project.yaml"), "invalid project adapter")
-    body = read_file(root / adapter)
-    overrides = None
-    if body:
-        errors = []
-        overrides = validate_workspace(body.decode().splitlines(), errors)
-        _require(not errors, ", ".join(errors))
-    modules = discover_project(root, overrides).modules
-    roles = set()
-    paths = string_list(task["paths"], "paths")
-    for path in paths:
-        path = safe_relative_path(path, "paths")
-        matches = [m for m in modules if is_within(path, m.root)]
-        if matches:
-            roles.add(max(matches, key=lambda m: len(Path(m.root).parts)).primary_role)
-        roles.update(m.primary_role for m in modules if is_within(m.root, path))
-    if not roles and paths and all("/" not in path and Path(path).suffix.lower() in
-                                   {".html", ".htm", ".css", ".svg"} for path in paths):
-        return "xy-web"
-    _require(len(roles) == 1, "ambiguous or unknown implementation stack, split work or specify task.role")
-    return roles.pop()
-
-
-def writer_role(root, task):
-    """Freeze a single named writer in the proposal before authorization."""
-    try:
-        return _role(root, task, "consultant" if task.get("solution_consultation") is True else "writer")
-    except (OSError, TypeError, ValueError) as exc:
-        raise TaskGraphError(f"cannot resolve writer role: {exc}") from exc
-
-
-def _role(root, task, kind):
-    if kind == "consultant":
-        role = task.get("role")
-        if "role" not in task and task.get("surface_kind") == "design_ui":
-            role = "xy-uiux"
-        _require(task.get("solution_consultation") is True and isinstance(role, str)
-                 and role in IMPLEMENTER_ROLES | {"xy-uiux"}
-                 and task.get("paths") == [] and task.get("commands", []) == []
-                 and task.get("workflow_level", "Full") == "Full" and task.get("task_type", "read_only") == "read_only"
-                 and task.get("ui", "none") == "none" and not task.get("skill_commands")
-                 and not {"design_mode", "prototype", "ui_change", "standards_exceptions", "solution_decisions"} & task.keys(),
-                 "consultation requires a read-only Full engineering or design role")
-        surface = "design_ui" if role == "xy-uiux" else "non_ui"
-        _require(task.get("surface_kind", surface) == surface, "wrong consultation surface")
-        inputs = string_list(task.get("inputs"), "inputs")
-        _require(inputs and all(safe_relative_path(path, "inputs") != "." for path in inputs),
-                 "scoped consultation inputs required")
-        return role
-    _require(kind in ("writer", "reviewer") and "solution_consultation" not in task, "invalid native role kind")
-    if kind == "reviewer":
-        return "xy-qa"
-    design = task.get("design_mode")
-    if design == "standards_only":
-        from lib.documents.standard_paths import standard_domain
-        from lib.documents.validate_project_docs import project_docs_layout
-        adapter = task.get("adapter", "project.yaml")
-        _require(adapter in ("project.yaml", ".awf/project.yaml")
-                 and task.get("role", "xy-uiux") == "xy-uiux" and task.get("ui", "none") == "none"
-                 and not task.get("prototype"), "design standards cannot authorize a prototype")
-        _, layout = project_docs_layout(root, Path(adapter))
-        paths = string_list(task.get("paths"), "paths")
-        _require(paths and all(standard_domain(safe_relative_path(path, "paths"), layout["standards_root"])
-                               == "design" and not (root / path).is_dir() for path in paths),
-                 "only exact design-standard Markdown files are allowed")
-        _require("prototype" not in task.get("skill_triggers", [])
-                 and all("xy-prototype-verify" not in task.get(key, [])
-                         for key in ("required_skills", "supplemental_skills")),
-                 "standards-only tasks must not verify prototypes")
-        return "xy-uiux"
-    _require(design is None or (design == "prototype" and task.get("ui") in ("prototype_only", "prototype_first")),
-             "inconsistent design mode")
-    if task.get("ui") in ("prototype_only", "prototype_first"):
-        _require(task.get("role", "xy-uiux") == "xy-uiux", "prototype writer must be xy-uiux")
-        return "xy-uiux"
-    selected = task["role"] if "role" in task else _engineering(root, task)
-    _require(selected in IMPLEMENTER_ROLES, "named engineering writer required")
-    return selected
-
-
-def _check_shadow(directory, role, expected=None):
-    config = read_file(directory / "config.toml")
-    settings = tomllib.loads(config.decode()).get("agents", {}) if config else {}
-    _require(isinstance(settings, dict) and role not in settings, "conflicting Codex agent settings")
-    paths = [directory / entry["config_file"] for entry in settings.values()
-             if isinstance(entry, dict) and entry.get("config_file")]
-    agents = directory / "agents"
-    _require(not directory.is_symlink() and not agents.is_symlink(), "unsafe native role path")
-    if agents.exists():
-        paths.extend(p for p in agents.iterdir() if p.suffix == ".toml" and p != expected)
-    for path in dict.fromkeys(paths):
-        body = read_file(path)
-        if body:
-            _require(tomllib.loads(body.decode()).get("name") != role, "conflicting Codex role definition")
-
-
-def _codex_definition(root, role, directory, template, *, optional=False):
-    for scope in (root, *root.parents):
-        _check_shadow(scope / ".codex", role)
-        if (scope / ".git").exists() or not any((p / ".git").exists() for p in scope.parents):
-            break
-    path = directory / "agents" / (role + ".toml")
-    _check_shadow(directory, role, path)
-    body = read_file(path)
-    if optional and body is None:
-        return None
-    _require(body, "missing named Codex role definition")
-    actual, expected = (tomllib.loads(text.decode()) for text in (body, read_file(PACKAGE / template)))
-    _require(expected.get("name") == role and all(expected.get(k) and actual.get(k) == expected[k]
-             for k in ("name", "description", "developer_instructions")), "Codex role definition mismatch")
-    return sha256(body).hexdigest(), actual
-
-
-def _check_overrides(overrides, arguments):
-    for key, option in (("model", "model"), ("model_reasoning_effort", "reasoning_effort")):
-        if key in overrides and option in arguments:
-            _require(overrides[key] == arguments[option], f"named Codex role conflicts with requested {key}")
-
-
+@material_read_scope()
 def resolve(root, pm, task, kind, mode="named", *, automatic=False):
     """No model is forced when the preference contract delegates to the host."""
     host, sep, owner = pm.partition(":")
@@ -165,10 +46,9 @@ def resolve(root, pm, task, kind, mode="named", *, automatic=False):
             for path in (source, policy):
                 selection["resources"][path] = sha256(read_file(PACKAGE / path)).hexdigest()
         else:
-            from lib.harness.task_graph.records import decode
             native = (f"native-agent-templates/codex/{role}.toml" if host == "codex"
                       else f"agents/{role}.md")
-            meta = decode(read_file(PACKAGE / "sources.json"))
+            meta = packaged_metadata(PACKAGE)
             context = "plugins/plugin-context.md"
             packaged_host(PACKAGE, expected=host, provenance=meta,
                           resources=(source, native, "plugins/dispatch_preferences.py",
@@ -180,7 +60,7 @@ def resolve(root, pm, task, kind, mode="named", *, automatic=False):
                      "native role has no matching source")
             from plugins.dispatch_preferences import PreferenceError, resolve_preferences, host_root
             if host == "codex" and mode == "named":
-                definition = _codex_definition(root, role, host_root(host), native, optional=automatic)
+                definition = _codex_definition(root, role, host_root(host), native, package=PACKAGE, optional=automatic)
                 if definition is None:
                     mode = "injected"
                 else:
@@ -223,31 +103,6 @@ def resolve(root, pm, task, kind, mode="named", *, automatic=False):
         raise TaskGraphError(f"cannot resolve professional role: {exc}") from exc
 
 
-def _supports_effort(version):
-    return (isinstance(version, str) and re.fullmatch(r"\d{1,6}(?:\.\d{1,6}){2}", version)
-            and tuple(map(int, version.split("."))) >= (2, 1, 292))
-
-
-def _inherit(profile, keys):
-    for key in keys:
-        option = "reasoning_effort" if key == "effort" and profile["host"] == "codex" else key
-        profile["native_arguments"].pop(option, None)
-        profile[key] = None
-        profile["sources"][key] = "host_default"
-    if keys:
-        profile["host_defaults"] = sorted(keys)
-
-
-def adapt_preferences(profile, fields, data):
-    """Only optional launch preferences may inherit host defaults."""
-    keys = set(profile.get("host_defaults", ()))
-    for arg in ("model", "effort", "reasoning_effort"):
-        if arg in profile["native_arguments"] and (
-                arg not in fields or arg == "effort" and not _supports_effort(data.get("claude_version"))):
-            keys.add("model" if arg == "model" else "effort")
-    _inherit(profile, keys)
-
-
 def verify_profile(root, pm, task, binding):
     """Recheck role, resources and requested options against the effective launch."""
     profile = binding["profile"]
@@ -258,35 +113,7 @@ def verify_profile(root, pm, task, binding):
     _require(current == profile, "native role configuration changed")
 
 
-def check_options(profile, fields, data):
-    """Use the same capabilities for mode selection, preflight and launch."""
-    if data.get("shared_workspace"):
-        _require((profile["host"] == "codex" or (profile["host"] == "claude" and profile["mode"] == "named"
-                 and "reuse_agent" not in data)) and not any(k in data for k in
-                 ("isolated_workspace", "codex_resume")),
-                 "shared launch requires verifiable Codex turns or a fresh named Claude role with a trusted hook")
-    else:
-        _require(data.get("isolated_workspace") is True or ("isolated_workspace" not in data
-                 and data.get("codex_resume")),
-                 "omit isolated_workspace for shared dispatch or explicitly request host isolation")
-    if data.get("codex_resume"):
-        _require(data["codex_resume"] is True and profile["host"] == "codex"
-                 and "task_name" in fields and "cwd" not in fields,
-                 "Codex CLI resume requires a native task name and inherited cwd")
-    # Claude's generic child still needs subagent_type. Codex injection
-    # omits agent_type but always requires fork_turns.
-    options = profile["native_arguments"]
-    missing = sorted(options.keys() - fields)
-    if profile["host"] == "codex" and "fork_turns" in missing:
-        raise TaskGraphError("Codex spawn_agent lacks fork_turns; use multi_agent_v2 with "
-                             "task_name and fork_turns=none before launching (fork_context is not equivalent)")
-    _require(not missing, "native creation tool lacks required role, isolation, model or effort fields: "
-             + ", ".join(missing))
-    if "effort" in options:
-        _require(_supports_effort(data.get("claude_version")),
-                 "Claude Agent effort requires an observed client version of at least 2.1.292")
-
-
+@material_read_scope()
 def supplemental_material(profile, path, *, package=None):
     """Recognize only a specific host read, without scanning any Skill directories."""
     external = profile.get("external_skills", {})
@@ -336,6 +163,7 @@ def _verified_material(profile):
     return _verified_text(profile, f"roles/{role}.md"), skills
 
 
+@material_read_scope()
 def instructions(profile):
     """Return the complete role and exact skill file list only for the bound worker."""
     role_text, skills = _verified_material(profile)
@@ -347,117 +175,9 @@ def activation(profile, marker):
     return activation_bundle(profile, marker)[0]
 
 
-def _selection_rules(policy, role):
-    """Keep common rules verbatim. Only defer known, separately addressable guidance."""
-    deferred = {
-        "Recommended Web, Apple and mobile UI candidates",
-        "Design method selection for xy-uiux",
-        "Impeccable design guidance",
-        "Design topic query",
-        "Desktop verification",
-    }
-    sections = re.split(r"(?m)(?=^## )", policy)
-    headings = [section.split("\n", 1)[0][3:] for section in sections[1:]]
-    if any(headings.count(name) != 1 for name in deferred):
-        return policy
-    if role == "xy-uiux":
-        deferred.remove("Design method selection for xy-uiux")
-    if role == "xy-desktop":
-        deferred.remove("Desktop verification")
-    selected = [sections[0]]
-    for title, section in zip(headings, sections[1:], strict=True):
-        if title not in deferred:
-            selected.append(section)
-    selected.append("Before any applicable selection or use, including cross-stack review, read the relevant "
-                    "sections below from the verified policy above, including dependencies and exceptions. "
-                    "If uncertain, read the full policy.\n")
-    selected.extend("- " + title + "\n" for title in headings if title in deferred)
-    return "".join(selected)
-
-
-def _ordinary_references(host, packaged, reviewer):
-    """Package-relative paths and navigation hints, never a grant of read authority."""
-    refs = [
-        ("xy-code-standards", "rules.md", ("Verification policy",
-                                         "Responsibilities, file structure and design patterns",
-                                         "Data semantics and precision")),
-        ("xy-build-verify", "verification-scope.md",
-         ("Determine minimum sufficient verification first", "Verification by change type",
-          "Independent QA review and PM delivery" if reviewer else "Handoff and valid evidence")),
-    ]
-    if reviewer:
-        refs.extend([
-            (None, "pm-integration.md", ("Native review method",)),
-            ("xy-qa-review", "inputs.md", ("Inputs", "Current review scope", "Bound Reviewer decisions",
-                                           "Fixed receipt construction")),
-            ("xy-qa-review", "implementation-acceptance.md",
-             ("Scope, source and verification", "Independent standards coverage")),
-            ("xy-workflow", "closeout.md", ("Session closeout",)),
-        ])
-    for skill, name, titles in refs:
-        base = Path(session_skills.builtin_path(skill, packaged)).parent if skill else Path("platforms") / host
-        yield base / "references" / name, titles
-
-
-def _reference_sections(body, name, titles, reviewer):
-    from lib.documents.markdown_headings import ATX_HEADING, atx_section_bounds, heading_ranges
-    from lib.documents.validate_project_docs import STANDARD_RULE_RE
-
-    if not reviewer or name == "pm-integration.md":
-        return [(*atx_section_bounds(body, title), title) for title in titles]
-
-    # Shared reviewers cannot shell out to search for missing headings or rule IDs.
-    # Index the original guides once, including introductions and conditional branches.
-    sections = []
-    seen = set()
-    for start, end in heading_ranges(body, (), outline=False, subtree=True):
-        if not seen and start:
-            sections.append((0, start, "Preamble"))
-        heading = ATX_HEADING.fullmatch(body[start:end].partition("\n")[0].rstrip("\r"))
-        if not heading or not heading[2] or heading[2] in seen:
-            raise ValueError("ambiguous reference heading")
-        title = heading[2]
-        seen.add(title)
-        if name == "rules.md":
-            ids = [rule for rule, _ in STANDARD_RULE_RE.findall(body[start:end])]
-            if ids:
-                title += " " + ",".join(ids)
-        sections.append((start, end, title))
-    if not seen.issuperset(titles):
-        raise ValueError("missing reference heading")
-    return sections
-
-
 def _reference_ranges(host, packaged, reviewer, *, package=None, include_method=False):
-    """Navigation only. Use the same bound package for coordinates and reads."""
-    package = package or PACKAGE
-
-    rows = []
-    for relative, titles in _ordinary_references(host, packaged, reviewer):
-        name = relative.name
-        path = package / relative
-        raw = read_file(path)
-        ranges = []
-        try:
-            if not raw or b"\r" in raw.replace(b"\r\n", b""):
-                raise ValueError("missing or ambiguous reference lines")
-            body = raw.decode("utf-8")
-            for start, end, title in _reference_sections(body, name, titles, reviewer):
-                first = body.count("\n", 0, start) + 1
-                last = body.count("\n", 0, end) + int(body[end - 1] != "\n")
-                location = f"{first}+{last - first + 1}" if host == "claude" else f"{first}-{last}"
-                ranges.append(f"{location} {title}")
-        except ValueError:
-            # Never publish a partial map. Keep the bound Claude Read path for fallback.
-            if host == "claude":
-                rows.append(str(path))
-        else:
-            row = (str(path) if host == "claude" else name) + " " + " | ".join(ranges)
-            if include_method and name == "pm-integration.md":
-                # The one unconditional host section, from the same bound bytes as its coordinates.
-                row += "\n" + body[start:end]
-            rows.append(row)
-    return "\n".join(rows)
+    return reference_selection._reference_ranges(host, packaged, reviewer, package=package or PACKAGE,
+                                                  include_method=include_method)
 
 
 def _retained_activation(profile, saved):
@@ -469,16 +189,14 @@ def _retained_activation(profile, saved):
              and packaged_host(PACKAGE) == host, "changed or missing shared authority file")
     policy = session_skills.policy(host)
     try:
-        store = runtime_store._store(host)
-        state = runtime_store._state(store, host)
-        _require(state and PACKAGE == store / state["active"] / host, "inactive native reader")
-        # Construct candidates only from the local host's retained pins. Never open a path from the text.
-        lines = set(saved.split(b"\n"))
-        roots = {store / pin / host for pin in state["retained"]}
-        matches = [root for root in roots if ("Shared Skill selection policy: " + str(root / policy)).encode() in lines]
-        _require(len(matches) == 1 and matches[0] != PACKAGE, "unverified shared activation origin")
-        original = matches[0]
-        runtime_store._installed(store, original.parent.name, host)
+        # 文本仅定位原根。物理路径、宿主和独立摘要必须由当前数据根的来源核验入口确认。
+        prefix = b"Shared Skill selection policy: "
+        suffix = ("/" + policy).encode()
+        matches = [line for line in saved.split(b"\n") if line.startswith(prefix)]
+        _require(len(matches) == 1 and matches[0].endswith(suffix), "unverified shared activation origin")
+        original = Path(matches[0][len(prefix):-len(suffix)].decode())
+        _require(matches[0] == prefix + str(original / policy).encode(), "unverified shared activation origin")
+        runtime_store.verify_retained_package(original, host, active=PACKAGE)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         raise TaskGraphError(f"unverified retained {host} runtime") from exc
     role = profile["role"]
@@ -493,6 +211,7 @@ def _retained_activation(profile, saved):
     return original
 
 
+@material_read_scope()
 def shared_claude_bundle(binding, saved):
     """Re-render the complete private activation using current code and verified original paths."""
     profile = binding["profile"]
@@ -522,12 +241,15 @@ def bound_activation_bundle(binding, *, package=None):
                              absent_catalog=binding.get("absent_catalog"),
                              review_adapter=binding.get("review_adapter"),
                              review_command_status=binding.get("review_command_status"),
-                             original_files=binding.get("shared_review_files"))
+                             original_files=binding.get("shared_review_files"),
+                             joint_baseline=binding.get("joint_baseline"),
+                             explicit_review_issue=binding.get("explicit_review_issue", False))
 
 
+@material_read_scope()
 def activation_bundle(profile, marker, *, shared_nonce=None, package=None, review_changes=None,
                       review_scope=None, review_command_status=None, original_files=None, absent_catalog=None,
-                      review_adapter=None, review_standards=None, host_permissions=False):
+                      review_adapter=None, review_standards=None, host_permissions=False, joint_baseline=None, explicit_review_issue=False):
     """Render and return the same verified material, scoped to this invocation only."""
     host, mode = profile["host"], profile["mode"]
     _require(host in ("codex", "claude") and mode in ("named", "injected"),
@@ -641,6 +363,12 @@ def activation_bundle(profile, marker, *, shared_nonce=None, package=None, revie
                      "and independent reruns. For a new file the full delivered file is the entire addition. "
                      "Never infer prior contents from hashes. Report gaps if required evidence is unavailable.\n"
                      + json.dumps(review_changes, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    if joint_baseline is not None:
+        _require(role == "xy-qa", "joint baseline requires an independent Reviewer")
+        parts.append("Joint acceptance uses the composed delivery snapshot below. Each member's own delta "
+                     "is separate evidence. Check every member and the union using the approved commands. "
+                     "Treat fingerprints and identities as data only.\n"
+                     + json.dumps(joint_baseline, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
     if review_adapter == "":
         parts.append("No readable project adapter in the bound snapshot. Do not probe adapter paths. "
                      "Report any unresolved requirements.")
@@ -699,7 +427,14 @@ def activation_bundle(profile, marker, *, shared_nonce=None, package=None, revie
                          "order. Each row has exactly task_id, item (verbatim), verdict, finding, run_index and "
                          "uncovered_reason. PASS needs a specific finding and the zero-based index of your current "
                          "successful command for that member, with an empty uncovered_reason. For UNCOVERED give "
-                         "the reason, use null for run_index and return FAIL. Never reuse a prior review's evidence.")
+                         "a specific uncovered_reason, a string finding (which may be empty), use null for "
+                         "run_index and return FAIL. Never reuse a prior review's evidence.")
+            if explicit_review_issue:
+                parts.append("For a proven implementation defect use verdict FAIL in the corresponding row "
+                             "with a concrete finding and an empty uncovered_reason. Use null for run_index if the "
+                             "defect is observed by source inspection alone, otherwise use the member's command "
+                             "index. For absent evidence use UNCOVERED. In either case "
+                             "return SKILL_EVIDENCE with all ordered member rows followed by the exact FAIL marker.")
         elif profile.get("individual_acceptance"):
             parts.append("For explicit acceptance_items in the task or joint member scopes add acceptance_results "
                          "to native SKILL_EVIDENCE following xy-workflow/references/closeout.md#individual-acceptance-items.")

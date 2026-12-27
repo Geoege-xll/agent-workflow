@@ -67,7 +67,12 @@ PM with a native launch turn. Use its `app_server_turn` on the current connectio
 or pass its exact `cli_arguments` and `cli_prompt` to a serial resume of that PM.
 Use the next returned turn after binding. The Writer edits and verifies in that assignment.
 For a shared binding with `instructions.activation_file`, the child's first tool call
-must read that exact private file in full, followed by the assigned Skills in order.
+must use native `exec_command` to read the exact absolute path from the successful
+`session-bind` result in full with `cat -- ABSOLUTE_PATH`, followed by the assigned Skills
+in order. The returned native message retains `instructions.activation_file` in its
+JSON and supplies the literal shell-quoted command from that same field, including for
+parallel dispatch. Forward the message once and perform that activation read once.
+This is the complete private role, Skill and evidence handoff for that child.
 Use the actual host session identity and the bound project. Keep the original
 child path and thread UUID. Run the approved checks separately and retain their results.
 Use a literal command and display the complete result. For a yielded script
@@ -173,13 +178,18 @@ Read it once after activation and mandatory Skills. Inspect the actual implement
 test inputs and original receipts independently. Reopen only missing or changed
 material. Do not repeat the scope in the prompt or read the entire PM plan.
 Use the bound runtime for additional Skills. A pending Reviewer may request missing
-evidence, then rerun verification. A terminal FAIL still requires rework and fresh QA.
+evidence. Capture the verified originals from the latest completed delivery turn
+when an independently attributable complete approved command group is present.
+Run the approved checks again only when necessary evidence is missing or invalid.
+A terminal FAIL still requires resolution and fresh QA.
 Without a packet, provide the full original handoff.
 
 After disconnection, never resume an evicted child from the PM checkout.
 For a bound idle child awaiting stop, run `read session-parallel stop A` for one
 task at a time. Resume the original parent with that turn's cwd and inherited permissions. Forward the returned turn unchanged. Require the exact
-STOPPED marker and `write session-stop` before releasing the protection.
+STOPPED marker and `write session-stop` before releasing the protection. A prose reply that
+mentions READY or STOPPED is not a native receipt. Let the host adapter correlate the completed
+turn, exact recipient and settled execution; do not infer readiness, delivery or stop from prose.
 Send the stop command first. Keep the client connected until the child's own turn
 finishes even if its parent returns early. Reconcile before retrying. A cancelled
 pre-context turn without tools or results cannot acknowledge stop or deliver work.
@@ -196,8 +206,9 @@ Enable subagents on the initial PM session. Pass `--cd` before `resume`.
 Keep QA independent and the reviewed files unchanged. Run Harness operations from
 the original PM project. Serialize resumes of a single PM.
 
-After binding, instruct that child to read `instructions.activation_file` first with
-`cat -- ABSOLUTE_PATH`, then each selected Skill separately. For a literal functions.exec
+After the successful `session-bind`, instruct the same child to read the absolute path
+returned in `instructions.activation_file` first with a separate native `exec_command`
+using `cat -- ABSOLUTE_PATH`, then each selected Skill separately. For a literal functions.exec
 wrapper, reserve enough output in both layers, for example:
 
 ```js
@@ -205,7 +216,9 @@ wrapper, reserve enough output in both layers, for example:
 text(await tools.exec_command({cmd:"cat -- ABSOLUTE_PATH",max_output_tokens:30000}));
 ```
 
-Use the actual shell-quoted path. Include approved scope, required read-only package
+Use the actual shell-quoted path. The native message carries both the unchanged
+`instructions.activation_file` value and the command derived from it. Send the message
+once and read the activation once. Include approved scope, required read-only package
 references and exact verification commands. Keep each command in its own literal call.
 A truncated activation cannot authorize delivery. Never substitute a summary.
 

@@ -5,13 +5,8 @@ from __future__ import annotations
 import re
 
 
-class TaskGraphError(ValueError):
-    """Session authorization, resource guard, or workflow contract violation."""
-
-
-def require(condition, message):
-    if not condition:
-        raise TaskGraphError(message)
+from lib.runtime.contracts import TaskGraphError, require
+from lib.runtime.scope_fields import SOLUTION_GATE_RE
 
 
 # Names already frozen into approvals remain intact. A service handle describes
@@ -34,6 +29,3 @@ def exclusive_locks(locks):
             return False
         return bool(_SHARED.search(lock))
     return sorted({lock for lock in locks if not shared(lock)})
-
-
-SOLUTION_GATE_RE = re.compile(r"solution_approved:[a-z0-9][a-z0-9._-]*@[0-9a-f]{64}\Z")

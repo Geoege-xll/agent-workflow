@@ -201,12 +201,16 @@ def _state(store, host):
 
 
 def _installed(store, pin, host):
+    return _installed_manifest(store, pin, host)["versions"]["workflow"]
+
+
+def _installed_manifest(store, pin, host):
     _require(SHA.fullmatch(pin), "运行时摘要无效")
     directory = store / pin
     _physical(directory, directory=True, private=True)
     manifest, _ = _parse_manifest(_read(directory / MANIFEST), pin, host)
     _verify(directory / host, manifest, host)
-    return manifest["versions"]["workflow"]
+    return manifest
 
 
 def _publish(store, pin, old, entries, host):
@@ -266,30 +270,65 @@ def _check_shared_guards(folder):
         os.close(fd)
 
 
-def _check_workflows(data):
+def _plan_runtime():
+    # 独立维护脚本也从自己的已验证包加载同一私有存储与共享保护模块。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from lib.harness.dispatch import private_storage, write_guard
+        return private_storage, write_guard
+    finally:
+        sys.path.pop(0)
+
+
+def _check_workflows(data, *, target=None, host=None):
     """Consult only current private plans, including joint jobs. Never infer exit from age."""
+    read_plan = _plan_runtime()[0].read_plan
+    supports_objects = target is None or (target / "lib/harness/dispatch/plan_objects.py").is_file()
     parent = data / "workflows"
+    references = set()
+    legacy_sources = False
     if not _exists(parent):
-        return
+        return references, legacy_sources
     _physical(parent, directory=True, private=True)
     for folder in parent.iterdir():
         if not SHA.fullmatch(folder.name):
             continue
         _physical(folder, directory=True, private=True)
         path = folder / "plan.json"
-        if not _exists(path):
+        try:
+            plan = read_plan(path, supports_objects=supports_objects)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"会话计划无法核实或目标版本不兼容: {exc}") from exc
+        if plan is None:
             continue
-        plan = _object(_read(path))
-        _require(not plan.get("recover_guard") and isinstance(plan.get("tasks"), dict),
+        _require(isinstance(plan, dict) and not plan.get("recover_guard") and isinstance(plan.get("tasks"), dict),
                  "会话保护未恢复或计划无法核实")
+        identity = plan.get("identity")
+        _require(isinstance(identity, list) and len(identity) == 3 and isinstance(identity[0], str)
+                 and Path(identity[0]).is_absolute() and isinstance(identity[1], list) and len(identity[1]) == 2
+                 and all(type(node) is int for node in identity[1]) and isinstance(identity[2], str)
+                 and identity[2].partition(":")[0] in HOSTS and identity[2].partition(":")[2]
+                 and (host is None or identity[2].startswith(host + ":"))
+                 and folder.name == _digest(json.dumps([identity[0], identity[2]], sort_keys=True,
+                                                       ensure_ascii=False).encode()), "会话计划归属不匹配")
+        origin_rows = plan.get("runtime_origins", {})
+        _require(isinstance(origin_rows, dict) and all(isinstance(path, str) and Path(path).is_absolute()
+                 and isinstance(sha, str) and SHA.fullmatch(sha) for path, sha in origin_rows.items()),
+                 "会话运行时来源索引无效")
+        references.update(origin_rows.items())
+        if (plan["tasks"] or plan.get("history")) and plan.get("runtime_origins_complete") is not True:
+            legacy_sources = True
         for task in plan["tasks"].values():
+            _require(isinstance(task, dict), "会话任务无法核实")
             for job in (task, task.get("integration")):
                 if job is None:
                     continue
-                _require(isinstance(job.get("status"), str) and not job.get("guard")
-                         and job["status"] not in {"starting", "writing", "consulting", "stopping",
-                                                   "reviewing", "documenting", "awaiting_qa"},
-                         "存在在途派发、写入或审核，请在原会话核实停写后再切换或清理")
+                _require(isinstance(job, dict) and isinstance(job.get("status"), str), "会话任务无法核实")
+                _require(not job.get("guard") and job["status"] in {"queued", "paused", "failed", "cancelled",
+                          "awaiting_preparation", "awaiting_visual", "accepted", "closed", "consulted",
+                          "reverified", "abandoned"},
+                         "存在在途派发、写入或审核，或状态无法核实；请在原会话核实停写后再切换或清理")
+    return references, legacy_sources
 
 
 @contextmanager
@@ -302,7 +341,24 @@ def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, orig
             fd = os.open(store.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            _check_workflows(store.parent)
+            references, legacy = _check_workflows(store.parent, target=root, host=host)
+            # 来源引用与任务忙闲分开：历史可以保留旧实体，但不会阻止同格式的安全切换。
+            # 旧计划没有逐份来源索引时保全现有已登记旧版本。缺少独立来源依据则拒绝清理。
+            available = dict(old or {}, entries=entries, retained=(old or {}).get("retained", []))
+            verified = set()
+            if legacy and old:
+                for pin in old["retained"]:
+                    manifest = _installed_manifest(store, pin, host)
+                    verified.add((str(store / pin / host), manifest["runtime_sources_sha256"][host]))
+                references.update(verified)
+            for path, sha in references - verified:
+                _verify_reference(store, available, Path(path), host, sha)
+            if origins is not None:
+                origins.update(references)
+        if not (root / "lib/harness/dispatch/plan_objects.py").is_file():
+            # 旧目标不能依赖新计划定位未登记的共享保护。沿用原仲裁器的排他锁直至切换结束。
+            guard_root = _plan_runtime()[1].storage_root()
+            stack.enter_context(_check_shared_guards(guard_root))
         yield {"state_version": 1, "registrations": 0}
 
 
@@ -445,6 +501,7 @@ def verify_retained(root: Path, host: str, sha256: str) -> str:
 def retained_source(root: Path, host: str, sha256: str) -> dict:
     """仅供已领取任务复核原根与来源摘要，不选择新版本。失败时抛 RuntimeError。"""
     try:
+        _require(SHA.fullmatch(sha256), "原任务运行时引用无效")
         store = _store(host)
         state = _state(store, host)
         return _verify_reference(store, state, root, host, sha256)
@@ -452,13 +509,28 @@ def retained_source(root: Path, host: str, sha256: str) -> dict:
         raise RuntimeError("无法验证原任务运行时") from exc
 
 
+def verify_retained_package(root: Path, host: str, *, active: Path) -> None:
+    """核对激活回放使用的实体旧根。仅当前数据根的活动实体可以复核原件。"""
+    try:
+        store = _store(host)
+        state = _state(store, host)
+        _require(state and active == store / state["active"] / host and root != active,
+                 "原任务核验入口或活动指针无效")
+        _installed(store, state["active"], host)
+        # 激活回放要重新读取实际原件，不能只依赖已归档的来源证明。独立摘要由
+        # 当前数据根的候选清单或固定入口登记取得，绝不由激活文本中的路径自证。
+        _verify_reference(store, state, root, host, None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError("无法验证原任务运行时") from exc
+
+
 def _verify_reference(store, state, root, host, sha256):
-    _require(state and host in HOSTS and root.is_absolute() and SHA.fullmatch(sha256),
-             "原任务运行时引用无效")
-    key = _proof_key(root, sha256)
+    _require(state and host in HOSTS and root.is_absolute() and
+             (sha256 is None or SHA.fullmatch(sha256)), "原任务运行时引用无效")
+    key = _proof_key(root, sha256) if sha256 is not None else None
     resources = ("workflow-sources.json", "plugins/source_pack.py",
                  "lib/python_runtime.sh") if host == "codex" else ()
-    if key in state["entries"]:
+    if key is not None and key in state["entries"]:
         row = state["entries"][key]
         proof = row["proof"]
         _require(row == _seal(host, proof) and set(proof) == {"root", "manifest_sha256", "version", "resources"}
@@ -470,10 +542,16 @@ def _verify_reference(store, state, root, host, sha256):
     if root.is_relative_to(store):
         _require(root.parent.parent == store and root.name == host and root.parent.name in state["retained"],
                  "原运行时未曾激活")
-        _installed(store, root.parent.name, host)
+        manifest = _installed_manifest(store, root.parent.name, host)
+        expected = manifest["runtime_sources_sha256"][host]
     else:
-        _require(state["entries"].get(str(root)) == {"host": host, "sha256": sha256},
-                 "原固定入口未经登记")
+        entry = state["entries"].get(str(root))
+        _require(isinstance(entry, dict) and set(entry) == {"host", "sha256"}
+                 and entry["host"] == host and SHA.fullmatch(entry["sha256"]), "原固定入口未经登记")
+        expected = entry["sha256"]
+    _require(sha256 is None or sha256 == expected, "原任务来源摘要错误")
+    sha256 = expected
+    if not root.is_relative_to(store):
         _fixed_source(root, host, sha256)
     body = _read(root / "sources.json")
     _require(_digest(body) == sha256, "原任务来源摘要错误")

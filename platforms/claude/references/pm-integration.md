@@ -53,7 +53,9 @@ managed workflow authorization.
 
 If the host defers SendMessage, discover that tool with ToolSearch
 `{"query":"select:SendMessage"}` for an active assignment. Leave the result count to the host.
-Discovery does not bind a child. Send work only after matching READY and binding the returned agentId.
+Discovery does not bind a child. Send work only after matching the complete READY receipt and binding the returned agentId.
+Use the bound recipient and current marker. Prose that mentions a control word is ordinary text.
+The host adapter owns the native handback and process settlement evidence.
 
 ### Workspace and activation
 

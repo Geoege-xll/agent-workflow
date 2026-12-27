@@ -1,9 +1,9 @@
 """Observe Claude managed shared launches without duplicating host tool permissions."""
 import os
-from pathlib import Path
-import sys
 
-from lib.harness.dispatch import host_events, native_evidence, private_storage, session_native
+from lib.harness.dispatch import private_storage, session_native
+from lib.hosts import host_events, pm_inputs
+from lib.hosts.dispatch_contract import claude_prototype_prefix as prototype_prefix
 from lib.harness.task_graph.model import require
 from lib.harness.task_graph import records
 
@@ -44,34 +44,13 @@ def before_start(root, pm, event):
         _receipt(root, pm, "start", _id(event.get("tool_use_id")), event["tool_input"], issue=True)
 
 
-def prototype_prefix(root):
-    """An isolated, bytecode-free interpreter and this verified package only."""
-    from lib.hosts import factory
-    name = "lib/documents/validate_prototype_workspace.py"
-    script = factory.ROOT / name
-    python = Path(sys.executable).resolve(strict=True)
-    require(factory.packaged_host(expected="claude", resources=(name,)) == "claude"
-            and script.resolve(strict=True) == script and script.stat().st_nlink == 1
-            and not script.is_relative_to(root) and not python.is_relative_to(root)
-            and python.is_file() and os.access(python, os.X_OK),
-            "cannot establish a trusted read-only Claude prototype validator outside the project")
-    command = [str(python), "-ISB", "-X", "utf8", str(script), "."]
-    if os.environ.get("CLAUDE_PLUGIN_DATA"):
-        from plugins.runtime_store import plugin_data_root
-        data = plugin_data_root("claude")
-        require(not data.is_relative_to(root) and not root.is_relative_to(data),
-                "Claude plugin data must be outside the project")
-        return ["/usr/bin/env", "CLAUDE_PLUGIN_DATA=" + str(data), *command]
-    return command
-
-
 def reserve(root, pm, binding, data):
     owner = pm.partition(":")[2]
     pending = {}
     seen = set()
 
     def select(_, row):
-        if not native_evidence._claude_main(row, owner, root):
+        if not pm_inputs._claude_main(row, owner, root):
             return
         blocks = row["message"].get("content")
         if not isinstance(blocks, list):

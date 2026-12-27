@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 import re
 
-from lib.harness.dispatch import private_storage, native_evidence, session_confirmation, task_admission
-from lib.harness.dispatch.session_authorization_question import DecisionMismatch, question_for
+from lib.harness.dispatch import private_storage, native_evidence, session_confirmation, task_admission, user_decisions
+from lib.harness.dispatch.session_authorization_question import DecisionMismatch
+from lib.skills.confirmation_questions import question_for, independent_confirmation
+from lib.skills.exceptional_confirmation import question as business_question
 from lib.harness.task_graph import records
 from lib.harness.task_graph.fields import nonempty_string, paths_overlap, safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError
@@ -69,7 +71,7 @@ def _snapshot(root, pm, task):
             not task.get("inputs") or not task.get("commands") or task.get("role") != "xy-qa" or
             any(k in task for k in ("solution_decisions", "standards_exceptions", "additional_business_confirmation"))):
         raise TaskGraphError("read-only reverification cannot authorize implementation decisions")
-    question = session_confirmation.question(task, snapshot.get("exception_gates", []))
+    question = business_question(task, snapshot.get("exception_gates", []))
     if question:
         snapshot["business_question"] = question
     if "solution_decisions" in task:
@@ -149,17 +151,47 @@ def _simple(plan):
                 or plan["prototype_route"] == _ROUTES["accepted_prototype"] or plan["external_sources"])
 
 
+def independent_reasons(plan, task, *, cancelled=False):
+    reasons = [label for label, applies in (
+        ("实质方案", plan["needs_solution"]), ("受保护范围", plan["exception_gates"]),
+        ("额外业务决定", plan["business_question"]), ("外部 Skill", plan["external_sources"]),
+        ("已验收原型", plan["prototype_route"] == _ROUTES["accepted_prototype"]),
+        ("高影响操作", user_decisions.high_impact([task])), ("撤销后重新授权", cancelled),
+    ) if applies]
+    return reasons
+
+
+def register_confirmation(proposal, plan, *, cancelled=False):
+    confirmation = independent_confirmation(proposal, reasons=independent_reasons(plan, proposal["scope"], cancelled=cancelled))
+    if confirmation:
+        # 已明确决定的材料性事项仍可由原 PM 在首次委托或自然语言
+        # 答复中解释。保留完整的可选原生问答；高影响及撤销后的
+        # 新授权则必须另行取得独立的业务决定。
+        proposal["independent_confirmation"] = confirmation
+        if cancelled or user_decisions.high_impact([proposal["scope"]]):
+            proposal.update(authorization="needs_inception", inception_reply=confirmation["reply"])
+        if proposal["pm"].startswith("claude:"):
+            proposal["native_question"] = confirmation["question"]
+    return confirmation
+
+
 def _event(root, pm, plan, *, proposal=None):
     changed = proposal and proposal.get("scope_changes")
-    question = question_for(plan, proposal) if proposal and proposal.get("native_question") and not changed else None
-    if question and question != proposal["native_question"]:
+    confirmation = proposal and proposal.get("independent_confirmation")
+    if proposal and (confirmation or proposal.get("cancelled_revision") or user_decisions.high_impact([proposal["scope"]])) and (
+            confirmation != independent_confirmation(proposal, reasons=independent_reasons(
+                plan, proposal["scope"], cancelled=proposal.get("cancelled_revision", False)))):
+        raise DecisionMismatch("independent business question must be freshly registered")
+    question = confirmation["question"] if confirmation else (
+        question_for(plan, proposal) if proposal and proposal.get("native_question") and not changed else None)
+    if question and proposal.get("native_question") and question != proposal["native_question"]:
         raise TaskGraphError("native question differs from frozen proposal")
     output = plan.get("output_file") if not changed and _simple(plan) else None
     if output and os.path.lexists(root / output):
         output = None
     return native_evidence._actor(root, pm, factory.packaged_host(),
                                   expected=() if proposal else None,
-                                  question=question, output_file=output)
+                                  question=question, output_file=output, include_history=proposal is not None)
 
 
 def _prior_decisions(root, pm, task, snapshot, tasks):
@@ -190,8 +222,10 @@ def propose(root, pm, task, tasks=None):
     plan = _plan(task, snapshot, prior)
     event = _event(root, pm, plan)
     proposal = dict(snapshot, prior_decisions=prior, anchor=event["current"],
-                    authorization="direct", inception_reply=_reply(plan))
-    if pm.startswith("claude:") and (question := question_for(plan, proposal)):
+                    authorization="direct", inception_reply=_reply(plan), question_version=2)
+    if not user_decisions.direct_ready(event, proposal, [task], plan=plan):
+        proposal["authorization"] = "needs_inception"
+    if not register_confirmation(proposal, plan) and pm.startswith("claude:") and (question := question_for(plan, proposal)):
         proposal["native_question"] = question
     return proposal
 
@@ -216,7 +250,10 @@ def authorize(root, pm, task, proposal, tasks=None):
         raise TaskGraphError("decision sources changed since proposal")
     event = _event(root, pm, _plan(task, snapshot, prior), proposal=proposal)
     check_anchor(proposal, event)
-    return dict(snapshot, prior_decisions=prior, event=event, key=event["current"])
+    event["decision_context"] = user_decisions.authorize(
+        event, proposal, [task], plan=_plan(task, snapshot, prior), controls=proposal.get("_controls"))
+    return dict(snapshot, prior_decisions=prior, event=user_decisions.receipt(event), key=event["current"],
+                decision=user_decisions.seal(snapshot, event))
 
 
 def verify(root, pm, task, approval):
@@ -226,3 +263,23 @@ def verify(root, pm, task, approval):
             or not approval.get("key") or approval["event"].get("current") != approval["key"]
             or any(approval.get(k) != v for k, v in snapshot.items())):
         raise TaskGraphError("request revision requires renewed inception")
+
+    user_decisions.verify(snapshot, approval)
+    if approval.get("inherited_from") and approval.get("decision"):
+        # A technical lineage is valid only for the existing exact validator
+        # relocation. A compatible business digest alone cannot approve a new
+        # verification command or make a PM-supplied command authoritative.
+        from lib.harness.qa.session_delivery import refresh_prototype_check
+        original = dict(deepcopy(approval["decision"]["basis"]["scope"]), revision=task["revision"])
+        if not refresh_prototype_check(root, pm, original) or original != task:
+            raise TaskGraphError("invalid technical execution lineage")
+
+
+def verify_current_decision(root, pm, task, tasks, *, controls=None):
+    approval = task["approval"]
+    # Old approvals preserve their human event without a separate business seal.
+    # Use the same original anchor to check subsequent control without rewriting it.
+    host = factory.packaged_host()
+    owner = native_evidence._check_actor(root, pm, host)
+    _, event = native_evidence.pm_inputs.latest_input(root, host, owner)
+    user_decisions.current(event, approval, controls=controls)

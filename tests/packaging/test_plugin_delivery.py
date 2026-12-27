@@ -46,6 +46,20 @@ def isolated_environment(root: Path) -> dict[str, str]:
 
 
 class ArchiveModesTest(unittest.TestCase):
+    def test_native_processes_in_runtime_whitelist(self):
+        from lib.harness.dispatch import native_tools, session_native
+        from lib.hosts import dispatch_contract, native_processes
+
+        relative = "hosts/native_processes.py"
+        old = "harness/dispatch/native_processes.py"
+        self.assertEqual(1, builder.HOST_LIB_FILES.count("native_processes.py"))
+        self.assertNotIn(relative, builder.LIB_FILES)
+        self.assertNotIn(old, builder.LIB_FILES)
+        self.assertFalse((PACK / "lib" / old).exists())
+        self.assertEqual((PACK / "lib" / relative).read_bytes(), builder.read_source(PACK, "lib/" + relative))
+        self.assertIs(native_tools.settle_stream, native_processes.settle_stream)
+        self.assertIs(session_native.settle_native_events, dispatch_contract.settle_native_events)
+
     def test_malformed_doc_declaration_does_not_partially_sync_other_docs(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
@@ -715,7 +729,8 @@ class PluginDeliveryTest(unittest.TestCase):
                 # C+ 会话调度、交付与原型模块在三个包中保持一致，AGY 取证代码只随其宿主交付。
                 for relative in ("lib/harness/dispatch/session_flow.py", "lib/harness/dispatch/session_roles.py",
                                  "lib/harness/dispatch/session_native.py", "lib/harness/dispatch/session_workspace.py",
-                                 "lib/harness/dispatch/native_tools.py", "lib/harness/dispatch/session_skills.py",
+                                 "lib/harness/dispatch/native_tools.py", "lib/hosts/native_processes.py",
+                                 "lib/harness/dispatch/session_skills.py",
                                  "lib/harness/dispatch/session_auto_evidence.py",
                                  "lib/harness/dispatch/write_guard.py", "lib/harness/qa/session_delivery.py",
                                  "lib/harness/qa/projection.py",

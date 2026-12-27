@@ -151,23 +151,31 @@ class RuntimeStoreTest(unittest.TestCase):
         source = root / "codex/lib/harness/dispatch/session_flow.py"
         source.parent.mkdir(parents=True)
         source.touch()
-        folder = self.store.parent / "workflows" / ("b" * 64)
+        from lib.harness.dispatch import private_storage
+        project = self.base / "project"
+        project.mkdir()
+        pm = "codex:fixture"
+        identity = [str(project), private_storage.node_identity(project), pm]
+        name = digest(private_storage.json_body([str(project), pm]))
+        folder = self.store.parent / "workflows" / name
         folder.mkdir(parents=True)
         path = folder / "plan.json"
+        self.enterContext(patch("lib.harness.dispatch.write_guard.storage_root", return_value=self.base / "guards"))
         def guard():
             return runtime_store._upgrade_guard(self.store, root, None, {}, "codex")
         for task in (dict(status="starting"), dict(status="awaiting_qa"),
                      dict(status="accepted", integration=dict(status="reviewing"))):
-            path.write_text(json.dumps(dict(tasks=dict(A=task))))
+            path.write_text(json.dumps(dict(identity=identity, tasks=dict(A=task))))
+            path.chmod(0o600)
             with self.assertRaisesRegex(RuntimeError, "在途"), guard():
                 self.fail("active plan allowed a switch")
-        path.write_text(json.dumps(dict(tasks=dict(A=dict(status="closed")), history=[dict(status="writing")])))
+        path.write_text(json.dumps(dict(identity=identity, tasks=dict(A=dict(status="closed")), history=[dict(status="writing")])))
         with guard(), self.assertRaises(BlockingIOError), directory_lock(self.store.parent, shared=True):
             self.fail("plan publication raced activation")
         with directory_lock(self.store.parent, shared=True), self.assertRaises(BlockingIOError), guard():
             self.fail("activation raced plan publication")
         path.write_text('{"tasks":{},"tasks":{}}')
-        with self.assertRaisesRegex(RuntimeError, "重复"), guard():
+        with self.assertRaisesRegex(RuntimeError, "duplicate JSON key"), guard():
             self.fail("corrupt plan allowed a switch")
 
     def test_source_shared_guard_compatibility(self):

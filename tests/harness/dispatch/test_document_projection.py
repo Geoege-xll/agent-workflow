@@ -82,7 +82,7 @@ class DocumentProjectionTest(unittest.TestCase):
                 projection.validate(item)
 
     def test_reject_before_any_document_read(self):
-        with patch("lib.harness.qa.projection._scoped_content") as read:
+        with patch("lib.documents.plan_projection._scoped_content") as read:
             for name in (INDEX, "docs/plans/a.md", "docs/records/../HOME.md", "/tmp/a.md",
                          "./" + TOPIC, TOPIC + "/", "docs/records/.hidden.md", "docs/records/raw.json",
                          "docs/records/a\0.md", "docs/STANDARDS.md", "docs/other/ARCHITECTURE.md"):

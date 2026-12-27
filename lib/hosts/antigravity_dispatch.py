@@ -15,7 +15,7 @@ from lib.hosts.dispatch_contract import (
     validate_child_id,
 )
 from lib.runtime.safe_text import open_file, read_file
-from lib.harness.task_graph.model import TaskGraphError
+from lib.runtime.contracts import TaskGraphError
 
 
 UNSUPPORTED = "Antigravity managed writes are unsupported without verified C+ isolation and receipts."
@@ -95,7 +95,7 @@ def bound_start_project(prompt: str) -> str | None:
 
 
 def _read_reference(path: Path, target: dict, task: dict) -> bytes | None:
-    from lib.harness.task_graph.records import decode
+    from lib.runtime.record_io import decode
 
     try:
         body = read_file(path)

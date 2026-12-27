@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import native_evidence as evidence, session_flow
+from lib.harness.dispatch import native_evidence, session_flow
+from lib.hosts import pm_inputs as evidence
 
 
 class ClaudeHumanEvidenceTest(unittest.TestCase):
@@ -84,15 +85,15 @@ class ClaudeHumanEvidenceTest(unittest.TestCase):
         root = Path("/project")
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "synthetic.jsonl"
-            self.enterContext(patch.object(evidence, "_check_actor", return_value="pm"))
+            self.enterContext(patch.object(native_evidence, "_check_actor", return_value="pm"))
             self.enterContext(patch.object(evidence, "_pm_paths", return_value=[path]))
             path.write_text(json.dumps(rows[0]) + "\n")
-            original = evidence._actor(root, "claude:pm", "claude")
+            original = native_evidence._actor(root, "claude:pm", "claude")
             session_flow._consume(state, original["current"])
             with path.open("a") as stream:
                 for row in rows[1:]:
                     print(json.dumps(row), file=stream)
-            restored = evidence._actor(root, "claude:pm", "claude")
+            restored = native_evidence._actor(root, "claude:pm", "claude")
             self.assertEqual(restored, original)
             with self.assertRaisesRegex(evidence.TaskGraphError, "already applied"):
                 session_flow._consume(state, restored["current"])

@@ -4,7 +4,7 @@
 
 xy-workflow 是 Codex、Claude Code 和 Antigravity 的工作流扩展。你在主会话决定做什么、何时开始。主会话负责协调专业 Agent，跟踪每项任务的修改、测试和独立验收结果。
 
-本源码为 **xy-workflow 0.4.5**。[下载正式版](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5) · [本版变化](docs/releases/0.4.5.md) · [安装与验证](#安装与验证) · [使用手册](docs/usage.md) · [接入已有项目](docs/usage.md#项目接入)
+本源码为 **xy-workflow 0.4.51** 开发版。当前正式版为 [0.4.5](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5)。[正式版变化](docs/releases/0.4.5.md) · [安装与验证](#安装与验证) · [使用手册](docs/usage.md) · [接入已有项目](docs/usage.md#项目接入)
 
 ## 0.4.5 有哪些变化
 
@@ -89,7 +89,7 @@ agy plugin list --json
 
 ## Agent 管理
 
-[Native Agent Config](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.5) 与插件共用[版本号](product/PLUGIN_VERSION)，单独安装和校验。普通工作流无需启动配置服务。
+[Native Agent Config 正式版 0.4.5](https://github.com/Geoege-xll/agent-workflow/releases/tag/native-agent-config-v0.4.5) 配套同版插件。开发构建使用源码中的[统一版本号](product/PLUGIN_VERSION)，组件单独安装和校验。普通工作流无需启动配置服务。
 
 在主会话选择插件的 `xy-config open`。可用界面取决于当前连接的 MCP Apps 或交互表单能力。需要独立浏览器控制台时显式选择 `xy-config browser`。模型和推理偏好保存后，仍需核对实际派发记录。
 
