@@ -7,6 +7,7 @@
 
 ## 主题目录
 
+- [0.4.52 七项职责与四项原则的验收要求](plans/workflow-closure.md#0452-七项职责与四项原则的验收要求)列出现行分工、正反例和历史条款适用期。下方职责迁移验收表保留 0.4.51 原要求。
 - [Harness 七项核心职责](ARCHITECTURE.md#harness-七项核心职责)定义执行核心的边界。[四项长期原则](ARCHITECTURE.md#四项长期原则)用于评估新机制是否必要。[职责迁移验收要求](plans/workflow-closure.md#harness-职责收缩的验收要求)列出必须保留的正例和反例。
 - [私有存储与授权](plans/workflow-closure.md#私有存储与授权的验收边界)说明计划去重、原子保存、旧版与在途保护、同范围技术恢复、授权失效和材料复用条件。
 - [专业角色与实例复用](usage.md#专业角色与实例复用)介绍 C+ 双模式专业角色、Skill、模型偏好与并行边界。[开发入口](development.md#c-源码开发入口)列出源码回归范围。
@@ -19,7 +20,9 @@
 
 ## 使用入口
 
-[0.4.51 开发范围](plans/workflow-closure.md#0451-执行回执与中断恢复)包括 Harness 职责收缩、并发回执、交接与中断恢复、历史来源校验、计划存储、业务授权与执行代次分离、Skill 读取和评审画布居中。当前正式版仍为 0.4.5。
+[0.4.52 开发范围](plans/workflow-closure.md#0452-独立维护与故障恢复)包括[独立维护](usage.md#0452-独立工作流维护)、权限修复、[重复命令与交付回执](plans/workflow-closure.md#重复命令与交付回执)、[清理前的交付和依赖检查](plans/workflow-closure.md#清理前确认交付和运行依赖)、授权清理、[历史归档只读复核](ARCHITECTURE.md#历史归档只读复核)、[升级后的派发与交接](plans/workflow-closure.md#升级后的派发交接和中断恢复)、[换源后续接原会话](plans/workflow-closure.md#更换安装来源后继续原会话)和[评审中心跨版本使用](plans/workflow-closure.md#评审中心跨版本使用)。[开发版变更](releases/0.4.52.md)列出历史故障、支持的资料格式和验证边界。当前正式版仍为 0.4.5。
+
+[0.4.51 开发范围](plans/workflow-closure.md#0451-执行回执与中断恢复)包括 Harness 职责收缩、并发回执、交接与中断恢复、历史来源校验、计划存储、业务授权与执行代次分离、Skill 读取和评审画布居中。
 
 [0.4.5 发行说明](releases/0.4.5.md)汇总并行开发、独立 QA、原型分享和升级注意事项。[原生会话与故障恢复](plans/workflow-closure.md#045-原生会话与故障恢复)保留各阶段验证记录。
 

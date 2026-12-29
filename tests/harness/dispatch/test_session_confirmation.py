@@ -1,4 +1,4 @@
-"""Business exceptions and visual decisions must come from a fresh native user turn."""
+"""PM records business exceptions and visual decisions against the actual frozen objects."""
 from copy import deepcopy
 import unittest
 from unittest.mock import patch
@@ -70,7 +70,6 @@ class ConfirmationTest(unittest.TestCase):
         self.assertFalse(write_guard.view(self.root))
 
     def test_prototype_command_is_bound_to_package_workspace_adapter_and_all_pages(self):
-        from lib.harness.dispatch import session_claude_guard
         self.root = write_valid_project(self.home)
         bind_requirement_documents(self.root)
         base = "docs/standards/prototype/"
@@ -97,18 +96,28 @@ class ConfirmationTest(unittest.TestCase):
                     with self.assertRaises(TaskGraphError):
                         check(commands=[expected, "cat one"], skill_commands={"xy-prototype-verify": "cat one"})
 
-    def test_business_confirmation_freezes_snapshot_and_consumes_turn(self):
+    def test_business_confirmation_freezes_snapshot_and_consumes_decision(self):
         for host in ("codex", "claude"):
             self.session(host)
-            self.turn("采用本地缓存，直接开始实现星河看板")
+            text = "采用本地缓存，直接开始实现星河看板"
+            self.turn(text)
             task = dict(self.task, additional_business_confirmation=self.question)
             proposal = flow.change(self.root, self.pm, "propose", {"task": task})
-            self.assertEqual("direct", proposal["authorization"])
+            self.assertEqual(("needs_inception", "high_impact"), (proposal["authorization"], proposal["decision_kind"]))
+            self.assertEqual(self.question, proposal["scope"]["additional_business_confirmation"])
             self.assertIn("cache", proposal["business_question"])
-            result = flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
-            self.assertEqual("queued", result["status"])
             with self.assertRaises(TaskGraphError):
                 flow.change(self.root, self.pm, "authorize", {"id": "task-a"})
+            decision = dict(kind="high_impact", scope=proposal["digest"], outcome="approve",
+                            source=self.pm + "#cache", quote=text)
+            payload = dict(id="task-a", decision=decision)
+            self.assertEqual("queued", flow.change(self.root, self.pm, "authorize", payload)["status"])
+            with self.assertRaises(TaskGraphError):
+                flow.change(self.root, self.pm, "authorize", payload)
+            with flow._plan(self.root, self.pm, write=False) as (state, _):
+                approved = state["tasks"]["task-a"]["approval"]
+                self.assertEqual(decision, approved["event"]["decision_context"]["decision"])
+                self.assertEqual([approved["key"]], state["consumed"])
 
     def test_confirmations_do_not_cross_scopes(self):
         self.turn("请实现星河看板")
@@ -118,9 +127,17 @@ class ConfirmationTest(unittest.TestCase):
                 inception.propose(self.root, self.pm, dict(self.task, additional_business_confirmation=bad))
         task = dict(self.task, additional_business_confirmation=self.question, append=True, ui="direct")
         plan = inception.propose(self.root, self.pm, task)
-        self.assertEqual("确认追加，直接开发，确认 cache，采用本地缓存", plan["inception_reply"])
-        self.turn(plan["inception_reply"])
-        approval = inception.authorize(self.root, self.pm, task, plan)
+        self.assertTrue(plan["scope"]["append"])
+        self.assertEqual("direct", plan["scope"]["ui"])
+        text = "追加看板并直接开发，缓存留在本机"
+        self.turn(text)
+        decision = dict(source=self.pm + "#append", kind="high_impact", scope=plan["digest"],
+                        outcome="approve", quote=text)
+        other = dict(task, append=False)
+        with self.assertRaises(TaskGraphError):
+            inception.authorize(self.root, self.pm, other, inception.propose(self.root, self.pm, other),
+                                decision=decision)
+        approval = inception.authorize(self.root, self.pm, task, plan, decision=decision)
         changed = deepcopy(task)
         changed["additional_business_confirmation"]["evidence"].append("待核对")
         with self.assertRaises(TaskGraphError):
@@ -133,7 +150,7 @@ class ConfirmationTest(unittest.TestCase):
         task = dict(self.task, ui="accepted_prototype", prototype=path)
         self.turn("请实施看板")
         proposal = inception.propose(self.root, self.pm, task)
-        self.turn(proposal["inception_reply"])
+        self.turn("已验收设置页面原型和样式，按这一版实施看板")
         approval = inception.authorize(self.root, self.pm, task, proposal)
         css = (self.root / path).with_name("prototype.css")
         from lib.harness.dispatch import session_workspace
@@ -397,18 +414,27 @@ class ConfirmationTest(unittest.TestCase):
         self.assertEqual([self.source.as_uri()], ready["delivery_urls"])
         return task, plan, projection, original, visual, ready
 
-    def test_unique_visual_acceptance_requires_subsequent_human_turn_and_accepts_natural_reply(self):
+    def visual_decision(self, preview, text):
+        self.turn(text)
+        return dict(kind="visual", source=self.pm + "#" + preview["review_id"], outcome="approve",
+                    quote=text, scope=preview["decision_scope"])
+
+    def test_unique_visual_acceptance_requires_user_decision_and_accepts_natural_reply(self):
         task, _, _, _, visual, _ = self._prepared_visual()
-        visual("preview")
-        # Same turn as preview cannot self-accept the prototype.
+        preview = visual("preview")
+        self.assertEqual("visual", preview["decision_kind"])
         with self.assertRaises(TaskGraphError):
             visual("confirm")
-        self.turn("这版原型挺好，确认通过，继续吧")
-        self.assertEqual("confirmed", visual("preview")["authorization"])
-        self.assertEqual("accepted", visual("confirm")["status"])
-        # Already accepted / consumed turn cannot confirm twice.
+        record = self.visual_decision(preview, "这版原型挺好，确认通过，继续吧")
+        self.turn("另一个需求稍后讨论")
+        self.assertEqual(preview["decision_scope"], visual("preview")["decision_scope"])
+        self.assertEqual("accepted", visual("confirm", decision=record)["status"])
+        with flow._plan(self.root, self.pm, write=False) as (state, _):
+            review = state["tasks"][task["id"]]["review"]
+            self.assertEqual(record, review["decision"])
+            self.assertEqual(1, state["consumed"].count(review["event"]))
         with self.assertRaises(TaskGraphError):
-            visual("confirm")
+            visual("confirm", decision=record)
 
     def test_visual_confirmation_is_current_and_cannot_stand_for_qa(self):
         from lib.documents import prototype_service
@@ -418,25 +444,25 @@ class ConfirmationTest(unittest.TestCase):
         old = visual("preview")
         self.assertEqual(old["review_url"], ready["review_url"])
         prototype_service.stop_service(self.root, task["id"])
-        self.turn("原型验收通过")
+        old_record = self.visual_decision(old, "原型验收通过")
         with self.assertRaises(TaskGraphError):
-            visual("confirm")
+            visual("confirm", decision=old_record)
         reopened = visual("prepare", plan=plan)
         self.assertNotEqual(old["review_url"], reopened["review_url"])
         with self.assertRaises(TaskGraphError):
-            visual("confirm")
+            visual("confirm", decision=old_record)
         # Existing managed pages are copied without their external mount on subsequent revisions.
         isolated = self.home / "revised"
         session_workspace.create(self.root, isolated, task)
         self.assertEqual(plan, delivery.stage_prototype(isolated, task)["plan"])
-        visual("preview")
-        # Cannot confirm in the same turn as preview.
+        preview = visual("preview")
+        self.assertNotEqual(old["decision_scope"], preview["decision_scope"])
         with self.assertRaises(TaskGraphError):
-            visual("confirm")
-        self.turn("确认这版原型没问题")
-        digest = visual("confirm")["visual_approval"]
+            visual("confirm", decision=old_record)
+        record = self.visual_decision(preview, "确认这版原型没问题")
+        digest = visual("confirm", decision=record)["visual_approval"]
         with self.assertRaises(TaskGraphError):
-            visual("confirm")
+            visual("confirm", decision=record)
         prototype_service.stop_service(self.root, task["id"])
         for action, msg in (("pause", "先暂停一下这个任务"), ("resume", "继续推进刚才的任务")):
             self.turn(msg)
@@ -457,4 +483,4 @@ class ConfirmationTest(unittest.TestCase):
         self.assertEqual("closed", flow.view(self.root, self.pm)["tasks"][0]["status"])
         css = self.source.with_name("prototype.css")
         css.write_text(css.read_text() + "/* changed */")
-        self.assertEqual("recheck_required", flow.view(self.root, self.pm)["tasks"][0]["status"])
+        self.assertEqual("recheck_required", flow.view(self.root, self.pm, recheck=True)["tasks"][0]["status"])

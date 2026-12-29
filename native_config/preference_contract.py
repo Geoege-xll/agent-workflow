@@ -22,6 +22,37 @@ MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@\[\]-]{0,199}\Z")
 EFFORT_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 
+# 已提交 v1 引导的来源证据：d50ab7d5 和 806fd63a 规范源码的 Runtime／Entry 摘要，
+# 后者也是实际 0.4.51 安装模板的投影。摘要仅用于验证，执行入口仍是当前实体。
+_LEGACY_RUNTIME = "8edda77f7ead4c3da1dd350703e66261aaca1b61be91c4be9cff2449f21a73a8"
+_LEGACY_ENTRIES = {
+    "bd2305cff520bcd3162a11f07abdae49cde1d44ca7844329e698ced9dcbdba9e": True,
+    "227ac1a8f9e65bcb5e4525ffccea212848123f86eee73dd6a837f709f36e7811": False,
+}
+_BOOTSTRAP_SUFFIX = re.compile(r"Runtime SHA-256 ([0-9a-f]{64})\nEntry SHA-256 ([0-9a-f]{64})\n$")
+
+
+def compatible_codex_bootstrap(actual, expected):
+    """Recognize the exact current contract or a proven historical v1 variant."""
+    if not isinstance(actual, str) or not isinstance(expected, str) or not expected:
+        return False
+    if actual == expected:
+        return True
+    old, new = _BOOTSTRAP_SUFFIX.search(actual), _BOOTSTRAP_SUFFIX.search(expected)
+    if not old or not new or old[1] != _LEGACY_RUNTIME or old[2] not in _LEGACY_ENTRIES:
+        return False
+    canonical = expected[:new.start()]
+    if _LEGACY_ENTRIES[old[2]]:
+        canonical = canonical.replace(
+            "independent instance and leave the reviewed workspace unchanged. When the binding requires\n"
+            "audit surfaces, begin a successful response directly with the SKILL_EVIDENCE JSON object\n"
+            "specified in the activation.",
+            "independent instance and leave the reviewed workspace unchanged. Report findings before final\n"
+            "acknowledgment. When the binding requires audit surfaces, prefix a successful review with\n"
+            "the SKILL_EVIDENCE JSON object specified in the activation.",
+        )
+    return actual[:old.start()] == canonical
+
 class PreferenceError(ValueError):
     """合同拒绝；诊断不包含配置正文或凭据。"""
     code = "invalid_request"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from contextlib import ExitStack, contextmanager
 import fcntl
 from functools import cache
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import runpy
 import stat
 import subprocess
@@ -23,9 +25,17 @@ MANIFEST = "candidate-manifest.json"
 SHA = re.compile("[0-9a-f]{64}")
 
 
-def _require(ok, message):
+class RuntimeFault(RuntimeError):
+    """Machine-readable runtime failure, compatible with callers catching RuntimeError."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def _require(ok, message, *, code="contract_invalid"):
     if not ok:
-        raise RuntimeError(message)
+        raise RuntimeFault(message, code)
 
 
 def _digest(data):
@@ -55,9 +65,9 @@ def _exists(path):
 def _physical(path, *, directory=False, private=False):
     info = path.lstat()
     valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-    _require(valid and path.resolve(strict=True) == path, "需要无链接的物理路径")
+    _require(valid and path.resolve(strict=True) == path, "需要无链接的物理路径", code="original_changed")
     if private:
-        _require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "运行时所有者或权限错误")
+        _require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "运行时所有者或权限错误", code="permission_denied")
 
 
 def _read(path, *, private=True):
@@ -92,6 +102,30 @@ def plugin_data_root(host: str) -> Path:
     return base
 
 
+
+def cache_data_root(root: Path, name: str) -> Path | None:
+    """Derive the sibling data namespace from a native cache entry, never from a default market."""
+    package = root.parent
+    market = package.parent
+    plugins = market.parent.parent
+    if package.name != name or market.parent.name != "cache" or plugins.name != "plugins":
+        return None
+    return plugins / "data" / f"{name}-{market.name}"
+
+
+def check_entry_data(root: Path, host: str, data: Path) -> None:
+    """A host cache entry cannot use another marketplace's data locator.
+
+    Independent expanded candidates have no marketplace identity and keep
+    the explicit data-root contract. Native cache paths have a stable market
+    component even when the host changes the version directory.
+    """
+    expected = cache_data_root(Path(root), "xy-workflow")
+    if expected is not None:
+        _require(data == expected, "native SessionStart locator belongs to a different marketplace",
+                 code="original_changed")
+
+
 def _store(host, *, create=False):
     base = plugin_data_root(host)
     store = base / "runtime"
@@ -105,7 +139,7 @@ def _store(host, *, create=False):
 
 
 def _parse_manifest(body, pin, host):
-    _require(SHA.fullmatch(pin) and _digest(body) == pin, "候选清单与可信摘要不符")
+    _require(SHA.fullmatch(pin) and _digest(body) == pin, "候选清单与可信摘要不符", code="original_invalid")
     manifest = _object(body)
     source = manifest["source"]
     version = manifest["versions"]["workflow"]
@@ -149,7 +183,7 @@ def _host(root, sources):
 def _verify(root, manifest, host):
     _physical(root, directory=True, private=True)
     raw = _read(root / "sources.json")
-    _require(_digest(raw) == manifest["runtime_sources_sha256"][host], "运行时来源索引已变化")
+    _require(_digest(raw) == manifest["runtime_sources_sha256"][host], "运行时来源索引已变化", code="original_changed")
     sources = _object(raw)
     version = manifest["versions"]["workflow"]
     payload = sources["payload_sha256"]
@@ -163,13 +197,13 @@ def _verify(root, manifest, host):
             _physical(path, directory=True, private=True)
         elif path.name != "sources.json" or path.parent != root:
             name = path.relative_to(root).as_posix()
-            _require(name in payload and _digest(_read(path)) == payload[name], "运行时文件校验失败：" + name)
+            _require(name in payload and _digest(_read(path)) == payload[name], "运行时文件校验失败：" + name, code="original_invalid")
             found.add(name)
     _require(found == payload.keys() and _host(root, sources) == host
              and _read(root / "product/PLUGIN_VERSION") == (version + "\n").encode(), "运行时身份或文件集合错误")
 
 
-def _unpack(raw, root):
+def _unpack(raw, root, *, write_entry=None):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         for item in archive.infolist():
             name = item.filename
@@ -178,6 +212,9 @@ def _unpack(raw, root):
             _require(not relative.is_absolute() and ".." not in relative.parts and relative.as_posix() == name
                      and "\\" not in name and item.orig_filename == name
                      and mode in (stat.S_IFREG | 0o644, stat.S_IFREG | 0o755), "归档路径或文件类型错误")
+            if write_entry is not None:
+                write_entry(relative, archive.read(item), mode & 0o777)
+                continue
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             # 独占创建也拒绝大小写不敏感文件系统上的别名碰撞。
@@ -189,14 +226,14 @@ def _unpack(raw, root):
 def _state(store, host):
     pointer = store / "active.json"
     if not _exists(pointer):
-        _require(not _exists(store / "initialized"), "已接入的运行时缺少活动指针")
+        _require(not _exists(store / "initialized"), "已接入的运行时缺少活动指针", code="original_missing")
         return None
     value = _object(_read(pointer))
     history = value["retained"]
     _require(set(value) == {"host", "active", "previous", "retained", "entries"} and value["host"] == host
              and isinstance(history, list) and all(SHA.fullmatch(pin) for pin in history)
              and isinstance(value["entries"], dict) and value["active"] in history
-             and (value["previous"] is None or value["previous"] in history), "运行时指针无效")
+             and (value["previous"] is None or value["previous"] in history), "运行时指针无效", code="original_invalid")
     return value
 
 
@@ -213,7 +250,7 @@ def _installed_manifest(store, pin, host):
     return manifest
 
 
-def _publish(store, pin, old, entries, host):
+def _publish(store, pin, old, entries, host, *, bound=None):
     # 切换本身绝不清理。旧目录保留到升级确认、备份及引用复核都通过为止。
     previous = old["active"] if old else None
     if previous == pin:
@@ -221,22 +258,30 @@ def _publish(store, pin, old, entries, host):
     history = old["retained"] if old else []
     value = {"host": host, "active": pin, "previous": previous, "entries": entries,
              "retained": sorted(set(history) | {pin})}
-    return _write_pointer(store, value)
+    return _write_pointer(store, value, bound=bound)
 
 
-def _write_pointer(store, value):
-    with tempfile.TemporaryDirectory(dir=store) as tmp:
-        pointer = Path(tmp) / "active.json"
-        with pointer.open("x") as stream:
-            json.dump(value, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        marker = store / "initialized"
-        if _exists(marker):
-            _physical(marker, private=True)
-        os.replace(pointer, store / "active.json")
-        if not _exists(marker):
-            marker.touch(exist_ok=False)
+def _write_pointer(store, value, *, bound=None):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from lib.runtime.private_files import store_bytes_at
+    from lib.runtime.platform_fs import directory_path_binding
+    from lib.maintenance.filesystem import exists_at
+    with ExitStack() as stack:
+        if bound is None:
+            fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            verify = directory_path_binding(store, fd)
+        else:
+            fd, verify = bound
+        verify()
+        if exists_at(fd, "initialized"):
+            info = os.stat("initialized", dir_fd=fd, follow_symlinks=False)
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                     and not info.st_mode & 0o022, "运行时初始化原件已变化")
+        store_bytes_at(fd, "active.json", json.dumps(value).encode(), verify, replace=True, rollback_publication=True)
+        if not exists_at(fd, "initialized"):
+            store_bytes_at(fd, "initialized", b"", verify, rollback_publication=True)
+        verify()
     return value
 
 
@@ -280,11 +325,23 @@ def _plan_runtime():
         sys.path.pop(0)
 
 
-def _check_workflows(data, *, target=None, host=None):
+def workflow_runtime_origins(plan):
+    """Read a plan's runtime source index and its historical completeness flag."""
+    origin_rows = plan.get("runtime_origins", {})
+    _require(isinstance(origin_rows, dict) and all(isinstance(path, str) and Path(path).is_absolute()
+             and isinstance(sha, str) and SHA.fullmatch(sha) for path, sha in origin_rows.items()),
+             "会话运行时来源索引无效")
+    # 缺少完整性声明的非空旧历史不能证明没有其他运行时来源，归属项目无关。
+    legacy = bool(plan["tasks"] or plan.get("history")) and plan.get("runtime_origins_complete") is not True
+    return origin_rows, legacy
+
+
+def _check_workflows_base(data, *, target=None, host=None, seen=None, account_data=None):
     """Consult only current private plans, including joint jobs. Never infer exit from age."""
     read_plan = _plan_runtime()[0].read_plan
     supports_objects = target is None or (target / "lib/harness/dispatch/plan_objects.py").is_file()
     parent = data / "workflows"
+    seen = set() if seen is None else seen
     references = set()
     legacy_sources = False
     if not _exists(parent):
@@ -292,14 +349,22 @@ def _check_workflows(data, *, target=None, host=None):
     _physical(parent, directory=True, private=True)
     for folder in parent.iterdir():
         if not SHA.fullmatch(folder.name):
+            _require(account_data is None, "未知原生会话目录", code="original_invalid")
             continue
         _physical(folder, directory=True, private=True)
+        _require(folder.name not in seen, "发现冲突会话原件；须先核实唯一历史", code="original_changed")
+        seen.add(folder.name)
         path = folder / "plan.json"
         try:
             plan = read_plan(path, supports_objects=supports_objects)
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"会话计划无法核实或目标版本不兼容: {exc}") from exc
         if plan is None:
+            if account_data is not None:
+                from lib.harness.dispatch import session_storage
+                _require(data.name == session_storage.STABLE and
+                         session_storage.registered_identity(account_data, host, folder) is not None
+                         and not any(folder.iterdir()), "原生会话原件缺失", code="original_missing")
             continue
         _require(isinstance(plan, dict) and not plan.get("recover_guard") and isinstance(plan.get("tasks"), dict),
                  "会话保护未恢复或计划无法核实")
@@ -311,13 +376,13 @@ def _check_workflows(data, *, target=None, host=None):
                  and (host is None or identity[2].startswith(host + ":"))
                  and folder.name == _digest(json.dumps([identity[0], identity[2]], sort_keys=True,
                                                        ensure_ascii=False).encode()), "会话计划归属不匹配")
-        origin_rows = plan.get("runtime_origins", {})
-        _require(isinstance(origin_rows, dict) and all(isinstance(path, str) and Path(path).is_absolute()
-                 and isinstance(sha, str) and SHA.fullmatch(sha) for path, sha in origin_rows.items()),
-                 "会话运行时来源索引无效")
+        if account_data is not None:
+            from lib.harness.dispatch import session_storage
+            _require(session_storage.locate(account_data, Path(identity[0]), identity[2]) == folder,
+                     "原生会话定位冲突", code="original_changed")
+        origin_rows, incomplete = workflow_runtime_origins(plan)
         references.update(origin_rows.items())
-        if (plan["tasks"] or plan.get("history")) and plan.get("runtime_origins_complete") is not True:
-            legacy_sources = True
+        legacy_sources |= incomplete
         for task in plan["tasks"].values():
             _require(isinstance(task, dict), "会话任务无法核实")
             for job in (task, task.get("integration")):
@@ -327,8 +392,34 @@ def _check_workflows(data, *, target=None, host=None):
                 _require(not job.get("guard") and job["status"] in {"queued", "paused", "failed", "cancelled",
                           "awaiting_preparation", "awaiting_visual", "accepted", "closed", "consulted",
                           "reverified", "abandoned"},
-                         "存在在途派发、写入或审核，或状态无法核实；请在原会话核实停写后再切换或清理")
+                         "存在在途派发、写入或审核，或状态无法核实；请在原会话核实停写后再切换或清理", code="resource_busy")
     return references, legacy_sources
+
+
+def _check_workflows(data, *, target=None, host=None):
+    """Inventory every original history in this native account exactly once."""
+    _plan_runtime()
+    from lib.harness.dispatch import session_storage
+    parent = session_storage.namespace(data, host)
+    if parent and target is not None and _exists(parent / session_storage.STABLE):
+        # 候选代码须明确声明能读取已发布的定位记录格式。只解析已验包内的声明，
+        # 不加载其他运行时，也不按市场或插件版本推断存储能力。
+        path = target / "lib/harness/dispatch/session_storage.py"
+        compatible = False
+        if path.is_file():
+            source = ast.parse(_read(path, private=False))
+            compatible = any(isinstance(node, ast.Assign) and len(node.targets) == 1
+                             and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "LOCATION_FORMAT"
+                             and isinstance(node.value, ast.Constant) and node.value.value == session_storage.LOCATION_FORMAT
+                             for node in source.body)
+        _require(compatible, "目标运行时无法识别原生会话定位；保留原历史并使用兼容版本", code="runtime_incompatible")
+    seen, references, legacy = set(), set(), False
+    for base in session_storage.roots(data, host):
+        refs, incomplete = _check_workflows_base(base, target=target, host=host, seen=seen,
+                                                 account_data=data if parent is not None else None)
+        references.update(refs)
+        legacy |= incomplete
+    return references, legacy
 
 
 @contextmanager
@@ -337,10 +428,19 @@ def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, orig
     _require((root / "lib/harness/dispatch/session_flow.py").is_file(), "候选缺少支持的 C+ 会话运行时")
     # A first preview must not create the data root. Activation repeats the check.
     with ExitStack() as stack:
-        if _exists(store.parent):
-            fd = os.open(store.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        _plan_runtime()
+        from lib.harness.dispatch import session_storage
+        parent = session_storage.namespace(store.parent, host)
+        if parent is not None:
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if parent is not None or _exists(store.parent):
+            for base in session_storage.roots(store.parent, host):
+                if _exists(base):
+                    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    stack.callback(os.close, fd)
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             references, legacy = _check_workflows(store.parent, target=root, host=host)
             # 来源引用与任务忙闲分开：历史可以保留旧实体，但不会阻止同格式的安全切换。
             # 旧计划没有逐份来源索引时保全现有已登记旧版本。缺少独立来源依据则拒绝清理。
@@ -352,7 +452,16 @@ def _upgrade_guard(store, directory, old, entries, host, *, candidate=None, orig
                     verified.add((str(store / pin / host), manifest["runtime_sources_sha256"][host]))
                 references.update(verified)
             for path, sha in references - verified:
-                _verify_reference(store, available, Path(path), host, sha)
+                original = Path(path)
+                base = session_storage.origin_base(store.parent, host, original)
+                if base is not None and base != store.parent:
+                    if original.is_relative_to(base / "runtime"):
+                        old_store = base / "runtime"
+                        _verify_reference(old_store, _state(old_store, host), original, host, sha)
+                    else:
+                        _fixed_source(original, host, sha)
+                else:
+                    _verify_reference(store, available, original, host, sha)
             if origins is not None:
                 origins.update(references)
         if not (root / "lib/harness/dispatch/plan_objects.py").is_file():
@@ -381,7 +490,7 @@ def _entry_identity(requested):
     return host, entry, _digest(raw)
 
 
-def _activate(store, old, path, pin, identity, *, preview=False, roots=(), digests=(), backup=None):
+def _activate(store, old, path, pin, identity, *, preview=False, roots=(), digests=(), backup=None, bound=None):
     host, entry, sha = identity
     _require(path.name == MANIFEST, "需要原始候选清单")
     body = _read(path, private=False)
@@ -425,9 +534,10 @@ def _activate(store, old, path, pin, identity, *, preview=False, roots=(), diges
             keep, candidates = _cleanup_plan(store, future, identity, origins, stack,
                                              backup.backup_sha256 if backup else None,
                                              isolated_leases=summary.get("isolated_leases", 0))
+            cleanup = _cleanup_details(store, host, candidates)
             nodes = sorted((str(path), stamp) for _, _, _, stamps in candidates.values()
                            for path, stamp in stamps.items())
-            revision = _digest(json.dumps([str(store), old, future, summary, sorted(origins), keep, nodes,
+            revision = _digest(json.dumps([str(store), old, future, summary, sorted(origins), keep, nodes, cleanup,
                                            _stamp(store / "active.json") if old else None],
                                           sort_keys=True).encode())
             if preview:
@@ -441,17 +551,34 @@ def _activate(store, old, path, pin, identity, *, preview=False, roots=(), diges
                 return {**summary, "status": "compatible", "candidate": pin,
                         "version": manifest["versions"]["workflow"], "source": manifest["source"],
                         "active": old["active"] if old else None, "current": current,
-                        "revision": revision, "references": sorted(origins), "keep": keep, "remove": sorted(candidates)}
+                        "revision": revision, "references": sorted(origins), "keep": keep, "remove": sorted(candidates),
+                        "cleanup": cleanup}
             if backup:
                 _require(backup.expect_revision == revision, "升级预检已失效，请重新核对清理范围")
+                _require(not any(candidate[3] for candidate in candidates.values()) or
+                         getattr(backup, "_approved_cleanup", None) == revision, "运行时清理需要实际用户确认",
+                         code="authorization_required")
             if not _exists(target):
-                staged.rename(target)
+                from lib.maintenance import filesystem
+                from lib.runtime.platform_fs import directory_path_binding
+                with ExitStack() as publication:
+                    source_fd = os.open(staged.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    publication.callback(os.close, source_fd)
+                    verify_source = directory_path_binding(staged.parent, source_fd)
+                    if bound is None:
+                        target_fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                        publication.callback(os.close, target_fd)
+                        verify_target = directory_path_binding(store, target_fd)
+                    else:
+                        target_fd, verify_target = bound
+                    filesystem.publish_directory(source_fd, staged.name, target_fd, target.name, verify_source, verify_target)
             _installed(store, pin, host)
-            state = _publish(store, pin, old, entries, host)
+            state = _publish(store, pin, old, entries, host, bound=bound)
             if candidates:
                 try:
-                    state = _collect(store, state, entries, keep, candidates)
-                except (OSError, RuntimeError):
+                    _repair_cleanup_permissions(store, cleanup, candidates)
+                    state = _collect(store, state, entries, keep, candidates, bound=bound)
+                except (OSError, RuntimeError, ValueError):
                     return {**_state(store, host), "cleanup_deferred": sorted(candidates)}
             return {**state, "removed": sorted(candidates)}
 
@@ -463,6 +590,7 @@ def resolve_runtime(root: Path) -> Path:
         sources = _object(_read(root / "sources.json", private=False))
         host = _host(root, sources)
         store = _store(host)
+        check_entry_data(root, host, store.parent)
         state = _state(store, host)
         if not state:
             _require(not root.is_relative_to(store), "未激活的运行时不能作为固定入口")
@@ -509,19 +637,63 @@ def retained_source(root: Path, host: str, sha256: str) -> dict:
         raise RuntimeError("无法验证原任务运行时") from exc
 
 
-def verify_retained_package(root: Path, host: str, *, active: Path) -> None:
+def verify_retained_package(root: Path, host: str, *, active: Path) -> Path:
     """核对激活回放使用的实体旧根。仅当前数据根的活动实体可以复核原件。"""
     try:
         store = _store(host)
         state = _state(store, host)
+        private_storage, _ = _plan_runtime()
+        offline = private_storage.offline_origin(host, store.parent, active, root)
+        if offline:
+            _require(root.is_absolute() and root.resolve() == root and SHA.fullmatch(offline), "原任务运行时引用无效")
+            if _exists(root):
+                # Present but changed origins must never be concealed by a copy.
+                _fixed_source(root, host, offline)
+                return root
+            # The exact independent source bytes and the original plan's
+            # recorded path together permit read-only receipt reconstruction.
+            # No new execution or launch may use the missing path.
+            _fixed_source(active, host, offline)
+            return active
+        # 原领取计划在其物理锁内核对了项目、PM、对象所有权和来源摘要。跨安装时
+        # 仅允许该已绑定摘要指向同一宿主账户内原缓存或已登记运行时，不能以原件路径
+        # 重新选择执行入口，亦不能以任意路径上的 sources.json 自证来源。
+        from lib.harness.dispatch import session_storage
+        pinned = private_storage.plan_origin(host, store.parent, active, root)
+        base = session_storage.origin_base(store.parent, host, root) if pinned else None
+        if base and root != active and (base != store.parent or state is None):
+            _require(SHA.fullmatch(pinned), "原任务运行时引用无效")
+            if root.is_relative_to(base / "runtime"):
+                old_store = base / "runtime"
+                _verify_reference(old_store, _state(old_store, host), root, host, pinned)
+                # Archived proof alone cannot supply the original activation bytes.
+                _fixed_source(root, host, pinned)
+            else:
+                _fixed_source(root, host, pinned)
+            return root
         _require(state and active == store / state["active"] / host and root != active,
                  "原任务核验入口或活动指针无效")
         _installed(store, state["active"], host)
         # 激活回放要重新读取实际原件，不能只依赖已归档的来源证明。独立摘要由
         # 当前数据根的候选清单或固定入口登记取得，绝不由激活文本中的路径自证。
         _verify_reference(store, state, root, host, None)
+        return root
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RuntimeError("无法验证原任务运行时") from exc
+
+
+def maintenance_plan_compatible(store, state, host, package):
+    """Verify the active reader's pinned plan capability without importing it."""
+    from product.release_channels import compare_versions
+    root = store / state["active"]
+    manifest, _ = _parse_manifest(_read(root / MANIFEST), state["active"], host)
+    source = _read(root / host / "sources.json")
+    _require(_digest(source) == manifest["runtime_sources_sha256"][host], "原运行时来源索引不符", code="original_changed")
+    metadata = _object(source)
+    maintenance = _object(_read(package / "sources.json"))
+    return (metadata["host"] == host and maintenance["host"] == host and
+            "lib/harness/dispatch/plan_objects.py" in metadata["payload_sha256"] and
+            compare_versions(metadata["plugin_version"], maintenance["plugin_version"]) <= 0)
 
 
 def _verify_reference(store, state, root, host, sha256):
@@ -716,22 +888,55 @@ def _stamp(path):
 
 
 def _remove(directory, files, directories, stamps):
-    _require(all(_stamp(path) == stamp for path, stamp in stamps.items()), "清理范围已变化")
-    # 按 fd 自底向上清理，不经替换后的符号链接进入其他目录。新增节点让 rmdir 失败。
-    for folder, children, names, fd in os.fwalk(directory, topdown=False, follow_symlinks=False):
-        for name in names:
-            path = Path(folder) / name
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            _require(path in files and (info.st_dev, info.st_ino, info.st_ctime_ns) == stamps[path],
-                     "清理范围已变化")
-            os.unlink(name, dir_fd=fd)
-        for child in children:
-            path = Path(folder) / child
-            info = os.stat(child, dir_fd=fd, follow_symlinks=False)
-            _require(path in directories and (info.st_dev, info.st_ino) == stamps[path][:2], "清理目录已变化")
-            os.rmdir(child, dir_fd=fd)
-    _require(_stamp(directory)[:2] == stamps[directory][:2], "清理目录已替换")
-    directory.rmdir()
+    from lib.maintenance import filesystem
+    from lib.runtime.platform_fs import directory_path_binding
+    store = directory.parent
+    root_fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        verify_store = directory_path_binding(store, root_fd)
+        _require(all(_stamp(path) == stamp for path, stamp in stamps.items()), "清理范围已变化")
+        # Bind every approved parent before removing anything. Reopen from the
+        # original store for each operation; an fwalk descriptor can outlive
+        # the directory's membership in that store.
+        chains = {}
+        with filesystem.directory(root_fd, store, ()) as (_, identities, verify):
+            verify()
+            chains[store] = identities
+        for folder in sorted(directories, key=lambda path: len(path.parts)):
+            verify_store()
+            with filesystem.directory(root_fd, store, folder.relative_to(store).parts) as (_, identities, verify):
+                _require(identities[:-1] == chains[folder.parent]
+                         and tuple(identities[-1][:2]) == stamps[folder][:2], "清理目录已变化")
+                verify()
+                chains[folder] = identities
+        for path in sorted(files):
+            verify_store()
+            row = filesystem.file_row(store, path, effect="runtime-cleanup", recovery="backup")
+            _require([row["stamp"][0], row["stamp"][1], row["stamp"][-1]] == list(stamps[path])
+                     and row["parents"] == chains[path.parent], "清理范围已变化")
+            pending = re.fullmatch(r"\.xy-cleanup-([a-f0-9]{64})-[a-f0-9]{16}", path.name)
+            original = pending[1] if pending else _digest(path.relative_to(directory).as_posix().encode())
+            quarantine = ".xy-cleanup-" + original + "-" + secrets.token_hex(8)
+            with filesystem.directory(root_fd, store, path.parent.relative_to(store).parts,
+                                      chains[path.parent]) as (parent, _, verify):
+                verify()
+                filesystem.remove_file(root_fd, store, row, parent, quarantine,
+                                       verify_quarantine=verify, authority=verify_store)
+                verify()
+        for path in sorted(directories, key=lambda path: (-len(path.parts), str(path))):
+            verify_store()
+            if path == directory:
+                pending = re.fullmatch(r"\.xy-cleanup-root-([a-f0-9]{64})-[a-f0-9]{16}", path.name)
+                original = pending[1] if pending else path.name
+                quarantine = ".xy-cleanup-root-" + original + "-" + secrets.token_hex(8)
+            else:
+                pending = re.fullmatch(r"\.xy-cleanup-([a-f0-9]{64})-[a-f0-9]{16}", path.name)
+                original = pending[1] if pending else _digest(path.relative_to(directory).as_posix().encode())
+                quarantine = ".xy-cleanup-" + original + "-" + secrets.token_hex(8)
+            filesystem.remove_directory(root_fd, store, path, chains[path][-1], chains[path.parent], quarantine)
+            verify_store()
+    finally:
+        os.close(root_fd)
 
 
 def _cleanup_receipt(host, candidate):
@@ -748,13 +953,73 @@ def _cleanup_receipt(host, candidate):
     return _seal(host, {"pin": directory.name, "nodes": nodes})
 
 
+def _cleanup_details(store, host, candidates):
+    # The runtime owner has already verified candidate backup, file closure and
+    # process inactivity. Permission repair is limited to those exact dirs.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from lib.maintenance.filesystem import permission_row
+    rows = []
+    for pin, (directory, files, directories, stamps) in candidates.items():
+        members = []
+        for path in sorted(files | directories):
+            _require(_stamp(path) == stamps[path], "清理范围已变化")
+            members.append({"path": str(path), "size": path.lstat().st_size if path in files else 0})
+        permissions = [row for path in sorted(directories) if (row := permission_row(store, path)) is not None]
+        rows.append({"path": str(directory), "pin": pin, "size": sum(member["size"] for member in members),
+                     "count": len(members), "members": members,
+                     "permission_repairs": permissions, "effect": "清除已备份旧运行时",
+                     "recovery": "可由已核验独立回退归档恢复"})
+    return {"host": host, "root": str(store), "operation": "runtime-cleanup", "objects": rows,
+            "count": sum(row["count"] for row in rows),
+            "bytes": sum(row["size"] for row in rows)}
+
+
+def _repair_cleanup_permissions(store, details, candidates):
+    from lib.maintenance.filesystem import repair_permission
+    descriptor = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for row in details["objects"]:
+            candidate = candidates[row["pin"]]
+            for change in row["permission_repairs"]:
+                path = Path(change["path"])
+                _require(path in candidate[2] and _stamp(path) == candidate[3][path],
+                         "清理权限范围已变化", code="original_changed")
+                repair_permission(descriptor, store, change)
+                candidate[3][path] = _stamp(path)
+    finally:
+        os.close(descriptor)
+
+
+def _approve_cleanup(args, identity):
+    """Obtain a native user decision outside the publication locks, then recheck."""
+    from copy import copy
+    preview_args = copy(args)
+    preview_args.command = "preview-cleanup" if args.command == "verify-upgrade" else "preflight"
+    plan = _change(preview_args, identity)
+    _require(args.expect_revision == plan["revision"], "升级清理预览已失效")
+    if plan.get("cleanup", {}).get("count"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from lib.maintenance.authorization import approve_desktop
+        approve_desktop(plan["cleanup"])
+        args._approved_cleanup = plan["revision"]
+
+
 def _remaining(store, pin, host, receipt, stack):
     _require(host in HOSTS and SHA.fullmatch(pin), "清理记录路径无效")
     proof = receipt["proof"]
     _require(receipt == _seal(host, proof) and proof["pin"] == pin, "清理记录已变化")
     directory = store / pin
     files, directories, stamps = set(), set(), {}
+    retired = [path for path in store.iterdir() if re.fullmatch(r"\.xy-cleanup-root-" + pin + r"-[a-f0-9]{16}", path.name)]
+    _require(len(retired) <= 1 and not (retired and _exists(directory)), "清理根目录存在竞争节点")
     if not _exists(directory):
+        if retired:
+            directory = retired[0]
+            _physical(directory, directory=True, private=True)
+            stamp = _stamp(directory)
+            _require(list(stamp[:2]) == proof["nodes"]["."] and not any(directory.iterdir()), "隔离清理根已被替换")
+            _check_idle(directory)
+            return directory, files, {directory}, {directory: stamp}
         return directory, files, directories, stamps
     _physical(directory, directory=True, private=True)
     root = directory / host
@@ -766,19 +1031,31 @@ def _remaining(store, pin, host, receipt, stack):
     _check_idle(directory)
     # 只枚举现存节点。日记中的路径从不拼接成删除目标。目录 ctime 随删除子项改变。
     pending = [directory]
+    quarantine_origins = {_digest(name.encode()): name for name in proof["nodes"]}
+    observed = set()
     while pending:
         path = pending.pop()
         name = path.relative_to(directory).as_posix()
-        saved = proof["nodes"][name]
+        quarantined = re.fullmatch(r"\.xy-cleanup-([a-f0-9]{64})-[a-f0-9]{16}", path.name)
+        original = name if name in proof["nodes"] else quarantine_origins.get(quarantined[1]) if quarantined else None
+        _require(original in proof["nodes"] and original not in observed, "清理记录存在未知或重复节点")
+        observed.add(original)
+        saved = proof["nodes"][original]
         stamp = _stamp(path)
         _require(stamp[0] == store.stat().st_dev, "清理范围跨设备")
         if len(saved) == 2:
             _physical(path, directory=True, private=True)
             _require(list(stamp[:2]) == saved, "清理目录已替换")
+            if quarantined and original != name:
+                _require(Path(original).parent == Path(name).parent and not any(path.iterdir()), "隔离清理目录已被替换")
             directories.add(path)
             pending.extend(path.iterdir())
         else:
-            _require([*stamp, _digest(_read(path))] == saved, "清理文件已修改")
+            same = [*stamp, _digest(_read(path))] == saved
+            if quarantined and original != name:
+                _require(Path(original).parent == Path(name).parent, "隔离清理节点跨目录")
+                same = list(stamp[:2]) == saved[:2] and _digest(_read(path)) == saved[-1]
+            _require(same, "清理文件已修改")
             files.add(path)
         stamps[path] = stamp
     return directory, files, directories, stamps
@@ -817,29 +1094,42 @@ def _cleanup_plan(store, state, identity, origins, stack, backed_up, *, isolated
     return keep, candidates
 
 
-def _collect(store, state, entries, keep, candidates):
-    # 撤销寻址与保全清单一次发布。直到所有节点消失才撤销清单。
-    pending = dict(entries)
-    for pin, candidate in candidates.items():
-        _check_idle(candidate[0])
-        key = "cleanup:" + pin
-        if key not in pending:
-            pending[key] = _cleanup_receipt(state["host"], candidate)
-    previous = state["previous"]
-    updated = _write_pointer(store, {**state, "retained": sorted(set(state["retained"]) & keep.keys()),
-                                     "entries": pending, "previous": previous if previous in keep else None})
-    if not candidates:
-        return updated
-    completed = dict(pending)
-    for pin, candidate in candidates.items():
-        if candidate[3]:
-            _remove(*candidate)
-        _require(not _exists(candidate[0]), "清理目录仍存在")
-        del completed["cleanup:" + pin]
-    return _write_pointer(store, {**updated, "entries": completed})
+def _collect(store, state, entries, keep, candidates, *, bound=None):
+    # 撤销寻址与保全清单一次发布。两次指针发布和实际清查使用同一物理存储身份。
+    from lib.maintenance import filesystem
+    from lib.runtime.platform_fs import directory_path_binding
+    with ExitStack() as stack:
+        if bound is None:
+            fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            verify = directory_path_binding(store, fd)
+        else:
+            fd, verify = bound
+        verify()
+        pending = dict(entries)
+        for pin, candidate in candidates.items():
+            verify()
+            _check_idle(candidate[0])
+            key = "cleanup:" + pin
+            if key not in pending:
+                pending[key] = _cleanup_receipt(state["host"], candidate)
+        previous = state["previous"]
+        updated = _write_pointer(store, {**state, "retained": sorted(set(state["retained"]) & keep.keys()),
+                                         "entries": pending, "previous": previous if previous in keep else None}, bound=(fd, verify))
+        if not candidates:
+            return updated
+        completed = dict(pending)
+        for pin, candidate in candidates.items():
+            verify()
+            if candidate[3]:
+                _remove(*candidate)
+            verify()
+            _require(not filesystem.exists_at(fd, candidate[0].name) and not filesystem.exists_at(fd, pin), "清理目录仍存在")
+            del completed["cleanup:" + pin]
+        return _write_pointer(store, {**updated, "entries": completed}, bound=(fd, verify))
 
 
-def _verify_upgrade(args, identity, store, state):
+def _verify_upgrade(args, identity, store, state, *, bound=None):
     host, entry, _ = identity
     _require(state and state["active"] == args.sha256, "待确认的生效摘要不匹配")
     _installed(store, args.sha256, host)
@@ -853,16 +1143,21 @@ def _verify_upgrade(args, identity, store, state):
                                          isolated_leases=summary.get("isolated_leases", 0))
         stamp = (store / "active.json").lstat()
         plan = {**summary, "active": args.sha256, "backup": args.backup_sha256,
-                "keep": keep, "remove": sorted(candidates), "references": sorted(origins)}
+                "keep": keep, "remove": sorted(candidates), "references": sorted(origins),
+                "cleanup": _cleanup_details(store, host, candidates)}
         nodes = sorted((str(path), stamp_value) for _, _, _, stamps in candidates.values()
                        for path, stamp_value in stamps.items())
         revision = _digest(json.dumps([str(store), state, plan, sorted(origins), nodes, stamp.st_dev,
                                        stamp.st_ino, stamp.st_ctime_ns], sort_keys=True).encode())
         if args.command == "preview-cleanup":
             return {**plan, "status": "preview", "revision": revision}
-        _require(args.expect_revision == revision, "升级清理预览已失效")
+        _require(args.expect_revision == revision, "升级清理预览已失效", code="original_changed")
+        _require(not any(candidate[3] for candidate in candidates.values()) or
+                 getattr(args, "_approved_cleanup", None) == revision, "运行时清理需要实际用户确认",
+                 code="authorization_required")
         if candidates or entries != state["entries"]:
-            _collect(store, state, entries, keep, candidates)
+            _repair_cleanup_permissions(store, plan["cleanup"], candidates)
+            _collect(store, state, entries, keep, candidates, bound=bound)
         return {**plan, "status": "verified"}
 
 
@@ -882,14 +1177,19 @@ def _change(args, identity):
     fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from lib.runtime.platform_fs import directory_path_binding
+        verify = directory_path_binding(store, fd)
+        verify()
+        bound = fd, verify
         old = _state(store, host)
         if args.command == "inspect":
             return _inspect(identity, store, old)
         if args.command in ("preview-cleanup", "verify-upgrade"):
-            return _verify_upgrade(args, identity, store, old)
+            return _verify_upgrade(args, identity, store, old, bound=bound)
         if args.command in ("activate", "preflight"):
             return _activate(store, old, args.manifest.absolute(), args.sha256, identity,
-                             preview=args.command == "preflight", roots=args.origin_root, digests=args.origin_sha256, backup=backup)
+                             preview=args.command == "preflight", roots=args.origin_root, digests=args.origin_sha256, backup=backup, bound=bound)
         _require(old and old["previous"], "没有可回滚的运行时")
         expected = getattr(args, "expect_revision", None)
         preview = args.command == "preview-rollback"
@@ -909,7 +1209,7 @@ def _change(args, identity):
                     retained = sum(path != view["previous"]["path"] for path, _ in origins)
                     return {**view, **summary, "revision": revision, "other_origins": retained}
                 _require(expected == revision, "回滚预览已失效")
-            return _publish(store, old["previous"], old, old["entries"], host)
+            return _publish(store, old["previous"], old, old["entries"], host, bound=bound)
     finally:
         os.close(fd)
 
@@ -954,6 +1254,8 @@ def main():
                        "pending_cleanup": _pending_cleanup(state), "version": _installed(store, state["active"], host)}
                       if state else {"active": None})
         else:
+            if args.command == "verify-upgrade" or args.command == "activate" and args.backup:
+                _approve_cleanup(args, identity)
             result = _change(args, identity)
         print(json.dumps(result if args.command in ("preflight", "inspect", "preview-rollback",
                                                    "preview-cleanup", "verify-upgrade") else
@@ -962,6 +1264,9 @@ def main():
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
             ImportError, SyntaxError, zipfile.BadZipFile) as exc:
         print("运行时操作失败：" + str(exc), file=sys.stderr)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from lib.runtime.contracts import fault_details
+        print(json.dumps({"error": fault_details(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

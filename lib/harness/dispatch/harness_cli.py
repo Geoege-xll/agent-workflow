@@ -43,9 +43,11 @@ def _registered_project(data, contexts):
         if file.name != sha256(body).hexdigest() + ".json":
             raise ValueError("changed SessionStart record")
         try:
-            version, host, pm, _, identities = json.loads(body)
+            value = json.loads(body)
+            version, host, pm, _, identities = value[:5]
             _, (project, device, inode), storage = identities
-            if (version != 1 or host not in {"codex", "claude"} or not pm.startswith(host + ":")
+            if ((version, len(value)) not in {(1, 5), (2, 6)} or host not in {"codex", "claude"} or not pm.startswith(host + ":")
+                    or version == 2 and (not isinstance(value[5], str) or not re.fullmatch(r"[0-9a-f]{32}", value[5]))
                     or not Path(project).is_absolute() or storage[0] != str(data)):
                 raise ValueError("invalid SessionStart binding")
         except (IndexError, TypeError, AttributeError) as exc:
@@ -208,7 +210,7 @@ def _compact_handoff(action, result, *, native_events=False, launch_transport="b
 
 
 def _duplicate_cli_prompt(reply):
-    # The child's READY prompt alone cannot replace the parent's spawn or follow-up.
+    # The child's initial prompt alone cannot replace the parent's spawn or follow-up.
     prompt = reply.get("cli_prompt")
     turn = reply.get("app_server_turn")
     return (isinstance(prompt, str) and bool(prompt) and isinstance(turn, dict)
@@ -234,6 +236,51 @@ def claude_invocation(command):
     return parse_invocation(command)
 
 
+def _historical_read(project, pm, args):
+    from lib.delivery.archive_equivalence import archive_evidence
+    from lib.harness.dispatch import session_flow, session_pm
+    from lib.harness.qa.acceptance_retention import historical_evidence, historical_locator, locator_from_receipt
+    from lib.runtime.contracts import require
+
+    mappings = args.archive_equivalence
+    reference = None
+    if args.archive_equivalence_from_receipt:
+        task, original = args.archive_equivalence_from_receipt[0]
+        if original == "-":
+            raw = sys.stdin.buffer.read(1048577)
+        else:
+            from lib.runtime.safe_text import material_read_scope, read_material
+            path = Path(original)
+            require(path.is_absolute() and str(path) == original and ".." not in path.parts,
+                    "historical archive receipt requires a physical absolute file path")
+            with material_read_scope():
+                raw = read_material(path)
+            require(raw is not None, "missing historical archive receipt")
+        receipt = session_payload(raw)
+        locator = locator_from_receipt(project, pm, task, receipt)
+        reference = (task, locator["revision"])
+        mappings = locator["mappings"]
+    proofs = [archive_evidence(project, target, archive) for target, archive in mappings]
+    with historical_evidence(proofs, task_reference=reference) as observations:
+        if args.action == "session-view":
+            result = session_flow.view(project, pm, recheck=True)
+            rows = result["tasks"]
+        else:
+            result = session_pm.check(project, pm, args.arguments, recheck=True)
+            rows = [result]
+        if reference is not None:
+            require(any((row["id"], row["revision"]) == reference for row in rows),
+                    "historical archive locator task revision changed")
+        for row in rows:
+            if row["status"] == "closed" and row["id"] in observations:
+                used = observations[row["id"]]
+                row["historical_archive_equivalence"] = used
+                # 回执只携带已实际使用的定位参数；下一次调用仍校验原计划和全部原件。
+                row["historical_archive_locator"] = historical_locator(project, pm, row["id"], row["revision"],
+                    [[proof["path"], proof["archive"]] for proof in used])
+        return result
+
+
 def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
     """由 source_pack 校验实体和项目后调用。保留原命令的 stdin、输出和退出码。"""
     parser = argparse.ArgumentParser(prog=f"xy-harness {mode}", allow_abbrev=False)
@@ -242,6 +289,10 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
     parser.add_argument("--native-events", action="store_true",
                         help="resident Codex client awaits child completions for session-start or session-parallel")
     parser.add_argument("--compact", action="store_true", help="reduce session-view/start/bind/retry or session-integrate start/bind output (Claude also accepts final delivery)")
+    parser.add_argument("--archive-equivalence", action="append", nargs=2, default=[],
+                        metavar=("EXPANDED_TREE", "FROZEN_ZIP"), help="verify an explicitly mapped historical copy on read")
+    parser.add_argument("--archive-equivalence-from-receipt", action="append", nargs=2, default=[],
+                        metavar=("TASK", "RECEIPT"), help="reuse exact mappings from an existing JSON receipt (absolute file or - for stdin)")
     parser.add_argument("--launch-transport", choices=("both", "cli", "app-server"), default="both",
                         help="compact Codex dispatch: select one complete launch transport when available")
     from lib.harness.dispatch import session_flow
@@ -249,6 +300,12 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
     parser.add_argument("action", choices=sorted(actions))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if (args.archive_equivalence or args.archive_equivalence_from_receipt) and not (mode == "read" and (args.action == "session-view" or
+            args.action == "session-pm-check" and args.arguments[:1] == ["report"])):
+        raise ValueError("archive equivalence is restricted to historical view and report")
+    if args.archive_equivalence_from_receipt and (args.archive_equivalence or len(args.archive_equivalence_from_receipt) != 1
+            or args.action == "session-pm-check" and args.arguments != ["report", args.archive_equivalence_from_receipt[0][0]]):
+        raise ValueError("select one historical archive locator and its original report task")
     compact_actions = {"session-view", "session-start", "session-bind", "session-integrate",
                        "session-deliver", "session-retry"}
     args.compact = args.compact and args.action in compact_actions
@@ -271,7 +328,9 @@ def main(project: Path, metadata: dict, mode: str, argv: list[str]) -> int:
         if args.arguments and not inline and args.action not in {"session-parallel", "session-pm-check"}:
             raise ValueError("expected one JSON argument for Claude session writes or JSON on stdin")
         native_evidence._check_actor(project, pm_id, host)
-        if args.action == "session-pm-check":
+        if args.archive_equivalence or args.archive_equivalence_from_receipt:
+            result = _historical_read(project, pm_id, args)
+        elif args.action == "session-pm-check":
             from lib.harness.dispatch import session_pm
             result = session_pm.check(project, pm_id, args.arguments)
         elif args.action == "session-parallel":

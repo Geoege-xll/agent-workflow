@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from component_store import (ComponentError, PRODUCT, descriptor, installed,
                              physical, prepare, private_directory, storage_parent)
 from lib.runtime.platform_fs import user_storage_root
+from lib.runtime.contracts import fault_details
 from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 BUILTIN_ROLE_NAME = re.compile(r"xy-[a-z][a-z0-9-]{0,63}")
@@ -78,25 +79,29 @@ def packaged_descriptor(source):
 
 
 def _codex_mcp_location(source, version):
-    """Codex 本地市场的 stdio 进程可能没有 Hook 环境。只认当前已启用的物理缓存。"""
+    """Resolve this installed plugin only. Hook variables, if present, must agree."""
     import tomllib
     from plugins import runtime_store
     from product.command_identity import load_identity
 
     try:
-        identity = load_identity(source)
-        name, market = identity["plugin_name"], identity["marketplaces"]["local"]
-        profile = source.parents[4]
-        plugins = profile / "plugins"
-        data = plugins / "data" / f"{name}-{market}"
-        if (source != plugins / "cache" / market / name / version
+        name = load_identity(source)["plugin_name"]
+        data = runtime_store.cache_data_root(source, name)
+        if data is None or source.name != version:
+            raise ValueError
+        market = source.parent.parent.name
+        plugins = data.parent.parent
+        profile = plugins.parent
+        if (not source.is_absolute() or "@" in market
                 or os.environ.get("CODEX_HOME", str(profile)) != str(profile)
                 or os.environ.get("PLUGIN_ROOT", str(source)) != str(source)
                 or os.environ.get("PLUGIN_DATA", str(data)) != str(data)):
             raise ValueError
-        for folder in (profile, plugins, plugins / "cache", source.parent.parent,
-                       source.parent, plugins / "data", data):
+        for folder in (profile, plugins, plugins / "cache", source.parent.parent, source.parent):
             runtime_store._physical(folder, directory=True, private=True)
+        for folder in (data.parent, data):
+            if runtime_store._exists(folder):
+                runtime_store._physical(folder, directory=True, private=True)
 
         def read(path):
             runtime_store._physical(path, private=True)
@@ -106,9 +111,17 @@ def _codex_mcp_location(source, version):
 
         config = tomllib.loads(read(profile / "config.toml").decode())
         entry = config["marketplaces"][market]
-        if entry["source_type"] != "local" or config["plugins"][f"{name}@{market}"]["enabled"] is not True:
+        if config["plugins"][f"{name}@{market}"]["enabled"] is not True:
             raise ValueError
-        origin = storage_parent(Path(entry["source"]))
+        if entry["source_type"] == "local":
+            origin = storage_parent(Path(entry["source"]))
+        elif entry["source_type"] == "git":
+            origin = storage_parent(profile / ".tmp/marketplaces" / market)
+            receipt = runtime_store._object(read(origin / ".codex-marketplace-install.json"))
+            if not entry["source"] or any(receipt[key] != entry[key] for key in ("source_type", "source")):
+                raise ValueError
+        else:
+            raise ValueError
         index = runtime_store._object(read(origin / ".agents/plugins/marketplace.json"))
         plugin, = [item for item in index["plugins"] if item["name"] == name]
         if (index["name"] != market or plugin["source"] != {"source": "local", "path": "./plugins/" + name}
@@ -119,8 +132,18 @@ def _codex_mcp_location(source, version):
         runtime_store._verify(source, {"versions": {"workflow": version},
                                        "runtime_sources_sha256": {"codex": pin}}, "codex")
         return data, {"CODEX_HOME": str(profile), "PLUGIN_DATA": str(data)}
-    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError, RecursionError):
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError, ComponentError):
         raise ComponentError("unverified_codex_mcp_location") from None
+
+
+def _component_location(args, source, version):
+    """Use the same verified namespace for stdio, diagnostics and explicit preparation."""
+    if args.host == "codex" and args.home is None:
+        from plugins import runtime_store
+        if runtime_store.cache_data_root(source, "xy-workflow") is not None or "PLUGIN_DATA" not in os.environ:
+            physical(Path(__file__).absolute())
+            return _codex_mcp_location(source, version)
+    return storage_parent(user_storage_root(args.home)), {}
 
 
 def launch_mcp(argv):
@@ -138,12 +161,7 @@ def launch_mcp(argv):
         source = Path(__file__).resolve().parents[2]
         packaged_host(source, expected=args.host, resources=("plugins/maintenance/component.json",))
         data = packaged_descriptor(source)
-        environment = {}
-        if args.host == "codex" and args.home is None and "PLUGIN_DATA" not in os.environ:
-            physical(Path(__file__).absolute())
-            storage_root, environment = _codex_mcp_location(source, data["version"])
-        else:
-            storage_root = storage_parent(user_storage_root(args.home))
+        storage_root, environment = _component_location(args, source, data["version"])
         root = storage_root / "components" / PRODUCT
         target = installed(root, data)
         if target is None:
@@ -162,8 +180,10 @@ def launch_mcp(argv):
             if value is not None:
                 command.extend((flag, str(value)))
         os.execve(sys.executable, command, {**os.environ, **environment})
-    except (InputError, ComponentError) as error:
+    except InputError as error:
         code = str(error)
+    except ComponentError as error:
+        code = error.code
     except (TaskGraphError, ValueError):
         code = "invalid_plugin_source"
     except OSError:
@@ -306,20 +326,14 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         args = arguments(argv)
         if sys.platform not in {"darwin", "linux"}:
             raise ComponentError("platform_paused")
-        if (__name__ == "__main__" and args.host == "codex" and args.home is None
-                and "PLUGIN_DATA" not in os.environ):
-            # 独立 CLI 进程中的浏览器与诊断入口复用 stdio 的本地市场校验。
-            physical(Path(__file__).absolute())
-            source = Path(__file__).resolve().parents[2]
-            _, environment = _codex_mcp_location(source, packaged_descriptor(source)["version"])
-            os.environ.update(environment)
         source = Path(__file__).resolve().parents[2]
         data = descriptor(descriptor_path) if descriptor_path is not None else packaged_descriptor(source)
+        environment = {}
         if component_root is not None:
             root = physical(Path(component_root))
             state_root = root / "state"
         else:
-            storage_root = storage_parent(user_storage_root(args.home))
+            storage_root, environment = _component_location(args, source, data["version"])
             root = storage_root / "components" / PRODUCT
             state_root = storage_root / "state" / PRODUCT
         target = installed(root, data)
@@ -347,7 +361,8 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
         if args.no_browser:
             command.append("--no-browser")
         # 固定 argv、不使用 shell=True；空格和以破折号开头的项目名均作为单个绝对路径。
-        result = invoke(command, capture_output=True, text=True, timeout=40)
+        options = {"env": {**os.environ, **environment}} if environment else {}
+        result = invoke(command, capture_output=True, text=True, timeout=40, **options)
         if len(result.stdout) > 64 * 1024:
             raise ComponentError("invalid_component_response")
         value = safe_response(result.stdout, args, data)
@@ -358,7 +373,7 @@ def run(argv, *, component_root=None, descriptor_path=None, invoke=subprocess.ru
     except InputError as error:
         return (receipt(args, data, str(error)), 2)
     except ComponentError as error:
-        return (receipt(args, data, str(error)), 1)
+        return (dict(receipt(args, data, error.code), error=fault_details(error)), 1)
     except ValueError:
         return (receipt(args, data, "invalid_plugin_source"), 1)
     except (OSError, subprocess.TimeoutExpired):

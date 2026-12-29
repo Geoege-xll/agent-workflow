@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import copy
 import fcntl
+import json
 import math
 import os
 from pathlib import Path
@@ -34,12 +35,12 @@ def draft_lock(directory_fd):
     finally: os.close(fd)
 
 
-def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, data_dir=None):
+def capture_live(root, adapter, plan, request_id, pages=None, *, tool=None, data_dir=None, historical_pages=None):
     """登记与重读均绑定活动来源和当前需求。"""
     if tool is None: tool, _ = review.capture_tool(format_version=5)
     # live目录只来自显式登记页；不可沿用历史离线包对可选index壳的身份绑定。
     return review.capture_review(root, adapter, plan, request_id, pages, tool=tool, format_version=4,
-                                 navigation_source="registered_pages", data_dir=data_dir)
+                                 navigation_source="registered_pages", data_dir=data_dir, historical_pages=historical_pages)
 
 
 @contextmanager
@@ -74,6 +75,9 @@ def read_json(fd, name, limit):
 def register_live(root, context, *, data_dir=None):
     review.require_external_data_dir(root, data_dir)
     check_context(context, compact_source="live")
+    if data_dir is None:
+        from lib.documents.prototype_file_entry import mounted_store
+        data_dir = mounted_store(root, context["prototype_root"])
     value = {"schema_version": 5, "kind": "live", "context": context}
     with live_directory(context, data_dir, create=True) as (_, fd), review._lock(fd):
         try:
@@ -114,7 +118,7 @@ def require_current(root, context, *, data_dir=None):
     try:
         current, metadata, files, navigation = capture_live(root, context["adapter"], context["plan_source"],
             context["request_id"], [page["path"] for page in context["pages"]], tool=context["tool"],
-            data_dir=data_dir)
+            data_dir=data_dir, historical_pages={page["path"]: page["dependency_fingerprint"] for page in context["pages"]})
         if current != context: raise FeedbackError("来源修订已改变")
         return metadata, files, navigation
     except (ValueError, OSError, UnicodeError) as exc:
@@ -131,7 +135,10 @@ def check_feedback5(value, pages):
 
 def validate_live_feedback(root, adapter, value, *, data_dir=None):
     _object(value, {"schema_version", "review", "anchors", "items"}, "反馈5")
-    context = resolve_live(root, value.get("review"), data_dir=data_dir)
+    reference = check_review_reference(value.get("review"))
+    data_dir = review.request_data_dir(root, reference["request_id"], data_dir,
+        review_id=reference["review_id"], live=True, adapter=adapter)
+    context = resolve_live(root, reference, data_dir=data_dir)
     if adapter != context["adapter"]: raise FeedbackError("反馈适配器与显式选择不一致")
     check_feedback5(value, [page["path"] for page in context["pages"]])
     metadata, _, _ = require_current(root, context, data_dir=data_dir)
@@ -229,10 +236,99 @@ def check_draft(value, context, metadata):
     return value
 
 
+def inherit_unchanged_draft(root, context, previous, *, data_dir):
+    """Keep page-local opinion identities when a different page changes; old records stay immutable."""
+    if (previous["review_id"] == context["review_id"] or
+            any(previous[key] != context[key] for key in ("project_id", "request_id", "adapter", "plan_source",
+                 "adapter_sha256", "plan_sha256", "requirements"))):
+        return
+    old_pages = {page["path"]: page["dependency_fingerprint"] for page in previous["pages"]}
+    paths = [page["path"] for page in context["pages"]]
+    if set(paths) != set(old_pages):
+        return
+    from lib.documents.prototype_file_entry import read_tool_snapshot
+    from lib.documents.prototype_targets import capture_targets
+    read_tool_snapshot(data_dir, previous["tool"])
+    original = LiveSource(root, previous, data_dir=data_dir).read_draft()
+    if original["draft"] is None:
+        return
+    metadata, _, _ = require_current(root, context, data_dir=data_dir)
+    with review.selected_mount_data_dir(root, data_dir):
+        captured = review.workspace.capture_selected_pages(root, context["prototype_root"],
+            pages=[Path(path).name for path in paths], adapter=context["adapter"], historical_pages=old_pages)
+    stable = {page["path"] for page in captured["pages"] if page["dependency_fingerprint"] == old_pages[page["path"]]}
+    if not stable:
+        return
+    # 来源键与原始字符偏移绑定，只有正文及整页闭包完全相同时才可按同一解析序列映射。
+    locators = {}
+    for page in stable:
+        old = list(capture_targets(page, captured["files"][page])["source_keys"].values())
+        new = list(metadata[page]["source_keys"].values())
+        if len(old) != len(new) or any(a["type"] != b["type"] or a["type"] == "id" and a != b for a, b in zip(old, new)):
+            raise FeedbackError("同源页面节点映射不一致")
+        locators[page] = {locator.get("key", locator.get("id")): updated for locator, updated in zip(old, new)}
+    draft = copy.deepcopy(original["draft"])
+    draft["review_id"] = context["review_id"]
+
+    def remap(entry):
+        target = entry["target"]
+        if not target or target.get("page") not in stable:
+            return False
+        if target["scope"] == "node":
+            locator = target["locator"]
+            target["locator"] = locators[target["page"]][locator.get("key", locator.get("id"))]
+        return True
+
+    draft["anchors"] = [entry for entry in draft["anchors"] if remap(entry)]
+    anchors = {entry["id"] for entry in draft["anchors"]}
+    draft["items"] = [entry for entry in draft["items"] if remap(entry)]
+    items = {entry["id"] for entry in draft["items"]}
+    pending = {}
+    for entry in draft["drafts"].values():
+        if remap(entry) and (entry["editing"] is None or entry["editing"] in items):
+            target = entry["target"]
+            # 与浏览器 targetKey 的固定字段顺序一致，不能用排序后的通用 JSON
+            # 生成新键，否则浏览器重新打开时会拒绝整个已验证草稿。
+            ordered = dict(scope=target["scope"], page=target["page"])
+            if target["scope"] == "node":
+                locator = target["locator"]
+                field = "key" if locator["type"] == "source" else "id"
+                ordered["locator"] = dict(type=locator["type"], **{field: locator[field]})
+            key = "edit:" + entry["editing"] if entry["editing"] else json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
+            pending[key] = entry
+    draft["drafts"] = pending
+    removed = draft["withdrawn"]
+    if removed and (not remap(removed["item"]) or removed["draft"] and not remap(removed["draft"])):
+        draft["withdrawn"] = None
+    draft["cameras"] = {page: value for page, value in draft["cameras"].items() if page in stable}
+    inherited = draft["items"] + list(pending.values())
+    if draft["withdrawn"]:
+        inherited.append(draft["withdrawn"]["item"])
+        if draft["withdrawn"]["draft"]: inherited.append(draft["withdrawn"]["draft"])
+    for entry in inherited:
+        entry["reference_ids"] = [ref for ref in entry["reference_ids"] if ref in anchors]
+    check_draft(draft, context, metadata)
+    source = LiveSource(root, context, data_dir=data_dir)
+    lineage = dict(review_id=previous["review_id"], draft_sha256=review.digest(json_bytes(original)),
+                   pages=sorted(stable), anchors=sorted(anchors), items=sorted(items))
+    with live_directory(context, data_dir) as (_, fd), draft_lock(fd):
+        if source.read_draft()["revision"]:
+            return
+        try:
+            saved = read_json(fd, "draft-lineage.json", review.MAX_MANIFEST_BYTES)
+        except FileNotFoundError:
+            replace_json(fd, "draft-lineage.json", lineage)
+        else:
+            if saved != lineage: raise FeedbackError("历史草稿继承来源已改变，保留原件")
+        replace_json(fd, "draft.json", dict(revision=1, draft=draft))
+
+
 class LiveSource:
     """单服务实例固定一个原稿修订；并发草稿由磁盘修订号与目录锁共同约束。"""
     def __init__(self, root, context, *, data_dir=None):
-        self.root, self.context, self.data_dir = Path(root), copy.deepcopy(context), data_dir
+        self.root, self.context = Path(root), copy.deepcopy(context)
+        self.data_dir = review.request_data_dir(root, context["request_id"], data_dir,
+            review_id=context["review_id"], live=True, adapter=context["adapter"])
 
     def current(self): return require_current(self.root, self.context, data_dir=self.data_dir)
 

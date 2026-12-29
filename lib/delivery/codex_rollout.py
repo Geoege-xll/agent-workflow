@@ -5,7 +5,7 @@ import re
 from typing import NamedTuple
 
 from lib.runtime import record_io as records
-from lib.runtime.contracts import TaskGraphError
+from lib.runtime.contracts import Fault, TaskGraphError
 
 
 MAX_RECORD = 64 * 1024 * 1024
@@ -51,7 +51,7 @@ def read_record(stream, remaining, *, source, prefix=None, limit=MAX_RECORD, com
                 continue
         image = False
         if len(body) + len(block) > limit:
-            raise TaskGraphError(f"native {source} log has an oversized record")
+            raise TaskGraphError(f"native {source} log has an oversized record", code=Fault.SIZE)
         body.extend(block)
         if block.endswith(b"\n"):
             break

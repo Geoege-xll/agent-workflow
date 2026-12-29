@@ -449,13 +449,32 @@ class PlanAndShallowDocsTest(unittest.TestCase):
             self.assertEqual([], validate_documents(self.config, self.root))
         before = plan.read_bytes()
         for links, error in ((("- [查询](plans/topic.md#已删除)",), "锚点不存在"),
-                             (("- [一](plans/topic.md#short)", "- [二](./plans/%74opic.md)"), "重复索引"),
+                             (("- [一](plans/topic.md)", "- [二](./plans/%74opic.md)"), "重复索引"),
+                             (("- [一](plans/topic.md#short)", "- [二](./plans/%74opic.md#两个-step)"), "重复索引"),
                              (("- [旧稿](plans/missing.md)",), "missing"),
                              (("- [其他](STANDARDS.md)",), "docs.plans")):
             with self.subTest(links=links):
                 project.write_text(directory + "\n".join(links))
                 self.assertTrue(any(error in item for item in validate_documents(self.config, self.root)))
         self.assertEqual(before, plan.read_bytes())
+
+    def test_catalog_full_entry_and_section_navigation_keep_one_topic_identity(self):
+        plan = self.write_plan(self.lifecycle(version="v1"))
+        project = self.docs / "PROJECT.md"
+        architecture = self.docs / "ARCHITECTURE.md"
+        architecture.write_text("# 架构\n## 职责\n")
+        directory = ("## 主题目录\n- [架构职责](ARCHITECTURE.md#职责) [验收要求](plans/topic.md#需求与验收)\n"
+                     "- [需求](plans/topic.md#需求与验收)\n- [主题](plans/topic.md)\n")
+        project.write_text(directory)
+        self.assertEqual([], validate_documents(self.config, self.root))
+        docs = dict(project="docs/PROJECT.md", plans="docs/plans")
+        self.assertEqual([], validate_selected_plans(self.root, [plan], docs=docs))
+        project.write_text("# 项目\n另见[说明](plans/topic.md#需求与验收)。\n" + directory.split("- [需求]", 1)[0])
+        self.assertTrue(any("缺少选定主题" in e for e in validate_selected_plans(self.root, [plan], docs=docs)))
+        project.write_text(directory + "- [假导航](#不存在)\n")
+        self.assertTrue(any("锚点不存在" in e for e in validate_documents(self.config, self.root)))
+        project.write_text(directory.replace("ARCHITECTURE.md#职责", "ARCHITECTURE.md#不存在"))
+        self.assertTrue(any("锚点不存在" in e for e in validate_documents(self.config, self.root)))
 
     def test_duplicate_topic_and_missing_baseline_proof_are_rejected(self) -> None:
         self.write_plan(self.lifecycle(version="v1"))

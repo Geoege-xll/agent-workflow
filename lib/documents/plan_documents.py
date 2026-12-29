@@ -412,7 +412,7 @@ def collect_plans(plans_root: Path) -> dict[Path, str]:
     return result
 
 
-def _project_links(body: str) -> Iterator[tuple[str, str, bool]]:
+def _project_links(body: str) -> Iterator[tuple[str, str, bool, bool]]:
     """区分目录导航、显式验收条目和原有正文；标题或说明里的举例不能授予验收。"""
     section = ""
     original, for_catalog = tee(visible_markdown_lines(body))
@@ -424,13 +424,17 @@ def _project_links(body: str) -> Iterator[tuple[str, str, bool]]:
         if context != "主题目录":
             # 旧索引曾把围栏和注释以外的正文链接（包括引用块内的链接）作为基线声明。
             # 只有新目录明确放宽导航资格；不可因别处写成块引用就绕开已有验收保护。
+            ordinary = {link.raw for link in line_links(line)}
             for link in LINK.finditer(legacy_line):
-                yield link[1], context, False
+                yield link[1], context, False, link[1] in ordinary
             continue
         # 只认行首声明，避免将“尚未验收”“待检查已验收行为”等主题文字误作证明。
         claim = bool(re.match(r"^ {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?已验收[ \t]*[:：]", line))
-        for link in line_links(line):
-            yield link.raw, context, claim
+        for position, link in enumerate(line_links(line)):
+            prefix = line[:link.start]
+            leading = position == 0 and bool(re.fullmatch(
+                r" {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?(?:已验收[ \t]*[:：][ \t]*)?", prefix))
+            yield link.raw, context, claim, leading
 
 
 def _validate_project_links(root: Path, plans_root: Path, project: Path, body: str,
@@ -438,23 +442,35 @@ def _validate_project_links(root: Path, plans_root: Path, project: Path, body: s
                             selected_only: bool = False) -> None:
     """在选中范围或完整索引上执行相同的目录、基线与锚点语义。"""
     indexed: set[tuple[str, str]] = set()
-    for raw, section, claim in _project_links(body):
+    section_entries: dict[str, list[str]] = {}
+    linked: set[str] = set()
+    catalog_exists = any((heading := ATX_HEADING.fullmatch(line)) and heading[1] == "##"
+                         and heading[2] == "主题目录" for line in prose_lines(visible_markdown_lines(body)))
+    for raw, section, claim, leading in _project_links(body):
         catalog = section == "主题目录"
+        fragment = unquote(urlsplit(decoded_link(raw)).fragment)
         if selected_only:
             # 仅用词法路径选择本次核对的引用，不访问无关目标（可含未选历史坏稿）。
             # 命中后重新走真实节点安全检查，词法折叠不得让软链或越界父路径过关。
-            path = urlsplit(raw)
+            path = urlsplit(decoded_link(raw))
             if path.scheme or path.netloc or not path.path:
                 continue
             candidate = Path(os.path.normpath(project.parent / unquote(path.path)))
             if candidate not in documents:
                 continue
-        target = local_target(root, project, raw, inspect_only=selected_only, allow_spaces=catalog)
+        target = local_target(root, project, decoded_link(raw), inspect_only=selected_only, allow_spaces=catalog)
         if target is not None and target.is_relative_to(root / "docs/features"):
             raise ValueError(f"PROJECT 不能引用旧 features 权威，请显式单次迁移：{target}")
         if target is None or target == plans_root or not target.is_relative_to(plans_root):
-            if catalog:
+            if catalog and (claim or leading and not fragment):
                 raise ValueError(f"PROJECT 主题目录只收录实际 docs.plans 内的主题：{raw}")
+            # 主题目录内也可以交叉导航到真实架构章节及使用入口。导航不提供主题或验收身份。
+            if catalog and fragment:
+                address = urlsplit(decoded_link(raw))
+                if (target is not None and fragment not in target_anchors(target)
+                        or target is None and not (address.scheme or address.netloc or address.path)
+                        and fragment not in markdown_anchors(body)):
+                    raise ValueError(f"PROJECT 主题目录锚点不存在：{raw}")
             continue
         if target.suffix != ".md" or target not in documents:
             raise ValueError(f"PROJECT links missing or non-Markdown plan: {target}")
@@ -464,16 +480,32 @@ def _validate_project_links(root: Path, plans_root: Path, project: Path, body: s
                 raise ValueError(f"PROJECT 主题目录只收录有稳定 ID 的进行中或已验收主题：{target}")
         elif document is None or not document.has_current_baseline:
             raise ValueError(f"PROJECT 只能链接明确的当前已验收基线：{target}")
-        if catalog or section == "当前已验收基线":
-            # 同一目录按稳定主题去重；正文说明或独立的验收索引可有意交叉引用。
-            key = section, document.topic_id.casefold()
+        topic = document.topic_id.casefold()
+        if not catalog and not catalog_exists and leading:
+            linked.add(topic)
+        if section == "当前已验收基线" or catalog and (claim or leading and not fragment):
+            # 无片段的完整主题入口和明确验收声明才占用正式目录的唯一条目。
+            key = section, topic
             if key in indexed:
                 raise ValueError(f"PROJECT {section}重复索引同一计划：{target}")
             indexed.add(key)
-        if catalog:
-            fragment = unquote(urlsplit(raw).fragment)
-            if fragment and fragment not in markdown_anchors(content):
-                raise ValueError(f"PROJECT 主题目录锚点不存在：{raw}")
+            if catalog:
+                linked.add(topic)
+        elif catalog and leading:
+            section_entries.setdefault(topic, []).append(raw)
+        if catalog and fragment and fragment not in markdown_anchors(content):
+            raise ValueError(f"PROJECT 主题目录锚点不存在：{raw}")
+    # 兼容旧目录只有单个带章节锚点的主题入口。存在完整主题入口时，其它章节链接只是导航。
+    for topic, references in section_entries.items():
+        if ("主题目录", topic) in indexed:
+            continue
+        if len(references) != 1:
+            raise ValueError(f"PROJECT 主题目录重复索引同一计划：{', '.join(references)}")
+        linked.add(topic)
+    if selected_only:
+        for target, (document, _) in documents.items():
+            if document and document.topic_id.casefold() not in linked:
+                raise ValueError(f"PROJECT 缺少选定主题的有效目录索引：{target}")
 
 
 def validate_plan_index(root: Path, plans_root: Path, project_doc: Path, project_body: str) -> list[str]:

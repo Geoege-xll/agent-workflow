@@ -104,7 +104,7 @@ waive a gate or request prototype synchronization merely to restore an obsolete 
    regression risk, standards conformance, and build/test evidence for the actual runtime.
 4. Missing prototype work alone is not a finding. A scope expansion, stale requirement fingerprint,
    invented decision, production defect, accessibility failure, or standards violation is FAIL.
-   Otherwise QA may return PASS, permitting controlled-document projection and PM commit assessment.
+   Otherwise QA may return PASS. The PM decides acceptance before document projection and commit assessment.
 
 ## Evidence from the actual runtime
 

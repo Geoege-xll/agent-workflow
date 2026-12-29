@@ -4,7 +4,7 @@ import json
 import unittest
 
 from lib.harness.dispatch import session_flow as flow, session_native
-from lib.harness.qa import session_acceptance as acceptance
+from lib.harness.qa import session_acceptance as acceptance, session_delivery
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_session_receipts, test_session_flow
 
@@ -151,31 +151,43 @@ class SessionAcceptanceTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         fixture.binding["kind"] = "reviewer"
-        events = fixture.codex_evidence("injected", audit_surfaces=["standards-conformance"])
+        fixture.codex()
         calls = fixture.command("cat board", "verified")
         path = fixture.root / self.runs[0]["path"]
         fixture.append(path, *calls)
         self.runs[0]["sha256"] = session_native.records.digest(path.read_bytes())
-        before = fixture.child.read_bytes()
+        task = dict(self.task, reviewer_workspace=fixture.binding["workspace"])
+        data = dict(runs=self.runs)
 
-        def observe(report, execution):
-            fixture.child.write_bytes(before)
-            fixture.turn("SKILL_EVIDENCE " + json.dumps(report) + "\nPASS first", *events, *execution)
-            return session_native.observe(fixture.root, fixture.pm, fixture.binding, "PASS",
-                                          dict(runs=self.runs, acceptance_results=self.rows))
-
-        legacy = observe(self.report, calls)
-        flow._audit_skills(fixture.profile, legacy)
+        fixture.turn(json.dumps(self.report), *calls)
+        incomplete = session_native.observe(fixture.root, fixture.pm, fixture.binding, "PASS", data)
         with self.assertRaisesRegex(TaskGraphError, "acceptance results"):
-            flow._audit_skills(fixture.profile, legacy, self.task, self.runs)
+            flow._audit_review(task, incomplete, self.runs)
         full = dict(self.report, acceptance_results=self.rows)
+        fixture.turn(json.dumps(full), *calls)
+        runtime = session_native.observe(fixture.root, fixture.pm, fixture.binding, "PASS", data)
+        self.assertEqual(full, runtime["report"])
+        flow._audit_review(task, runtime, self.runs)
+        with self.assertRaisesRegex(TaskGraphError, "independent Reviewer runs"):
+            flow._audit_review(task, runtime, [])
+        session_delivery.validate_runs(fixture.root, task, data, "reviewer")
+        session_delivery.verify_origin(fixture.root, data, calls, cwd=task["reviewer_workspace"])
         with self.assertRaises(TaskGraphError):
-            observe(full, [])
-        runtime = observe(full, calls)
-        flow._audit_skills(fixture.profile, runtime, self.task, self.runs)
-        self.assertEqual(full, runtime["skill_evidence"])
+            session_delivery.verify_origin(fixture.root, data, [], cwd=task["reviewer_workspace"])
+        path.write_bytes(path.read_bytes() + b"changed")
         with self.assertRaises(TaskGraphError):
-            flow._audit_skills(fixture.profile, dict(runtime, skills_read=[]), self.task, self.runs)
+            session_delivery.validate_runs(fixture.root, task, data, "reviewer")
+
+    def test_pm_supplied_report_must_match_reviewer_and_verdict(self):
+        binding = dict(agent=self.task["reviewer"], kind="reviewer", profile={})
+        report = dict(agent=binding["agent"], verdict="PASS", acceptance_results=self.rows)
+        runtime = session_native.observe(None, None, binding, "PASS", dict(report=report))
+        self.assertEqual("pm", runtime["source"])
+        self.assertEqual(report, runtime["report"])
+        flow._audit_review(self.task, runtime, self.runs)
+        for invalid in (dict(report, agent="writer"), dict(report, verdict="FAIL"), {}):
+            with self.subTest(report=invalid), self.assertRaises(TaskGraphError):
+                session_native.observe(None, None, binding, "PASS", dict(report=invalid))
 
     def test_missing_duplicate_wrong_or_uncovered_rows_never_pass(self):
         first, second = self.rows

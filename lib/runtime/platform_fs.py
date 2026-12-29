@@ -40,10 +40,73 @@ def directory_lock(path, purpose="publication", *, blocking=False, shared=False,
         os.close(descriptor)
 
 
+def directory_path_binding(path, descriptor):
+    """Bind an open directory to its absolute, physical ancestor chain.
+
+    Reopen every component without following links on each verification. A
+    descriptor alone continues to address a directory after it is moved.
+    """
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("directory binding requires an absolute physical path")
+
+    def observe():
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(path.anchor, flags)
+        try:
+            identities = []
+            for part in (*path.parts[1:], None):
+                info = os.fstat(fd)
+                identities.append((info.st_dev, info.st_ino))
+                if part is not None:
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+            if not os.path.samestat(os.fstat(fd), os.fstat(descriptor)):
+                raise ValueError("directory moved or replaced: " + str(path))
+            return identities
+        finally:
+            os.close(fd)
+
+    original = observe()
+
+    def verify():
+        if observe() != original:
+            raise ValueError("directory parent chain changed: " + str(path))
+
+    return verify
+
+
 def publish_exclusive(source: Path, target: Path) -> None:
     """Publish a temporary regular file without replacing a concurrent target."""
     os.link(source, target, follow_symlinks=False)
     os.unlink(source)
+
+
+def _rename_atomic(source, target, source_fd, target_fd, *, exchange):
+    """Kernel-enforced exclusive publication or atomic exchange on supported OSes."""
+    import ctypes
+    import sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename, flags = libc.renameatx_np, 2 if exchange else 4
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        rename, flags = libc.renameat2, 2 if exchange else 1
+    else:
+        raise OSError(errno.ENOTSUP, "atomic rename unavailable")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(source_fd, os.fsencode(source), target_fd, os.fsencode(target), flags):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+def rename_no_replace(source, target, source_fd, target_fd):
+    _rename_atomic(source, target, source_fd, target_fd, exchange=False)
+
+
+def rename_exchange(source, target, source_fd, target_fd):
+    _rename_atomic(source, target, source_fd, target_fd, exchange=True)
 
 
 def user_storage_root(home: Path | None = None) -> Path:

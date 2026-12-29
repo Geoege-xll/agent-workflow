@@ -35,7 +35,7 @@ within their current bound Task Packs.
    unknown global name/latest release.
    Return unresolved same-name ambiguity or conflicting instructions to the PM.
 
-When reading several selected Skills, use the physical entries supplied by the host, one at a time. Return one page of one file per tool response. Allow enough output for content and metadata, so a combined `cat` or batched parallel result does not truncate several files at once. Track progress by physical path, content SHA and contiguous range. If a page is truncated, resume at the end of the last complete page of that file with a smaller page size. Reuse confirmed parts of other files still available in the same instance. Independent instances each complete their own reads. See [reading required long documents in full](runtime-records.md#read-required-long-documents-completely) for paging commands and EOF checks for this package's discovery entries.
+Use the physical entries supplied by the host. Restore missing or truncated sections from the same version. Each instance is responsible for applying the relevant guidance. Assess the work against that guidance without collecting read receipts. See [reading required long documents in full](runtime-records.md#read-required-long-documents-completely) for pagination.
 
 ## Required and supplemental Skills
 

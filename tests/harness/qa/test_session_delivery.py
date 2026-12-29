@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from lib.delivery.worktree_cli import git
 from lib.harness.qa import session_delivery as delivery
+from lib.harness.dispatch import user_decisions
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch.test_document_projection import decision
@@ -239,6 +240,42 @@ class SessionDocumentTest(unittest.TestCase):
         self.task.update(drafts=drafts or {}, **self.projection)
         self.task["approval"]["scope"].update(drafts=deepcopy(self.task["drafts"]), **self.projection)
 
+    def freeze_architecture(self, *, selection=False, approved=True, legacy=False, generic=False):
+        # 单元夹具只验证真实冻结决定的结构/摘要与投影消费，不声明宿主真实用户输入。
+        from lib.skills.confirmation_questions import independent_confirmation
+
+        pm = "codex:test-pm"
+        snapshot = dict(pm=pm, scope=deepcopy(self.task["approval"]["scope"]))
+        snapshot["digest"] = records.json_digest(snapshot)
+        document = user_decisions.architecture_decision(snapshot)
+        if generic:
+            # A generic historical approval never granted permission to change architecture text.
+            event = dict(actor=pm, current="answer", previous="proposal", direct=True, input="批准任务",
+                         decision_context=dict(kind="pm_interpretation", action="authorize",
+                                               scope=snapshot["digest"], anchor=generic))
+        elif legacy:
+            confirmation = independent_confirmation(dict(snapshot, anchor="proposal"), reasons=["架构正文"])
+            context = dict(kind="independent", action="authorize", anchor="proposal",
+                           scope=snapshot["digest"], confirmation=confirmation)
+            event = dict(actor=pm, current="answer", previous="proposal", decision_context=context)
+            if selection:
+                question = confirmation["question"]
+                event.update(direct=False, question_original=question, question=records.json_digest(question),
+                             selection=question["options"][0]["label"])
+            else:
+                event.update(direct=True, input=confirmation["reply"])
+                context["display"] = records.json_digest(confirmation["prompt"])
+        else:
+            proposal = dict(snapshot, decision_kind="architecture", architecture_decision=document)
+            evidence = {"reference": "answer/1"} if selection else {"quote": "批准订单导出拆为独立服务的架构正文"}
+            decision = dict(source="user-turn-1", scope=snapshot["digest"], kind="architecture",
+                            outcome="approve", **evidence)
+            event = user_decisions.register(pm, proposal, decision, document)
+            if not approved:
+                event["decision_context"]["architecture_decision"] = dict(document, scope="stale")
+        self.task["approval"] = dict(snapshot, event=user_decisions.receipt(event), key=event["current"],
+                                     decision=user_decisions.seal(snapshot, event))
+
     def test_navigation_uses_actual_adapter_and_only_adds_the_verified_topic_once(self):
         index = self.root / "docs/navigation/HOME.md"
         index.parent.mkdir()
@@ -288,7 +325,22 @@ class SessionDocumentTest(unittest.TestCase):
         self.task["approval"]["event"] = dict(direct=True)
         with self.assertRaisesRegex(TaskGraphError, "explicit proposal"):
             delivery.prepare(self.root, self.task)
-        self.task["approval"]["event"]["direct"] = False
+        for anchor in ("answer", "proposal"):
+            self.freeze_architecture(generic=anchor)
+            approval = self.task["approval"]
+            user_decisions.verify({key: approval[key] for key in ("pm", "scope", "digest")}, approval)
+            with self.assertRaisesRegex(TaskGraphError, "architecture decision differs"):
+                delivery.prepare(self.root, self.task)
+        # Older dedicated exact questions and answers remain valid without the newer duplicate body field.
+        from lib.documents.closeout_projection import _architecture_target
+        for selection in (False, True):
+            self.freeze_architecture(legacy=True, selection=selection)
+            self.assertEqual(records.digest(target.encode()), _architecture_target(self.task)["sha256"])
+        self.freeze_architecture(approved=False)
+        with self.assertRaisesRegex(TaskGraphError, "architecture decision differs"):
+            delivery.prepare(self.root, self.task)
+        self.freeze_architecture()
+        self.assertEqual(records.digest(target.encode()), _architecture_target(self.task)["sha256"])
         self.accepted()
         self.assertEqual(records.digest(target.encode()), self.task["review"]["architecture"]["sha256"])
         architecture.write_text(target + "额外变更。\n")
@@ -298,6 +350,11 @@ class SessionDocumentTest(unittest.TestCase):
         self.task["drafts"][path] = target + "修改草稿"
         self.assertFalse(delivery.reviewed(self.root, self.task))
         self.task["drafts"][path] = target
+        prior = self.task["review"]
+        self.task["review"] = {}
+        with self.assertRaises(TaskGraphError):
+            delivery.close(self.root, self.task, self.projection)
+        self.task["review"] = prior
         delivery.close(self.root, self.task, self.projection)
         self.assertTrue(delivery.current(self.root, self.task))
 
@@ -305,7 +362,7 @@ class SessionDocumentTest(unittest.TestCase):
         path = "docs/ARCHITECTURE.md"
         target = "# 架构\n订单导出拆为独立服务。\n"
         self.project(dict(decision(path, index=True), change_type="added"), {path: target})
-        self.task["approval"]["event"] = dict(direct=False)
+        self.freeze_architecture(selection=True)
         self.accepted()
         (self.root / path).write_text(target)
         link = "[代码架构](ARCHITECTURE.md)\n"

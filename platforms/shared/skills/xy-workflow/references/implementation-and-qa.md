@@ -31,13 +31,10 @@ If a Writer finds that another target can deliver independently through its exis
 - Return the verified final outcome through the authorized parent channel, with the existing concise
   handoff, resolvable verification evidence and any incomplete work or verification limits. Preserve
   the task's applicable build verification, independent QA and validated acceptance requirements.
-- The PM checks the source and native identity against the bound task, current request, scope,
-  revision and authority as each result or blocker arrives. Keep receipt, acceptance and settlement
-  distinct. Verify and accept or settle each eligible result promptly through its existing rules,
-  then reassess capacity and advance newly eligible work. This proceeds as each item is ready,
-  without waiting for a sibling result or a user message. A malformed, unbound, mismatched or
-  stale receipt cannot establish completion or release the reservation; verify or recover it within
-  existing authority and keep unaffected work moving.
+- The PM checks the source, actual host identity, task, scope, revision and authority.
+  Register the real report and command receipts, including QA objections, as they arrive.
+  Confirm the candidate is current and resolve any actual resource conflict separately.
+  Keep unaffected work moving while missing evidence is obtained.
 - The PM may explain routing briefly in the current intake discussion. Provide timely user updates
   during execution when a decision, permission or help is needed, authorized work cannot proceed, or
   verified new evidence materially changes a current commitment. State the affected scope, what is
@@ -70,7 +67,7 @@ the prototype tree, adding approval or independent prototype QA. Existing HTML r
 ### Execution and acceptance
 
 Before native review [verify the native review target](../../xy-qa-review/references/inputs.md#verify-the-native-review-target).
-Keep actor, command and output together using [fixed receipt construction](../../xy-qa-review/references/inputs.md#fixed-receipt-construction).
+Keep actor, command, exit status and original output together for [session closeout](closeout.md#session-closeout).
 A file-mode schema 2 example cannot authorize a C+ session.
 
 Follow [session handoff](dispatch.md#session-handoff). Confirm each authorized scope,

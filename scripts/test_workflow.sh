@@ -52,7 +52,7 @@ GROUPS = {
         "claude_progress", "claude_stream", "codex_mcp_location", "compact_handoff", "context_read",
         "continuous_intake_capabilities", "document_projection",
         "evidence_workflow", "harness_entry", "lifecycle_integration",
-        "native_evidence_human", "native_two_repo_acceptance", "native_usage", "platform_fs", "plugin_delivery",
+        "maintenance_452", "native_evidence_human", "native_two_repo_acceptance", "native_usage", "platform_fs", "plugin_delivery",
         "plugin_maintenance_contract", "plugin_resources",
         "pm_dispatch_contract", "profile_context",
         "project_discovery", "project_id_initialization", "project_reading",
@@ -73,7 +73,7 @@ GROUPS = {
     "prototype": modules(
         "document_safety", "prototype_adapters", "prototype_fingerprints", "prototype_workspace",
         "prototype_workspace_runtime", "prototype_feedback", "prototype_review", "prototype_live",
-        "prototype_server", "prototype_file_entry",
+        "prototype_server", "prototype_file_entry", "prototype_compatibility_452",
     ),
     "plans": modules("plan_and_shallow_docs", "document_relations", "document_links"),
     "packaging": modules(

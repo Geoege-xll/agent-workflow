@@ -8,7 +8,7 @@ from pathlib import Path
 import stat
 from typing import Any
 
-from lib.runtime.contracts import TaskGraphError
+from lib.runtime.contracts import Fault, TaskGraphError
 
 
 def digest(body: bytes) -> str:
@@ -25,7 +25,7 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise TaskGraphError(f"duplicate JSON key: {key}")
+            raise TaskGraphError(f"duplicate JSON key: {key}", code=Fault.CORRUPT)
         result[key] = value
     return result
 
@@ -84,7 +84,16 @@ def _scratch_directory(name, *, parent: int | None = None, create: bool = False)
             pass
     descriptor = os.open(name, flags, dir_fd=parent)
     try:
+        if parent is None:
+            from lib.runtime.platform_fs import directory_path_binding
+            verify = directory_path_binding(Path(name).absolute(), descriptor)
+        else:
+            def verify():
+                if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(descriptor)):
+                    raise TaskGraphError("scratch directory moved or replaced", code=Fault.CHANGED)
+        verify()
         yield descriptor
+        verify()
     finally:
         os.close(descriptor)
 
@@ -103,7 +112,7 @@ def _scoped_content(root: Path, relative: str) -> list | None:
 
 def session_payload(raw):
     if len(raw) > 1048576:
-        raise ValueError("session payload exceeds 1 MiB")
+        raise TaskGraphError("session payload exceeds 1 MiB", code=Fault.SIZE)
     value = decode(raw)
     json.dumps(value, allow_nan=False)  # Reject NaN, infinities and overflowing exponents.
     if not isinstance(value, dict):

@@ -1,5 +1,6 @@
-"""Capture approved commands from the already verified final native turn."""
+"""Capture original receipts from the host events supplied by the caller."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ from lib.harness.dispatch import private_storage
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import require as _require
 from lib.hosts.native_tools import select_receipts
+from lib.runtime.contracts import Fault
 
 
 def _base(root, pm):
@@ -21,8 +23,10 @@ def _base(root, pm):
 def _directory(root, path, *, create):
     """Pin every directory with no-follow descriptors under the original PM plan."""
     from lib.harness.dispatch.session_flow import location, user_storage_root
+    from lib.harness.dispatch import session_storage
     session = path.parent.parent.parent
-    _require(session.parent == user_storage_root() / 'workflows'
+    from lib.hosts.factory import packaged_host
+    _require(session_storage.contains(user_storage_root(), packaged_host(), session)
              and re.fullmatch(r'[0-9a-f]{64}', session.name)
              and path.parent.name == records.digest(str(root).encode())
              and path.parent.parent.name == 'native-command-evidence'
@@ -62,24 +66,27 @@ def read(root, path):
         return body
 
 
-def prepare(root, pm, binding, events, commands, *, terminal=None):
-    _require(isinstance(commands, list) and commands and all(isinstance(c, str) and c for c in commands)
-             and len(set(commands)) == len(commands), 'automatic evidence requires approved distinct commands')
-    verified = select_receipts(events, commands, cwd=binding["workspace"], terminal=terminal)
+def prepare(root, pm, binding, events, commands, *, terminal=None, settlement=None):
+    _require(isinstance(commands, list), "automatic evidence requires a command list")
+    verified = select_receipts(events, commands, cwd=binding["workspace"], terminal=terminal, settlement=settlement)
     selected = [(item.command, *item.events) for item in verified]
-    # 回合已完整检查。仅保存批准命令的原件及其原生进程链；无关输出不入回执。
+    # Only selected command originals enter the private evidence directory.
     identity = [pm, binding['marker'], binding['agent'], binding.get('thread'), binding['workspace'], selected]
-    directory = _base(root, pm) / records.digest(private_storage.json_body(identity))
+    # This is an identity, not a persisted JSON record. Hash the unchanged
+    # historical serialization without applying the private index write limit.
+    identity_hash = hashlib.sha256()
+    for part in json.JSONEncoder(sort_keys=True, ensure_ascii=False).iterencode(identity):
+        identity_hash.update(part.encode("utf-8"))
+    directory = _base(root, pm) / identity_hash.hexdigest()
     runs, bodies, ids = [], [], set()
     for index, receipt in enumerate(verified):
         command, chain = receipt.command, receipt.events
         body = b''.join(json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
                         for event in chain)
-        _require(len(body) <= 4 * 1024 * 1024, "automatic evidence exceeds safe read size")
+        _require(len(body) <= private_storage.MAX_INDEX_BYTES, "automatic evidence exceeds safe read size", code=Fault.SIZE)
         sha = records.digest(body)
         run = dict(command=command, exit_code=0, agent_id=binding['agent'],
                    path=str(directory / f'{index}-{sha}.jsonl'), sha256=sha)
-        # 原回合索引已校验调用、退出和工作区，直接保存验证过的原件。
         ids.add(receipt.call_id)
         runs.append(run)
         bodies.append(body)
@@ -119,6 +126,6 @@ def publish(root, runs, bodies):
                 os.unlink(temporary, dir_fd=parent)
         os.fsync(parent)
     # Reopen every published file through the project-bound reader. prepare()
-    # already proved origin and order. Match bytes without replaying host events.
+    # already verified each command. Match bytes without replaying host events.
     for run, body in zip(runs, bodies):
         _require(read(root, run['path']) == body, 'published automatic evidence changed')

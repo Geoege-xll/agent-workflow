@@ -1,37 +1,8 @@
 """按实际角色和被选 Skill 生成原件参考导航，不授予读取权限。"""
 from pathlib import Path
-import re
 
 from lib.runtime.safe_text import read_material as read_file
 from lib.skills import bound_skills as session_skills
-
-
-def _selection_rules(policy, role):
-    """Keep common rules verbatim. Only defer known, separately addressable guidance."""
-    deferred = {
-        "Recommended Web, Apple and mobile UI candidates",
-        "Design method selection for xy-uiux",
-        "Impeccable design guidance",
-        "Design topic query",
-        "Desktop verification",
-    }
-    sections = re.split(r"(?m)(?=^## )", policy)
-    headings = [section.split("\n", 1)[0][3:] for section in sections[1:]]
-    if any(headings.count(name) != 1 for name in deferred):
-        return policy
-    if role == "xy-uiux":
-        deferred.remove("Design method selection for xy-uiux")
-    if role == "xy-desktop":
-        deferred.remove("Desktop verification")
-    selected = [sections[0]]
-    for title, section in zip(headings, sections[1:], strict=True):
-        if title not in deferred:
-            selected.append(section)
-    selected.append("Before any applicable selection or use, including cross-stack review, read the relevant "
-                    "sections below from the verified policy above, including dependencies and exceptions. "
-                    "If uncertain, read the full policy.\n")
-    selected.extend("- " + title + "\n" for title in headings if title in deferred)
-    return "".join(selected)
 
 
 def _ordinary_references(host, packaged, reviewer):
@@ -47,8 +18,7 @@ def _ordinary_references(host, packaged, reviewer):
     if reviewer:
         refs.extend([
             (None, "pm-integration.md", ("Native review method",)),
-            ("xy-qa-review", "inputs.md", ("Inputs", "Current review scope", "Bound Reviewer decisions",
-                                           "Fixed receipt construction")),
+            ("xy-qa-review", "inputs.md", ("Inputs",)),
             ("xy-qa-review", "implementation-acceptance.md",
              ("Scope, source and verification", "Independent standards coverage")),
             ("xy-workflow", "closeout.md", ("Session closeout",)),
@@ -65,7 +35,6 @@ def _reference_sections(body, name, titles, reviewer):
     if not reviewer or name == "pm-integration.md":
         return [(*atx_section_bounds(body, title), title) for title in titles]
 
-    # Shared reviewers cannot shell out to search for missing headings or rule IDs.
     # Index the original guides once, including introductions and conditional branches.
     sections = []
     seen = set()
@@ -87,7 +56,7 @@ def _reference_sections(body, name, titles, reviewer):
     return sections
 
 
-def _reference_ranges(host, packaged, reviewer, *, package, include_method=False):
+def _reference_ranges(host, packaged, reviewer, *, package):
     """Navigation only. Use the same bound package for coordinates and reads."""
 
     rows = []
@@ -106,13 +75,8 @@ def _reference_ranges(host, packaged, reviewer, *, package, include_method=False
                 location = f"{first}+{last - first + 1}" if host == "claude" else f"{first}-{last}"
                 ranges.append(f"{location} {title}")
         except ValueError:
-            # Never publish a partial map. Keep the bound Claude Read path for fallback.
-            if host == "claude":
-                rows.append(str(path))
+            # Keep the original path when a section cannot be located reliably.
+            rows.append(str(path))
         else:
-            row = (str(path) if host == "claude" else name) + " " + " | ".join(ranges)
-            if include_method and name == "pm-integration.md":
-                # The one unconditional host section, from the same bound bytes as its coordinates.
-                row += "\n" + body[start:end]
-            rows.append(row)
+            rows.append(f"{path} " + " | ".join(ranges))
     return "\n".join(rows)

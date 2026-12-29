@@ -23,6 +23,17 @@ def _check_shadow(directory, role, expected=None):
             _require(tomllib.loads(body.decode()).get("name") != role, "conflicting Codex role definition")
 
 
+
+def _compatible_definition(actual, expected, role):
+    try:
+        from plugins.dispatch_preferences import compatible_codex_bootstrap
+    except ModuleNotFoundError:
+        from native_config.preference_contract import compatible_codex_bootstrap
+    return (expected.get("name") == role and all(expected.get(key) and actual.get(key) == expected[key]
+            for key in ("name", "description")) and compatible_codex_bootstrap(
+                actual.get("developer_instructions"), expected.get("developer_instructions")))
+
+
 def _codex_definition(root, role, directory, template, *, package, optional=False):
     for scope in (root, *root.parents):
         _check_shadow(scope / ".codex", role)
@@ -35,8 +46,8 @@ def _codex_definition(root, role, directory, template, *, package, optional=Fals
         return None
     _require(body, "missing named Codex role definition")
     actual, expected = (tomllib.loads(text.decode()) for text in (body, read_file(package / template)))
-    _require(expected.get("name") == role and all(expected.get(k) and actual.get(k) == expected[k]
-             for k in ("name", "description", "developer_instructions")), "Codex role definition mismatch")
+    _require(_compatible_definition(actual, expected, role),
+             "Codex role definition mismatch; verify the original managed definition or explicitly use injected dispatch")
     return sha256(body).hexdigest(), actual
 
 

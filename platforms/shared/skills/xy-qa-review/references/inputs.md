@@ -164,18 +164,18 @@ actual evidence. Keep findings and any uncovered checks visible, with severity a
 Never modify the reviewed workspace, fabricate a missing check or accept a different revision.
 Every new production scope has a nonempty version 2 checklist. Preserve the task ID
 and order of the frozen `acceptance_items`, even when intake generated just one item.
-For older tasks, follow the checklist contract frozen at intake. Include `acceptance_results`
-in the native Skill evidence for both individual and joint reviews of those checklists.
-Tie each finding to the corresponding command in
-your own verified runs. Identify every uncovered item and its reason. Never claim
-PASS based on command success alone.
+For older tasks, follow the checklist frozen at intake. Include the findings for
+`report.acceptance_results` in individual and joint reviews. Match each PASS to an
+observation and your own successful run for that member. Report defects and gaps
+separately per [individual acceptance items](../../xy-workflow/references/closeout.md#individual-acceptance-items).
+Command success alone cannot establish acceptance.
 
 ## Fixed receipt construction
 
-Preserve each actual native command and corresponding result, including order and actor.
-Follow [session closeout](../../xy-workflow/references/closeout.md#session-closeout)
-for the PM's transcript preservation and current marker. Reusing another actor's evidence
-or omitting required checks blocks acceptance.
+Preserve each actual command, actor, reviewed version, exit code and original output.
+Independent checks may run separately or in parallel. Match the evidence to the approved
+commands and reference the correct run in each finding. Follow [session closeout](../../xy-workflow/references/closeout.md#session-closeout).
+Reusing another actor's runs or omitting required checks blocks acceptance.
 
 For a separate schema 2 file handoff only, use the following procedure. Never substitute
 a composed file for a C+ native session receipt or treat a template as actual evidence.
@@ -202,12 +202,18 @@ log. It does not authorize a verdict or accept bound `verification_runs`. For th
 
 - Preserve current receipt fields `review_method`, `skill_evidence` and `review_details`. If the pack contains `task.qa_scope_ref`, `review_method.scope_ref` may be omitted. Otherwise the Reviewer supplies the complete actual review scope.
 - Every frozen path appears explicitly once in `path_groups` and every rule under review once in `rule_groups`. Group paths only when applicable rules and rationale match. Group rules only when findings and direct evidence match. For a path with no applicable rules, give empty `rule_ids` and explain. For `not_applicable`, supply `not_applicable_reason`. Use the original rule’s `severity` for project rules and `source_anchor` for locations without rule IDs. For an applicable omitted rule, supply actual `source_path`, `source_fingerprint` and applicability evidence and return FAIL to the PM with a blocking finding.
-- The PM settles the verified Reviewer output directly through `write session-review` (or `write session-integrate` for joint review) using the original bound Reviewer transcript and `auto_evidence: true` (or explicit verified `runs`). Failures, drafts, host errors or text unattributable to the original Reviewer cannot replace a valid receipt. If evidence cannot support PASS, the original Reviewer returns an evidence-backed blocking finding. While judgment is incomplete or verification rejects input, the PM keeps QA pending. If native structured invocation was attempted but failed, was canceled or returned incomplete output, follow original host rules without repackaging it as an ordinary judgment.
-
 ## Native structured handoff
 
-For a successful C+ review, begin the response with `SKILL_EVIDENCE ` followed by one
-JSON object containing the required findings, then a final `PASS MARKER` line.
-Keep the standalone audit template out of this response. On failure give the findings followed by
-`FAIL MARKER`. Use the current supplied marker. The PM verifies the binding, immutable
-scope and native results. All post-review documentation remains PM-owned.
+The PM registers the independent Reviewer's real `verdict` and `report` via
+`write session-review` or joint `write session-integrate`. Include `acceptance_results`
+for the frozen checklist and the Reviewer's original command receipts through
+`auto_evidence` or manual `runs`. Preserve objections. If review is incomplete,
+identify the missing evidence. The PM cannot supply a verdict for the Reviewer.
+
+When `status=stopping` and `resource_pending=true`, `recorded_status` preserves the
+business result. Keep the affected resource protected. Once the PM verifies that the
+host stopped writes or never dispatched work and that no conflict remains, resume via
+`session-stop` with `release` containing the current handoff `marker` and factual
+`evidence`. Do not repeat delivery or review just to release a resource.
+Resource release does not change the verdict. The PM decides acceptance and owns
+document synchronization and closure.

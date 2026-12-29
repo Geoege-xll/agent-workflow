@@ -71,6 +71,17 @@ class SessionInceptionTest(unittest.TestCase):
             with self.assertRaises(TaskGraphError):
                 actor()
 
+    def assert_ordinary_record(self, proposal, approval, text):
+        event = approval["event"]
+        self.assertEqual(self.pm, event["actor"])
+        self.assertEqual(event["current"], approval["key"])
+        decision = event["decision_context"]["decision"]
+        self.assertEqual(proposal["digest"], decision["scope"])
+        self.assertEqual(("ordinary", "approve", text), (decision["kind"], decision["outcome"], decision["quote"]))
+        self.assertEqual(self.pm + "#" + native_evidence._actor(self.root, self.pm, self.pm.split(":")[0])["current"],
+                         decision["source"])
+        inception.verify(self.root, self.pm, proposal["scope"], approval)
+
     def test_natural_language_instructions_and_constraints_authorize_without_rigid_keywords(self):
         for host in ("codex", "claude"):
             self.session(host)
@@ -85,7 +96,7 @@ class SessionInceptionTest(unittest.TestCase):
                     proposal = inception.propose(self.root, self.pm, spec)
                     self.assertEqual("direct", proposal["authorization"])
                     approval = inception.authorize(self.root, self.pm, spec, proposal)
-                    self.assertEqual(proposal["anchor"], approval["key"])
+                    self.assert_ordinary_record(proposal, approval, text)
 
     def test_natural_direct_and_addition(self):
         for host in ("codex", "claude"):
@@ -96,7 +107,7 @@ class SessionInceptionTest(unittest.TestCase):
                 plan = inception.propose(self.root, self.pm, task)
                 self.assertEqual("direct", plan["authorization"])
                 approval = inception.authorize(self.root, self.pm, task, plan)
-                self.assertEqual(plan["anchor"], approval["key"])
+                self.assert_ordinary_record(plan, approval, text)
                 self.turn("再讨论其他事项")
                 inception.verify(self.root, self.pm, task, approval)
                 for field, value in (("paths", ["doc/"]), ("goal", "变更"), ("revision", 2),
@@ -104,7 +115,7 @@ class SessionInceptionTest(unittest.TestCase):
                     with self.assertRaises(TaskGraphError):
                         inception.verify(self.root, self.pm, dict(task, **{field: value}), approval)
 
-    def test_authorization_requires_unchanged_snapshot_and_valid_anchor(self):
+    def test_authorization_requires_unchanged_snapshot_and_scoped_user_decision(self):
         for host in ("claude", "codex"):
             self.session(host)
             self.turn("讨论星河看板")
@@ -112,10 +123,12 @@ class SessionInceptionTest(unittest.TestCase):
             self.turn("行，开始做吧")
             with self.assertRaises(TaskGraphError):
                 inception.authorize(self.root, self.pm, dict(self.task, paths=["src/b"]), plan)
+            wrong = dict(kind="ordinary", outcome="approve", source="prior-session", reference="user-42",
+                         scope="another-proposal")
             with self.assertRaises(TaskGraphError):
-                inception.authorize(self.root, self.pm, self.task, dict(plan, anchor="foreign-anchor"))
+                inception.authorize(self.root, self.pm, self.task, plan, decision=wrong)
             approval = inception.authorize(self.root, self.pm, self.task, plan)
-            self.assertNotEqual(plan["anchor"], approval["key"])
+            self.assert_ordinary_record(plan, approval, "行，开始做吧")
 
     def test_external_skill_sources_cannot_be_swapped_after_proposal(self):
         task = dict(self.task, skill_sources={"custom": {"path": "/custom/SKILL.md", "sha256": "a" * 64}})
@@ -151,11 +164,16 @@ class SessionInceptionTest(unittest.TestCase):
                     solution_decisions=[dict(id="offline", content="网络异常时显示上次同步结果")])
         for host in ("codex", "claude"):
             self.session(host)
-            self.turn("请实现星河看板，并批准上游受保护目录例外")
+            text = "请实现星河看板，并批准上游受保护目录例外，网络异常时显示上次同步结果"
+            self.turn(text)
             plan = flow.change(self.root, self.pm, "propose", {"task": task})
-            self.assertEqual("direct", plan["authorization"])
+            self.assertEqual(("needs_inception", "protected"), (plan["authorization"], plan["decision_kind"]))
             self.assertEqual(["exceptional:upstream-fix"], plan["exception_gates"])
-            queued = flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+            with self.assertRaises(TaskGraphError):
+                flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+            decision = dict(source=self.pm + "#upstream-fix", kind="protected", scope=plan["digest"],
+                            outcome="approve", quote=text)
+            queued = flow.change(self.root, self.pm, "authorize", dict(id=task["id"], decision=decision))
             self.assertEqual("queued", queued["status"])
             with flow._plan(self.root, self.pm, write=False) as (state, _):
                 old = dict(state["tasks"][task["id"]], status="closed")

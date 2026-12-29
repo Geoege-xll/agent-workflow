@@ -118,20 +118,21 @@ LIB_FILES = (
     "runtime/__init__.py", "runtime/platform_fs.py", "runtime/safe_text.py",
     "runtime/plugin_resources.py", "runtime/task_sources.py",
     "runtime/contracts.py", "runtime/record_io.py", "runtime/scope_fields.py", "runtime/private_files.py",
+    "maintenance/__init__.py", "maintenance/authorization.py", "maintenance/filesystem.py", "maintenance/workflow.py", "maintenance/project_cleanup.py",
     "harness/__init__.py", "harness/dispatch/__init__.py", "harness/dispatch/admission.py",
     "harness/dispatch/document_projection.py",
     "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/native_tools.py",
     "harness/dispatch/task_admission.py",
     "harness/dispatch/session_feedback.py", "harness/dispatch/session_inception.py", "harness/dispatch/session_flow.py",
     "harness/dispatch/session_auto_evidence.py",
-    "harness/dispatch/session_pm.py", "harness/dispatch/session_claude_guard.py", "harness/dispatch/session_authorization.py",
+    "harness/dispatch/session_pm.py", "harness/dispatch/session_authorization.py",
     "harness/dispatch/session_authorization_question.py", "harness/dispatch/shared_workspace.py",
     "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py",
     "harness/dispatch/session_workspace.py", "harness/dispatch/write_guard.py",
     "harness/dispatch/session_confirmation.py", "harness/dispatch/session_protected.py", "harness/dispatch/session_integration.py",
-    "harness/dispatch/private_storage.py", "harness/dispatch/plan_objects.py", "harness/dispatch/user_decisions.py",
+    "harness/dispatch/private_storage.py", "harness/dispatch/session_storage.py", "harness/dispatch/plan_objects.py", "harness/dispatch/user_decisions.py",
     "harness/qa/__init__.py", "harness/qa/projection.py",
-    "harness/qa/session_acceptance.py", "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
+    "harness/qa/session_acceptance.py", "harness/qa/acceptance_retention.py", "harness/qa/session_delivery.py", "harness/qa/session_repositories.py",
     "harness/task_graph/__init__.py", "harness/task_graph/model.py", "harness/task_graph/fields.py",
     "harness/task_graph/standards.py", "harness/task_graph/records.py",
     "delivery/codex_rollout.py",
@@ -141,7 +142,7 @@ HOST_LIB_FILES = ("__init__.py", "capabilities.py", "factory.py", "dispatch_cont
                   "native_questions.py", "pm_inputs.py", "native_generation.py", "document_receipts.py", "role_definitions.py", "handoff.py")
 # 维护入口单独封闭白名单：既不遍历维护目录，也不读取独立产品源码或网页。
 # 新的薄模块必须经显式审查后加入；Skill 不属于九个业务核心或角色预载列表。
-MAINTENANCE_FILES = ("launcher.sh", "launcher.py", "component_store.py", "component.json")
+MAINTENANCE_FILES = ("__init__.py", "launcher.sh", "launcher.py", "component_store.py", "component.json", "workflow_maintenance.py")
 # 新交付服务与历史离线包分别消费各自冻结白名单；发行载荷取有序并集，不能用
 # live 名单回验或扩写旧 V4 包。仍不遍历 templates 整树，未知文件不会借目录入包。
 # file 入口四项由 live 权威名单提供；这里只按稳定顺序去重并集，避免装配层复制第二份名单。
@@ -153,6 +154,7 @@ TEMPLATE_FILES = ("project.yaml.example", "docs/STANDARDS.md", "docs/PLAN.md", "
                   *("prototype/" + name for name in PROTOTYPE_TOOL_ASSETS))
 MAINTENANCE_SKILL = "plugins/maintenance/skills/" + CONFIG_SKILL + "/SKILL.md"
 MAINTENANCE_CODEX_POLICY = "plugins/maintenance/skills/" + CONFIG_SKILL + "/agents/openai.yaml"
+WORKFLOW_MAINTENANCE_SKILL = "plugins/maintenance/skills/xy-maintenance/SKILL.md"
 MAINTENANCE_INVOCATIONS = {"codex": "$" + PLUGIN_NAME + ":" + CONFIG_SKILL,
                           "claude": "/" + PLUGIN_NAME + ":" + CONFIG_SKILL, "antigravity": "/" + CONFIG_SKILL}
 # 固定发现位置和变换属于宿主合同。配置选择源文件，不能新增发现位置、执行
@@ -447,13 +449,11 @@ def validate_antigravity_skill_body(relative: str, body: bytes) -> None:
 
 
 CLAUDE_WORKER_START = (
-    b"On a READY startup request, reply with exactly READY MARKER, replacing MARKER with "
-    b"the supplied marker, then end this turn immediately. For a bare READY probe without "
-    b"a marker, reply only READY. A probe never authorizes work. "
-    b"Use zero work tools. When Claude requires SubagentHandback, use it as the sole report "
-    b"channel for every terminal response. Send only the exact response in message, with no "
-    b"separate text, explanation or punctuation. Defer all file reads, Skill instructions, and role work below until "
-    b"the PM sends the bound task to this same Agent.\n\n"
+    b"Use the current PM handoff for this assignment and the permissions Claude provides. "
+    b"Stay within the assigned workspace, role and scope. Do not delegate. "
+    b"Return actual findings, command evidence and gaps through the host's reporting channel. "
+    b"Use SubagentHandback when required by Claude. Only independent QA issues a review verdict. "
+    b"The PM records results and decides acceptance.\n\n"
 )
 
 
@@ -719,6 +719,12 @@ def payload(source: Path, host: str) -> dict[str, bytes]:
                            "transform": host + "-maintenance-explicit-v1"}
     if host == "antigravity":
         validate_antigravity_skill_body(target, result[target])
+    else:
+        copy(WORKFLOW_MAINTENANCE_SKILL)
+        target = "skills/xy-maintenance/SKILL.md"
+        result[target] = render_maintenance_skill(result[WORKFLOW_MAINTENANCE_SKILL], host)
+        projections[target] = {"source": WORKFLOW_MAINTENANCE_SKILL,
+                               "transform": host + "-maintenance-explicit-v1"}
     skills = sorted(CORE_SKILLS)
     for relative in sorted(result.copy()):
         if not relative.startswith("platforms/shared/skills/"):

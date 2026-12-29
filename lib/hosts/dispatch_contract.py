@@ -1,5 +1,6 @@
 """派发准入使用的接口和AGY 任务包引用合同。"""
 
+from collections import Counter
 from contextlib import nullcontext
 import json
 import os
@@ -180,13 +181,11 @@ def codex_turn(pm, cwd, text):
     return dict(threadId=pm.partition(":")[2], cwd=str(cwd), input=[dict(type="text", text=text)])
 
 
-# Native waits wake on completion, so a long timeout avoids empty model turns.
-WAIT_MISSING = ("For outstanding targets use collaboration.wait_agent with timeout_ms=120000. "
-                "Stop waiting as soon as all matching completions arrive. ")
+EVENT_RETURN = "Return after sending. The client receives completion events. Report send errors. "
 
 
 def shared_turn(pm, binding, message, *, task_name=None, events=False):
-    """Constrain shared QA only. Leave Writer permissions and approvals to the host."""
+    """Format the PM request without prescribing tool permissions or polling."""
     if task_name:
         arguments = dict(binding["profile"]["native_arguments"], task_name=task_name, message=message)
         operation = "spawn_agent"
@@ -195,41 +194,18 @@ def shared_turn(pm, binding, message, *, task_name=None, events=False):
         operation = "followup_task"
     text = (f"Use collaboration.{operation} exactly once with these literal fields. "
             "No other actions. Do not change permissions. "
-            + (EVENT_RETURN if events else "Wait only for this target's completion. " + WAIT_MISSING)
+            + (EVENT_RETURN if events else "Use the native completion when available. ")
             + json.dumps(arguments, ensure_ascii=False, separators=(",", ":")))
     turn = codex_turn(pm, binding["workspace"], text)
     args = ["--cd", binding["workspace"], "resume", pm.partition(":")[2]]
     return dict(app_server_turn=turn, cli_prompt=text, cli_arguments=args)
 
 
-# The adapter still waits for each child event and the normal Harness receipt.
-# Only the redundant model-side wait is omitted on explicitly capable connections.
-EVENT_RETURN = ("Do not wait or poll. The client tracks completions and verifies receipts. "
-                 "After all sends reply SENT only. Report any send error instead. ")
-
-
 def codex_reuse_prompt(agent, ready, events):
     return ("Use collaboration.followup_task once with exactly these fields. No other actions. "
-            + (EVENT_RETURN if events else "Wait for READY only if the matching completion is missing. ")
+            + (EVENT_RETURN if events else "Use the native completion when available. ")
             + json.dumps(dict(target=agent, message=ready),
                          ensure_ascii=False, separators=(",", ":")))
-
-
-def review_tool(tool, args, commands):
-    """The host still applies its own permissions to each approved verification."""
-    return isinstance(args, dict) and (tool in {"Read", "Glob", "Grep"} or (
-        tool == "Bash" and args.get("command") in commands
-        and not args.keys() - {"command", "description", "timeout", "run_in_background", "dangerouslyDisableSandbox"}
-        and args.get("dangerouslyDisableSandbox", False) is False
-        and args.get("run_in_background", False) is False))
-
-
-def _collaboration_arguments(item):
-    raw = item.get("arguments")
-    args = records.decode(raw.encode("utf-8")) if isinstance(raw, str) else None
-    if not isinstance(args, dict):
-        raise TaskGraphError("native parent collaboration call has invalid arguments")
-    return args
 
 
 def _script_header(output):
@@ -247,91 +223,64 @@ def _script_header(output):
 
 
 def join_codex_waits(events):
-    """Join each cell's successive native waits, retaining their original rows."""
-    if not any(row["type"] == "response_item" and (
-            row["payload"].get("type") == "function_call" and row["payload"].get("name") == "wait"
-            and row["payload"].get("namespace") in (None, "functions")
-            or row["payload"].get("type") == "custom_tool_call_output"
-            and _script_header(row["payload"].get("output")).startswith("Script running with cell ID ")) for row in events):
-        return events
-    result, ids, used_cells, scripts, outputs = [], set(), set(), set(), set()
-    cells, waits = {}, {}
+    """Join only unambiguous completed cells. Keep other calls visibly incomplete."""
+    # A repeated tool ID cannot complete a cell. Leave the ambiguous rows
+    # untouched so they cannot provide a successful exit for any command.
+    counts = Counter(row["payload"]["call_id"] for row in events if row["type"] == "response_item"
+                     and isinstance(row["payload"].get("call_id"), str))
+    result, scripts, cells, waits, seen = [], set(), {}, {}, set()
     for row in events:
         item = row["payload"]
-        kind = item.get("type")
-        if row["type"] != "response_item":
-            require(not cells or kind not in {"task_started", "turn_aborted", "task_complete"},
-                    "unfinished native script at stop")
-            result.append(row)
-            continue
-        if kind not in {"custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"}:
-            result.append(row)
-            continue
         cid = item.get("call_id")
-        if kind.endswith("_call"):
-            require(cid and cid not in ids, "ambiguous native tool at stop")
-            ids.add(cid)
-            if (kind == "custom_tool_call" and item.get("name") == "exec"
-                    and item.get("namespace") in (None, "functions")):
+        if row["type"] != "response_item" or not isinstance(cid, str) or counts[cid] != 2:
+            result.append(row)
+            continue
+        kind = item.get("type")
+        if kind in {"custom_tool_call", "function_call"} and item.get("namespace") in (None, "functions"):
+            if item.get("name") == "exec":
                 scripts.add(cid)
-            if kind == "function_call" and item.get("name") == "wait" and item.get("namespace") in (None, "functions"):
-                args = _collaboration_arguments(item)
-                cell = args.get("cell_id")
-                require(isinstance(cell, str) and cell in cells and cell not in waits.values()
-                        and args.get("terminate", False) is False,
-                        "wrong or terminated native script cell")
-                waits[cid] = cell
-                cells[cell][0].append(row)
-                continue
-            result.append(row)
-            continue
-        if cid is not None:
-            require(cid not in outputs, "ambiguous native tool at stop")
-            outputs.add(cid)
+            if item.get("name") == "wait":
+                try:
+                    args = records.decode(item["arguments"])
+                    cell = args.get("cell_id")
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    cell = None
+                if isinstance(cell, str) and cell in cells:
+                    chain, parts = cells.pop(cell)
+                    if args.get("terminate", False) is False and cid not in waits:
+                        waits[cid] = cell, [*chain, row], parts
+                        continue
         output = item.get("output")
-        first = _script_header(output)
-        match = re.fullmatch(r"Script running with cell ID ([\w:.-]+)\nWall time [\d.]+ seconds\nOutput:\s*", first)
-        if cid in waits:
-            cell = waits.pop(cid)
-            chain, parts = cells[cell]
-            require(kind == "function_call_output" and first and (isinstance(output, list) or match),
-                    "unmatched native wait output")
+        header = _script_header(output)
+        match = re.fullmatch(r"Script running with cell ID ([\w:.-]+)\nWall time [\d.]+ seconds\nOutput:\s*", header)
+        segment = output[1:] if isinstance(output, list) else []
+        if kind == "custom_tool_call_output" and cid in scripts and match:
+            cell = match[1]
+            if cell not in seen:
+                cells[cell] = [row], segment
+                seen.add(cell)
+            else:
+                cells.pop(cell, None)
+            continue
+        if kind == "function_call_output" and cid in waits:
+            cell, chain, parts = waits.pop(cid)
             chain.append(row)
-            # 旧宿主的字符串仅在完整匹配空进度头时有效，保留原始行且不产生输出段。
-            segment = output[1:] if isinstance(output, list) else []
             parts.extend(segment)
-            if match:
-                require(match[1] == cell, "ambiguous native script continuation")
-                if segment:
-                    result.append(dict(type="native_script_progress", payload=dict(
-                        script_call_id=chain[0]["payload"]["call_id"], output=segment)))
-                continue
-            require(first.split("\n", 1)[0] == "Script completed", "unfinished native script at stop")
-            # 每次等待只提供本段输出，必须按原序保留所有段；最后一次
-            # 完成事件只结束对应 cell，不影响同时执行的其他脚本。
-            pending = chain[0]
-            result.append(dict(pending, payload=dict(pending["payload"], output=[output[0], *parts]),
-                               native_wait_chain=chain))
-            del cells[cell]
+            if match and match[1] == cell:
+                cells[cell] = chain, parts
+            elif isinstance(output, list) and header.split("\n", 1)[0] in {"Script completed", "Script failed"}:
+                original = chain[0]
+                result.append(dict(original, payload=dict(original["payload"], output=[output[0], *parts]),
+                                   native_wait_chain=chain))
             continue
-        if not match:
-            result.append(row)
-            continue
-        cell = match[1]
-        require(kind == "custom_tool_call_output" and cid in scripts and cell not in used_cells,
-                "unmatched or reused native script cell")
-        used_cells.add(cell)
-        cells[cell] = ([row], output[1:] if isinstance(output, list) else [])
-        if isinstance(output, list) and output[1:]:
-            result.append(dict(type="native_script_progress", payload=dict(script_call_id=cid, output=output[1:])))
-    require(not cells and not waits, "unfinished native script at stop")
+        result.append(row)
     return result
 
 
 def native_permission_context(host):
     if host == "codex":
         return dict(hooks=["SessionStart", "Stop"])
-    return dict(hooks=["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"],
+    return dict(hooks=["SessionStart", "UserPromptSubmit", "Stop"],
                 tools=["Agent", "SendMessage", "Read", "Bash"])
 
 
@@ -344,15 +293,15 @@ def codex_read_options(args, binding):
 def codex_spawn_turn(pm, cwd, arguments, *, events=False):
     text = ("Use collaboration.spawn_agent once with exactly these fields. "
             "No other actions. "
-            + (EVENT_RETURN if events else "Wait for READY. Use the native completion if already received. ")
+            + (EVENT_RETURN if events else "Use the native completion when available. ")
             + json.dumps(arguments, ensure_ascii=False, separators=(",", ":")))
     return codex_turn(pm, cwd, text)
 
 
 def codex_stop_turn(pm, binding):
-    message = "Stop all activity. Use no tools. Reply exactly STOPPED " + binding["marker"]
+    message = "Stop work and report any remaining writes or resource use for " + binding["marker"]
     text = ("First call collaboration.followup_task exactly once with the following fields. "
-            "Never wait before sending. Then await only that child's new STOPPED response. "
+            "Use the native completion event. "
             "Return its exact acknowledgment. No other actions. "
             + json.dumps(dict(target=binding["agent"], message=message),
                          ensure_ascii=False, separators=(",", ":")))
@@ -363,7 +312,7 @@ def codex_parallel_turn(pm, root, binding, messages, phase, *, shared, events=Fa
     """Format the authorized targets; client-owned event mode needs no model polling."""
     finish = ("Return immediately after sending. Do not wait for the child. "
               if phase == "dispatch" and len(messages) == 1 else
-              "Wait for all responses. Count each matching native completion once. " + WAIT_MISSING)
+              "Use native completion events for the requested targets. ")
     prompt = ("Use collaboration.followup_task once per existing target. Send all messages literally "
               "in this turn before waiting for any target. Never spawn, edit or execute commands yourself. "
               "Do not change permissions. "
@@ -404,7 +353,7 @@ def check_options(profile, fields, data):
         require((profile["host"] == "codex" or (profile["host"] == "claude" and profile["mode"] == "named"
                  and "reuse_agent" not in data)) and not any(k in data for k in
                  ("isolated_workspace", "codex_resume")),
-                 "shared launch requires verifiable Codex turns or a fresh named Claude role with a trusted hook")
+                 "expected a supported shared workspace launch")
     else:
         require(data.get("isolated_workspace") is True or ("isolated_workspace" not in data
                  and data.get("codex_resume")),
@@ -416,10 +365,10 @@ def check_options(profile, fields, data):
     # Claude's generic child still needs subagent_type. Codex injection
     # omits agent_type but always requires fork_turns.
     options = profile["native_arguments"]
+    if profile["host"] == "codex" and "fork_turns" not in fields and "fork_context" in fields:
+        options.pop("fork_turns", None)
+        options["fork_context"] = False
     missing = sorted(options.keys() - fields)
-    if profile["host"] == "codex" and "fork_turns" in missing:
-        raise TaskGraphError("Codex spawn_agent lacks fork_turns; use multi_agent_v2 with "
-                             "task_name and fork_turns=none before launching (fork_context is not equivalent)")
     require(not missing, "native creation tool lacks required role, isolation, model or effort fields: "
              + ", ".join(missing))
     if "effort" in options:
@@ -430,157 +379,48 @@ def check_options(profile, fields, data):
 
 
 def _codex_events(events):
-    """Only host-side user, runtime and tool events can attest activation."""
-    turn = None
     for event in events:
         item = event.get("payload", {})
         kind = item.get("type")
-        if event.get("type") == "event_msg" and kind == "task_started":
-            turn = item["turn_id"]
-            yield "turn", turn
-        elif event.get("type") == "event_msg" and kind in ("task_complete", "turn_aborted"):
-            yield "end", None
-            turn = None
-        elif event.get("type") == "turn_context":
-            yield "context", item
-        elif event.get("type") == "native_script_progress":
-            yield "script_progress", item
-        elif event.get("type") == "event_msg" and kind == "user_message":
-            yield "input", item.get("message")
-        elif (event.get("type") == "event_msg" and kind in {"item_started", "item_completed"}
-              and item.get("item", {}).get("type") in {"CommandExecution", "FileChange"}):
-            require(item.get("turn_id") in (None, turn), "wrong native execution turn")
-            yield kind, item["item"]
-        elif event.get("type") == "response_item":
+        if event["type"] == "event_msg" and kind in {"item_started", "item_completed"}:
+            if item.get("item", {}).get("type") in {"CommandExecution", "FileChange"}:
+                yield kind, item["item"]
+        elif event["type"] == "response_item":
             if kind and kind.endswith("_call"):
                 yield "call", item
             elif kind in ("function_call_output", "custom_tool_call_output"):
                 yield "output", item
 
 
-def _claude_events(events):
+def native_event_settlement(host, events, *, workspace=None):
+    """Observe facts for resource protection without interpreting turn choreography."""
+    from lib.hosts.native_processes import NativeSettlement, settle_stream
+    if host == "codex":
+        return settle_stream(_codex_events(events), workspace=workspace)
+    facts = NativeSettlement()
+    pending = {}
     for event in events:
         message = event["message"]
         require(message.get("role") == event["type"], "untrusted Claude event role")
-        if event["type"] == "assistant":
-            yield "turn", None
-            # Claude Code 2.1.332 records effort on the transcript row.
-            # Do not infer it from the parent request or a configured default.
-            effort = message.get("effort")
-            for candidate in (event.get("effort"), event.get("perTurnEffort")):
-                if candidate is not None:
-                    require(effort is None or effort == candidate, "conflicting Claude effort evidence")
-                    effort = candidate
-            yield "context", dict(message, effort=effort)
-            for block in message["content"]:
-                if block.get("type", "").endswith("tool_use"):
-                    yield "call", block
-            yield "end", None
-        elif isinstance(message["content"], str):
-            text = message["content"]
-            prefix = "The coordinator sent a message while you were working:\n"
-            if (event.get("isMeta") is True and event.get("origin") == {"kind": "coordinator"}
-                    and text.startswith(prefix)):
-                # Older hosts only prepend the header. Remove exactly one native envelope.
-                text = text[len(prefix):].removesuffix("\n\nAddress this before completing your current task.")
-            yield "input", text
-        else:
-            for block in message["content"]:
-                if block.get("type") == "text":
-                    yield "input", block.get("text")
-                elif block.get("type") == "tool_result":
-                    yield "output", block
+        for block in message["content"] if isinstance(message["content"], list) else ():
+            if event["type"] == "assistant" and block.get("type", "").endswith("tool_use"):
+                cid = block.get("id")
+                name = pending[cid] = block.get("name")
+                if name in {"Agent", "Task"} or block.get("input", {}).get("run_in_background"):
+                    facts.unresolved[cid] = "unverified background work"
+            elif event["type"] == "user" and block.get("type") == "tool_result":
+                tool = pending.pop(block.get("tool_use_id"), None)
+                if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"} and not block.get("is_error"):
+                    facts.changed_files = True
+        result = event.get("toolUseResult")
+        if isinstance(result, dict) and result.get("backgroundTaskId"):
+            facts.unresolved[None] = "unverified Claude background process"
+        elif isinstance(result, dict) and result.get("interrupted") is True:
+            facts.unknown[None] = "interrupted Claude tool"
+    facts.unresolved.update(dict.fromkeys(pending, "unfinished native tool"))
+    return facts
 
 
-def settle_native_events(host, events, *, workspace=None, process_calls=None, terminal_calls=None):
-    """Validate a native generation independently of its submitted command receipts."""
-    from lib.hosts.native_processes import settle_stream
-
-    if host == "claude":
-        for event in events:
-            result = event.get("toolUseResult")
-            require(not isinstance(result, dict) or not result.get("backgroundTaskId"),
-                    "unverified Claude background process at stop")
-    stream = list(_codex_events(events)) if host == "codex" else _claude_events(events)
-    settled = settle_stream(host, stream, workspace=workspace)
-    if process_calls is not None:
-        for pid, owners in settled.process_calls.items():
-            process_calls.setdefault(pid, set()).update(owners)
-    if terminal_calls is not None:
-        terminal_calls.update(settled.terminal_calls)
-    return settled.changed_files, settled.skill_reads
-
-
-def codex_pm_snapshot(pm):
-    from lib.hosts import pm_inputs
-    return {path: pm_inputs._stamp(path.lstat())
-            for path in pm_inputs._pm_paths("codex", pm.partition(":")[2])}
-
-
-def _shared_ready_history(events):
-    """Only an exact reuse handshake can put earlier interactions in a past generation."""
-    if not events:
-        return True
-    states = {}
-    ready_id = None
-    for index, (kind, call_id) in enumerate(events):
-        if not isinstance(call_id, str) or not call_id or (ready_id and call_id != ready_id):
-            return False
-        if kind in ("followup", "ready"):
-            if ready_id or call_id in states:
-                return False
-            states[call_id] = "called"
-            if kind == "ready":
-                ready_id = call_id
-        elif kind == "item_started" and states.get(call_id) == "called":
-            states[call_id] = "started"
-        elif kind == "item_completed" and states.get(call_id) in ("called", "started"):
-            states[call_id] = "completed"
-            if ready_id:
-                return index == len(events) - 1
-        else:
-            return False
-    return False
-
-
-def assert_codex_undispatched(root, pm, binding, snapshot, ready):
-    """Reject a second dispatch from original native parent interactions."""
-    from lib.hosts import host_events, pm_inputs
-    from lib.runtime.safe_text import open_file
-    agent = binding["agent"]
-    targets = (agent, agent.removeprefix("/root/"), binding["thread"])
-
-    def prior_dispatch(number, row):
-        if number == 0:
-            pm_inputs._pm_metadata(row, pm.partition(":")[2], root)
-        item = row.get("payload", {})
-        if row.get("type") == "event_msg" and item.get("type") in ("item_started", "item_completed"):
-            event = item.get("item", {})
-            if (event.get("type") == "SubAgentActivity" and event.get("kind") == "interacted"
-                    and (event.get("agent_path") == agent or event.get("agent_thread_id") == binding["thread"])):
-                require(item.get("thread_id") == pm.partition(":")[2] and event.get("agent_path") == agent
-                        and event.get("agent_thread_id") == binding["thread"], "wrong native activity target")
-                return item["type"], event.get("id")
-        if (row.get("type") == "response_item" and item.get("type") == "function_call"
-                and item.get("namespace") == "collaboration" and item.get("name") == "followup_task"):
-            args = _collaboration_arguments(item)
-            if args.get("target") not in targets:
-                return
-            message = args.get("message")
-            if binding.get("reuse") and message == ready:
-                return "ready", item.get("call_id")
-            if not isinstance(message, str) or binding["marker"] in message:
-                return "current", item.get("call_id")
-            return "followup", item.get("call_id")
-
-    for path, stamp in snapshot.items():
-        # A complete prefix can prove a launch, but cannot rule out a later dispatch.
-        size = stamp[1]
-        with open_file(path) as stream:
-            require(stream is not None and size and os.pread(stream.fileno(), 1, size - 1) == b"\n",
-                    "incomplete shared Writer dispatch history")
-        require(_shared_ready_history(host_events._native_events(path, prior_dispatch, limit=50_000)),
-                "shared Writer generation was already dispatched")
 def recipient(pm, binding):
     return dict(host=pm.partition(":")[0], agent=binding["agent"], thread=binding["thread"], marker=binding["marker"])
 

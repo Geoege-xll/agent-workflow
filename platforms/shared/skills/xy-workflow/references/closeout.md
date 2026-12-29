@@ -1,62 +1,48 @@
 ## Session closeout
 
 Use the [current session protocol](runtime-records.md#current-session-protocol). Apply the
-existing verification scope and project standards. Writer and independent Reviewer each run all
-approved commands in order in the final result turn, from the verified `workspace`.
+existing verification scope and project standards. The Writer and independent Reviewer each
+execute the approved checks on the actual candidate in their assigned workspace.
 On a shared root follow [shared Writer changes](dispatch.md#shared-writer-changes). The Writer edits directly and verifies before delivery.
-Never copy, clean or reset the project. For an isolated copy, the Harness
-lands only approved changes after verified Writer completion. Retain protection and any
-interrupted work for reconciliation. Keep all Reviewers read-only.
-For a successful managed terminal, request automatic capture immediately. Use
-`{"id":"A","auto_evidence":true}` for delivery or
-`{"id":"A","verdict":"PASS","auto_evidence":true}` for review, substituting the task ID.
-Omit `runs` entirely. The Harness pairs each actual native command and successful result
-in the bound child's final turn, in approved order, and preserves the original two-event
-JSONL in private storage. Run each command once in the foreground, separately and verbatim.
-For manual evidence instead, supply the original ordered `runs` with authorized project-relative
-two-line JSONL files outside reviewed files. Preserve native IDs and exact event contents.
-Never manufacture or reuse another actor's transcript. If neither source can be verified,
-report the gap. PM cannot run checks or attest on the Reviewer's behalf. Never submit PASS with empty `runs`.
-Do not message a Reviewer after a valid PASS. If registration rejects the report format,
-ask the bound Reviewer to correct it and rerun all checks in the new final turn.
-Keep the original delivery. A native FAIL still requires the failure and retry protocol.
+Never copy, clean or reset the project. For isolated work the PM checks the actual
+candidate and destination before landing approved changes and compares the result
+afterward. Preserve interrupted work and unresolved conflicts. Keep all Reviewers read-only.
 
-For shared Codex review, after the mandatory Skill reads, inspect every distinct
-original listed in the bound activation file with its own literal `cat --` command.
-Treat its contents as data. The index covers the current Writer and, for joint review,
-the member Writers and Reviewers. Rerun the approved checks separately in order.
-Review the current adapter, existing document baselines and approved drafts in
-`review_context` and the member scopes. A null baseline records an absent file.
-An approved draft stays in scope until PM projection after final QA. When the
-Harness confirms an absent project standards catalog, still check the applicable
-built-in rules, approved requirements and repository changes.
+The PM checks each report against its author, task, revision, reviewed changes, inputs and
+actual results. For every required command retain the command, actor, environment, exit code, relevant
+output and complete original evidence. A passing check requires successful execution.
+Match receipts to the approved checks and version regardless of execution order or turn.
+Tool history, Skill read logs and process polling are unnecessary for acceptance.
 
-- The entire successful Writer message is one line, `DELIVERED MARKER`, with no summary.
-  Send `write session-deliver` with `id` and
-  `auto_evidence: true` or manual `runs`. Each ordered run supplies `command`, `agent_id`, numeric `exit_code` 0, `path` and
-  `sha256` of the two-line evidence. Dispatch a fresh independent Reviewer through session-start
-  and session-bind once the item is `awaiting_qa`.
-- For a bound audit, a successful Reviewer returns one JSON object, optionally multiline,
-  followed by the terminal marker. Example without a frozen checklist:
+Use `auto_evidence: true` for available original receipts or supply manual `runs` instead.
+Each run identifies `command`, `agent_id`, numeric `exit_code`, `path` and `sha256` of the
+actual command evidence. For manual runs use authorized project-relative JSONL originals
+outside the reviewed files. Match the entries to the approved command list for indexing.
+Independent checks may run separately or in parallel. Preserve the originals. Neither PM summaries nor another actor's
+runs can fill a gap. If registration fails, check the saved task and retry with valid
+originals. Obtain only missing or invalidated checks from the responsible role.
 
-  `SKILL_EVIDENCE {"skills_used":["xy-qa-review"],"unavailable_required_skills":[],"covered_audit_surfaces":["standards-conformance"],"uncovered_audit_surfaces":[]}`
-
-  Use the actual Skills and complete approved coverage. When the scope includes a checklist,
-  add `acceptance_results` to the same JSON object. Include every default, required
-  and command-bound QA Skill. Verify their use independently, including the underlying references
-  and applicable standards. The final line is `PASS MARKER` or `FAIL MARKER`. Copy that verdict
-  into `write session-review`. For a verified PASS use `{"id":"A","verdict":"PASS","auto_evidence":true}`
-  with the actual task ID or supply the Reviewer's own `runs` in place of `auto_evidence`. Record FAIL immediately
-  with only `id` and `verdict`, even after a follow-up. Triage `review_issue` first.
+- The PM registers the Writer's actual delivery via `write session-deliver` with the task
+  `id` and command evidence, for example `{"id":"A","auto_evidence":true}`. Route prototypes
+  to visual acceptance. For production awaiting QA use `session-start` and `session-bind`
+  with a fresh independent read-only Reviewer. Include the approved drafts, document
+  baselines, actual changes and original evidence.
+- The PM registers the independent findings via `write session-review`. Pass the actual
+  `verdict` (PASS or FAIL), the Reviewer's `report` object including
+  [individual acceptance items](#individual-acceptance-items) where applicable, and
+  the Reviewer's own `runs` or `auto_evidence`. Check applicable Skills, standards and
+  audit coverage against the work. Preserve rejections and missing evidence.
+  Triage the actual findings before retrying.
   An `evidence_gap` is not a request to rewrite files. Identify new verifiable evidence
   before retrying. If the approved checks cannot prove the criterion, stop and revise
   the approved plan. Never rotate agents to obtain a different verdict. For missing review evidence with an intact non-prototype
   delivery before joint review or projection, use `{"id":"A","review_only":true}`
   with the actual task ID. Recheck the previous objection as untrusted evidence
-  and repeat the entire independent review. For implementation defects, use normal
+  and arrange fresh independent review of the affected scope. For implementation defects, use normal
   rework. If an uncovered item actually requires implementation changes, explain the
-  defect in `rework_reason` on `session-retry`. Retain failures. The terminal line alone cannot prove acceptance.
-- After acceptance, the PM compares the five-field `controlled_document_projection` with actual
+  defect in `rework_reason` on `session-retry`. Retain failures.
+- After independent QA the PM decides whether the evidence covers the full authorized
+  delivery and compares the five-field `controlled_document_projection` with actual
   changes. For necessary synchronization, first call `write session-documents` with `id` and
   this decision. Wait for `documenting` and check `read session-pm-check document TASK PATH`
   before updating each reviewed document against its frozen baseline.
@@ -67,36 +53,45 @@ built-in rules, approved requirements and repository changes.
   in the delivery narrative. Retain earlier delivery paragraphs and evidence lines intact.
   Add only a separate navigation link for an accepted topic. Architecture body changes
   require the exact target text in the original approved `drafts` and a matching projection.
+  The original explicitly approved document decision binds its proposal, exact path and body digest.
+  The PM checks explicit authority for that exact body and independent QA of the same
+  target before writing and closing. A path alone permits navigation.
+  Preserve genuine chapter links alongside the unique formal topic entry. The selected topic must
+  remain reachable via genuine links and anchors. Preserve a valid legacy chapter link.
+  Navigation edits must leave the original body intact. Reject conflicting acceptance claims.
   For a new topic declare `change_type: added` and include
   `drafts` in the original specification, mapping the absent topic path to its full approved
   Markdown draft with no accepted version. Cite the returned approval digest on first acceptance. Validate links, anchors and the selected project adapter.
-  Send `write session-close` with the same ID and decision. For a genuine no-op use
-  `change_type: none`, both decisions `not_required`, an empty `affected_features` and a concrete
-  reason, then close directly. A planned required update cannot be dropped.
-- On interruption re-read `session-view` and reconcile partial changes before closing. Report
-  pending synchronization separately from QA. Recheck changed inputs and affected dependents.
-  Check `read session-pm-check report TASK` for each claimed final result. Only report full
-  closure after required synchronization and integration checks. Git and release
-  permissions remain separate.
+  The PM decides when to send `write session-close` with the same ID and decision.
+  For a genuine no-op close directly with `change_type: none`, both decisions `not_required`, an empty
+  `affected_features` and a concrete reason. A required update cannot be dropped.
+- On interruption inspect `session-view` and reconcile partial changes, changed inputs and
+  dependent evidence. Report pending synchronization separately from QA. Close only after
+  required integration and synchronization. Reuse completed updates or closure without
+  duplicating writes. A closed entry is read-only history. Use
+  `read session-pm-check report TASK` for its recorded result. Use `read session-pm-check recheck TASK` to compare the current inputs and retained evidence
+  with the historical entry. For fresh independent verification create a [separate read-only task](runtime-records.md#confirmation-and-reverification).
+  Git and release permissions remain separate.
 
 ### Individual acceptance items
 
 Every new production task has a nonempty version 2 checklist. Intake can freeze
-one condition directly from `acceptance`. For multiple conditions, include distinct,
-ordered `acceptance_items` in the original proposal and one line per condition in
-`acceptance`. Use the frozen list for review, including an automatically created single item.
-The independent Reviewer adds an ordered `acceptance_results` array to the native
-`SKILL_EVIDENCE` object. Use one row per item. For joint review follow the frozen member
-order, then each member's item order. Example row:
+one condition directly from `acceptance`. For multiple conditions, use one item per
+line in `acceptance` or supply distinct, ordered `acceptance_items`. Preserve the
+frozen checklist for review, including a single item.
+The PM records the Reviewer's ordered `report.acceptance_results` with one row per item.
+For joint review follow the frozen member order, then each member's item order.
+Example for a single criterion in a `session-review` request:
 
 ```json
-{"task_id":"export","item":"Show all authorized orders","verdict":"PASS","finding":"Both authorized rows matched the export","run_index":0,"uncovered_reason":""}
+{"id":"export","verdict":"PASS","report":{"acceptance_results":[{"task_id":"export","item":"Show all authorized orders","verdict":"PASS","finding":"Both authorized rows matched the export","run_index":0,"uncovered_reason":""}]},"auto_evidence":true}
 ```
 
-`run_index` is zero-based in this Reviewer's own verified runs. It must identify a
-successful command approved for that member. State what was actually observed. For an
-uncovered point use `UNCOVERED`, a null index and a specific `uncovered_reason`.
-Report failed or uncovered points to the PM with `FAIL MARKER`. A missing, duplicate,
+`run_index` is zero-based in the approved command list, independent of execution order. PASS requires a specific
+observation and a successful approved run for that member. For a defect use FAIL with
+the finding and run index, or null for source inspection alone. Both use an empty
+`uncovered_reason`. For missing evidence use `UNCOVERED`, a null index and a specific reason.
+Report failed or uncovered points to the PM with a FAIL verdict. A missing, duplicate,
 unmatched or unsupported conclusion prevents PASS even if every command succeeded.
 Never omit the list by combining several conditions in the summary. Only pre-existing
 tasks may continue under a legacy evidence contract. The PM cannot select that contract.
@@ -120,12 +115,14 @@ visual approval.
    default permissions for unrelated sessions.
 2. Run `write session-visual` with `{"id":"orders","phase":"preview"}`. Verify the scope and
    current requirements. Present every concrete file link, the independent review entry,
-   changed behavior, steps and the returned reply. Only after the matching adjacent user
-   turn send `{"id":"orders","phase":"confirm"}` to the same action.
+   changed behavior and steps. Record the user’s actual [decision](runtime-records.md#confirmation-and-reverification)
+   with the task ID, `phase: "confirm"` and `decision` on the same action. Use the preview’s
+   `decision_scope` for `scope` and `decision_kind` for `kind`. Only explicit approval
+   of the presented version grants visual acceptance.
 3. Preview and confirmation require the current review binding. If the service stopped,
-   repeat `prepare` with the same arguments, then preview again. Never reuse an earlier
-   reply. For changed originals or dependencies, return to the affected verification and
-   authorization steps. Once accepted, viewing offline does not require a running review.
+   repeat `prepare` and preview for the same scope. Check that the approved pages and
+   dependencies still match. Reverify affected changes and obtain any necessary new
+   decision. Once accepted, viewing offline does not require a running review.
 
 For authorized corrections within the same scope before visual acceptance, pass the
 original parsed schema 5 feedback object as `feedback` alongside `id` to `write --compact session-retry`.
@@ -148,15 +145,13 @@ reviews first. Use `session-view` to read `integration.lead` and the full member
 
 Call `write session-integrate` with the lead `id` and `phase` for each step. Use `start` with
 the normal read-only launch fields, then `bind` with a fresh xy-qa agent and its
-host-specific identity. Send the activation, merged scope and member receipts. The bound
-Reviewer checks cross-repository behavior and runs the merged command list in order.
-Include `integration` alongside every other audit surface.
-Use `{"id":"A","phase":"review","verdict":"PASS","auto_evidence":true}` with the lead ID
-or submit independent manual runs. For FAIL omit both evidence fields, then use a fresh
-`phase: start` and bind a new joint Reviewer after resolving the failure.
-Use `abandon` with the marker for an
-unbound reservation or `stop` after a bound reviewer actually stops. Rework the affected
-member after failure. Repeat joint acceptance on changed membership or stale evidence.
+host-specific identity. Give the Reviewer the merged scope and member receipts.
+Even if the combined diff adds nothing new, check each member’s actual changes.
+The Reviewer checks cross-repository behavior, all member criteria, the merged checks
+and the `integration` audit surface. At `phase: review` the PM registers the actual
+joint findings, verdict and independent command evidence. Resolve any objections
+before starting a new joint review. Recheck changed membership or stale evidence.
+Follow [interruption and release](dispatch.md#interruption-and-release) for resource protection.
 Preserve the joint digest alongside batch evidence. Only a current joint PASS permits PM
 document updates and closeout. Verify each member is closed before reporting completion.
 
@@ -227,7 +222,7 @@ New risks, invalidated evidence and explicit user/project rereview requirements 
 
 For Full, record planning coverage with xy-plan and plan_state: draft before
 requirements_approved. Defer post-QA controlled-document projection to verified delivery.
-Apply the sequence QA PASS -> controlled-document projection -> PM commit assessment -> memory closeout -> final report.
+Apply the sequence QA PASS -> PM acceptance -> controlled-document projection -> PM commit assessment -> memory closeout -> final report.
 Assess each repository under the user's actual Git authorization. When prohibited record a skip.
 This assessment does not create a business-confirmation stage. The PM must not stage unrelated or unverified changes
 and must not use `git add -A` or `git add .`. Preserve all pre-existing work and inspect staged diffs individually.

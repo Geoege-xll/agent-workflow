@@ -11,7 +11,7 @@ from typing import Any
 import unicodedata
 
 from lib.delivery.codex_rollout import MAX_RECORD, read_record
-from lib.runtime.contracts import TaskGraphError
+from lib.runtime.contracts import Fault, TaskGraphError
 from lib.runtime.safe_text import open_file
 
 
@@ -27,6 +27,9 @@ MAX_AGENT_ID_LENGTH = 256
 
 class NativeResultPending(TaskGraphError):
     """The current native run has not published usable terminal evidence yet."""
+
+    def __init__(self, message):
+        super().__init__(message, code=Fault.PENDING)
 
 
 def validate_reference(value: Any, label: str = "agent_ref") -> dict[str, str]:

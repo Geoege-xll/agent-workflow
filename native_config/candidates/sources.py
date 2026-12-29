@@ -69,8 +69,14 @@ _CLAUDE_PRE_044_HOOKS = {"hooks": {
     "Stop": _CLAUDE_LEGACY_HOOKS["hooks"]["Stop"],
 }}
 _CLAUDE_CURRENT_HOOKS = {"hooks": {
-    **_CLAUDE_PRE_044_HOOKS["hooks"],
+    "SessionStart": _CLAUDE_LEGACY_HOOKS["hooks"]["SessionStart"],
     "UserPromptSubmit": [{"hooks": [_CLAUDE_ENTRY]}],
+    "PostToolUse": _CLAUDE_PRE_044_HOOKS["hooks"]["PostToolUse"],
+    "Stop": _CLAUDE_LEGACY_HOOKS["hooks"]["Stop"],
+}}
+# 0.4.52 起工具权限归 Claude。五事件声明仅用于预览冻结的旧候选。
+_CLAUDE_PRE_0452_HOOKS = {"hooks": {
+    **_CLAUDE_CURRENT_HOOKS["hooks"],
     "PreToolUse": [{"matcher": "^(Agent|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$", "hooks": [_CLAUDE_ENTRY]}],
 }}
 HOOK_EVENTS = {"codex": ("SessionStart", "Stop"), "claude": tuple(_CLAUDE_CURRENT_HOOKS["hooks"]), "antigravity": ()}
@@ -183,8 +189,11 @@ def checked_hooks(host, plugin):
                    if VERSION_SOURCE in plugin else ())
         prior = bool(version and version < (0, 4, 1))
         pre_044 = bool(version and version < (0, 4, 4))
-        if (json_bytes(declaration) == json_bytes(_CLAUDE_CURRENT_HOOKS)
-                or pre_044 and json_bytes(declaration) == json_bytes(_CLAUDE_PRE_044_HOOKS)
+        pre_0452 = bool(version and version < (0, 4, 52))
+        declared = json_bytes(declaration)
+        if (declared == json_bytes(_CLAUDE_CURRENT_HOOKS)
+                or pre_0452 and declared == json_bytes(_CLAUDE_PRE_0452_HOOKS)
+                or pre_044 and declared == json_bytes(_CLAUDE_PRE_044_HOOKS)
                 or prior and declaration in (_CLAUDE_PRIOR_HOOKS, _CLAUDE_LEGACY_HOOKS)):
             expected_resources = {HOOK_FILE, _CLAUDE_START_SCRIPT}
         elif prior and declaration in _CLAUDE_ARCHIVED_HOOKS:

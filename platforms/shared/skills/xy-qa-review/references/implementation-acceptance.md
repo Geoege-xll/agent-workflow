@@ -132,9 +132,9 @@ For a browser evidence gap on an actual Web audit surface, follow the [shared We
 When the host cannot initialize the browser's temporary
 profile, the PM may use the existing isolated Reviewer workspace and the host's
 scratch permissions on the same approved delivery. Keep all project inputs
-unchanged. Run the actual browser check and every approved command independently
-in the final result turn. Cite browser observations in the affected acceptance
-finding and associate the original approved command index with that finding.
+unchanged. Conduct the actual browser check and all approved checks independently.
+Cite browser observations in the affected acceptance finding and associate the
+corresponding approved command index with it.
 The original command receipt and supplementary browser observations are both
 required when the command alone does not prove runtime behavior.
 
@@ -147,13 +147,13 @@ actual integration root and full pinned main-base/candidate diff, verify prerequ
 bases and integrated checkpoints. Separate unit PASSes do not prove the composed candidate. QA
 neither merges nor grants delivery consent; PM follows configured confirm/auto local delivery.
 
-The same independent reviewer rechecks findings, repair delta and actually affected contracts,
-not unchanged full coverage. Bind the latest complete request scope, refresh affected standards
+For reworked delivery a fresh independent Reviewer rechecks the findings, repair delta
+and affected contracts. Bind the latest complete scope, refresh affected standards
 and evidence, carry forward unchanged conclusions and run the existing handoff validation. Broaden
 only for concrete new risk, invalidated evidence or explicit user/project requirement. Sufficient
 coverage needs no new test file. After a valid PASS, stop instead of adding an insurance review.
 Return the same failing path to PM early when there is no new progress, applying existing attempt limits.
-Do not restart still-valid audit coverage, switch method/Reviewer or record stopping/missing evidence as PASS.
+Do not switch methods or replace a Reviewer to avoid findings. Missing evidence prevents PASS.
 Ordinary explanatory closeout alone does not trigger rereview; changes to workflow instructions, permissions,
 security, APIs or behavioral contracts still require review by actual impact.
 

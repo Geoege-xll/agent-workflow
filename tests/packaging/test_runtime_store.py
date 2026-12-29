@@ -102,8 +102,20 @@ class RuntimePair:
             version_sources=dict.fromkeys(versions, "product/PLUGIN_VERSION"), runtime_sources_sha256=sources)))
         return path
 
-    def cli(self, host, name, *args):
-        result = subprocess.run([sys.executable, "-IB", self.fixed[host] / "plugins" / name, *args],
+    def cli(self, host, name, *args, native_confirmation=False):
+        script = self.fixed[host] / "plugins" / name
+        command = [sys.executable, "-IB", script, *args]
+        if native_confirmation:
+            self.case.assertEqual("runtime_store.py", name)
+            # Only the test fixture substitutes the native desktop interaction.
+            # The actual packaged preview, locks, archive and deletion run normally.
+            bootstrap = ("import sys\nfrom unittest.mock import patch\n"
+                         "sys.path.insert(0, sys.argv[1])\nfrom plugins import runtime_store\n"
+                         "sys.argv = sys.argv[2:]\n"
+                         "with patch('lib.maintenance.authorization._desktop_dialog', return_value=None):\n"
+                         "    raise SystemExit(runtime_store.main())\n")
+            command = [sys.executable, "-IB", "-c", bootstrap, str(self.fixed[host]), str(script), *args]
+        result = subprocess.run(command,
                                 env=self.env, cwd=self.root,
                                 capture_output=True, text=True, timeout=60)
         self.case.assertEqual(result.returncode, 0, result.stderr)
@@ -199,10 +211,11 @@ class RuntimeStoreTest(unittest.TestCase):
 
     def test_source_cleanup_scope_and_interrupted_pointer(self):
         from contextlib import ExitStack
+        from lib.runtime import private_files
         self.store.mkdir(parents=True)
         active, old, other = ("a" * 64, "b" * 64, "c" * 64)
         state = dict(host="codex", active=active, previous=old, retained=[active, old, other], entries={})
-        with patch.object(os, "replace", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+        with patch.object(private_files, "rename_no_replace", side_effect=OSError("interrupted")), self.assertRaises(OSError):
             runtime_store._write_pointer(self.store, state)
         self.assertIsNone(runtime_store._state(self.store, "codex"))
         runtime_store._write_pointer(self.store, state)
@@ -270,7 +283,9 @@ class RuntimeStoreTest(unittest.TestCase):
 
         def interrupt(name, **options):
             unlink(name, **options)
-            raise OSError("interrupted")
+            # 只在旧运行时文件隔离后的实际删除边界中断，指针原件的交换不是清理对象。
+            if str(name).startswith(".xy-cleanup-"):
+                raise OSError("interrupted")
 
         with patch.object(os, "unlink", side_effect=interrupt), self.assertRaises(OSError):
             runtime_store._collect(self.store, state, {}, {active: "active"}, {old: candidate})
@@ -290,10 +305,10 @@ class RuntimeStoreTest(unittest.TestCase):
         extra.unlink()
         publish = runtime_store._write_pointer
 
-        def fail_final_publish(store, pointer):
+        def fail_final_publish(store, pointer, **kwargs):
             if not runtime_store._pending_cleanup(pointer):
                 raise OSError("final publication interrupted")
-            return publish(store, pointer)
+            return publish(store, pointer, **kwargs)
 
         with ExitStack() as stack, patch.object(runtime_store, "_write_pointer", fail_final_publish):
             keep, remove = runtime_store._cleanup_plan(self.store, state, identity, (), stack, old)
@@ -526,7 +541,7 @@ class RuntimeStoreTest(unittest.TestCase):
                              script=entry / "plugins/runtime_store.py", env=route.env, ok=False)
                 self.assertEqual(before, pointer.read_bytes())
                 result = route.cli(host, "runtime_store.py", "verify-upgrade", *options,
-                                   "--expect-revision", preview["revision"])
+                                   "--expect-revision", preview["revision"], native_confirmation=True)
                 self.assertEqual("verified", result["status"])
                 self.assertFalse(first.exists())
                 state = json.loads(pointer.read_bytes())

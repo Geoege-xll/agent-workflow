@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -44,6 +45,18 @@ def paths_overlap(left: str, right: str) -> bool:
     right_parts = PurePosixPath(right).parts
     shorter = min(len(left_parts), len(right_parts))
     return left_parts[:shorter] == right_parts[:shorter]
+
+
+def conservative_path_key(path: str | Path) -> str:
+    """生成保护检查用的大小写及 Unicode 等价键，不用它授权或替代冻结文件名。"""
+
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
+
+
+def conservative_paths_overlap(left: str | Path, right: str | Path) -> bool:
+    """保守识别不同路径拼写可能指向同一节点或其祖先/后代的风险。"""
+
+    return paths_overlap(conservative_path_key(left), conservative_path_key(right))
 
 
 def is_within(path: str, boundary: str) -> bool:

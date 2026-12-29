@@ -307,11 +307,13 @@ class CandidateRegistrationTest(unittest.TestCase):
                     if extra_hook == "claude-duplicate-group":
                         groups = hooks["hooks"]["PostToolUse"]
                         groups.append(groups[-1])
-                    if extra_hook == "claude-mixed-events":
-                        del hooks["hooks"]["PreToolUse"]
+                    if extra_hook == "claude-pre-tool":
+                        hooks["hooks"]["PreToolUse"] = [{
+                            "matcher": "^(Agent|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$",
+                            "hooks": hooks["hooks"]["UserPromptSubmit"][0]["hooks"],
+                        }]
                     if extra_hook == "claude-prior-stop":
-                        hooks["hooks"].pop("UserPromptSubmit", None)
-                        hooks["hooks"]["PreToolUse"][0].pop("matcher", None)
+                        hooks["hooks"]["PreToolUse"] = hooks["hooks"].pop("UserPromptSubmit")
                         observer = {"type": "command", "command": hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] + " observe-claude"}
                         hooks["hooks"]["PostToolUse"].append({"matcher": "^(Agent|Task)$", "hooks": [observer]})
                         hooks["hooks"]["SubagentStop"] = hooks["hooks"]["Stop"] = [{"hooks": [observer]}]
@@ -420,6 +422,9 @@ class CandidateRegistrationTest(unittest.TestCase):
         declaration = Path(agy["plugin_root"]) / "hooks.json"
         self.assertEqual(hashlib.sha256(declaration.read_bytes()).hexdigest(), agy["native_review"]["declaration_sha256"])
         claude = requests["claude"]
+        declaration = Path(claude["plugin_root"]) / "hooks/hooks.json"
+        self.assertEqual({"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"},
+                         set(json.loads(declaration.read_bytes())["hooks"]))
         self.assertEqual("user", claude["registration_target"]["scope"])
         self.assertEqual({"purpose": "optional_maintenance_evidence", "required_for_runtime": False},
                          claude["native_review"]["candidate_receipt"])
@@ -547,12 +552,20 @@ class CandidateRegistrationTest(unittest.TestCase):
         self.freeze(extra_hook="claude")
         self.rejected("Hook 声明不匹配")
 
+    def test_claude_pre_tool_is_preview_only_for_frozen_previous_version(self):
+        from native_config.candidates.sources import load
+
+        self.freeze(extra_hook="claude-pre-tool", version="0.4.51")
+        hosts, _ = load(self.candidate, self.pin)
+        self.assertIn("PreToolUse", json.loads(hosts["claude"]["hooks/hooks.json"][0])["hooks"])
+        self.rejected("Hook 声明不匹配")
+
     def test_claude_preview_accepts_current_hooks(self):
         from native_config.candidates.sources import load
-        self.freeze()
+        self.freeze(version="0.4.52")
         hosts, _ = load(self.candidate, self.pin)
         declaration = json.loads(hosts["claude"]["hooks/hooks.json"][0])
-        self.assertEqual({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}, set(declaration["hooks"]))
+        self.assertEqual({"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"}, set(declaration["hooks"]))
         result = self.invoke()
         self.assertEqual(0, result.returncode, result.stderr)
 
@@ -560,11 +573,11 @@ class CandidateRegistrationTest(unittest.TestCase):
         from native_config.candidates.sources import load
         from native_config.contracts import ConfigError
 
-        for change in ("claude", "claude-observer-command", "claude-duplicate-group", "claude-mixed-events",
+        for change in ("claude", "claude-observer-command", "claude-duplicate-group", "claude-pre-tool",
                        "claude-float-timeout"):
             with self.subTest(change=change):
                 self.candidate = self.root / ("invalid-" + change)
-                self.freeze(extra_hook=change)
+                self.freeze(extra_hook=change, version="0.4.52")
                 self.rejected("Hook 声明不匹配")
                 with self.assertRaisesRegex(ConfigError, "Hook 事件或动作不匹配"):
                     load(self.candidate, self.pin)

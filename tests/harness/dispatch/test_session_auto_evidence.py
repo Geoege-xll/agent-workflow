@@ -1,4 +1,4 @@
-"""Automatic capture uses only unique successful ordered final-turn commands."""
+"""Automatic capture uses only the latest successful evidence per approved command."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,13 +69,14 @@ class AutoEvidenceTest(unittest.TestCase):
         self.assertEqual(frozenset({"c", "d"}), ids)
         self.assertEqual(["check", "other"], [r["command"] for r in runs])
 
-    def test_reject_duplicate_missing_failed_and_out_of_order(self):
-        for events in ([], pair() + pair(cid='other'), pair(code=1), pair() + [pair()[1]],
+    def test_reject_missing_failed_and_duplicate_ids_but_accept_local_retry_and_reordering(self):
+        for events in ([], pair() + pair(), pair(code=1), pair() + [pair()[1]],
                        [pair()[1], pair()[0]]):
             with self.subTest(events=events), self.assertRaises(TaskGraphError):
                 self.prepare(events)
-        with self.assertRaises(TaskGraphError):
-            self.prepare(pair('second', 'b') + pair('first', 'a'), ['first', 'second'])
+        self.assertEqual({'other'}, self.prepare(pair() + pair(cid='other'))[2])
+        runs, _, _ = self.prepare(pair('second', 'b') + pair('first', 'a'), ['first', 'second'])
+        self.assertEqual(['first', 'second'], [r['command'] for r in runs])
         self.assertEqual(list(self.storage.rglob('*.jsonl')), [])
 
     def test_refuse_path_escape_conflict_and_symlink(self):
@@ -139,14 +140,14 @@ class AutoEvidenceTest(unittest.TestCase):
                 *pair(), dict(type='event_msg', payload=dict(type='task_complete', turn_id='work',
                                                            last_agent_message=turns[-1]))]
         # The actual host returns a complete final turn. Publication can verify bytes without a second replay.
-        with patch.object(session_native, '_codex', return_value=(turns, iter(work), work)), \
-             patch.object(session_native, '_runtime', side_effect=TaskGraphError('runtime rejected') if runtime_error else None,
-                          return_value=dict(skills_read=[], skill_commands_verified=[])):
+        with patch.object(session_native.native_generation, 'read', return_value=(turns, work, work),
+                          side_effect=TaskGraphError('runtime rejected') if runtime_error else None):
             return session_native.observe(self.root, 'codex:owner', binding, 'DELIVERED', data,
                                           approved_commands=['check'])
 
     def test_explicit_opt_in_and_empty_runs_do_not_authorize(self):
-        for data in ({}, dict(auto_evidence=1), dict(auto_evidence=True, runs=[])):
+        self.assertEqual('pm', self.observe({})['source'])
+        for data in (dict(auto_evidence=1), dict(auto_evidence=True, runs=[])):
             with self.subTest(data=data), self.assertRaises((TaskGraphError, KeyError)):
                 self.observe(data)
         self.assertEqual(list(self.storage.rglob('*.jsonl')), [])

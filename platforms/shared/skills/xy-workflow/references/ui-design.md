@@ -70,8 +70,8 @@ the shared canvas and review in the original project using the
   not invent or default this record. When `selected_policy: waived_by_user`, the task has
   no prototype-design dependency, no prototype write, no `prototype_contract`, and no visual gate. It keeps
   `requirements_approved` and any required solution decision, production ownership, build verification, standards conformance, and
-  full ui and accessibility QA. QA PASS still permits document projection and PM commit assessment;
-  absence of a newly updated prototype is not itself a finding.
+  full UI and accessibility QA. After QA PASS the PM decides acceptance and handles document projection and commit assessment.
+  Absence of a newly updated prototype is not itself a finding.
 - A waived task may depend on authorized `standards_only` maintenance, but not on prototype-mode
   work through any dependency chain. Required-prototype work cannot substitute a standards task
   for the matching prototype task. Standard adoption refreshes only affected task authority.
@@ -166,12 +166,6 @@ Check that the prototype Writer for the same request has delivered, that `protot
   }]
 }
 ```
-
-Record visual acceptance in the C+ session through `write session-confirm` (first `phase: "prepare"`
-for the managed delivery canvas and review binding, then visual confirmation referencing the user's
-native reply). The Harness checks the request, task, requirements fingerprint, page ID, physical path
-and static local dependencies, rejecting stale bindings or changed artifacts before releasing dependent
-production Writers.
 
 For first registration, use the page fingerprint currently in the graph as `previous_fingerprint`. For rework, the PM first coordinates with active Writers and uses an ordinary status update to return affected tasks to pending. After changing and re-verifying the actual page or dependencies, check the user's authorization for this version against what changed. Submit the same operation with the original binding and new fingerprint. If a registered page's bytes change after approval, redelivering the prototype alone does not release associated Writers for readiness, formal export or new delivery registration. The page fingerprint and approved scope must match again. Resubmitting an unchanged accepted approval with the current graph and page fingerprints is idempotent.
 

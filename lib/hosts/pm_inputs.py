@@ -1,4 +1,4 @@
-"""Current native PM identity and input sequence, independent of historical claims."""
+"""Native PM identity, ordinary user text and verified maintenance selections."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -456,22 +456,15 @@ class _InputSegment:
     previous: str | None
     latest: str | Answer | None
     timestamp: str | None
-    synchronous: bool
-    prior_text: str | None
     inputs: list
-    displayed_questions: tuple
 
 
 def _input_segment(root, host, owner, path, stamp, identities):
     # 每段独立解析，回合、镜像和消息内容绝不从另一段补足。
     latest = turn = previous = timestamp = mirror = None
-    prior_text = last_text = None
     chain = current = seed = _digest([owner, str(path), stamp[0]])
     first = last = None
     ordered = True
-    inputs = []
-    pending_displays = set()
-    preceding_displays = ()
     questions = CodexQuestions(owner, identities)
     claude_questions = ClaudeQuestions(owner, identities)
 
@@ -492,18 +485,15 @@ def _input_segment(root, host, owner, path, stamp, identities):
             ordered = False
 
     def user_event(number, row):
-        nonlocal current, previous, timestamp, chain, preceding_displays
-        preceding_displays = tuple(sorted(pending_displays))
-        pending_displays.clear()
+        nonlocal current, previous, timestamp, chain
         skills.clear()
         timestamp = row.get("timestamp")
         # 只记用户事件序列。工具输出、助手答复或重复读取不产生新的批准。
         previous, current = current, _digest([chain, number, row])
         chain = current
-        inputs.append([current, None])
 
     def codex_input(number, row, kind):
-        nonlocal mirror, prior_text, last_text
+        nonlocal mirror
         questions.pending = None
         # 同一回合可同时记录 UserMessage 和兼容事件 user_message。仅相邻、已独立
         # 验证、原文完全一致的异构对复用首条事件身份，迟到的副本不能再消费一次。
@@ -511,8 +501,6 @@ def _input_segment(root, host, owner, path, stamp, identities):
             mirror = None
             return
         user_event(number, row)
-        prior_text, last_text = last_text, latest if isinstance(latest, str) else None
-        inputs[-1][1] = latest
         mirror = (kind, latest) if turn and isinstance(latest, str) else None
 
     skills = _SkillResponse()
@@ -521,7 +509,7 @@ def _input_segment(root, host, owner, path, stamp, identities):
     human_ids = set()
 
     def observe(number, row):
-        nonlocal latest, turn, mirror, skill_result, chain, compact, prior_text, last_text
+        nonlocal latest, turn, mirror, skill_result, chain, compact
         nonlocal slash_skill, local_caveat, local_cmd, active_prompt
         if compact:
             if compact.summary(row, owner, root):
@@ -546,22 +534,11 @@ def _input_segment(root, host, owner, path, stamp, identities):
             if row.get("type") != "event_msg" or not isinstance(item, dict):
                 if row.get("type") == "response_item" and isinstance(item, dict) and item.get("role") != "user":
                     mirror = None
-                    if (turn and item.get("type") == "message" and item.get("role") == "assistant"
-                            and item.get("turn_id", turn) == turn and item.get("thread_id", owner) == owner
-                            and not any(obj.get(k) for obj in (row, item) for k in (
-                                "source", "sender", "agent_id", "origin", "is_meta"))
-                            and item.get("phase", "final_answer") == "final_answer"):
-                        content = item.get("content")
-                        if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
-                                and content[0].get("type") == "output_text" and isinstance(content[0].get("text"), str)):
-                            pending_displays.add(_digest(content[0]["text"]))
                     answer = questions.observe(row, item, turn)
                     if answer is not None:
                         boundary(row)
-                        last_text = None
                         latest = answer
                         user_event(number, dict(row, native_question_digest=answer.question))
-                        inputs[-1][1] = answer
                 return
             kind = item.get("type")
             if kind not in ("user_message", "item_started", "item_completed"):
@@ -601,11 +578,6 @@ def _input_segment(root, host, owner, path, stamp, identities):
             if _claude_main(row, owner, root):
                 claude_questions.observe_assistant(row, True)
                 skills.assistant(row, owner)
-                blocks = row["message"].get("content")
-                if (not any(row.get(k) for k in ("source", "sender", "agentId", "agent_id", "isSynthetic", "isMeta"))
-                        and isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict)
-                        and blocks[0].get("type") == "text" and isinstance(blocks[0].get("text"), str)):
-                    pending_displays.add(_digest(blocks[0]["text"]))
             else:
                 skills.clear()
         elif row.get("type") == "user":
@@ -616,7 +588,6 @@ def _input_segment(root, host, owner, path, stamp, identities):
             skill_result = slash_skill = local_caveat = local_cmd = None
             if row.get("isCompactSummary") or row.get("isVisibleInTranscriptOnly") or "summarizedTurnPromptUuids" in row:
                 claude_questions.clear()
-                last_text = None
                 user_event(number, row)
                 latest = compact = active_prompt = None
                 return
@@ -653,11 +624,9 @@ def _input_segment(root, host, owner, path, stamp, identities):
                     return
             answer = claude_questions.observe_user(row, valid_main)
             if answer is not None:
-                last_text = None
                 latest = answer
                 compact = active_prompt = None
                 user_event(number, dict(row, native_question_digest=answer.question))
-                inputs[-1][1] = answer
                 return
             if isinstance(content, list) and content and all(
                     isinstance(item, dict) and item.get("type") == "tool_result" for item in content):
@@ -672,12 +641,9 @@ def _input_segment(root, host, owner, path, stamp, identities):
                         active_prompt = row["promptId"]
                     return
                 user_event(number, row)
-                prior_text, last_text = last_text, skill_args
                 latest, compact, active_prompt = skill_args, None, row["promptId"]
-                inputs[-1][1] = latest
                 return
             user_event(number, row)
-            prior_text, last_text = last_text, None
             latest = compact = active_prompt = None
             if (_claude_main(row, owner, root)
                     and not row.get("isMeta") and not row.get("turnCompanion")
@@ -699,8 +665,6 @@ def _input_segment(root, host, owner, path, stamp, identities):
                             compact = None
                         else:
                             human_ids.add(compact.human)
-                last_text = latest
-                inputs[-1][1] = latest
 
     host_events._native_events(path, observe, source="child" if host == "codex" else "parent")
     if compact and compact.anchor:
@@ -713,9 +677,9 @@ def _input_segment(root, host, owner, path, stamp, identities):
             raise TaskGraphError("await a stable PM user event")
     if previous is None and first is None and ordered:
         return None
-    synchronous = claude_questions.synchronous if host == "claude" else questions.synchronous
     return _InputSegment(first if ordered else None, last, current,
-                         previous if previous != seed else None, latest, timestamp, synchronous, prior_text, inputs, preceding_displays)
+                         previous if previous != seed else None, latest, timestamp,
+                         [[current, latest]] if latest is not None else [])
 
 
 _input_materials = ContextVar("native_input_verification", default=None)
@@ -758,25 +722,13 @@ def latest_input(root, host, owner):
             raise TaskGraphError("ambiguous native PM event order")
     current = None
     previous = None
-    history = []
-    input_history = []
     for segment in segments:
-        # 保持单段回执兼容。新段第一条输入直接承接上段尾，随后只拼接各段
-        # 的事件链摘要，任何历史输入或原件节点变化都会使旧锚点失效。
-        for key, value in segment.inputs:
-            fingerprint = key if current is None else _digest([current, key])
-            history.append(fingerprint)
-            input_history.append((fingerprint, value))
         previous = segment.previous
         if current is not None:
             previous = _digest([current, previous]) if previous else current
         current = segment.current if current is None else _digest([current, segment.current])
-    prior_anchors = tuple(history[:-1])
     latest = segments[-1].latest if segments else None
-    result = latest, dict(current=current, previous=previous, timestamp=segments[-1].timestamp if segments else None,
-                          prior_anchors=prior_anchors, input_history=input_history)
-    if segments and segments[-1].displayed_questions:
-        result[1]["displayed_questions"] = segments[-1].displayed_questions
+    result = latest, dict(current=current, previous=previous, timestamp=segments[-1].timestamp if segments else None)
     if materials is not None:
         materials[cache_key] = paths, stamps, deepcopy(result)
     return result

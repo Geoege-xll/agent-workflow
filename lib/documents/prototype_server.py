@@ -36,6 +36,16 @@ class PrototypeServer(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, source: LiveSource, tools, navigation, *, delivery_catalog=None, instance=None, idle_seconds=1800, lifetime_seconds=86400):
+        self._configure_review(source, tools, navigation, delivery_catalog=delivery_catalog, instance=instance,
+                               idle_seconds=idle_seconds, lifetime_seconds=lifetime_seconds)
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.timeout = .25
+        self.host = "127.0.0.1:" + str(self.server_port)
+        self.origin = "http://" + self.host
+
+    def _configure_review(self, source, tools, navigation, *, delivery_catalog=None, instance=None,
+                          idle_seconds=1800, lifetime_seconds=86400):
+        """Establish the review state independently of the transport's socket."""
         self.source, self.tools = source, dict(tools)
         # 生命周期内固定当次安全捕获的有界闭包，只驻留内存，不在磁盘派生HTML。
         # 外壳通过context检查明确显示来源变化；保存/交还仍重读真实文件，不能将
@@ -51,10 +61,6 @@ class PrototypeServer(ThreadingHTTPServer):
         self.idle_seconds, self.lifetime_seconds = idle_seconds, lifetime_seconds
         self.stopping = threading.Event()
         self.slots = threading.BoundedSemaphore(32)
-        super().__init__(("127.0.0.1", 0), Handler)
-        self.timeout = .25
-        self.host = "127.0.0.1:" + str(self.server_port)
-        self.origin = "http://" + self.host
 
     def server_bind(self):
         """数字环回服务直接完成真实TCP绑定，不依赖未使用的反向DNS主机名。"""
@@ -256,7 +262,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, template.encode("utf-8"), "text/html; charset=utf-8", shell=True)
         if path.startswith("/assets/") and not parsed.query:
             asset = path.removeprefix("/assets/")
-            if asset in review.LIVE_TOOL_ASSETS and asset not in {"delivery.html", "review.html"}:
+            if (asset in review.LIVE_TOOL_ASSETS and asset not in {"delivery.html", "review.html"}
+                    and "tool/" + asset in self.server.tools):
                 return self.answer(200, self.server.tools["tool/" + asset], mimetypes.guess_type(asset)[0] or "application/octet-stream")
         prefix = "/requirement/" + self.server.content_cap + "/"
         if path.startswith(prefix) and self.command == "GET" and not parsed.query:

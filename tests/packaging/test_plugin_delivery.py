@@ -57,8 +57,8 @@ class ArchiveModesTest(unittest.TestCase):
         self.assertNotIn(old, builder.LIB_FILES)
         self.assertFalse((PACK / "lib" / old).exists())
         self.assertEqual((PACK / "lib" / relative).read_bytes(), builder.read_source(PACK, "lib/" + relative))
-        self.assertIs(native_tools.settle_stream, native_processes.settle_stream)
-        self.assertIs(session_native.settle_native_events, dispatch_contract.settle_native_events)
+        self.assertIs(native_tools.native_event_settlement, dispatch_contract.native_event_settlement)
+        self.assertIs(session_native.native_event_settlement, dispatch_contract.native_event_settlement)
 
     def test_malformed_doc_declaration_does_not_partially_sync_other_docs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -463,7 +463,6 @@ class PluginDeliveryTest(unittest.TestCase):
             "claude": {
                 "SessionStart": [command_group(claude_entry, matcher="^(startup|resume|clear|compact|fork)$")],
                 "UserPromptSubmit": [command_group(claude_entry)],
-                "PreToolUse": [command_group(claude_entry, matcher="^(Agent|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$")],
                 "PostToolUse": [command_group(claude_entry, matcher="^ExitPlanMode$")],
                 "Stop": [command_group(claude_entry + " quiet-stop", timeout=2)],
             },
@@ -471,6 +470,7 @@ class PluginDeliveryTest(unittest.TestCase):
         for host, expected in hooks.items():
             with self.subTest(host=host):
                 root = self.installed[host]
+                self.assertFalse((root / "lib/harness/dispatch/session_claude_guard.py").exists())
                 self.assertFalse((root / "hooks.json").exists())
                 hook_dir = root / "hooks"
                 entries = {p.name for p in hook_dir.iterdir()}
@@ -524,6 +524,32 @@ class PluginDeliveryTest(unittest.TestCase):
                                                   "continuationActive": False}))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual({"decision": "allow"}, json.loads(result.stdout))
+
+    def test_claude_post_tool_exposes_only_successful_plan_receipts(self):
+        root = self.installed["claude"]
+        hooks = json.loads((root / "hooks/hooks.json").read_bytes())["hooks"]
+        handler, = hooks["PostToolUse"][0]["hooks"]
+        env = isolated_environment(self.root / "claude-plan-home")
+        env.update(CLAUDE_PLUGIN_ROOT=str(root), CLAUDE_PROJECT_DIR=str(self.root))
+        plan = "导出已选订单\n"
+        event = dict(hook_event_name="PostToolUse", tool_name="ExitPlanMode", tool_use_id="toolu_plan",
+                     session_id="01a22506-2713-7550-bc68-97093b6550ec", cwd=str(self.root),
+                     tool_response=dict(isAgent=False, plan=plan))
+
+        def run(**changes):
+            result = subprocess.run(["bash", "-c", handler["command"]], cwd=self.root, env=env,
+                                    input=json.dumps(dict(event, **changes)), capture_output=True, text=True, timeout=15)
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout
+
+        self.assertEqual("", run(is_error=True))
+        self.assertEqual("", run(agent_id="worker"))
+        self.assertEqual("", run(tool_use_id="invalid reference"))
+        output = json.loads(run())["hookSpecificOutput"]
+        self.assertEqual("PostToolUse", output["hookEventName"])
+        self.assertNotIn("permissionDecision", output)
+        for fact in (event["tool_use_id"], "claude:" + event["session_id"], hashlib.sha256(plan.encode()).hexdigest()):
+            self.assertIn(fact, output["additionalContext"])
 
     def test_codex_hooks_package_entry_and_result_closeout_under_native_trust(self):
         root = self.installed["codex"]
@@ -596,18 +622,14 @@ class PluginDeliveryTest(unittest.TestCase):
                 print(f"Codex SessionStart {source}: {size}/{limit} bytes", flush=True)
                 self.assertLessEqual(size, limit)
                 self.assertIn("JSON on stdin only", current)
-                self.assertIn('{"ids":["A","B"]}', current)
+                self.assertIn("session-authorize", current)
+                self.assertIn("PM decides", current)
                 self.assertIn("independent QA", current)
                 self.assertIn("session-pm-check report TASK", current)
-                self.assertIn("source, --compact session-view, known reports", current)
-                self.assertIn("one functions.exec with serial tools.exec_command", current)
-                self.assertIn('session-propose send {"task":SPEC}', current)
-                self.assertIn("yield_time_ms:30000", current)
-                self.assertIn("functions.wait. For an exec_command session_id", current)
-                self.assertIn("write_stdin with empty chars", current)
-                self.assertIn("Split on dependencies or size risk", current)
-                self.assertIn("Stop on denial, error, pending or truncated output", current)
-                self.assertIn("Never batch writes or evidence", current)
+                self.assertIn("session-propose", current)
+                self.assertIn("session-deliver", current)
+                self.assertIn("session-review", current)
+                self.assertIn("session-close", current)
                 native = f"{identity}Native SessionStart source: {source}. Physical working directory: {cwd}.\n\n"
                 self.assertEqual(1, current.count(native))
                 if native_only is None:

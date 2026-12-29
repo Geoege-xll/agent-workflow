@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from lib.runtime import record_io as records
-from lib.runtime.contracts import TaskGraphError, require
+from lib.runtime.contracts import Fault, TaskGraphError, require
 from lib.runtime.private_files import MAX_INDEX_BYTES, node_identity, store_bytes
 from lib.runtime.safe_text import open_file
 
@@ -21,15 +21,15 @@ def body(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
-def read_bytes(path, limit):
-    with open_file(path) as stream:
+def read_bytes(path, limit, *, parent_fd=None):
+    with open_file(path, parent_fd=parent_fd) as stream:
         if stream is None:
             return None
         info = os.fstat(stream.fileno())
         require(info.st_uid == os.getuid() and not info.st_mode & 0o077,
                 f"private storage file must be private: {path}")
         require(info.st_nlink == 1 and info.st_size <= limit,
-                f"workflow plan exceeds its safe size limit of {limit} bytes")
+                f"workflow plan exceeds its safe size limit of {limit} bytes", code=Fault.SIZE)
         raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
         require(len(raw) <= limit and len(raw) == info.st_size and
@@ -78,7 +78,7 @@ class PlanObjects:
         before = self._stamp(path)
         raw = read_bytes(path, MAX_INDEX_BYTES)
         require(raw is not None and self._digest(raw) == key and self._stamp(path) == before,
-                "missing or corrupt plan object")
+                "missing or corrupt plan object", code=Fault.CORRUPT)
         self.verified[key] = before, raw
         return raw
 
@@ -87,13 +87,13 @@ class PlanObjects:
         try:
             info = path.lstat()
         except FileNotFoundError as exc:
-            raise TaskGraphError("missing plan object") from exc
+            raise TaskGraphError("missing plan object", code=Fault.MISSING) from exc
         return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
                 info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
     def _put(self, value):
         raw = body(value)
-        require(len(raw) <= MAX_INDEX_BYTES, "private plan object exceeds safe read limit")
+        require(len(raw) <= MAX_INDEX_BYTES, "private plan object exceeds safe read limit", code=Fault.SIZE)
         key = self._digest(raw)
         if key in self.verified:
             require(self.verified[key][1] == raw, "existing immutable plan object differs")

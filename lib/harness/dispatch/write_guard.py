@@ -14,6 +14,7 @@ import time
 from lib.harness.dispatch import private_storage
 from lib.harness.task_graph.model import TaskGraphError, exclusive_locks
 from lib.runtime.platform_fs import directory_lock
+from lib.runtime.contracts import Fault
 
 
 def storage_root():
@@ -21,9 +22,9 @@ def storage_root():
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".xy-workflow-guards"
 
 
-def _require(condition, message):
+def _require(condition, message, *, code=Fault.CONTRACT):
     if not condition:
-        raise TaskGraphError(message)
+        raise TaskGraphError(message, code=code)
 
 
 def _digest(value):
@@ -39,7 +40,7 @@ def prepare_directory():
 
 
 @contextmanager
-def _transaction(root, *, read=False):
+def _transaction(root, *, read=False, skip_unchanged=False):
     try:
         root = Path(root).resolve(strict=True)
         base = storage_root()
@@ -56,7 +57,7 @@ def _transaction(root, *, read=False):
                 return
             raise
         _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
-                 "unsafe shared guard location")
+                 "unsafe shared guard location", code=Fault.PERMISSION)
         with directory_lock(base, shared=read, deadline=time.monotonic()+10) as fd:
             _require(os.path.samestat(os.fstat(fd), info), "guard directory replaced")
             file = base / "active.json"
@@ -64,14 +65,15 @@ def _transaction(root, *, read=False):
             if os.path.lexists(file):
                 s = file.lstat()
                 _require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.getuid()
-                         and not s.st_mode & 0o077, "unsafe guard data")
+                         and not s.st_mode & 0o077, "unsafe guard data", code=Fault.PERMISSION)
                 data = json.loads(file.read_bytes())
                 rows = data["guards"]
-                _require(isinstance(rows, list) and data["checksum"] == _digest(rows), "damaged write guards")
+                _require(isinstance(rows, list) and data["checksum"] == _digest(rows), "damaged write guards", code=Fault.CORRUPT)
             elif os.path.lexists(base / "initialized"):
-                raise TaskGraphError("missing write guards")
+                raise TaskGraphError("missing write guards", code=Fault.MISSING)
+            before = _digest(rows) if skip_unchanged else None
             yield root, rows
-            if not read:
+            if not read and (not skip_unchanged or before != _digest(rows)):
                 with tempfile.TemporaryDirectory(dir=base) as tmp:
                     out = Path(tmp) / "guards"
                     with os.fdopen(os.open(out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
@@ -141,7 +143,7 @@ def acquire(root, owner, locks, *, token=None):
     _require(isinstance(owner, str) and owner.strip() and requested
              and all(isinstance(s, str) and s.strip() for s in requested), "invalid resource request")
     with _transaction(root) as (root, rows):
-        _require(not _conflicts(root, rows, requested), "write guard conflict")
+        _require(not _conflicts(root, rows, requested), "write guard conflict", code=Fault.BUSY)
         if token is None:
             token = secrets.token_hex(32)
         _require(isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token)
@@ -159,7 +161,7 @@ def _find(root, rows, owner, token, locks=None):
                 _require(exclusive_locks(row["locks"]) == exclusive_locks(locks),
                          "resource locks changed; stop and relaunch the instance")
             return row
-    raise TaskGraphError("unknown or stale write guard generation")
+    raise TaskGraphError("unknown or stale write guard generation", code=Fault.CHANGED)
 
 
 def held(root, owner, token, *, locks=None):
@@ -168,9 +170,18 @@ def held(root, owner, token, *, locks=None):
         return True
 
 
-def release(root, owner, token, *, stopped, locks=None, recheck=None):
-    _require(stopped is True, "verified stop or isolation required")
-    with _transaction(root) as (root, rows):
+def release(root, owner, token, *, stopped, locks=None, recheck=None, settled_ok=False):
+    _require(stopped is True, "verified stop or isolation required", code=Fault.PENDING)
+    with _transaction(root, skip_unchanged=settled_ok) as (root, rows):
+        if settled_ok:
+            # 只用于已提交的保护结算恢复。另一代可能已取得同一资源；
+            # 原代不存在时事务已结算，绝不能使用新代的凭据释放资源。
+            generation = _digest(token)
+            matches = [row for row in rows if row["generation"] == generation]
+            _require(len(matches) <= 1, "duplicate recovery guard generation", code=Fault.CORRUPT)
+            if not matches:
+                return
+            _require(matches[0]["owner"] == owner, "recovery guard owner changed", code=Fault.CHANGED)
         row = _find(root, rows, owner, token, locks)
         if recheck:
             recheck(row)

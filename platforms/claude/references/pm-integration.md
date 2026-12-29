@@ -5,31 +5,28 @@ and [native handoff](../../shared/skills/xy-workflow/references/dispatch.md#sess
 Use the verified SessionStart Harness from the original project and query `read session-view` for recovery,
 conflicts or missing context. For scheduling updates and known closed-task checks use `--compact session-view`
 after the identity options. Follow `integration.lead` in that same result for joint membership.
-Check current native user intent before commissioning or appending scope. Discussion never
-starts a Writer. Reuse an unambiguous matching commission as project inception confirmation (`立项确认`). Preserve user choices,
-approved pages, source checks, actual host capacity and independent read-only review.
+After switching marketplace or version resume the original PM with the fresh trusted SessionStart.
+The PM verifies explicit user decisions from natural language or verifiable upstream
+authorization, records source and scope, and clarifies only unresolved choices. Preserve
+approval limits, protected paths, approved pages, actual capacity and independent QA.
 
-Preserve the SessionStart PM ID. For new instances set the Agent description to the marker. Match the native Agent call carrying the marker to the
-successful returned `agentId` and bind that ID as `agent`. Continue that same child only after
-binding. Keep the original foreground Bash call and successful result for each check.
+Use `session-start` for the task handoff. Associate the actual `agentId` returned by
+Claude with the assignment using `session-bind` and `agent`. Preserve the SessionStart PM ID.
 
 ### Dedicated PM tools
 
-The native Claude host decides ordinary tool permissions for every parent and child.
-The Harness observes managed shared launches and checks the identity and active business
-binding of a claimed worker. Ordinary Shell, SSH, Git, tool discovery, Skill and MCP calls
-have no plugin permission allowlist. User chat authorization still determines whether a
-managed implementation may start. Route commissioned implementation, professional
+Claude Code controls all tool permissions, approvals and sandbox settings for the PM and
+children. The PM checks the assignment and actual owner. Explicit user authorization
+determines whether implementation may start. Route commissioned implementation, professional
 assessment and independent review to the corresponding role. A native tool result alone
 does not establish task approval, a Writer delivery, or independent acceptance.
 
 For a managed Harness action use the foreground launcher from SessionStart. Retain `/bin/bash -p`,
 the absolute launcher, `--session-data` and `--pm-id` in that order around the selected
 read/write mode. Use `--compact` only immediately before a supported action. For session
-writes append one literal single-quoted JSON argument after the action, for example
-`session-authorize '{"id":"TASK"}'`. Use JSON Unicode escapes for embedded apostrophes.
-Keep secrets out of command arguments. Never add substitutions, redirects, heredocs, pipelines
-or shell wrappers (`echo ... &&`, `;`) around the single `xy-harness` Bash invocation.
+writes append one literal single-quoted JSON argument after the action.
+Use JSON Unicode escapes for embedded apostrophes.
+Keep secrets out of command arguments.
 If Claude requires approval, report the exact action. Do not switch tools or disable the sandbox.
 For source inspection and approved package template preparation use this argument order
 with the actual absolute paths and the appropriate resource arguments. Use canonical
@@ -39,42 +36,35 @@ shell quoting as in the generated SessionStart command.
 /bin/bash -p PLUGIN/lib/python_runtime.sh -ISB -X utf8 PLUGIN/plugins/source_pack.py --session-data RECORD resource product/WORKFLOW.md
 ```
 
-After independent acceptance acquire the document scope and check each authorized path
-with `read session-pm-check document TASK PATH`. Use Write with an absolute path against
-its reviewed baseline. After a failed close, recheck the document before correcting it.
-The document preflight checks the original successful preflight and Write for a correction,
-the same live generation, the original bytes and a matching current file. Without those linked native receipts,
-or if someone else edited the file, preserve the work and reconcile it before proceeding.
-For original child evidence, use Write only on the assigned new path from the
-[session protocol](../../shared/skills/xy-workflow/references/runtime-records.md#current-session-protocol).
+The PM records real results under [session closeout](../../shared/skills/xy-workflow/references/closeout.md#session-closeout).
+Use `session-deliver` for Writer evidence and `session-review` for the independent
+`verdict`, `report` and command receipts. Use `auto_evidence` or manual `runs`.
+For consultation use `session-consult` with the specialist's `report`.
+After independent QA the PM checks each criterion, decides acceptance, handles required
+`session-documents` updates and decides when to use `session-close`. Closed tasks are
+read-only history. Start an explicit recheck separately.
+
+Check each authorized document with `read session-pm-check document TASK PATH`.
+Write only against its reviewed baseline. If interrupted, reconcile actual changes
+and preserve unrelated edits before correcting anything.
 For prototype file preparation use the verified `session-visual` action. The host controls
 ordinary configuration, installation, Git and project-file access. These tools confer no
 managed workflow authorization.
 
 If the host defers SendMessage, discover that tool with ToolSearch
 `{"query":"select:SendMessage"}` for an active assignment. Leave the result count to the host.
-Discovery does not bind a child. Send work only after matching the complete READY receipt and binding the returned agentId.
-Use the bound recipient and current marker. Prose that mentions a control word is ordinary text.
-The host adapter owns the native handback and process settlement evidence.
+Use the actual recipient for follow-ups. Claude manages the Agent lifecycle. On
+interruption check existing assignments before retry. Preserve command evidence and
+QA objections. Follow [interruption and release](../../shared/skills/xy-workflow/references/dispatch.md#interruption-and-release)
+when the PM has verified actual stop or non-dispatch and ruled out conflicts.
 
-### Workspace and activation
+### Workspace and handoff
 
-A compact shared binding uses the original PM's private activation file.
-Send its exact first_read, Skill paths, scope and marker to the bound Agent.
-For QA include the review context and original runs. Require an individual complete
-Read of each distinct indexed original after Skills and before independent commands.
-Do not grant a directory, copy private logs into the project or ask the PM to verify a file.
-
-The PM remains in the original project. Shared work, including prototype work, requires
-the dedicated PM and verified native launch and binding evidence. Use the [shared Writer protocol](../../shared/skills/xy-workflow/references/dispatch.md#shared-writer-changes).
-Use a fresh named instance for each shared assignment. Bind its returned identifier as `agent`, never `agent_id`. Keep `session-start` in the
-foreground and preserve its pending native Bash call, the matching PM preflight,
-the exact Agent call and native results. The business binding ties the physical root,
-start marker and assigned instance to the task. Use native tools under host permissions.
-New bindings verify the original native events for activation, work and approved
-verification. Historical bindings retain their matching PreToolUse receipt contract.
-Run actual builds and tests as required. A successful review also requires unchanged scope,
-complete original evidence and an independent read-only role.
+Keep the PM in the original project. Use a fresh named instance for each shared
+assignment, including prototypes. Follow [shared Writer changes](../../shared/skills/xy-workflow/references/dispatch.md#shared-writer-changes).
+Pass the current scope, approved inputs, role, Skills, commands and workspace. Give QA
+the reviewed candidate and original receipts. Keep private evidence out of project
+documents. Never grant access to the entire plugin data directory.
 
 For a shared prototype get `claude_prototype_prefix` from the verified Harness
 `read permissions` response. Use that exact argument list, including any verified /usr/bin/env CLAUDE_PLUGIN_DATA assignment, the physical
@@ -83,16 +73,13 @@ prototype directory, `--adapter`, the selected adapter, `--standalone`, `--json`
 then `--page` and each approved basename in task order, repeating the flag for
 each page. The only approved command is the canonical shell-quoted form of
 these arguments. No shell wrappers, extra flags, redirects or command sequences.
-Block if the verified prefix is unavailable. Keep each call in the foreground.
+Resolve an unavailable validator before relying on its results.
 
 For an isolated binding require the host to start the direct child with its native
 cwd set to the exact isolated `workspace` from `session-start`. Block dispatch if the host cannot
 confine the child there. Never fall back to the original checkout or substitute a tool cwd.
-Keep managed hooks active through follow-up. For a recoverable read failure,
-confirm unchanged identity, scope, permissions and source. Send only the missing work
-to that pending Agent. Never resend activation. Recheck evidence before acceptance. Permit only
-approved output files and commands. Keep QA read-only. A directory grant alone does
-not restrict edits. Never grant the plugin data tree or the parent of the copy.
+Recover missing context within the approved scope.
+A directory grant alone cannot restrict edits. Keep QA read-only.
 
 For one available slot, a compact Claude launch uses `--compact session-start`
 with `{"id":"export","native_fields":["subagent_type"],"mode":"auto"}`.
@@ -101,18 +88,9 @@ Require `subagent_type` in both modes. Claude auto mode selects the qualified ro
 Use injected `general-purpose` only under explicit host-enforced isolation.
 Confirm `isolated_workspace: true` only for host-enforced confinement. Report observed
 `native_fields`. Bind with `--compact session-bind` and JSON `{"id":"TASK","agent":"ACTUAL_ID"}`.
-For a managed file binding, pass the exact `instructions.activation_file` path to that Agent.
-Its first tool must be Read with exactly the returned `instructions.first_read` object.
-Authorize that file alone. Append the approved scope and marker. Never transcribe the file.
-For an inline binding prefix the first work message with the exact `activation` returned by Harness. Require new Skill reads and runtime
-evidence for explicit settings even on Writer reuse.
-
-Pass the returned `profile.native_arguments` for creation. Only when `reuse=true` send
-the new readiness prompt to the same eligible Writer using `SendMessage`. Keep the verified
-role and Skills. Never reuse a Reviewer. Coordinate unrelated work while waiting. Require the exact
-`READY MARKER` before `session-bind`. Follow [session closeout](../../shared/skills/xy-workflow/references/closeout.md#session-closeout)
-for actual evidence, PM-only document synchronization and completion. Never treat Stop,
-a stale process ID or an old receipt as authority to release exclusive non-file resources.
+Use the returned `profile.native_arguments` for creation. Use `SendMessage` for a
+serially reused Writer only when eligible under the isolated workspace policy.
+Always start a new independent Reviewer.
 
 ### Scope and closeout
 

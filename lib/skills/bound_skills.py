@@ -148,72 +148,6 @@ def select(package, packaged, host, task, role, kind):
                 skill_commands=dict(commands), resources=resources, optional_unavailable=unavailable)
 
 
-class SkillReads:
-    """Read progress for one bound generation, never reused across agents or retries."""
-
-    def __init__(self, host, profile, files, observed):
-        self.host = host
-        self.observed = observed
-        self.paths = {path: (skill, body) for (path, body), skill in zip(files, profile["skills"], strict=True)}
-        self.missing = dict.fromkeys(profile["skills"])
-        require(len(self.paths) == len(self.missing) == len(files), "ambiguous bound Skill sources")
-        self.pending = {}
-        self.next_line = {}
-
-    @property
-    def ready(self):
-        return not self.missing
-
-    def request(self, call_id, call_type, material, first, limit, projected):
-        self.pending[call_id] = (*material, first, limit, call_type, projected)
-
-    def receive(self, call_id, item):
-        from lib.hosts.native_tools import _read_status
-        from lib.hosts.native_processes import codex_dispatch_aborted, codex_shell_output
-        skill, expected, source, first, limit, call_type, projected = self.pending.pop(call_id)
-        if self.host == "codex":
-            require(item["type"] == call_type + "_output", "mismatched Skill result type")
-            if codex_dispatch_aborted(item):
-                require(not any(other[0] == skill for other in self.pending.values()), "ambiguous cancelled Skill read")
-                self.next_line.pop(skill, None)
-                return
-        if projected:
-            require(codex_shell_output(item) == expected and skill not in self.next_line,
-                    "incomplete or mismatched projected Skill read")
-        else:
-            lines = expected.replace("\r\n", "\n").splitlines(keepends=True)
-            part = lines[first-1:first-1+limit] if limit else lines[first-1:]
-            status = (_read_status(self.host, item, "".join(part), first)
-                      if first == self.next_line.get(skill, 1) and part else "invalid")
-            if status != "verified":
-                if source is not None:
-                    return
-                require(status == "failed" and skill in self.missing
-                        and not any(other[0] == skill for other in self.pending.values()),
-                        "native Skill read failed")
-                self.next_line.pop(skill, None)
-                failures = self.observed.setdefault("skill_read_failures", {})
-                failures[skill] = failures.get(skill, 0) + 1
-                return
-            self.next_line[skill] = first + len(part)
-            if self.next_line[skill] <= len(lines):
-                return
-        if source is None:
-            require(skill in self.missing, "duplicate pending Skill read")
-            del self.missing[skill]
-            self.observed["skills_read"].append(skill)
-        elif skill not in self.observed["supplemental_sources"]:
-            require(len(self.observed["supplemental_read"]) < 32, "too many supplemental Skills")
-            self.observed["supplemental_read"].append(skill)
-            self.observed["supplemental_sources"][skill] = source
-
-    def verify(self):
-        require(not self.missing.keys() & self.observed.get("skill_read_failures", {}).keys(),
-                "native Skill read failed, restart the file with a fresh call")
-        require(self.ready and not any(entry[2] is None for entry in self.pending.values()),
-                "unverified Skill reads")
-
-
 def review_scope(spec, *, engineering_review=False):
     """依据已提报角色和审查领域冻结需用的 Skill 与审查面。"""
     validate(spec)
@@ -237,24 +171,3 @@ def review_scope(spec, *, engineering_review=False):
                 and isinstance(cmd, str) and cmd.strip() and cmd in spec["commands"]
                 for skill, cmd in commands.items()), "Skill commands must be approved verification commands")
     return dict(spec, audit_surfaces=scope)
-
-
-def verify_review_coverage(profile, runtime, report):
-    """核实已选 Skill 与独立 Reviewer 的结构化覆盖记录。"""
-    keys = {"skills_used", "unavailable_required_skills", "covered_audit_surfaces", "uncovered_audit_surfaces"}
-    require(isinstance(report, dict), "missing Reviewer Skill evidence")
-    if set(report) != keys:
-        raise TaskGraphError("invalid Reviewer Skill evidence fields after acceptance_results validation. "
-                             f"Missing {sorted(keys - report.keys())!r}, unexpected {sorted(report.keys() - keys)!r}. "
-                             "Correct the report with the bound Reviewer and rerun all checks in the final turn")
-    for key in keys:
-        rows = string_list(report[key], key)
-        require(len(rows) == len(set(rows)), "duplicate Reviewer evidence")
-    require(not report["unavailable_required_skills"] and not report["uncovered_audit_surfaces"]
-            and set(report["covered_audit_surfaces"]) == set(profile["audit_surfaces"]),
-            "incomplete audit coverage")
-    used = set(report["skills_used"])
-    read = set(runtime["skills_read"]).union(runtime.get("supplemental_read", []))
-    groups = profile["skill_groups"]
-    mandatory = set(groups["default"] + groups["required"]) | set(profile.get("skill_commands", {}))
-    require(mandatory <= used <= read, "missing required or unobserved Reviewer Skill")

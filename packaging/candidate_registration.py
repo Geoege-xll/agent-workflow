@@ -152,7 +152,7 @@ def host_request(root, host, project, manifest, index, version_body, *, codex_in
     if extra := hook_resources - HOST_RESOURCE_TARGETS[host].keys():
         raise ValueError(host + " 候选含未声明的 Hook 资源：" + ", ".join(sorted(extra)))
     review_events = {"codex": ["SessionStart", "Stop"],
-                     "claude": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"],
+                     "claude": ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"],
                      "antigravity": ["PreToolUse", "PreInvocation", "Stop"]}[host]
     host_source = Path(__file__).resolve().parents[1] / "platforms" / host
     if host == "antigravity":

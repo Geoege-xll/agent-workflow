@@ -57,12 +57,12 @@ class PrototypeFileEntryTest(unittest.TestCase):
                 self.assertEqual(script.read_bytes(), b"local edit")
                 script.write_bytes(before)
                 old_link = os.readlink(link)
-                original_cas = entry._cas
-                def fail_page(fd, name, *args, **kwargs):
-                    if name == page.name:
+                original_apply = entry.publication._apply
+                def fail_page(row, target, staging):
+                    if row["name"] == entry.MOUNT:
                         raise ValueError("interrupted")
-                    return original_cas(fd, name, *args, **kwargs)
-                with mock.patch.object(entry, "_cas", side_effect=fail_page):
+                    return original_apply(row, target, staging)
+                with mock.patch.object(entry.publication, "_apply", side_effect=fail_page):
                     with self.assertRaisesRegex(ValueError, "interrupted"):
                         repair()
                 self.assertEqual(os.readlink(link), old_link)
@@ -115,10 +115,11 @@ class PrototypeFileEntryTest(unittest.TestCase):
                 ):
                     with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, "另一数据目录"):
                         operation()
-                with self.assertRaisesRegex(ValueError, "没有找到精确"):
-                    validate_feedback(project, "project.yaml", value)
-                self.assertEqual("stopped", service_status(project, args[3])["status"])
-                self.assertEqual("stopped", stop_service(project, args[3])["status"])
+                # 无法获准读取历史挂载时不得将实际历史服务误报成 stopped。
+                for operation in (lambda: validate_feedback(project, "project.yaml", value),
+                                  lambda: service_status(project, args[3]), lambda: stop_service(project, args[3])):
+                    with self.assertRaisesRegex(ValueError, "另一数据目录"):
+                        operation()
                 self.assertFalse(current.exists())
             self.assertEqual(old_link, os.readlink(mount))
             self.assertEqual(project_before, tree_snapshot(project))
@@ -503,18 +504,18 @@ class PrototypeFileEntryTest(unittest.TestCase):
         originals = [path.read_bytes() for path in paths]
         catalog_path = self.prototype / entry.MOUNT / "catalog.js"
         old_catalog = catalog_path.read_bytes()
-        real_cas = entry._cas
+        real_apply = entry.publication._apply
         try:
             first = entry.strip_entry(originals[0]).replace(b"<title>Settings</title>", b"<title>Transaction</title>")
             second = entry.strip_entry(originals[1])
             paths[0].write_bytes(first); paths[1].write_bytes(second)
             user_edit = second + b"\n<!-- user concurrent edit -->"
-            def fail_second(fd, name, expected, body, **kwargs):
-                if name == paths[1].name and entry.ENTRY.encode() in body:
+            def fail_second(row, target, staging):
+                if row["name"] == paths[1].name:
                     paths[1].write_bytes(user_edit)
                     raise ValueError("预定负控：第二原稿发生并发修改")
-                return real_cas(fd, name, expected, body, **kwargs)
-            with mock.patch.object(entry, "_cas", side_effect=fail_second):
+                return real_apply(row, target, staging)
+            with mock.patch.object(entry.publication, "_apply", side_effect=fail_second):
                 with self.assertRaisesRegex(ValueError, "预定负控"): self.prepare([self.page, details])
             self.assertEqual(first, paths[0].read_bytes())
             self.assertEqual(user_edit, paths[1].read_bytes())

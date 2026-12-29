@@ -28,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare", help="准备带有限上下文的原型评审链接")
     delivery = commands.add_parser("prepare-delivery", help="显式准备具体file交付入口；不启动服务或请求")
+    diagnose = commands.add_parser("diagnose-delivery", help="只读核验工具快照、目录格式与迁移条件")
+    migrate = commands.add_parser("migrate-delivery", help="核验并转换旧交付入口与工具；保留原稿、旧评审与历史快照")
     live_open = commands.add_parser("open", help="登记唯一原稿并启动或复用本机交付/评审服务")
     status = commands.add_parser("status", help="查询当前项目请求的服务有限状态")
     stop = commands.add_parser("stop", help="停止精确登记的本机服务实例，保留全部意见")
@@ -37,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     archive.add_argument("--project-id", required=True, help="归档内的精确项目摘要")
     archive.add_argument("--request-id", required=True, help="归档内的精确请求ID")
     archive.add_argument("--review-id", required=True, help="归档内的精确评审摘要")
-    for command in (prepare, delivery, validate, live_open, status, stop):
+    for command in (prepare, delivery, diagnose, migrate, validate, live_open, status, stop):
         command.add_argument("--root", required=True, type=Path, help="实际项目的绝对目录")
         if command not in (status, stop):
             command.add_argument("--adapter", required=True, help="本次显式选择的项目相对适配器")
@@ -47,18 +49,27 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--request-id", required=True, help="当前请求的稳定 ID")
         command.add_argument("--pages", nargs="+", required=command is live_open, help="项目相对具体 HTML 路径；open须显式登记")
     for command in (status, stop): command.add_argument("--request-id", required=True, help="当前请求的稳定 ID")
-    delivery.add_argument("--pages", nargs="+", required=True, help="项目相对具体HTML路径")
+    for command in (delivery, migrate, diagnose):
+        command.add_argument("--pages", nargs="+", required=True, help="项目相对具体HTML路径")
+    live_open.add_argument("--review-id", help="明确恢复同源的历史评审修订")
     delivery.add_argument("--group", help="为本次所选旧页显式登记分组，例如 用户端/订单；空字符串取消分组")
     validate.add_argument("--input", required=True, type=Path, help="显式选择的反馈 JSON 或固定机器载荷 Markdown 文件")
     try:
         args = parser.parse_args(argv)
-        if args.command == "prepare-delivery":
+        if args.command == "diagnose-delivery":
+            from lib.documents.prototype_file_entry import diagnose_delivery
+            result = diagnose_delivery(args.root, args.adapter, args.pages, data_dir=args.data_dir)
+        elif args.command in {"prepare-delivery", "migrate-delivery"}:
             from lib.documents.prototype_file_entry import prepare_delivery
-            result = prepare_delivery(args.root, args.adapter, args.pages, data_dir=args.data_dir, group=args.group)
+            result = prepare_delivery(args.root, args.adapter, args.pages, data_dir=args.data_dir,
+                                      group=getattr(args, "group", None), migrate=args.command == "migrate-delivery")
+            if args.command == "migrate-delivery":
+                result = {**result, "status": "migrated"}
         elif args.command in {"open", "status", "stop"}:
             from lib.documents.prototype_service import open_service, service_status, stop_service
             if args.command == "open":
-                result = open_service(args.root, args.adapter, args.plan, args.request_id, args.pages, data_dir=args.data_dir)
+                result = open_service(args.root, args.adapter, args.plan, args.request_id, args.pages,
+                                      data_dir=args.data_dir, saved_review=args.review_id)
             elif args.command == "status": result = service_status(args.root, args.request_id, data_dir=args.data_dir)
             else: result = stop_service(args.root, args.request_id, data_dir=args.data_dir)
         elif args.command == "prepare":

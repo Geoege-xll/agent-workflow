@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -45,7 +46,7 @@ class CodexMcpLocationTest(unittest.TestCase):
         cls.entry = (f'[marketplaces.{market}]\nsource_type="local"\nsource={json.dumps(str(cls.origin.parents[1]))}\n'
                      f'[plugins."{name}@{market}"]\nenabled=true\n')
         cls.config.write_text(cls.entry)
-        cls.env = {"HOME": str(cls.base), "PATH": os.defpath}
+        cls.env = {"HOME": str(cls.base), "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath}
 
     def locate(self, source=None, **values):
         with patch.dict(os.environ, {**self.env, **values}, clear=True):
@@ -86,6 +87,59 @@ class CodexMcpLocationTest(unittest.TestCase):
                 self.locate()
         finally:
             source.write_bytes(original)
+
+    def test_registered_market_is_selected_by_cache_not_default_or_environment(self):
+        market = "integration-variant"
+        profile = self.profile
+        source = profile / "plugins/cache" / market / self.source.parent.name / self.version
+        data = profile / "plugins/data" / ("xy-workflow-" + market)
+        origin = self.base / market
+        shutil.copytree(self.source, source)
+        shutil.copytree(self.origin.parents[1], origin)
+        index = origin / ".agents/plugins/marketplace.json"
+        catalog = json.loads(index.read_bytes())
+        entry = self.entry.replace("xy-workflow-local", market).replace(str(self.origin.parents[1]), str(origin))
+        self.addCleanup(self.config.write_text, self.entry)
+        self.config.write_text(self.entry + entry)
+        with self.assertRaises(launcher.ComponentError):
+            self.locate(source)
+        index.write_text(json.dumps(dict(catalog, name=market)))
+        # First launch before component installation must not create storage or borrow a peer.
+        self.assertEqual(self.locate(source)[0], data)
+        self.assertFalse(data.exists())
+        info = store.descriptor(source / "plugins/maintenance/component.json")
+        store.prepare(data / "components" / store.PRODUCT, info, self.artifact)
+        def run(*args, env=None):
+            return subprocess.run(["bash", "plugins/maintenance/launcher.sh", *args, "--host", "codex"],
+                cwd=source, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=15,
+                input=json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                    "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})+"\n")
+        result = run("mcp")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("serverInfo", json.loads(result.stdout)["result"])
+        self.assertEqual(json.loads(run("doctor").stdout)["component"]["integrity"], "verified")
+        self.assertNotEqual(run("mcp", env={"PLUGIN_DATA": str(self.data)}).returncode, 0)
+        self.config.write_text(self.entry + entry.replace("true", "false"))
+        self.assertNotEqual(run("mcp", env={"PLUGIN_DATA": str(data)}).returncode, 0)
+        with self.assertRaises(launcher.ComponentError):
+            self.locate(source)
+
+    def test_git_install_requires_matching_local_market_receipt(self):
+        market = self.source.parent.parent.name
+        checkout = self.profile / ".tmp/marketplaces" / market
+        shutil.copytree(self.origin.parents[1], checkout)
+        receipt = checkout / ".codex-marketplace-install.json"
+        url = "https://example.invalid/test.git"
+        self.addCleanup(self.config.write_text, self.entry)
+        self.config.write_text(self.entry.replace('source_type="local"', 'source_type="git"')
+                               .replace(str(self.origin.parents[1]), url))
+        for value in (None, {"source_type":"git", "source":url + ".other"}):
+            if value:
+                receipt.write_text(json.dumps(value))
+            with self.assertRaises(launcher.ComponentError):
+                self.locate()
+        receipt.write_text(json.dumps(dict(source_type="git", source=url)))
+        self.assertEqual(self.locate()[0], self.data)
 
     def test_isolated_stdio_without_hook_environment(self):
         info = store.descriptor(self.source / "plugins/maintenance/component.json")

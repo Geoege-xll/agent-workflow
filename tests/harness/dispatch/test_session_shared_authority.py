@@ -3,17 +3,17 @@ import json
 import os
 from pathlib import Path
 import shlex
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from lib.harness.dispatch import session_native as native, session_flow
+from lib.harness.dispatch import private_storage, session_auto_evidence, session_flow, session_roles as roles
+from lib.harness.qa import session_delivery
 from lib.harness.task_graph.model import TaskGraphError
+from tests.harness.dispatch import test_shared_workspace
 
 
 class RetainedClaudeActivationTest(unittest.TestCase):
-    def test_upgrade_keeps_only_the_original_verified_activation_and_reads(self):
-        from lib.harness.dispatch import private_storage, session_claude_guard as guard, session_roles as roles
+    def test_upgrade_preserves_verified_claude_material_and_private_handoff(self):
         from plugins import runtime_store
         from tests.packaging.test_runtime_store import RuntimePair, digest
 
@@ -47,51 +47,38 @@ class RetainedClaudeActivationTest(unittest.TestCase):
         for name in ("roles/xy-backend.md", roles.session_skills.policy("claude"), "plugins/plugin-context.md"):
             profile["resources"][name] = digest((old / name).read_bytes())
         binding = dict(marker=marker, profile=profile, kind="writer", agent="child", workspace=str(root),
-                       shared_workspace=True, shared_inputs=[], shared_nonce="nonce", claude_start="toolu_start",
-                       claude_shared_activation=str(file), host_permissions=True, native_tool_evidence=True)
-        with patch.object(roles, "PACKAGE", old):
-            text, (_, skills) = roles.activation_bundle(profile, marker, shared_nonce="nonce", host_permissions=True)
-        private_storage.store_bytes(file, text.encode())
-        self.enterContext(patch.object(roles, "PACKAGE", active))
-        events = []
+                       shared_workspace=True, host_permissions=True)
 
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(root, pm, binding, success=True)
-        binding["claude_activation_sha256"] = digest(text.encode())
-        with self.assertRaises(TaskGraphError):
-            roles.shared_claude_bundle(binding, None)
-        for index, (path, body) in enumerate([(str(file), text), *skills]):
-            cid = f"toolu_{index}"
-            call = dict(type="tool_use", name="Read", id=cid, input=dict(file_path=path))
-            output = dict(type="tool_result", tool_use_id=cid, content=body, is_error=False)
-            for role, block in (("assistant", call), ("user", output)):
-                events.append(dict(type=role, message=dict(role=role, content=[block])))
-        wrong = skills[0][0].replace(str(old), str(active))
-        transcript = (["READY " + marker, "DELIVERED " + marker], events, events)
-        with patch.object(native, "_claude", return_value=transcript):
-            self.assertTrue(native.observe(root, pm, binding, "DELIVERED")["role_verified"])
-            events[2]["message"]["content"][0]["input"]["file_path"] = wrong
-            with self.assertRaisesRegex(TaskGraphError, "expected distinct native Skill"):
-                native.observe(root, pm, binding, "DELIVERED")
+        def retained():
+            return runtime_store.verify_retained_package(old, "claude", active=active)
+
+        self.assertEqual(old, retained())
+        with patch.object(roles, "PACKAGE", retained()):
+            text, (_, skills) = roles.bound_activation_bundle(binding)
+        self.assertTrue(skills)
+        for path, body in skills:
+            self.assertTrue(Path(path).is_relative_to(old))
+            self.assertEqual(Path(path).read_bytes(), body.encode())
+            self.assertIn(path, text)
+        private_storage.store_handoff(file, text.encode(), plan_folder=file.parent)
         for changed in (text + " ", text.replace(str(old), str(active), 1), text.replace(str(old), str(active)),
                         text.replace(str(old), str(pair.root / "untrusted"))):
-            private_storage.store_bytes(file, changed.encode())
             with self.assertRaises(TaskGraphError):
-                native._shared_file_paths(root, pm, binding, success=True)
-        private_storage.store_bytes(file, text.encode())
+                private_storage.store_handoff(file, changed.encode(), plan_folder=file.parent)
+            self.assertEqual(text.encode(), private_storage.read_private_bytes(file))
         runtime_store._write_pointer(store, dict(state, retained=[state["active"]], previous=None))
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(root, pm, binding, success=True)
+        with self.assertRaises(RuntimeError):
+            retained()
         runtime_store._write_pointer(store, state)
+        self.assertEqual(old, retained())
         (old / "plugins/source_pack.py").write_text("changed")
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(root, pm, binding, success=True)
+        with self.assertRaises(RuntimeError):
+            retained()
 
 
 class RetainedCodexActivationTest(unittest.TestCase):
     def test_registered_fixed_and_managed_origins_have_the_same_verdict(self):
         from shutil import copytree
-        from lib.harness.dispatch import private_storage, session_roles as roles
         from plugins import runtime_store
         from tests.packaging.test_runtime_store import RuntimePair, digest
 
@@ -120,29 +107,34 @@ class RetainedCodexActivationTest(unittest.TestCase):
         for name in ("roles/xy-backend.md", roles.session_skills.policy("codex"), "plugins/plugin-context.md"):
             profile["resources"][name] = digest((fixed / name).read_bytes())
         binding = dict(marker=marker, profile=profile, kind="writer", workspace=str(root),
-                       shared_workspace=True, shared_nonce="nonce", host_permissions=True,
-                       launch_contract="codex-task-v1", shared_activation_file=str(file))
-        self.enterContext(patch.object(roles, "PACKAGE", active))
+                       shared_workspace=True, host_permissions=True, launch_contract="codex-task-v1")
+
+        def retained(origin=fixed):
+            return runtime_store.verify_retained_package(origin, "codex", active=active)
+
         for origin in (fixed, managed):
             with self.subTest(origin=origin):
                 self.assertEqual(str(origin), runtime_store.retained_source(origin, "codex", fixed_sha)["root"])
-                saved = roles.bound_activation_bundle(binding, package=origin)[0].encode()
-                private_storage.store_bytes(file, saved)
-                package, bundle = native._shared_file_paths(root, pm, binding, success=True)
-                self.assertEqual(origin, package)
-                self.assertEqual(saved, bundle[0].encode())
-
-        saved = roles.bound_activation_bundle(binding, package=fixed)[0].encode()
+                self.assertEqual(origin, retained(origin))
+                with patch.object(roles, "PACKAGE", origin):
+                    text, (_, skills) = roles.bound_activation_bundle(binding)
+                self.assertTrue(skills)
+                for path, body in skills:
+                    self.assertTrue(Path(path).is_relative_to(origin))
+                    self.assertEqual(Path(path).read_bytes(), body.encode())
+                    self.assertIn(path, text)
+                if origin == fixed:
+                    saved = text.encode()
+                    private_storage.store_handoff(file, saved, plan_folder=file.parent)
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        private_storage.store_handoff(file, text.encode(), plan_folder=file.parent)
         duplicate = pair.root / "unregistered"
         copytree(fixed, duplicate)
-        for changed in (saved.replace(os.fsencode(fixed), os.fsencode(duplicate)),
-                        saved.replace(os.fsencode(fixed), os.fsencode(pair.fixed["claude"])),
-                        saved.replace(os.fsencode(fixed), os.fsencode(fixed.parent / "unused" / ".." / fixed.name)),
-                        saved + b"changed"):
-            private_storage.store_bytes(file, changed)
-            with self.assertRaises(TaskGraphError):
-                native._shared_file_paths(root, pm, binding, success=True)
-        private_storage.store_bytes(file, saved)
+        for path in (duplicate, pair.fixed["claude"], fixed.parent / "unused" / ".." / fixed.name):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                retained(path)
+        self.assertEqual(saved, private_storage.read_private_bytes(file))
         for entry in (None, dict(host="codex", sha256="0" * 64), dict(host="claude", sha256=fixed_sha)):
             entries = dict(state["entries"])
             if entry is None:
@@ -150,32 +142,29 @@ class RetainedCodexActivationTest(unittest.TestCase):
             else:
                 entries[str(fixed)] = entry
             runtime_store._write_pointer(store, dict(state, entries=entries))
-            with self.assertRaises(TaskGraphError):
-                native._shared_file_paths(root, pm, binding, success=True)
+            with self.assertRaises(RuntimeError):
+                retained()
         runtime_store._write_pointer(store, state)
         other_data = str(pair.root / "other-data")
         with patch.dict(pair.env, PLUGIN_DATA=other_data):
             pair.activate("codex", pair.first)
         with patch.dict(os.environ, PLUGIN_DATA=other_data):
-            with self.assertRaises(TaskGraphError):
-                native._shared_file_paths(root, pm, binding, success=True)
-        changed_profile = dict(profile, resources=dict(profile["resources"], **{"roles/xy-backend.md": "0" * 64}))
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(root, pm, dict(binding, profile=changed_profile), success=True)
+            with self.assertRaises(RuntimeError):
+                retained()
         for relative in ("roles/xy-backend.md", "plugins/source_pack.py"):
             path = fixed / relative
             body = path.read_bytes()
             path.write_bytes(body + b"changed")
             try:
-                with self.assertRaises(TaskGraphError):
-                    native._shared_file_paths(root, pm, binding, success=True)
+                with self.assertRaises(RuntimeError):
+                    retained()
             finally:
                 path.write_bytes(body)
-        # Even trusted and intact installations cannot substitute a different native entry commitment.
         changed_active = pair.activate("codex", pair.second) / "codex"
-        with patch.object(roles, "PACKAGE", changed_active):
-            with self.assertRaisesRegex(TaskGraphError, "changed native role or Skill"):
-                native._shared_file_paths(root, pm, binding, success=True)
+        with self.assertRaises(RuntimeError):
+            retained()
+        self.assertEqual(fixed, runtime_store.verify_retained_package(fixed, "codex", active=changed_active))
+        self.assertEqual(saved, private_storage.read_private_bytes(file))
 
 
 def pair(command, cid, output):
@@ -187,165 +176,160 @@ def pair(command, cid, output):
 
 class SharedAuthorityTest(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.root = self.home / 'project'
-        self.root.mkdir()
-        self.enterContext(patch.object(session_flow, 'user_storage_root', return_value=self.home / 'private authority'))
-        self.pm = 'codex:owner'
-        with session_flow._plan(self.root, self.pm, write=True) as (_, save):
-            save()
-        self.marker = 'xy-' + 'a' * 32
-        self.activation = 'CURRENT ACTIVATION\n'
-        self.verification = 'CURRENT VERIFICATION\n'
-        self.directory = session_flow.location(self.root, self.pm)
-        self.file = self.directory / (self.marker + '.activation.txt')
-        self.verify = self.directory / (self.marker + '.verification.txt')
-        for path, text in ((self.file, self.activation), (self.verify, self.verification)):
-            path.write_text(text)
-            path.chmod(0o600)
-        self.binding = dict(marker=self.marker, agent='child', workspace=str(self.root), kind='writer',
-                            launch_contract='codex-task-v1', shared_workspace=True,
-                            shared_activation_file=str(self.file), shared_verification_file=str(self.verify),
-                            verification_prompt=self.verification,
-                            profile=dict(skills=['test-skill'], model=None, effort=None))
-        self.enterContext(patch('lib.harness.dispatch.session_roles.activation_bundle',
-                               return_value=(self.activation, (None, [('/skills/test/SKILL.md', 'SKILL BODY\n')]))))
+        flow = self.flow = test_shared_workspace.SharedWorkspaceTest()
+        self.addCleanup(flow.doCleanups)
+        flow.setUp()
+        flow.contract_writer()
+        self.root, self.pm = flow.root, flow.fixture.pm
+        self.file = Path(flow.bound["instructions"]["activation_file"])
+        with session_flow._plan(self.root, self.pm, write=False) as (state, _):
+            self.task = state["tasks"]["A"]
+        self.binding = self.task["binding"]
 
-    def events(self):
-        return ([dict(type='event_msg', payload=dict(type='task_started', turn_id='patch'))]
-                + pair('cat -- ' + shlex.quote(str(self.file)), 'activation', self.activation)
-                + pair('cat -- /skills/test/SKILL.md', 'skill', 'SKILL BODY\n')
-                + [dict(type='event_msg', payload=dict(type='task_complete', turn_id='patch'))]
-                + [dict(type='event_msg', payload=dict(type='task_started', turn_id='verify'))]
-                + pair('cat -- ' + shlex.quote(str(self.verify)), 'verification', self.verification)
-                + pair('check', 'check', 'ok')
-                + [dict(type='event_msg', payload=dict(type='task_complete', turn_id='verify'))])
+    def capture(self, events):
+        return session_auto_evidence.prepare(self.root, self.pm, self.binding, events, ["cat board"])
 
-    def runtime(self, events):
-        return native._runtime('codex', self.binding, events, True, verified_ids=frozenset({'check'}))
+    def test_bound_authority_matches_original_role_and_skills(self):
+        text, (_, skills) = roles.bound_activation_bundle(self.binding)
+        self.assertEqual(session_flow.location(self.root, self.pm), self.file.parent)
+        self.assertEqual(text.encode(), private_storage.read_private_bytes(self.file))
+        self.assertIn(self.flow.marker, text)
+        self.assertTrue(skills)
+        for path, body in skills:
+            self.assertEqual(Path(path).read_bytes(), body.encode())
+            self.assertIn(path, text)
 
-    def test_file_activation_without_user_message(self):
-        native._shared_file_paths(self.root, self.pm, self.binding, success=True)
-        events = self.events()
-        command = json.loads(events[1]['payload']['arguments'])['cmd']
-        self.assertEqual(str(self.file), native._cat_path(command))
-        observed = self.runtime(events)
-        self.assertTrue(observed['role_verified'])
-        self.assertEqual(observed['skills_read'], ['test-skill'])
+    def test_role_and_launch_options_cannot_be_substituted(self):
+        roles.verify_profile(self.root, self.pm, self.task, self.binding)
+        profile = self.binding["profile"]
+        for change in (dict(skills=[]), dict(role="xy-qa"), dict(host="claude"),
+                       dict(native_arguments=dict(profile["native_arguments"], fork_turns="all"))):
+            with self.subTest(change=change), self.assertRaises(TaskGraphError):
+                roles.verify_profile(self.root, self.pm, self.task, dict(self.binding, profile=dict(profile, **change)))
 
-    def test_activation_requires_first_exact_successful_read(self):
-        for mutate in ('skip', 'truncated', 'swap', 'replay', 'batch', 'pending', 'wrong-path', 'wrong-host-tool'):
-            events = self.events()
-            if mutate == 'skip':
-                del events[1:3]
-            elif mutate == 'truncated':
-                events[2]['payload']['output'] = json.dumps(dict(exit_code=0, output='CURRENT'))
-            elif mutate == 'swap':
-                events[1:3], events[3:5] = events[3:5], events[1:3]
-            elif mutate == 'replay':
-                events[5:5] = pair('cat -- ' + shlex.quote(str(self.file)), 'again', self.activation)
-            elif mutate == 'batch':
-                command = 'cat -- ' + shlex.quote(str(self.file))
-                events[1]['payload']['arguments'] = json.dumps(dict(cmd=command + '; ' + command))
-            elif mutate == 'wrong-path':
-                events[1]['payload']['arguments'] = json.dumps(dict(cmd='cat -- ' + shlex.quote(str(self.verify))))
-            elif mutate == 'wrong-host-tool':
-                events[1]['payload'].update(name='Read', arguments=json.dumps(dict(file_path=str(self.file))))
+    def test_private_handoff_retry_preserves_original_bytes(self):
+        body = self.file.read_bytes()
+        private_storage.store_handoff(self.file, body, plan_folder=self.file.parent)
+        with self.assertRaises(TaskGraphError):
+            private_storage.store_handoff(self.file, body + b"changed", plan_folder=self.file.parent)
+        self.assertEqual(body, self.file.read_bytes())
+        self.file.chmod(0o644)
+        with self.assertRaises(TaskGraphError):
+            private_storage.read_private_bytes(self.file)
+        self.file.chmod(0o600)
+        target = self.file.rename(self.file.with_suffix(".other"))
+        self.file.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "single-link regular file"):
+            private_storage.read_private_bytes(self.file)
+        self.assertEqual(body, target.read_bytes())
+
+    def test_handoff_reads_neither_required_nor_accepted_as_command_receipts(self):
+        reads = pair("cat -- " + shlex.quote(str(self.file)), "handoff", self.file.read_text())
+        command = pair("cat board", "check", "board")
+        with self.assertRaises(TaskGraphError):
+            self.capture(reads)
+        for events in (command, command + reads, reads + command):
+            runs, bodies, ids = self.capture(events)
+            self.assertEqual({"check"}, ids)
+            self.assertEqual([self.flow.agent], [r["agent_id"] for r in runs])
+            self.assertEqual(command, [json.loads(line) for line in bodies[0].splitlines()])
+
+    def test_only_complete_successful_approved_command_is_evidence(self):
+        for case in ("missing", "pending", "wrong-path", "batch", "tool", "exit", "truncated",
+                     "wrong-workspace", "wrong-call", "replay"):
+            events = pair("cat board", "check", "board")
+            call, result = (e["payload"] for e in events)
+            if case == "missing":
+                events.clear()
+            elif case == "pending":
+                events.pop()
+            elif case == "wrong-path":
+                call["arguments"] = json.dumps(dict(cmd="cat other"))
+            elif case == "batch":
+                call["arguments"] = json.dumps(dict(cmd="cat board; cat board"))
+            elif case == "tool":
+                call["name"] = "Read"
+            elif case == "exit":
+                result["output"] = json.dumps(dict(exit_code=1, output="board"))
+            elif case == "truncated":
+                result["output"] = json.dumps(dict(exit_code=0, output="Warning: truncated output (100 bytes)"))
+            elif case == "wrong-workspace":
+                call["arguments"] = json.dumps(dict(cmd="cat board", workdir=str(self.root.parent)))
+            elif case == "wrong-call":
+                result["call_id"] = "unrelated"
             else:
-                events[2:2] = pair('check', 'bypass', 'ok')
-            with self.subTest(mutate=mutate), self.assertRaises(TaskGraphError):
-                self.runtime(events)
+                events += events
+            with self.subTest(case=case), self.assertRaises(TaskGraphError):
+                self.capture(events)
 
-    def test_retained_codex_activation_requires_exact_render_and_bound_origin(self):
-        from lib.harness.dispatch import session_roles
-        binding = dict(self.binding, host_permissions=True)
-        original = self.home / "previous"
-        saved = "PREVIOUS ACTIVATION"
-        self.file.write_text(saved)
-        def render(binding, package=None):
-            return (saved if package == original else self.activation, (None, []))
-        with patch.object(session_roles, "bound_activation_bundle", side_effect=render), \
-                patch.object(session_roles, "_retained_activation", return_value=original) as retained:
-            shared = native._shared_file_paths(self.root, self.pm, binding, success=True)
-            retained.assert_called_once_with(binding["profile"], saved.encode())
-            self.assertEqual(shared[0], original)
-            self.file.write_text(saved + " changed")
-            with self.assertRaises(TaskGraphError):
-                native._shared_file_paths(self.root, self.pm, binding, success=True)
-
-    def test_authority_file_location_and_bytes_are_bound(self):
-        changed = dict(self.binding, shared_activation_file=str(self.home / 'other.txt'))
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(self.root, self.pm, changed, success=True)
-        self.file.write_text('old authority')
-        with self.assertRaises(TaskGraphError):
-            native._shared_file_paths(self.root, self.pm, self.binding, success=True)
-
-    def test_legacy_binding_still_needs_user_activation(self):
-        del self.binding['shared_activation_file']
-        with self.assertRaisesRegex(TaskGraphError, 'tool before role activation'):
-            self.runtime(self.events())
-
-    def test_authority_reads_cannot_double_as_approved_commands(self):
-        with self.assertRaises(TaskGraphError):
-            native._runtime('codex', self.binding, self.events(), True,
-                            verified_ids=frozenset({'activation', 'check'}))
-
-    def reviewer_original(self):
-        from lib.harness.dispatch import session_auto_evidence
-        writer = dict(self.binding, kind='writer', agent='writer')
-        runs, bodies, _ = session_auto_evidence.prepare(self.root, self.pm, writer, pair('build', 'build', 'built'), ['build'])
+    def original(self):
+        runs, bodies, _ = self.capture(pair("cat board", "check", "board"))
         session_auto_evidence.publish(self.root, runs, bodies)
-        self.binding['kind'] = 'reviewer'
-        self.binding.pop('shared_verification_file', None)
-        self.binding['shared_review_files'] = {runs[0]['path']: runs[0]['sha256']}
-        read = pair('cat -- ' + shlex.quote(runs[0]['path']), 'original', bodies[0].decode())
-        return self.events()[:5], read, pair('check', 'check', 'ok')
+        return runs[0], bodies[0]
 
-    def test_shared_reviewer_reads_bound_original_after_skills_before_checks(self):
-        prefix, original, command = self.reviewer_original()
-        self.assertTrue(self.runtime(prefix + original + command)['role_verified'])
+    def test_original_bound_to_project_pm_actor_and_digest(self):
+        run, body = self.original()
+        self.assertEqual(body, session_auto_evidence.read(self.root, run["path"]))
+        session_delivery.validate_runs(self.root, self.task, dict(runs=[run]), "writer", pm=self.pm)
+        other = self.root.parent / "other-project"
+        other.mkdir()
+        for root, pm, change in ((other, self.pm, {}), (self.root.parent, self.pm, {}),
+                                 (self.root, "codex:other", {}), (self.root, self.pm, dict(sha256="0" * 64)),
+                                 (self.root, self.pm, dict(agent_id="other")), (self.root, self.pm, dict(call_id="other"))):
+            with self.subTest(root=root, pm=pm, change=change), self.assertRaises(TaskGraphError):
+                session_delivery.validate_runs(root, self.task, dict(runs=[dict(run, **change)]), "writer", pm=pm)
 
-    def test_original_reread_validates_each_new_call_without_increasing_coverage(self):
-        prefix, original, command = self.reviewer_original()
-        path = next(iter(self.binding['shared_review_files']))
-        reread = pair('cat -- ' + shlex.quote(path), 'again', Path(path).read_text())
-        self.assertTrue(self.runtime(prefix + original + reread + command)['role_verified'])
+    def test_reread_checks_original_again_and_rejects_substitution(self):
+        run, body = self.original()
+        path = Path(run["path"])
+        for damaged in (body[:10], body + b"changed"):
+            session_delivery.validate_runs(self.root, self.task, dict(runs=[run]), "writer", pm=self.pm)
+            path.write_bytes(damaged)
+            with self.assertRaises(TaskGraphError):
+                session_delivery.validate_runs(self.root, self.task, dict(runs=[run]), "writer", pm=self.pm)
+            path.write_bytes(body)
+        other = path.rename(path.with_suffix(".other"))
+        path.symlink_to(other)
         with self.assertRaises(TaskGraphError):
-            self.runtime(prefix + original + pair('cat -- ' + shlex.quote(path), 'again', 'truncated') + command)
-        self.binding['shared_review_files'][path + '.other'] = 'a' * 64
-        with self.assertRaisesRegex(TaskGraphError, 'before all shared original'):
-            self.runtime(prefix + original + reread + command)
+            session_delivery.validate_runs(self.root, self.task, dict(runs=[run]), "writer", pm=self.pm)
 
-    def test_shared_reviewer_rejects_missing_truncated_replayed_batched_and_early_original(self):
-        prefix, original, command = self.reviewer_original()
-        truncated = pair(json.loads(original[0]['payload']['arguments'])['cmd'],
-                         'original', 'truncated')
-        for events in (prefix + command, prefix + truncated + command,
-                       prefix + original + original + command,
-                       prefix[:3] + original + prefix[3:] + command,
-                       prefix + original[:1] + command + original[1:]):
-            with self.subTest(events=events), self.assertRaises(TaskGraphError):
-                self.runtime(events)
-        paged = json.loads(original[0]['payload']['arguments'])
-        path = next(iter(self.binding['shared_review_files']))
-        quoted = shlex.quote(path)
-        for cmd in ("sed -n '1,2p' " + quoted, 'cat -- ' + quoted + '; cat -- ' + quoted):
-            with self.subTest(cmd=cmd), self.assertRaises(TaskGraphError):
-                self.runtime(prefix + pair(cmd, 'original', 'anything') + command)
+    def reviewer(self):
+        flow = self.flow
+        flow.board.write_text("board")
+        flow.turn("DELIVERED " + flow.marker, calls=flow.command("cat board", "board"))
+        self.assertEqual("awaiting_qa", flow.cli("deliver", auto_evidence=True)["status"])
+        launch = flow.reserve(contract=True)
+        flow.spawn(launch, launch["task_name"])
+        self.assertNotEqual(self.binding["agent"], flow.agent)
+        self.assertEqual("reviewing", flow.bind()["status"])
+        original, = flow.bound["instructions"]["review_runs"]
+        self.assertEqual(self.binding["agent"], original["agent_id"])
+        return Path(original["path"])
 
-    def test_shared_reviewer_rejects_changed_original_digest_wrong_role_and_bypass(self):
-        prefix, original, command = self.reviewer_original()
-        path = next(iter(self.binding['shared_review_files']))
-        self.binding['shared_review_files'][path] = '0' * 64
-        with self.assertRaises(TaskGraphError):
-            self.runtime(prefix + original + command)
-        self.binding['kind'] = 'writer'
-        with self.assertRaises(TaskGraphError):
-            self.runtime(prefix + command)
+    def test_review_requires_intact_writer_original_even_after_qa_check(self):
+        path = self.reviewer()
+        flow = self.flow
+        flow.runs(reviewer=True)
+        body = path.read_bytes()
+        path.unlink()
+        for changed in (None, body[:10], body + b"changed"):
+            if changed is not None:
+                path.write_bytes(changed)
+                path.chmod(0o600)
+            with self.subTest(changed=changed is not None), self.assertRaises(TaskGraphError):
+                flow.cli("review", verdict="PASS", auto_evidence=True)
+            self.assertEqual("reviewing", flow.cli("view")["tasks"][0]["status"])
+        path.write_bytes(body)
+        self.assertEqual("accepted", flow.cli("review", verdict="PASS", auto_evidence=True)["status"])
+        self.assertFalse(flow.guard())
 
-    def test_shared_reviewer_original_cannot_be_an_approved_command(self):
-        prefix, original, command = self.reviewer_original()
+    def test_review_original_is_no_substitute_for_independent_execution(self):
+        path = self.reviewer()
+        flow = self.flow
+        flow.turn(flow.fixture.terminal("PASS", flow.marker),
+                  calls=flow.command("cat -- " + shlex.quote(str(path)), path.read_text()))
         with self.assertRaises(TaskGraphError):
-            native._runtime('codex', self.binding, prefix + original + command, True,
-                            verified_ids=frozenset({'original', 'check'}))
+            flow.cli("review", verdict="PASS", auto_evidence=True)
+        self.assertEqual("reviewing", flow.cli("view")["tasks"][0]["status"])
+        flow.runs(reviewer=True)
+        self.assertEqual("accepted", flow.cli("review", verdict="PASS", auto_evidence=True)["status"])

@@ -19,8 +19,8 @@ Use explicit isolation for Claude worktrees, legacy Codex resume and checks need
 a writable copy. Block launch if the host cannot prove the required protection.
 Use the SessionStart Harness entry and `read session-view`.
 Restore current facts, approvals, protected paths and open checks after compaction.
-Before selecting ready tasks, follow a recover next_action once per new event via
-`write session-recover` with `{}`. Schedule its ready list. Do not poll or stop unrelated work.
+On interruption reconcile outstanding work and actual conflicts before releasing protection.
+The host manages instance lifecycle. Harness assists with records and necessary resource protection.
 Preserve explicit user model or effort requirements with `strict_preferences: true`.
 A different session reconciles the project documents and actual changes before seeking or reusing
 applicable authority. Never claim another PM's work, transfer a PASS, or clear a guard on timeout.
@@ -29,7 +29,8 @@ applicable authority. Never claim another PM's work, transfer a PASS, or clear a
 ## Determine what the user asked to receive
 
 Use the user's words, current request and pending question. “可以” or “继续” answers only the clear referent.
-Retrieve the original if needed. Reuse valid decisions. Ask only about material unresolved choices.
+The PM checks explicit user decisions in natural language or verifiable upstream authorization,
+records their source and scope and asks only about unresolved choices.
 
 - **Discussion.** Compare options in conversation. A provisional Small, Light or Full estimate is fine.
   Skip Skills, initialization, saved plans and dispatch. Respect denied reads. Deliver only any
@@ -101,14 +102,13 @@ Restrict `standards_only` to authorized standards leaves.
 Use [dispatch](references/dispatch.md) for the applicable operation.
 Native roles investigate, implement and self-check. PM owns plans, project documentation, evidence
 checks and delivery. Never test, edit business files or take over as PM. Diagnose, retry or report a failed dispatch.
-Use `session-start` and the returned `profile.native_arguments` for named or injected creation. Verify the bound project root or explicit isolated copy. After binding,
-prefix the assignment with the exact activation and require actual Skill reads. Allow serial Writer reuse only for an explicitly eligible ID.
-Require a new readiness acknowledgment and binding before each assignment. Deliver the
-bound role and required Skill files. Always start a fresh Reviewer. The Reviewer must be independent of the Writer.
+Use `session-start` for the assignment and `session-bind` to associate the actual host identity.
+Check the workspace, role and required Skills. Reuse only an eligible idle Writer serially.
+Start each review with a fresh independent Reviewer.
 
 Dispatch independent authorized work as soon as roots, paths, locks, prerequisites and capacity allow.
 Reuse results only with matching inputs, scope and provenance. Never transfer approval, Worker or QA.
-For changed scope verify stop, then propose and authorize the new revision. Use non-interrupting messages. See `product/WORKFLOW.md#continuous-pm-intake`.
+For changed scope verify stop, then propose and authorize the new revision. Use non-interrupting messages. See `product/WORKFLOW.md#7-concurrency-and-ownership`.
 
 <!-- workflow-contract: references/dispatch.md -->
 
@@ -122,7 +122,9 @@ is the installed `requesting-code-review/code-reviewer.md` prompt.
 **Acceptance.** Apply `xy-code-standards` to code. Follow [implementation and QA](references/implementation-and-qa.md)
 for fixes, evidence, acceptance and rework. Full and required Light QA need one independent read-only
 `xy-qa` per QA task, validated handoff and current scope. Only actual QA can pass. Recheck affected changes with fresh independent review. Follow [closeout](references/closeout.md) and applicable [worktree delivery](references/worktree-delivery.md)
-for local integration and confirm/auto policy. No remote push authority follows.
+for local integration and confirm/auto policy. The PM registers the actual delivery, independent
+report and command receipts, decides acceptance, synchronizes required documents and closes.
+Closed records are read-only. Start a separate task for an explicit recheck. No remote push authority follows.
 
 <!-- workflow-contract: references/implementation-and-qa.md -->
 <!-- workflow-contract: references/closeout.md -->

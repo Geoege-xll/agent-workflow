@@ -1,14 +1,20 @@
-# xy-workflow 0.4.51
+# xy-workflow 0.4.52
 
-本包为 `xy-workflow 0.4.51`。源码开发中，尚未发布，正式基线为 0.4.5。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+本包为 `xy-workflow 0.4.52`。源码开发中，尚未发布，正式基线为 0.4.5。独立的 Native Agent Config 与插件使用相同版本。组件摘要与状态见包内 `plugins/maintenance/component.json`，维护入口根据包内组件描述校验下载来源和摘要。正式安装使用 Git stable 来源和 GitHub Release，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [安装说明](INSTALL.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 ## 载荷与职责
 
-Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和会话派工协议。明确的原生用户委托可直接立项，技术重试复用同范围有效决定。新增范围独立核对，复验、原型验收和生产授权分别判断。操作见包内 `skills/xy-workflow/references/runtime-records.md`。按独立范围、实际容量和依赖并行派工，同一 PM 可动态追加。独立 QA 使用新实例，受影响的范围重新验收。缺少停写证明时保留文件保护。私有计划使用有界不可变原件与原子提交指针，旧单体 JSON 仅在正式保存时迁移；不支持新格式的旧运行时不得回退接管。
+本版 Codex、Claude Code 随包提供独立 `xy-maintenance` Skill 与 `plugins/maintenance/workflow_maintenance.py`。从另存的物理展开副本和可信原候选清单执行，完整校验各载荷字节，维护不依赖活动插件或 Hook。原计划、原生回执和运行时归档仍由已有组件核验。可对明确原型执行独立 `prototype-doctor`，由原项目按 `diagnose-delivery`／`migrate-delivery` 恢复或转换已核验旧工具。具体预览、授权执行、最小权限修复、原节点恢复和中断复核见[独立维护安装说明](INSTALL.md#独立离线工作流维护)。
 
-Codex 和 Claude Code 日常派发及原型制作默认在真实项目根执行。开发代理继承宿主权限，持锁直接开发和验证。保留官方插件存储、原生回执、独立 QA 和显式隔离选项。
+Codex、Claude Code 的 C+ 新任务使用 `read session-view` 和包内 `skills/xy-workflow/references/runtime-records.md`。PM 根据用户的自然语言或可核对的上级授权判断委托，记录来源、范围与条件。明确的决定无需紧邻某次提问，也无需固定回复。技术重试复用同范围有效决定。新增范围、受保护修改、复验、原型验收和生产授权分别核对。
 
-主会话负责需求、确认、计划、调度、进度、证据核对、获准的文档与模板操作和交付。专业角色负责调查、实施与自查，Full 保留唯一独立只读综合 QA。失败后 PM 只能诊断、重试或报告阻塞，不接管业务开发、不发起测试或代替 QA。Claude 专用 PM 使用 `PreToolUse` 复核工具范围，Codex 插件只注册 `SessionStart` 和静默 `Stop`。受管入口按会话校验，通用原生工具仍受宿主权限约束。详见包内 `product/WORKFLOW.md#implementation-ownership`。
+日常派发及原型制作默认在真实项目根执行，也可显式隔离。PM 按依赖、实际容量和冲突安排并行任务，用 `session-start` 交接任务，用 `session-bind` 关联宿主返回的真实身份。宿主管理权限和实例生命周期。Harness 辅助记录并保护必要资源，PM 核实已停写或从未派发且无冲突后才能释放保护。私有计划保留原件与提交指针，旧运行时不得接管不兼容格式。
+
+主会话负责需求、确认、计划、调度、进度、验收、获准的文档与模板操作和交付。专业角色负责调查、实施与自查。失败后 PM 诊断、重试或报告阻塞，不接管业务开发、测试或独立 QA。详见包内 `product/WORKFLOW.md#implementation-ownership`。
+
+PM 用 `session-consult` 登记真实咨询报告，用 `session-deliver` 登记开发交付，用 `session-review` 登记独立 QA 的 `verdict` 与 `report`，逐项保留 `acceptance_results`。验证命令需真实回执，可用 `auto_evidence` 或手动 `runs`。Full 保留唯一独立只读综合 QA。PM 在独立 QA 后决定是否验收，按需用 `session-documents` 同步文档，核实后决定是否 `session-close`。已关闭记录只读，明确要求复核时单独发起。
+
+受控架构正文需要用户明确批准完整目标文本和范围，独立 QA 核对同一正文及摘要。PM 写入与关闭前复核最新授权、实际原件、唯一主题入口与真实章节导航。实际生效以宿主当前可信安装包为准。
 
 插件由官方宿主负责安装、启用、停用和更新。业务执行无需中央运行时、项目登记、TUI、Homebrew/npm 或配置服务，不向业务项目复制第二套完整规范。普通用户可直接用官方客户端安装。运行 helper 仍需已有 Python 3.11+ 和 Bash。离线构建使用 Python 3.11+ 标准库；通过 `lib/python_runtime.sh` 选择已有解释器，不安装软件或修改 PATH。
 
@@ -64,9 +70,9 @@ Specialist，新 API／迁移才读 What's New；本机资源不随插件复制�
 
 Codex 的七份受管原生定义生成到非发现目录 `native-agent-templates/codex`。通过完整插件显式执行 `xy-config open` 可按已校验模板补齐用户级缺失定义并回读。项目同名文件在回执中单独报告。原生文件保留固定的角色标识和引导，正式任务用本端生效包读取规范角色和 Worker 约束。相同插件版本的不同包依各自来源摘要区分。迁离前先核验原物理包，迁离后由生效包执行，仍逐项核验本次授权、来源证明和 native ID。旧命令全部退出且进程占用核查通过后才可清理旧运行时。
 
-命名角色和注入专业指令共用内置 `xy-*` 定义、默认 Skill 及角色级偏好。注入使用通用子实例，不能据此声称宿主加载了命名定义。两者都要求宿主执行隔离，交付前核验本轮激活与实际调用依据。
+命名角色和注入专业指令共用内置 `xy-*` 定义、默认 Skill 及角色级偏好。注入使用通用子实例，不能据此声称宿主加载了命名定义。两者均需遵守当前工作区和宿主权限边界。
 
-`xy-config doctor` 报告实际来源和逐角色诊断。只认可当前模板，已存在的模型、推理、自定义额外字段和项目定义受保护。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
+`xy-config doctor` 报告实际来源和逐角色诊断。识别当前模板及完整引导和历史受管源码摘要可核验的兼容 v1 定义，已存在的模型、推理、自定义额外字段和项目定义受保护。命名及注入均核对本轮实体、身份和强制偏好。旧库存不会自动导入。磁盘回读、原生角色发现、实际模型及工作流运行各需对应证据。
 
 Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` 的 SolidGlass 静态主题，完整 MIT 许可随包保留，业务原稿保持独立。原型普通滚轮由业务页面滚动；鼠标平移使用 Space 拖动或中键，Ctrl/Cmd 滚轮缩放。响应式长页保持可用设计视口，不把 iframe 撑成整页高度。
 
@@ -83,7 +89,7 @@ Agent 控制台与原型交付／评审外壳共同使用限定在 `.sg-scope` �
 
 ## 精确资源与项目引导
 
-Codex 和 Claude Code 使用 C+ 会话调度。角色、Skill、模型和推理配置由 Harness 核对。仅在同一授权范围内串行复用符合条件的空闲 Writer，独立 QA 必须新建。
+Codex 和 Claude Code 使用 C+ 会话调度。角色、Skill、模型和推理配置由 PM 按宿主实际能力核对。仅在同一授权范围内串行复用符合条件的空闲 Writer，独立 QA 必须新建。
 
 Codex 和 Claude Code 的 PM 始终以宿主安装的固定物理根调用下列入口。激活[用户级运行时](INSTALL.md#用户级运行时)后，每次调用核对本端生效实体，恢复及追加时重新取用资源。已绑定任务继续核验原始来源和身份。保留原 helper 和明确的项目边界：
 

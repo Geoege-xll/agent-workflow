@@ -1,6 +1,8 @@
 # 安装 xy-workflow 正式插件
 
-本页对应 `xy-workflow 0.4.51`。该源码尚在开发，以下正式分支和下载链接对应已发布的 0.4.5。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
+0.4.52 本轮重构后的独立 Native Agent Config 离线 ZIP 含 54 个成员，221,567 B，SHA-256 `612e5b4b09ed57c31bab8634363c861b0738887d10f42b8b70621358b7ff77f5`，状态为 `unpublished`。完整七包由同一源码重新构建，以对应的 `candidate-manifest.json` 和 `SHA256SUMS` 为准。
+
+本页对应 `xy-workflow 0.4.52`。该源码尚在开发，以下正式分支和下载链接对应已发布的 0.4.5。插件与 Native Agent Config 共用版本。从下文的正式分支安装，或参考[源码本地构建](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/development.md#本地构建)。组件状态与 ZIP 摘要见包内 `plugins/maintenance/component.json`。正式安装使用 Git stable 来源和 GitHub Release，维护入口通过包内组件描述校验 ZIP，实际安装范围与版本以客户端回执为准。Windows 分发暂停。 [插件载荷](PLUGIN.md) · [发行记录](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/plans/stable-product-release.md) · [使用手册](https://github.com/Geoege-xll/agent-workflow/blob/main/docs/usage.md)
 
 本页 `xy-workflow` 身份由 `product/command_identity.json` 唯一维护；使用下列命令时核对匹配的远程分发资产与客户端回执，
 不能仅凭源码版本或命令说明判断本机已经切换。活动任务使用原物理资源完成后再按官方客户端切换。
@@ -21,7 +23,7 @@
 
 0.4.5 在 Codex 与 Claude Code 中按会话调度。新会话需分别核对固定入口、活动运行时和配套组件。默认在项目根目录派发。切换安装来源前，请保留在途任务使用的插件路径、工作目录和运行记录。切换前分别检查 Codex 与 Claude 的旧执行者、未完成发布及隔离工作区。确认停写或有效隔离后再切换。两个宿主共用当前系统账户的 `.xy-workflow-guards`。旧运行时不认识这些保护，检测到非空或不可信保护记录时禁止切换到不兼容版本。不能通过删除记录解决占用。
 
-新会话计划和执行副本位于本端数据根的 `workflows`。保留项目资料、旧任务原件及在办证据，不要手工清理这些目录。新业务通过 SessionStart 的 Harness 会话入口处理。
+0.4.52 开发版从原生宿主账户的插件数据父目录定位会话。新的物理计划位于该目录的 `.xy-workflow-history/workflows`；已有合法计划留在原市场的 `workflows`，保留其目录节点、所有权、历史和证据路径。通过当前已信任的 SessionStart 恢复原 PM，使用新生成的定位器执行 `session-view`、`session-recover` 和后续派发。旧定位器可以核对原历史，过期代次的写入被拒绝。不要移动、复制或手工清理这些目录。切换到不识别定位合同的旧包前须保留并核实全部原件；旧包本身的历史行为仍由该旧程序及宿主管理，不能把新入口的拒绝写入视为已撤销任意旧程序的运行权限。
 
 ## 前置条件
 
@@ -106,7 +108,7 @@ claude plugin install xy-workflow@xy-workflow --scope user
 claude plugin list --json
 ```
 
-安装后开始新会话。Claude Code 插件注册 SessionStart、PreToolUse、PostToolUse 和 Stop。当前开发源码在 PreToolUse 观察共享受管启动并核对已认领子实例的业务绑定；普通工具权限由宿主决定，PostToolUse 仅处理 ExitPlanMode。验收时另核对原生子实例记录。主会话 Stop 只做静默只读检查，不唤醒模型或释放资源保护。插件主会话默认 PM 低于用户自有默认设置优先级。发现插件不证明模型已经接管。
+安装后开始新会话。0.4.52 开发版的 Claude Code 插件使用 SessionStart 提供会话入口，PostToolUse 仅处理 ExitPlanMode。工具权限、沙箱和审批由 Claude Code 管理。主会话 Stop 只做静默只读检查，不唤醒模型或释放资源保护。插件主会话默认 PM 低于用户自有默认设置优先级。发现插件不证明模型已经接管。
 
 ## Antigravity CLI
 
@@ -144,20 +146,44 @@ resource 检查打包权威路径与摘要；inspect 检查明确项目及 adapt
 | 核对当前实体和项目目录 | `read source`、`read permissions` | 只读，不创建任务 |
 | 首次准备目录 | `write prepare-permissions` | 只准备缺失的私有目录，不授予权限 |
 | 查看当前工作 | `read session-view` | 只读，不归还执行名额 |
-| 同一 Codex PM 并行派发 | `read session-parallel dispatch A B`，隔离恢复可选预检 `read session-parallel probe A B` | 可仅传一个新任务 ID，单项派发后立即返回。仅生成原 PM 的原生回合参数，需保留同一 app-server 连接，分别核验各自绑定、目录和保护 |
-| 派发、绑定及结算 | `write session-start`、`write session-bind`、`write session-close` | 继续核验原任务、原实例、证据和当前摘要 |
+| 提案和授权 | `write session-propose`、`write session-authorize` | PM 核对用户自然语言或可核对的上级授权，记录来源、范围和条件 |
+| 交接与身份 | `write session-start`、`write session-bind` | 关联宿主返回的真实身份。独立工作按容量并行 |
+| 结果与审核 | `write session-consult`、`write session-deliver`、`write session-review` | PM 登记真实报告和命令回执，独立 QA 逐项给出结论 |
+| 文档与关闭 | `write session-documents`、`write session-close` | PM 在独立 QA 后决定验收，按需同步受控文档并决定收口 |
 
-Claude Code 在 `read` 或 `write` 后、动作名前保留原 PM 参数。Harness 调用单独使用规范前台命令。普通 Shell、SSH、Git、Skill 和 MCP 的调用、审批与实际访问由宿主处理。受管任务的实施和验收仍需获得业务授权。恢复命令 `recover` 可能归还名额，属于写入。
+Claude Code 保留 SessionStart 的原 PM 参数，Codex 沿用当前线程。宿主管理实例和工具权限。Harness 辅助记录与保护必要资源。普通当前指令可按任务 ID 登记，高风险和架构正文需明确登记决定。受保护修改和原型页面验收须核对各自授权。
 
 首次准备前核实 `project`。只有宿主支持并且用户允许时，才为该项目会话添加 `writable_roots` 中的任务状态目录。共享锁目录只需预先存在。目录就绪只说明结构完整，实际写入仍由宿主决定。不要放开整个用户目录、在办记录、插件目录或 Shell。独立 QA 继续保持业务代码只读。
 
-使用支持会话权限的客户端时，在项目会话初始化时核对一次权限清单。Codex 只把返回的两个项目路径加入本次工作区授权，保留宿主原有的工程与临时目录权限。Claude Code 使用原生工具权限，Harness 单独核对受管任务的启动和证据。若需要预先批准恢复查询，按本次会话的真实路径、原 PM、项目和请求限定到完整的只读命令。不要授权通用解释器、通配的写操作或其他项目。宿主没有提供相应能力时，目录准备本身不会减少它强制要求的确认。
+使用支持会话权限的客户端时，在项目会话初始化时核对一次权限清单。Codex 只把返回的两个项目路径加入本次工作区授权，保留宿主原有的工程与临时目录权限。Claude Code 使用原生工具权限，PM 核对任务归属和证据。若需要预先批准恢复查询，按本次会话的真实路径、原 PM、项目和请求限定到完整的只读命令。不要授权通用解释器、通配的写操作或其他项目。宿主没有提供相应能力时，目录准备本身不会减少它强制要求的确认。
 
 若宿主拒绝授权，停止当前写入并保留已有保护。授权范围变化后先查看会话和绑定状态，避免重复派发或重放已经成功的写入。更换项目、宿主不支持会话授权或访问范围发生变化时，可能需要重新授权。需求确认和方案确认沿用原流程。
 
 ## 恢复与验收
 
 用同一工程的 `read session-view` 核对本会话。宿主各自保管会话状态和模型偏好，跨宿主只协调冲突的非文件资源。迁移前确认旧执行已停写或已隔离，保留归属未知的文件。不得把一个宿主的数据根重定向到另一端。详见[会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)。
+
+返回 `status=stopping`、`resource_pending=true` 时，`recorded_status` 表示已登记的业务结果。保留原件和相关保护。PM 核实宿主已停写或从未派发且无冲突后，可用 `session-stop` 携带 `release` 续接，`marker` 取当前交接标识，`evidence` 写明实际依据。无需重复交付或审核，释放保护不改变原结论。
+
+已关闭任务只读保留当时的验收结论。明确要求核查当前实现时，另发只读复验。
+
+## 独立离线工作流维护
+
+0.4.52 的 Codex、Claude Code 候选提供独立维护入口。取得目标宿主真实候选 ZIP、原始候选清单及从可信记录取得的清单 SHA-256。完整展开本端 ZIP 至不会被宿主更新替换的物理目录 `P`，保留原清单 `M`、摘要 `S` 和原宿主私有数据目录 `D`。`H` 为 `codex` 或 `claude`，`D` 应在宿主正常工作时从本端 `PLUGIN_DATA` 或 `CLAUDE_PLUGIN_DATA` 记录。`doctor` 同时核对本账户稳定历史和旧市场原件；`cleanup --history`、`permissions --history` 与 `recover-cleanup --history --transaction <ID>` 在同一授权流程中明确选择稳定历史根，旧市场物理原件的维护仍指定其原 `D`。独立包、数据目录、业务项目必须各自独立。没有可信来源时先补齐原件。
+
+```sh
+bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/maintenance/workflow_maintenance.py" --host "$H" --manifest "$M" --manifest-sha256 "$S" --data-root "$D" doctor
+```
+
+上述前缀保持，末尾动作可用 `recover --project "$PROJECT" --pm "$PM"`、`permissions`、`guard-permissions`、`cleanup`、`runtime-preflight` 等。完整参数和动作由该独立入口的 `--help` 提供，原宿主已有的 Hook 进入故障状态时也可运行。恢复只使用原 PM 的计划及可核实的原件。独立恢复不需要最新 SessionStart，须核对所选宿主账户、原 PM、原物理项目及原计划节点，保持运行时活动指针兼容性。原计划（含旧单体 `plan.json`）缺失时停止，不能从空计划重建。依据已登记结果和实际资源占用恢复未完事项；证据缺失时保留原节点与保护。独立副本与当前活动候选摘要不一致时，先核对兼容运行时。
+
+原型交付兼容性可由同一独立入口只读执行 `prototype-doctor --project <实际项目> --adapter <选定适配器> --pages <具体原稿>`。历史实际私有根明确时可加 `--review-data-dir <旧根>`。诊断返回当前格式、可信工具及迁移条件；需更新时由原项目获准交付流程执行 `migrate-delivery`，保留旧评审、批注和原确认记录。
+
+项目清理预检 `project-cleanup-check` 的已有完整 JSON 可作为原 PM 的历史归档等价定位输入。在原 SessionStart 的 `read` 前缀和身份参数之后使用 `--archive-equivalence-from-receipt TASK RECEIPT session-pm-check report TASK`，其中 RECEIPT 是物理绝对 JSON 文件路径。它重核本次确切的冻结归档和原审核回执，一次返回原审核摘要及实际缺失目录的等价事实。双宿主清理仍须各自预检，定位参数不授予任何删除权限。详见[清理前核对](../docs/usage.md#已关闭交付与清理前核对)。
+
+清理和权限修改可在一个命令末尾加 `--interactive`，由系统本地确认窗口展示并授权实际对象。Agent 使用 `xy-maintenance` 时，也可通过原 PM 的原生同步问答生成和消费唯一 `--native-decision`。没有真实的匹配决定时拒绝写入。持锁复核原计划及物理节点，更新后的预览需新决定。清理中断时以系统返回的事务目录 ID 使用 `recover-cleanup --transaction` 核对隔离区和原位置。活动保护、受系统或 ACL 保护的权限、未知所有者、损坏原件及历史引用会留待核对。目录已可以读取但缺少所有者写权限时，维护只补足该已验证目录的写位。
+
+`runtime-preflight` 和 `runtime-activate` 复用原有候选与来源检查。`runtime-preview-rollback` 和 `runtime-rollback` 核对上一实体。`runtime-preview-cleanup`、`runtime-cleanup` 接受 `--active "$S" --backup "$B" --backup-sha256 "$OLD"`，完整方案由本次命令预览、真实用户授权和锁内复核。对被授权回收且归属确定的旧运行时，在必要时先补足其目录写位，再清理。`runtime-restore` 只在活动指针可信、原候选归档完整且整个活动实体缺失时重建该实体，原指针保持。现有损坏目录保留，需核实来源后处理。
 
 ## 用户级运行时
 
@@ -179,7 +205,7 @@ bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" acti
 bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" status
 ```
 
-预检的 `current`、`source`、`references`、`keep` 和 `remove` 分别列出当前实体、新来源、在办来源、保留原因和预计回收对象。若已具备第 5 步的独立回退归档，预检和激活均附 `--backup "$B" --backup-sha256 "$OLD"`，激活再附 `--expect-revision "$R"`，其中 `R` 取自此次预检。激活后自动回收与归档对应且已确认空闲的旧实体。检查 `removed` 和 `cleanup_deferred`，遇到延迟清理时先核对生效版本，再按第 5 步复查。缺少归档的版本继续保留。
+预检的 `current`、`source`、`references`、`keep`、`remove` 和 `cleanup` 分别列出当前实体、新来源、在办来源、保留原因、预计回收对象及实际节点与字节数。若已具备第 5 步的独立回退归档，预检和激活均附 `--backup "$B" --backup-sha256 "$OLD"`，激活再附 `--expect-revision "$R"`，其中 `R` 取自此次预检。涉及删除时，0.4.52 在实际系统原生确认通过后才清理对应且空闲的旧实体。检查 `removed` 和 `cleanup_deferred`，遇到延迟清理时先核对生效版本，再按第 5 步复查。缺少归档的版本继续保留。
 
 若提示发布未完成，请由原 PM 用当前版本恢复发布。若缺少任务原件、已登记的基线或尚未核验的原实体，保留旧指针并从可信原件核实。只有旧格式的文件而没有对应登记时，不得按当前工作树补签。若有并发写入，在安全节点重新预检。预检本身不改写业务任务。
 
@@ -200,7 +226,7 @@ bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" prev
 bash "$P/lib/python_runtime.sh" -I -B -X utf8 "$P/plugins/runtime_store.py" verify-upgrade --sha256 "$S" --backup "$B" --backup-sha256 "$OLD" --expect-revision "$R"
 ```
 
-`verify-upgrade` 在同一宿主锁内复查活动摘要、回退归档、任务原件及来源，自动删除预览中已核验且无进程占用的完整旧运行时。业务验收由原 PM 核对，命令只确认技术核验与清理结果。切换版本后需重新预览。在办领取和隔离保护以原件、签收和本端来源证明核验，保留全部证据和租约。清理前停止使用旧入口，等待旧命令退出。除目录锁外，预览和执行还检查当前用户进程的路径与工作目录。占用或无法归属的旧命令会使对应包留在 `keep`，进程核对受限或内容异常时同样保留。核实停用后重新预览。固定入口、未登记目录、会话、任务证据均不纳入删除范围。被移除的上一代不再显示为 `previous`，回退时从独立归档解出候选，用原清单与 `OLD` 重走预检及激活。归档完整仅证明可还原载荷，缺少独立来源证明协议的旧包无法接管已迁离来源的在办记录。
+`verify-upgrade` 先展示实际清理对象并取得系统原生确认，再在同一宿主锁内复查活动摘要、回退归档、任务原件及来源，清除预览中已核验且无进程占用的完整旧运行时。`--expect-revision` 用于匹配预览，摘要本身不授予删除权限。业务验收由原 PM 核对，命令只确认技术核验与清理结果。切换版本后需重新预览。在办领取和隔离保护以原件、签收和本端来源证明核验，保留全部证据和租约。清理前停止使用旧入口，等待旧命令退出。除目录锁外，预览和执行还检查当前用户进程的路径与工作目录。占用或无法归属的旧命令会使对应包留在 `keep`，进程核对受限或内容异常时同样保留。核实停用后重新预览。固定入口、未登记目录、会话、任务证据均不纳入删除范围。被移除的上一代不再显示为 `previous`，回退时从独立归档解出候选，用原清单与 `OLD` 重走预检及激活。归档完整仅证明可还原载荷，缺少独立来源证明协议的旧包无法接管已迁离来源的在办记录。
 
 清理中断后，查看 `status` 的 `pending_cleanup`。对其中的旧摘要 `OLD`，沿用原独立回退归档 `B`，将 `S` 更新为当前生效摘要。重新执行上面的 `preview-cleanup`，核对范围后用新返回的 `revision` 执行 `verify-upgrade`。即使旧目录已经消失，也需完成这一步以撤销待清记录。旧版本仍被引用或占用时会保留。剩余文件被替换、修改或目录中出现未知内容时，整包保留待核对。没有待清记录的未登记残片不自动删除，不要强制递归删除。
 
@@ -236,7 +262,7 @@ status/doctor 不准备组件、创建连接或权限记录，不启动 HTTP、�
 
 既有组件功能提供本机模型目录、用户／项目调用偏好和工作流项目启停；准确发行状态以 Release 资产与固定描述为准，不从源码版本推断已经安装。配置页默认进入“调用偏好”，原生定义文件为独立模式；Codex 零原生文件或 Claude 仅有只读插件角色时仍有通用偏好入口。纯只读解析器随插件交付，不需要常驻配置服务。
 
-从完整 Codex 插件显式执行 `xy-config open` 会按来源校验和 CAS 自动补齐缺失的用户级内置原生定义，实际回读后打开控制台。项目同名文件在回执中单独报告。用 `xy-config doctor` 查看当前包的版本、摘要和角色来源。只认可与当前受管模板一致的定义，保留用户模型、推理及额外字段。遇到未知定义或来源冲突先检查原文件。磁盘回读、宿主发现和实际启动分别核验。
+从完整 Codex 插件显式执行 `xy-config open` 会按来源校验和 CAS 自动补齐缺失的用户级内置原生定义，实际回读后打开控制台。项目同名文件在回执中单独报告。用 `xy-config doctor` 查看当前包的版本、摘要和角色来源。`current_definition` 表示与当前模板一致；`compatible_managed_template` 表示完整引导与已知历史受管来源可核验且兼容当前派发。两种检查只读，保留用户模型、推理及额外字段。遇到未知定义或来源冲突先检查原文件。磁盘回读、宿主发现和实际启动分别核验。
 
 启动器按插件固定描述校验配套组件。开发候选使用与固定摘要匹配的显式离线包，已发布版本可按描述中的地址下载。在本端官方插件数据目录中按需保存以下内容。独立组件显式指定的维护目录由调用者单独管理。
 

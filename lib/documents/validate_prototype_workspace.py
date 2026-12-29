@@ -1554,7 +1554,7 @@ class DependencyValidator:
             if current != expected:
                 raise ValidationError(f"prototype dependency {target} changed during validation")
 
-    def fingerprint(self, page: PurePosixPath) -> str:
+    def fingerprint(self, page: PurePosixPath, *, original_page: bytes | None = None) -> str:
         """每页独立计算资源闭包；排序与长度前缀使遍历顺序和拼接边界不影响结果。"""
 
         closure: set[PurePosixPath] = set()
@@ -1572,7 +1572,7 @@ class DependencyValidator:
         digest = hashlib.sha256(FINGERPRINT_DOMAIN)
         for target in sorted(closure, key=lambda path: path.as_posix()):
             path_bytes = target.as_posix().encode("utf-8")
-            raw = self.contents[target]
+            raw = original_page if target == page and original_page is not None else self.contents[target]
             digest.update(len(path_bytes).to_bytes(8, "big"))
             digest.update(path_bytes)
             digest.update(len(raw).to_bytes(8, "big"))
@@ -1777,7 +1777,7 @@ def validate_workspace(
 
 def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str, *,
                            pages: list[str], adapter: str, writer_copy: bool = False, preparing: bool = False,
-                           shared_writer: bool = False) -> dict:
+                           shared_writer: bool = False, historical_pages: dict | None = None) -> dict:
     """捕获明确页面的真实渲染闭包，不要求项目拥有通用查看器或索引。
 
     与历史 index 校验共用解析、no-follow 文件读取和 v1 指纹域；只有
@@ -1807,15 +1807,29 @@ def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str
             if writer_copy and ".xy-prototype-entry" in os.listdir(prototype_fd):
                 raise ValidationError("unexpected managed mount in Writer copy")
             dependencies.writer_pages = frozenset(PurePosixPath(name) for name in pages)
-        result = []
+        result, historical_bodies = [], {}
         for name in sorted(pages):
             source = PurePosixPath(name)
+            path = (prototype / name).as_posix()
             parser = PageParser(name)
             _parse_html(parser, dependencies.text(source, size_limit=MAX_TEXT_FILE_SIZE), name)
             _validate_page_structure(parser)
             dependencies.validate_path(source)
-            result.append({"path": (prototype / name).as_posix(),
-                           "dependency_fingerprint": dependencies.fingerprint(source)})
+            fingerprint = dependencies.fingerprint(source)
+            expected = (historical_pages or {}).get(path)
+            if expected and expected != fingerprint:
+                # 只在已经核验真实挂载及其业务依赖后，尝试精确管理标签的可逆
+                # 投影。仅完整旧闭包摘要相等才允许复原旧来源键，任何正文/资源
+                # 改动仍正常改变指纹。返回旧字节只用于本次历史评审，不写原稿。
+                from lib.documents.prototype_file_entry import entry_present, prepared_page, strip_entry, migration_allows
+                raw = dependencies.contents[source]
+                if entry_present(raw):
+                    for candidate in (strip_entry(raw), prepared_page(raw, legacy=True), prepared_page(raw)):
+                        if (dependencies.fingerprint(source, original_page=candidate) == expected
+                                and migration_allows(project_root, prototype, path, raw, candidate, expected)):
+                            historical_bodies[path], fingerprint = candidate, expected
+                            break
+            result.append({"path": path, "dependency_fingerprint": fingerprint})
         dependencies.require_current_identities()
         navigation.require_current_inputs()
         current_fd = _walk_directory(project_fd, prototype, "current prototype root")
@@ -1827,6 +1841,7 @@ def capture_selected_pages(project_root: str | Path, prototype_relative_raw: str
             os.close(current_fd)
         # 每份字节来自刚才验证的同一捕获，不按普通路径重新读取资源。
         files = {(prototype / path).as_posix(): body for path, body in dependencies.contents.items()}
+        files.update(historical_bodies)
         for path in navigation.delivery_inputs:
             expected_digest, expected_identity = navigation.inputs[path]
             body, actual_identity = snapshot_navigation(path)

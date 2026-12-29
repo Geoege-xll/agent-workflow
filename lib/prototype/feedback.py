@@ -79,7 +79,7 @@ def validate_feedback(root: str | Path, adapter: str, feedback: dict, *,
         from lib.documents.prototype_handoff import check_review_reference
         reference = check_review_reference(feedback.get("review"))
         data_dir = review.request_data_dir(root, reference["request_id"], data_dir,
-                                           review_id=reference["review_id"], live=feedback["schema_version"] == 5)
+                                           review_id=reference["review_id"], live=feedback["schema_version"] == 5, adapter=adapter)
     if isinstance(feedback, dict) and type(feedback.get("schema_version")) is int and feedback["schema_version"] == 5:
         # 活动源只读取独立live元数据，不把旧不可变包或最新服务指针当作来源身份。
         from lib.documents.prototype_live import validate_live_feedback
@@ -98,7 +98,7 @@ def _validate_feedback_v4(root, adapter, envelope, *, data_dir=None):
     check_feedback(envelope, pages)
     current, metadata, files, navigation = capture_review(root, adapter, context["plan_source"],
             context["request_id"], pages, tool=context["tool"], format_version=4,
-            data_dir=data_dir)
+            data_dir=data_dir, historical_pages={page["path"]: page["dependency_fingerprint"] for page in context["pages"]})
     review.validate_bundle(context, data_dir=data_dir, source_files=files, navigation=navigation, format_version=4)
     if current != context:
         raise FeedbackError("反馈绑定已过期或来源不匹配；请保留原意见并重新准备评审")

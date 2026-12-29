@@ -18,7 +18,8 @@ sys.dont_write_bytecode = True
 if not __package__: sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lib.documents import prototype_review as review
-from lib.documents.prototype_live import LiveSource, capture_live, register_live, replace_json, read_json, resolve_live
+from lib.documents.prototype_live import (LiveSource, LiveError, capture_live, register_live,
+    replace_json, read_json, resolve_live, require_current, _read_live_metadata, inherit_unchanged_draft)
 from lib.documents.prototype_server import PrototypeServer
 from lib.documents.prototype_targets import _object, json_bytes
 
@@ -186,19 +187,93 @@ def _launch(configuration, fd):
             process.stdout.close(); process.stderr.close()
 
 
-def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None):
+def _selected_revision(root, adapter, plan, request_id, pages, current, navigation, fd, data_dir, saved_review):
+    """同一明确请求下优先恢复与原稿完全一致的旧版本，禁止猜最新修订。"""
+    from lib.documents.prototype_file_entry import read_tool_snapshot
+
+    def load(review_id):
+        identity = {"project_id": current["project_id"], "request_id": request_id, "review_id": review_id}
+        old = _read_live_metadata(identity, data_dir)
+        if old is None:
+            return None
+        if (old["adapter"] != adapter or old["plan_source"] != plan
+                or {page["path"] for page in old["pages"]} != set(pages)):
+            return None
+        try:
+            _, _, previous_navigation = require_current(root, old, data_dir=data_dir)
+        except LiveError:
+            return None
+        # 旧来源证明与工具快照证明独立。任何工具缺失或篡改均不能悄悄变成新审。
+        read_tool_snapshot(data_dir, old["tool"])
+        return old, previous_navigation
+
+    if saved_review is not None:
+        if not isinstance(saved_review, str) or not re.fullmatch(r"[a-f0-9]{64}", saved_review):
+            raise ValueError("评审修订摘要无效")
+        selected = load(saved_review)
+        if selected is None:
+            raise ValueError("指定旧评审来源已改变或不属于所选页；保留旧意见，请以当前来源准备新评审")
+        return selected
+    names = [name for name in os.listdir(fd) if re.fullmatch(r"[a-f0-9]{64}", name)]
+    if current["review_id"] in names:
+        exact = load(current["review_id"])
+        if exact is None:
+            raise ValueError("当前评审来源在打开期间变化；请重新核对")
+        return exact
+    if len(names) > 256:
+        raise ValueError("历史修订过多；请用 --review-id 明确打开旧审")
+    matches = [old for name in sorted(names) if (old := load(name)) is not None]
+    if len(matches) > 1:
+        raise ValueError("存在多份同源历史评审；请用 --review-id 明确选择，原意见均保留")
+    return matches[0] if matches else (current, navigation)
+
+
+def open_service(root, adapter, plan, request_id, pages=None, *, data_dir=None, saved_review=None):
     review.require_external_data_dir(root, data_dir)
     if not isinstance(pages, list) or not pages: raise ValueError("open必须显式登记具体页面数组")
-    from lib.documents.prototype_file_entry import prepared_delivery, publish_binding
-    # open只消费当前所选根中的已验证挂载和登记。向子进程传入同一明确路径，
-    # 不允许公开目录把私有连接重定向到历史根。
-    _, data_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
-    tool, _ = review.capture_tool(format_version=5)
-    context, _, _, navigation = capture_live(root, adapter, plan, request_id, pages, tool=tool, data_dir=data_dir)
-    register_live(root, context, data_dir=data_dir)
-    with service_directory(context, data_dir, create=True) as (_, fd), review._lock(fd):
+    from lib.documents.prototype_file_entry import prepared_delivery, publish_binding, read_tool_snapshot
+    # 交付目录身份、实际工具快照及活动修订分别校验。版本号变化本身不重绑原稿。
+    catalog, data_dir = prepared_delivery(root, adapter, pages, data_dir=data_dir)
+    tool = catalog["tool"]
+    read_tool_snapshot(data_dir, tool)
+    current, _, _, navigation = capture_live(root, adapter, plan, request_id, pages, tool=tool, data_dir=data_dir)
+    with service_directory(current, data_dir, create=True) as (_, fd), review._lock(fd):
+        context, navigation = _selected_revision(root, adapter, plan, request_id, pages, current,
+                                                 navigation, fd, data_dir, saved_review)
+        register_live(root, context, data_dir=data_dir)
         try: connection = _read_connection(fd, context)
         except FileNotFoundError: connection = None
+        if connection and connection["context"] != context:
+            inherit_unchanged_draft(root, context, connection["context"], data_dir=data_dir)
+        elif not connection:
+            # 停止服务后仍按明确请求中的实际修订选择前序草稿。歧义须由操作者保留
+            # 并明确处理，不能猜测最新文件时间或把不同来源的意见混成一个草稿。
+            from lib.documents.prototype_live import LiveSource
+            if not LiveSource(root, context, data_dir=data_dir).read_draft()["revision"]:
+                candidates = []
+                for name in os.listdir(fd):
+                    if not re.fullmatch(r"[a-f0-9]{64}", name) or name == context["review_id"]:
+                        continue
+                    original = _read_live_metadata({"project_id": context["project_id"], "request_id": request_id,
+                                                    "review_id": name}, data_dir)
+                    if original and original["plan_source"] == plan and original["adapter"] == adapter:
+                        if LiveSource(root, original, data_dir=data_dir).read_draft()["draft"] is not None:
+                            candidates.append(original)
+                if len(candidates) == 1:
+                    inherit_unchanged_draft(root, context, candidates[0], data_dir=data_dir)
+                elif len(candidates) > 1:
+                    # 已继承的旧记录通过实际前序摘要排除祖先，保留分叉歧义。
+                    from lib.documents.prototype_live import live_directory
+                    ancestors = set()
+                    for candidate in candidates:
+                        with live_directory(candidate, data_dir) as (_, previous_fd):
+                            try: record = read_json(previous_fd, "draft-lineage.json", review.MAX_MANIFEST_BYTES)
+                            except FileNotFoundError: continue
+                            ancestors.add(record["review_id"])
+                    candidates = [candidate for candidate in candidates if candidate["review_id"] not in ancestors]
+                    if len(candidates) != 1:
+                        raise ValueError("存在多份历史草稿，保留原意见；请明确处理历史修订")
+                    inherit_unchanged_draft(root, context, candidates[0], data_dir=data_dir)
         reused = bool(connection and connection["context"] == context and _active(connection))
         if not reused:
             if connection: _stop(connection)
@@ -245,10 +320,8 @@ def verified_delivery(root, adapter, pages, *, data_dir=None):
             reference = {key: binding[key] for key in ("request_id", "review_id")}
             if resolve_live(root, reference, data_dir=data_dir) != registered or not _active(connection):
                 raise ValueError("评审未就绪，请重新执行 open")
-            context, _, files, navigation = capture_live(
-                root, adapter, registered["plan_source"], binding["request_id"], pages, data_dir=data_dir)
-            if context != registered:
-                raise ValueError("评审来源已改变，请核对原稿及需求后重新执行 open")
+            _, files, navigation = require_current(root, registered, data_dir=data_dir)
+            context = registered
             for item in navigation:
                 page = selected[item["path"]]
                 display = presentation(files[item["path"]])
@@ -288,10 +361,13 @@ def serve_from_pipe(fd):
     value = review._closed_json(raw)
     _object(value, {"root", "adapter", "plan", "request_id", "pages", "data_dir", "review_id", "instance"}, "可信启动")
     if not isinstance(value["instance"], str) or not re.fullmatch(r"[a-f0-9]{48}", value["instance"]): raise ValueError("可信启动实例无效")
-    tool, tools = review.capture_tool(format_version=5)
-    context, _, _, navigation = capture_live(value["root"], value["adapter"], value["plan"], value["request_id"], value["pages"], tool=tool, data_dir=value["data_dir"])
-    if context["review_id"] != value["review_id"]: raise ValueError("来源在启动期间变化")
-    from lib.documents.prototype_file_entry import require_prepared
+    context = resolve_live(value["root"], {"request_id": value["request_id"], "review_id": value["review_id"]}, data_dir=value["data_dir"])
+    if (context["adapter"] != value["adapter"] or context["plan_source"] != value["plan"]
+            or {page["path"] for page in context["pages"]} != set(value["pages"])):
+        raise ValueError("来源在启动期间变化")
+    _, _, navigation = require_current(value["root"], context, data_dir=value["data_dir"])
+    from lib.documents.prototype_file_entry import require_prepared, read_tool_snapshot
+    tools, _ = read_tool_snapshot(value["data_dir"], context["tool"])
 
     def delivery_catalog():
         # 直接读取该项目最新受管登记，使已复用的服务也看到重新归组的旧页。

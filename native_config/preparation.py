@@ -15,6 +15,7 @@ import tomllib
 from product.release_channels import VERSION_SOURCE, version_from_bytes
 
 from . import codecs, storage
+from .preference_contract import compatible_codex_bootstrap
 from .activation import IDENTITY, PLUGIN_NAME
 from .transport import service_version
 from .contracts import ConfigError, ConflictError, absolute_path, unique_json
@@ -313,7 +314,11 @@ def inspect_definitions(source, found, host_root):
         current = tomllib.loads(agent.document.text)
         target = tomllib.loads(item.body.decode())
         matches = all(current.get(key) == value for key, value in target.items())
-        row["reason"] = "current_definition" if matches else "unknown_managed_template"
+        compatible = (all(current.get(key) == target.get(key) for key in ("name", "description"))
+                      and compatible_codex_bootstrap(current.get("developer_instructions"),
+                                                     target.get("developer_instructions")))
+        row["reason"] = ("current_definition" if matches else "compatible_managed_template" if compatible
+                         else "unknown_managed_template")
     return roles
 
 

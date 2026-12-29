@@ -64,7 +64,7 @@ def main():
                           "version": data["version"], "sha256": data["artifact"]["sha256"]}, ensure_ascii=False))
         return 0
     except store.ComponentError as error:
-        print(json.dumps({"status": "DISTRIBUTION_REJECTED", "code": str(error)}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"status": "DISTRIBUTION_REJECTED", "code": error.code}, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

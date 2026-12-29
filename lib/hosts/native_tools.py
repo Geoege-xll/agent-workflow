@@ -1,16 +1,13 @@
-"""Host tool events and original receipts for dispatch, Skill verification and QA."""
-from collections import Counter
+"""Original command receipts from host events. The caller chooses the work scope."""
+from collections import Counter, defaultdict
 from dataclasses import dataclass
-import re
 from hashlib import sha256
 
 from lib.runtime import record_io as records
-from lib.runtime.contracts import require
-from lib.hosts.dispatch_contract import _codex_events, _collaboration_arguments, codex_read_options, review_tool
+from lib.runtime.contracts import Fault, require
 from lib.hosts.native_processes import (
-    _cat_path, _projected_skill_path, _codex_execution, _input_free_poll, _process_call, _process_result, _process_waits,
-    _truncated_output, codex_dispatch_aborted, codex_shell_arguments, codex_shell_output,
-    codex_success_text, settle_stream,
+    _truncated_output, codex_dispatch_aborted, codex_shell_arguments, codex_success_text,
+    native_command_digest, poll_arguments, process_output_digest, process_report,
 )
 
 
@@ -22,16 +19,15 @@ def codex_call_result_matches(call, result):
             and result.get("type") == call["type"] + "_output")
 
 
-def codex_cancelled_call(call, result):
-    """Match the original native call identity and its explicit dispatch cancellation."""
-    return codex_call_result_matches(call, result) and codex_dispatch_aborted(result)
-
-
 def claude_foreground_pair(command, call, result):
     """Check native pairing before checking cwd, output and exit."""
+    require(len(call["message"]["content"]) == len(result["message"]["content"]) == 1,
+            "expected individual native Bash events")
     invocation, = call["message"]["content"]
     response, = result["message"]["content"]
     require(call["type"] == "assistant" and result["type"] == "user"
+             and call["message"].get("role", "assistant") == "assistant"
+             and result["message"].get("role", "user") == "user"
              and invocation["type"] == "tool_use" and invocation["name"] == "Bash"
              and invocation["input"]["command"] == command and not invocation["input"].get("run_in_background")
              and invocation["id"] and invocation["id"] == response["tool_use_id"]
@@ -43,40 +39,40 @@ def claude_foreground_pair(command, call, result):
     return invocation, response
 
 
-def _pair_identity(command, call, result):
-    """Screen the original foreground result before binding the individual receipt."""
+def validate_transcript_pair(run, call, result, cwd):
+    command = run["command"]
     if call["type"] == "response_item":
         invocation, response = call["payload"], result["payload"]
         args = codex_shell_arguments(invocation)
-        require(args is not None
-                 and args["cmd"] == command
-                 and result["type"] == "response_item" and response["type"] == ("custom_tool_call_output" if invocation["type"] == "custom_tool_call" else "function_call_output")
-                 and invocation["call_id"] and invocation["call_id"] == response["call_id"],
-                 "mismatched native command")
-        require(codex_success_text(response) is not None, "native execution failed")
-        return invocation["call_id"], args
-    else:
-        invocation, response = claude_foreground_pair(command, call, result)
-        require("content" in response, "mismatched native Bash result")
-        # Claude may expose only is_error. An explicit conflicting status cannot
-        # be normalized to success, even when the outer tool_result says success.
-        for status in (response, result.get("toolUseResult")):
-            if isinstance(status, dict):
-                require(status.get("interrupted", False) is False, "interrupted native Bash result")
-                require(not status.get("backgroundTaskId"), "unverified native Bash background process")
-                for key in ("exit_code", "exitCode"):
-                    if key in status:
-                        require(type(status[key]) is int and status[key] == 0, "invalid native Bash exit code")
-    return invocation["id"], None
-
-
-def validate_transcript_pair(run, call, result, cwd):
-    cid, args = _pair_identity(run["command"], call, result)
-    if args is not None:
-        require(args.get("workdir", cwd) == cwd, "mismatched native command")
-    else:
-        require(call["cwd"] == result["cwd"] == cwd, "mismatched native Bash result")
-    return cid, call, result
+        require(args and args["cmd"] == command and (cwd is None or args.get("workdir", cwd) == cwd)
+                and result["type"] == "response_item" and codex_call_result_matches(invocation, response),
+                "mismatched native command")
+        require(codex_success_text(response) is not None,
+                "native execution failed or has incomplete output", code=Fault.RECEIPT)
+        return invocation["call_id"], call, result
+    invocation, response = claude_foreground_pair(command, call, result)
+    require(cwd is None or call.get("cwd") == result.get("cwd") == cwd, "mismatched native Bash workspace")
+    for field in ("agentId", "sessionId", "isSidechain"):
+        require(call.get(field) == result.get(field), "mismatched native Bash identity")
+    content = response.get("content")
+    require(isinstance(content, str) or isinstance(content, list) and content and all(
+        isinstance(block, dict) and block.get("type") == "text" for block in content),
+        "mismatched native Bash result")
+    texts = [content] if isinstance(content, str) else [block.get("text") for block in content]
+    require(all(isinstance(value, str) and not _truncated_output(value)
+                and not value.lstrip().startswith("<persisted-output>") for value in texts),
+            "incomplete native Bash output", code=Fault.RECEIPT)
+    for status in (response, result.get("toolUseResult")):
+        if isinstance(status, dict):
+            require(status.get("interrupted", False) is False, "interrupted native Bash result")
+            require(not status.get("backgroundTaskId"), "unverified native Bash background process")
+            require(not status.get("truncated") and not status.get("isTruncated"),
+                    "incomplete native Bash output", code=Fault.RECEIPT)
+            for key in ("exit_code", "exitCode"):
+                if key in status:
+                    require(type(status[key]) is int, "invalid native Bash exit code")
+                    require(status[key] == 0, "native Bash execution failed", code=Fault.RECEIPT)
+    return invocation["id"], call, result
 
 
 def tool_ids(event):
@@ -105,21 +101,16 @@ def _shell_calls(event):
                 yield block.get("input", {}).get("command"), block.get("id")
 
 
-def match_transcripts(events, transcripts, *, cwd=None, terminal=None):
-    """Re-select the current turn independently of each submitted, validated original."""
-    transcripts = list(transcripts)
-    commands = []
-    ids = set()
-    for cid, *chain in transcripts:
-        require(isinstance(cid, str) and cid and cid not in ids, "duplicate or invalid native command ID")
-        matches = [command for event in chain for command, call_id in _shell_calls(event) if call_id == cid]
-        require(len(matches) == 1 and isinstance(matches[0], str), "missing or ambiguous native command")
-        commands.append(matches[0])
-        ids.add(cid)
-    require(ids, "missing native executions")
-    for (_, *chain), original in zip(transcripts, select_receipts(events, commands, cwd=cwd, terminal=terminal), strict=True):
-        require(records.json_digest(chain) == records.json_digest(original.events), "incomplete or changed native command receipt")
-    return frozenset(ids)
+def compare_receipt_events(chain, actual):
+    """Compare an immutable older projection to a freshly settled native receipt."""
+    # 只有完整旧投影没有新增字段时才允许投影当前原件。调用者必须先用
+    # select_receipts 结算真实原件，不能用提交的旧回执自行证明命令归属。
+    if not any("command_sha256" in event.get("payload", {}).get("item", {}) for event in chain):
+        actual = [dict(event, payload=dict(event["payload"], item={k: v for k, v in event["payload"]["item"].items()
+                    if k != "command_sha256"})) if "command_sha256" in event.get("payload", {}).get("item", {})
+                  else event for event in actual]
+    require(records.json_digest(chain) == records.json_digest(actual),
+            "incomplete or changed native command receipt", code=Fault.RECEIPT)
 
 
 def claude_reports(events):
@@ -176,65 +167,38 @@ def claude_turn_end(row, following):
 
 
 class _ReceiptTurn:
-    """Index one native turn's original rows; no evidence from another scope is used."""
+    """Index the supplied originals once by host identity, without simulating execution."""
     def __init__(self, events, commands):
         self.events = list(events)
-        self.candidates = {command: [] for command in commands}
-        self.by_id = {}
-        self.executions = {}
-        self.progress = {}
+        self.by_id = defaultdict(list)
+        self.candidates = defaultdict(list)
+        self.polls = defaultdict(list)
+        self.launches = {}
+        self.executions = defaultdict(list)
         self.boundaries = []
-        self.selected_ids = set()
         for index, event in enumerate(self.events):
-            row = index, event
-            for cid in {key for key in tool_ids(event) if isinstance(key, str)}:
-                self.by_id.setdefault(cid, []).append(row)
+            for cid in tool_ids(event):
+                if isinstance(cid, str) and cid:
+                    self.by_id[cid].append(index)
             for command, cid in _shell_calls(event):
-                if command in self.candidates:
-                    if event.get("type") == "assistant":
-                        require(len(event["message"]["content"]) == 1,
-                                "command evidence requires an individual native Bash event")
-                    self.candidates[command].append((index, cid, event))
-            if event.get("type") == "event_msg":
-                item = event["payload"]
+                self.launches[index] = cid
+                if isinstance(command, str) and command in commands:
+                    self.candidates[command].append((index, cid))
+            item = event.get("payload", {})
+            if event.get("type") == "response_item":
+                poll = poll_arguments(item)
+                if poll and type(poll.get("session_id")) is int:
+                    self.polls[poll["session_id"]].append((index, poll))
+            elif event.get("type") == "event_msg":
                 if item.get("type") in {"task_started", "task_complete", "turn_aborted"}:
-                    self.boundaries.append(row)
-                if item.get("type") in {"item_started", "item_completed"}:
-                    execution = item.get("item", {})
-                    if isinstance(execution.get("id"), str):
-                        self.executions.setdefault(execution["id"], []).append(row)
-            elif event.get("type") == "native_script_progress":
-                self.progress.setdefault(event["payload"]["script_call_id"], []).append(row)
-        self.stream = list(_codex_events(self.events))
-        self.settlement = None
-        # 选择前台回执也要核对迟到的真实退出。整轮只有一次独立的结算。
-        if any(kind in {"item_started", "item_completed"} and item["type"] == "CommandExecution"
-               for kind, item in self.stream):
-            self.settlement = settle_stream("codex", self.stream)
-
-    def candidates_for(self, command):
-        matches = []
-        for position, cid, call in self.candidates[command]:
-            related = self.by_id.get(cid, ()) if isinstance(cid, str) else ()
-            # 唯一且配对完整的派发前取消没有执行命令，不计作有效调用。
-            if (call.get("type") == "response_item" and len(related) == 2
-                    and related[0] == (position, call) and related[1][0] > position
-                    and related[1][1].get("type") == "response_item"
-                    and codex_cancelled_call(call["payload"], related[1][1]["payload"])):
-                continue
-            matches.append((position, cid, call))
-        return matches
-
-    def pair(self, command, candidate):
-        position, cid, call = candidate
-        require(isinstance(cid, str) and cid, "invalid native command ID")
-        related = self.by_id.get(cid, ())
-        require(len(related) == 2 and related[0] == (position, call) and related[1][0] > position,
-                "ambiguous or incomplete native command result")
-        return related
+                    self.boundaries.append((index, event))
+                execution = item.get("item", {})
+                if (item.get("type") in {"item_started", "item_completed"}
+                        and execution.get("type") == "CommandExecution"):
+                    self.executions[execution.get("id")].append(index)
 
     def completed_turn(self, terminal):
-        """Only the current native closed work turn may contain complete repeat batches."""
+        """Check a legacy explicit terminal binding only when supplied."""
         host, result, marker = terminal
         if host == "codex":
             if not self.events or self.boundaries != [(0, self.events[0]), (len(self.events)-1, self.events[-1])]:
@@ -259,107 +223,6 @@ class _ReceiptTurn:
                     claude_turn_end(row, next_row) for row, next_row in zip(self.events, self.events[1:]))
         return False
 
-    def independent_single_group(self, command, candidate):
-        """单命令重跑只有宿主的独占实际进程终结才能证明独立组界。"""
-        (position, call), (last, result) = self.pair(command, candidate)
-        if call.get("type") != "response_item" or self.settlement is None:
-            return False
-        process = _process_result(codex_shell_output(result["payload"]))
-        if process.session is not None:
-            # 异步进程的启动、原生完成和最后一次空轮询由 select 完整核验。
-            return len(self.process_instances(process.session, candidate[1])) == 1
-        executions = [(key, rows) for key, rows in self.executions.items()
-                      if rows and position < rows[0][0] < last]
-        if len(executions) != 1:
-            return False
-        execution_id, rows = executions[0]
-        cid = candidate[1]
-        # 宿主可能仅投影完成事件。以结算确认的原生执行 ID 和唯一调用归属证明组界，
-        # 同一调用也不能关联其他执行。完成原件必须早于该调用的退出回执。
-        owned = {key: owners for key, (_, owners) in self.settlement.process_instances.items() if cid in owners}
-        kinds = [event["payload"]["type"] for _, event in rows]
-        end_position, end = rows[-1]
-        return (owned == {execution_id: {cid}}
-                and end_position < last and kinds in (["item_completed"], ["item_started", "item_completed"])
-                and all(event["payload"]["item"].get("type") == "CommandExecution" for _, event in rows)
-                and type(end["payload"]["item"].get("exit_code")) is int
-                and end["payload"]["item"]["exit_code"] == 0
-                and cid in self.settlement.terminal_calls
-                and all(owner == cid or rows[-1][0] < position or rows[0][0] > last
-                        for owner, rows in self.by_id.items()))
-
-    def process_instances(self, pid, cid):
-        return [(execution, owners) for execution, (number, owners) in self.settlement.process_instances.items()
-                if number == pid and cid in owners]
-
-    def groups(self, commands, terminal):
-        if terminal is not None:
-            # 唯一命令组和重复命令组共用最终回合界限；唯一匹配不能拼接不同回合的结果。
-            require(self.completed_turn(terminal), "approved native commands require one completed terminal turn")
-        matches = {command: self.candidates_for(command) for command in commands}
-        if all(len(items) == 1 for items in matches.values()):
-            return [[(command, matches[command][0]) for command in commands]]
-        # 多个批准命令必须按完整组重复，不能从不同执行组各抽一条。
-        # 没有真实交付终态、单命令没有独立组界或出现不等量/错序，仍拒绝。
-        count = len(matches[commands[0]])
-        if (terminal is not None and count > 1 and all(len(items) == count for items in matches.values())
-                and (len(commands) > 1 or terminal[0] == "codex"
-                     and all(self.independent_single_group(commands[0], candidate)
-                             for candidate in matches[commands[0]]))):
-            ordered = sorted((candidate[0], command, candidate)
-                             for command, items in matches.items() for candidate in items)
-            require([command for _, command, _ in ordered] == commands * count,
-                    "approved native command groups are out of order")
-            # 若组内夹有其他 shell 命令，无法断言它们就是独立完整的同一验证组。
-            for begin in range(0, len(ordered), len(commands)):
-                group = ordered[begin:begin+len(commands)]
-                first, last = group[0][0], group[-1][0]
-                require(sum(1 for event in self.events[first:last+1] for _ in _shell_calls(event)) == len(commands),
-                        "ambiguous native command group boundary")
-                if terminal[0] == "claude":
-                    for _, command, candidate in group:
-                        (_, call), (_, result) = self.pair(command, candidate)
-                        require(call.get("uuid") and (result.get("sourceToolAssistantUUID")
-                                or result.get("parentUuid")) == call["uuid"],
-                                "unverified Claude command group origin")
-            return [[(command, candidate) for _, command, candidate in ordered[i:i+len(commands)]]
-                    for i in range(0, len(ordered), len(commands))]
-        for command, items in matches.items():
-            require(len(items) == 1,
-                    f"missing or ambiguous approved native command: expected 1 exact run of {command!r} "
-                    f"(matched {len(items)}; run verbatim without extra shell wrappers or suffixes)")
-
-    def select(self, command, candidate, previous, cwd):
-        pair = self.pair(command, candidate)
-        (position, call), (last, result) = pair
-        require(position > previous, "approved native commands are out of order")
-        if (call.get("type") == "response_item"
-                and (pid := _process_result(codex_shell_output(result["payload"])).session) is not None):
-            if self.settlement is None:
-                self.settlement = settle_stream("codex", self.stream)
-            chain, last = _process_receipt(self, position, call, pid)
-            args = codex_shell_arguments(call["payload"])
-            require(args and args["cmd"] == command, "mismatched native command")
-            cid = call["payload"]["call_id"]
-            if cwd is not None:
-                require(args.get("workdir", cwd) == cwd, "mismatched native command")
-        else:
-            cid, args = _pair_identity(command, call, result)
-            if cwd is not None:
-                require(args.get("workdir", cwd) == cwd if args is not None else call["cwd"] == result["cwd"] == cwd,
-                        "mismatched native command")
-            chain = pair
-        # 所有被选中的调用 ID 在原回合内须完整出现且只归属一个回执。
-        chain_ids = {}
-        for index, event in chain:
-            for related_id in {key for key in tool_ids(event) if isinstance(key, str)}:
-                chain_ids.setdefault(related_id, []).append(index)
-        require(not self.selected_ids & chain_ids.keys() and all(
-            positions == [index for index, _ in self.by_id[cid]] for cid, positions in chain_ids.items()),
-            "ambiguous or out-of-order native command")
-        self.selected_ids.update(chain_ids)
-        return SelectedCommand(command, cid, tuple(event for _, event in chain)), last
-
 
 @dataclass(frozen=True)
 class SelectedCommand:
@@ -368,246 +231,143 @@ class SelectedCommand:
     events: tuple
 
 
-def select_receipts(events, commands, *, cwd=None, terminal=None):
-    """Validate all complete groups; only the last independently verified group is evidence."""
+def _pair(turn, index, cid):
+    positions = turn.by_id.get(cid, ()) if isinstance(cid, str) else ()
+    require(len(positions) == 2 and positions[0] == index and positions[1] > index,
+            "ambiguous or incomplete native command", code=Fault.RECEIPT)
+    require(not any(index < i < positions[1] for i, _ in turn.boundaries),
+            "native command result crosses turns", code=Fault.RECEIPT)
+    return positions[1], turn.events[positions[1]]
+
+
+def _check_execution(turn, positions, command, output, *, pid=None):
+    """Corroborate an original result with its host lifecycle when available."""
+    rows = [turn.events[i]["payload"] for i in positions]
+    require([row["type"] for row in rows] in (["item_completed"], ["item_started", "item_completed"]),
+            "incomplete or duplicate native process exit", code=Fault.RECEIPT)
+    end = rows[-1]["item"]
+    require(isinstance(end.get("id"), str) and end["id"] and end.get("status") == "completed"
+            and type(end.get("exit_code")) is int and end["exit_code"] == 0,
+            "missing or unsuccessful native process exit", code=Fault.RECEIPT)
+    digest = sha256(command.encode()).hexdigest()
+    if pid is not None:
+        require(end.get("process_id") == str(pid), "missing native process ID")
+    for row in rows:
+        item = row["item"]
+        if "command" in item:
+            require(native_command_digest(item) == digest, "mismatched native command")
+        require(item.get("command_sha256", digest) == digest, "mismatched native command digest")
+        if item.get("process_id") is not None:
+            require(item["process_id"] == end.get("process_id"), "mismatched native process ID")
+    if "process_output_sha" in end:
+        require(end["process_output_sha"] == process_output_digest(output), "changed native process output")
+    if "aggregated_output" in end:
+        require(isinstance(end["aggregated_output"], str)
+                and process_output_digest(end["aggregated_output"]) == process_output_digest(output),
+                "changed native process output")
+
+
+def _background(turn, command, first, last, report):
+    """A literal launch, input-free polls and one host exit for the same session."""
+    pid = report.session
+    positions = [first, last]
+    chunks = [report.output]
+    for index, args in turn.polls[pid]:
+        if index < first:
+            continue
+        call = turn.events[index]["payload"]
+        require(index > last and args["chars"] == ""
+                and args.keys() <= {"session_id", "chars", "yield_time_ms", "max_output_tokens"},
+                "ambiguous or interactive native poll")
+        last, result = _pair(turn, index, call.get("call_id"))
+        require(result["type"] == "response_item" and codex_call_result_matches(call, result["payload"]),
+                "mismatched native poll")
+        report = process_report(result["payload"])
+        positions.extend((index, last))
+        chunks.append(report.output)
+        if report.session != pid:
+            break
+    require(report.code == 0 and all(isinstance(s, str) and not _truncated_output(s) for s in chunks),
+            "missing successful terminal poll or complete output", code=Fault.RECEIPT)
+    for index, cid in turn.launches.items():
+        if first < index < last and isinstance(cid, str):
+            for i in turn.by_id[cid][1:]:
+                require(process_report(turn.events[i].get("payload", {})).session != pid,
+                        "conflicting native session launches", code=Fault.RECEIPT)
+    matches = [rows for rows in turn.executions.values() if any(
+        first < i <= last and turn.events[i]["payload"]["item"].get("process_id") == str(pid) for i in rows)]
+    require(len(matches) == 1 and first < matches[0][0] and matches[0][-1] <= last,
+            "missing or ambiguous native process", code=Fault.RECEIPT)
+    execution = matches[0]
+    _check_execution(turn, execution, command, "".join(chunks), pid=pid)
+    positions.extend(execution)
+    if turn.boundaries:
+        require(len(turn.boundaries) == 2, "native process receipt crosses turns")
+        (start, a), (stop, b) = turn.boundaries
+        tid = a["payload"].get("turn_id")
+        require(start < first < last < stop and a["payload"]["type"] == "task_started"
+                and b["payload"]["type"] == "task_complete" and tid and b["payload"].get("turn_id") == tid
+                and all(turn.events[i]["payload"].get("turn_id") == tid for i in execution),
+                "wrong native process turn")
+        positions.extend((start, stop))
+    return tuple(turn.events[i] for i in sorted(positions))
+
+
+def _select(turn, command, cwd):
+    for first, cid in reversed(turn.candidates[command]):
+        call = turn.events[first]
+        last, result = _pair(turn, first, cid)
+        if call["type"] == "response_item":
+            invocation = call["payload"]
+            require(result["type"] == "response_item" and codex_call_result_matches(invocation, result["payload"]),
+                    "mismatched native command result")
+            if codex_dispatch_aborted(result["payload"]):
+                continue
+            args = codex_shell_arguments(invocation)
+            require(cwd is None or args.get("workdir", cwd) == cwd, "mismatched native workspace")
+            report = process_report(result["payload"])
+            if report.session is not None:
+                return SelectedCommand(command, cid, _background(turn, command, first, last, report))
+            require(report.code == 0 and isinstance(report.output, str) and not _truncated_output(report.output),
+                    "missing successful native execution", code=Fault.RECEIPT)
+            # A foreground tool already has its own exit. Check direct host
+            # evidence too, without assigning other concurrent commands to it.
+            digest = sha256(command.encode()).hexdigest()
+            nearby = [rows for rows in turn.executions.values() if first < rows[0] < last]
+            alone = len(nearby) == 1 and not any(
+                i != first and i < last and isinstance(key, str) and key and turn.by_id[key][-1] > first
+                for i, key in turn.launches.items())
+            for rows in nearby:
+                item = turn.events[rows[0]]["payload"]["item"]
+                if alone or item.get("command_sha256") == digest:
+                    _check_execution(turn, rows, command, report.output)
+        else:
+            validate_transcript_pair({"command": command}, call, result, cwd)
+        return SelectedCommand(command, cid, (call, result))
+    require(False, f"no native execution of {command!r}", code=Fault.PENDING)
+
+
+def select_receipts(events, commands, *, cwd=None, terminal=None, settlement=None):
+    """Select each requested command independently. Resource facts never certify an exit."""
     commands = list(commands)
-    require(commands and len(set(commands)) == len(commands), "expected distinct approved commands")
-    turn = _ReceiptTurn(events, commands)
-    previous = -1
-    selected = []
-    groups = turn.groups(commands, terminal)
-    boundaries = []
-    for group in groups:
-        selected = []
-        for command, candidate in group:
-            receipt, previous = turn.select(command, candidate, previous, cwd)
-            selected.append(receipt)
-        first = group[0][1][0]
-        boundaries.append((first, previous))
-        if len(groups) > 1:
-            group_ids = {cid for receipt in selected for event in receipt.events
-                         for cid in tool_ids(event) if isinstance(cid, str)}
-            require(all(not _process_call(event["payload"]) or event["payload"].get("call_id") in group_ids
-                        for event in turn.events[first:previous+1] if event.get("type") == "response_item"),
-                    "unattributed native execution within command group")
-    if len(groups) > 1:
-        # 任意原生执行跨越两个候选组会使前后结果难以独立归属。
-        for rows in turn.executions.values():
-            for first, last in boundaries:
-                if any(first <= index <= last for index, _ in rows):
-                    require(all(first <= index <= last for index, _ in rows),
-                            "native execution crosses command group boundary")
-    return selected
+    require(commands and all(isinstance(c, str) and c for c in commands)
+            and len(set(commands)) == len(commands), "expected distinct approved commands")
+    turn = _ReceiptTurn(events, set(commands))
+    if terminal is not None:
+        require(turn.completed_turn(terminal), "wrong original terminal turn")
+    return [_select(turn, command, cwd) for command in commands]
 
 
 def approved_pairs(events, commands, *, terminal=None):
-    """Select successful literal commands from one native turn in approved order."""
     return [(item.command, *item.events) for item in select_receipts(events, commands, terminal=terminal)]
 
 
-def _process_receipt(turn, launch, call, pid):
-    """Select only indexed original events of one independently settled execution."""
-    cid = call["payload"]["call_id"]
-    instances = turn.process_instances(pid, cid)
-    require(type(pid) is int and len(instances) == 1, "unverified native process receipt identity")
-    execution_id, owners = instances[0]
-    require(None not in owners, "unverified native process receipt identity")
-    first, final = turn.events[0], turn.events[-1]
-    require(first.get("type") == "event_msg" and first["payload"].get("type") == "task_started"
-            and final.get("type") == "event_msg" and final["payload"].get("type") == "task_complete"
-            and first["payload"].get("turn_id") == final["payload"].get("turn_id"),
-            "native process receipt requires one completed turn")
-    require(turn.boundaries == [(0, first), (len(turn.events) - 1, final)], "native process receipt crosses turns")
-    turn_id = first["payload"]["turn_id"]
-    executions = turn.executions[execution_id]
-    completions = [row for row in executions if row[1]["payload"]["type"] == "item_completed"]
-    require(len(completions) == 1, "missing or ambiguous native process completion")
-    completion = completions[0][1]["payload"]
-    require(completion.get("turn_id") == turn_id and completion["item"].get("exit_code") == 0,
-            "missing successful native process completion")
-    require(all(index > launch and event["payload"].get("turn_id") == turn_id for index, event in executions),
-            "wrong native process receipt turn or owner")
-    calls = [row for owner in owners for row in turn.by_id.get(owner, ()) if row[1].get("type") == "response_item"]
-    progress = [row for owner in owners for row in turn.progress.get(owner, ())]
-    chain = sorted([*executions, *calls, *progress], key=lambda row: row[0])
-    polls, pending = [], None
-    for _, event in sorted(calls, key=lambda row: row[0]):
-        item = event["payload"]
-        if item["type"].endswith("_call"):
-            require(pending is None, "overlapping native process receipt polls")
-            pending = item["call_id"]
-            if event != call:
-                waits = _process_waits(item) if _process_call(item) else None
-                require(waits and len(waits) == 1 and waits[0] is not None, "native process receipt requires a literal poll")
-                wait = waits[0]
-                require(wait.get("session_id") == pid and _input_free_poll(wait),
-                        "native process receipt requires an input-free poll")
-        else:
-            require(pending == item["call_id"], "incomplete native process receipt call")
-            process = _process_result(codex_shell_output(item))
-            require(isinstance(process.output, str), "missing native process receipt output")
-            require(not _truncated_output(process.output), "truncated native process receipt output")
-            polls.append((pending, process.code, process.session, item))
-            pending = None
-    require(pending is None and len(polls) >= 2 and polls[0][0] == cid
-            and all(code is None and session == pid for _, code, session, _ in polls[:-1])
-            and polls[-1][1:3] == (0, None) and codex_success_text(polls[-1][3]) is not None,
-            "native process receipt requires one successful terminal poll")
-    return [turn.boundaries[0], *chain, turn.boundaries[-1]], max(index for index, _ in executions + calls)
-
-
 def validate_transcript(run, chain, cwd):
-    """Validate legacy pairs and multi-event process receipts with the same native rules."""
-    if len(chain) == 2:
-        return validate_transcript_pair(run, *chain, cwd)
-    selected = approved_pairs(chain, [run["command"]])
-    command, *original = selected[0]
-    require(chain == original, "invalid native process receipt chain")
-    call = next(event for event in chain if event.get("type") == "response_item")
-    args = codex_shell_arguments(call["payload"])
-    require(args and args["cmd"] == command and args.get("workdir", cwd) == cwd, "mismatched native command")
-    return call["payload"]["call_id"], *chain
-
-
-def skill_read_digest(item):
-    """Project only a successful native single-file read. Never open a log path."""
-    command = item.get("command")
-    body = item.get("aggregated_output")
-    if (item.get("type") == "CommandExecution" and item.get("status") == "completed"
-            and type(item.get("exit_code")) is int and item["exit_code"] == 0
-            and isinstance(body, str) and isinstance(command, list) and len(command) == 3
-            and command[0] in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/bash")
-            and command[1] in ("-c", "-lc")):
-        path = _cat_path(command[2])
-        if path and path.endswith("/SKILL.md"):
-            return item.get("cwd"), path, sha256(body.encode()).hexdigest()
-
-
-def _claude_read(tool, args):
-    """Only a complete Read or an explicit range can attest the approved text."""
-    if (tool == "Read" and isinstance(args, dict) and set(args) <= {"file_path", "limit", "offset"}
-            and type(args.get("limit", 1)) is int and args.get("limit", 1) > 0
-            and type(args.get("offset", 1)) is int and args.get("offset", 1) >= 0):
-        return args.get("file_path"), max(1, args.get("offset", 1)), args.get("limit")
-    return None, 1, None
-
-
-def _shell_read(command):
-    if isinstance(command, str):
-        match = re.fullmatch(r"sed -n '([1-9][0-9]{0,7}),([1-9][0-9]{0,7})p' (.+)", command)
-        if match:
-            start, end = map(int, match.groups()[:2])
-            if end >= start:
-                return _cat_path("cat " + match[3]), start, end - start + 1
-        return _cat_path(command), 1, None
-    return None, 1, None
-
-
-def _full_text(content, expected, *, numbered=False, start=1):
-    if not isinstance(content, str):
-        return False
-    content = content.replace("\r\n", "\n").removesuffix("\n")
-    original = expected.replace("\r\n", "\n")
-    expected = original.removesuffix("\n")
-    if content == expected:
-        return True
-    if not numbered:
-        return False
-    lines = content.split("\n")
-    for i, line in enumerate(lines):
-        match = re.fullmatch(r"[ \t]*([0-9]+)(?:→|\t)(.*)", line)
-        if not match or match[1] != str(i + start):
-            return False
-        lines[i] = match[2]
-    # Claude Read may number the final empty line of a newline-terminated file.
-    # Keep checking every line number, including that last line.
-    return "\n".join(lines) in (expected, original)
-
-
-def _read_status(host, result, expected, start=1):
-    """Only an explicit host failure permits a retry. Damaged evidence never does."""
-    if host == "claude":
-        if result.get("is_error") is True:
-            return "failed"
-        if result.get("is_error", False) is not False:
-            return "invalid"
-        content = result.get("content")
-        if isinstance(content, list):
-            content = "".join(b["text"] for b in content if b.get("type") == "text")
-    else:
-        if codex_dispatch_aborted(result):
-            return "failed"
-        code, content = _codex_execution(result)
-        if code is None:
-            return "invalid"
-        if code != 0:
-            return "failed"
-    return "verified" if _full_text(content, expected, numbered=host == "claude", start=start) else "invalid"
-
-
-def _read_succeeded(host, result, expected, start=1):
-    return _read_status(host, result, expected, start) == "verified"
-
-
-@dataclass(frozen=True)
-class NativeRead:
-    """原生调用的读取事实。解析一次即可用于授权、激活和原件比对。"""
-    path: str | None
-    first: int
-    limit: int | None
-    projected: bool
-    workspace_allowed: bool
-    complete: bool
-    command: str | None
-    permitted_shell: bool
-    requested_path: str | None
-
-
-def tool_call_id(host, item, *, result=False):
-    return item.get("call_id" if host == "codex" else "tool_use_id" if result else "id")
-
-
-def native_read(host, item, binding, *, allow_projected=False, host_reads=None):
-    if host == "codex":
-        args = codex_shell_arguments(item) or {}
-        command = args.get("cmd")
-        path, first, limit = _shell_read(command)
-        projected = False
-        if not args and allow_projected:
-            cid = tool_call_id(host, item)
-            path = host_reads[cid] if host_reads is not None and cid in host_reads else _projected_skill_path(item)
-            projected = path is not None
-        allowed = codex_read_options(args, binding)
-        complete = bool(allowed and path and command and command.startswith("cat -- ") and _cat_path(command) == path)
-        return NativeRead(path, first, limit, projected, allowed, complete,
-                          command if allowed else None, allowed, path)
-    args = item.get("input")
-    tool = item.get("name") if item.get("type") == "tool_use" else None
-    path, first, limit = _claude_read(tool, args)
-    command = args.get("command") if isinstance(args, dict) and tool == "Bash" else None
-    return NativeRead(path, first, limit, False, True, bool(path and args == {"file_path": path}),
-                      command, review_tool(tool, args, [command]),
-                      args.get("file_path") if isinstance(args, dict) else None)
-
-
-def independent_effect(host, item):
-    """Return only host-visible effects; the core owns the read-only role policy."""
-    if host == "claude" and item.get("name") in {"Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", "SendMessage"}:
-        return "denial_required"
-    if host == "codex" and item.get("namespace") == "collaboration":
-        message = _collaboration_arguments(item)
-        if item.get("name") != "send_message" or message.get("target") != "/root":
-            return "foreign_interaction"
-    return None
-
-
-def original_read_result(host, call_type, item, expected):
-    if host == "codex":
-        return item.get("type") == call_type + "_output" and codex_success_text(item) == expected
-    return item.get("type") == "tool_result" and _read_succeeded(host, item, expected)
-
-
-def activation_read_result(host, call_type, item, expected):
-    cancelled = host == "codex" and codex_dispatch_aborted(item)
-    paired = host != "codex" or item.get("type") == call_type + "_output"
-    return paired and (cancelled or _read_succeeded(host, item, expected)), cancelled
+    """Only an exact original pair or a complete original process chain is evidence."""
+    require(type(run.get("exit_code", 0)) is int and run.get("exit_code", 0) == 0,
+            "unsuccessful command receipt", code=Fault.RECEIPT)
+    receipt, = select_receipts(chain, [run["command"]], cwd=cwd)
+    if run.get("agent_id") and chain[0].get("agentId") is not None:
+        require(run["agent_id"] == chain[0]["agentId"], "native actor differs from recorded actor")
+    require(tuple(chain) == receipt.events, "invalid native command receipt chain", code=Fault.RECEIPT)
+    return receipt.call_id, *chain

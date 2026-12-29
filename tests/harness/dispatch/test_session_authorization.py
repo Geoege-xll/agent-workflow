@@ -1,4 +1,4 @@
-"""Native user turn provenance, retry, ordered batch intake and Claude native questions."""
+"""PM 登记、真实用户原文、跨会话引用及历史冻结提案。"""
 
 import json
 from pathlib import Path
@@ -8,9 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from lib.harness.dispatch import native_evidence, session_flow as flow, session_inception as inception
+from lib.harness.dispatch import session_confirmation
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_session_inception as fixture
+from tests.harness.dispatch.fixtures import ADAPTER
 from tests.harness.dispatch.test_session_flow import NO_DOCS
+from tests.harness.qa.test_session_delivery import DRAFT
 
 
 class AuthorizationTest(unittest.TestCase):
@@ -60,29 +63,229 @@ class AuthorizationTest(unittest.TestCase):
                     source = self.root / name
                     source.parent.mkdir(parents=True, exist_ok=True)
                     source.write_text("fixture")
+                if role == "xy-backend":
+                    # Published update examples reference a real existing controlled topic and adapter.
+                    (self.root / "project.yaml").write_text(ADAPTER)
+                    (self.root / "docs/plans/orders.md").write_text(DRAFT)
+                    (self.root / "docs/PROJECT.md").write_text("# 项目\n## 主题目录\n- [订单](plans/orders.md)\n")
                 self.turn(text)
                 proposal = self.change("propose", **request)
                 self.assertEqual("direct", proposal["authorization"])
                 self.assertEqual(role, proposal["scope"]["role"])
 
-    def test_proposal_survives_intervening_turns_and_control_uses_fresh_human_turn(self):
+    def decision(self, proposal, **fields):
+        return dict(dict(source="user-message-1", quote="按约定的范围实施", scope=proposal["digest"],
+                         kind=proposal["decision_kind"], outcome="approve"), **fields)
+
+    def test_ordinary_pm_registration_records_actual_user_text_per_scope(self):
         for host in ("codex", "claude"):
             self.session(host)
-            self.turn("讨论星河看板")
-            self.change("propose", task=self.task)
-            self.turn("现在进度如何？")
-            self.turn("好的，按刚才说的方案开始吧")
-            self.assertEqual("confirmed", self.change("propose", task=self.task)["authorization"])
+            text = "请只修改看板和订单列表，别提交。"
+            self.turn(text)
+            for spec in (self.task, self.other):
+                proposal = self.change("propose", task=spec)
+                self.assertNotIn("native_question", proposal)
+                self.assertNotIn("independent_confirmation", proposal)
+                self.change("authorize", id=spec["id"])
+            state = self.state()
+            decisions = []
+            for task in state["tasks"].values():
+                approval = task["approval"]
+                inception.verify(self.root, self.pm, approval["scope"], approval)
+                record = approval["event"]["decision_context"]["decision"]
+                self.assertEqual(text, record["quote"])
+                self.assertEqual(record["scope"], approval["digest"])
+                decisions.append(record)
+            self.assertEqual(decisions[0]["source"], decisions[1]["source"])
+            self.assertEqual(2, len(set(state["consumed"])))
+
+    def test_no_text_needs_evidence_and_never_uses_another_pm_identity(self):
+        from lib.hosts.native_questions import Answer
+        self.turn("批准看板")
+        source = self.pm
+        self.session("codex")
+        proposal = self.change("propose", task=self.task)
+        with self.assertRaisesRegex(TaskGraphError, "explicit decision"):
             self.change("authorize", id="task-a")
+        with patch.object(native_evidence.pm_inputs, "latest_input",
+                          return_value=(Answer("other", "暂不执行", "call"), {"current": "other"})):
             with self.assertRaises(TaskGraphError):
                 self.change("authorize", id="task-a")
-            self.turn("先把这个任务暂停一下")
-            self.assertEqual("paused", self.change("pause", id="task-a")["status"])
-            # Same consumed turn cannot immediately resume without a new human turn.
+        decision = dict(source=source, reference="user-message-1", kind="ordinary",
+                        scope=proposal["digest"], outcome="approve")
+        for bad in (dict(source=" "), dict(reference=""), dict(scope="other"), dict(kind="architecture"),
+                    dict(outcome="conditional"), dict(quote="two inputs"), dict(approved=True)):
+            with self.subTest(bad=bad), self.assertRaises(TaskGraphError):
+                self.change("authorize", id="task-a", decision=dict(decision, **bad))
+        with self.assertRaises(ValueError):
+            flow.change(self.root, source, "propose", dict(task=self.task))
+        with patch.object(native_evidence.pm_inputs, "latest_input", side_effect=AssertionError):
+            self.change("authorize", id="task-a", decision=decision)
+            approval = self.state()["tasks"]["task-a"]["approval"]
+            inception.verify_current_decision(self.root, self.pm, self.state()["tasks"]["task-a"], {})
+        self.assertEqual(self.pm, approval["event"]["actor"])
+        self.assertEqual(decision, approval["event"]["decision_context"]["decision"])
+        approval["event"]["decision_context"]["decision"]["outcome"] = "withdraw"
+        with self.assertRaises(TaskGraphError):
+            inception.verify(self.root, self.pm, approval["scope"], approval)
+
+    def test_maintenance_requires_actual_matching_native_selection_on_both_hosts(self):
+        from lib.maintenance import authorization
+        for host in ("codex", "claude"):
+            self.session(host)
+            self.turn(authorization.APPROVE)
+            plan = dict(host=host, root=str(self.root), operation="preview", objects=[], bytes=0, revision="r1")
+            question = authorization.native_question(plan, "nonce")
+            proposal = self.change("propose", task=self.task)
+            self.change("authorize", id="task-a", decision=self.decision(proposal))
             with self.assertRaises(TaskGraphError):
-                self.change("resume", id="task-a")
-            self.turn("继续推进吧")
-            self.assertEqual("queued", self.change("resume", id="task-a")["status"])
+                authorization.observe_native(question, self.root, self.pm)
+            if host == "codex":
+                self.append(dict(type="function_call", call_id="call_m", name="request_user_input",
+                                 arguments=json.dumps(dict(questions=[question]))),
+                            dict(type="function_call_output", call_id="call_m", output=json.dumps(
+                                dict(answers={question["id"]: dict(answers=[authorization.APPROVE])}))))
+            else:
+                meta = dict(sessionId=self.pm.split(":")[1], cwd=str(self.root), isSidechain=False,
+                            entrypoint="cli", userType="external")
+                call = dict(type="tool_use", id="native", name="AskUserQuestion", input=dict(questions=[question]))
+                result = dict(type="tool_result", tool_use_id="native", content=authorization.APPROVE)
+                self.append_claude(
+                    dict(meta, type="assistant", uuid="ask", message=dict(role="assistant", content=[call])),
+                    dict(meta, type="user", uuid="answer", parentUuid="ask", sourceToolAssistantUUID="ask",
+                         message=dict(role="user", content=[result]),
+                         toolUseResult=dict(answers={question["question"]: authorization.APPROVE})))
+            self.assertTrue(authorization.observe_native(question, self.root, self.pm))
+            with self.assertRaises(TaskGraphError):
+                authorization.observe_native(authorization.native_question(plan, "other"), self.root, self.pm)
+            self.change("propose", task=self.other)
+            with self.assertRaises(TaskGraphError):
+                self.change("authorize", id="task-b")
+
+    def test_refusal_withdrawal_and_cancel_require_new_explicit_decision(self):
+        for outcome in ("refuse", "withdraw"):
+            self.session("codex")
+            self.turn("原始委托")
+            proposal = self.change("propose", task=self.task)
+            denial = self.decision(proposal, outcome=outcome, quote="这项暂不执行")
+            self.change("authorize", id="task-a", decision=denial)
+            self.assertFalse(self.state()["tasks"])
+            self.change("propose", task=self.task)
+            for payload in ({}, dict(decision=dict(denial, outcome="approve"))):
+                with self.assertRaises(TaskGraphError):
+                    self.change("authorize", id="task-a", **payload)
+            fresh = self.decision(proposal, source="user-message-2")
+            self.change("authorize", id="task-a", decision=fresh)
+            self.turn("取消")
+            self.change("cancel", id="task-a")
+            state = self.state()
+            with self.assertRaises(TaskGraphError):
+                inception.verify_current_decision(self.root, self.pm, state["tasks"]["task-a"], state["tasks"],
+                                                   controls=state["decision_controls"])
+            renewed = self.change("propose", task=dict(self.task, revision=2))
+            for payload in ({}, dict(decision=dict(fresh, scope=renewed["digest"]))):
+                with self.assertRaises(TaskGraphError):
+                    self.change("authorize", id="task-a", **payload)
+            self.change("authorize", id="task-a", decision=self.decision(renewed, source="user-message-3"))
+
+    def test_changed_scope_cannot_reuse_old_authority(self):
+        self.turn("仅修改 src/a")
+        proposal = self.change("propose", task=self.task)
+        changed = self.change("propose", task=dict(self.task, paths=["src/a", "src/b"]))
+        self.assertNotEqual(proposal["digest"], changed["digest"])
+        for payload in ({}, dict(decision=self.decision(proposal))):
+            with self.assertRaises(TaskGraphError):
+                self.change("authorize", id="task-a", **payload)
+        self.assertFalse(self.state()["consumed"])
+        self.change("authorize", id="task-a", decision=self.decision(changed, source="extended"))
+
+    def test_high_impact_requires_its_specific_decision(self):
+        self.turn("做看板")
+        additional = dict(name="publish", reason="remote change", decision_scope="publish to remote",
+                          options=["publish", "wait"], evidence=["current local result"], resume_condition="publish")
+        spec = dict(self.task, commands=["git -C . push"], additional_business_confirmation=additional)
+        proposal = self.change("propose", task=spec)
+        self.assertEqual("high_impact", proposal["decision_kind"])
+        for payload in ({}, dict(decision=self.decision(proposal, kind="ordinary"))):
+            with self.assertRaises(TaskGraphError):
+                self.change("authorize", id="task-a", **payload)
+        with self.assertRaises(TaskGraphError):
+            self.change("propose", tasks=[dict(self.task, commands=["git push"]), self.other])
+        self.change("authorize", id="task-a", decision=self.decision(proposal, quote="批准推送本次修改"))
+
+    def test_protected_exception_requires_explicit_record(self):
+        from tests.harness.dispatch.test_session_protected import protected_task
+        self.turn("更新看板")
+        spec = dict(self.task, **protected_task(self.root))
+        proposal = self.change("propose", task=spec)
+        self.assertEqual("protected", proposal["decision_kind"])
+        with self.assertRaises(TaskGraphError):
+            self.change("authorize", id="task-a")
+        self.change("authorize", id="task-a", decision=self.decision(proposal, quote="明确批准该目录例外"))
+
+    def test_architecture_refusals_are_scoped_to_the_displayed_question(self):
+        # A frozen 0.4.52 candidate references this test by name. The decision is now
+        # tied to its actual target even when the old question is no longer displayed.
+        from lib.documents.closeout_projection import _architecture_target
+        from lib.skills.confirmation_questions import independent_confirmation
+        from tests.harness.dispatch.test_document_projection import decision
+        arch = "docs/ARCHITECTURE.md"
+        (self.root / "project.yaml").write_text(ADAPTER)
+        (self.root / "docs").mkdir()
+        (self.root / arch).write_text("# 架构\n单一服务。\n")
+        spec = dict(self.task, drafts={arch: "# 架构\n独立服务。\n"}, controlled_document_projection=decision(arch))
+        for host in ("codex", "claude"):
+            self.session(host)
+            self.turn("批准任务")
+            proposal = self.change("propose", task=spec)
+            self.assertEqual("architecture", proposal["decision_kind"])
+            document = proposal["architecture_decision"]
+            with flow._plan(self.root, self.pm, write=True) as (state, save):
+                old = state["proposals"]["task-a"]
+                old.pop("decision_kind")
+                old.update(anchor="historical", question_version=4)
+                old["independent_confirmation"] = independent_confirmation(old, reasons=["架构正文"])
+                save()
+            self.change("propose", task=self.other)
+            self.change("authorize", id="task-b", decision=self.decision(self.state()["proposals"]["task-b"],
+                         source="other", outcome="refuse", quote="暂不更新订单列表"))
+            record = self.decision(proposal, quote="批准这份完整架构正文")
+            for payload in (dict(architecture_decision=document), dict(decision=record),
+                            dict(architecture_decision=document, decision=dict(record, kind="ordinary")),
+                            dict(architecture_decision=dict(document, targets={}), decision=record)):
+                with self.assertRaises(TaskGraphError):
+                    self.change("authorize", id="task-a", **payload)
+            self.turn("先说别的事情")
+            self.change("authorize", id="task-a", architecture_decision=document, decision=record)
+            task = self.state()["tasks"]["task-a"]
+            self.assertEqual(document["targets"][arch], _architecture_target(task)["sha256"])
+            task["drafts"][arch] += "额外内容"
+            with self.assertRaises(TaskGraphError):
+                _architecture_target(task)
+
+    def test_visual_decision_requires_current_delivery_and_own_scope(self):
+        task = dict(id="prototype", status="awaiting_visual", ui="prototype_only", generation=1,
+                    approval=dict(digest="scope"), prototype_stage={"plan": "approved"},
+                    prototype_evidence={"demo.html": "page-1"}, delivery={"prototype_review": "review-1"})
+        state = dict(consumed=[])
+        def visual(phase, **fields):
+            return session_confirmation.visual(self.root, self.pm, state, task, dict(phase=phase, **fields))
+        with patch.object(session_confirmation, "_live", return_value={"review_id":"review-1"}), \
+                patch("lib.harness.qa.session_delivery.delivery_current", return_value=True):
+            preview = visual("preview")
+            record = dict(source="review-message", quote="验收这个版本", kind="visual",
+                          scope=preview["decision_scope"], outcome="approve")
+            with self.assertRaises(TaskGraphError):
+                visual("confirm", decision=dict(record, kind="ordinary"))
+            task["generation"] += 1
+            with self.assertRaises(TaskGraphError):
+                visual("confirm", decision=record)
+            preview = visual("preview")
+            visual("confirm", decision=dict(record, scope=preview["decision_scope"]))
+            session_confirmation.verify_visual(task)
+            task["review"]["decision"]["outcome"] = "refuse"
+            with self.assertRaises(TaskGraphError):
+                session_confirmation.verify_visual(task)
 
     def test_proposal_rejects_external_inputs_before_authorization(self):
         self.turn("讨论星河看板")
@@ -202,94 +405,6 @@ class AuthorizationTest(unittest.TestCase):
                 with self.assertRaises(TaskGraphError):
                     inception.propose(self.root, self.pm, dict(consult, **extra))
 
-    def test_claude_cached_skill_upgrade_preserves_batch_anchor_and_consumes_once(self):
-        self.session("claude")
-        owner = self.pm.split(":")[1]
-        path = self.home / ".claude/projects/test" / (owner + ".jsonl")
-
-        def notice(key):
-            skill = "xy-workflow:xy-workflow"
-            meta = dict(sessionId=owner, cwd=str(self.root), isSidechain=False, entrypoint="cli",
-                        promptId=key, userType="external")
-            call = dict(type="tool_use", name="Skill", id=key, input=dict(skill=skill))
-            result = dict(type="tool_result", tool_use_id=key, content="Launching skill: " + skill)
-            with path.open("a") as stream:
-                for record in (
-                    dict(meta, type="assistant", uuid=key + "a", message=dict(role="assistant", content=[call])),
-                    dict(meta, type="user", uuid=key + "b", parentUuid=key + "a", sourceToolAssistantUUID=key + "a",
-                         message=dict(role="user", content=[result])),
-                    dict(meta, type="user", uuid=key + "c", parentUuid=key + "b", sourceToolUseID=key,
-                         isMeta=True, turnCompanion=True, message=dict(role="user",
-                         content=f"Skill /{skill} is already loaded above; instructions unchanged.")),
-                ):
-                    print(json.dumps(record), file=stream)
-
-        specs = [self.task, dict(self.other, request_id=self.task["id"])]
-        self.turn("讨论需求")
-        notice("historical")
-        self.turn("先登记两个提案")
-        with patch.object(native_evidence.pm_inputs, "_cached_skill_notice", return_value=False):
-            proposal = self.change("propose", tasks=specs)
-            self.turn("好，全部开始吧")
-            notice("after-confirmation")
-            with self.assertRaisesRegex(TaskGraphError, "missing trusted native PM user input"):
-                self.change("authorize", ids=proposal["ids"])
-        retry = self.change("propose", tasks=specs)
-        self.assertEqual("confirmed", retry["authorization"])
-        self.assertEqual(proposal["anchor"], retry["anchor"])
-        notice("retry")
-        self.assertEqual("queued", self.change("authorize", ids=proposal["ids"])["status"])
-        self.assertEqual(1, len(self.state()["consumed"]))
-        with self.assertRaises(TaskGraphError):
-            self.change("authorize", ids=proposal["ids"])
-
-    def test_retry_reproposes_without_losing_the_confirmation_or_consuming_it_twice(self):
-        for host in ("codex", "claude"):
-            self.session(host)
-            self.turn("讨论看板")
-            proposal = self.change("propose", task=self.review)
-            self.turn("好，按这个范围检查吧")
-            if host == "codex":
-                self.append(dict(type="function_call_output", call_id="call_shell", output="failed"))
-            with patch.object(flow.private_storage, "save_plan", side_effect=OSError("disk")):
-                with self.assertRaisesRegex(OSError, "disk"):
-                    self.change("authorize", id="audit")
-            self.assertEqual([], self.state()["consumed"])
-            retry = self.change("propose", task=self.review)
-            self.assertEqual("confirmed", retry["authorization"])
-            self.assertEqual(proposal["anchor"], retry["anchor"])
-            self.change("authorize", id="audit")
-            self.assertEqual(1, len(self.state()["consumed"]))
-            with self.assertRaises(TaskGraphError):
-                self.change("authorize", id="audit")
-
-    def test_ambiguous_same_turn_proposal_is_rejected_and_scope_changes_are_recorded(self):
-        self.turn("请实现星河看板")
-        self.change("propose", task=self.task)
-        with self.assertRaisesRegex(TaskGraphError, "ambiguous"):
-            self.change("propose", task=dict(self.task, paths=["src/other"]))
-        with self.assertRaisesRegex(TaskGraphError, "ambiguous"):
-            self.change("authorize", id="task-a")
-        self.turn("改成修改 src/other 吧")
-        changed = self.change("propose", task=dict(self.task, paths=["src/other"]))
-        self.assertIn("paths", changed["scope_changes"])
-        self.assertNotIn("native_question", changed)
-        self.change("authorize", id="task-a")
-        self.assertEqual(["src/other"], self.state()["tasks"]["task-a"]["paths"])
-
-    def test_old_pending_scope_survives_integration_history_and_tracks_changes(self):
-        self.turn("请实现星河看板")
-        self.change("propose", task=self.task)
-        self.change("authorize", id=self.task["id"])
-        with flow._plan(self.root, self.pm, write=True) as (state, save):
-            state.pop("scope_index")
-            state["tasks"][self.task["id"]]["status"] = "cancelled"
-            state["history"].append(dict(integration=dict(status="failed")))
-            save()
-        self.turn("改为修改 src/b")
-        changed = self.change("propose", task=dict(self.task, id="new", paths=["src/b"]))
-        self.assertIn("paths", changed["scope_changes"])
-
     def test_ordered_batch_cannot_be_partially_consumed_or_reordered(self):
         self.turn("讨论看板和列表")
         specs = [self.task, self.other]
@@ -300,7 +415,7 @@ class AuthorizationTest(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(TaskGraphError):
                 self.change("authorize", **payload)
         self.assertFalse(self.state()["tasks"])
-        self.assertEqual("confirmed", self.change("propose", tasks=specs)["authorization"])
+        self.assertEqual(proposal, self.change("propose", tasks=specs))
         self.change("authorize", ids=proposal["ids"])
         saved = self.state()
         self.assertEqual(1, len(saved["consumed"]))
@@ -322,89 +437,3 @@ class AuthorizationTest(unittest.TestCase):
         self.assertEqual("direct", proposal["authorization"])
         self.change("authorize", ids=proposal["ids"])
         self.assertEqual(["task-a", "task-b"], flow.view(self.root, self.pm)["ready"])
-
-    def test_codex_omits_native_question_since_default_mode_disallows_request_user_input(self):
-        self.session("codex")
-        self.turn("讨论审计范围")
-        proposal = self.change("propose", task=self.review)
-        self.assertNotIn("native_question", proposal)
-        self.turn("讨论批量任务")
-        batch = self.change("propose", tasks=[self.task, self.other])
-        self.assertNotIn("native_question", batch)
-
-    def test_claude_ask_user_question_authorizes_single_ui_route_and_batch_and_rejects_spoofing(self):
-        def answer_claude(question, selected, *, call_id="toolu_ask_1", asst_uuid="asst_q1",
-                          user_uuid="user_q1", call_overrides=None, res_overrides=None):
-            owner = self.pm.split(":")[1]
-            meta = dict(sessionId=owner, cwd=str(self.root), isSidechain=False,
-                        entrypoint="cli", userType="external")
-            call = dict(meta, type="assistant", uuid=asst_uuid, message=dict(role="assistant", content=[
-                dict(type="tool_use", id=call_id, name="AskUserQuestion", input=dict(questions=[question]))
-            ]))
-            if call_overrides:
-                call.update(call_overrides)
-            result = dict(meta, type="user", uuid=user_uuid, parentUuid=asst_uuid,
-                          sourceToolAssistantUUID=asst_uuid,
-                          message=dict(role="user", content=[
-                              dict(type="tool_result", tool_use_id=call_id, is_error=False, content=selected)
-                          ]),
-                          toolUseResult=dict(answers={question["question"]: selected}))
-            if res_overrides:
-                result.update(res_overrides)
-            self.append_claude(call, result)
-
-        # 1. Single UI direct-development task via Claude AskUserQuestion
-        self.session("claude")
-        ui_task = dict(self.task, ui="direct")
-        self.turn("讨论星河看板界面")
-        proposal = self.change("propose", task=ui_task)
-        q = proposal["native_question"]
-        self.assertFalse(q["multiSelect"])
-        self.assertEqual("确认立项（直接开发）", q["options"][0]["label"])
-        answer_claude(q, q["options"][0]["label"])
-        self.assertEqual("confirmed", self.change("propose", task=ui_task)["authorization"])
-        self.assertEqual("queued", self.change("authorize", id=ui_task["id"])["status"])
-        with self.assertRaises(TaskGraphError):
-            self.change("authorize", id=ui_task["id"])
-
-        # 2. Ordered batch proposal via Claude AskUserQuestion
-        self.session("claude")
-        self.turn("讨论看板和订单列表")
-        specs = [self.task, self.other]
-        proposal = self.change("propose", tasks=specs)
-        q = proposal["native_question"]
-        self.assertEqual("确认全部立项", q["options"][0]["label"])
-        answer_claude(q, "确认全部立项", call_id="toolu_batch")
-        self.assertEqual("queued", self.change("authorize", ids=proposal["ids"])["status"])
-        with self.assertRaises(TaskGraphError):
-            self.change("authorize", ids=proposal["ids"])
-
-        # 3. Security negative controls for Claude AskUserQuestion (declined / spoofed / sidechain)
-        for case in ("declined", "is_error", "changed_q", "wrong_parent", "wrong_source_asst",
-                     "sidechain", "agent_id", "wrong_answer_key"):
-            with self.subTest(claude_neg=case):
-                self.session("claude")
-                self.turn("讨论星河看板")
-                proposal = self.change("propose", task=self.task)
-                q = dict(proposal["native_question"])
-                if case == "declined":
-                    answer_claude(q, "暂不执行")
-                elif case == "is_error":
-                    answer_claude(q, "确认立项", res_overrides=dict(message=dict(role="user", content=[
-                        dict(type="tool_result", tool_use_id="toolu_ask_1", is_error=True, content="cancelled")
-                    ])))
-                elif case == "changed_q":
-                    answer_claude(dict(q, question="是否只讨论？"), "确认立项")
-                elif case == "wrong_parent":
-                    answer_claude(q, "确认立项", res_overrides=dict(parentUuid="other"))
-                elif case == "wrong_source_asst":
-                    answer_claude(q, "确认立项", res_overrides=dict(sourceToolAssistantUUID="other"))
-                elif case == "sidechain":
-                    answer_claude(q, "确认立项", res_overrides=dict(isSidechain=True))
-                elif case == "agent_id":
-                    answer_claude(q, "确认立项", res_overrides=dict(agentId="worker"))
-                elif case == "wrong_answer_key":
-                    answer_claude(q, "确认立项", res_overrides=dict(toolUseResult=dict(answers={"other": "确认立项"})))
-                with self.assertRaises(TaskGraphError):
-                    self.change("authorize", id=self.task["id"])
-                self.assertFalse(self.state()["consumed"])

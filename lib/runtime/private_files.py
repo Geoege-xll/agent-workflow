@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import cache
 import json
 import os
+import secrets
 from pathlib import Path
 import stat
 import sys
@@ -13,7 +14,8 @@ import tempfile
 from lib.runtime import record_io as records
 from lib.runtime.safe_text import read_file
 from lib.runtime.task_sources import PROJECT_ENV, project_root
-from lib.runtime.contracts import TaskGraphError
+from lib.runtime.contracts import Fault, TaskGraphError, require
+from lib.runtime.platform_fs import rename_exchange, rename_no_replace
 
 
 MAX_INDEX_BYTES = 4 * 1024 * 1024  # 与安全读取器一致，写入前避免生成自己不能恢复的索引。
@@ -149,7 +151,7 @@ def json_body(data: dict) -> bytes:
     """持池目录协作锁原子替换完整定位表。异常只移除本次创建的私有临时文件。"""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
     if len(body) > MAX_INDEX_BYTES:
-        raise TaskGraphError("private record exceeds its safe read limit")
+        raise TaskGraphError("private record exceeds its safe read limit", code=Fault.SIZE)
     return body
 
 
@@ -168,3 +170,77 @@ def store_bytes(file: Path, body: bytes) -> None:
         sync_directory(file.parent)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def save_json_at(fd: int, name: str, data: dict, verify, *, rollback_publication=False) -> None:
+    """独占发布已绑定私有目录中的记录，不能用重新解析的名义路径写入。"""
+    store_bytes_at(fd, name, json_body(data), verify, rollback_publication=rollback_publication)
+
+
+def store_bytes_at(fd: int, name: str, body: bytes, verify, *, replace=False, rollback_publication=False) -> None:
+    """按打开的目录发布；已有指针以原子交换保留旧节点直至核验完成。"""
+    require(name == Path(name).name and name not in ("", ".", ".."), "invalid private record name")
+    previous = None
+    verify()
+    if replace:
+        try:
+            previous = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            require(stat.S_ISREG(previous.st_mode) and previous.st_nlink == 1 and previous.st_uid == os.getuid(),
+                    "private record target changed", code=Fault.CHANGED)
+        except FileNotFoundError:
+            pass
+    temporary = ".private-write-" + secrets.token_hex(16)
+    published = False
+    verify()
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    identity = os.fstat(descriptor)
+
+    def remove_own(leaf):
+        # 仅补偿这次创建的节点；即使目录搬走也不追删替代原件。
+        try:
+            if os.path.samestat(os.stat(leaf, dir_fd=fd, follow_symlinks=False), identity):
+                os.unlink(leaf, dir_fd=fd)
+                os.fsync(fd)
+        except OSError:
+            pass
+
+    try:
+        with os.fdopen(descriptor, "wb") as out:
+            verify()
+            out.write(body)
+            out.flush()
+            os.fsync(out.fileno())
+            verify()
+        require(os.path.samestat(os.stat(temporary, dir_fd=fd, follow_symlinks=False), identity),
+                "private record staging changed", code=Fault.CHANGED)
+        if previous is None:
+            rename_no_replace(temporary, name, fd, fd)
+        else:
+            rename_exchange(temporary, name, fd, fd)
+        published = True
+        os.fsync(fd)
+        require(os.path.samestat(os.stat(name, dir_fd=fd, follow_symlinks=False), identity),
+                "private record publication changed", code=Fault.CHANGED)
+        if previous is not None:
+            require(os.path.samestat(os.stat(temporary, dir_fd=fd, follow_symlinks=False), previous),
+                    "private record original changed", code=Fault.CHANGED)
+        verify()
+        if previous is not None:
+            # 旧指针仍在暂存名，只有全部核验成功后才删除。
+            os.unlink(temporary, dir_fd=fd)
+            os.fsync(fd)
+            verify()
+    except BaseException:
+        if published and previous is not None:
+            try:
+                if os.path.samestat(os.stat(name, dir_fd=fd, follow_symlinks=False), identity):
+                    rename_exchange(temporary, name, fd, fd)
+                    remove_own(temporary)
+            except OSError:
+                pass  # 保留能追溯的旧、新指针，避免覆盖竞争节点。
+        elif published and rollback_publication:
+            remove_own(name)
+        raise
+    finally:
+        if not published:
+            remove_own(temporary)

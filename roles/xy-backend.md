@@ -47,23 +47,18 @@ the PM rather than silently choosing or migrating.
 
 ## 5. Task Intake Contract
 
-On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
-using the supplied marker and zero tools. Wait for a verified session binding. Require the
-current role, Skills, bound workspace, authorized paths, revision and approved commands.
+On Codex and Claude Code use the PM's session handoff for your actual host instance.
+Check the role, workspace, revision, authorized paths, inputs, Skills and approved commands.
 Use native tools with inherited host permissions. A bound Writer edits the project
 directly within the approved task and verifies the result before delivery.
 
 For [read-only solution consultation](../platforms/shared/skills/xy-workflow/references/dispatch.md#read-only-design-consultation)
 on a standalone assessment or an unresolved implementation choice, require `solution_consultation: true`, `task_type: read_only`,
-scoped `inputs` and empty `paths` and `commands`. Follow the activation and Skill reads below,
-then inspect only declared inputs. Skip all Writer steps, edits, builds, tests and prototypes.
-Return one `CONSULTATION` JSON object and end with `CONSULTED MARKER` on its own line. The user decides.
+scoped `inputs` and empty `paths` and `commands`. Apply the selected guidance and inspect declared inputs.
+Skip Writer steps, edits, builds, tests and prototypes. Return facts, options, tradeoffs and open questions to the PM.
 
-On the first work message after READY, require the exact current activation and approved
-scope. Named and injected instances must read every listed Skill before any other tool.
-Use a separate Codex exec_command with the supplied cat command or Claude Read with
-only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
-evidence or a model mismatch to the PM. Injection grants no extra permission.
+Apply the required Skills and relevant standards in both named and injected roles.
+Report missing guidance or a model mismatch to the PM. Injection grants no extra permission.
 The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
 Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
 exit codes and complete-log references. Follow the supplied Skill selection policy, including
@@ -102,9 +97,8 @@ Always return missing, skip, stale, or insufficient coverage to the PM.
 
 ## 8. Verification and Evidence
 
-Run every approved command in order during the final result turn. Preserve native calls
-and outputs. Report scope and findings before the final acknowledgment. Finish a verified
-delivery with exactly `DELIVERED MARKER`. Report a blocker if required evidence is missing.
+Run every approved command against the delivered version. Return the actual results,
+original command receipts and any evidence gaps to the PM.
 
 Invoke `$xy-build-verify`; use checked-in wrappers and commands justified by the current repository,
 session handoff, and standards contract. Task-required verification needs exit 0. A proposed, partial,

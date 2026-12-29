@@ -7,15 +7,23 @@ import os
 from pathlib import Path
 import stat
 
+from lib.runtime.contracts import Fault, TaskGraphError
+
 
 @contextmanager
-def open_file(path: Path):
+def open_file(path: Path, *, parent_fd=None):
     """共用安全打开边界；调用者为自己读取的范围设置限额和编码检查。"""
-    for parent in path.parents:
-        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
-            raise ValueError(f"unsafe instruction parent: {parent}")
+    if parent_fd is None:
+        for parent in path.parents:
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ValueError(f"unsafe instruction parent: {parent}")
+        name = path
+    else:
+        if len(path.parts) != 1 or path.name in ("", ".", ".."):
+            raise ValueError("descriptor-bound original must be a single file name")
+        name = path.name
     try:
-        info = path.lstat()
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
         yield None
         return
@@ -23,15 +31,19 @@ def open_file(path: Path):
         raise ValueError(f"instruction must be a single-link regular file: {path}")
     # 沿用包内安全读取方式：支持的平台使用内核 no-follow，其余仍核对节点身份。
     descriptor = os.open(
-        path,
+        name,
         os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        dir_fd=parent_fd,
     )
     with os.fdopen(descriptor, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
             raise ValueError(f"instruction changed while opening: {path}")
         yield stream
+        if parent_fd is not None and not os.path.samestat(
+                os.stat(name, dir_fd=parent_fd, follow_symlinks=False), opened):
+            raise ValueError(f"instruction changed while reading: {path}")
 
 
 def read_file(path: Path) -> bytes | None:
@@ -41,7 +53,7 @@ def read_file(path: Path) -> bytes | None:
             return None
         data = stream.read(4 * 1024 * 1024 + 1)
     if len(data) > 4 * 1024 * 1024:
-        raise ValueError(f"instruction exceeds safe read size: {path}")
+        raise TaskGraphError(f"instruction exceeds safe read size: {path}", code=Fault.SIZE)
     data.decode("utf-8", errors="strict")
     return data
 

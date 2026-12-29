@@ -14,7 +14,7 @@ from lib.documents.document_links import validate_document_links
 from lib.documents.knowledge import execution_lines
 from lib.documents.markdown_headings import ATX_HEADING, iter_visible_lines
 from lib.documents.markdown_links import line_links
-from lib.documents.plan_documents import SECTIONS, validate_selected_plans
+from lib.documents.plan_documents import SECTIONS, _validate_project_links, validate_selected_plans
 from lib.documents.plan_projection import _plan_evidence, projection_kind
 from lib.documents.validate_project_docs import project_docs_layout
 
@@ -32,32 +32,35 @@ def _unsafe_lines(text):
                    if re.search(r"<!--|</?[A-Za-z]|\x60{3}|~{3}|^[ \t]*(?:>|\[[^]]+\]:)|^ {4}|^\t", line))
 
 
-def _architecture_target(task):
-    """A document path permits navigation only. Prose needs the approved final text."""
+def _architecture_target(task, *, proposed=False):
+    """只从草稿正文产生目标；路径本身仅授予导航范围。"""
     drafts = task.get("drafts", {})
     for name, text in drafts.items():
         if Path(name).name != "ARCHITECTURE.md":
             continue
-        approval = task["approval"]
-        _require(approval["scope"].get("drafts") == drafts
-                 and approval["scope"].get(documents.FIELD) == task[documents.FIELD]
-                 and approval.get("event", {}).get("direct") is False
+        _require(not task.get("solution_consultation") and not task.get("reverify")
                  and task.get("ui") not in ("prototype_only", "prototype_first")
-                 and isinstance(text, str) and any(line.strip() and not line.startswith("#")
+                 and isinstance(text, str) and any(line.strip() and not line.lstrip().startswith("#")
                         for line in iter_visible_lines(text.splitlines(), hide_comments=True)),
-                 "architecture text needs an explicit proposal, scope and independent review")
+                 "architecture text needs substantive approved text and independent production review")
+        if not proposed:
+            approval = task["approval"]
+            _require(approval["scope"].get("drafts") == drafts
+                     and approval["scope"].get(documents.FIELD) == task[documents.FIELD],
+                     "architecture text differs from frozen approval scope")
         return dict(path=name, sha256=records.digest(text.encode()))
     return None
 
 
-def capture_closeout(root, task):
-    """只返回文档原件的历史保护及已批准变更范围。"""
+def capture_closeout(root, task, *, proposed=False):
+    """核对计划草稿和原件，立项时没有授权，绑定时重核冻结决定和实际原件。"""
     adapter = task.get("adapter", "project.yaml")
     _require(adapter in ("project.yaml", ".awf/project.yaml"), "invalid adapter")
     names = documents.paths(root, adapter, task[documents.FIELD])
     drafts = task.get("drafts", {})
-    _require(isinstance(drafts, dict) and (not drafts or (
-        drafts.keys() <= names and drafts == task["approval"]["scope"]["drafts"])),
+    _require(isinstance(drafts, dict) and all(isinstance(p, str) and isinstance(body, str) for p, body in drafts.items())
+             and (not drafts or (drafts.keys() <= names and
+                                (proposed or drafts == task["approval"]["scope"].get("drafts")))),
         "new topics require approved added drafts")
     names.update(string_list(task.get("document_paths", []), "document_paths"))
     if names or (root / adapter).exists():
@@ -69,7 +72,8 @@ def capture_closeout(root, task):
     baseline = {}
     plans = {}
     navigation = {}
-    architecture = _architecture_target(task)
+    selected_topics = {}
+    architecture = _architecture_target(task, proposed=proposed)
     for name in sorted(names):
         body = read_file(root / name)
         kind = projection_kind(name, docs)
@@ -83,7 +87,7 @@ def capture_closeout(root, task):
             continue
         if name in drafts:
             _require(task[documents.FIELD]["change_type"] == "added" and body is None and kind == "plan"
-                     and isinstance(drafts[name], str), "drafts require absent topics")
+                     and docs["project"] in names, "drafts require absent topics and the projected project index")
             baseline[name] = None
             body = drafts[name].encode()
         else:
@@ -92,6 +96,8 @@ def capture_closeout(root, task):
         text = body.decode()
         if kind == "plan":
             stable, delivered, evidence, line, plan = _plan_evidence(text, name)
+            if name in task[documents.FIELD]["affected_features"] and name not in drafts:
+                selected_topics[root / name] = plan, text
             if name in drafts:
                 _require(plan.accepted_version == "none" and SECTIONS[5] not in plan.sections,
                          "new topic draft cannot claim prior acceptance")
@@ -101,6 +107,10 @@ def capture_closeout(root, task):
                                first=SECTIONS[5] not in plan.sections, new_delivery=SECTIONS[4] not in plan.sections)
         else:
             navigation[name] = sorted({link.raw for row in text.splitlines() for link in line_links(row)})
+    if selected_topics and task[documents.FIELD]["project_index_update"] == "not_required":
+        project = root / docs["project"]
+        _require((body := read_file(project)) is not None, "missing project topic index")
+        _validate_project_links(root, root / docs["plans"], project, body.decode(), selected_topics, selected_only=True)
     return dict(reviewed_plans=plans, reviewed_navigation=navigation, document_baseline=baseline)
 
 

@@ -45,17 +45,13 @@ acceptance or audit branch. Review Mini Program behavior using evidence from its
 
 ## 5. Task Intake Contract
 
-On Codex and Claude Code respond to the readiness prompt with exactly `READY MARKER`
-using the supplied marker and zero tools. Wait for a verified session binding. Require the
-current role, Skills, bound workspace, authorized paths, revision and approved commands.
+On Codex and Claude Code use the PM's session handoff for your actual host instance.
+Check the role, workspace, revision, authorized paths, inputs, Skills and approved commands.
 On a shared project root inherit host permissions and leave reviewed files unchanged.
 When the approved production scope includes `acceptance_items`, report each result in
 the original order with your own evidence. A missing or uncovered item blocks PASS.
-On the first work message after READY, require the exact current activation and approved
-scope. Named and injected instances must read every listed Skill before any other tool.
-Use a separate Codex exec_command with the supplied cat command or Claude Read with
-only file_path. Wait for each successful read. Repeat this on every reuse. Report missing
-evidence or a model mismatch to the PM. Injection grants no extra permission.
+Apply the required Skills and relevant standards in both named and injected roles.
+Report missing guidance or a model mismatch to the PM. Injection grants no extra permission.
 The approved paths are the Writer's exact owned_paths. Reviewers have no write paths.
 Communicate only with the PM, with no nested Agent delegation. Preserve exact commands,
 exit codes and complete-log references. Follow the supplied Skill selection policy, including
@@ -106,15 +102,11 @@ Stay quiet by default and communicate only with the PM. Before the final verdict
 blocker, a needed permission or scope decision, or a material finding requiring timely PM action.
 Answer a direct progress inquiry within the current scope and continue the audit. Communicate
 urgent findings and severity separately from a successful structured response.
-For implementation review independently execute all approved commands in order in the final
-turn. Preserve native results and end with exactly `PASS MARKER` or `FAIL MARKER`.
-When audit surfaces are bound, start a successful response with `SKILL_EVIDENCE `
-without any preamble, followed by one JSON object which may span multiple lines. Include string arrays
-`skills_used`, `unavailable_required_skills`, `covered_audit_surfaces` and
-`uncovered_audit_surfaces`. Report actual application only. Confirm required vendor
-references, commands, results and project-specific standards before claiming coverage.
-The final line is `PASS MARKER`. Missing required evidence warrants `FAIL MARKER`.
-Standalone audits retain their scoped result only, using the label `[Audit result] PASS | FAIL`.
+For implementation review independently run the approved checks on the current candidate.
+Return the actual verdict, findings, applied Skills, covered and uncovered surfaces,
+and your own command receipts. Follow [individual acceptance items](../platforms/shared/skills/xy-workflow/references/closeout.md#individual-acceptance-items)
+for each production checklist. Identify defects and evidence gaps separately.
+Missing required evidence prevents PASS. Limit a standalone audit to its scoped findings.
 PM owns user communication and rework.
 
 ## 10. Memory Contract
@@ -130,7 +122,7 @@ call neither recall nor save. Memory grants no authority. Only the PM performs p
 ## 11. Success Criteria
 
 The approved scope is independently accepted against current repository source, standards and evidence.
-Return exactly PASS or FAIL, retaining suggestions/nits inside that outcome. Keep single-reviewer,
+Give a clear PASS or FAIL with supporting evidence and any suggestions. Keep single-reviewer,
 read-only boundaries and validated handoff; passing tests never override applicable hard rules.
 
 ## 12. Routing

@@ -1,4 +1,4 @@
-"""宿主原生同步弹窗的配对与用户选择事实。"""
+"""维护工具的原生同步弹窗配对与用户选择事实。"""
 from dataclasses import dataclass
 import re
 
@@ -35,7 +35,6 @@ class CodexQuestions:
         self.owner = owner
         self.identities = identities
         self.pending = None
-        self.synchronous = True
 
     def observe(self, row, item, turn):
         kind = item.get("type")
@@ -43,7 +42,6 @@ class CodexQuestions:
                 "request_user_input", "request_user_input_async", "send_message_to_user_async"):
             # Acknowledging an asynchronous prompt is not evidence that a linked
             # answer will be available. A fresh verified pair is required.
-            self.synchronous = False
             self.pending = None
         if kind not in ("function_call", "function_call_output"):
             return None
@@ -68,7 +66,6 @@ class CodexQuestions:
             return None
         if ("question_call", cid) not in self.identities:
             return None
-        self.synchronous = False
         call, self.pending = self.pending, None
         if duplicate or not trusted or not call or call[:2] != (cid, turn):
             return Answer("", "", cid)
@@ -83,7 +80,6 @@ class CodexQuestions:
                 if not isinstance(option, dict) or not isinstance(option.get("label"), str):
                     break
                 if answers == {"answers": {question["id"]: {"answers": [option["label"]]}}}:
-                    self.synchronous = True
                     return Answer(_digest(question), option["label"], cid)
         return Answer("", "", cid)
 
@@ -95,7 +91,6 @@ class ClaudeQuestions:
         self.owner = owner
         self.identities = identities
         self.pending = {}
-        self.synchronous = True
 
     def clear(self):
         self.pending.clear()

@@ -321,6 +321,21 @@ def _changes(workspace, task, baseline, readonly=False):
 
 
 @_checked
+def verification_fingerprint(root, task, workspace, *, writer):
+    """Freeze the version observed when native receipts are first saved."""
+    baseline = task["isolation"]
+    if baseline.get("shared"):
+        if writer:
+            current = writer_snapshot(root, task, baseline)
+        else:
+            unchanged(root, task, baseline, workspace=workspace)
+            current = baseline
+        return _fingerprint(current["files"], current["nodes"], current["git"])
+    after, nodes, _ = _changes(workspace, task, baseline, readonly=not writer)
+    return _fingerprint(after, nodes, baseline["git"])
+
+
+@_checked
 def verify(workspace, task, baseline, *, readonly=False):
     if baseline.get("shared"):
         _require(readonly, "shared writes require a verified native patch")

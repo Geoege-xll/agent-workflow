@@ -95,6 +95,10 @@ RELEASE_PAYLOAD = frozenset({
 class ComponentError(Exception):
     """错误只携带固定代码；调用方不得回传异常原文或下载响应。"""
 
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
 
 def physical(path: Path, *, private=False):
     """逐层拒绝软链，避免注册表、组件根或暂存目录跳出明确选择的位置。"""
@@ -405,7 +409,22 @@ def registry_record(root: Path):
     try:
         if not registry.is_file() or registry.stat().st_size > 16 * 1024:
             raise ComponentError("invalid_registry")
-        record = json.loads(registry.read_text(encoding="utf-8"))
+        def unique(pairs):
+            record = dict(pairs)
+            if len(record) != len(pairs):
+                raise ComponentError("invalid_registry")
+            return record
+
+        before = registry.lstat()
+        with os.fdopen(os.open(registry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or opened.st_nlink != 1 or not stat.S_ISREG(opened.st_mode):
+                raise ComponentError("invalid_registry")
+            body = stream.read(16 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+            if len(body) > 16 * 1024 or (opened.st_ctime_ns, opened.st_size) != (after.st_ctime_ns, after.st_size) or not os.path.samestat(after, registry.lstat()):
+                raise ComponentError("invalid_registry")
+        record = json.loads(body, object_pairs_hook=unique)
         if (not isinstance(record, dict) or set(record) != {"schema_version", "product", "version", "sha256", "directory"}
                 or type(record["schema_version"]) is not int or record["schema_version"] != 1 or record["product"] != PRODUCT
                 or not isinstance(record["version"], str) or not VERSION.fullmatch(record["version"])

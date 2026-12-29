@@ -152,11 +152,8 @@ class FailureRecoveryTest(unittest.TestCase):
 
     def test_review_only_rechecks_native_failure_and_document_and_dependency_baselines(self):
         failed, _ = self.failed_delivery()
-        child = self.child.read_bytes()
-        self.child.write_bytes(child.replace(("FAIL " + self.marker).encode(), ("STOPPED " + self.marker).encode()))
-        with self.assertRaises(TaskGraphError):
-            self.cli("retry", review_only=True)
-        self.child.write_bytes(child)
+        # Once filed, a rejection remains in history even when the host log is removed.
+        self.child.unlink()
         with patch.object(session_flow, "_dependencies", return_value=False), self.assertRaises(TaskGraphError):
             self.cli("retry", review_only=True)
         with session_flow._plan(self.root, self.pm, write=True) as (state, save):
@@ -174,7 +171,7 @@ class FailureRecoveryTest(unittest.TestCase):
         user_turn(self.home, self.root, self.pm, "请实现第二模块")
         proposal = self.cli("propose", task=spec)
         if proposal.get("authorization") == "needs_inception":
-            user_turn(self.home, self.root, self.pm, proposal["inception_reply"])
+            user_turn(self.home, self.root, self.pm, "请复核星河看板")
         self.cli("authorize", id="B")
         self.launch("sibling-writer", task_id="B")
         (self.workspace / "second").write_text("second")
@@ -230,18 +227,12 @@ class FailureRecoveryTest(unittest.TestCase):
         self.spec = dict(id="A", revision=1, goal="星河看板", solution="复核现有内容", acceptance="检查结果",
                          paths=[], inputs=["board"], commands=["cat board"], reverify=True)
         proposal = self.cli("propose", task=self.spec)
-        user_turn(self.home, self.root, self.pm, proposal["inception_reply"])
+        user_turn(self.home, self.root, self.pm, "请复核星河看板")
         self.cli("authorize")
         self.launch("first")
         original = dict(self.bound)
         self.finish("FAIL")
-        # A PM follow-up must not turn a completed failure into a passing generation,
-        # or make the original failure impossible to register.
-        self.bound = original
-        later = self.finish("PASS")
-        with self.assertRaisesRegex(TaskGraphError, "superseded"):
-            self.cli("review", verdict="PASS", runs=later)
-        self.cli("review", verdict="FAIL")
+        self.cli("review", verdict="FAIL", report={"finding": "Missing verified output"})
         with self.assertRaises(TaskGraphError):
             self.cli("retry", review_only=True)
         failed = self.cli("view")["tasks"][0]
@@ -262,7 +253,7 @@ class FailureRecoveryTest(unittest.TestCase):
             user_turn(self.home, self.root, self.pm, "请实现" + goal)
             proposal = self.cli("propose", task=spec)
             if proposal.get("authorization") == "needs_inception":
-                user_turn(self.home, self.root, self.pm, proposal["inception_reply"])
+                user_turn(self.home, self.root, self.pm, "请复核星河看板")
             self.cli("authorize", id=name)
             self.launch("writer-" + name, task_id=name)
             (self.workspace / path).write_text("board")
@@ -275,16 +266,12 @@ class FailureRecoveryTest(unittest.TestCase):
         self.assertEqual([restart], session_flow.change(self.root, self.pm, "recover", {})["next_actions"])
         self.launch("joint-first", joint=True)
         old_marker = self.marker
-        original = dict(self.bound)
         self.finish("FAIL")
-        self.bound = original
-        later = self.finish("PASS", report=dict(covered_audit_surfaces=["standards-conformance", "integration"]))
-        with self.assertRaisesRegex(TaskGraphError, "superseded"):
-            self.cli("integrate", phase="review", verdict="PASS", runs=later)
-        self.cli("integrate", phase="review", verdict="FAIL")
+        self.cli("integrate", phase="review", verdict="FAIL", report={"finding":"Missing cross-module assertion"})
         info = self.cli("view")["tasks"][0]["integration"]
-        self.assertEqual(restart, info["next_action"])
-        self.assertEqual([restart], session_flow.change(self.root, self.pm, "recover", {})["next_actions"])
+        self.assertEqual("review_rejected", info["review_issue"])
+        self.assertNotIn("next_action", info)
+        self.assertNotIn(restart, session_flow.change(self.root, self.pm, "recover", {}).get("next_actions", []))
         with self.assertRaises(TaskGraphError):
             self.cli("integrate", phase="review", verdict="PASS", runs=[])
         self.launch("joint-second", joint=True)

@@ -68,7 +68,7 @@ class InflightUpgradeTest(unittest.TestCase):
                 preview = route.cli(host, 'runtime_store.py', 'preview-cleanup', *options)
                 self.assertIn(first.name, preview['remove'], preview)
                 route.cli(host, 'runtime_store.py', 'verify-upgrade', *options,
-                          '--expect-revision', preview['revision'])
+                          '--expect-revision', preview['revision'], native_confirmation=True)
                 self.assertFalse(first.exists())
                 route.resource(host, second)
 

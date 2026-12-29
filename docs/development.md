@@ -6,7 +6,7 @@
 
 ## C+ 源码开发入口
 
-[0.4.5 发行说明](releases/0.4.5.md)记录本次变更和验证范围。正式插件通过 `published` 描述绑定独立组件的下载地址和 SHA-256。离线使用前按组件描述核对归档摘要。以下源码回归使用临时工程和原生格式夹具。它们无法证明桌面、CLI 或常驻服务已经实际交接权限。
+[0.4.5 发行说明](releases/0.4.5.md)保留历史验证范围。0.4.52 开发版按[七项职责与四项原则](plans/workflow-closure.md#0452-七项职责与四项原则的验收要求)核对。正式插件通过 `published` 描述绑定独立组件的下载地址和 SHA-256。离线使用前按组件描述核对归档摘要。以下源码回归使用临时工程和原生格式夹具。它们无法证明桌面、CLI 或常驻服务已经实际交接权限。
 
 按[独立复核整改条件](plans/workflow-closure.md#044-独立复核整改)在仓库根用 Bash 分组运行。部分历史用例在临时 Git 仓库构造索引。原型测试需要 Node 和本机回环服务。各组与完整发行验证的范围不同。
 
@@ -37,72 +37,82 @@ bash scripts/test_workflow.sh \
   tests.harness.runtime.test_selected_skills.SelectedSkillsTest.test_playwright_managed_process_never_reaches_node_or_browser plans
 ```
 
+#### 交付保留范围与项目清理回归
+
+```bash
+python3 -B -m unittest -v tests.harness.test_452_cleanup_boundary
+```
+
+定向测试经过双宿主 Harness CLI、旧冻结证据和新 `acceptance_paths` 合同、独立审核及关闭、维护只读预览和变化拒绝。三份归档的既有原预检或历史等价报告可通过 `--archive-equivalence-from-receipt TASK RECEIPT` 复用定位，一次报告读取原审核摘要和等价事实；错误宿主、项目、PM、修订、缺失映射及其他任务的冻结证据仍严格核对。仅在有此次历史原件读取授权时，显式以 `XY452_REAL_REPLAY=1` 并指定经批准的私有 `TMPDIR` 运行同模块；验证原件后，在临时副本删除、恢复、篡改并对比旧两次查询与新一次报告的实际归档读取次数，原计划不写入。普通回归无需任何历史私有材料。
+
 | 排查阶段 | 对照原件与恢复动作 |
 |---|---|
 | 安装与来源 | 核对客户端版本、实际缓存、官方 Hook 信任和 Harness 的 `read source`。客户端安装不会自动切换已登记的活动运行时。两端分别按[运行时预检与切换](../plugins/INSTALL.md#用户级运行时)核验清单和回滚来源。同版本更新后仍须比对缓存与 ZIP。 |
 | 单项和联合 | 新主题的 `drafts` 位于单项规格顶层，需单独冻结确认。后续同请求任务用 `request_id` 关联，避免重复声明相同文档。仅普通且可共用一个决定的任务使用批量提案。 |
-| 停写和直接交付 | 复查最后一条指向该实例的派发、接收和完成原件。检查原生进程编号是否都有对应退出。缺失或不明时保留相关保护，不能用再次发送旧回执解决。 |
+| 停写和直接交付 | 区分已登记的业务结果和实际资源占用。以当前交接和宿主事实核实停写或从未派发，保护仍有冲突的资源。 |
 | 目录移动 | 对照原工程节点、申请路径和当前项目子树。分别测试独立兄弟目录与移入嵌套仓库，后者仍需保护同一冲突 DDL。 |
-| 自动取证 | 成功交付、单项和联合审核在最终回合使用 `auto_evidence: true` 并省略 `runs`。不要追问或复制其他实例的证据。真实 FAIL 后先登记失败，原批准有效时单项走 retry，联合审核重新 start 并另绑独立 QA。 |
-| 共享 Codex 原件 | Writer 验证成功只回复一行 `DELIVERED MARKER`。QA 首读激活文件并完成指定 Skill 后，逐份用单独的 `cat --` 读取 `instructions.review_runs` 指定的不同原件，再逐条重跑本次命令。成功回执严格为 `SKILL_EVIDENCE` 和 `PASS` 两行。 |
+| 命令回执 | PM 用 `session-deliver` 登记实际交付。开发者与独立审核人分别执行批准的检查，使用 `auto_evidence: true` 或手动 `runs` 登记真实回执。 |
+| 独立 QA | PM 用 `session-review` 登记实际 `verdict` 与 `report`。联合审核用 `session-integrate`，覆盖每个成员和跨模块行为。 |
 | 独立审核补证 | 先登记真实 FAIL。普通开发项仅缺审核材料且原交付仍有效时，在联合审核和文档同步前可用 `write session-retry` 传 `{"id":"A","review_only":true}`。使用实际任务 ID。新 QA 须复核上一代异议、适用规范和投影前文档基线，重新核实每一项目标。代码缺陷仍须返工。 |
-| 提案与授权 | 同一 PM 对照当前提案摘要、顺序、修订和已消费用户事件。遇到 `scope_changes`，先按实际差异展示新旧范围，再请用户明确决定。重复提案返回 `confirmed` 时沿用原决定。响应中断先查当前计划，避免重复消费。同步原生问答只能使用本次提案返回的单题及对应原生回执。 |
-| 启动与绑定 | 共享根省略 `isolated_workspace`。核对原生身份、READY、实际工作目录和绑定。新任务继承宿主权限，保留已选隔离和历史绑定约束。 |
+| 提案与授权 | PM 依据用户自然语言或可核对的上级授权记录来源、范围和条件。普通当前指令可仅传 `id`，高风险和架构正文显式登记[决定](../platforms/shared/skills/xy-workflow/references/runtime-records.md#confirmation-and-reverification)。复用原范围有效授权，尊重拒绝和撤回。 |
+| 启动与绑定 | `session-start` 交接任务，`session-bind` 关联宿主实际身份。共享根省略 `isolated_workspace`，保留显式隔离。 |
 | 修改与验证 | 新 Writer 在原生工作区修改并验证，按任务 ID 交付，独立 QA 核验实际改动与原件。旧补丁绑定沿用原始提交、应用和验证协议。 |
-| 失败与停止 | 区分未发起、确认未创建、已创建待绑定和绑定失败。共享预留已创建但未完成 READY 时，以原实例无工具停止回执核销。工作回合中断后须另取同一实例当前标记的 `STOPPED`。遇到文件漂移、证据缺失或局部失败，保留保护并先对照原件。 |
-| 文档与汇报 | 在 `documenting` 下按授权路径执行 `read session-pm-check document TASK PATH`。最终用 `read session-pm-check report TASK` 核对单项状态。独立核实所有成员及联合结果，禁止用复验或咨询结论关闭开发。 |
+| 失败与停止 | 核实原任务、交接标识、实际改动及冲突。只在确认安全时释放对应占用，旧回执不能解除新保护。 |
+| 文档与汇报 | PM 在独立 QA 后决定验收，按需用 `session-documents` 登记范围，以 `read session-pm-check document TASK PATH` 核对原件，完成同步后决定 `session-close`。咨询和复验不能关闭开发。 |
 
-[Codex 共享交接](../platforms/codex/references/pm-integration.md#shared-native-turns)按宿主能力选用原 PM 的 app-server 或 CLI 通道。原生身份与 SessionStart 记录必须匹配。重装后先由同一 PM 触发 SessionStart，旧定位仅用于查看同一工程和数据目录的会话，写入使用最新定位。
+返回 `status=stopping`、`resource_pending=true` 时，`recorded_status` 表示已登记的业务结果。保留原件和相关保护。PM 核实宿主已停写或从未派发且无冲突后，可用 `session-stop` 携带 `release` 续接，`marker` 取当前交接标识，`evidence` 写明实际依据。无需重复交付或审核，释放保护不改变原结论。
 
-[Claude 共享交接](../platforms/claude/references/pm-integration.md#workspace-and-activation)须使用启用 PreToolUse 的专用 PM 和新命名实例。一次前台调用只允许一条核准命令。普通共享检查限 `/bin/cat -- <声明文件>`，只证明文件内容。需要运行测试套件等其他命令时须按原验收目标选用可核实的隔离执行方式，不能改用读取文件代测。共享原型的唯一静态命令从 `read permissions` 返回的 `claude_prototype_prefix` 取得解释器和脚本前缀，再按所选 adapter 与页面顺序补齐参数。
+`read session-pm-check report TASK` 只读查询历史结果。当前文件、缓存或环境的变化不改写已关闭记录。明确要求复验当前版本时单独发起。
+
+[Codex 共享交接](../platforms/codex/references/pm-integration.md#concurrent-writers-on-one-codex-pm)按宿主能力选用原 PM 的 app-server 或 CLI 通道。按实际字段使用 `fork_context=false` 或 `fork_turns=none`。原生身份与 SessionStart 记录必须匹配。重装后先由同一 PM 触发 SessionStart，旧定位仅用于查看同一工程和数据目录的会话，写入使用最新定位。
+
+[Claude 共享交接](../platforms/claude/references/pm-integration.md#workspace-and-handoff)使用专用 PM 和新的命名实例。宿主决定权限和工具调用。审核人保持交付物只读并独立验证。共享原型从 `read permissions` 返回的 `claude_prototype_prefix` 取得解释器和脚本前缀，再按所选 adapter 和页面补齐参数。
 
 共享原型在受管写入后对实际页面执行 `--standalone --json --page` 静态验证。沿用所选 adapter，保留既有受管挂载并核查依赖。`--writer-copy` 仅用于显式隔离。准备、反馈与返工仍核对当前原稿、实例和修订。旧页已有本地改动时，不能绕过共享写入的原文保护。
 
 正常共享派发由已绑定的开发代理直接修改并验证。写前检查最新文件、Git 暂存区和 HEAD，保留用户未提交的内容与删除。相同路径不自动互斥，冲突 DDL 等独占资源仍须错开。旧版补丁交接仅适用于其原有在途合同，不能把历史补丁作为新任务的交付入口。中断后保存原件并核对现状，禁止超时解锁、自动回滚或重放。
 
-新生产任务由立项入口设置 `acceptance_version=2`，调用方不得指定版本。省略 `acceptance_items` 时入口从 `acceptance` 提取并冻结完整清单。多个验收点建议每行写一项。显式列表须完整且顺序一致。`导出选中行+保留原列顺序` 等用 `+`、`&`、`/` 紧连的条件也要拆开。核对解析结果时，区分并列条件与 `src/main.py`、`C++` 等字面量，人工核实无明显分隔的业务要求。
+新生产任务由立项入口设置 `acceptance_version=2`，调用方不得指定版本。省略 `acceptance_items` 时入口从 `acceptance` 提取并冻结完整清单。多个验收点建议每行写一项。显式列表须完整且顺序一致。PM 按业务含义区分条件，入口只按明确换行提取条目。
 
-每项都须有独立 Reviewer 的[逐项回执](../platforms/shared/skills/xy-workflow/references/closeout.md#individual-acceptance-items)。核对 `acceptance_results` 中的任务、条目、实际观察和本次运行索引 `run_index`。未标版本或版本为 1 的在途任务沿用原合同。
+每项都须有独立 Reviewer 的[逐项回执](../platforms/shared/skills/xy-workflow/references/closeout.md#individual-acceptance-items)。核对 `report.acceptance_results` 中的任务、条目、实际观察和本次运行索引 `run_index`。未标版本或版本为 1 的在途任务沿用原合同。
 
-要更新架构正文时，将实际 adapter 对应的 `ARCHITECTURE.md` 列入 `affected_features`，在 `drafts` 中提供该路径的目标全文并提交明确方案确认。仅新增导航时使用已核验主题的相对链接。需保留旧交付和验收原文，另段补记新交付，不把运行日志写入主题。
+要更新架构正文时，将实际 adapter 对应的 `ARCHITECTURE.md` 列入 `affected_features`，在 `drafts` 中提供该路径的目标全文。用户明确批准该正文与范围后，`session-authorize` 随 `decision` 提交提案的 `architecture_decision`，独立 QA 核对同一目标摘要。仅新增导航时使用已核验主题的相对链接。需保留旧交付和验收原文，另段补记新交付，不把运行日志写入主题。
 
-[第二轮精简](plans/workflow-closure.md#第二轮架构精简)提供精简的 PM 回执。已核实的 `--session-data` 和 `--pm-id` 之后、`session-start` 或 `session-bind` 动作之前可加 `--compact`。启动回执省略 `profile.resources`，绑定回执省略重复的 `instructions.role_text`。存在 `instructions.activation_file` 时省略内联激活正文。默认回执字段和持久化绑定不变。核对恢复时同时检查 `skill_read_failures`、完整读取顺序和后续命令回执。
+[第二轮精简](plans/workflow-closure.md#第二轮架构精简)提供精简的 PM 回执。已核实的 `--session-data` 和 `--pm-id` 之后、`session-start` 或 `session-bind` 动作之前可加 `--compact`。用完整视图核对遗漏的任务信息。
 
-[0.4.4 受管交接](plans/workflow-closure.md#044-受管取证与失败恢复)支持 Codex 仅使用 CLI 的调用者在启动、绑定、受管应用补丁和联合验收的启动或绑定前使用 `--compact --launch-transport cli`。仅在完整父回合内容相同时省略重复传输。若隔离续接只返回 `app_server_turn` 中的完整父提示，须保留它，不能改用子实例的 READY 文本。禁止与命令行或 JSON 中启用的原生完成事件混用。确认决定只交给原 PM，`write session-authorize` 使用 JSON 标准输入，单项传 `id`，整批传批准顺序的 `ids`。
+[0.4.4 受管交接](plans/workflow-closure.md#044-受管取证与失败恢复)支持 Codex 仅使用 CLI 的调用者在启动、绑定、受管应用补丁和联合验收的启动或绑定前使用 `--compact --launch-transport cli`。当前授权采用原提案摘要和对应决定。批量提案保留批准顺序的 `ids`。
 
-Codex 长会话优先保持同一官方客户端和原 PM 的活动连接。已有 app-server 客户端在同一线程逐轮使用 `turn/start`，仅在真正断线时恢复。CLI 单次执行仍可使用原来的 resume 路径。不得跨线程复用身份、授权或回执。收到 SessionStart 后先核对入口、项目根和原记录。已明确且互不依赖的来源、状态和报告查询可在同一次 `functions.exec` 内分别串行执行，保留完整输出。任何拒绝、错误、截断或未完成均停止。涉及决定、写入、取证、QA 或输出可能超限时分开执行。
+Codex 长会话优先保持同一官方客户端和原 PM 的活动连接。已有 app-server 客户端在同一线程逐轮使用 `turn/start`，仅在真正断线时恢复。CLI 单次执行仍可使用原来的 resume 路径。不得跨线程复用身份、授权或回执。收到 SessionStart 后先核对入口、项目根和原记录。
 
 使用宿主原生压缩后，先核对原 PM 的状态与锁，缺失或冲突时恢复完整视图和必要原件。不要把压缩摘要当作授权或 QA 回执。避免为单次状态查询主动压缩。测量时单列压缩回合、首次恢复与后续稳定回合，按线程和响应 ID 去重，统计输入减缓存输入，避免累加 CLI 历史总量。实测见[受管取证与失败恢复](plans/workflow-closure.md#044-受管取证与失败恢复)。
 
-Claude Code 同轮自动压缩后，只有能校验原始键入事件、工具结果、保留段和摘要链时才沿用原始事件。恢复后仍检查时间、撤回和消费记录。链条缺失时先查看原始状态，禁止根据摘要补写确认。QA 在同一次审核中可复用已经核查且未变化的普通指南段落。Claude 的索引为起始行与行数，Codex 为首尾行。章节边界或适用条件不清时补读原文。激活文件、必需 Skill 与交付回执仍需逐份核验。
+Claude Code 压缩后核对原任务、决定来源、授权范围和撤回情况。QA 可复用已核实且未变化的材料，缺失部分按实际需要补齐。
 
 并行派发时，`host_available_subagents` 填宿主此刻报告的空位。Harness 会扣除仍处于 `starting` 的预留。尚未真正创建实例时不要手动再减一次。已绑定实例占用的槽位以宿主实际空位为准。遇到容量不足，先核对已有实例和真实空位，保留已排队任务。联合验收的 `--compact session-view` 只展示与普通绑定相同的身份字段。查看完整 Skill 配置、原件及联合验收范围时用完整视图和绑定交接。
 
-Claude Code 在 Skill 已加载时可能返回缓存通知。确认恢复只识别同一主会话内严格关联的原生调用、成功结果和原文通知。遇到授权失败先检查原生事件及原提案，禁止伪造输入、补写日志或把附注当成确认。实际模型和推理强度以绑定回执及原生子实例记录为准，宿主默认配置本身不能证明已生效。
+模型和推理强度以宿主实际报告为准。缓存通知或偏好设置不能证明已生效，也不授予业务权限。
 
-共享 Writer 的执行与交付分别计时。并行批量派发须先核同一 PM、不同线程、各自只读条件和保护，再核实际工具调用。对已送达的目标只等待缺失的回执，原生等待设置 120 秒上限，事件到达即可提前返回。不要将客户端超时、普通说明或 READY 计为交付。
+共享 Writer 的执行与交付分别计时。按实际工作区、任务和实例核对并行结果，超时或通知不能代替交付。
 
-Claude 的专用 PM 在有活动任务且宿主延迟加载通信工具时，可用精确的 `ToolSearch` 参数 `{"query":"select:SendMessage"}`。结果数量由宿主管理，可省略或传入正整数 `max_results`。该查找不授予发消息权限。Claude 原型检查命令从已验证的插件环境固定数据根，子代理无需猜测或自行导出变量。跨宿主续作须使用同一可信交付根。遇到另一个数据根的历史挂载仍拒绝读取或迁移。若原绑定的首次激活被拒，先核对拒绝原因和实际原件，再按原实例的独立停止回执登记 `session-stop`。确认状态为 `failed` 才能用 `session-retry`，重新启动同范围的新一代。无有效停止证据时继续保留保护。
+Claude 的专用 PM 在有活动任务且宿主延迟加载通信工具时，可用精确的 `ToolSearch` 参数 `{"query":"select:SendMessage"}`。结果数量由宿主管理，可省略或传入正整数 `max_results`。该查找不授予发消息权限。Claude 原型检查命令从已验证的插件环境固定数据根，子代理无需猜测或自行导出变量。跨宿主续作须使用同一可信交付根。可根据实际项目挂载核验另一官方历史安装名；任意其他数据根或与明确选择不符的挂载仍拒绝读取或迁移。
 
 专项复验可运行 `python3 -B -m unittest tests.harness.dispatch.test_compact_handoff tests.harness.dispatch.test_shared_workspace tests.harness.dispatch.test_session_shared_authority tests.harness.dispatch.test_session_native tests.harness.dispatch.test_session_pm`。
 
 [第三轮专项](plans/workflow-closure.md#第三轮-token-与执行效率专项)还支持在已核实的身份参数后使用 `--compact session-view`。该只读视图标记 `compact=true`，保留所有任务及阻塞，只投影当前绑定的角色、标记、实例、线程、工作区、种类与复用状态。原件核查、冲突处理和恢复仍使用默认完整回执。比较真实用量时按 Codex 线程与响应 ID 去重，对照每个线程的终值。Claude 恢复会话只取最后的累计 `modelUsage`，不要累加中间快照。
 
-只有持续接收子线程原生事件的 Codex app-server 客户端可在动作前加 `--native-events`。适用于 `write` 下启用 `codex_resume` 的 `session-start`，以及 `read` 下的 `session-parallel probe` 和 `session-parallel dispatch`。在容量足够且多个独立审核已就绪时，PM 可在一个回合逐项调用启动命令。每次派发仍使用各自的工作区和启动参数。收到匹配的 READY 后，已就绪任务可在一个回合分别绑定，逐项检查，遇错停止并核对未完成项。无需为凑批等待无关目标。SENT 只表明发送回合结束。客户端从派发开始收集各目标当前回合，去重并等齐成功通知，再核验原始 READY、BOUND 或交付回执。断线后对已结束当前回合的绑定实例使用 `read session-parallel stop A`，将返回的工作区和沙箱用于原 PM 恢复，按原样送出该回合。已有 STOPPED 时直接核验 `write session-stop`，不能重发、改写历史或通过此选项跳过停止确认。详见 [Codex PM 约定](../platforms/codex/references/pm-integration.md#native-completion-events-and-recovery)。
+支持原生完成事件的 Codex app-server 客户端可使用 `--native-events`。按实际容量派发独立任务，核对各自的工作区、实例及真实结果。中断后只续接未完成部分。详见 [Codex PM 约定](../platforms/codex/references/pm-integration.md#native-completion-events-and-recovery)。
 
 保留 0.4.3 [原型交付专项](plans/workflow-closure.md#043-统一原型交付与独立评审)。运行 `bash scripts/test_workflow.sh tests.harness.dispatch.test_session_confirmation tests.harness.qa.test_session_delivery tests.prototype.test_prototype_server tests.prototype.test_prototype_file_entry tests.prototype.test_prototype_live tests.prototype.test_prototype_workspace_runtime` 复核确认、回填、真实评审服务及交付交互。回环测试使用临时工程。浏览器实测须有明确授权。
 
 [双宿主隔离验收](plans/workflow-closure.md#043-双宿主隔离实战验收)先核对实际加载的版本、角色与会话记录。Codex 0.179.0 仅覆盖旧插件的启用项仍可能收到旧版启动指令。仅在独立验收进程中隔离旧插件和钩子，显式指定候选角色与 Harness 时应单列结果，不能据此认定正式插件会自动加载。Claude Code 使用隔离配置与 `--plugin-dir`，沿用宿主给出的插件数据目录。不要手动覆盖该目录或借用其他项目的定位记录。
 
-按[派发协议](../platforms/shared/skills/xy-workflow/references/dispatch.md)同时交接绑定结果中的 `instructions` 与 `scope`。单发激活文件会遗漏路径、修订号和验收条件。核对反馈时使用同一项目、请求和存储位置，先校验当前稿，再交接精简意见。整改后重新准备并预览新稿，保留原意见与原授权边界。只有用户实际查看并回复后才能确认和回填主题。
+按[派发协议](../platforms/shared/skills/xy-workflow/references/dispatch.md)交接当前范围、修订、工作区、适用规范、验收条件和证据位置。大型单项及联合 QA 可按交接索引定位原始仓库、成员差异和检查回执。核对实际交付与原件，保留私有材料的访问边界。核对反馈时使用同一项目、请求和存储位置，先校验当前稿，再交接精简意见。整改后重新准备并预览新稿，保留原意见与原授权边界。用户对实际页面明确批准后方可登记视觉验收。
 
 新建临时工程时，按[项目索引模板](../templates/docs/PROJECT.md)将进行中的主题链接放在 `## 主题目录` 下。尚未交付的原型只写目标路径，交付后在验收段补充实际链接。提案前核查生命周期字段、主题目录和当前链接，把“等待确认”等过程状态留在主题文档。若已有索引记录会随交付改变，立项时将索引纳入文档更新范围。回填时分别核对主题阶段、已验收版本、批准依据和验收证据。原型确认不改变主题阶段，也不扩大已批准的写入范围。关闭后按实际工程根复核保护释放。
 
 [同一候选复核](plans/workflow-closure.md#043-安装前最终稳定性复核)比较归档清单、实际缓存与插件来源。Codex 分开检查官方插件发现、两项 Hook 的信任和原生完成事件，以及专业角色的实际注册与绑定。使用官方 `/hooks` 逐项审阅。常驻客户端只向原 PM 传递 `app_server_turn`，保留返回的工作目录和工作区根。不要把主工程的写入范围传给设计实例。对两轮分别核对实例、工作区、新激活标记和完整交付回执。
 
-复用 Codex 原设计实例时，使用启动结果中的完整 `app_server_turn`。工具参数正文不可见时，保留同一父回合的原生用户指令、隔离工作区、唯一续发调用、目标实例活动和完成事件，以及子回合的父级归属、上下文和无工具就绪回执。不要在同一回合附加工具或重发已收到的就绪请求。先排查原始回合和实际运行时来源，再由原 PM 重新绑定。
-
-原实例复用时，工作区目录保留初次分配的名称，新标记只标识本次激活。绑定后交接完整范围、模板及整改意见，同时明确告知设计实例已经核对的实际 cwd、唯一可写工作区和本轮标记。复用实例走单独的原生续发，勿将新实例的并行探测套用到复用实例。若实例已报告停止，不得在同一代继续交付。先通过原工作区取得独立停止回执并完成正式停止，再按会话状态重试。覆盖正反例可运行 `bash scripts/test_workflow.sh tests.harness.dispatch.test_session_native.CodexLaunchContractTest`。
+复用符合条件的空闲设计实例时，核对原授权、依赖和实际工作区，重新交接当前范围、模板与整改意见。保留原目录及已有修改。复用失败先核对实际状态，避免重复派发。
 
 复现中断时只在隔离目录使用测试账本。分开验证保护登记前后和停止核验通过后的释放边界。确认重启后不会重复解锁，且其他写入者、新代次和未确认停止的任务仍受保护。实际工程出现历史工作目录漂移时，应保留原始记录和保护，在独立工程复验。不要改写停止回执或手动删除共享账本。
 
@@ -114,9 +124,9 @@ Claude 的专用 PM 在有活动任务且宿主延迟加载通信工具时，可
 
 参见[真实宿主专项](plans/workflow-closure.md#真实宿主兼容性专项)和 [Claude 会话设置](../platforms/claude/references/pm-integration.md)。使用真实进程的在途升级测试为 `tests.packaging.test_inflight_upgrade`。系统不能确认进程占用时应保留旧包，不能据此宣称清理通过。
 
-复验[受管交付](plans/workflow-closure.md#双宿主受管写入与真实交付)时，分别使用 [Codex 恢复参数](../platforms/codex/references/pm-integration.md)和 Claude 专用会话参数。每轮只授予当前副本，绑定前禁止工具操作。Codex 长正文同时预留外层和命令输出额度。向执行者说明可读的同包规范引用。独立 QA 使用不同实例和副本，分别核对落地内容、命令原件、最终状态和共享保护释放。
+复验[受管交付](plans/workflow-closure.md#双宿主受管写入与真实交付)时，分别使用 [Codex 恢复参数](../platforms/codex/references/pm-integration.md)和 Claude 专用会话参数。隔离测试只授予当前副本。Codex 长正文同时预留外层和命令输出额度。向执行者说明可读的同包规范引用。独立 QA 使用不同实例和副本，分别核对落地内容、命令原件、最终状态和共享保护释放。
 
-[安装前综合验收](plans/workflow-closure.md#安装前综合验收)按原生子日志分别核对 READY、激活、工具调用、交付与复审。并行证据须保留同一 PM 的追加顺序和两个工作时段。Claude CLI 测试应让宿主、工作树钩子、验证器使用同一隔离配置及插件数据根。启动回执不明确时先核对有无实际创建。按对应工作区的停止要求处理旧预留，再换新标记派发。禁止放宽受管工具权限来完成验收。
+[安装前综合验收](plans/workflow-closure.md#安装前综合验收)核对实际任务归属、交付、独立复审与 PM 验收。验证并行时核实工作时段。Claude CLI 测试使用同一隔离配置及插件数据根。启动结果不明时先核实实际创建及资源占用，遵守宿主权限。
 
 复核 Codex 调度成本时，保留同一原生 PM 及其直接子线程。分别统计从会话创建和首个明确委托到最终状态检查的时间，按原生响应 ID 去重。重新启动、等候和补证都计入，记录缓存命中与非缓存输入。只批量处理已经就绪且互不依赖的结果，每个状态变更保留独立调用与回执。需要人工决定时核对原提案和相应用户输入。文档同步和原始证据核验不能合并省略。
 
@@ -130,7 +140,7 @@ bash scripts/test_workflow.sh tests.harness.dispatch.test_session_inception test
 
 恢复回归需覆盖旧写锁仍在时的独立复验、无写权、日志丢失、输入变化、暂停继续和同请求决定冲突。用两个不同 PM 的 Codex 与 Claude 格式日志核对同一项目仅继承上游限制。人工确认覆盖额外决定、原型预览、过期回复与依赖变化。操作见[会话确认和复验](../platforms/shared/skills/xy-workflow/references/runtime-records.md#confirmation-and-reverification)。
 
-多仓回归在临时 Git 父仓及嵌套仓核对索引、检出身份、未跟踪文件与联合证据。复测时分别移走联合日志、修改子仓、重复声明受控文档，核对补证和阻断时机。只读咨询核实原生读取、输入变化和越界拒绝。核对完整用户原话与咨询目标，验证没有新增写保护。Codex 仅返回 .output 的 Skill 读取须逐次匹配调用身份、绑定路径与完整正文。验证命令另查进程退出码。例外测试分别核对普通开工、错误编号、授权补丁落盘和独立复审。详见[联合验收步骤](../platforms/shared/skills/xy-workflow/references/closeout.md#joint-acceptance)。
+多仓回归在临时 Git 父仓及嵌套仓核对索引、检出身份、未跟踪文件与联合证据。复测时分别移走联合日志、修改子仓、重复声明受控文档，核对补证和阻断时机。只读咨询核实实际依据、输入变化和越界拒绝。核对完整用户原话与咨询目标，验证没有新增写保护。PM 用 `session-consult` 登记 `report` 中真实的 `facts`、`options` 与 `tradeoffs`。例外测试分别核对普通开工、错误编号、授权补丁落盘和独立复审。详见[联合验收步骤](../platforms/shared/skills/xy-workflow/references/closeout.md#joint-acceptance)。
 
 按需加载回归还需覆盖 [Skill 选择](../lib/harness/dispatch/session_skills.py)、宿主回执、权限以及 Native 摘要。先在临时目录中模拟完整读取、分页、缺失、并发和返工。不得把临时回执解释为真实客户端证据。
 
@@ -140,6 +150,8 @@ bash scripts/test_workflow.sh tests.harness.dispatch.test_session_roles tests.ha
 
 ## 升级前的检查
 
+0.4.52 另有独立工作流维护入口 `plugins/maintenance/workflow_maintenance.py`，实质维护代码集中于 `lib/maintenance/`。构建器显式装入同一宿主 ZIP，从独立清单验证实际包和全部载荷。现有运行时版本、计划对象、原生事件和保护组件保持各自权威。隔离定向验证使用 `python3 -B -m unittest tests.harness.test_maintenance_452`，包括真实构建展开包执行离线查询、隔离运行时预检/恢复、权限、授权与并发替换边界。系统原生确认由测试夹具提供模拟结果，不能据此声明已发生真实宿主用户界面确认。维护开发无需安装候选、运行宿主模型或接触日用配置。
+
 每个涉及工作流或宿主集成的变更都要对照[架构边界](ARCHITECTURE.md#宿主与工作流的边界)。把适用项放入现有方案和独立 QA 范围，沿用现有确认步骤。
 
 1. **先核对复用方案。** 查看目标宿主当前官方文档和实际可用的插件、Skill 及项目已有入口。记录能直接复用的能力、缺口和证据。能直接使用就调用原入口，能组合就复用现有接口。只有剩余缺口需要代码，并说明未来何时可以删掉它。
@@ -148,7 +160,7 @@ bash scripts/test_workflow.sh tests.harness.dispatch.test_session_roles tests.ha
 4. **核算实际开销。** 分开报告需求与方案确认、首次信任、预配置授权及执行中新增审批。分别统计重复调用、规范读取范围与 Token 用量。宿主未提供的指标标为未测，不能把预授权等同于零授权。能用结构化结果和摘要完成的步骤，避免反复读取整份源码、日志或规范。
 5. **复核维护成本。** 删除重复实现和失效说明。把长期约束写回相关主题，过程、原件和验收证据由 Harness 保存。独立 QA 要对照用户需求和真实产物复核，明确尚未验证的风险。
 
-**交接时减少重复读取。** PM 提供当前角色的可用入口、输入、证据及下一步。开发者和独立 QA 分别在各自工作区执行本轮所有批准命令。PM 逐项核验原生命令及结果。
+**按实际交付取证。** 开发者和独立 QA 分别检查当前版本。PM 逐项核对执行者、环境、命令、输出、退出码和交付差异。同一稳定版本的独立检查可以分次或并行执行。登记失败可复用有效原件，缺证时只补缺项，版本改变时复核受影响结论。保留真实失败和整改前后证据。定向入口 `tests/harness/test_452_receipts.py` 使用隔离夹具。
 
 遇到授权拒绝时，区分真正发给用户的请求、自动审批和权限通道错误。只读查询也要保留原宿主的权限边界。通道已关闭时先停下，核对命令格式和当前绑定状态，禁止不变重试或放宽整个 Shell 的权限。
 
@@ -204,6 +216,8 @@ check_codex_hooks(installed_root, plugin_id, hooks, notifications,
 调用偏好的唯一只读合同源是 `native_config/preference_contract.py`，纯标准库且不导入服务。插件构建逐字节投影为 `plugins/dispatch_preferences.py` 并记录来源摘要，`source_pack.py dispatch-preferences` 校验出处后调用；源包开发运行原文件。两边共用固定宿主根、版本化格式与字段解析，不手写第二份验证逻辑，也不恢复只支持固定七角色的旧管理器。目录发现、偏好预览和保存仍由独立核心持有，UI 不直接写文件。
 
 仓库维护 xy-workflow 插件和独立的 Native Agent Config。当前运行时的选择和任务恢复见[会话派工与证据](#会话派工与证据)。早期插件记录保存在 `docs/archive/`。查阅已移除的迁移计划及盘点清单时，使用[历史查阅](PROJECT.md#历史查阅)中的 Git 基线。
+
+双宿主的原生会话历史定位由 `lib/harness/dispatch/session_storage.py` 统一维护。稳定目录只保存单一物理计划和该项目／PM 的定位记录，旧市场计划保留原绝对路径及目录节点。SessionStart 持账户命名空间锁及原计划锁发布当前市场和入口来源代次；所有业务写入在原计划事务内再次核对代次，旧定位回执只可用于读取。旧单体计划在定位、接管和计划锁内再次确认存在；缺失不允许进入首次保存。历史代次的确切 SessionStart 原件路径由同一定位记录保留，文档预检只在原 PM、物理项目、文档代次与当前文档基线一致时延续。定位记录格式由目标运行时明确声明支持，不能仅凭存在同名模块接受不兼容降级。独立维护恢复以已核验的副本和原计划物理节点绑定专用恢复范围，现有业务写入代次门禁继续适用。激活、回滚和维护检查复用同一账户的原件枚举、身份验证与保护合同，运行时可执行来源依然由各宿主物理包和本端运行时指针决定。定向验证 `python3 -B -m unittest discover -s tests/harness -p test_session_storage_continuity.py` 使用当前真实双端构建归档及隔离模拟宿主记录验证固定入口、唯一历史、原回执、独立 QA 和文档关闭。
 
 维护 C+ 派工时，先查[会话计划](../lib/harness/dispatch/session_flow.py)、[角色解析](../lib/harness/dispatch/session_roles.py)和[原生证据](../lib/harness/dispatch/session_native.py)。
 
@@ -294,27 +308,25 @@ Codex 七个角色的原生模板生成到插件非发现目录 `native-agent-te
 
 Harness 在各次交接与验收时核对本轮审定的文档基线。`.gitignore` 字节和模式未变时允许时间变化或同内容替换。重建受管链接须核对原目标摘要、当前项目的可信准备态和原有页面。旧基线没有目标摘要时，原节点仅时间变化仍可核验，换节点后不能从现状推断旧目标。缺少证据时保留原件、领取和独占资源。首次准备或实际改写仍需受权设计页，免原型决定不授予写入权。
 
-反馈入口 `lib/prototype/feedback_cli.py` 复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。离线 `prepare` 生成不可变包 4。现行 `validate` 只处理离线反馈 4 和活动反馈 5，复核来源后输出精简修订输入，不产生需求或批准。历史离线包 2／3／4 可用 `archive-inspect` 只读核验，旧反馈 2／3 已停止接收。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
+反馈入口 `lib/prototype/feedback_cli.py` 复用`lib/documents`与`templates/prototype`的现有白名单打包。`prototype_file_entry.py`管理受管入口、公开目录与共享缓存；`prototype_publication.py` 在原项目锁中按已持久化的原件及后像身份执行原子交换与独占换名，并依据提交标记恢复中断；`prototype_live.py`、`prototype_service.py`和`prototype_server.py`分别负责活跃来源、生命周期及受限HTTP；来源定位、反馈消费与历史不可变包沿原模块分工。当前live反馈为5，控制凭据不进入文件页或业务iframe。离线 `prepare` 生成不可变包 4。现行 `validate` 只处理离线反馈 4 和活动反馈 5，复核来源后输出精简修订输入，不产生需求或批准。历史离线包 2／3／4 可用 `archive-inspect` 只读核验，旧反馈 1／2／3 已停止接收。`diagnose-delivery` 复用同一格式和来源校验，`migrate-delivery` 在既有发布锁内实际转换受支持的历史工具和入口。工具载荷版本与业务源修订分开核验；历史缓存和旧批注保留，源完全相同的唯一原修订可重开。已提交的入口迁移历史与旧依赖完整摘要共同约束历史字节投影；局部修订继承同一请求中仍完全同源页面的草稿和原条目 ID，原确认回执继续独立核验。独立维护提供 `prototype-doctor` 复用该只读诊断。完整命令与安全合同只在[反馈消费合同](../platforms/shared/skills/xy-ui-design/references/prototype-feedback.md)维护，避免此处复制第二套格式权威。
 
 ## 会话派工与证据
 
-定位权限和派发问题时区分宿主的工具拒绝、Harness 的业务授权错误、原生绑定不符与待核对的任务。双宿主均由官方宿主处理普通 Shell（含 SSH、Git、管道）、Skill、MCP 等工具权限和审批。Claude 新绑定仅核对归属与业务状态，PM Hook 仅观察共享受管启动；实际工具、Skill 原件与验收命令使用宿主原生回执。旧绑定的专用取证合同继续可读。单任务只传一个 `task` 对象，参见[请求示例](../platforms/shared/skills/xy-workflow/references/runtime-records.md#inception-and-dispatch)。业务验收仍须核对批准、交付、项目基线、独立 QA 和文档；在外部宿主权限允许写入时，Harness 的业务核验拒绝将 PM 或非独立结果记为通过。
+定位权限和派发问题时区分宿主工具拒绝、业务授权缺失、任务归属不符与实际资源冲突。两端由宿主管理权限、工具、上下文和实例。PM 负责调度和最终验收，Harness 辅助登记并保护必要资源。单任务传一个 `task` 对象，参见[请求示例](../platforms/shared/skills/xy-workflow/references/runtime-records.md#inception-and-dispatch)。业务验收核对批准、交付、项目基线、独立 QA 和文档。
 
 在临时项目重放恢复与单文件委托可运行 `bash scripts/test_workflow.sh tests.harness.dispatch.test_shared_workspace tests.harness.dispatch.test_session_native tests.harness.dispatch.test_write_guard tests.harness.dispatch.test_session_authorization tests.harness.dispatch.test_session_pm`。用 `bash scripts/test_workflow.sh full` 覆盖全量。合成宿主事件、系统 CLI 实测和已安装插件端到端分别登记。故障保留原始错误，仅向调用方返回相关任务与原因。不得用真实项目、原会话保护或旧验收结果替代夹具。
 
 Codex 常驻客户端使用 `--compact --native-events session-start` 且获得 `app_server_turn` 时，直接提交该完整回合。此时精简结果省略重复的 `profile.native_arguments` 和为空的可选 Skill 字段，具体包括 `external_skills`、`skill_commands`、`optional_unavailable`。非空声明仍需核验。直接创建、普通精简模式和完整结果保留原字段。连接中断后先核对原线程和未决事件，不重复派发成功的任务。
 
-长参考资料的交接可给出标题和行范围。以单项实现复核为例，按当前绑定版本定位宿主的 Native review method、验收的 Bound Reviewer decisions 和 Fixed receipt construction，以及 Session closeout。Reviewer 仍需自行查找遗漏，读取适用条款的完整上下文及例外。按规范路径、当前指纹和覆盖区间复用同一审核中的普通资料。要求全文、来源变化、边界不清或输出截断时补齐原文。不得合并激活、必读 Skill 或验收命令的原生回执。
+长参考资料的交接可给出标题和行范围。以单项实现复核为例，按当前绑定版本定位宿主的 Native review method、验收的 Bound Reviewer decisions 和 Fixed receipt construction，以及 Session closeout。Reviewer 仍需自行查找遗漏，读取适用条款的完整上下文及例外。按规范路径、当前指纹和覆盖区间复用同一审核中的普通资料。要求全文、来源变化、边界不清或输出截断时补齐原文。
 
 [会话协议](../platforms/shared/skills/xy-workflow/references/runtime-records.md)给出立项、追加及中断处理步骤。[原生派工](../platforms/shared/skills/xy-workflow/references/dispatch.md)约束隔离、角色、模型和复用。按[交付验收](../platforms/shared/skills/xy-workflow/references/closeout.md)核对实际命令、独立 Reviewer、项目文档和当前修订。
 
-REQ-462 至 REQ-467 的源码复核须覆盖两种启动方式。验证无角色选择字段时的 Codex 通用实例和 Claude Code 的 `general-purpose` 身份，确保都执行同一份获准角色。核对完整激活消息、本轮逐文件读取、实际模型和推理档位。显式值无法核实时不能通过验收。配置页应能区别已请求、实测、阻断和证据不足。复用时更换标记，旧输入或旧读取记录不能证明当前轮次生效。
+REQ-462 至 REQ-467 的源码复核覆盖命名和注入两种启动方式。核对 Codex 通用实例和隔离的 Claude Code `general-purpose` 是否遵守同一专业角色和授权范围。区分请求的模型、推理档位和宿主实测值。配置或能力无法核实时保留未知，不静默降级硬性要求。
 
 源码复核应分别检查技术栈选择、命名角色缺失、Skill 内容漂移、宿主字段不支持、并发满额、同一实例重复占用及旧消息重放。源码夹具不能证明客户端已实际加载模型、角色或隔离配置。
 
-验证 Codex 同一 PM 真并行时，按 [Codex 对接说明](../platforms/codex/references/pm-integration.md) 保持一个 app-server，初始化 experimentalApi 后恢复原 PM。共享项目根时先分别启动、绑定各 Writer，保持 READY，串行取得并只提交一次 `read session-parallel dispatch A B` 生成的父回合，不再发送各自绑定中的单条消息。隔离续接可直接派发，也可复验历史 probe 流程。先用 A 的 app_server_turn 启动并绑定 A。单项 dispatch 后等到首次工具调用，再追加并批准 B，单独对 B 执行相同步骤，验证 A 不被重复派发。另测批量模式，先分别绑定再一起开工。依次提交 Harness 生成的 `read session-parallel probe A B` 和 `read session-parallel dispatch A B` 结果。对照两个子线程工作轮次的起止时间、工具交错、目录和验收记录。只统计实际工作，不把等待 READY 或多个 PM 同时运行计入。逐项检查独立 QA 及保护释放。
-
-验收中断后先查原进程、原生子线程、交付摘要和保护记录。已交付的任务不重复派发。向各自的只读 QA 提供批准范围、交付文件及命令回执，等待期间处理补证请求。若 QA 声明使用了补充 Skill，核对其读取的是同包 `skills/<name>/SKILL.md` 完整入口。只读了共享源码时，由同一审查实例补读并重跑验收命令，使用新回合的原始命令与输出。检查两项均已关闭且共享保护为空，禁止手动删锁。
+验证 [Codex 同一 PM 并行](../platforms/codex/references/pm-integration.md)时，在 A 工作期间授权并追加 B，检查 A 未被重复派发。另测批量派发、显式隔离与共享根。核对各自的任务、实际工作时段、目录、交付和独立 QA。中断后只恢复缺项，核实每项结果和真实资源占用。不得手动删锁。
 
 ## 验证与证据
 
@@ -402,3 +414,22 @@ bash scripts/test_workflow.sh current
 两个独立产品按原字节交付 `product/command_identity.json`，由加载器核对冻结身份。该文件包含配套组件发行时的别名快照。工作流当前提供的精选入口由 `lib/skills/role_skills.py` 决定，打包时逐项核对实际适配器。配置业务不导入工作流服务。组件状态以 `plugins/maintenance/component.json` 为准；正式候选先从实际独立 ZIP 生成 unpublished 描述，经成功 CI、真实发布与下载核验后才更新为 published。
 
 0.4.4 跨宿主原型兼容重点回归包含官方根双向选择、未知或错误显式根拒绝、原挂载节点保留、精确 live/离线修订定位、旧模板与生成验证命令迁移。独立 browser QA 的测试应覆盖实际宿主 SandboxPolicy、专用 scratch、原件前后摘要、原批准命令和独立验收报告，以及错权限、未结算、伪回执和越权写的拒绝。真实浏览器与原生宿主用例应区别于源码夹具。
+
+#### 0.4.52 定向故障回放
+
+以下为重构前 0.4.52 的历史夹具、取证方式与测量结果，供对照故障。现行验收依据见[七项职责与四项原则](plans/workflow-closure.md#0452-七项职责与四项原则的验收要求)。
+
+运行 `python3 -B -m tests.harness.test_452_faults --evidence-dir <同次原运维证据目录>`。未指定目录时仅运行隔离宿主夹具，真实原件回放跳过。指定目录时从原启动／绑定回执及已核验包资源重建缺失的紧凑 profile 字段，验证初次原生名称与原子线程一致，再隔离复制原生事件，以新测试令牌重放同一逻辑 owner、修订及代次。原计划不读取、不修改。比较实际大交接的字节、段数及最大段，构造缺失、篡改和在途负例。双宿主正式验收使用隔离原生事件夹具；与既有真实原件及主动安装证据分别报告。
+
+交接格式由已绑定的原激活及原生读取／输入事实确定。旧共享内联发送自动绝对原件子集，当前验收重建其精确旧索引并继续核查全部原始回执。旧隔离内联、旧单包、当前完整内联、共享及隔离分页分别走相应合同；新激活固定 `review_originals_contract`，新大交接额外固定索引路径与摘要，新隔离续接小包采用 `packet-originals` 合同，固定完整包摘要及原始回执索引，验收需要核实包与每份原件的原生完整首读。针对旧生成器同形回放、混合成员、两宿主原生激活、清单和绑定字段删除、原件恢复后的正式验收分别检查，不以缺失字段作为旧格式的单独证明。
+本轮机械交接的短定向验证使用 `python3 -B -m tests.harness.test_452_handoff_projection --evidence-dir <同次原运维证据目录>`。原资料 2,653 项机械文件和两份原始命令回执（9,567 B、2,102 B），仅用授权原件隔离回放。按同一回放的 v1 分页合同与新 v2 索引合同比较，包含激活、Skill、必读索引和所有实际命令回执的模型强制读取如下。
+
+| 路径 | v1 份数 / B | v2 份数 / B |
+| --- | ---: | ---: |
+| Codex 共享 | 96 / 1,141,660 | 9 / 66,786 |
+| Claude 共享 | 96 / 1,142,375 | 9 / 67,419 |
+| Codex 隔离 | 166 / 1,913,481 | 17 / 74,535 |
+
+另以合成文件与输入快照的机械枚举各从 100 项增长到 5,000 项，必读索引与业务页保持 6 份，4,605 B → 4,614 B；异常原值仍保留。
+
+0.4.52 本轮重构后的独立 Native Agent Config 离线 ZIP 含 54 个成员，221,567 B，SHA-256 `612e5b4b09ed57c31bab8634363c861b0738887d10f42b8b70621358b7ff77f5`，状态为 `unpublished`。完整七包由同一源码重新构建，以对应的 `candidate-manifest.json` 和 `SHA256SUMS` 为准。

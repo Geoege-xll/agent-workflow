@@ -1,4 +1,4 @@
-"""会话立项。仅消费宿主用户事件，提案唯一性和消费防重放由会话事务落实。"""
+"""冻结实际项目、业务范围和受保护输入。用户决定与提案分别登记。"""
 
 from copy import deepcopy
 import hashlib
@@ -7,15 +7,15 @@ import os
 from pathlib import Path
 import re
 
-from lib.harness.dispatch import private_storage, native_evidence, session_confirmation, task_admission, user_decisions
-from lib.harness.dispatch.session_authorization_question import DecisionMismatch
-from lib.skills.confirmation_questions import question_for, independent_confirmation
+from lib.harness.dispatch import private_storage, native_evidence, task_admission, user_decisions
 from lib.skills.exceptional_confirmation import question as business_question
 from lib.harness.task_graph import records
 from lib.harness.task_graph.fields import nonempty_string, paths_overlap, safe_relative_path, string_list
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts import factory
 from lib.runtime.safe_text import read_file
+from lib.runtime.contracts import Fault, require
+from lib.documents.closeout_projection import capture_closeout
 
 
 def decision_gates(task: dict) -> dict[str, str]:
@@ -42,8 +42,7 @@ def decision_gates(task: dict) -> dict[str, str]:
     return gates
 
 
-_ROUTES = {"none": "", "direct": "直接开发", "prototype_only": "仅制作原型",
-           "prototype_first": "先做原型再开发", "accepted_prototype": "验收原型并按方案开发"}
+_ROUTES = {"none", "direct", "prototype_only", "prototype_first", "accepted_prototype"}
 
 
 def _snapshot(root, pm, task):
@@ -56,6 +55,8 @@ def _snapshot(root, pm, task):
     paths = string_list(task.get("paths"), "paths")
     for path in paths:
         safe_relative_path(path, "paths")
+    from lib.harness.qa.acceptance_retention import validate_contract
+    validate_contract(task)
     ui = task.get("ui", "none")
     if not isinstance(ui, str) or ui not in _ROUTES:
         raise TaskGraphError("resolve the user prototype choice before admission")
@@ -94,11 +95,10 @@ def _snapshot(root, pm, task):
     return dict(snapshot, digest=task_admission._digest(snapshot))
 
 
-def _plan(task, snapshot, prior=None):
+def _plan(task, snapshot):
     outputs = task.get("output_contracts", [task["goal"]])
     if not string_list(outputs, "output_contracts"):
         raise TaskGraphError("expected at least one deliverable")
-    writer = dict(request_id=task.get("request_id", task["id"]), task_type="writer", goal=task["goal"], output_contracts=outputs)
     consultation = task.get("solution_consultation", False)
     drafts = task.get("drafts", {})
     if not isinstance(drafts, dict) or not all(isinstance(p, str) for p in drafts):
@@ -112,86 +112,20 @@ def _plan(task, snapshot, prior=None):
     if consultation and (snapshot.get("exception_gates") or task.get("solution_decisions") or task.get("ui", "none") != "none"):
         raise TaskGraphError("consultation cannot authorize an exception, solution or prototype")
     output = task["goal"]
-    single_output = (task.get("role") == "xy-web" and task.get("ui") == "direct"
-                   and re.fullmatch(r"[A-Za-z0-9一-龥][\w.-]{0,119}\.(?:html?|css|svg)", output, re.I)
-                   and task["paths"] == outputs == [output] and not task.get("append")
-                   and not any(task.get(k) for k in ("locks", "drafts", "solution_decisions", "document_paths"))
-                   and task.get("controlled_document_projection", {}).get("change_type") == "none")
+    # A direct request naming one output must not silently recreate a user deletion.
+    single_output = task.get("ui") == "direct" and task["paths"] == outputs == [output]
     return dict(output_file=output if single_output else None,
-                business_question=snapshot.get("business_question", ""), reverify=task.get("reverify", False),
-                exception_gates=snapshot.get("exception_gates", []),
                 exception_directories=snapshot.get("exception_directories", []),
-                consultation=consultation, external_sources=bool(task.get("skill_sources")),
-                needs_solution=not consultation and bool(architecture or task.get("skill_sources") or
-                    (task.get("solution_decisions") and not prior)),
-                proposed=dict(tasks=[writer]), prototype_route=_ROUTES[task.get("ui", "none")],
-                conflicts=[], user_message="确认追加" if task.get("append") else "确认添加任务")
+                exception_gates=snapshot.get("exception_gates", []),
+                business_question=snapshot.get("business_question", ""))
 
 
 def _reply(plan):
-    if plan["reverify"]:
-        return "确认只读复验"
-    reply = task_admission._inception_reply(plan)
-    if plan["consultation"]:
-        reply = "确认追加只读咨询" if plan["user_message"] == "确认追加" else "确认只读咨询"
-    elif plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]:
-        reply = "确认追加" if plan["user_message"] == "确认追加" else "确认立项"
-    if plan["needs_solution"]:
-        reply += "，同意上述方案"
-    if (plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]) and plan["prototype_route"]:
-        reply += "，" + plan["prototype_route"]
+    parts = []
     if plan["exception_directories"]:
-        reply += "，确认目录范围 " + "、".join(plan["exception_directories"])
-    return reply + "".join("，批准例外 " + gate for gate in plan["exception_gates"]) + plan["business_question"]
-
-
-def _simple(plan):
-    # 材料性决定和已验收原型必须先展示冻结提案。委托咨询不授予实施权。
-    return not (plan["needs_solution"] or plan["exception_gates"] or plan["business_question"]
-                or plan["prototype_route"] == _ROUTES["accepted_prototype"] or plan["external_sources"])
-
-
-def independent_reasons(plan, task, *, cancelled=False):
-    reasons = [label for label, applies in (
-        ("实质方案", plan["needs_solution"]), ("受保护范围", plan["exception_gates"]),
-        ("额外业务决定", plan["business_question"]), ("外部 Skill", plan["external_sources"]),
-        ("已验收原型", plan["prototype_route"] == _ROUTES["accepted_prototype"]),
-        ("高影响操作", user_decisions.high_impact([task])), ("撤销后重新授权", cancelled),
-    ) if applies]
-    return reasons
-
-
-def register_confirmation(proposal, plan, *, cancelled=False):
-    confirmation = independent_confirmation(proposal, reasons=independent_reasons(plan, proposal["scope"], cancelled=cancelled))
-    if confirmation:
-        # 已明确决定的材料性事项仍可由原 PM 在首次委托或自然语言
-        # 答复中解释。保留完整的可选原生问答；高影响及撤销后的
-        # 新授权则必须另行取得独立的业务决定。
-        proposal["independent_confirmation"] = confirmation
-        if cancelled or user_decisions.high_impact([proposal["scope"]]):
-            proposal.update(authorization="needs_inception", inception_reply=confirmation["reply"])
-        if proposal["pm"].startswith("claude:"):
-            proposal["native_question"] = confirmation["question"]
-    return confirmation
-
-
-def _event(root, pm, plan, *, proposal=None):
-    changed = proposal and proposal.get("scope_changes")
-    confirmation = proposal and proposal.get("independent_confirmation")
-    if proposal and (confirmation or proposal.get("cancelled_revision") or user_decisions.high_impact([proposal["scope"]])) and (
-            confirmation != independent_confirmation(proposal, reasons=independent_reasons(
-                plan, proposal["scope"], cancelled=proposal.get("cancelled_revision", False)))):
-        raise DecisionMismatch("independent business question must be freshly registered")
-    question = confirmation["question"] if confirmation else (
-        question_for(plan, proposal) if proposal and proposal.get("native_question") and not changed else None)
-    if question and proposal.get("native_question") and question != proposal["native_question"]:
-        raise TaskGraphError("native question differs from frozen proposal")
-    output = plan.get("output_file") if not changed and _simple(plan) else None
-    if output and os.path.lexists(root / output):
-        output = None
-    return native_evidence._actor(root, pm, factory.packaged_host(),
-                                  expected=() if proposal else None,
-                                  question=question, output_file=output, include_history=proposal is not None)
+        parts.append("确认目录范围 " + "、".join(plan["exception_directories"]))
+    parts.extend("批准例外 " + gate for gate in plan["exception_gates"])
+    return "，".join(parts) + plan["business_question"]
 
 
 def _prior_decisions(root, pm, task, snapshot, tasks):
@@ -216,44 +150,68 @@ def _prior_decisions(root, pm, task, snapshot, tasks):
     return sources if sources.keys() == required.keys() else {}
 
 
+def restricted(proposal):
+    # Legacy pending records may predate decision_kind. Their native prompts never
+    # supply authority, but an explicit restriction must survive a technical retry.
+    return (proposal.get("decision_kind") and proposal.get("authorization") == "needs_inception"
+            or any(proposal.get(k) for k in (
+                "cancelled_revision", "exception_gates", "scope_changes", "requires_linked_decision")))
+
+
+def _freeze(root, pm, task, tasks):
+    native_evidence._check_actor(root, pm, factory.packaged_host())
+    validate_document_contract(root, task)
+    snapshot = _snapshot(root, pm, task)
+    prior = _prior_decisions(root, pm, task, snapshot, tasks)
+    plan = _plan(task, snapshot)
+    output = plan["output_file"]
+    kind = user_decisions.kind([task])
+    direct = (kind == "ordinary" and not snapshot.get("exception_gates")
+              and tasks.get(task["id"], {}).get("status") != "cancelled")
+    proposal = dict(snapshot, prior_decisions=prior, decision_kind=kind)
+    if output:
+        proposal["new_file"] = output if not os.path.lexists(root / output) else None
+        direct = direct and bool(proposal["new_file"])
+    if document := user_decisions.architecture_decision(snapshot):
+        proposal["architecture_decision"] = document
+    if summary := _reply(plan):
+        proposal["decision_details"] = summary
+    proposal["authorization"] = "direct" if direct else "needs_inception"
+    return snapshot, proposal
+
+
 def propose(root, pm, task, tasks=None):
-    snapshot = _snapshot(root, pm, task)
-    prior = _prior_decisions(root, pm, task, snapshot, tasks or {})
-    plan = _plan(task, snapshot, prior)
-    event = _event(root, pm, plan)
-    proposal = dict(snapshot, prior_decisions=prior, anchor=event["current"],
-                    authorization="direct", inception_reply=_reply(plan), question_version=2)
-    if not user_decisions.direct_ready(event, proposal, [task], plan=plan):
-        proposal["authorization"] = "needs_inception"
-    if not register_confirmation(proposal, plan) and pm.startswith("claude:") and (question := question_for(plan, proposal)):
-        proposal["native_question"] = question
-    return proposal
+    return _freeze(root, pm, task, tasks or {})[1]
 
 
-def check_anchor(proposal, event):
-    anchor = proposal.get("anchor")
-    if not anchor:
-        raise DecisionMismatch("missing proposal anchor")
-    if anchor == event["current"] or anchor in event.get("prior_anchors", ()):
-        return
-    raise DecisionMismatch("require a uniquely linked proposal or the original direct instruction; "
-                           "check for intervening user decisions or changed native evidence")
-
-
-def authorize(root, pm, task, proposal, tasks=None):
-    """调用者必须提供会话存储中的提案，禁止使用请求自带的确认依据。"""
-    snapshot = _snapshot(root, pm, task)
-    if any(proposal.get(k) != v for k, v in snapshot.items()):
-        raise TaskGraphError("project or proposal scope changed")
-    prior = _prior_decisions(root, pm, task, snapshot, tasks or {})
-    if proposal.get("prior_decisions", {}) != prior:
-        raise TaskGraphError("decision sources changed since proposal")
-    event = _event(root, pm, _plan(task, snapshot, prior), proposal=proposal)
-    check_anchor(proposal, event)
-    event["decision_context"] = user_decisions.authorize(
-        event, proposal, [task], plan=_plan(task, snapshot, prior), controls=proposal.get("_controls"))
-    return dict(snapshot, prior_decisions=prior, event=user_decisions.receipt(event), key=event["current"],
+def authorize(root, pm, task, proposal, tasks=None, *, decision=None, document_decision=None):
+    """Recompute scope from the private proposal. Old questions have no authority."""
+    snapshot, current = _freeze(root, pm, task, tasks or {})
+    require(all(proposal.get(k) == v for k, v in snapshot.items())
+            and current["prior_decisions"] == proposal.get("prior_decisions", {}),
+            "project, proposal scope or decision sources changed")
+    require(proposal.get("new_file") == current.get("new_file") or "new_file" not in proposal,
+            "output changed since proposal")
+    if decision is None:
+        require(current["authorization"] == "direct" and not restricted(proposal),
+                "explicit decision required for this scope", code=Fault.AUTHORIZATION)
+        decision = native_evidence.ordinary_decision(root, pm, current["digest"])
+    event = user_decisions.register(pm, current, decision, document_decision)
+    if current.get("new_file"):
+        event["new_file"] = current["new_file"]
+    return dict(snapshot, prior_decisions=current["prior_decisions"], event=event, key=event["current"],
                 decision=user_decisions.seal(snapshot, event))
+
+
+def validate_document_contract(root, task):
+    # 提案时可确定的文档契约错误应在消耗用户决定、派发与 QA 之前反馈；
+    # 实际绑定仍捕获当前原件和冻结决定，正式关闭再校验投影及独立验收。
+    decision = task.get("controlled_document_projection", {})
+    if task.get("drafts") or not isinstance(decision, dict) or decision.get("change_type", "none") != "none":
+        try:
+            capture_closeout(root, task, proposed=True)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            raise TaskGraphError(str(exc)) from exc
 
 
 def verify(root, pm, task, approval):
@@ -276,10 +234,6 @@ def verify(root, pm, task, approval):
 
 
 def verify_current_decision(root, pm, task, tasks, *, controls=None):
-    approval = task["approval"]
-    # Old approvals preserve their human event without a separate business seal.
-    # Use the same original anchor to check subsequent control without rewriting it.
-    host = factory.packaged_host()
-    owner = native_evidence._check_actor(root, pm, host)
-    _, event = native_evidence.pm_inputs.latest_input(root, host, owner)
-    user_decisions.current(event, approval, controls=controls)
+    native_evidence._check_actor(root, pm, factory.packaged_host())
+    require(task.get("status") != "cancelled", "original user decision withdrawn", code=Fault.AUTHORIZATION)
+    user_decisions.current(task["approval"], controls=controls)

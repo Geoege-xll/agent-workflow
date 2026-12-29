@@ -14,9 +14,11 @@ def rejection(task, runtime):
     text = (runtime or {}).get("finding")
     if not isinstance(text, str):
         return None
-    if text.startswith("SKILL_EVIDENCE "):
+    report = runtime.get("report", {})
+    if "acceptance_results" in report or text.startswith("SKILL_EVIDENCE "):
         try:
-            report = records.decode(text.removeprefix("SKILL_EVIDENCE "))
+            if "acceptance_results" not in report:
+                report = records.decode(text.removeprefix("SKILL_EVIDENCE "))
             rows = _validated_rows(task, report)
         except (ValueError, RecursionError, TaskGraphError):
             return "review_rejected"

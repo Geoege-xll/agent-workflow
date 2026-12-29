@@ -153,7 +153,7 @@ def navigation_data(index: bytes | None, pages: list[dict], files: dict[str, byt
 
 def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
                     pages: list[str] | None, *, tool: dict, format_version: int = 4,
-                    navigation_source: str = "offline_index", data_dir=None) -> tuple[dict, dict, dict, list]:
+                    navigation_source: str = "offline_index", data_dir=None, historical_pages=None) -> tuple[dict, dict, dict, list]:
     """无条件确认项目画像与来源，再复用原校验器；导航缺失不能跳过这些边界。"""
     if type(format_version) is not int or format_version != 4:
         raise FeedbackError("来源捕获仅支持当前离线4或活动5")
@@ -211,7 +211,6 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
         if Path(page).parent != Path(prototype) or Path(page).name == "index.html":
             raise FeedbackError("评审页面须为配置原型根下的具体 HTML")
     chosen.sort()
-    metadata = {}
     for page in chosen:
         body = capture(project / page).decode("utf-8")
         parser = workspace.PageParser(page)
@@ -219,11 +218,18 @@ def capture_review(root: str | Path, adapter: str, plan: str, request_id: str,
         parser.close()
         if parser.plan_source and parser.plan_source != plan:
             raise FeedbackError("评审页面已绑定另一份需求 Markdown：" + page)
-        metadata[page] = capture_targets(page, body.encode("utf-8"))
     # 只在本次来源捕获中向工作区依赖验证传递已选数据根。挂载本身不能
     # 选择根；即使目标合法也不能打开另一根中的历史工具或公开目录。
     with selected_mount_data_dir(root, data_dir):
-        evidence = workspace.capture_selected_pages(project, prototype, pages=[Path(page).name for page in chosen], adapter=adapter)
+        evidence = workspace.capture_selected_pages(project, prototype, pages=[Path(page).name for page in chosen], adapter=adapter,
+                                                    historical_pages=historical_pages)
+    from lib.documents.prototype_file_entry import strip_entry
+    for page in chosen:
+        original = captures[project / page][0]
+        selected = evidence["files"][page]
+        if selected != original and (not historical_pages or strip_entry(selected) != strip_entry(original)):
+            raise FeedbackError("评审来源在读取期间变化：" + page)
+    metadata = {page: capture_targets(page, evidence["files"][page]) for page in chosen}
     index_path = prototype_path / "index.html"
     # 离线4保留业务索引字节、标签、分组及读取竞态的原合同。
     # live必须显式选择登记页：完全不读取可选旧index，防止已退役工具壳的新增/
@@ -266,7 +272,7 @@ def default_data_dir() -> Path:
 
 
 def selected_data_dir(data_dir=None) -> Path:
-    """所有现行操作只使用一个数据根；不存在按历史版本回退的入口。"""
+    """单个物理操作只使用已选定的一个数据根。"""
     return default_data_dir() if data_dir is None else Path(data_dir)
 
 
@@ -384,7 +390,7 @@ def _optional_saved_directory(directory):
         yield handle
 
 
-def request_data_dir(root, request_id, data_dir=None, *, review_id=None, live=False):
+def request_data_dir(root, request_id, data_dir=None, *, review_id=None, live=False, adapter=None):
     """Locate an exact saved request/revision in the allowed stores only."""
     _identifier(request_id, "请求ID")
     if review_id is not None and not re.fullmatch(r"[a-f0-9]{64}", review_id):
@@ -395,6 +401,23 @@ def request_data_dir(root, request_id, data_dir=None, *, review_id=None, live=Fa
     identity = {"project_id": project_id(Path(root)), "request_id": request_id}
     found = []
     candidates = list(mount_candidates(data_dir))
+    # 服务状态和短引用必须与打开入口使用同一可信历史根。只从实际适配器的
+    # 原型目录读取、校验项目挂载，绝不枚举其他安装或任意用户目录。
+    if _mount_data_dir.get() is None and not os.environ.get("XY_WORKFLOW_PROTOTYPE_DATA_DIR"):
+        from lib.documents.prototype_file_entry import mounted_store, MOUNT
+        from lib.documents.validate_project_docs import project_docs_layout
+        project = Path(root)
+        adapters = [adapter] if adapter else ["project.yaml", ".awf/project.yaml"]
+        for name in adapters:
+            if not os.path.lexists(project / name):
+                continue
+            _, docs = project_docs_layout(project, Path(name))
+            prototype = Path(docs["standards_root"]) / "prototype"
+            if not os.path.lexists(project / prototype / MOUNT):
+                continue
+            mounted = mounted_store(project, prototype)
+            if mounted not in candidates:
+                candidates.append(mounted)
     for candidate in candidates:
         require_external_data_dir(root, candidate)
         with _optional_saved_directory(_request_directory(identity, candidate, create=False)) as handle:
@@ -450,7 +473,7 @@ def _project_lock(context: dict, data_dir):
     project_fd = -1
     try:
         project_fd = _child(root_fd, context["project_id"])
-        with _lock(project_fd): yield
+        with _lock(project_fd): yield project_fd
     finally:
         if project_fd >= 0: os.close(project_fd)
         os.close(root_fd)

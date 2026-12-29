@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 from collections.abc import Callable
 import hashlib
 import importlib.util
@@ -24,6 +25,7 @@ if sys.version_info < (3, 11):
 ROOT = Path(__file__).resolve().parents[1]
 # 仅供已核验的固定入口跨 exec 转交 SessionStart 的原始物理位置，不从参数或环境选包。
 SESSION_ENTRY = ROOT
+SESSION_GENERATION = None
 PLAYWRIGHT_COMMAND = "xy-playwright"
 CENTRAL_ENV = (
     "AGENT_WORKFLOW_RUNTIME_BINDING", "AGENT_WORKFLOW_PROJECT_ROOT",
@@ -355,7 +357,8 @@ def _runtime_store(manifest: dict) -> dict:
     return namespace
 
 
-def _session_binding(entry: Path, host: str, pm_id: str, project: Path, data: Path) -> tuple[Path, bytes]:
+def _session_binding(entry: Path, host: str, pm_id: str, project: Path, data: Path,
+                     generation: str | None = None) -> tuple[Path, bytes]:
     # 只绑定宿主实际加载的固定入口物理路径以及项目/数据目录节点。插件原地更新会改变
     # entry 目录 inode 与 sources.json 摘要，代码完整性由每次执行的 verify() 独立核验，
     # 不再因原地升级打断进行中的会话。摘要仅用于定位和一致性核对，不作为授权凭据。
@@ -366,7 +369,10 @@ def _session_binding(entry: Path, host: str, pm_id: str, project: Path, data: Pa
             raise ValueError("SessionStart requires physical directories")
         identities.append([str(path)] if index == 0 else [str(path), info.st_dev, info.st_ino])
     _package_bootstrap_bytes("sources.json", entry)
-    body = json.dumps([1, host, pm_id, "plugin", identities], separators=(",", ":")).encode()
+    value = [1 if generation is None else 2, host, pm_id, "plugin", identities]
+    if generation is not None:
+        value.append(generation)
+    body = json.dumps(value, separators=(",", ":")).encode()
     return data / "sessions" / (hashlib.sha256(body).hexdigest() + ".json"), body
 
 
@@ -428,6 +434,7 @@ def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: 
 
     resolver = _runtime_store(json.loads(_package_bootstrap_bytes("sources.json")))
     data = resolver["plugin_data_root"](host)
+    resolver["check_entry_data"](entry, host, data)
     _session_directory(data, project, entry, create=publish)
     if publish and host == "codex":
         # A sandbox grant can create the exact session leaf only if its parent exists.
@@ -449,6 +456,23 @@ def session_data(entry: Path, host: str, pm_id: str, project: Path, *, publish: 
         actual = _read_session(path)
     if actual != expected:
         raise ValueError("SessionStart record changed")
+    from lib.harness.dispatch import session_storage
+    if session_storage.namespace(data, host) is not None:
+        entry_sha = hashlib.sha256(_package_bootstrap_bytes("sources.json", entry)).hexdigest()
+        generation = (session_storage.register(data, project, pm_id, entry, entry_sha) if publish else
+                      session_storage.active_generation(data, project, pm_id, entry, entry_sha))
+        if generation is None:
+            raise ValueError("resume through current native SessionStart")
+        path, body = _session_binding(entry, host, pm_id, project, data, generation)
+        try:
+            actual = _read_session(path)
+        except FileNotFoundError:
+            if not publish:
+                raise
+            store_bytes(path, body)
+            actual = _read_session(path)
+        if actual != body:
+            raise ValueError("native SessionStart generation record changed")
     return path
 
 
@@ -461,6 +485,8 @@ def _bound_data(host: str, raw: str, resolver: dict) -> Path:
 
 
 def _restore_session(argv: list[str]) -> list[str]:
+    global SESSION_GENERATION
+    SESSION_GENERATION = None
     # Hook 变量未必进入普通工具 Shell。只在固定位置接收完整定位记录，不接收任意数据根。
     # 运行时切换和 helper 在同一次进程树内继承校验结果，不改用户环境或宿主配置。
     offset = 2 if argv[:1] == ["harness"] else 0
@@ -479,6 +505,7 @@ def _restore_session(argv: list[str]) -> list[str]:
     host = metadata["host"]
     resolver = _runtime_store(metadata)
     data = path.parent.parent
+    resolver["check_entry_data"](ROOT, host, data)
     _bound_data(host, str(data), resolver)
     cwd = _execution_context(Path.cwd())
     from types import ModuleType
@@ -505,6 +532,7 @@ def _restore_session(argv: list[str]) -> list[str]:
             raise ValueError("unsafe workflow directory")
 
     is_read_only = argv[:2] == ["harness", "read"] or argv[:1] != ["harness"]
+    generation = None
 
     def _try_rebind_record(project_dir: Path, target_pm: str, failure: str) -> Path | None:
         # Only a missing locator needs the native PM reader. Load it after package verification.
@@ -518,7 +546,7 @@ def _restore_session(argv: list[str]) -> list[str]:
         try:
             _session_directory(data, project_dir, ROOT, create=True)
             _ensure_codex_workflows()
-            target_path, target_body = _session_binding(ROOT, host, target_pm, project_dir, data)
+            target_path, target_body = _session_binding(ROOT, host, target_pm, project_dir, data, generation)
             _publish_session_record(target_path, target_body)
             return target_path
         except OSError as exc:
@@ -553,8 +581,13 @@ def _restore_session(argv: list[str]) -> list[str]:
         stale = current is not None
     else:
         payload = json.loads(body)
-        if not isinstance(payload, list) or len(payload) != 5:
+        if (not isinstance(payload, list) or len(payload) not in (5, 6)
+                or payload[0] != (1 if len(payload) == 5 else 2)):
             raise ValueError("invalid SessionStart record")
+        if len(payload) == 6:
+            generation = payload[5]
+            if not isinstance(generation, str) or len(generation) != 32 or any(c not in "0123456789abcdef" for c in generation):
+                raise ValueError("invalid native SessionStart generation")
         pm_id = payload[2]
         if not isinstance(pm_id, str):
             raise ValueError("invalid SessionStart PM")
@@ -576,7 +609,7 @@ def _restore_session(argv: list[str]) -> list[str]:
         if not cwd.is_relative_to(project):
             raise ValueError("SessionStart project mismatch")
         _session_directory(data, project, ROOT, create=False)
-        current, expected = _session_binding(ROOT, host, pm_id, project, data)
+        current, expected = _session_binding(ROOT, host, pm_id, project, data, generation)
         stale = (path, body) != (current, expected)
         if stale:
             identities = payload[4]
@@ -600,6 +633,14 @@ def _restore_session(argv: list[str]) -> list[str]:
                 stale = current is not None
         else:
             harness._identity(host, pm_id)
+    if not is_read_only:
+        verify()
+        from lib.harness.dispatch import session_storage
+        if session_storage.namespace(data, host) is not None:
+            entry_sha = hashlib.sha256(_package_bootstrap_bytes("sources.json", ROOT)).hexdigest()
+            if not generation or session_storage.active_generation(data, project, pm_id, ROOT, entry_sha) != generation:
+                raise ValueError("native PM locator is read-only; resume through current SessionStart")
+    SESSION_GENERATION = generation
     if restored_claude_project:
         os.environ.setdefault("CLAUDE_PROJECT_DIR", str(project))
     if stale:
@@ -650,15 +691,32 @@ def main(argv: list[str] | None = None) -> int:
                 "import sys; sys.path.insert(0,sys.argv[1]); "
                 "from plugins import source_pack as entry; "
                 "entry.SESSION_ENTRY = entry.Path(sys.argv[2]); "
-                "raise SystemExit(entry._dispatch(sys.argv[3:]))"
+                "entry.SESSION_GENERATION = sys.argv[3] or None; "
+                "raise SystemExit(entry._dispatch(sys.argv[4:]))"
             )
             os.execv(sys.executable, [sys.executable, "-ISB", "-X", "utf8", "-X",
                                      "pycache_prefix=/dev/null", "-c", bootstrap,
-                                     str(current), str(ROOT), *argv])
+                                     str(current), str(ROOT), SESSION_GENERATION or "", *argv])
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError, RecursionError) as exc:
-        print("[ERROR] " + str(exc), file=sys.stderr)
+        _report_failure(exc)
         return 2
     return _dispatch(argv)
+
+
+def _report_failure(error):
+    print("[ERROR] " + str(error), file=sys.stderr)
+    contracts = sys.modules.get("lib.runtime.contracts")
+    if contracts is not None:
+        diagnosis = contracts.fault_details(error)
+    elif isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        diagnosis = {"code": "permission_denied", "next_action": "doctor_permissions", "errno": error.errno}
+    elif isinstance(error, BlockingIOError):
+        diagnosis = {"code": "resource_busy", "next_action": "verify_original_process_stop"}
+    else:
+        # A failed bootstrap cannot import unverified package code merely to
+        # classify itself. The verified independent entry can diagnose it.
+        diagnosis = {"code": "original_invalid", "next_action": "preserve_and_inspect_original"}
+    print(json.dumps({"error": diagnosis}, ensure_ascii=False), file=sys.stderr)
 
 
 def _dispatch(argv: list[str]) -> int:
@@ -677,7 +735,7 @@ def _dispatch(argv: list[str]) -> int:
         finally:
             os.close(fd)
     except (OSError, ValueError) as exc:
-        print("[ERROR] " + str(exc), file=sys.stderr)
+        _report_failure(exc)
         return 2
 
 
@@ -704,7 +762,7 @@ def _run_command(argv: list[str]) -> int:
             from lib.skills.selected_skills import main as selected_main
             return selected_main(argv[1:], root=ROOT, verify_source=verify_source)
     except (ValueError, OSError, KeyError) as exc:
-        print("[ERROR] " + str(exc), file=sys.stderr)
+        _report_failure(exc)
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -806,7 +864,9 @@ def _run_command(argv: list[str]) -> int:
         sys.path.insert(0, str(ROOT))
         if args.command == "harness":
             from lib.harness.dispatch.harness_cli import main as harness_main
-            return harness_main(project, metadata, args.mode, args.arguments)
+            from lib.harness.dispatch import session_storage
+            with session_storage.invocation(SESSION_GENERATION):
+                return harness_main(project, metadata, args.mode, args.arguments)
         sys.argv = [str(_file(args.path)), *args.arguments]
         if args.path == "lib/documents/context_read.py":
             from lib.documents.context_read import main as context_read
@@ -816,7 +876,7 @@ def _run_command(argv: list[str]) -> int:
         runpy.run_module(args.path[:-3].replace("/", "."), run_name="__main__", alter_sys=True)
         return 0
     except (ValueError, OSError, KeyError, ImportError) as exc:
-        print("[ERROR] " + str(exc), file=sys.stderr)
+        _report_failure(exc)
         return 2
 
 

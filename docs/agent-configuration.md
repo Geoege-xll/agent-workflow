@@ -35,11 +35,17 @@ Native Agent Config 以独立 ZIP 交付。它管理 Codex、Claude Code、Antig
 
 ### Codex 没有配置入口时
 
+0.4.52 的 Codex 插件从当前物理缓存定位对应市场和数据目录。MCP、`doctor`、`rebind` 和显式组件准备共用该定位规则。即使宿主未传入 Hook 环境变量，也不需要在全局配置中设置 `PLUGIN_DATA`。不同市场下的同版本包分别核对来源和组件，不借用另一个市场的安装。
+
+若提示 `unverified_codex_mcp_location`，核对当前市场是否启用、登记来源与市场目录是否一致、缓存是否仍与来源清单匹配。Git 来源还需本机市场安装记录与登记地址相符。若提示 `preparation_required`，说明已定位到该来源，但尚需为此来源准备配套组件。MCP 启动只读检查，不下载、安装或启动配置网页。验证自动连接时应在宿主工具列表中确认 `open_model_settings`，仅看到服务器名称不足以证明握手成功。
+
 分别核对三个位置。先在当前主会话的 Skill 列表查找插件限定名 `xy-workflow:xy-config`。再检查同一连接是否挂载了 `model-settings` 及 `open_model_settings`。最后核对工具的 UI 资源与桌面右侧实际可操作的面板。任一项缺失都记录所在环节。只有发现入口后才使用对应的 `open` 或显式选择 `browser`。缺少入口时无需修改 Agent 定义、重装组件或调整信任。
 
 本次 Codex CLI 0.179.0 的独立 app-server 连接列出了该 Skill 和启动工具，工具没有返回 `_meta.ui`，服务也没有列出配置页资源。桌面会话没有挂载该工具，侧栏标签数为零。两条连接分别记录。以后验证正式面板时，需在同一桌面会话打开，使用隔离定义检查预览取消、确认保存、刷新读回和恢复原值，逐字节核对原件。
 
 ## 插件内打开
+
+工作流存储故障另由 Codex 和 Claude Code 的 `xy-maintenance` 处理。在 Agent 能发现 Skill 时按原 PM 和原项目执行，宿主未加载插件时可直接使用已另存、经独立清单固定的完整物理包。模型、配置、角色定义、Skill 安装、插件缓存和 Hook 信任仍使用各自官方入口。清理的真实用户选择必须与当前具体方案匹配，系统原生确认不可用时保持预览。详见[独立工作流维护](usage.md#0452-独立工作流维护)。
 
 维护 Skill 为 `xy-config`，显示“模型配置”。Claude Code 使用 `/xy-workflow:xy-config`；Codex 在 `/skills` 或 `$` 选择器选择插件的实际发现项；AGY 当前载荷使用 `/xy-config`，以客户端实际发现项为准。省略动作等价 open：
 
@@ -87,7 +93,7 @@ Native Agent Config 以独立 ZIP 交付。它管理 Codex、Claude Code、Antig
 
 显式调用 `xy-config rebind` 可核对现有定义。回执的 `native_rebind.status` 为 `checked`，`native_rebind.inspection` 列出当前插件版本、`sources.json` 摘要和逐角色检查结果。命令只读，缺失的用户定义可通过 `open` 补齐。项目同名路径列在 `project_definitions`，省略条数见 `project_definitions_omitted`。
 
-组件校验当前插件的版本、命令身份、角色清单、投影正文及来源摘要。只有名称、说明和引导都与当前模板一致的唯一受管用户定义才会标记为 `current_definition`。未知模板、自定义内容、项目定义和同名歧义项都受保护。模型、推理和权限字段由现有定义保留。实际加载效果需要在宿主中核对。Codex 命名角色定义若已指定模型或推理强度，派发前会检查它们与本次显式参数是否冲突。冲突时保留原文件并报告具体字段。未指定的参数继续由宿主决定。配置保存、参数派发与实际生效分别取证。
+组件校验当前插件的版本、命令身份、角色清单、投影正文及来源摘要。只有名称、说明和引导都与当前模板一致的唯一受管用户定义才会标记为 `current_definition`。完整受管 v1 历史引导及两个来源摘要均可核验时，标记为 `compatible_managed_template`，派发继续核对当前实体的角色和 Skill。未知模板、自定义内容、项目定义和同名歧义项都受保护。模型、推理和权限字段由现有定义保留。实际加载效果需要在宿主中核对。Codex 命名角色定义若已指定模型或推理强度，派发前会检查它们与本次显式参数是否冲突。冲突时保留原文件并报告具体字段。未指定的参数继续由宿主决定。配置保存、参数派发与实际生效分别取证。
 
 在当前插件根或独立组件根分别执行相应命令。
 
@@ -205,6 +211,8 @@ bash scripts/python_runtime.sh -B -X utf8 packaging/build_agent_config.py \
 解压后可从任意目录运行包内 `scripts/agent_config.sh`，不需要工作流源码、manager 或插件。普通网页使用无需 MCP；只有主动运行 `mcp` 子命令才启用 stdio 接口，不自动注册客户端。网页模型编辑在同一服务实例预览与应用；受管角色重绑支持上述跨命令的预览与确认。
 
 维护者可用 `packaging/build_config_distribution.py --artifact <真实ZIP> --output <descriptor>` 从真实包生成未发布发行描述。加入 `--url <已发布资产URL>` 时，工具必须实际下载并核对同一 SHA/BUILD 后才写 published，没有跳过在线核验的参数。alpha 包始终标为 alpha，不能冒充稳定发行；插件业务流程不等待组件发布或启动。
+
+0.4.52 本轮重构后的独立 Native Agent Config 离线 ZIP 含 54 个成员，221,567 B，SHA-256 `612e5b4b09ed57c31bab8634363c861b0738887d10f42b8b70621358b7ff77f5`，状态为 `unpublished`。完整七包由同一源码重新构建，以对应的 `candidate-manifest.json` 和 `SHA256SUMS` 为准。
 
 ## 验证与限制
 

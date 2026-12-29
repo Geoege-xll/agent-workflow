@@ -7,7 +7,8 @@ from lib.runtime import record_io as records
 from lib.runtime.contracts import TaskGraphError, require
 
 
-def claude_previous_write(root, owner, name, generation, current, before, command):
+def claude_previous_write(root, owner, name, generation, current, before, commands):
+    invocations = [claude_invocation(command) for command in commands]
     log = host_events._prepared_parent("claude", owner)
     target = str(root / name)
     pending = {}
@@ -27,7 +28,7 @@ def claude_previous_write(root, owner, name, generation, current, before, comman
                 check = False
                 if block.get("name") == "Bash" and isinstance(args.get("command"), str):
                     try:
-                        check = claude_invocation(args["command"]) == claude_invocation(command)
+                        check = claude_invocation(args["command"]) in invocations
                     except ValueError:
                         pass
                 write = ready and block.get("name") == "Write" and args.get("file_path") == target
@@ -98,13 +99,14 @@ def _codex_add_patch(raw, item, target, current, siblings):
     return item.get("stdout") == output and patch == "\n".join([*lines, "*** End Patch"])
 
 
-def codex_previous_add(root, owner, name, current, command, reply, siblings):
+def codex_previous_add(root, owner, name, current, commands, reply, siblings):
     if not host_events.SESSION_UUID.fullmatch(owner):
         raise TaskGraphError("native lookup requires the original PM session UUID")
     logs = sorted(host_events._child_rollouts(owner))
     if not logs:
         raise host_events.NativeResultPending("await the original PM log")
     target = str(root / name)
+    permitted_commands = {("/bin/zsh", "-lc", command) for command in commands}
     ready = patch = None
     written = False
     seen = set()
@@ -130,7 +132,7 @@ def codex_previous_add(root, owner, name, current, command, reply, siblings):
             return
         item = payload["item"]
         kind = item.get("type")
-        if kind == "CommandExecution" and item.get("command") == ["/bin/zsh", "-lc", command]:
+        if kind == "CommandExecution" and isinstance(item.get("command"), list) and tuple(item["command"]) in permitted_commands:
             if (item.get("cwd") not in (str(root), root.as_uri()) or item.get("source") != "unified_exec_startup"
                     or item.get("status") != "completed" or type(item.get("exit_code")) is not int
                     or item["exit_code"] != 0):

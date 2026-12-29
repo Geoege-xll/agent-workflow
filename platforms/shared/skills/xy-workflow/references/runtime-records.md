@@ -1,50 +1,49 @@
 # Current session protocol
 
 Run the exact verified SessionStart Harness from the same project. Preserve the physical launcher,
-`--session-data`, and any `--pm-id`. Change the mode and final action as needed. Use `read source`,
+the current `--session-data`, and any `--pm-id`. After a marketplace or version change, use the
+fresh trusted SessionStart command for the original PM and physical project. The current locator
+generation is required for writes; the old compatible marketplace entry can still inspect the one
+original history. If a history is missing, duplicated, damaged, or incompatible, preserve the originals
+and inspect maintenance evidence before proceeding. Loss of an adopted legacy plan does
+not authorize a replacement. The independent maintenance entry can inspect the original
+PM, project and history without SessionStart. Use `read source`,
 `read permissions` and `read session-view` for inspection. Limit permissions to the required
 private session and shared guard location. The PM may also write to the exact
 `optional_feedback_directory` returned by the Harness for Native diagnostics when permitted.
 Never grant a child access to that directory or grant broad access to the host configuration root.
 If `feedback` is `unavailable`, report that the last displayed record may be stale. Continue using
-the session and native receipts for decisions. Keep the original native context. Use the private locator only for PM coordination.
+actual session records and evidence. Use the private locator only for PM coordination.
 Native workers use development helpers under host permissions. For each
 `write session-*` action supply one JSON object (parser limit 1 MiB, host argument limits can be smaller), on stdin for Codex or as the last single-quoted argument for Claude.
-Codex `read session-parallel` takes the phase (`dispatch` or optional isolated `probe`) and one or more
-distinct current Writer IDs as positional arguments. Its result is a native parent
-turn request for the same live app-server. It creates no task or persistent queue.
-Use the returned state and native events. Never edit the private plan or lock data directly.
+Use host capabilities for scheduling. Never edit private plans or locks directly.
 For a scheduling refresh or a known closed-task status check, use `--compact session-view` after the identity options.
 In that response follow `integration.lead` to the row with the complete member list and Reviewer identity.
 Keep each member's own status and receipt. This view omits binding detail. Use full `session-view` on recovery, conflict or missing context.
-Do not poll unchanged state or infer completion from a notification alone.
-Match the outstanding instance, revision and turn before consuming an event.
-Retain a single verified scope and original evidence locations for that revision.
-Forward only the current task, applicable constraints, evidence and missing items.
-Never replay unrelated history, full logs or an unchanged activation. Recover the
-original scope and evidence on a gap, changed input, conflict or context loss.
+Check the current task, actual host identity, scope and revision when a result arrives.
+Forward only relevant facts and references. Restore missing originals after context loss.
+Use [session closeout](closeout.md#session-closeout) for PM document checks.
+For production, `paths` are the exact Writer scope, `inputs` are read-only dependencies and
+`output_contracts` describe business deliverables. For non-prototype work, agree explicitly
+on any narrower persistent `acceptance_paths` within `paths`. Omission keeps the whole write
+scope. Verify the entire delivery through closing. Retention decisions grant no cleanup rights.
 
-Use `read session-pm-check document TASK PATH` in `documenting` before each
-authorized update. For a correction in the dedicated Claude PM session preserve
-the successful preflight, absolute-path Write and native result under the same
-document generation. Stop on a missing receipt or an intervening edit.
-Use `read --compact session-view` for progress. Run `read session-pm-check report TASK`
-only before claiming an individual final result. Report `closed`, `consulted` and `reverified`
-separately. An individual result cannot settle missing work for the request.
-On the dedicated Claude PM path use the exact verified launcher and arguments.
-For a Claude session write change read to write and replace session-view with the action
-and one single-quoted JSON argument, e.g. `session-authorize '{"id":"TASK"}'`. Keep
-secrets out of arguments and encode apostrophes as JSON Unicode escapes. No heredoc or pipe.
-Preserve each real command and result pair in a new
-`.awf/evidence/<marker>-<zero-based-command-index>.jsonl` when authorized.
-Never edit a prior receipt or run a verification command on behalf of an agent.
+A closed record describes acceptance at that time. Read it with `session-view` or
+`read session-pm-check report TASK`. Distinguish closed, consulted and reverified results.
+Inspect historical archives separately for authorized maintenance. Never refresh a recorded
+PASS from current files or silently reopen work. An explicit request to verify today's
+implementation starts a [new read-only task](#confirmation-and-reverification).
+For an explicit archive equivalence check use `read --archive-equivalence-from-receipt TASK RECEIPT session-pm-check report TASK`
+with the original identity options and an existing cleanup or equivalence receipt. Alternatively
+supply `--archive-equivalence EXPANDED_TREE FROZEN_ZIP` for the exact approved pair.
+Report missing or changed originals separately from the historical verdict.
 
 ## Role choice and launch settings
 
 Specify `task.role` when authorizing a specific engineering Writer or when automatic module discovery cannot resolve a single stack. Split independent stacks by ownership. Prototype work uses `xy-uiux`. Each review uses a new `xy-qa`. The selected role determines the required Skills. Model and effort come from the applicable native preferences. Do not add model or effort overrides to the task.
 
-For `session-start` pass `isolated_workspace: true` only after confirming host confinement. Include the observed `native_fields` of the creation tool, including the required `fork_turns` on Codex, `agent_type` on Codex when exposed and the required `subagent_type` on Claude. Report `model` and `reasoning_effort` on Codex or `model` and `effort` on Claude only when actually exposed. Claude effort also requires an observed `claude_version` of at least `2.1.292`. In auto mode use the reported host defaults for unsupported optional preferences.
-Use `strict_preferences: true` for mandatory preferences. Never infer a requested setting ran. Choose `mode` from `auto`, `named` and `injected`. Injected mode requires the full bound activation on a verified generic child. Always preserve the same professional role and settings. See [session handoff](dispatch.md#session-handoff).
+For `session-start` pass `isolated_workspace: true` only after confirming host confinement. Include the observed `native_fields` of the creation tool, using `fork_context: false` or `fork_turns: "none"` on Codex, `agent_type` on Codex when exposed and the required `subagent_type` on Claude. Report `model` and `reasoning_effort` on Codex or `model` and `effort` on Claude only when actually exposed. Claude effort also requires an observed `claude_version` of at least `2.1.292`. In auto mode use the reported host defaults for unsupported optional preferences.
+Use `strict_preferences: true` for mandatory preferences. Never infer a requested setting ran. Choose `mode` from `auto`, `named` and `injected`. Injected mode requires the same task and role instructions on a generic child. Always preserve the same professional role and settings. See [session handoff](dispatch.md#session-handoff).
 
 ## Task Skill scope
 
@@ -68,30 +67,22 @@ name alone. This example assumes the actual project already supplies the named c
 
 Material choices use `solution_decisions`, an array of objects with unique lowercase `id` and
 the exact `content` presented in the proposal. Omit routine choices. A material decision
-needs the corresponding user decision before dependent work. The original PM may authorize
-from a complete direct commission or uniquely linked natural-language reply that explicitly
-decides every applicable material issue, including external bindings. Keep unresolved issues
-pending and clarify their frozen scope. A route alone or an intake-only confirmation cannot
-decide the solution. High-impact operations and renewed cancelled scopes require a separate
-verified choice after freezing the decision. When using the returned `independent_confirmation`
-for a separate question, present its unchanged `question` through the supported native
-synchronous tool, or display its exact `prompt` as a standalone final message and wait for its
-`reply` in the original interactive user turn. Never import a prior approval.
+needs explicit approval for the affected scope. Record the source, limits and applicable
+decision, including external dependencies. A route alone cannot decide the solution.
 
 The Writer and Reviewer have separate lists. Default Skills always apply. Trigger names are
 `swiftui`, `web`, `mobile_ui`, `prototype`, `browser` and `design`. The PM lists an essential
 dependency in the corresponding required list. An unavailable recommendation alone does not
 block work. A command binding requires a selected Skill and an exact approved verification
-command, executed in the final native result turn. Reading an entry is not command execution.
+command with a real receipt for the current candidate. Reading an entry cannot prove execution.
 C+ adds standards-conformance to all reviews and UI and accessibility for UI work.
 Use `design_mode: standards_only` for exact DESIGN_*.md leaves without prototype work.
 For each concrete HTML delivery and correction, include the exact workspace-specific
 [static validator command](../../xy-prototype-verify/SKILL.md) for every assigned page
-in the approved command list. The designer executes it after Skill reads. Only the
-current successful native command proves execution. Delivery also rechecks page dependencies.
+in the approved list. Require the designer's actual successful command receipt and
+recheck page dependencies at delivery.
 
-Every fresh assignment, consultation, rework and reverification starts with the bound
-role and the agent's own complete Skill reads. C+ engineering assignments require
+Apply the selected role and required Skills to each assignment. Engineering assignments require
 `xy-code-standards` again for QA. Reviewer surfaces `code` and `engineering-conformance`
 require that entry, while `ui`, `accessibility` and `design-standards` require
 `xy-ui-design`. Declare any other essential specialist entries in `qa_required_skills`,
@@ -105,26 +96,13 @@ files. An individually bound source may remain unselected until the child needs 
 external source or a changed dependency requires a revised proposal. An extra built-in may
 be selected without a new proposal within existing permissions. Use the real qualified source.
 Read selected adapters and upstream references separately. Do not claim vendor execution from
-an adapter read. Follow the activation for the exact primary file list. Where single reads would
-truncate, read contiguous complete lines from 1, using `sed -n '1,80p' /absolute/path/SKILL.md`
-on Codex or Read with file_path, offset and limit on Claude. Continue without gaps through EOF.
-Claude Skill calls use the bound plugin-qualified name without extra arguments and do not replace
-a verified file read. No Skill may add tool privileges or widen the approved scope.
+an adapter read. No Skill grants privileges or widens scope. Restore missing required text
+from the verified source. Report unavailable prerequisites to the PM.
 
-If the host explicitly reports a failed required file read, pause dependent work. Confirm the
-binding, source, permissions and scope still match. Retry with a fresh call ID from line 1
-through EOF before using other tools. A truncated or altered success cannot be repaired by
-selecting a later result. Stop and rebind if prerequisites changed. For missing QA evidence,
-send only the gaps to the same pending Reviewer. Never replay activation. If the
-latest completed delivery turn already contains a uniquely attributable complete
-group of successful approved commands, capture those originals without executing
-the commands again. Every repeated group must have its full successful command
-sequence and independent native completion evidence. A single repeated command
-requires distinct proven native process boundaries. Reject incomplete, failed,
-ambiguous, overlapping, reordered or cross-turn groups. Manual and automatic
-receipts use this same selection. If the current delivery lacks necessary
-prerequisites or evidence, read missing Skills before running the approved
-checks in the new final turn. Never reuse earlier-generation command receipts.
+The PM records actual reports and receipts under [session closeout](closeout.md#session-closeout).
+When changes could affect the verified candidate, check the current files and repeat affected
+checks as needed. Preserve valid originals, failed findings and necessary resource protection
+independently. The host owns execution and termination.
 
 ## Inception and dispatch
 
@@ -180,19 +158,16 @@ checks in the new final turn. Never reuse earlier-generation command receipts.
    ```
 
    List every verification dependency in `inputs` that is outside the Writer paths; never list
-   writable `paths` inside read-only `inputs`. Writers and Reviewers must execute each approved
-   command in `commands` verbatim (without shell wrappers or `; echo ...` suffixes) and end their
-   final turn with the exact terminal marker line.
-   Freeze the adapter, declared documents and applicable prototype. Keep inputs
-   read-only. Verify the project cwd. Writers inherit host permissions. Keep Claude tool receipts.
-   Use the returned read-only policy for shared Codex QA and check the actual child context.
+   writable `paths` inside read-only `inputs`. Preserve the adapter, declared documents and
+   applicable prototype. Check the project cwd and host permissions. The Writer and
+   independent Reviewer each execute the approved checks and return their own evidence.
    For production UI both Writer and QA independently read xy-ui-design. For an accepted
    prototype each reads the bound page and referenced styles before verification.
    Keep the actual native model and effort separate from saved and requested preferences.
    Use [shared Writer changes](dispatch.md#shared-writer-changes) for shared work,
    including prototypes. Use explicit isolation for Claude worktrees, legacy Codex
-   resume and checks needing a writable private copy. Keep every child in the returned `workspace`. Block the affected task
-   on missing binding evidence. Never change a running task's workspace mode.
+   resume and checks needing a writable private copy. Keep each child in the assigned
+   workspace. Never change a running task's workspace mode.
 
    Intake freezes a nonempty version 2 checklist for each new production task. Prefer supplying
    `acceptance` with one condition per line and omitting `acceptance_items` so intake derives the
@@ -208,7 +183,10 @@ checks in the new final turn. Never reuse earlier-generation command receipts.
 
    For an architecture text change, include the adapter's exact `ARCHITECTURE.md`
    path in `affected_features` and its full proposed text in `drafts` under that path.
-   Present the text for explicit approval and independent review. Include the index
+   Obtain the user's explicit approval of that body and scope. The PM records its source,
+   preserves the exact path and digest through independent QA, and checks current authority
+   before projection and close. Approval of the general task or path cannot authorize the body.
+   Check scope, drafts and predictable index conflicts against the actual baseline. Include the index
    when creating a new architecture document. Keep ordinary navigation changes to
    exact links for verified subjects. Preserve prior delivery blocks and evidence lines.
 
@@ -222,31 +200,17 @@ checks in the new final turn. Never reuse earlier-generation command receipts.
    [managed preparation and visual acceptance](closeout.md#prototype-visual-acceptance)
    in the original project. For production using a reviewed page, present its actual contents,
    set `prototype` to the existing HTML path outside Writer scope and obtain page acceptance.
-3. For `authorization=direct`, reuse the matching current instruction. For `needs_inception`,
-   present one proposal (`立项确认`) covering deliverables, exclusions, solution, UI choice,
-   dependencies and acceptance. Resolve only material gaps. On the applicable native approval,
-   use `write session-authorize` with `{"id":"export"}`. Keep the original proposal
-   on a technical retry. For `authorization=confirmed` continue authorization without
-   asking again. Check `session-view` after a lost response. Never replay a consumed
-   event. One user turn cannot authorize competing proposals. The result `queued`
-   reserves no files or slots. The Harness can return `needs_inception` for a real native
-   user input whose action or affected scope is ambiguous. An earlier refusal, waiting condition
-   or withdrawal cannot be bypassed by proposing or authorizing with PM-provided assertions.
-   The PM determines intent and limitations from the original user language, including
-   paraphrases, negative or conditional replies. The Harness verifies provenance and binds
-   the decision to the frozen proposal. If several pending questions make a plain reply
-   ambiguous, present the applicable proposal again using `session-propose` with its unchanged
-   scope. The result focuses that question and requires a fresh linked response. An exact
-   supported native question can instead identify its own proposal. Use the original pending
-   scope when a valid linked reply exists. Use the existing retry or resume entry for technical
-   attempts within a frozen decision; a new execution generation never inherits another
-   instance's terminal or verification evidence.
+3. For one project inception decision (`立项确认`), compare the proposed deliverables,
+   exclusions, solution, UI route, dependencies and acceptance with the user's explicit
+   commission. Resolve only real gaps. Register the decision with `write session-authorize`
+   for the approved task. A proposal or queue entry grants no additional permissions.
+   Check `session-view` after a lost response. Reuse unchanged valid decisions.
 
    For several independent ordinary non-UI commissions on one turn, use a single
    `{"tasks":[SPEC_A,SPEC_B]}` proposal with distinct IDs and goals. Keep all items
-   in the same mode (new or appended). Present the entire ordered scope, then authorize
-   once with `{"ids":["A","B"]}` in that order. Propose a task containing `drafts`
-   separately, including a new topic. Link later members with the same `request_id`.
+   in the same mode (new or appended). Authorize only the explicitly covered list using
+   the corresponding `ids`. Propose tasks containing `drafts` separately, including a new
+   topic. Link related members with the same `request_id`.
    Do not combine a consultation, special
    decision, protected exception, prototype or reverification with that list.
 4. At each user or child event re-evaluate ready work and use [session handoff](dispatch.md#session-handoff).
@@ -254,45 +218,39 @@ checks in the new final turn. Never reuse earlier-generation command receipts.
    capacity and explicit dependencies. Retain blocked work locally and make room for QA.
    Do not promise background scheduling after session exit.
 5. To pause, cancel or resume a named item, verify the actual instruction and use
-   `session-pause`, `session-cancel` or `session-resume` with its ID. If stopping, obtain
-   the bound child's terminal `STOPPED MARKER` and use `session-stop` with the ID. A cancelled or interrupted native turn cannot release protection. Use a separate
-   completed, tool-free stop turn on the original instance. For an unbound launch use
-   the [abandonment checks](dispatch.md#session-handoff) even if READY never arrived.
-   Keep protection until confirmed. Never follow external references
-   in historical prose. Use `session-retry` for a failed or invalidated result under unchanged approval.
-   On DELIVERED or PASS request `auto_evidence: true` without `runs` immediately, before
-   any follow-up. Record a genuine native FAIL promptly through the applicable review action. A native
-   `FAIL MARKER` or `STOPPED MARKER` cannot be replaced with PASS in the same generation;
-   use the existing retry protocol for a new generation.
-   A changed scope needs a new proposal and the next revision after the prior execution stops.
-   Do not replay a stale result. Follow [session closeout](closeout.md#session-closeout).
+   `session-pause`, `session-cancel` or `session-resume` with its ID. Check actual writes
+   and conflicts before [release](dispatch.md#interruption-and-release). Use `session-retry`
+   for affected work under unchanged approval. A scope change needs a new approved
+   revision after conflicting work has stopped.
 
 ## Confirmation and reverification
 
-Natural-language intent understanding belongs to the PM; Harness verifies a genuine
-native human turn and the frozen proposal snapshot without enforcing rigid Chinese
-confirmation keywords. During discussion, do not call `session-authorize` until the
-user has agreed on scope and any open choices (such as direct implementation vs
-prototype-first for UI changes). Once the user confirms naturally in chat — or sends
-a complete, unambiguous direct commission in the current session — proceed directly
-with `session-propose` and `session-authorize`. Never ask the user to type fixed
-phrases such as `确认立项`, and never require pasting internal replies or JSON.
+The PM determines what the user explicitly authorized from natural language or verifiable
+upstream authorization traceable to that decision. Record the source, approved actions,
+scope, constraints and unresolved choices. A response need not follow a particular native
+question or use prescribed words. If the referent is unclear, ask only what remains open.
+Discussion, tool success, an unsupported assertion and silence cannot grant authority.
+Honor conditions, refusals and withdrawals. High-impact actions, resuming a cancelled
+scope, protected patches and concrete page acceptance each need explicit applicable approval.
 
-On Claude Code, when an open choice needs confirmation and `session-propose` returns
-`native_question`, you may invoke `AskUserQuestion` with `questions: [native_question]`
-unchanged. On Codex Default mode `request_user_input` is unavailable — confirm
-ordinary unresolved choices directly in chat. The returned `independent_confirmation` also
-provides a frozen question for material decisions. A natural-language commission or uniquely
-linked reply explicitly settling all applicable material issues may proceed as above. For
-high-impact operations and renewed cancelled scopes, obtain the separate verified choice
-after freezing. When using the independent question in Codex Default mode, show its exact
-`prompt` as a standalone final message, then wait for the exact linked `reply`. This reference
-identifies that specific frozen decision. Never treat a declined native question, an unlinked
-button, an async acknowledgement or pasted JSON as approval.
+For an ordinary, unambiguous current instruction the PM may use `write session-authorize`
+with just `{"id":"export"}`. For an explicit record use the actual proposal and decision.
+Use the explicit form for high-risk operations, architecture text, protected changes and
+any scope requiring a new decision. Never reuse a refused or withdrawn source.
+
+```json
+{"id":"export","decision":{"source":"<unique source of the user's decision>","scope":"<proposal digest>","kind":"<proposal decision_kind>","outcome":"approve","quote":"<user's actual words>"}}
+```
+
+Use the proposal's `digest` and `decision_kind` as `scope` and `kind`. Use a verifiable
+`reference` in place of `quote` when citing the original authorization. Record the
+actual outcome as `approve`, `refuse` or `withdraw`. Only approval authorizes work.
+For architecture text also pass the proposal's complete `architecture_decision`
+alongside `id` and `decision`. Never ask the user to supply internal fields.
 
 For an explicitly requested extra decision or an independent unresolved issue, submit
 `additional_business_confirmation` with `name`, `reason`, `decision_scope`, `options`,
-`evidence` and `resume_condition`. The last field is the actual answer that permits work.
+`evidence` and `resume_condition`. Describe what must be resolved for work to resume.
 For a pending decision, show the full decision and request the specific choice. Preserve the
 original user turn establishing the decision.
 Do not add routine signatures. Reuse identical verified solution decisions within a request
@@ -326,8 +284,8 @@ and both `code` and `ui` for a mixed review. Before reruns, independently read t
 index and every applicable project standard and linked dependency in full. Missing
 sources or changes invalidate affected evidence. Keep using built-ins when no applicable
 project rules or index exist.
-If only a Reviewer's log disappeared in the original session, retry can retain a valid
-delivery and return to `awaiting_qa`.
+For an open delivery missing only review evidence, retain the verified work and use
+the applicable review-only retry.
 
 ## Project concurrency
 
@@ -344,15 +302,10 @@ Defer shared document writes to the final PM projection.
 Use `dependencies` for prerequisites to start work. Within one plan, put existing task IDs
 in `qa_dependencies` when only independent QA needs the handoff. Split dependent integration
 code into a later task if necessary. For another PM, verify the actual handoff before that step.
-After a restart use the fresh SessionStart command. On restart or a local recover next_action,
-run `write session-recover` with `{}` once per new event
-to reconcile exact native STOPPED receipts for this PM before scheduling. Never infer a stop
-from elapsed time, missing logs or an upgrade. Schedule independent tasks from the returned ready list even if other owners remain in retained.
-Check the retained reason before retrying. A bound generation can retire with its own
-final tool-free stop even when old activation files are unavailable. A work report ending
-in STOPPED alone cannot retire it. For a conflicting Codex Writer whose owner has no live
-rollout, recovery verifies the original plan, scope, generation and settled child in place.
-It never changes another PM's plan or authorizes its tasks. Leave live owners to their sessions.
+After a restart use the fresh SessionStart command. For interrupted work inspect the
+original assignment, host status, actual changes and guards. Use `write session-recover`
+with `{}` for recovery as needed. The PM evaluates the returned facts before retrying
+or releasing protection. Never take over another PM's plan. Continue independent work.
 
 ## Requests spanning deliveries
 
@@ -387,13 +340,13 @@ When project standards exist, submit the schema 2 `standards_contract` and
 `controlled_document_access` in the proposal. Declare protected boundaries from the project's
 engineering hard rules in `protected_paths`. Check the current project again in a new session.
 Use a permitted extension first. For an unavoidable direct patch, present each
-`standards_exceptions` entry in full before asking for the exact returned reply. Include
+`standards_exceptions` entry in full for explicit approval. Include
 `rule_id`, a unique `gate` such as `exceptional:upstream-fix`, `reason` explaining why the
 extension fails and the impact on upstream synchronization, the exact protected intersection in `patch_surface`,
 `rollback_plan` and `verification_commands` drawn from the approved commands. Require a human
 decision on the stated impact. For a parent path covering a protected subtree, a single file
-cannot authorize the entire intersection. Show each existing directory and require the returned
-directory confirmation. A file approval cannot expand to a directory. Only a matching native reply approving every exception counts.
+cannot authorize the entire intersection. Show each affected directory and require explicit
+approval of the full protected scope. File approval cannot expand to a directory.
 Never infer approval from a general instruction, consultation, pasted receipt or PM flag.
 
 ## Cross-platform acceptance
@@ -445,7 +398,7 @@ An ordinary body page returns the actual physical `path`, `text`, `sha256`, `off
 Positions count Unicode characters and represent half-open `[offset, end_offset)` ranges. Default `limit`
 is 6000 characters, maximum 24000. It bounds returned text, not an exact token cap or total serialized-JSON
 size; escaping, metadata and host tokenizers add overhead. Reserve enough output budget for the complete
-response, or lower `--limit`. Read long documents separately, one page per tool response.
+response, or lower `--limit`.
 
 For example, locate a rule with `--find '<rule ID>' --max-matches 3 --limit 240`. Take `matches[].offset` from the same-version response or use the known start of the clause, then expand the original text with `--offset`, `--expect-sha256` and an appropriate `--limit`. For additional matches, keep the same query and SHA and use the search response's `next_offset`.
 
@@ -461,9 +414,10 @@ bash "<plugin-root>/lib/python_runtime.sh" -B -X utf8 "<plugin-root>/plugins/sou
 
 For a full read, continue without gaps at each previous body page's `next_offset` until `eof: true` and `next_offset: null`. An empty file or an offset exactly at the total character count returns an empty EOF page. A targeted read ends once the required text and dependencies are complete.
 
-If four entries are selected, return their bodies separately. On a complete response with no host truncation, verify the physical path, SHA, starting offset and that the body character count equals the range length before accepting its next position or EOF. If a page of the third file is missing or truncated, retain the full text of the first two and the confirmed prefix of the third. Retrieve again from that page's starting offset with a smaller budget. Complete the third file before reading the fourth. If a file changes version, recheck the required scope in the new version. Never combine old and new pages for a full read.
+When a page is missing or truncated, retrieve the missing text with a smaller budget.
+Reuse complete portions from the same source and version. Never combine versions.
 
-Read unmodified plugin resources against the source manifest. For a release package's discovery entry, use the absolute `skills/<name>/SKILL.md` path under the selected installation root and verify the actual generated body against the release payload SHA. Continue to use project readers for project adapters, business files and task records. For host Skills outside the package, read the actual entry via its own resource mechanism and follow the same one-page confirmation and recovery rules.
+Read unmodified plugin resources against the source manifest. For a release package's discovery entry, use the absolute `skills/<name>/SKILL.md` path under the selected installation root and verify the actual generated body against the release payload SHA. Continue to use project readers for project adapters, business files and task records. For host Skills outside the package, read the actual entry via its own resource mechanism and restore any missing content from that source.
 
 Each call computes SHA over complete original bytes, decodes strict UTF-8 without CRLF normalization and
 allows very long single lines across character pages. Concatenating decoded `text` pages in order restores
@@ -475,9 +429,8 @@ stderr without echoing text. The tool writes no read cache/state.
 
 ## Selected file baselines and fingerprints
 
-The C+ Harness captures and rechecks file baselines and SHA-256 digests for declared paths,
-inputs, standards, prototypes and controlled documents during `session-start`, `session-deliver`,
-`session-review` and `session-close`:
+Check file baselines and SHA-256 digests for declared paths, inputs, standards, prototypes
+and controlled documents against the actual delivery before acceptance and closing:
 
 - Only exact normalized root-relative regular files are fingerprinted; symlinks, hard links,
   traversal and files changing during reading are rejected.

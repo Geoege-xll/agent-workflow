@@ -4,7 +4,9 @@
 
 xy-workflow 是 Codex、Claude Code 和 Antigravity 的工作流扩展。你在主会话决定做什么、何时开始。主会话负责协调专业 Agent，跟踪每项任务的修改、测试和独立验收结果。
 
-本源码为 **xy-workflow 0.4.51** 开发版。当前正式版为 [0.4.5](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5)。[正式版变化](docs/releases/0.4.5.md) · [安装与验证](#安装与验证) · [使用手册](docs/usage.md) · [接入已有项目](docs/usage.md#项目接入)
+本源码为 **xy-workflow 0.4.52** 开发版。当前正式版为 [0.4.5](https://github.com/Geoege-xll/agent-workflow/releases/tag/v0.4.5)。[正式版变化](docs/releases/0.4.5.md) · [安装与验证](#安装与验证) · [使用手册](docs/usage.md) · [接入已有项目](docs/usage.md#项目接入)
+
+0.4.52 开发版新增[独立离线维护](docs/usage.md#0452-独立工作流维护)与[异常恢复和清理说明](docs/releases/0.4.52.md)。Codex 与 Claude Code 的原 PM 可在工作流入口故障时，从另存的可信同源包核对原计划、补录原生回执、修复已知存储权限，并在本次用户授权后回收已核实的无引用对象。
 
 ## 0.4.5 有哪些变化
 

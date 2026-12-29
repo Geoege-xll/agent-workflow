@@ -1,10 +1,7 @@
-"""Task-specific business decisions and visual acceptance from real PM user turns."""
-from lib.harness.dispatch import native_evidence, task_admission, user_decisions
+"""原型交付、整改和 PM 登记的用户视觉验收。"""
+from lib.harness.dispatch import native_evidence, task_admission
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts import factory
-
-
-from lib.skills.exceptional_confirmation import business_confirmation, question
 
 
 def _live(root, task):
@@ -24,7 +21,7 @@ def _live(root, task):
 def sync_canvas(root, task):
     """Publish only the verified landing, without starting or approving a review."""
     import os
-    from lib.documents.prototype_file_entry import MOUNT, VIEWER, prepare_delivery
+    from lib.documents.prototype_file_entry import MOUNT, VIEWER, portable_entry, prepare_delivery
     from lib.harness.dispatch import session_protected, session_workspace
     from lib.harness.qa import session_delivery
     session_delivery.check_stage(root, task)
@@ -35,7 +32,12 @@ def sync_canvas(root, task):
         scope.append(str(base / MOUNT))
     session_protected.snapshot(root, dict(task, paths=scope))
     try:
-        prepare_delivery(root, adapter, pages, legacy="entry_version" not in task["prototype_stage"])
+        legacy = "entry_version" not in task["prototype_stage"]
+        if legacy:
+            from lib.runtime.safe_text import read_file
+            # 已迁移的历史确认仍按旧阶段摘要复核；重开只使用现行入口，不逆迁移。
+            legacy = not any(portable_entry(read_file(root / page)) for page in pages)
+        prepare_delivery(root, adapter, pages, legacy=legacy)
     except (ValueError, OSError) as exc:
         raise TaskGraphError(f"prototype preparation failed: {exc}") from exc
     session_delivery.check_stage(root, task)
@@ -109,32 +111,29 @@ def visual(root, pm, state, task, data):
         raise TaskGraphError("stale prototype review")
     basis = _basis(task)
     instance = task_admission._digest(live)
-    reply = "确认验收原型 " + task["id"]
+    native_evidence._check_actor(root, pm, factory.packaged_host())
+    scope = task_admission._digest([basis, instance])
     if data["phase"] == "preview":
-        event = native_evidence._actor(root, pm, factory.packaged_host())
-        # A repeated preview request after a transport failure must not move a
-        # still-valid answer to the wrong side of its original preview.
-        prior = event.get("prior_anchors", ())
-        existing = task.get("visual_preview", {})
-        if (existing.get("anchor") in prior and event["current"] not in state["consumed"]
-                and existing == dict(basis, instance=instance, anchor=existing["anchor"])):
-            return dict(id=task["id"], status=task["status"], pages=basis["pages"],
-                        reply=reply, authorization="confirmed", **live)
-        task["visual_preview"] = dict(basis, instance=instance, anchor=event["current"])
-        return dict(id=task["id"], status=task["status"], pages=basis["pages"], reply=reply, **live)
+        task["visual_preview"] = dict(basis, instance=instance, anchor=scope)
+        return dict(id=task["id"], status=task["status"], pages=basis["pages"],
+                    decision_scope=scope, decision_kind="visual", **live)
     if data["phase"] != "confirm":
         raise TaskGraphError("unknown visual acceptance phase")
     preview = task.get("visual_preview", {})
-    event = native_evidence._actor(root, pm, factory.packaged_host(), include_history=True)
-    user_decisions.visual(event)
-    anchor = preview.get("anchor")
-    if (not anchor or anchor not in event.get("prior_anchors", ())
-            or preview != dict(basis, instance=instance, anchor=anchor)
-            or event["current"] in state["consumed"] or not session_delivery.delivery_current(root, task)):
-        raise TaskGraphError("current unconsumed visual reply required after preview")
-    user_decisions._deny_intervening(event, anchor, [task], controls=state.get("decision_controls"))
-    state["consumed"].append(event["current"])
-    receipt = dict(basis, instance=instance, event=event["current"], anchor=anchor)
+    if (not preview.get("anchor") or preview != dict(basis, instance=instance, anchor=preview["anchor"])
+            or not session_delivery.delivery_current(root, task)):
+        raise TaskGraphError("current visual preview required")
+    decision = data.get("decision")
+    key = task_admission.decision_key(decision, scope, "visual")
+    if key in state["consumed"]:
+        raise TaskGraphError("user instruction already applied")
+    state["consumed"].append(key)
+    if decision["outcome"] != "approve":
+        state.setdefault("decision_controls", {})[key] = dict(
+            task=task["id"], action=decision["outcome"], actor=pm, decision=decision)
+        task.pop("visual_preview")
+        return dict(id=task["id"], status=task["status"], outcome=decision["outcome"])
+    receipt = dict(basis, instance=instance, event=key, anchor=preview["anchor"], decision=decision)
     digest = task_admission._digest(receipt)
     task.update(status="accepted", review=dict(receipt, sha256=digest))
     return dict(id=task["id"], status="accepted", visual_approval=digest)
@@ -148,6 +147,13 @@ def verify_visual(task):
         raise TaskGraphError("managed visual receipt required")
     basis["instance"] = preview["instance"]
     expected = dict(basis, anchor=preview["anchor"], event=receipt["event"])
+    if "decision" in receipt:
+        decision = receipt["decision"]
+        scope = task_admission._digest([_basis(task), preview["instance"]])
+        key = task_admission.decision_key(decision, scope, "visual")
+        if key != receipt["event"] or decision["outcome"] != "approve":
+            raise TaskGraphError("invalid visual decision")
+        expected["decision"] = decision
     if (not receipt["event"] or not preview["anchor"] or preview != dict(basis, anchor=preview["anchor"])
             or receipt != dict(expected, sha256=task_admission._digest(expected))):
         raise TaskGraphError("stale visual approval")

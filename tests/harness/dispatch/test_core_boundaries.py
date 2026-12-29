@@ -120,7 +120,7 @@ class CurrentGroupTest(unittest.TestCase):
         return verify_origin(self.root, dict(runs=submitted), events, cwd=str(self.root),
                              approved_commands=commands, terminal=(host, "DELIVERED", self.marker))
 
-    def test_last_complete_ordered_group_is_shared_by_manual_and_auto(self):
+    def test_latest_receipt_per_command_is_shared_by_manual_and_auto(self):
         first = [*codex_pair("first", "a"), *codex_pair("second", "b")]
         final = [*codex_pair("first", "c"), *codex_pair("second", "d")]
         commands = ["first", "second"]
@@ -131,17 +131,19 @@ class CurrentGroupTest(unittest.TestCase):
         old_runs, old_bodies, _ = self.prepare([self.start, *first, self.end], commands)
         with self.assertRaises(TaskGraphError):
             self.manual(events, commands, old_runs, old_bodies)
-        with self.assertRaises(TaskGraphError):
-            self.manual(events, commands[::-1], runs[::-1], bodies[::-1])
-        for broken in (
-                [*first, *final[:-2]],
-                [*first, *final[:-1]],
-                [*first, *codex_pair("second", "d"), *codex_pair("first", "c")],
-                [*codex_pair("first", "a", code=1), *first[2:], *final],
-                [*first, *codex_pair("first", "c", cwd="/foreign"), *final[2:]],
-                [*first, *final[:2], *codex_pair("other", "x"), *final[2:]],
-                [*first, dict(self.end), dict(self.start), *final],
-                [*first, *final, *codex_pair("second", "e")]):
+        self.assertEqual(ids, self.manual(events, commands[::-1], runs[::-1], bodies[::-1]))
+        for good, expected in (
+                ([*first, *final[:-2]], {"c", "b"}),
+                ([*first, *final[2:], *final[:2]], ids),
+                ([*codex_pair("first", "a", code=1), *first[2:], *final], ids),
+                ([*first, *final[:2], *codex_pair("other", "x"), *final[2:]], ids),
+                ([*first, *final, *codex_pair("second", "e")], {"c", "e"})):
+            rows = [self.start, *good, self.end]
+            accepted, data, chosen = self.prepare(rows, commands)
+            self.assertEqual(expected, chosen)
+            self.assertEqual(chosen, self.manual(rows, commands, accepted, data))
+        for broken in ([*first, *final[:-1]], [*first, dict(self.end), dict(self.start), *final],
+                       [*first, *codex_pair("first", "c", cwd="/foreign"), *final[2:]]):
             with self.subTest(broken=broken), self.assertRaises(TaskGraphError):
                 self.prepare([self.start, *broken, self.end], commands)
             with self.assertRaises(TaskGraphError):
@@ -177,11 +179,27 @@ class CurrentGroupTest(unittest.TestCase):
         runs, bodies, ids = self.prepare(events, ["check"])
         self.assertEqual(frozenset({"two"}), ids)
         self.assertEqual(ids, self.manual(events, ["check"], runs, bodies))
-        for invalid in ([self.start, *codex_pair("check", "one"), *codex_pair("check", "two"), self.end],
-                        [self.start, *first, *final[:2], final[3], final[2], self.end],
-                        [self.start, *first, *codex_pair("check", "two", code=1), self.end]):
+        # 前台开始在输出之前且最终完成唯一归属本次调用。只要完整收齐，
+        # 原生完成晚于工具输出不会使独立性失效，旧组和最终组采用同一证明。
+        late_first = [*first[:2], first[3], first[2]]
+        late_final = [*final[:2], final[3], final[2]]
+        for old in (first, late_first):
+            for current in (final, late_final):
+                reordered = [self.start, *old, *current, self.end]
+                _, _, selected = self.prepare(reordered, ["check"])
+                self.assertEqual(ids, selected)
+                self.assertEqual(ids, self.manual(reordered, ["check"], runs, bodies))
+        for ok in ([self.start, *codex_pair("check", "one"), *codex_pair("check", "two"), self.end],
+                   [self.start, *first[:2], first[3], final[0], first[2], *final[1:], self.end],
+                   [self.start, *first, final[0], final[3], final[1], final[2], self.end],
+                   [self.start, *first, final[0], final[3], final[2], self.end]):
+            self.assertEqual(ids, self.prepare(ok, ["check"])[2])
+        for invalid in ([self.start, *first, *codex_pair("check", "two", code=1), self.end],
+                        [self.start, *first, final[0], self.end]):
             with self.assertRaises(TaskGraphError):
                 self.prepare(invalid, ["check"])
+            with self.assertRaises(TaskGraphError):
+                self.manual(invalid, ["check"], runs, bodies)
 
     def test_single_repeated_command_with_completion_only_execution(self):
         def proved(cid, pid, *, started=False):
@@ -230,8 +248,13 @@ class CurrentGroupTest(unittest.TestCase):
                                 self.start, *final, self.end],
             "completion after result": [self.start, *first, final_call, final_result, final_exit, self.end],
         }
+        # A complete foreground pair is itself evidence. Only contradictory exits
+        # for the selected command or an explicit cross-turn claim veto it.
         for reason, events in invalid.items():
             with self.subTest(reason=reason):
+                if reason not in {"different turns", "conflicting exit code"}:
+                    self.assertEqual({"two"}, self.manual(events, ["check"], runs, bodies))
+                    continue
                 with self.assertRaises(TaskGraphError):
                     self.prepare(events, ["check"])
                 with self.assertRaises(TaskGraphError):

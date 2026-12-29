@@ -116,6 +116,14 @@ def prototype_evidence(root, task, *, managed=False):
     return {page["path"]: page["dependency_fingerprint"] for page in result["pages"]}
 
 
+def historical_prototype(root, task, expected):
+    """Recheck exact former dependencies using only recorded managed-entry migrations."""
+    adapter, base, paths = prototype_scope(root, task)
+    from lib.documents.validate_prototype_workspace import capture_selected_pages
+    return capture_selected_pages(root, base.as_posix(), pages=[p.name for p in paths],
+                                  adapter=adapter, historical_pages=expected)
+
+
 def prototype_templates(root, task):
     """Only new pages require the pinned pair. Existing stable originals stay editable."""
     scope = prototype_scope(root, task)
