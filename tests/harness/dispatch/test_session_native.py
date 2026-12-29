@@ -774,7 +774,10 @@ class NativeSessionTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             self.cli("deliver", runs=[])
 
-    def test_bound_review_packet_cannot_replace_original_writer_transcript(self, read_original=True):
+    def test_bound_review_packet_cannot_replace_original_writer_transcript(self):
+        self.check_review_packet_original(read_original=True)
+
+    def check_review_packet_original(self, *, read_original):
         self.start_worker()
         (self.workspace / "board").write_text("board")
         original = self.finish("DELIVERED")

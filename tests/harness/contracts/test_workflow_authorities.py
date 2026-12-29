@@ -13,6 +13,7 @@ from pathlib import Path
 from lib.documents.markdown_headings import heading_ranges, markdown_anchors, visible_markdown_lines
 from lib.documents.markdown_links import document_links, prose_lines
 from lib.harness.task_graph.model import TaskGraphError
+from lib.project.validate_project_config import section_lines, validate_workspace
 from lib.skills.business_confirmation_policy import (
     HOST_INTEGRATIONS, validate_business_confirmation_pack, validate_business_confirmation_texts,
 )
@@ -58,7 +59,7 @@ def _review_project(case):
 RETIRED_LANGUAGE_ROLE_IDS = frozenset({"xy-python", "xy-rust", "xy-java"})
 
 
-TASK5_CANONICAL_ROLE_IDS = (
+CANONICAL_ROLE_IDS = (
     "xy-web",
     "xy-desktop",
     "xy-backend",
@@ -69,7 +70,7 @@ TASK5_CANONICAL_ROLE_IDS = (
 )
 
 
-TASK5_ROLE_H2S = (
+ROLE_H2S = (
     "## 1. Identity and Professional Character",
     "## 2. Core Mission",
     "## 3. Repository-Driven Expertise",
@@ -193,7 +194,7 @@ NATIVE_BUG_FIX_ANCHORS = (
 
 
 class CanonicalRoleConvergenceContractTest(unittest.TestCase):
-    """Task 5: seven lean, repository-driven canonical role sources."""
+    """Seven repository-driven canonical role sources."""
 
     @staticmethod
     def _role_text(role: str) -> str:
@@ -206,17 +207,17 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
         return text[start:] if match is None else text[start : start + match.start()]
 
     def test_role_bodies_have_exactly_the_canonical_ordered_sections(self) -> None:
-        for role in TASK5_CANONICAL_ROLE_IDS:
+        for role in CANONICAL_ROLE_IDS:
             with self.subTest(role=role):
                 text = self._role_text(role)
                 headings = tuple(re.findall(r"(?m)^## .+$", text))
-                self.assertEqual(TASK5_ROLE_H2S, headings)
+                self.assertEqual(ROLE_H2S, headings)
                 self.assertIn(f"name: {role}\n", text)
                 self.assertIn("workspace: inherit\n", text)
 
     def test_role_sources_do_not_embed_generated_or_global_context(self) -> None:
         # 角色源保持职责化和按需读取，不使用任意字数/字节阈值阻断必要规则。
-        for role in TASK5_CANONICAL_ROLE_IDS:
+        for role in CANONICAL_ROLE_IDS:
             with self.subTest(role=role):
                 body = self._role_text(role)
                 self.assertNotIn("# Global Mandatory Constraints", body)
@@ -242,7 +243,7 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
             "Delegate implementation to another Agent.",
             "Save memory even when project isolation is unavailable.",
         )
-        for role in TASK5_CANONICAL_ROLE_IDS:
+        for role in CANONICAL_ROLE_IDS:
             with self.subTest(role=role):
                 text = self._role_text(role)
                 folded = " ".join(text.split()).casefold()
@@ -511,15 +512,24 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
 
     def test_catalog_and_schema_name_the_exact_roster_with_pm_separate(self) -> None:
         catalog = (PACK / "product/ROLES.yaml").read_text(encoding="utf-8")
-        actual = PortableRoleDiscoveryContractTest._catalog_worker_role_ids_from_text(
-            catalog
-        )
-        self.assertEqual(set(TASK5_CANONICAL_ROLE_IDS), actual)
-        self.assertRegex(catalog, r"(?m)^pm:\s*$")
+        # Read the shipped catalog and actual role files. Count duplicates before
+        # comparing names so an extra or noncanonical worker cannot disappear.
+        lines = catalog.splitlines()
+        sections = [line.split("#", 1)[0].rstrip() for line in lines
+                    if re.match(r"^[\"']?(?:roles|pm)[\"']?\s*:", line, re.IGNORECASE)]
+        self.assertCountEqual(["pm:", "roles:"], sections)
+        workers = []
+        for line in section_lines(lines, "roles"):
+            if line.startswith("  ") and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#"):
+                name, colon, _ = line[2:].partition(":")
+                self.assertEqual(":", colon, line)
+                workers.append(name)
+        self.assertCountEqual(CANONICAL_ROLE_IDS, workers)
+        self.assertCountEqual(workers, [file.stem for file in (PACK / "roles").glob("xy-*.md")])
         self.assertNotRegex(catalog, r"(?m)^  pm:\s*$")
 
         schema = (PACK / "product/AGENT_SCHEMA.md").read_text(encoding="utf-8")
-        for role in TASK5_CANONICAL_ROLE_IDS:
+        for role in CANONICAL_ROLE_IDS:
             self.assertIn(f"| {role} |", schema)
         self.assertIn("PM metadata is outside the ordinary role schema", schema)
         self.assertIn("automatically discovered", schema)
@@ -531,7 +541,7 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
         constraints = (PACK / "product/GLOBAL_CONSTRAINTS.md").read_text(
             encoding="utf-8"
         )
-        for role in TASK5_CANONICAL_ROLE_IDS:
+        for role in CANONICAL_ROLE_IDS:
             self.assertIn(role, workflow)
         for phrase in (
             "requirements_approved",
@@ -553,64 +563,8 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
     maxDiff = None
 
     @staticmethod
-    def _catalog_worker_role_ids_from_text(text: str) -> set[str]:
-        lines = text.splitlines()
-        supported_section = re.compile(r"^roles:\s*(?:#.*)?$")
-        roles_like_section = re.compile(
-            r'''^(?:roles|["']roles["'])\s*:''', re.IGNORECASE
-        )
-        section_starts: list[int] = []
-        for line_number, line in enumerate(lines, start=1):
-            if line[:1].isspace() or not roles_like_section.match(line):
-                continue
-            if supported_section.fullmatch(line) is None:
-                raise AssertionError(
-                    "unsupported top-level roles syntax at "
-                    f"line {line_number}: {line.strip()}"
-                )
-            section_starts.append(line_number)
-        if len(section_starts) != 1:
-            raise AssertionError(
-                "product/ROLES.yaml must contain exactly one top-level roles section; "
-                f"found {len(section_starts)} at lines {section_starts}"
-            )
-        section_start = section_starts[0]
-        section_lines: list[str] = []
-        for line in lines[section_start:]:
-            if line and not line[0].isspace() and not line.lstrip().startswith("#"):
-                break
-            section_lines.append(line)
-        direct_worker_key = re.compile(
-            r"^  (?P<role>[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*):"
-            r"(?:\s+.*)?$"
-        )
-        worker_roles: set[str] = set()
-        for line_number, line in enumerate(
-            section_lines, start=section_start + 1
-        ):
-            if not line.startswith("  ") or line.startswith("   "):
-                continue
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            match = direct_worker_key.fullmatch(line)
-            if match is None:
-                raise AssertionError(
-                    "unsupported direct worker role key at "
-                    f"line {line_number}: {line.strip()}"
-                )
-            role = match.group("role")
-            if role in worker_roles:
-                raise AssertionError(
-                    "duplicate direct worker role key at "
-                    f"line {line_number}: {role}"
-                )
-            worker_roles.add(role)
-        return worker_roles
-
-    @staticmethod
     def _active_role_authority_files() -> list[Path]:
         files: set[Path] = set(
-
             path
             for path in (PACK / "project.yaml", PACK / "templates/project.yaml.example")
             if path.is_file()
@@ -625,103 +579,6 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
                 and path.name not in {f"{role}.md" for role in RETIRED_LANGUAGE_ROLE_IDS}
             )
         return sorted(files)
-
-    @staticmethod
-    def _yaml_key_entries(text: str, indent: int) -> list[tuple[int, str, str]]:
-        prefix = " " * indent
-        pattern = re.compile(
-            rf"^{re.escape(prefix)}(?P<key>[a-z][a-z0-9_]*)\s*:"
-            rf"(?P<value>.*)$"
-        )
-        entries: list[tuple[int, str, str]] = []
-        for line_number, line in enumerate(text.splitlines(), start=1):
-            match = pattern.match(line)
-            if match is None:
-                continue
-            value = match.group("value").split("#", 1)[0].strip()
-            entries.append((line_number, match.group("key"), value))
-        return entries
-
-    @classmethod
-    def _portable_workspace_structure_violations(cls, text: str) -> list[str]:
-        lines = text.splitlines()
-        top_level = cls._yaml_key_entries(text, indent=0)
-        violations: list[str] = []
-        for line_number, line in enumerate(lines, start=1):
-            quoted = re.match(
-                r'''^(?P<quote>["'])(?P<key>[a-z][a-z0-9_]*)'''
-                r'''(?P=quote)\s*:''',
-                line,
-            )
-            if quoted is not None:
-                violations.append(
-                    f"quoted top-level key is unsupported at line {line_number}: "
-                    f"{quoted.group('key')}"
-                )
-        counts: dict[str, int] = {}
-        for _, key, _ in top_level:
-            counts[key] = counts.get(key, 0) + 1
-        for key, count in sorted(counts.items()):
-            if count > 1:
-                violations.append(f"duplicate top-level key: {key} ({count})")
-
-        workspace_entries = [entry for entry in top_level if entry[1] == "workspace"]
-        if len(workspace_entries) != 1:
-            violations.append(
-                f"workspace must appear exactly once as a top-level mapping; "
-                f"found {len(workspace_entries)}"
-            )
-        else:
-            workspace_line, _, workspace_value = workspace_entries[0]
-            if workspace_value:
-                violations.append("workspace must be a block mapping")
-            else:
-                end_line = len(lines) + 1
-                for line_number, _, _ in top_level:
-                    if line_number > workspace_line:
-                        end_line = line_number
-                        break
-                workspace_body = "\n".join(lines[workspace_line:end_line - 1])
-                discovery_entries = [
-                    entry
-                    for entry in cls._yaml_key_entries(workspace_body, indent=2)
-                    if entry[1] == "discovery"
-                ]
-                if len(discovery_entries) != 1:
-                    violations.append(
-                        "workspace.discovery must appear exactly once; "
-                        f"found {len(discovery_entries)}"
-                    )
-                elif discovery_entries[0][2] != "auto":
-                    violations.append("workspace.discovery must equal auto")
-
-        override_entries = [
-            entry for entry in top_level if entry[1] == "workspace_overrides"
-        ]
-        if len(override_entries) != 1:
-            violations.append(
-                "workspace_overrides must appear exactly once as a top-level mapping; "
-                f"found {len(override_entries)}"
-            )
-        else:
-            override_line, _, override_value = override_entries[0]
-            if override_value:
-                if override_value != "{}":
-                    violations.append(
-                        "inline workspace_overrides must be the supported empty mapping {}"
-                    )
-            else:
-                end_line = len(lines) + 1
-                for line_number, _, _ in top_level:
-                    if line_number > override_line:
-                        end_line = line_number
-                        break
-                override_body = "\n".join(lines[override_line:end_line - 1])
-                if not cls._yaml_key_entries(override_body, indent=2):
-                    violations.append(
-                        "empty workspace_overrides must use an explicit mapping such as {}"
-                    )
-        return violations
 
     @staticmethod
     def _is_pure_negative_retired_reference(path: Path, line: str) -> bool:
@@ -776,69 +633,6 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
                 )
         return findings
 
-    def test_canonical_role_source_files_are_exactly_the_seven_workers(self) -> None:
-        for retired_role in sorted(RETIRED_LANGUAGE_ROLE_IDS):
-            with self.subTest(retired_source=retired_role):
-                self.assertFalse(
-                    (PACK / "roles" / f"{retired_role}.md").exists(),
-                    f"retired role source still exists: roles/{retired_role}.md",
-                )
-        actual = {path.stem for path in (PACK / "roles").glob("xy-*.md")}
-        self.assertEqual(set(TASK5_CANONICAL_ROLE_IDS), actual)
-
-    def test_role_catalog_parser_exposes_noncanonical_direct_worker_keys(self) -> None:
-        mutated = (
-            "pm:\n"
-            "  name: PM\n"
-            "roles:\n"
-            "  xy-web:\n"
-            "    description: Web\n"
-            "  custom_worker:\n"
-            "    description: Must not be hidden by an xy-only parser\n"
-            "  rogue-role: {description: Rogue}\n"
-        )
-        self.assertEqual(
-            {"xy-web", "custom_worker", "rogue-role"},
-            self._catalog_worker_role_ids_from_text(mutated),
-        )
-        self.assertEqual(
-            {"xy-web"},
-            self._catalog_worker_role_ids_from_text(
-                "roles: # workers\n  xy-web: {description: Web}\n"
-            ),
-        )
-
-        unsupported_direct_keys = {
-            "quoted": "  'rogue-role': {description: Rogue}\n",
-            "uppercase": "  RogueRole: {description: Rogue}\n",
-            "duplicate": "  xy-web: {description: Duplicate}\n",
-        }
-        for label, extra_role in unsupported_direct_keys.items():
-            with self.subTest(unsupported_direct_key=label):
-                with self.assertRaisesRegex(
-                    AssertionError,
-                    "(?:unsupported|duplicate) direct worker role key",
-                ):
-                    self._catalog_worker_role_ids_from_text(
-                        "roles:\n  xy-web: {description: Web}\n" + extra_role
-                    )
-
-        unsupported_sections = {
-            "quoted": (
-                '"roles":\n  rogue-role: {description: Rogue}\n',
-                "unsupported top-level roles syntax",
-            ),
-            "duplicate-with-comment": (
-                "roles:\n  xy-web: {description: Web}\n"
-                "roles: # duplicate\n  rogue-role: {description: Rogue}\n",
-                "exactly one top-level roles section",
-            ),
-        }
-        for label, (source, error_pattern) in unsupported_sections.items():
-            with self.subTest(unsupported_roles_section=label):
-                with self.assertRaisesRegex(AssertionError, error_pattern):
-                    self._catalog_worker_role_ids_from_text(source)
-
     def test_retired_language_roles_have_no_active_positive_reference(self) -> None:
         self.assertEqual(
             [],
@@ -881,20 +675,18 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
         self.assertNotIn("xy-python", "\n".join(findings))
 
     def test_portable_project_template_uses_auto_workspace_discovery(self) -> None:
-        template = (PACK / "templates/project.yaml.example").read_text(
-            encoding="utf-8"
-        )
-        top_level_keys = {key for _, key, _ in self._yaml_key_entries(template, 0)}
+        template = (PACK / "templates/project.yaml.example").read_text(encoding="utf-8").splitlines()
+        errors = []
+        validate_workspace(template, errors)
+        self.assertEqual([], errors)
+        # The portable template explicitly shows how to opt into overrides,
+        # even though an existing project may omit this optional key.
+        keys = [line.partition(":")[0] for line in template if line and not line.startswith((" ", "#"))]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertTrue(all(key.isidentifier() for key in keys))
+        self.assertIn("workspace_overrides", keys)
 
-        for forbidden in ("sandboxes", "enabled_roles", "commands"):
-            with self.subTest(forbidden=forbidden):
-                self.assertNotIn(forbidden, top_level_keys)
-        self.assertEqual([], self._portable_workspace_structure_violations(template))
-
-    def test_workspace_structure_parser_rejects_false_green_mutations(self) -> None:
-        valid = "workspace:\n  discovery: auto\nworkspace_overrides: {}\n"
-        self.assertEqual([], self._portable_workspace_structure_violations(valid))
-
+    def test_workspace_validator_rejects_misplaced_duplicate_and_retired_keys(self) -> None:
         mutations = {
             "discovery-in-wrong-section": (
                 "settings:\n  discovery: auto\nworkspace: {}\n"
@@ -921,10 +713,9 @@ class PortableRoleDiscoveryContractTest(unittest.TestCase):
         }
         for label, mutation in mutations.items():
             with self.subTest(label=label):
-                self.assertTrue(
-                    self._portable_workspace_structure_violations(mutation),
-                    f"mutation unexpectedly satisfied workspace structure: {label}",
-                )
+                errors = []
+                validate_workspace(mutation.splitlines(), errors)
+                self.assertTrue(errors, mutation)
 
 
 class ControlledDocumentAccessContractTest(unittest.TestCase):

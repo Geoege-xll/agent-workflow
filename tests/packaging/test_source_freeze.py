@@ -36,7 +36,7 @@ PYTHON_COMPONENTS = {
         __init__ admission document_projection harness_cli host_events native_evidence native_tools plan_objects
         private_storage session_authorization session_auto_evidence session_confirmation session_feedback session_flow
         session_inception session_integration session_native session_pm session_protected session_roles session_skills
-        session_storage session_workspace shared_workspace task_admission user_decisions write_guard""",
+        session_stop session_storage session_workspace shared_workspace task_admission user_decisions write_guard""",
     "lib/harness/qa": "__init__ acceptance_retention projection session_acceptance session_delivery session_repositories",
     "lib/harness/task_graph": "__init__ fields model records standards",
     "lib/hosts": """

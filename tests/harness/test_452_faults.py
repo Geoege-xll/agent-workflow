@@ -5,7 +5,7 @@ referenced package material and the corresponding native parent/child records.
 No original plan, runtime configuration, guard or business file is modified.
 """
 from argparse import ArgumentParser
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -230,7 +230,7 @@ class HandoffFaultTest(unittest.TestCase):
 
         fixture.cli = historical_cli
         # 旧生成时的精确形状和激活先冻结，当前正式验收不要求历史未绑定的原件首读，仍拒绝缺失回执。
-        fixture.test_bound_review_packet_cannot_replace_original_writer_transcript(read_original=False)
+        fixture.check_review_packet_original(read_original=False)
 
     def test_isolated_legacy_small_packet_compatibility(self):
         self.isolated_legacy_small_packet(None)
@@ -472,6 +472,9 @@ class HandoffFaultTest(unittest.TestCase):
         self.isolated_joint_review({("A", "writer"), ("B", "reviewer")}, inline_contract="complete")
 
     def test_codex_large_review_requires_every_private_page_and_formal_receipt(self):
+        self.check_large_review_pages()
+
+    def check_large_review_pages(self):
         flow = test_shared_workspace.SharedWorkspaceTest()
         self.addCleanup(flow.doCleanups)
         flow.setUp()

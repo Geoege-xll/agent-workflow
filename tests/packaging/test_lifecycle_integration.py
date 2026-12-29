@@ -8,8 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
-from tests.packaging.test_workflow_integration import package_helper
+from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment, package_helper
 
 
 def digest(path):
@@ -41,6 +40,9 @@ class LifecycleIntegrationTest(unittest.TestCase):
                     sources = json.loads((plugin / "sources.json").read_bytes())
                     self.assertFalse(sources["runtime_verified"])
                     self.assertEqual(version, sources["plugin_version"])
+                    for name in ("product/GLOBAL_CONSTRAINTS.md", "product/AGENT_SCHEMA.md",
+                                 "lib/harness/dispatch/session_flow.py"):
+                        self.assertEqual((PACK / name).read_bytes(), (plugin / name).read_bytes())
                     descriptor = json.loads((plugin / "plugins/maintenance/component.json").read_bytes())
                     self.assertEqual(version, descriptor["version"])
                     self.assertEqual(component.name, descriptor["artifact"]["name"])

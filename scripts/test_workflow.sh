@@ -51,7 +51,7 @@ OWNERSHIP = {
                  "state451", "write_guard"),
         *modules("harness.hosts", "antigravity_dispatch_receipt", "antigravity_native_hook",
                  "antigravity_progress", "bootstrap_routing", "claude_authorization", "claude_candidate_source",
-                 "claude_first_install", "claude_progress", "claude_stream", "continuous_intake_capabilities",
+                 "claude_first_install", "claude_progress", "continuous_intake_capabilities",
                  "runtime_hooks"),
         *modules("harness.integration", "reuse_metrics"),
         *modules("harness.project", "capacity_defaults", "profile_context", "project_discovery",
@@ -61,7 +61,7 @@ OWNERSHIP = {
         *modules("harness.runtime", "platform_fs", "plugin_resources", "runtime_and_discovery", "selected_skills"),
         *modules("native_config", "task_view", "version_view"),
         *modules("packaging", "codex_mcp_location", "evidence_workflow", "harness_entry",
-                 "lifecycle_integration", "runtime_store", "workflow_integration"),
+                 "lifecycle_integration", "runtime_store"),
     ),
     ("native-config",): modules(
         "native_config", "native_config", "native_preparation", "native_preferences", "native_inventory",

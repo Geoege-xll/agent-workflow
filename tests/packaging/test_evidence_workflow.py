@@ -9,8 +9,7 @@ import unittest
 
 from lib.documents.knowledge import screen_memory
 from tests.harness.dispatch.fixtures import ADAPTER
-from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
-from tests.packaging.test_workflow_integration import package_helper
+from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment, package_helper
 from tests.prototype.test_prototype_workspace import bind_requirement_documents, write_valid_project
 
 

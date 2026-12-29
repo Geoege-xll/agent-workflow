@@ -34,7 +34,7 @@ bash scripts/test_workflow.sh \
   tests.harness.contracts.test_{rule_boundary_contracts,workflow_authorities} \
   tests.packaging.test_source_freeze \
   tests.harness.runtime.test_selected_skills.SelectedSkillsTest.test_playwright_launcher_forwards_only_fixed_entry_and_environment \
-  tests.harness.runtime.test_selected_skills.SelectedSkillsTest.test_playwright_managed_process_never_reaches_node_or_browser plans
+  tests.harness.runtime.test_selected_skills.SelectedSkillsTest.test_playwright_native_worker_keeps_host_permissions plans
 ```
 
 #### 交付保留范围与项目清理回归
@@ -54,7 +54,7 @@ python3 -B -m unittest -v tests.harness.test_452_cleanup_boundary
 | 命令回执 | PM 用 `session-deliver` 登记实际交付。开发者与独立审核人分别执行批准的检查，使用 `auto_evidence: true` 或手动 `runs` 登记真实回执。 |
 | 独立 QA | PM 用 `session-review` 登记实际 `verdict` 与 `report`。联合审核用 `session-integrate`，覆盖每个成员和跨模块行为。 |
 | 独立审核补证 | 先登记真实 FAIL。普通开发项仅缺审核材料且原交付仍有效时，在联合审核和文档同步前可用 `write session-retry` 传 `{"id":"A","review_only":true}`。使用实际任务 ID。新 QA 须复核上一代异议、适用规范和投影前文档基线，重新核实每一项目标。代码缺陷仍须返工。 |
-| 提案与授权 | PM 依据用户自然语言或可核对的上级授权记录来源、范围和条件。普通当前指令可仅传 `id`，高风险和架构正文显式登记[决定](../platforms/shared/skills/xy-workflow/references/runtime-records.md#confirmation-and-reverification)。复用原范围有效授权，尊重拒绝和撤回。 |
+| 提案与授权 | 单项用 `id`、批次用有序 `ids` 定位提案。每次新登记都附上覆盖该范围的 [`decision`](../platforms/shared/skills/xy-workflow/references/runtime-records.md#confirmation-and-reverification)。PM 可引用原始明确委托，无需用户重复表态。保留条件和排除项，暂缓事项保持待定，拒绝和撤回的来源不得再次消费。高影响操作和架构正文分别核对适用批准。 |
 | 启动与绑定 | `session-start` 交接任务，`session-bind` 关联宿主实际身份。共享根省略 `isolated_workspace`，保留显式隔离。 |
 | 修改与验证 | 新 Writer 在原生工作区修改并验证，按任务 ID 交付，独立 QA 核验实际改动与原件。旧补丁绑定沿用原始提交、应用和验证协议。 |
 | 失败与停止 | 核实原任务、交接标识、实际改动及冲突。只在确认安全时释放对应占用，旧回执不能解除新保护。 |
@@ -118,7 +118,7 @@ Claude 的专用 PM 在有活动任务且宿主延迟加载通信工具时，可
 
 首次原型交付沿用[计划模板](../templates/docs/PLAN.md)。已验收版本为 `none` 时，普通进展说明放在恢复入口，等有真实批准依据与验收回执再补证据章节。Claude Code 设计实例读取参考资料时，由 PM 核对候选文件路径，交给实例使用 `Read`。只让实例运行已批准的验证命令。Codex 在隔离配置中使用命名角色时，除定位客户端配置文件，也需核对宿主配置根下 `agents` 目录的角色实体与候选模板一致。
 
-0.4.2 冻结期曾对照[前轮基线](plans/workflow-closure.md#最新候选优化专项)验证本轮最新候选，已进入[本机双宿主安装验证](plans/workflow-closure.md#双宿主安装验证)，不扩大到跨版本测试。参见[安装前源码审计](plans/workflow-closure.md#042-安装前源码审计)。仅查打包源码引用和双端 Harness 分发可运行 `python3 -B -m unittest tests.packaging.test_source_freeze`。该模块不生成归档。比较测试登记时分别使用 `bash scripts/test_workflow.sh --list current` 和 `bash scripts/test_workflow.sh --list full`。省略 `--list` 会执行包含构建与候选步骤的测试。
+0.4.2 冻结期曾对照[前轮基线](plans/workflow-closure.md#最新候选优化专项)验证本轮最新候选，已进入[本机双宿主安装验证](plans/workflow-closure.md#双宿主安装验证)，不扩大到跨版本测试。参见[安装前源码审计](plans/workflow-closure.md#042-安装前源码审计)。核对双端分发可运行 `python3 -B -m unittest tests.packaging.test_source_freeze`。它在临时目录构建 ZIP，独立核对包内文件、导入依赖和来源摘要。比较测试登记时分别使用 `bash scripts/test_workflow.sh --list current` 和 `bash scripts/test_workflow.sh --list full`。省略 `--list` 会执行包含构建与候选步骤的测试。
 
 选择纯源码用例前还需检查基类、初始化、共享夹具和间接调用。`tests.native_config.test_version_view` 通过 `RuntimePair` 构建、解包并激活隔离候选，只能在允许候选验证的阶段执行。
 
@@ -132,10 +132,10 @@ Claude 的专用 PM 在有活动任务且宿主延迟加载通信工具时，可
 
 隔离回归在临时目录验证版本页与运行时存储，使用独立配置、插件数据和测试工程，不写入正式安装。本机安装验证单独执行，必须区分固定插件入口和受管运行时。记录清单摘要、之前版本和在途任务，先预检再激活，保留回滚来源。真实 CLI 登录验证与隔离配置发现分别记录。只核对本轮父子线程的角色、回执、模型和强度，未报告的字段保持未知。检查同一消息分段回执时须保留工具调用和原始事件。构建期间冻结来源，校验七份 ZIP 及清单；构建通过不会自动写入运行验收。禁止提交时连同在临时仓库创建提交的夹具一起排除。
 
-先读[开发计划](plans/workflow-closure.md#c-会话内多任务并行与跨会话文件保护)和[架构说明](ARCHITECTURE.md#c-会话调度)。源码级回归可定向运行以下模块，使用临时项目、隔离存储和宿主格式日志，不启动客户端或构建插件。
+先读[开发计划](plans/workflow-closure.md#c-会话内多任务并行与跨会话文件保护)和[架构说明](ARCHITECTURE.md#c-会话调度)。以下源码回归使用临时项目、隔离存储和宿主格式日志，不启动真实客户端。
 
 ```bash
-bash scripts/test_workflow.sh tests.harness.dispatch.test_session_inception tests.harness.dispatch.test_session_confirmation tests.harness.dispatch.test_session_protected tests.harness.task_graph.test_scheduler_boundaries.ProtectedOwnershipBoundaryTest tests.harness.dispatch.test_session_flow tests.harness.dispatch.test_session_native tests.harness.dispatch.test_write_guard tests.harness.dispatch.test_session_workspace tests.harness.qa.test_session_delivery
+bash scripts/test_workflow.sh tests.harness.dispatch.test_session_inception tests.harness.dispatch.test_session_confirmation tests.harness.dispatch.test_session_protected tests.harness.dispatch.test_session_authorization tests.harness.dispatch.test_session_recovery tests.harness.dispatch.test_session_flow tests.harness.dispatch.test_session_native tests.harness.dispatch.test_write_guard tests.harness.dispatch.test_session_workspace tests.harness.qa.test_session_delivery
 ```
 
 恢复回归需覆盖旧写锁仍在时的独立复验、无写权、日志丢失、输入变化、暂停继续和同请求决定冲突。用两个不同 PM 的 Codex 与 Claude 格式日志核对同一项目仅继承上游限制。人工确认覆盖额外决定、原型预览、过期回复与依赖变化。操作见[会话确认和复验](../platforms/shared/skills/xy-workflow/references/runtime-records.md#confirmation-and-reverification)。
@@ -368,7 +368,7 @@ runtime 用例消费生产模板，不是业务原型自动化授权。三宿主
 | --- | --- |
 | 项目发现、上下文与项目身份初始化 | [project/](../tests/harness/project/) |
 | 会话准入、共享保护和 Agent 实例续用 | [dispatch/](../tests/harness/dispatch/) |
-| 任务结算 | [settlement/](../tests/harness/settlement/) |
+| 交付回执、资源保护及中断恢复 | [执行回执](../tests/harness/test_452_receipts.py)、[共享工作区](../tests/harness/dispatch/test_shared_workspace.py)和[会话恢复](../tests/harness/dispatch/test_session_recovery.py) |
 | 基础验收、评审目标、规则路由和 QA 交接 | [qa/](../tests/harness/qa/) |
 | Git 工作树交付与原生用量回执 | [delivery/](../tests/harness/delivery/) |
 | 宿主安装、发现、能力与派发回执 | [hosts/](../tests/harness/hosts/) |
@@ -376,11 +376,11 @@ runtime 用例消费生产模板，不是业务原型自动化授权。三宿主
 | 会话范围、插件工作流与跨阶段收口 | [integration/](../tests/harness/integration/) |
 | 工作流与维护规则、角色、PM 任务评估及共享写入的历史对照 | [contracts/](../tests/harness/contracts/) 与[脱敏场景](../tests/harness/fixtures/task_assessment/) |
 
-稳定性复核先比对 `--list current` 和 `--list full` 的模块集合，确认交付组同时收集 `test_source_freeze`、`test_inflight_upgrade`。构建与逐字节比对期间保持输入不变。宿主数据根、回环服务与保护存储隔离到临时目录。历史独立图测试使用封存登记夹具，缺登记仍须拒绝。
+稳定性复核先比对 `--list current` 和 `--list full` 的模块集合，确认交付组同时收集 `test_source_freeze`、`test_inflight_upgrade`。构建与逐字节比对期间保持输入不变。宿主数据根、回环服务与保护存储隔离到临时目录。实际分发测试共用临时构建结果。历史交接和原型样本用于核对在途数据兼容。新增格式复用场景夹具，分别验收各自的输入和结果，不把一个测试方法当作另一个测试的执行入口。
 
 运行时延取同组首末原生事件的时间差，保留长尾或中断记录。Codex 按线程和响应去重，非缓存输入扣除缓存读取。分别记录全程和正式委托起的用量、PM 回合、等待调用及 Writer 工具窗口交集。统计普通参考时，将工具输出解包后与对应运行版本的原文逐项比对。同一线程对同一文件重复返回全文单独计数。搜索标题、节选和必读 Skill 不计作普通参考整篇返回。Claude 只读最后一份累计 `modelUsage`，单列 PM 是否重读任务输出及脚本如何传入包内指令。详见[安装前稳定性复核](plans/workflow-closure.md#安装前最终稳定性复核)。
 
-按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 发现 `tests/` 根部、上述五个目录及已登记的 `harness/` 子目录中的测试。
+按影响可选 `plugin`、`native-config`、`prototype`、`plans` 或 `packaging`。`current` 覆盖两个当前产品、原型及交付合同，`full` 独立递归枚举 `tests/` 下的实际测试，排除夹具树。
 
 在 `bash scripts/test_workflow.sh` 后可传入完整模块名，如 `tests.documents.test_document_links` 或 `tests.harness.project.test_profile_context`。名称唯一时，后者也可写成 `tests.harness.test_profile_context` 或 `tests.test_profile_context`。旧 `tests.workflow` 路径会被拒绝。每种写法都支持追加测试类名及方法名。混合选择时同一用例只执行一次，`--list` 显示实际限定名。纯文档整理以受影响引用、链接、原型静态合同及独立文档复核为准，不重复无关全量回归。
 

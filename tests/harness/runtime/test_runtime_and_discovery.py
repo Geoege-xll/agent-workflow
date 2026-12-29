@@ -233,29 +233,6 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         self.assertEqual({"说明": "中文任务"}, json.loads(output.read_text(encoding="utf-8")))
         self.assertEqual(parent_environment, dict(os.environ))
 
-    def documented_scheduler(self, stage: str = "ready") -> str:
-        # 直接执行派发文档中的示例，避免另写一份正确脚本、却漏掉文档示例回归。
-        # 正式发布的插件从物理包执行。一次夹具只构建一份；每次调用仍重新校验来源。
-        from tests.harness.dispatch.package_fixtures import plugin_fixture
-        if not hasattr(self, "installed"):
-            self.installed = plugin_fixture(self.root)
-            # 宿主数据目录独立于项目和插件，避免读取开发机的运行时选择。
-            data = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-            self.environment["PLUGIN_DATA"] = str(data / "codex-data")
-        # run-verification 会导出外层插件根。示例子进程必须核验自己的物理夹具，
-        # 不继承外层包的身份，也不改变验证器及真实插件的来源检查。
-        self.environment["AGENT_WORKFLOW_PLUGIN_ROOT"] = str(self.installed)
-        # 调度场景只借用系统目录里的 Bash 和 Git，解释器固定为当前测试提供的入口。
-        self.environment["AGENT_WORKFLOW_PYTHON"] = str(self.bin / "python3")
-        self.environment["PATH"] = str(self.bin) + ":/usr/bin:/bin"
-        self.environment["workflow_graph"] = str(self.root / "当前 graph.json")
-
-    def run_scheduler_example(self, command: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["/bin/bash", "-c", command], cwd=self.root, env=self.environment,
-            text=True, capture_output=True, check=False,
-        )
-
     def test_documented_diagnostic_resolves_an_existing_runtime_without_path_guesses(self) -> None:
         from tests.harness.dispatch.package_fixtures import plugin_fixture
         installed = plugin_fixture(self.root)
@@ -269,10 +246,12 @@ class PythonRuntimeSelectionTest(unittest.TestCase):
         )
         diagnostic = next(block for block in re.findall(r"```bash\n(.*?)```", body, re.DOTALL)
                           if "print(sys.executable)" in block)
-        result = self.run_scheduler_example(diagnostic.replace("<plugin-root>", str(installed)))
+        result = subprocess.run(
+            ["/bin/bash", "-c", diagnostic.replace("<plugin-root>", str(installed))],
+            cwd=self.root, env=self.environment, text=True, capture_output=True, check=False,
+        )
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(str(Path(sys.executable)) + "\n", result.stdout)
-
 
 
 class HostWorkspaceDiscoveryTest(unittest.TestCase):

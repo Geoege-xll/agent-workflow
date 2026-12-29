@@ -3,7 +3,6 @@ from argparse import ArgumentParser
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from uuid import uuid4
@@ -150,7 +149,7 @@ class NativeRegression(unittest.TestCase):
         case = previous.HandoffFaultTest()
         self.addCleanup(case.doCleanups)
         with patch.object(storage, "store_review_handoff", side_effect=old_store) as store:
-            case.test_codex_large_review_requires_every_private_page_and_formal_receipt()
+            case.check_large_review_pages()
             store.assert_called()
 
 

@@ -45,6 +45,27 @@ def isolated_environment(root: Path) -> dict[str, str]:
     return environment
 
 
+def package_helper(case, root, project, env, script, command, *args, expected=0, native_home=None):
+    prefix = [sys.executable, "-IB", root / "plugins/source_pack.py"]
+    if native_home:
+        # Keep source-level account lookups in the isolated fixture.
+        launch = """
+import pwd, sys
+from types import SimpleNamespace
+home, package, *args = sys.argv[1:]
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=home)
+sys.path.insert(0, package)
+from plugins import source_pack
+raise SystemExit(source_pack.main(args))
+"""
+        prefix = [sys.executable, "-IB", "-c", launch, native_home, root]
+    prefix += ["helper", "--project", project, script]
+    result = subprocess.run([*prefix, command, *args], cwd=project, env=env, input="",
+                            capture_output=True, text=True, timeout=30)
+    case.assertEqual(expected, result.returncode, result.stderr or result.stdout)
+    return json.loads(result.stderr if expected else result.stdout)
+
+
 def probe_package(root: Path, host: str, source: str, *arguments: str) -> None:
     """只将解包根加入隔离解释器，避免工作树或本机插件补齐缺失的模块。"""
     bootstrap = """
