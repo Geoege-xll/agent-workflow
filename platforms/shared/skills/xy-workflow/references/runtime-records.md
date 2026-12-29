@@ -109,7 +109,8 @@ independently. The host owns execution and termination.
 1. Only prepare a proposal for a concrete request. Discussion, quotations and rejection authorize
    no launch. Omit revision to select the next revision, and omit adapter only with a single project layout.
    For shared prototype work omit commands to bind the packaged static check to the selected pages.
-   Keep the five document decisions explicit on first intake. For standard Writer tasks without
+   Check [document impact](closeout.md#document-impact) against configured originals before choosing
+   the five document fields on first intake. Do not inherit an example's no-op. For standard Writer tasks without
    protected-path exceptions, omit `standards_contract` and `controlled_document_access` to let
    `session-propose` auto-derive and freeze them from the configured project adapter, `STANDARDS.md`,
    applicable rule leaves and built-in baselines; pass explicit contracts and `standards_exceptions`
@@ -129,7 +130,7 @@ independently. The host owns execution and termination.
    For Claude PM Bash use one line with the entire JSON object in single quotes after session-propose.
 
    ```json
-   {"task":{"id":"ride","revision":1,"goal":"ride.html","role":"xy-web","ui":"direct","solution":"Draw the commissioned animation offline.","acceptance":"The saved animation can be paused during playback.","paths":["ride.html"],"commands":["node verify.cjs"],"inputs":["verify.cjs"],"controlled_document_projection":{"project_docs_update":"not_required","change_type":"none","affected_features":[],"project_index_update":"not_required","reason":"Standalone file only."}}}
+   {"task":{"id":"ride","revision":1,"goal":"ride.html","role":"xy-web","ui":"direct","solution":"Draw the commissioned animation offline.","acceptance":"The saved animation can be paused during playback.","paths":["ride.html"],"commands":["node verify.cjs"],"inputs":["verify.cjs"],"controlled_document_projection":{"project_docs_update":"not_required","change_type":"none","affected_features":[],"project_index_update":"not_required","reason":"The standalone file changes no documented behavior or project navigation."}}}
    ```
 
    Use this direct route only for a concrete save request. Preserve prototype decisions.
@@ -233,8 +234,12 @@ Discussion, tool success, an unsupported assertion and silence cannot grant auth
 Honor conditions, refusals and withdrawals. High-impact actions, resuming a cancelled
 scope, protected patches and concrete page acceptance each need explicit applicable approval.
 
-For an ordinary, unambiguous current instruction the PM may use `write session-authorize`
-with just `{"id":"export"}`. For an explicit record use the actual proposal and decision.
+The ID-only form of `write session-authorize` (`{"id":"export"}` or batch `ids`) records the
+latest user input as approval. Use it only when that input itself clearly commissions the
+ordinary scope of every listed item. A status query after approval is not its source.
+Reuse a valid existing record. If registering earlier authority or a contextual reply,
+cite the original decision and its referent via the explicit form below. Check intervening
+limits first. Without authority, leave implementation pending. Never manufacture a decision.
 Use the explicit form for high-risk operations, architecture text, protected changes and
 any scope requiring a new decision. Never reuse a refused or withdrawn source.
 

@@ -630,6 +630,12 @@ business_confirmation_policy:
   additional_gates: exceptional
 ```
 
+For each deliverable match the requested action to the user's decision, including exclusions,
+later limits and any outstanding condition. Agreement on content alone cannot release a hold
+on implementation. An ID-only authorization records the latest user input as approval. Use
+it only if that input itself clearly commissions every ordinary item. Otherwise reuse valid
+authority or cite the actual decision explicitly. Leave uncovered work pending.
+
 - **Requirements confirmation** (`requirements_approved`) establishes what to deliver, affected scope, key constraints and acceptance criteria. Reuse explicit user authorization for the current scope of the same request. For Full, check planning facts, review the draft and freeze the approved original as required. For a design change, explain the prototype recommendation and record the user's `required` or `waived_by_user` choice. If undecided, ask only that question.
 - **Solution confirmation** (`solution_approved`) resolves business rules, interactions, exceptions and technical tradeoffs that affect the outcome and cannot be determined from existing requirements, standards or design authority. The PM proposes and presents a consolidated solution to the user, explaining the choice, recommendation and consequences. For a simple issue the PM recommends directly. For an authorized Full implementation requiring specialist facts, use [read-only consultation dispatch](../platforms/shared/skills/xy-workflow/references/dispatch.md#session-handoff) to obtain facts and options from the relevant roles, for example backend data compatibility or design interaction states. The PM integrates the findings and recommends. The user decides directly or explicitly accepts a recommendation in the brief. Consultation grants no prototype or production writes and independent QA remains at its original stage. Following an established rule, confirmed solution or safely delegated implementation detail adds no confirmation. Discussion and read-only evidence collection may continue while a material decision is pending. Prototype and production tasks depending on it must wait. Bind each decision to the current request, item and content in the existing `approved_gates`. See [AGENT_SCHEMA](AGENT_SCHEMA.md#scheduling-fields) for task fields and gate values.
 - **Prototype confirmation** (`visual_approved`) applies to designs for which the user chose a prototype. The PM first completes `prototype_verified` and `visual_review_ready` under the existing procedure, then asks the user to confirm the concrete page, interaction scope and verified page dependency fingerprint. Release corresponding production tasks only if the user already commissioned the production work depending on that page. For a prototype-only commission deliver once the current page is accepted.
@@ -1177,6 +1183,12 @@ and [read-only discovery by a new PM](../platforms/shared/skills/xy-workflow/ref
 The decision is made while the Full plan is still `plan_state: draft`, so the user can approve the
 requirement, plan summary, and durable-document impact together. It is metadata and frozen closeout
 intent, not authority to write canonical truth before integrated QA PASS.
+
+At planning and again against verified results, trace each affected outcome across modules
+to the configured topic, architecture, standards and PROJECT navigation. Compare the actual
+facts to what the next reader would learn. Missing coverage and unchanged Markdown files
+are insufficient grounds for `none`. Explain the comparison in the existing reason or handoff.
+Reconcile unexpected scope through the affected revision before synchronization and close.
 
 Set `project_docs_update: required` when the request adds, changes, replaces, restores, renames,
 splits, merges, cancels, or removes a feature fact that future work must obey. A major

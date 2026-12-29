@@ -31,6 +31,10 @@ applicable authority. Never claim another PM's work, transfer a PASS, or clear a
 Use the user's words, current request and pending question. “可以” or “继续” answers only the clear referent.
 The PM checks explicit user decisions in natural language or verifiable upstream authorization,
 records their source and scope and asks only about unresolved choices.
+For each deliverable identify the action authorized now, what must wait and what is excluded.
+Apply later limits before dispatch or resume. An answer on design or scope alone does not lift an
+implementation hold. Use [decision registration](references/runtime-records.md#confirmation-and-reverification)
+only for the matching action. ID-only approval quotes the latest input.
 
 - **Discussion.** Compare options in conversation. A provisional Small, Light or Full estimate is fine.
   Skip Skills, initialization, saved plans and dispatch. Respect denied reads. Deliver only any
@@ -71,7 +75,7 @@ For every commissioned implementation the PM uses [xy-task-assessment](../xy-tas
 before classification. Identify consumers, independent deliverables, shared writes and real dependencies.
 Reuse authorization for the same scope. Reassess affected decisions on change. Never split to bypass gates.
 
-Assess documentation for every delivery, each material amendment and the verified result. Use the existing decision or handoff. Leave accurate documents unchanged. Small and Light need no extra record or approval. For Full, put the [five fields](references/closeout.md) on each Writer before dispatch and repeat them in the same scope revision.
+Assess documentation for every delivery, each material amendment and the verified result. Compare intended then verified outcomes against configured topics, architecture, standards and PROJECT navigation independently, even when no docs were edited. Resolve mismatches using [document evidence](references/closeout.md#document-impact). Use the existing decision or handoff. Leave accurate documents unchanged. Small and Light need no extra record or approval. For Full, put the [five fields](references/closeout.md) on each Writer before dispatch and repeat them in the same scope revision.
 
 - **Small.** Deliver the precise commission with a proportionate check under
   `product/WORKFLOW.md#small-delivery`. Managed dispatch uses a Light single-task pack.

@@ -43,6 +43,9 @@ class ClaudeProgressTest(unittest.TestCase):
             self.assertIn("# Agent Workflow main session", fallback_context)
         # UserPromptSubmit reminds main sessions (with or without agent_type) and skips children/other agents.
         prompt = dict(self.event, hook_event_name="UserPromptSubmit")
+        reminder = hook.hook_output(prompt)["additionalContext"]
+        self.assertIn("assessments and audits read-only", reminder)
+        self.assertNotIn("session-authorize", reminder)
         self.assertIn("xy-workflow:xy-workflow", hook.hook_output(prompt)["additionalContext"])
         plain_prompt = {k: v for k, v in prompt.items() if k != "agent_type"}
         self.assertIn("xy-workflow:xy-workflow", hook.hook_output(plain_prompt)["additionalContext"])

@@ -52,8 +52,8 @@ SOURCES = ("startup", "resume", "clear", "compact", "fork")
 PROMPT_REMINDER = (
     f"xy-workflow PM reminder: answer ordinary discussion and read-only queries directly; "
     f"for concrete implementation, specialist assessment, or independent audit, invoke Skill {WORKFLOW_SKILL} "
-    "first, use session-propose and session-authorize, delegate execution to a specialist Worker, "
-    "and complete independent QA before reporting."
+    "first. Keep assessments and audits read-only. For commissioned implementation only, "
+    "verify scope and exclusions before authorization, delegate execution and complete applicable independent QA."
 )
 
 
@@ -132,7 +132,7 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
         " Inspect only this PM plan on recovery with the read-only command:\n"
         f"{observe}\n"
         'Keep --session-data after read or write and --pm-id unchanged. Use session-propose with {"task":SPEC} and '
-        "session-authorize for new work. Report native_fields and isolated_workspace honestly. "
+        "session-authorize only for the action the user commissioned. Match consent and exclusions per deliverable. Report native_fields and isolated_workspace honestly. "
         "For session writes replace read with write and session-view with the action followed by one "
         "single-quoted JSON argument, include the decision source and scope when recording approval. "
         "Before proposing, read Inception and dispatch in xy-workflow/references/runtime-records.md. "
@@ -142,7 +142,7 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
         "Record the selected specialist with session-bind and send the task handoff. "
         "Claude controls execution. The PM decides acceptance from the work and original evidence. "
         "Check shared guards, independent QA "
-        "and PM document sync. Never grant a general Bash prefix or adopt another PM's work."
+        "and PM document sync. Compare verified changes with configured topics and navigation before close, even for none. Never grant a general Bash prefix or adopt another PM's work."
     )
     if event.get("agent_type") != PM_AGENT:
         context += _pm_fallback_instructions()

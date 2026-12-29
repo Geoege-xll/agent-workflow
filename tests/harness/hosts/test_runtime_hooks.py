@@ -52,6 +52,10 @@ class RuntimeHooksTest(unittest.TestCase):
                 start = {"agent_type": "xy-workflow:pm"} if host == "claude" else {}
                 output = invoke("SessionStart", source="resume", **start)
                 context = output["hookSpecificOutput"]["additionalContext"]
+                # Both packaged PM entry points must surface the decisions after resume.
+                self.assertIn("consent and exclusions per deliverable", context)
+                self.assertIn("verified changes with configured topics and navigation", context)
+                self.assertNotIn('session-authorize {"id":', context)
                 self.assertIn(pm, context)
                 self.assertIn(str(fixed), context)
                 command, = (line for line in context.splitlines() if line.startswith("/bin/bash -p "))
@@ -74,6 +78,14 @@ class RuntimeHooksTest(unittest.TestCase):
                     self.assertIn(str(selected / "skills/xy-workflow/SKILL.md"), context)
                     limit = hooks["SessionStart"][0]["hooks"][0]["additionalContextLimit"]
                     self.assertLessEqual(len(context.encode()), limit * 4)
+                if host == "claude":
+                    self.assertNotIn("PreToolUse", hooks)
+                    prompt = invoke("UserPromptSubmit", **start)
+                    reminder = prompt["hookSpecificOutput"]["additionalContext"]
+                    self.assertIn("assessments and audits read-only", reminder)
+                    self.assertNotIn("session-authorize", reminder)
+                    self.assertEqual({}, invoke("UserPromptSubmit", agent_type="xy-workflow:xy-backend",
+                                                agent_id="unbound"))
                 stop = {"stop_hook_active": False, "turn_id": str(uuid4())}
                 self.assertEqual({}, invoke("Stop", **stop))
                 self.assertEqual(before, set(data.rglob("*")))
@@ -83,9 +95,3 @@ class RuntimeHooksTest(unittest.TestCase):
                 failure = invoke("SessionStart", source="resume", success=False, **start)
                 self.assertNotIn("hookSpecificOutput", failure)
                 self.assertEqual({}, invoke("Stop", **stop))
-                if host == "claude":
-                    delegated = invoke("PreToolUse", agent_type="xy-workflow:xy-backend", agent_id="unbound")
-                    self.assertEqual({}, delegated)
-                    delegated = invoke("PreToolUse", agent_type="xy-workflow:pm", tool_name="Bash",
-                                       tool_input={"command": "ssh -G fixture"})
-                    self.assertEqual({}, delegated)

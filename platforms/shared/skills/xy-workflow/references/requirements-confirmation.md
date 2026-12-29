@@ -14,7 +14,12 @@ Ordinary discussion ends with a conversational conclusion. A prototype-only requ
 
 On Codex and Claude Code, inspect the current PM's work with `read session-view`. While A runs, discuss B without reserving a writer or changing A. Once ready to present one proposal or apply a matching direct instruction, use `write session-propose` with one single-quoted JSON argument on Claude or JSON stdin on Codex, shaped as `{"task":{...}}`. Include the task ID, goal, exact paths, solution, acceptance and relevant dependencies, exclusions, deliverables, UI route and document scope. Preserve the full proposal text for independent review. For non-prototype production tasks with transient working directories, approve `acceptance_paths` explicitly as the stable subset of `paths`. Retain actual input dependencies, deliverable originals and contractual runtime/physical-copy requirements. Omission keeps the complete write scope as the persistent acceptance contract. The Writer and independent QA verify the full delivery before closing. Set `append` for an explicit addition. A request for a written plan alone does not authorize implementation.
 
-The PM records the source and scope of explicit user authorization, including conditions and exclusions. Use natural language or a verifiable upstream authorization traceable to the user's decision. No specific question, adjacent turn or fixed reply is required. Check the actual proposal before `write session-authorize`. Clarify conflicting instructions and preserve unrelated approvals.
+The PM records the source and scope of explicit user authorization, including conditions and exclusions. Use natural language or a verifiable upstream authorization traceable to the user's decision. No specific question, adjacent turn or fixed reply is required. Compare each proposed outcome and acceptance criterion with the user's intended action,
+conditions and exclusions before `write session-authorize`. Distinguish approval of the
+content from permission to act. For “先出方案，等我确认再开发”, deliver the plan and wait.
+“同意方案，暂不开发” settles the solution only. “按这个方案开发 A，B 先不动” releases A alone
+if its prerequisites are met. Do not authorize a combined proposal. Preserve other valid
+decisions, ask only about a material gap and never re-ask for clear unchanged authority.
 
 For substantive architecture changes, show and freeze the complete target in `drafts`. Obtain explicit approval for that exact text and path. Carry its digest through independent QA and check the latest authority before PM projection and close. A general task approval, copied decision object or QA result cannot supply this decision.
 

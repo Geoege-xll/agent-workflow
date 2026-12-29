@@ -43,7 +43,7 @@ originals. Obtain only missing or invalidated checks from the responsible role.
   defect in `rework_reason` on `session-retry`. Retain failures.
 - After independent QA the PM decides whether the evidence covers the full authorized
   delivery and compares the five-field `controlled_document_projection` with actual
-  changes. For necessary synchronization, first call `write session-documents` with `id` and
+  changes. Apply [document impact](#document-impact) even for a planned no-op. For necessary synchronization, first call `write session-documents` with `id` and
   this decision. Wait for `documenting` and check `read session-pm-check document TASK PATH`
   before updating each reviewed document against its frozen baseline.
   Preserve reviewed requirements, prior delivered facts and evidence. Cite the current review
@@ -239,3 +239,23 @@ commit_decision:
       commit_revision: null | <full-commit-id>
       reason: <repository-specific evidence>
 ```
+
+## Document impact
+
+At planning, material revision and acceptance, use the project's configured paths. Start
+from the requested outcomes, then from what actually shipped in each module, including
+joint QA findings. Look up the relevant topic via the project index and check the affected
+sections against the verified behavior, contracts, dependencies and operational constraints.
+A clean docs diff or a missing topic does not establish that nothing needs recording.
+
+- Identify which statement would mislead the next reader or which durable fact is missing.
+  Update the original topic where possible. Check PROJECT discovery and chapter links
+  separately. A changed default may need only a topic edit. A moved topic may need navigation
+  repair even if behavior is unchanged. Check architecture and standards under their own
+  approval rules. Assign one PM document owner per shared path across batches.
+- For unchanged facts, explain what was compared and why it still holds in the existing
+  reason or handoff. Do not create placeholder documents or an extra approval round.
+- If the actual impact differs from the plan, keep the accepted baseline intact. Reconcile
+  the affected revision, paths and approvals before writing. Use the existing revision or
+  follow-up flow for missing scope, drafts or review coverage. Preserve unaffected evidence.
+  Report pending sync until the necessary updates and link checks are complete.

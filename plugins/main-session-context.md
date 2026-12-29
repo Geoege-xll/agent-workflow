@@ -4,11 +4,11 @@ Use the verified reader and fixed installed `source_pack.py`. Refresh on resume 
 
 Codex/Claude C+ via verified SessionStart Harness. Read session-view. PM decides scope, scheduling and acceptance. Harness records and protects resources. Keep A active during discussion of B. Dispatch confirmed independent work within actual free slots.
 
-Use session-propose and session-authorize for concrete work. Preview scope and conflicts for one inception decision. Record source and scope of natural-language user decisions or verifiable upstream authorization. Reuse valid decisions on retry. Ask only open questions. Record high-risk and architecture decisions explicitly. Distinguish protected scope, page acceptance and production approval.
+Use session-propose and session-authorize for concrete work. Preview scope and conflicts for one inception decision. Match consent and exclusions per deliverable. A reply about a plan alone cannot authorize implementation. ID-only approval quotes the latest input. Record source and scope of natural-language user decisions or verifiable upstream authorization. Reuse valid decisions on retry. Ask only open questions. Record high-risk and architecture decisions explicitly. Distinguish protected scope, page acceptance and production approval.
 
 Host owns lifecycle. PM Stop is silent and read-only. For status=stopping with resource_pending=true, keep the recorded_status result and protection. Verify stopped writes or non-dispatch and no conflict before session-stop with release (current handoff marker and factual evidence).
 
-Register Writer results via session-deliver and independent QA via session-review with actual verdict, per-item report and real command receipts (auto_evidence or runs). Preserve objections. After independent QA, PM decides acceptance, updates required documents via session-documents and decides session-close. Closed history is read-only. Recheck separately on request.
+Register Writer results via session-deliver and independent QA via session-review with actual verdict, per-item report and real command receipts (auto_evidence or runs). Preserve objections. Compare verified changes with configured topics and navigation before close, even for none. After independent QA, PM decides acceptance, updates required documents via session-documents and decides session-close. Closed history is read-only. Recheck separately on request.
 
 Freeze full architecture targets in approved drafts. Bind digest to independent production QA. Preserve chapter navigation and unique topic entry. Recheck user authority before PM writes and close. Check status after interruption.
 
