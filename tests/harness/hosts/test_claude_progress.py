@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import session_flow as flow
+from lib.harness.dispatch import plan_objects, session_flow as flow, session_stop, session_storage
+from lib.runtime.contracts import TaskGraphError
+from lib.runtime.platform_fs import directory_lock
 from platforms.claude.hooks import session_start as hook
 from plugins import task_view
 
@@ -64,7 +66,7 @@ class ClaudeProgressTest(unittest.TestCase):
         sid = self.event["session_id"]
         with patch.dict(os.environ, CODEX_THREAD_ID=sid, CLAUDE_CODE_SESSION_ID=sid), \
                 patch.object(Path, "cwd", return_value=self.project), \
-                patch.object(flow, "stop_diagnostics", return_value=frozenset({"A"})) as read:
+                patch.object(session_stop, "stop_diagnostics", return_value=frozenset({"A"})) as read:
             for host in ("codex", "claude"):
                 event = dict(self.event, hook_event_name="Stop", stop_hook_active=False)
                 if host == "codex":
@@ -74,7 +76,7 @@ class ClaudeProgressTest(unittest.TestCase):
                                     dict(session_id=str(uuid4())), dict(cwd=str(self.home))):
                         raw = json.dumps({**event, **changes}).encode()
                         with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
-                            result = flow.check_pm_stop(host)
+                            result = session_stop.check_pm_stop(host)
                         self.assertEqual(frozenset() if changes else frozenset({"A"}), result)
                     read.assert_called_once_with(self.project, host + ":" + sid)
                     read.reset_mock()
@@ -86,3 +88,41 @@ class ClaudeProgressTest(unittest.TestCase):
         self.assertEqual("ok", result["status"])
         self.assertEqual([], result["tasks"])
         self.assertNotIn("private", str(result))
+
+    def test_stop_observes_current_commit_without_history_write_or_wait(self):
+        sid = self.event["session_id"]
+        data = self.home / "private"
+        pm = "claude:" + sid
+        options = dict(package=hook.PLUGIN)
+        with session_storage.plan(data, self.project, pm, **options, write=True) as (state, save):
+            state["tasks"] = {"A": dict(id="A", status="writing"), "B": dict(id="B", status="closed")}
+            state["history"].append(dict(id="old", evidence="preserve"))
+            save()
+        folder = session_storage.locate(data, self.project, pm)
+        def snapshot():
+            return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+        original = snapshot()
+        commit = json.loads(original[folder / "plan.json"])
+        load = plan_objects.PlanObjects.load
+        loaded = []
+
+        def observe():
+            event = dict(self.event, hook_event_name="Stop", stop_hook_active=False)
+            with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))):
+                return session_stop.check_pm_stop("claude")
+
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=sid), patch.object(Path, "cwd", return_value=self.project), \
+                patch.object(session_stop, "user_storage_root", return_value=data), \
+                patch("lib.hosts.factory.packaged_host", return_value="claude"), \
+                patch.object(plan_objects.PlanObjects, "load", autospec=True,
+                             side_effect=lambda obj, key: loaded.append(key) or load(obj, key)):
+            self.assertEqual({"A"}, observe())
+            self.assertEqual([commit["current"]], loaded)
+            with directory_lock(folder), patch("time.sleep", side_effect=AssertionError("Stop waited for a writer")):
+                self.assertEqual({"state_unavailable"}, observe())
+            self.assertEqual({"A"}, observe())
+        with self.assertRaises(TaskGraphError), session_storage.plan(
+                data, self.project, pm, **options, write=True, observe=True):
+            self.fail("a partial observation cannot acquire a writable plan")
+        self.assertEqual(original, snapshot())

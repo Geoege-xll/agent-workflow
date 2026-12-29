@@ -577,6 +577,36 @@ class PluginDeliveryTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual({"decision": "allow"}, json.loads(result.stdout))
 
+    def test_packaged_stop_reads_the_session_without_loading_dispatch_or_review(self):
+        # Silence alone could also mean a broken module or an unrecognised event.
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                probe_package(self.installed[host], host, """
+import io, json, os
+from unittest.mock import patch
+from lib.harness.dispatch import session_stop
+from plugins.source_pack import run_hook
+sid = "01a22506-2713-7550-bc68-97093b6550ec"
+os.chdir(root)
+os.environ.update(CODEX_THREAD_ID=sid, CLAUDE_CODE_SESSION_ID=sid, CLAUDE_PROJECT_DIR=str(Path.cwd()))
+event = dict(hook_event_name="Stop", stop_hook_active=False, cwd=str(Path.cwd()), session_id=sid)
+sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))
+sys.argv = ["stop"] + (["quiet-stop"] if host == "claude" else [])
+original, observed = session_stop.stop_diagnostics, []
+def observe(project, pm):
+    result = original(project, pm)
+    observed.append((project, pm, result))
+    return result
+with patch.object(session_stop, "stop_diagnostics", observe):
+    try:
+        run_hook("session_start.py" if host == "claude" else "result_closeout.py")
+    except SystemExit as exc:
+        assert exc.code == 0
+assert observed == [(Path.cwd(), host + ":" + sid, frozenset())], observed
+assert "lib.harness.dispatch.session_flow" not in sys.modules
+assert not any(name.startswith("lib.harness.qa.") for name in sys.modules)
+""")
+
     def test_claude_post_tool_exposes_only_successful_plan_receipts(self):
         root = self.installed["claude"]
         hooks = json.loads((root / "hooks/hooks.json").read_bytes())["hooks"]

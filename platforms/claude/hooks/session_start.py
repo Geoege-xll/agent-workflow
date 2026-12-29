@@ -36,7 +36,7 @@ if __name__ == "__main__":
 
 # 仅父 Stop 进入静默分支，不消费子实例交付证据。
 if __name__ == "__runtime_hook__" and sys.argv[1:] == ["quiet-stop"]:
-    from lib.harness.dispatch.session_flow import check_pm_stop
+    from lib.harness.dispatch.session_stop import check_pm_stop
     check_pm_stop("claude")
     raise SystemExit(0)
 

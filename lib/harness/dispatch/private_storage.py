@@ -430,7 +430,8 @@ def review_handoff_files(folder, marker, reference, *, required_fields=REVIEW_SH
 
 
 @contextmanager
-def locked_plan(root, pm, folder, empty, *, write, require_existing, package, execution_base=None):
+def locked_plan(root, pm, folder, empty, *, write, require_existing, package, execution_base=None, observe=False):
+    require(not (write and observe), "a partial plan cannot be written")
     identity = [str(root), node_identity(root), pm]
     empty = dict(identity=identity, **empty)
     require(not folder.is_relative_to(root) and not root.is_relative_to(folder.parent),
@@ -453,7 +454,8 @@ def locked_plan(root, pm, folder, empty, *, write, require_existing, package, ex
         if write:
             for directory in sorted({base, execution_base}):
                 publication.enter_context(directory_lock(directory, shared=True))
-        plan_fd = publication.enter_context(directory_lock(folder, shared=not write, deadline=time.monotonic()+5))
+        deadline = None if observe else time.monotonic()+5
+        plan_fd = publication.enter_context(directory_lock(folder, shared=not write, deadline=deadline))
         verify_folder = directory_path_binding(folder, plan_fd)
         scope = _offline_repair.get()
         if write and os.path.lexists(execution_base / "runtime"):
@@ -469,7 +471,7 @@ def locked_plan(root, pm, folder, empty, *, write, require_existing, package, ex
                     "runtime changed before plan publication; retry from the installed entry", code=Fault.INCOMPATIBLE)
         file = folder / "plan.json"
         objects = plan_objects.PlanObjects(file)
-        state = read_plan(file, objects=objects)
+        state = read_plan(file, objects=objects, current_only=observe)
         require(not require_existing or state is not None, "missing original session plan")
         if state is None:
             state = empty

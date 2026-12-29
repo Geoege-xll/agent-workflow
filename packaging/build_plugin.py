@@ -124,7 +124,7 @@ LIB_FILES = (
     "harness/dispatch/host_events.py", "harness/dispatch/native_evidence.py", "harness/dispatch/native_tools.py",
     "harness/dispatch/task_admission.py",
     "harness/dispatch/session_feedback.py", "harness/dispatch/session_inception.py", "harness/dispatch/session_flow.py",
-    "harness/dispatch/session_auto_evidence.py",
+    "harness/dispatch/session_auto_evidence.py", "harness/dispatch/session_stop.py",
     "harness/dispatch/session_pm.py", "harness/dispatch/session_authorization.py",
     "harness/dispatch/shared_workspace.py",
     "harness/dispatch/session_skills.py", "harness/dispatch/session_roles.py", "harness/dispatch/session_native.py",

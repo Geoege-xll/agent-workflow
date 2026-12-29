@@ -237,7 +237,7 @@ def _record(parent, key):
     return value
 
 
-def locate(data, root, pm):
+def locate(data, root, pm, *, observe=False):
     key = _key(root, pm)
     parent = namespace(data, pm.partition(':')[0])
     if parent is None:
@@ -281,9 +281,9 @@ def locate(data, root, pm):
     if folder.parent.parent != stable and record is None:
         # 首次接受旧市场的物理账本时核对完整旧计划及原生定位记录；后续使用持久节点绑定，
         # 每次读写仍按计划锁及对象所有权重新验证原件。
-        with directory_lock(folder, shared=True, deadline=time.monotonic()+5):
+        with directory_lock(folder, shared=True, deadline=None if observe else time.monotonic()+5):
             from lib.harness.dispatch import private_storage
-            state = private_storage.read_plan(folder / 'plan.json')
+            state = private_storage.read_plan(folder / 'plan.json', current_only=observe)
             require(state is not None and state.get('identity') == identity,
                     'legacy native PM history missing or identity changed', code=Fault.CHANGED)
             _registered(folder.parent.parent, root, pm, state)
@@ -291,12 +291,13 @@ def locate(data, root, pm):
 
 
 @contextmanager
-def transaction(data, root, pm, *, write=False):
+def transaction(data, root, pm, *, write=False, observe=False):
     parent = namespace(data, pm.partition(':')[0])
-    lock = directory_lock(parent, shared=True, deadline=time.monotonic()+5) if parent else nullcontext()
+    deadline = None if observe else time.monotonic()+5
+    lock = directory_lock(parent, shared=True, deadline=deadline) if parent else nullcontext()
     with lock as descriptor:
         verify = directory_path_binding(parent, descriptor) if parent else None
-        folder = locate(data, root, pm)
+        folder = locate(data, root, pm, observe=observe)
         if parent is not None and write:
             record = _record(parent, _key(root, pm))
             from lib.harness.dispatch import private_storage
@@ -313,6 +314,21 @@ def transaction(data, root, pm, *, write=False):
                 verify()
         finally:
             _bound.reset(token)
+
+
+@contextmanager
+def plan(data, root, pm, *, package, write, require_existing=False, observe=False):
+    """Use the same location and ownership checks for operations and read-only observations."""
+    from lib.harness.dispatch import private_storage
+
+    empty = dict(tasks={}, proposals={}, anchors={}, consumed=[], history=[], agents=[],
+                 runtime_origins={}, runtime_origins_complete=True)
+    with transaction(data, root, pm, write=write, observe=observe) as folder:
+        legacy = namespace(data, pm.partition(':')[0]) is not None and folder.parent.parent.name != STABLE
+        with private_storage.locked_plan(root, pm, folder, empty, write=write,
+                                         require_existing=require_existing or legacy,
+                                         package=package, execution_base=data, observe=observe) as opened:
+            yield opened
 
 
 def register(data, root, pm, entry=None, entry_sha256=None, *, history_only=False):

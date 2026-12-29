@@ -93,15 +93,8 @@ def permissions(root, pm, *, prepare=False):
 
 @contextmanager
 def _plan(root, pm, *, write, require_existing=False):
-    empty = dict(tasks={}, proposals={}, anchors={}, consumed=[], history=[], agents=[],
-                 runtime_origins={}, runtime_origins_complete=True)
-    data = user_storage_root()
-    with session_storage.transaction(data, root, pm, write=write) as folder, \
-            private_storage.locked_plan(root, pm, folder, empty,
-                                        write=write, require_existing=(require_existing or (
-                                            session_storage.namespace(data, pm.partition(":")[0]) is not None
-                                            and folder.parent.parent.name != session_storage.STABLE)),
-                                        package=session_roles.PACKAGE, execution_base=data) as (state, save):
+    with session_storage.plan(user_storage_root(), root, pm, package=session_roles.PACKAGE,
+                              write=write, require_existing=require_existing) as (state, save):
         # File-only generations in older plans confer no resource ownership.
         for job in session_integration.jobs(state["tasks"]):
             if "guard" in job and not exclusive_locks(_locks(job)):
@@ -1821,39 +1814,3 @@ def change(root, pm, action, data, *, require_existing=False, expected_binding=N
             profile = result.get("profile", profile)
             result["feedback"] = session_feedback.report(root, profile, reason, result.get("runtime"))
         return result
-
-
-
-def stop_diagnostics(root, pm):
-    """Bounded to this session. No QA replay, writes or lease recovery from Stop."""
-    with _plan(root, pm, write=False) as (state, _):
-        return frozenset(t["id"] for t in state["tasks"].values()
-                         if t["status"] not in {"closed", "cancelled", "consulted", "reverified"})
-
-
-def check_pm_stop(host):
-    """A single bounded native Stop read. Never emit reminders or change session state."""
-    import sys
-    from uuid import UUID
-    from lib.hosts.factory import packaged_host
-
-    try:
-        event = records.decode(sys.stdin.buffer.read1(65536))
-        if (not isinstance(event, dict) or event.get("hook_event_name") != "Stop"
-                or event.get("stop_hook_active") is not False or event.get("agent_id") is not None
-                or event.get("agent_transcript_path") is not None
-                or event.get("agent_type") not in ((None, "xy-workflow:pm") if host == "claude" else (None,))):
-            return frozenset()
-        session = event["session_id"]
-        native = "CODEX_THREAD_ID" if host == "codex" else "CLAUDE_CODE_SESSION_ID"
-        if (not isinstance(session, str) or str(UUID(session)) != session
-                or os.environ.get(native, session) != session):
-            return frozenset()
-        cwd = Path.cwd()
-        root = Path(os.environ.get("CLAUDE_PROJECT_DIR", str(cwd))) if host == "claude" else cwd
-        if (str(cwd) != event["cwd"] or not cwd.is_relative_to(root)
-                or root.resolve(strict=True) != root or packaged_host(expected=host) != host):
-            return frozenset()
-        return stop_diagnostics(root, host + ":" + session)
-    except (ValueError, KeyError, AttributeError, TypeError, RecursionError, OSError, RuntimeError):
-        return frozenset({"state_unavailable"})

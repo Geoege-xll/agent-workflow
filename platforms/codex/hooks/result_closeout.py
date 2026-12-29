@@ -13,5 +13,5 @@ if __name__ == "__main__":
         # 包或活动指针损坏留给真实操作诊断，不能因为检查失败唤醒模型。
         raise SystemExit(0)
 elif __name__ == "__runtime_hook__":
-    from lib.harness.dispatch.session_flow import check_pm_stop
+    from lib.harness.dispatch.session_stop import check_pm_stop
     check_pm_stop("codex")
