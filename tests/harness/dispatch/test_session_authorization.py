@@ -237,6 +237,64 @@ class AuthorizationTest(unittest.TestCase):
             with self.assertRaisesRegex(TaskGraphError, "new decision"):
                 self.change("authorize", id="task-a", decision=self.decision(latest, source=source))
 
+    def test_prior_joint_review_history_does_not_block_new_single_or_batch_work(self):
+        for batch in (False, True):
+            self.session("codex")
+            self.turn("按约定的范围实施")
+            with flow._plan(self.root, self.pm, write=True) as (state, save):
+                # session_integration archives the prior joint review separately.
+                state["history"].append({"integration": {"id": "previous", "status": "failed"}})
+                save()
+            proposal = self.change("propose", **(dict(tasks=[self.task, self.other]) if batch else dict(task=self.task)))
+            target = dict(ids=proposal["ids"]) if batch else dict(id=self.task["id"])
+            self.change("authorize", **target, decision=self.decision(proposal))
+            self.assertEqual(2 if batch else 1, len(self.state()["tasks"]))
+
+    def test_conflicting_legacy_receipts_are_readable_but_cannot_start(self):
+        from lib.harness.dispatch import task_admission, user_decisions
+        for batch in (False, True):
+            for outcome in ("refuse", "withdraw"):
+                for quoted in (False, True):
+                    with self.subTest(batch=batch, outcome=outcome, quoted=quoted):
+                        self.session("codex")
+                        self.turn("讨论实施范围")
+                        specs = [self.task, self.other] if batch else [self.task]
+                        proposal = self.change("propose", **(dict(tasks=specs) if batch else dict(task=self.task)))
+                        names = [s["id"] for s in specs]
+                        target = dict(ids=names) if batch else dict(id=names[0])
+                        denied = self.decision(proposal, outcome=outcome, quote="暂缓")
+                        approved = self.decision(proposal)
+                        by_ref = denied if quoted else approved
+                        by_ref.pop("quote")
+                        by_ref["reference"] = "transcript#1"
+                        self.change("authorize", **target, decision=approved)
+                        # Recreate cb779462's two different keys for the same scope and source.
+                        def old_key(record):
+                            return task_admission._digest(["user_decision", record["scope"], record["source"],
+                                                           record.get("reference")])
+                        with flow._plan(self.root, self.pm, write=True) as (state, save):
+                            state["consumed"] = [old_key(denied), old_key(approved)]
+                            state["decision_controls"] = {old_key(denied): dict(
+                                ids=names, actor=self.pm, action=outcome, decision=denied)}
+                            for task in state["tasks"].values():
+                                approval = task["approval"]
+                                approval["event"]["current"] = approval["key"] = old_key(approved)
+                                snapshot = inception._snapshot(self.root, self.pm, approval["scope"])
+                                approval["decision"] = user_decisions.seal(snapshot, approval["event"],
+                                                                           batch=approval.get("batch"))
+                            save()
+                        saved = self.state()
+                        for name in names:
+                            approval = saved["tasks"][name]["approval"]
+                            inception.verify(self.root, self.pm, approval["scope"], approval)
+                            with patch.object(flow, "_start", side_effect=AssertionError("dispatch")):
+                                with self.assertRaisesRegex(TaskGraphError, "new decision"):
+                                    self.change("start", id=name)
+                        self.assertEqual(saved, self.state())
+                        if not batch:
+                            other = self.change("propose", task=self.other)
+                            self.change("authorize", id=self.other["id"], decision=self.decision(other))
+
     def test_visual_refusal_survives_new_preview_and_legacy_reference_key(self):
         from lib.harness.dispatch import task_admission
         for host in ("codex", "claude"):
@@ -261,8 +319,21 @@ class AuthorizationTest(unittest.TestCase):
                 with self.assertRaises(TaskGraphError):
                     visual("confirm", decision=second)
                 self.assertEqual("awaiting_visual", task["status"])
-                visual("confirm", decision=dict(second, source="new-review"))
+                # Reopening the review service changes its instance, not the decision.
+                with patch.object(session_confirmation, "_live", return_value={"review_id": "review-1", "new": True}):
+                    renewed = visual("preview")["decision_scope"]
+                    self.assertNotEqual(scope, renewed)
+                    with self.assertRaises(TaskGraphError):
+                        visual("confirm", decision=dict(second, scope=renewed))
+                    self.assertEqual("awaiting_visual", task["status"])
+                    visual("confirm", decision=dict(second, scope=renewed, source="new-review"))
                 session_confirmation.verify_visual(task)
+                task["approval"].update(scope={"id": task["id"]}, key="prior")
+                inception.verify_closeout_decision(self.root, self.pm, task, state["decision_controls"])
+                prior = dict(task["review"], decision=dict(second, scope=renewed))
+                with self.assertRaisesRegex(TaskGraphError, "new decision"):
+                    inception.verify_closeout_decision(self.root, self.pm, dict(task, review=prior),
+                                                       state["decision_controls"])
                 self.assertEqual(old, state["consumed"][0])
 
     def test_maintenance_requires_actual_matching_native_selection_on_both_hosts(self):
@@ -291,6 +362,21 @@ class AuthorizationTest(unittest.TestCase):
                     dict(meta, type="user", uuid="answer", parentUuid="ask", sourceToolAssistantUUID="ask",
                          message=dict(role="user", content=[result]),
                          toolUseResult=dict(answers={question["question"]: authorization.APPROVE})))
+            # Actual maintenance choices still require stable originals. Replace
+            # the inode after projection, retaining even the exact same bytes.
+            from lib.hosts import pm_inputs
+            read_segment = pm_inputs._input_segment
+
+            def replace_original(root, host, owner, path, stamp, identities):
+                segment = read_segment(root, host, owner, path, stamp, identities)
+                replacement = path.with_suffix(".replacement")
+                replacement.write_bytes(path.read_bytes())
+                replacement.replace(path)
+                return segment
+
+            with patch.object(pm_inputs, "_input_segment", side_effect=replace_original):
+                with self.assertRaisesRegex(TaskGraphError, "stable native PM"):
+                    authorization.observe_native(question, self.root, self.pm)
             self.assertTrue(authorization.observe_native(question, self.root, self.pm))
             with self.assertRaises(TaskGraphError):
                 authorization.observe_native(authorization.native_question(plan, "other"), self.root, self.pm)
@@ -540,6 +626,32 @@ class AuthorizationTest(unittest.TestCase):
             for extra in (dict(paths=["src"]), dict(commands=["check"]), dict(task_type="writer")):
                 with self.assertRaises(TaskGraphError):
                     inception.propose(self.root, self.pm, dict(consult, **extra))
+
+    def test_splitting_a_batch_preserves_the_deferred_members_without_authorizing_them(self):
+        for host in ("codex", "claude"):
+            for chosen, deferred in ((self.task, self.other), (self.other, self.task)):
+                with self.subTest(host=host, chosen=chosen["id"]):
+                    self.session(host)
+                    self.turn("讨论看板和订单列表")
+                    batch = self.change("propose", tasks=[self.task, self.other])
+                    old = next(m for m in batch["members"] if m["scope"]["id"] == deferred["id"])
+                    text = f"只做{chosen['goal']}，另一项暂缓"
+                    self.turn(text)
+                    single = self.change("propose", task=chosen)
+                    with self.assertRaises(TaskGraphError):
+                        self.change("authorize", ids=batch["ids"], decision=self.decision(batch))
+                    self.change("authorize", id=chosen["id"], decision=self.decision(single, quote=text))
+                    state = self.state()
+                    self.assertEqual([chosen["id"]], list(state["tasks"]))
+                    self.assertEqual([deferred["id"]], list(state["proposals"]))
+                    pending = state["proposals"][deferred["id"]]
+                    self.assertEqual(old["digest"], pending["digest"])
+                    with self.assertRaises(TaskGraphError):
+                        self.change("authorize", id=deferred["id"], decision=self.decision(batch))
+                    self.turn("另一项也开始实施")
+                    self.change("authorize", id=deferred["id"],
+                                decision=self.decision(pending, source="turn-3", quote="另一项也开始实施"))
+                    self.assertEqual(set(batch["ids"]), set(self.state()["tasks"]))
 
     def test_ordered_batch_cannot_be_partially_consumed_or_reordered(self):
         self.turn("讨论看板和列表")

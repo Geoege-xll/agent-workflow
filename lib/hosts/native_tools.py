@@ -6,7 +6,7 @@ from hashlib import sha256
 from lib.runtime.contracts import Fault, require
 from lib.hosts.native_processes import (
     _truncated_output, codex_dispatch_aborted, codex_shell_arguments, codex_success_text,
-    native_command_digest, poll_arguments, process_output_digest, process_report,
+    codex_script_commands, execution_matches, poll_arguments, process_output_digest, process_report, same_turn,
 )
 
 
@@ -14,6 +14,7 @@ def codex_call_result_matches(call, result):
     """Check the original native call's ID and output kind."""
     cid = call.get("call_id")
     return (isinstance(cid, str) and bool(cid) and result.get("call_id") == cid
+            and same_turn(call.get("turn_id"), result.get("turn_id"))
             and call.get("type") in {"function_call", "custom_tool_call"}
             and result.get("type") == call["type"] + "_output")
 
@@ -94,6 +95,9 @@ def _shell_calls(event):
         args = codex_shell_arguments(call)
         if args is not None:
             yield args["cmd"], call.get("call_id")
+        else:
+            for attempt in codex_script_commands(call):
+                yield attempt["cmd"], call.get("call_id")
     elif event.get("type") == "assistant":
         for block in event["message"]["content"]:
             if block.get("type") == "tool_use" and block.get("name") == "Bash":
@@ -227,7 +231,7 @@ def _pair(turn, index, cid):
     return positions[1], turn.events[positions[1]]
 
 
-def _check_execution(turn, positions, command, output, *, pid=None):
+def _check_execution(turn, positions, command, output, invocation, *, pid=None):
     """Corroborate an original result with its host lifecycle when available."""
     rows = [turn.events[i]["payload"] for i in positions]
     require([row["type"] for row in rows] in (["item_completed"], ["item_started", "item_completed"]),
@@ -241,9 +245,8 @@ def _check_execution(turn, positions, command, output, *, pid=None):
         require(end.get("process_id") == str(pid), "missing native process ID")
     for row in rows:
         item = row["item"]
-        if "command" in item:
-            require(native_command_digest(item) == digest, "mismatched native command")
-        require(item.get("command_sha256", digest) == digest, "mismatched native command digest")
+        require(execution_matches(item, invocation["call_id"], invocation.get("turn_id"), digest),
+                "mismatched native command identity")
         if item.get("process_id") is not None:
             require(item["process_id"] == end.get("process_id"), "mismatched native process ID")
     if "process_output_sha" in end:
@@ -286,7 +289,7 @@ def _background(turn, command, first, last, report):
     require(len(matches) == 1 and first < matches[0][0] and matches[0][-1] <= last,
             "missing or ambiguous native process", code=Fault.RECEIPT)
     execution = matches[0]
-    _check_execution(turn, execution, command, "".join(chunks), pid=pid)
+    _check_execution(turn, execution, command, "".join(chunks), turn.events[first]["payload"], pid=pid)
     positions.extend(execution)
     if turn.boundaries:
         require(len(turn.boundaries) == 2, "native process receipt crosses turns")
@@ -311,6 +314,7 @@ def _select(turn, command, cwd):
             if codex_dispatch_aborted(result["payload"]):
                 continue
             args = codex_shell_arguments(invocation)
+            require(args is not None, "latest command requires an individual native receipt", code=Fault.RECEIPT)
             require(cwd is None or args.get("workdir", cwd) == cwd, "mismatched native workspace")
             report = process_report(result["payload"])
             if report.session is not None:
@@ -327,7 +331,7 @@ def _select(turn, command, cwd):
             for rows in nearby:
                 item = turn.events[rows[0]]["payload"]["item"]
                 if alone or item.get("command_sha256") == digest:
-                    _check_execution(turn, rows, command, report.output)
+                    _check_execution(turn, rows, command, report.output, invocation)
         else:
             validate_transcript_pair({"command": command}, call, result, cwd)
         return SelectedCommand(command, cid, (call, result))

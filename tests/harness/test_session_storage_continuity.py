@@ -22,10 +22,10 @@ import zipfile
 
 from lib.harness.dispatch import harness_cli, private_storage, session_flow, session_pm, session_roles, session_storage
 from lib.harness.dispatch import write_guard
-from lib.hosts import host_events
+from lib.hosts import document_receipts, host_events
 from lib.maintenance import workflow
 from lib.runtime import record_io
-from lib.runtime.contracts import TaskGraphError
+from lib.runtime.contracts import Fault, TaskGraphError
 from lib.runtime.platform_fs import directory_lock
 from plugins import runtime_store
 from platforms.claude.hooks import session_start as claude_hook
@@ -112,6 +112,46 @@ class ProtocolContinuityTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             recover('A')
         self.assertEqual(after, pointer.read_bytes())
+
+    def test_targeted_stop_rechecks_binding_and_pending_guard_before_any_recovery(self):
+        fixture = self.fixture()
+        data, entry = NativeLayout(fixture.home, 'codex').market('stop-race')
+        root, pm = fixture.root, fixture.pm
+        generation = session_storage.register(data, root, pm, entry, 'a' * 64)
+        self.enterContext(patch.object(session_flow, 'user_storage_root', return_value=data))
+        self.enterContext(session_storage.invocation(generation))
+        fixture.start_review()
+        pointer = session_flow.location(root, pm) / 'plan.json'
+        owner = pm + '/B/1/1'
+        guard = dict(owner=owner, token=write_guard.acquire(root, owner, ['ddl:orders']))
+        change = session_flow.change
+
+        def race(*args, **kwargs):
+            # Publish B's interrupted release after the maintenance read, before the write lock.
+            with session_flow._plan(root, pm, write=True) as (state, save):
+                state['recover_guard'] = guard
+                if replaced:
+                    state['tasks']['A']['binding']['marker'] = 'xy-' + 'f' * 32
+                save()
+            before = pointer.read_bytes()
+            with patch.object(private_storage, 'save_plan', wraps=private_storage.save_plan) as publish:
+                try:
+                    return change(*args, **kwargs)
+                finally:
+                    self.assertEqual(0, publish.call_count)
+                    self.assertEqual(before, pointer.read_bytes())
+                    write_guard.held(root, **guard, locks=['ddl:orders'])
+
+        for replaced in (False, True):
+            with self.subTest(replaced=replaced), patch.object(session_flow, 'change', side_effect=race):
+                with self.assertRaises(TaskGraphError) as failure:
+                    workflow.recover_plan(data, 'codex', root, pm, session_roles.PACKAGE, '0' * 64,
+                                          stopped_task='A')
+                self.assertEqual(Fault.CHANGED, failure.exception.code)
+                self.assertIn('binding changed' if replaced else 'pending', str(failure.exception))
+            with session_flow._plan(root, pm, write=True) as (state, save):
+                self.assertEqual(guard, state.pop('recover_guard'))
+                save()
 
     def test_original_codex_auto_receipts_document_gate_and_reverse_switch(self):
         fixture = self.fixture()
@@ -458,6 +498,119 @@ class BoundaryTest(unittest.TestCase):
                 self.fail('historical locator authorized a write')
         self.assertEqual(body, original.read_bytes())
         self.assertEqual(before, pointer.read_bytes())
+
+    def test_codex_document_receipts_keep_both_device_numbers_without_rotating_startup(self):
+        layout = NativeLayout(self.home, 'codex')
+        base, entry = layout.market('original', '0.4.51')
+        data, replacement = layout.market('current')
+        root, owner = self.project, str(uuid4())
+        pm = 'codex:' + owner
+        folder = base / 'workflows' / session_storage._key(root, pm)
+        folder.mkdir(mode=0o700, parents=True)
+        folder.parent.chmod(0o700)
+        pointer = folder / 'plan.json'
+        private_storage.save_plan(pointer, dict(identity=[str(root), private_storage.node_identity(root), pm],
+                                               tasks={}, history=[], runtime_origins={str(entry): 'a' * 64}))
+        before = pointer.read_bytes()
+        current = layout.locator(base, entry, root, pm)
+        startup = layout.locator(data, replacement, root, pm)
+        old = json.loads(current.read_bytes())
+        for node in old[4][1:]:
+            node[1] += 1
+        raw = json.dumps(old, separators=(',', ':')).encode()
+        prior = current.with_name(record_io.digest(raw) + '.json')
+        private_storage.store_bytes(prior, raw)
+        logs = layout.config / 'sessions'
+        log = logs / '2026/02/01' / f'rollout-example-{owner}.jsonl'
+        log.parent.mkdir(parents=True)
+        self.enterContext(patch.object(host_events, '_codex_sessions', return_value=logs))
+        self.enterContext(patch.object(session_storage, '_same_mac_volume', return_value=True))
+        self.enterContext(patch.object(session_flow, 'user_storage_root', return_value=data))
+        name = 'topic.md'
+        target = root / name
+        target.write_text('draft\n')
+        digest = record_io.digest(target.read_bytes())
+        reply = dict(id='A', revision=1, status='documenting', path=name, before=None, document_generation='g')
+        turn = str(uuid4())
+
+        def command(locator, *args):
+            return shlex.join(['/bin/bash', '-p', str(entry / 'plugins/xy-harness'), 'read',
+                               '--session-data', str(locator), *args])
+
+        def completed(item, start):
+            return dict(type='event_msg', payload=dict(type='item_completed', thread_id=owner, turn_id=turn,
+                        started_at_ms=start, completed_at_ms=start + 1, item=item))
+
+        def publish(locator):
+            hint = f'Current Codex PM session identity: {pm}\n' + command(prior, '--compact', 'session-view')
+            check = command(locator, 'session-pm-check', 'document', 'A', name)
+            add = f'*** Begin Patch\n*** Add File: {target}\n+draft\n*** End Patch'
+            rows = [
+                dict(type='session_meta', payload=dict(id=owner, cwd=str(root))),
+                dict(type='response_item', payload=dict(type='message', role='developer',
+                     content=[dict(type='input_text', text=hint)])),
+                completed(dict(type='CommandExecution', id='check', cwd=str(root), source='unified_exec_startup',
+                               command=['/bin/zsh', '-lc', check], status='completed', exit_code=0,
+                               aggregated_output=json.dumps(reply)), 1),
+                dict(type='response_item', payload=dict(type='custom_tool_call', name='exec', status='completed',
+                     input='text(await tools.apply_patch(' + json.dumps(add) + '));')),
+                completed(dict(type='FileChange', id='add', status='completed', stderr='',
+                               stdout=f'Success. Updated the following files:\nA {target}\n',
+                               changes={str(target): dict(type='add', content='draft\n')}), 3),
+            ]
+            log.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+        # No session directory enumeration, even when an old receipt is missing or damaged.
+        listing = Path.iterdir
+
+        def directories(path):
+            self.assertNotEqual(path, current.parent)
+            return listing(path)
+
+        self.enterContext(patch.object(Path, 'iterdir', directories))
+        state = private_storage.read_plan(pointer)
+        exact = [[str(entry), str(current)]]
+        self.assertEqual(exact, session_storage._registered(base, root, pm, state, include_receipts=True))
+        publish(prior)
+        prior.write_bytes(raw + b' ')
+        self.assertEqual(exact, session_storage._registered(base, root, pm, state, include_receipts=True))
+        prior.write_bytes(raw)
+        for node in old[4][1:]:
+            node[1] += 1
+        other = json.dumps(old, separators=(',', ':')).encode()
+        alternative = current.with_name(record_io.digest(other) + '.json')
+        private_storage.store_bytes(alternative, other)
+        with patch('lib.hosts.pm_inputs.legacy_codex_start_locators', return_value={prior, alternative}):
+            self.assertEqual(exact, session_storage._registered(base, root, pm, state, include_receipts=True))
+        session_storage.register(data, root, pm, replacement, 'b' * 64, history_only=True)
+        generation = session_storage.active_generation(data, root, pm, replacement, 'b' * 64)
+        self.assertTrue(generation)
+        adopted = session_storage.document_locators(data, root, pm)
+        self.assertCountEqual([(entry, prior), (entry, current)], adopted)
+        for locator in (prior, current):
+            with self.subTest(locator=locator):
+                publish(locator)
+                with session_flow._plan(root, pm, write=False):
+                    commands = session_pm._document_commands(root, pm, reply, name, replacement)
+                    self.assertTrue(document_receipts.codex_previous_add(root, owner, name, digest, commands, reply, set()))
+        # Earlier indexes only captured the exact device. Reprove the old locator
+        # against the locked plan without editing that index or rotating its generation.
+        index = layout.data / session_storage.STABLE / 'locations' / folder.name
+        record = json.loads(index.read_bytes())
+        record['receipt_locators'] = exact
+        del record['checksum']
+        record['checksum'] = record_io.json_digest(record)
+        index.write_bytes(private_storage.json_body(record))
+        indexed = index.read_bytes()
+        publish(prior)
+        with session_flow._plan(root, pm, write=False):
+            commands = session_pm._document_commands(root, pm, reply, name, replacement)
+            self.assertTrue(document_receipts.codex_previous_add(root, owner, name, digest, commands, reply, set()))
+        self.assertEqual(generation, session_storage.register(data, root, pm, replacement, 'b' * 64))
+        self.assertEqual(indexed, index.read_bytes())
+        self.assertEqual([startup], list(startup.parent.iterdir()))
+        self.assertEqual(before, pointer.read_bytes())
+        self.assertEqual(raw, prior.read_bytes())
 
     def test_remount_only_allows_a_single_device_change(self):
         expected = session_storage._session_binding(self.home, self.project, 'codex:test', self.home)

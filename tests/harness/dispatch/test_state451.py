@@ -369,6 +369,37 @@ class AuthorizationTest(unittest.TestCase):
         self.addCleanup(item.doCleanups)
         return item
 
+    def test_legacy_pending_question_never_counts_as_a_decision(self):
+        # The 0.4.51 proposal carried a frozen snapshot plus an anchor and a
+        # display hint. There was no decision_kind or PM authorization record.
+        fixture = self.fixture()
+        for host in ("codex", "claude"):
+            fixture.session(host)
+            fixture.turn("讨论星河看板")
+            proposal = fixture.change("propose", task=fixture.task)
+            legacy = dict(session_inception._snapshot(fixture.root, fixture.pm, proposal["scope"]),
+                          prior_decisions={}, anchor="1" * 64, authorization="direct",
+                          inception_reply="确认实施", question_version=2)
+            if host == "claude":
+                legacy["native_question"] = dict(question="是否实施星河看板？", options=[dict(label="确认实施")])
+            with session_flow._plan(fixture.root, fixture.pm, write=True) as (state, save):
+                state["proposals"]["task-a"] = legacy
+                save()
+            fixture.turn("现在进度怎么样？")
+            with self.assertRaisesRegex(TaskGraphError, "explicit decision"):
+                fixture.change("authorize", id="task-a")
+            with self.assertRaises(TaskGraphError):
+                fixture.change("authorize", id="task-a", decision=fixture.decision(proposal, scope="0" * 64))
+            self.assertEqual(legacy, fixture.state()["proposals"]["task-a"])
+            self.assertEqual([], fixture.state()["consumed"])
+            fixture.turn("按约定的范围实施")
+            record = fixture.decision(proposal, source="original-turn-3")
+            fixture.change("authorize", id="task-a", decision=record)
+            approval = fixture.state()["tasks"]["task-a"]["approval"]
+            self.assertEqual(legacy["digest"], approval["digest"])
+            self.assertEqual(record, approval["event"]["decision_context"]["decision"])
+            session_inception.verify(fixture.root, fixture.pm, approval["scope"], approval)
+
     def test_legacy_approval_retains_original_and_scoped_withdrawal(self):
         fixture = self.fixture()
         fixture.turn("请实现星河看板、订单列表")

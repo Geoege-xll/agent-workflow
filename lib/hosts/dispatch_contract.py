@@ -238,8 +238,6 @@ def check_options(profile, fields, data):
                  "Claude Agent effort requires an observed client version of at least 2.1.292")
 
 
-
-
 def _context_only(item):
     """External context metadata has neither a tool result nor a call to settle."""
     return (item.keys() == {"type", "namespace", "name", "id"} and item["type"] == "function_call_output"
@@ -267,14 +265,15 @@ def _codex_events(events):
             if isinstance(kind, str) and kind.endswith("_call"):
                 yield "call", dict(item, turn_id=item.get("turn_id", turn))
             elif kind in ("function_call_output", "custom_tool_call_output") and not _context_only(item):
-                yield "output", dict(item, turn_id=item.get("turn_id", turn))
+                # The active turn at delivery time need not be the issuing turn.
+                yield "output", item
 
 
-def native_event_settlement(host, events, *, workspace=None):
+def native_event_settlement(host, events):
     """Observe facts for resource protection without interpreting turn choreography."""
     from lib.hosts.native_processes import NativeSettlement, settle_stream
     if host == "codex":
-        return settle_stream(_codex_events(events), workspace=workspace)
+        return settle_stream(_codex_events(events))
     facts = NativeSettlement()
     pending = {}
     for event in events:

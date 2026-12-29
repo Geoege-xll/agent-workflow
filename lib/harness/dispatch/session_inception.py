@@ -220,4 +220,12 @@ def verify(root, pm, task, approval):
 def verify_current_decision(root, pm, task, tasks, *, controls=None):
     native_evidence._check_actor(root, pm, factory.packaged_host())
     require(task.get("status") != "cancelled", "original user decision withdrawn", code=Fault.AUTHORIZATION)
-    user_decisions.current(task["approval"], controls=controls)
+    user_decisions.current(task["approval"], controls=controls, review=task.get("review"))
+
+
+def verify_closeout_decision(root, pm, task, controls):
+    """Check known conflicts without reinterpreting the original PM decision."""
+    if user_decisions.has_architecture_draft(task):
+        native_evidence._check_actor(root, pm, factory.packaged_host())
+    if controls:
+        user_decisions.current(task["approval"], controls=controls, review=task.get("review"))

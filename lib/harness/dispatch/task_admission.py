@@ -29,12 +29,22 @@ def decision_key(decision, scope, kind, *, recorded=None):
     return _digest(["user_decision", scope, source, None])
 
 
-def consume(state, decision, key):
-    """Compare the recorded source as well as old representation-dependent keys."""
-    require(key not in state["consumed"] and not any(
-        row.get("action") in {"refuse", "withdraw"}
-        and row["decision"]["scope"] == decision["scope"]
-        and row["decision"]["source"] == decision["source"]
-        for row in state.get("decision_controls", {}).values()
-    ), "user instruction already applied", code=Fault.AUTHORIZATION)
+def require_current_source(controls, names, decision):
+    """The source belongs to the affected work, not to a quote format or a live viewer."""
+    names = set(names)
+    for row in (controls or {}).values():
+        if row.get("action") not in ("refuse", "withdraw"):
+            continue
+        prior = row.get("decision", {})
+        # Proposal denials concern the ordered task ids. Visual denials
+        # concern one reviewed task, independently of the service instance.
+        targets = (row.get("task"),) if decision["kind"] == "visual" else row.get("ids", ())
+        if not names.isdisjoint(targets) or prior.get("scope") == decision["scope"]:
+            require(prior.get("source") != decision["source"],
+                    "refused or withdrawn source requires a new decision", code=Fault.AUTHORIZATION)
+
+
+def consume(state, names, decision, key):
+    require_current_source(state.get("decision_controls"), names, decision)
+    require(key not in state["consumed"], "user instruction already applied", code=Fault.AUTHORIZATION)
     state["consumed"].append(key)

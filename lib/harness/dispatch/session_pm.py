@@ -3,7 +3,7 @@ import os
 import shlex
 
 from lib.harness.dispatch import (
-    session_flow, session_integration, session_storage, session_inception, user_decisions,
+    session_flow, session_integration, session_storage, session_inception,
 )
 from lib.documents import document_projection
 from lib.hosts import document_receipts
@@ -122,8 +122,7 @@ def check(root, pm, args, *, recheck=False):
         task = tasks[name]
         result = dict(id=name, status=task["status"], revision=task["revision"])
         if action == "document":
-            if user_decisions.has_architecture_draft(task):
-                session_inception.verify_current_decision(root, pm, task, tasks, controls=state.get("decision_controls"))
+            session_inception.verify_closeout_decision(root, pm, task, state.get("decision_controls"))
             result.update(_document(root, pm, tasks, task, args[2]))
         else:
             require(task["status"] in _FINAL,

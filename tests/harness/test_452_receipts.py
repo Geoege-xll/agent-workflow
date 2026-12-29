@@ -273,6 +273,94 @@ class ReceiptContinuity(unittest.TestCase):
             event["payload"]["item"]["command_sha256"] = sha256(cmd.encode()).hexdigest()
         return a, first, second, one
 
+    def assert_protection(self, rows, pending):
+        events = self.turn("codex", rows, "STOPPED")
+        facts = native_event_settlement("codex", events)
+        self.assertEqual(pending, facts.resource_risk, facts)
+        with patch.object(session_native.native_generation, "read",
+                          return_value=(["STOPPED xy-current"], events, events)):
+            if pending:
+                with self.assertRaises(TaskGraphError):
+                    session_native.verify_protection(self.root, "codex:owner", self.binding, result="STOPPED")
+            else:
+                session_native.verify_protection(self.root, "codex:owner", self.binding, result="STOPPED")
+        return facts
+
+    def test_late_poll_belongs_to_its_launch_even_after_session_reuse(self):
+        old, launched, poll, progress, end, *_ = self.background("old", "old", pid=7)
+        new, live, _, _, stopped, *_ = self.background("write-board", "new", pid=7)
+        self.assert_protection([old, launched, poll, end, progress], False)
+        self.assert_protection([old, launched, end, poll, progress], True)
+        for response in (progress, self.result("old-poll", exit_code=0, output="done")):
+            for tail in ([response, new, live], [new, live, response]):
+                with self.subTest(response=response, late=tail[-1] is response):
+                    rows = [old, launched, poll, end, *tail]
+                    facts = self.assert_protection(rows, True)
+                    self.assertIn("new", facts.unresolved)
+                    self.assert_protection([*rows, stopped], False)
+
+    def test_foreign_command_cannot_exit_a_writer_using_the_same_number(self):
+        for pid in (97, 13):
+            writer, running, _, _, stopped, *_ = self.background("write-board", "writer", pid=pid)
+            for other in (self.command_group(), self.codex("inspect", "helper", 1, pid=97)):
+                with self.subTest(pid=pid, helper=other[0]):
+                    rows = [writer, running, *other]
+                    self.assertIn("writer", self.assert_protection(rows, True).unresolved)
+                    self.assert_protection([*rows, stopped], False)
+            for fields in (dict(call_id="other"), dict(command_sha256="0"*64)):
+                wrong = copy.deepcopy(stopped)
+                wrong["payload"]["item"].update(fields)
+                self.assert_protection([writer, running, wrong], True)
+
+    def test_projected_process_keeps_explicit_call_ownership(self):
+        call, first, second, result = self.command_group()
+        for cid in ("a", "other"):
+            projected = []
+            for event, cmd in ((first, "inspect"), (second, "read")):
+                item = dict(event["payload"]["item"], command=["/bin/sh", "-c", cmd], call_id=cid)
+                original = self.event("item_completed", thread_id="thread", item=item)
+                row = session_native.native_generation._codex_child(1, original, execution_thread="thread")
+                self.assertEqual(cid, row["payload"]["item"].get("call_id"))
+                self.assertNotIn("command", row["payload"]["item"])
+                projected.append(row)
+            self.assert_protection([call, *projected, result], cid != "a")
+
+    def test_individual_receipts_require_their_own_native_exit(self):
+        for rows in (self.codex("test", "selected"), self.background("test", "selected")):
+            end = next(row["payload"]["item"] for row in rows if row["type"] == "event_msg")
+            end["call_id"] = "other"
+            with self.assertRaises(TaskGraphError):
+                select_receipts(rows, ["test"])
+            end["call_id"] = "selected"
+            self.assertEqual("selected", select_receipts(rows, ["test"])[0].call_id)
+
+    def test_result_after_abort_allows_missing_turn_but_not_a_foreign_turn(self):
+        call, end, result = self.codex("inspect", "helper", 1)
+        prefix = [call, end, self.event("turn_aborted")]
+        for fields in ({}, {"turn_id": "work"}, {"turn_id": "other"}):
+            reply = dict(result, payload=dict(result["payload"], **fields))
+            with self.subTest(fields=fields):
+                self.assert_protection([*prefix, reply], fields.get("turn_id") == "other")
+        self.assert_protection([*prefix, result, result], True)
+
+    def test_newer_batch_failure_invalidates_only_its_command_until_a_direct_retry(self):
+        good = self.codex("test", "ok")
+        independent = self.codex("check", "check")
+        for separator in (";", "; ", ";\n", "\n"):
+            batch = self.command_group(separator, "test")
+            rows = [*good, *independent, *batch]
+            events = self.turn("codex", rows)
+            self.assertFalse(native_event_settlement("codex", events).resource_risk)
+            for command in ("test", "read"):
+                with self.subTest(separator=separator, command=command):
+                    with self.assertRaises(TaskGraphError):
+                        select_receipts(events, [command])
+                    with self.assertRaises(TaskGraphError):
+                        self.prepare("codex", events, [command])
+            self.verified("codex", events, {"check"}, ["check"])
+            retried = self.turn("codex", [*rows, *self.codex("test", "retry")])
+            self.verified("codex", retried, {"retry"}, ["test"])
+
     def started(self, end, **changes):
         item = dict(end["payload"]["item"], status="in_progress", exit_code=None)
         return self.event("item_started", item={**item, **changes})

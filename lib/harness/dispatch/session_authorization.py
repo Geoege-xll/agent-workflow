@@ -36,17 +36,14 @@ def _batch(root, pm, tasks, specs):
                 members=members, decision_kind="ordinary")
 
 
-def _ended_sources(state, names):
-    """Denials concern the named work only, including its replacement revisions."""
-    names = set(names)
-    for row in state.get("decision_controls", {}).values():
-        if row.get("action") in ("refuse", "withdraw") and names.intersection(row.get("ids", ())):
-            yield row["decision"]
+def _cancelled_sources(state, names):
+    """History also contains joint reviews, which have no task-level approval."""
     for old in chain(state["tasks"].values(), state["history"]):
-        if old["id"] in names and old["status"] == "cancelled":
-            event = old["approval"]["event"]
-            legacy = {"source": old["approval"]["pm"] + "#" + event["current"]}
-            yield event.get("decision_context", {}).get("decision", legacy)
+        if old.get("status") == "cancelled" and old.get("id") in names:
+            approval = old["approval"]
+            event = approval["event"]
+            decision = event.get("decision_context", {}).get("decision")
+            yield decision["source"] if decision else approval["pm"] + "#" + event["current"]
 
 
 def _propose(root, pm, state, data, validate_spec):
@@ -63,12 +60,16 @@ def _propose(root, pm, state, data, validate_spec):
         names = [spec["id"]]
         proposal = session_inception.propose(root, pm, spec, tasks)
 
-    # Replacing one member retires its entire old group, never another pending decision.
+    # A replacement invalidates the ordered decision, not the deferred work.
+    # Preserve each unselected member's original snapshot. It will be checked
+    # against the current project on authorization, like any single proposal.
     pending = state["proposals"]
     leaders = {pending[n].get("group", n) for n in names if n in pending}
-    for name, item in list(pending.items()):
-        if item.get("group", name) in leaders:
-            del pending[name]
+    for leader in leaders:
+        for member in pending[leader].get("members", ()):
+            spec = member["scope"]
+            if spec["id"] not in names:
+                pending[spec["id"]] = dict(member, prior_decisions={}, decision_kind=user_decisions.kind([spec]))
     pending[names[0]] = proposal
     for name in names[1:]:
         pending[name] = dict(group=names[0], digest=proposal["digest"])
@@ -103,14 +104,14 @@ def intake(root, pm, state, action, data, validate_spec):
     decision = data.get("decision")
     key = task_admission.decision_key(decision, proposal["digest"], user_decisions.kind(specs))
     if decision["outcome"] != "approve":
-        task_admission.consume(state, decision, key)
+        task_admission.consume(state, names, decision, key)
         state.setdefault("decision_controls", {})[key] = dict(
             ids=names, action=decision["outcome"], actor=pm, decision=decision)
         for name in names:
             del state["proposals"][name]
         return dict(ids=names, status=decision["outcome"])
-    require(all(row["source"] != decision["source"] for row in _ended_sources(state, names)),
-            "refused or withdrawn source requires a new decision", code=Fault.AUTHORIZATION)
+    require(decision["source"] not in _cancelled_sources(state, names),
+            "cancelled source requires a new decision", code=Fault.AUTHORIZATION)
 
     for spec in specs:
         session_integration.validate_membership(root, tasks, spec)
@@ -132,7 +133,7 @@ def intake(root, pm, state, action, data, validate_spec):
     else:
         approvals = [session_inception.authorize(root, pm, specs[0], proposal, tasks, decision=decision,
                                                  document_decision=data.get("architecture_decision"))]
-    task_admission.consume(state, decision, key)
+    task_admission.consume(state, names, decision, key)
     for name, spec, approval in zip(names, specs, approvals, strict=True):
         del state["proposals"][name]
         if name in tasks:

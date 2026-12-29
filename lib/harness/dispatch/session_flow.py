@@ -1431,8 +1431,7 @@ def _transition(root, pm, state, action, data, save):
             require(status in {"accepted", "documenting", "closed"} and _valid(root, pm, tasks, task, checked),
                     "independent acceptance required for this snapshot")
             session_integration.require_current(root, pm, tasks, task, checked)
-            if user_decisions.has_architecture_draft(task):
-                session_inception.verify_current_decision(root, pm, task, tasks, controls=state.get("decision_controls"))
+            session_inception.verify_closeout_decision(root, pm, task, state.get("decision_controls"))
             paths = document_projection.paths(root, task.get("adapter", "project.yaml"),
                                               data["controlled_document_projection"])
             if action == "documents":
@@ -1781,12 +1780,17 @@ def change(root, pm, action, data, *, require_existing=False, expected_binding=N
                 result.setdefault("next_actions", []).append(joint["next_action"])
         return dict(result, ready=status["ready"])
     with _plan(root, pm, write=True, require_existing=require_existing) as (state, save):
-        _recover(root, state, save)
+        if expected_binding is None:
+            _recover(root, state, save)
         task = state["tasks"].get(data.get("id")) if isinstance(data.get("id"), str) else None
         if expected_binding is not None:
+            # The maintenance preview predates this write lock. A pending release
+            # may belong to another task and must be left for explicit recovery.
             candidate = task.get("integration") if task and action == "integrate" else task
             require(candidate and candidate.get("binding") == expected_binding,
                     "original execution binding changed before recovery", code=Fault.CHANGED)
+            require("recover_guard" not in state, "pending guard recovery changed before targeted recovery",
+                    code=Fault.CHANGED)
         if action == "start" and task and task["status"] in {"queued", "awaiting_qa"}:
             _recover_stopped(root, pm, state, save, conflicts=_locks(task))
         event = data.get("phase") if action == "integrate" else action

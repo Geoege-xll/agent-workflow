@@ -3,7 +3,7 @@ import hashlib
 import re
 import shlex
 
-from lib.harness.dispatch.task_admission import decision_key
+from lib.harness.dispatch.task_admission import decision_key, require_current_source
 from lib.runtime.record_io import json_digest
 from lib.runtime.contracts import Fault, require, TaskGraphError
 
@@ -68,7 +68,14 @@ def register(pm, proposal, decision, document=None, *, recorded=None):
     return dict(actor=pm, current=key, decision_context=context)
 
 
-def current(approval, *, controls=None):
+def current(approval, *, controls=None, review=None):
+    # Older plans may contain both a valid seal and a conflicting denial under
+    # another representation. Preserve the original but do not dispatch from it.
+    context = approval.get("event", {}).get("decision_context", {})
+    if context.get("kind") == "pm_record":
+        require_current_source(controls, [approval["scope"]["id"]], context["decision"])
+    if review and review.get("kind") == "visual" and "decision" in review:
+        require_current_source(controls, [approval["scope"]["id"]], review["decision"])
     for row in (controls or {}).values():
         if (row.get("task") == approval["scope"]["id"] and row.get("approval") == approval["key"]
                 and row.get("action") in ("cancel", "withdraw", "refuse")):

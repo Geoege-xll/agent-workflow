@@ -125,7 +125,7 @@ def visual(root, pm, state, task, data):
         raise TaskGraphError("current visual preview required")
     decision = data.get("decision")
     key = task_admission.decision_key(decision, scope, "visual")
-    task_admission.consume(state, decision, key)
+    task_admission.consume(state, [task["id"]], decision, key)
     if decision["outcome"] != "approve":
         state.setdefault("decision_controls", {})[key] = dict(
             task=task["id"], action=decision["outcome"], actor=pm, decision=decision)

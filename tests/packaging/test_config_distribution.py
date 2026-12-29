@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.request
 import zipfile
 
@@ -252,14 +253,34 @@ class ConfigDistributionTest(unittest.TestCase):
         with self.assertRaises(distribution.store.ComponentError):
             handler.redirect_request(request, None, 302, "Found", {}, "https://release-assets.githubusercontent.com/asset")
 
+    def assert_download_timeout(self, data, destination, command, budget):
+        # Observe the real process at creation. A timeout may occur before any
+        # worker-side Python has executed, including imports and PID-file writes.
+        workers = []
+        spawn = subprocess.Popen
+
+        def observe(*args, **kwargs):
+            worker = spawn(*args, **kwargs)
+            workers.append(worker)
+            return worker
+
+        started = time.monotonic()
+        with patch.object(subprocess, "Popen", side_effect=observe), \
+                self.assertRaisesRegex(distribution.store.ComponentError, "^download_timeout$"):
+            distribution.store.download(data, destination, _budget=budget, _worker_command=command)
+        self.assertLess(time.monotonic() - started, budget + 0.5)
+        worker, = workers
+        self.assertIsNotNone(worker.returncode)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(worker.pid, os.WNOHANG)
+
     def test_real_drip_headers_and_body_share_hard_total_budget_and_reap_only_download_worker(self):
         """真实 socket 持续滴入头部/正文；仅将 HTTPS 传输端点注入回环，下载代码保持原样。"""
         fixture = self.base / "loopback_worker.py"
-        fixture.write_text('''import http.client,importlib.util,json,os,pathlib,sys,urllib.request
+        fixture.write_text('''import http.client,importlib.util,json,pathlib,sys,urllib.request
 from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("download_store",sys.argv[1]);store=importlib.util.module_from_spec(spec);spec.loader.exec_module(store)
 payload=json.load(sys.stdin)
-pathlib.Path(sys.argv[3]).write_text(str(os.getpid()))
 class LoopbackConnection(http.client.HTTPConnection):
  def __init__(self,host,*,deadline,**options):
   super().__init__("127.0.0.1",int(sys.argv[2]),timeout=store.download_remaining(deadline))
@@ -272,14 +293,20 @@ print(json.dumps(report));raise SystemExit(code)
 ''')
         data = {"artifact": {"name": self.artifact.name,
                 "url": "https://github.com/Geoege-xll/agent-workflow/releases/download/native-v" + self.report["version"] + "/" + self.artifact.name}}
+        # A cold Python import on a shared runner must not stand in for a slow
+        # HTTP response. Test startup separately, within the original short budget.
+        self.assert_download_timeout(data, self.base / "startup.zip",
+                                     [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"], 0.4)
+        budget = 2.0
         for mode in ("complete", "headers", "body", "redirect_headers", "redirect_chain"):
             with self.subTest(mode=mode):
                 listener = socket.socket()
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(4)
-                listener.settimeout(2)
+                listener.settimeout(budget * 2)
                 port = listener.getsockname()[1]
                 stopped = threading.Event()
+                reached = threading.Event()
                 received_close = threading.Event()
                 def serve():
                     try:
@@ -289,13 +316,14 @@ print(json.dumps(report));raise SystemExit(code)
                                 connection, _ = listener.accept()
                                 with connection:
                                     connection.recv(4096)
-                                    if stopped.wait(0.16):
+                                    if stopped.wait(budget / 5):
                                         return
                                     connection.sendall(("HTTP/1.0 302 Found\r\nLocation: " + redirect +
                                                         "\r\nContent-Length: 0\r\n\r\n").encode())
                         connection, _ = listener.accept()
                         with connection:
                             connection.recv(4096)
+                            reached.set()
                             if mode == "complete":
                                 body = self.artifact.read_bytes()
                                 connection.sendall(f"HTTP/1.0 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
@@ -316,26 +344,17 @@ print(json.dumps(report));raise SystemExit(code)
                         listener.close()
                 thread = threading.Thread(target=serve, daemon=True)
                 thread.start()
-                started = time.monotonic()
-                pid_file = self.base / (mode + ".pid")
+                destination = self.base / (mode + ".zip")
+                command = [sys.executable, "-I", "-B", str(fixture),
+                           str(ROOT / "plugins/maintenance/component_store.py"), str(port)]
                 try:
                     if mode == "complete":
-                        distribution.store.download(data, self.base / (mode + ".zip"), _budget=0.4,
-                            _worker_command=[sys.executable, "-I", "-B", str(fixture),
-                                str(ROOT / "plugins/maintenance/component_store.py"), str(port), str(pid_file)])
-                        self.assertEqual((self.base / (mode + ".zip")).read_bytes(), self.artifact.read_bytes())
-                        continue
-                    with self.assertRaises(distribution.store.ComponentError) as error:
-                        distribution.store.download(data, self.base / (mode + ".zip"), _budget=0.4,
-                            _worker_command=[sys.executable, "-I", "-B", str(fixture),
-                                str(ROOT / "plugins/maintenance/component_store.py"), str(port), str(pid_file)])
-                    elapsed = time.monotonic() - started
-                    self.assertEqual(str(error.exception), "download_timeout")
-                    self.assertLess(elapsed, 0.9, "滴入响应不能把0.4秒总预算拖成整个响应持续时间")
-                    with self.assertRaises(ProcessLookupError):
-                        os.kill(int(pid_file.read_text()), 0)
-                    if mode != "redirect_chain":
-                        self.assertTrue(received_close.wait(0.3), "超时必须回收本次worker并关闭其连接")
+                        distribution.store.download(data, destination, _budget=budget, _worker_command=command)
+                        self.assertEqual(destination.read_bytes(), self.artifact.read_bytes())
+                    else:
+                        self.assert_download_timeout(data, destination, command, budget)
+                        self.assertTrue(received_close.wait(1), "超时后下载连接仍未关闭")
+                    self.assertTrue(reached.is_set(), "必须到达本场景的实际传输阶段")
                 finally:
                     stopped.set()
                     thread.join(timeout=2)

@@ -49,7 +49,7 @@ def replay(thread, verdict, commands, expected_pids):
     spawn = meta["source"]["subagent"]["thread_spawn"]
     root = Path(meta["cwd"])
     binding = dict(agent=spawn["agent_path"], marker=marker, thread=thread, workspace=str(root))
-    facts = native_event_settlement("codex", events, workspace=str(root))
+    facts = native_event_settlement("codex", events)
     with patch.object(capture, "_base", return_value=Path("in-memory")):
         runs, bodies, ids = capture.prepare(root, "codex:" + spawn["parent_thread_id"], binding, events,
                                             commands, terminal=None, settlement=facts)

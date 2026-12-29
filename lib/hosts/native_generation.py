@@ -82,7 +82,11 @@ def _codex_child(number, row, *, execution_thread=None):
             if isinstance(item, dict) and item.get("type") in {"CommandExecution", "FileChange"}:
                 require(payload.get("thread_id") == execution_thread, "wrong native execution thread")
                 # Never copy file bodies, command output or arguments into the plan.
-                evidence = {k: item[k] for k in ("id", "type", "status", "exit_code", "process_id") if k in item}
+                evidence = {k: item[k] for k in ("id", "type", "status", "exit_code", "process_id", "call_id") if k in item}
+                if "call_id" in payload:
+                    require(evidence.get("call_id", payload["call_id"]) == payload["call_id"],
+                            "conflicting native execution call")
+                    evidence["call_id"] = payload["call_id"]
                 if item["type"] == "CommandExecution" and (command_sha := native_command_digest(item)):
                     evidence["command_sha256"] = command_sha
                 if payload["type"] == "item_completed" and item["type"] == "CommandExecution" and isinstance(item.get("aggregated_output"), str):

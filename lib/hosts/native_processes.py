@@ -172,22 +172,30 @@ class NativeSettlement:
         return next(iter((self.unresolved or self.unknown).values()), "no outstanding execution observed")
 
 
-def _reported_commands(call, result):
-    """Bind unlabelled outputs to literal commands, never to validation receipts."""
+def codex_script_commands(call):
+    """Literal script attempts can supersede a receipt but cannot supply one."""
     source = _exec_source(call)
+    if not source:
+        return ()
     # Only statement boundaries outside quoted data are relevant. The literal
     # argument parser still owns quoting, duplicate keys and dynamic values.
     parts = re.split(f"({_QUOTED})", source)
     parts[::2] = [part.replace(";", "\n") for part in parts[::2]]
-    statements = [part for part in "".join(parts).split("\n") if part.strip()]
+    args = tuple(_arguments(dict(call, input=part), "exec_command", "cmd", observed=True)
+                 for part in "".join(parts).split("\n") if part.strip())
+    return args if all(args) else ()
+
+
+def _reported_commands(call, result):
+    """Bind unlabelled outputs to literal commands, never to validation receipts."""
+    statements = codex_script_commands(call)
     blocks = result.get("output")
     if not isinstance(blocks, list) or len(blocks) != len(statements) + 1:
         return ()
     reports = []
-    for statement, block in zip(statements, blocks[1:]):
-        args = _arguments(dict(call, input=statement), "exec_command", "cmd", observed=True)
+    for args, block in zip(statements, blocks[1:]):
         report = process_report(dict(result, output=[blocks[0], block]))
-        if not args or report.code is None or not isinstance(report.output, str) or _truncated_output(report.output):
+        if report.code is None or not isinstance(report.output, str) or _truncated_output(report.output):
             return ()
         reports.append((sha256(args["cmd"].encode()).hexdigest(), report.code, process_output_digest(report.output)))
     return reports
@@ -197,10 +205,20 @@ def _identity(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
-def settle_stream(stream, *, workspace=None):
+def same_turn(first, second):
+    return first is None or second is None or first == second
+
+
+def execution_matches(item, cid, turn, digest):
+    return (item.get("call_id", cid) == cid and same_turn(turn, item.get("turn_id"))
+            and item.get("command_sha256", digest) == digest
+            and ("command" not in item or native_command_digest(item) == digest))
+
+
+def settle_stream(stream):
     """Observe native facts once. A tool or turn ending is not a process exit."""
     facts = NativeSettlement()
-    calls, started, running, exits = {}, {}, {}, {}
+    calls, started, launches, exits, polls = {}, {}, {}, {}, {}
     seen, completed = set(), set()
     commands, reports, direct = {}, {}, {}
     for index, (kind, item) in enumerate(stream):
@@ -217,7 +235,7 @@ def settle_stream(stream, *, workspace=None):
                 continue
             position, call = calls.pop(cid)
             if (item.get("type") != call.get("type", "") + "_output"
-                    or item.get("turn_id") != call.get("turn_id")):
+                    or not same_turn(item.get("turn_id"), call.get("turn_id"))):
                 facts.unknown[cid] = "mismatched native result"
                 continue
             if codex_dispatch_aborted(item):
@@ -229,27 +247,27 @@ def settle_stream(stream, *, workspace=None):
                 continue
             poll = poll_arguments(call)
             shell = codex_shell_arguments(call)
+            turn = call.get("turn_id") or item.get("turn_id")
             if poll is None and shell is None:
                 if group := _reported_commands(call, item):
-                    reports[cid] = position, index, call.get("turn_id"), group
+                    reports[cid] = position, index, turn, group
                 else:
                     facts.unknown[cid] = "opaque native execution"
                 continue
-            if shell and (calls or reports):
-                direct.setdefault(sha256(shell["cmd"].encode()).hexdigest(), []).append((position, index))
             report = process_report(item)
-            if poll and (type(poll.get("session_id")) is not int
-                         or report.session not in (None, poll["session_id"])):
-                facts.unknown[cid] = "mismatched native poll"
-            elif report.session is not None:
-                pid = str(report.session)
-                if shell and pid in running and exits.get(pid, -1) <= running[pid][0]:
-                    facts.unknown[cid] = "ambiguous native session launch"
-                running[pid] = position, cid
-            elif report.code is None:
+            if report.code is None and report.session is None:
                 facts.unknown[cid] = "unknown native process status"
             elif poll:
-                exits[str(poll["session_id"])] = position
+                if type(poll.get("session_id")) is not int or report.session not in (None, poll["session_id"]):
+                    facts.unknown[cid] = "mismatched native poll"
+                else:
+                    polls.setdefault(str(poll["session_id"]), []).append((position, index, cid, report.code))
+            else:
+                digest = sha256(shell["cmd"].encode()).hexdigest()
+                if report.session is None:
+                    direct[cid] = position, index, turn, digest
+                else:
+                    launches.setdefault(str(report.session), []).append((position, index, cid, turn, digest))
         else:
             key = _identity(item.get("id"))
             change = item["type"] == "FileChange"
@@ -264,7 +282,7 @@ def settle_stream(stream, *, workspace=None):
                 continue
             completed.add(key)
             position, start = started.pop(key, (index, {}))
-            if any(start.get(k) is not None and start[k] != item.get(k) for k in
+            if any(start.get(k) is not None and item.get(k) is not None and start[k] != item[k] for k in
                    ("type", "process_id", "command_sha256", "turn_id", "call_id")):
                 facts.unknown[key] = "mismatched native execution"
                 facts.write_risk |= change or start.get("type") == "FileChange"
@@ -278,17 +296,24 @@ def settle_stream(stream, *, workspace=None):
             if not pid or type(code) is not int or item.get("status") != ("completed" if code == 0 else "failed"):
                 facts.unknown[key] = "unknown native process exit"
                 continue
-            exits[pid] = index
+            if start:
+                item = {**start, **{k: v for k, v in item.items() if v is not None}}
+            exits.setdefault(pid, []).append((position, index, item))
             if digest := _identity(item.get("command_sha256")):
                 commands.setdefault(digest, []).append((position, item))
+
+    def foreground(pos, end):
+        # An anonymous exit inside a different compatible invocation is not
+        # independent evidence for a background launch or a script.
+        return any(a < pos < b and execution_matches(end, owner, turn, digest)
+                   for owner, (a, b, turn, digest) in direct.items())
 
     used = set()
     for cid, (first, last, turn, group) in reports.items():
         pids, previous = set(), first
         for digest, code, output_sha in group:
             matches = [(pos, end) for pos, end in commands.get(digest, ())
-                       if first < pos < last and end.get("call_id", cid) == cid
-                       and (turn is None or end.get("turn_id") == turn)]
+                       if first < pos < last and execution_matches(end, cid, turn, digest)]
             if len(matches) != 1:
                 facts.unknown[cid] = "missing or ambiguous native execution"
                 break
@@ -296,7 +321,7 @@ def settle_stream(stream, *, workspace=None):
             # Without a host output fingerprint, reordered anonymous blocks
             # cannot be attributed reliably. Completion delivery may be late.
             if (end["id"] in used or end["process_id"] in pids or end["exit_code"] != code
-                    or "call_id" not in end and any(a < pos < b for a, b in direct.get(digest, ()))
+                    or foreground(pos, end)
                     or end.get("process_output_sha", output_sha) != output_sha
                     or "process_output_sha" not in end and pos < previous):
                 facts.unknown[cid] = "inconsistent native execution"
@@ -308,7 +333,24 @@ def settle_stream(stream, *, workspace=None):
     facts.write_risk |= any(item["type"] == "FileChange" for _, item in started.values())
     facts.unresolved.update(dict.fromkeys(calls, "unfinished native tool"))
     facts.unresolved.update(dict.fromkeys(started, "unfinished native execution"))
-    for pid, (position, cid) in running.items():
-        if exits.get(pid, -1) <= position:
-            facts.unresolved[cid] = "native session still outstanding: " + pid
+    # Session numbers are reusable. Attribute observations by the issuing
+    # call's generation, never by the order in which poll replies arrive.
+    for pid in launches.keys() | polls.keys():
+        generations = sorted(launches.get(pid, ()))
+        observations = polls.get(pid, ())
+        for pos, _, poll_id, code in observations:
+            if code is None and (not generations or pos < generations[0][0]):
+                facts.unresolved[poll_id] = "unattributed native poll: " + pid
+        for n, (first, returned, cid, turn, digest) in enumerate(generations):
+            limit = generations[n + 1][0] if n + 1 < len(generations) else float("inf")
+            # Progress requested after an exit cannot be cleared by that exit.
+            live = max((pos for pos, _, _, code in observations if first < pos < limit and code is None),
+                       default=first)
+            if any(max(returned, live) < pos < done < limit and code is not None
+                   for pos, done, _, code in observations):
+                continue
+            if not any(first < pos and live < done < limit and end["id"] not in used
+                       and execution_matches(end, cid, turn, digest) and not foreground(pos, end)
+                       for pos, done, end in exits.get(pid, ())):
+                facts.unresolved[cid] = "native session still outstanding: " + pid
     return facts

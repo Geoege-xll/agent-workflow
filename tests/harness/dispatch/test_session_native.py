@@ -22,9 +22,9 @@ from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 from tests.harness.dispatch.test_session_flow import NO_DOCS
 
 
-def assert_native_facts(host, events, *, workspace=None):
+def assert_native_facts(host, events):
     """Assert the native facts consumed by stop and receipt validation."""
-    facts = dispatch_contract.native_event_settlement(host, events, workspace=workspace)
+    facts = dispatch_contract.native_event_settlement(host, events)
     require(not facts.resource_risk and not facts.write_risk, facts.risk_reason(), code=Fault.PENDING)
     return facts
 

@@ -74,17 +74,13 @@ def recovery_result(root, pm, binding):
     raise TaskGraphError("no original outcome; PM review required", code=Fault.PENDING)
 
 
-def _facts(pm, binding, events):
-    return native_event_settlement(pm.partition(":")[0], events, workspace=binding["workspace"])
-
-
 def verify_protection(root, pm, binding, *, result=None):
     """Automatic recovery requires positive termination evidence, never log absence."""
     turns, _, events = native_generation.read(root, pm, binding, stopping=True)
     if result == "STOPPED":
         require(turns[-1].strip() == "STOPPED " + binding["marker"],
                 "no original stop receipt; PM may record confirmed host release", code=Fault.PENDING)
-    facts = _facts(pm, binding, events)
+    facts = native_event_settlement(pm.partition(":")[0], events)
     require(not facts.resource_risk and not facts.write_risk,
             "outstanding work may affect protected resources", code=Fault.PENDING)
 
@@ -121,7 +117,7 @@ def observe(root, pm, binding, result=None, data=None, *, approved_commands=None
                         "supply the independent review objection", code=Fault.PENDING)
                 report = {"finding": objection}
             runtime["finding"] = objection
-        facts = _facts(pm, binding, events)
+        facts = native_event_settlement(pm.partition(":")[0], events)
         if binding["kind"] != "writer":
             require(not facts.changed_files and not facts.write_risk, "independent role changed files")
         elif facts.write_risk:
@@ -133,7 +129,7 @@ def observe(root, pm, binding, result=None, data=None, *, approved_commands=None
             session_auto_evidence.publish(root, runs, bodies)
             data["runs"] = runs
         if stamp:
-            active = facts if events is generation else _facts(pm, binding, generation)
+            active = facts if events is generation else native_event_settlement(pm.partition(":")[0], generation)
             if not active.resource_risk and not active.write_risk:
                 runtime.update(protection_stamp=stamp, protection_result=result)
     if report is not None:

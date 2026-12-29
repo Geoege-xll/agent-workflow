@@ -134,7 +134,34 @@ def _remounted_v1(raw, expected):
     return raw == json.dumps(prior, separators=(',', ':')).encode()
 
 
-def _registered(base, root, pm, state):
+def _remounted_locators(base, root, pm, entries):
+    """Resolve only this PM's original hints, never enumerate the sessions directory."""
+    if not entries or not pm.startswith('codex:') or not _same_mac_volume(root, base):
+        return []
+    from lib.hosts.pm_inputs import legacy_codex_start_locators
+    found = []
+    for entry in entries:
+        for path in legacy_codex_start_locators(pm.partition(':')[2], root, entry, base / 'sessions'):
+            raw = plan_objects.read_bytes(path, 65536)
+            if raw is None:
+                continue
+            require(hashlib.sha256(raw).hexdigest() == path.stem,
+                    'legacy native SessionStart registration changed', code=Fault.CHANGED)
+            if _remounted_v1(raw, _session_binding(entry, root, pm, base)):
+                found.append([str(entry), str(path)])
+    require(len(found) <= 1, 'ambiguous remounted native registration', code=Fault.CHANGED)
+    return found
+
+
+def _additional_receipts(base, root, pm, entries):
+    # An absent, damaged or ambiguous hint cannot displace a verified exact registration.
+    try:
+        return _remounted_locators(base, root, pm, entries)
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
+def _registered(base, root, pm, state, *, include_receipts=False):
     """A legacy plan needs a matching native SessionStart original.
 
     Compute only exact possible locator names. A bound runtime origin also
@@ -174,23 +201,12 @@ def _registered(base, root, pm, state):
             if actual is not None:
                 require(actual == expected, 'legacy native SessionStart registration changed', code=Fault.CHANGED)
                 registrations.append([str(entry), str(path)])
-    # After a Mac remount the old filename cannot be derived from today's st_dev.
-    # The caller has already verified the plan's physical UUID, inode and PM.
-    # Require the recorded runtime origin and the original read-only locator.
-    if not registrations and pm.startswith('codex:') and _same_mac_volume(root, base):
-        from lib.hosts.pm_inputs import legacy_codex_start_locators
-        for entry in entries:
-            if str(entry) not in state.get('runtime_origins', {}):
-                continue
-            for path in legacy_codex_start_locators(pm.partition(':')[2], root, entry, folder):
-                raw = plan_objects.read_bytes(path, 65536)
-                if raw is None:
-                    continue
-                require(hashlib.sha256(raw).hexdigest() == path.stem,
-                        'legacy native SessionStart registration changed', code=Fault.CHANGED)
-                if _remounted_v1(raw, _session_binding(entry, root, pm, base)):
-                    registrations.append([str(entry), str(path)])
-        require(len(registrations) <= 1, 'ambiguous remounted native registration', code=Fault.CHANGED)
+    # Exact startup records stand on their own. At adoption a single verified
+    # older device can additionally identify a read-only document receipt.
+    if not registrations or include_receipts:
+        origins = {entry for entry in entries if str(entry) in state.get('runtime_origins', {})}
+        lookup = _additional_receipts if registrations else _remounted_locators
+        registrations.extend(lookup(base, root, pm, origins))
     require(registrations, 'legacy history lacks matching native SessionStart registration', code=Fault.MISSING)
     return sorted(registrations)
 
@@ -342,7 +358,7 @@ def register(data, root, pm, entry=None, entry_sha256=None, *, history_only=Fals
                 require(state is not None and state.get('identity') == [str(root), node_identity(root), pm],
                         'missing or changed original legacy workflow plan', code=Fault.MISSING)
                 if _record(parent, _key(root, pm)) is None:
-                    legacy = _registered(base, root, pm, state)
+                    legacy = _registered(base, root, pm, state, include_receipts=True)
             value = {'identity': [str(root), node_identity(root), pm], 'base': str(base),
                      'nodes': [node_identity(base), node_identity(folder)],
                      'active': str(data), 'active_node': node_identity(data),
@@ -470,6 +486,8 @@ def document_locators(data, root, pm):
             'missing native document receipt location', code=Fault.MISSING)
     candidates = [*record.get('receipt_locators', []), _generation_locator(record, root, pm)]
     verified = []
+    exact_entries = set()
+    remounted = False
     for candidate in candidates:
         if candidate is None:
             continue
@@ -492,13 +510,14 @@ def document_locators(data, root, pm):
         value = json.loads(raw)
         binding = _session_binding(entry, root, pm, base)
         expected = json.loads(binding)
-        # Only the original adopted path in the verified location record can
-        # identify a legacy receipt. It never identifies a writable generation.
-        if (host == 'codex' and candidate in record.get('receipt_locators', [])
-                and str(base) == record['base'] and _same_mac_volume(root, base)
-                and _remounted_v1(raw, binding)):
-            verified.append((entry, path))
-            continue
+        if (host == 'codex' and str(base) == record['base']
+                and candidate in record.get('receipt_locators', []) and _same_mac_volume(root, base)):
+            if _remounted_v1(raw, binding):
+                remounted = True
+                verified.append((entry, path))
+                continue
+            if raw == binding:
+                exact_entries.add(entry)
         require(isinstance(value, list) and len(value) in (5, 6)
                 and value[0] == (1 if len(value) == 5 else 2)
                 and value[1:3] == expected[1:3]
@@ -508,4 +527,12 @@ def document_locators(data, root, pm):
                 and (len(value) == 5 or (value[3] == 'plugin' and isinstance(value[5], str)
                      and re.fullmatch(r'[0-9a-f]{32}', value[5]))), 'native document receipt identity changed', code=Fault.CHANGED)
         verified.append((entry, path))
+    if exact_entries and not remounted:
+        # Older indexes kept only the current v1 path. The locked plan must
+        # independently pin the same source. Never update the index on a read.
+        from lib.harness.dispatch import private_storage, session_roles
+        origins = {entry for entry in exact_entries
+                   if private_storage.plan_origin(host, data, session_roles.PACKAGE, entry)}
+        verified.extend((Path(entry), Path(path)) for entry, path in
+                        _additional_receipts(Path(record['base']), root, pm, origins))
     return verified
