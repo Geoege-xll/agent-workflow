@@ -1,42 +1,95 @@
-"""Source-only freeze checks: no archives, candidate execution or installation."""
+"""Source contracts and offline import checks against freshly built, temporary host ZIPs."""
 from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 from lib.harness.dispatch import harness_cli, native_evidence, session_flow
-
-ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("source_freeze_builder", ROOT / "packaging/build_plugin.py")
-builder = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(builder)
+from tests.packaging.test_plugin_delivery import PACK as ROOT, builder, probe_package
 
 
-def inventory(host):
-    """Read the explicit source lists and identity projections without assembling a payload."""
-    files = {"lib/" + name: "lib/" + name for name in builder.LIB_FILES}
-    files.update({"lib/hosts/" + name: "lib/hosts/" + name for name in builder.HOST_LIB_FILES})
-    files.update({"product/" + name: "product/" + name for name in builder.PRODUCT_FILES})
-    for folder in ("lib/documents", "lib/delivery", "lib/project", "lib/skills"):
-        files.update({name: name for name in builder.tree_files(ROOT, folder)})
-    for name in ("plugins/__init__.py", "plugins/source_pack.py", "plugins/project_context.py",
-                 "plugins/runtime_store.py", "plugins/task_view.py", "plugins/xy-harness",
-                 "lib/harness/dispatch/harness_cli.py"):
-        files[name] = name
-    files[builder.PREFERENCE_PROJECTION] = builder.PREFERENCE_SOURCE
-    profile, _ = builder.load_host_profile(ROOT, host)
-    for item in profile["resources"]:
-        files[item["target"]] = item["source"]
-    return files
+# Independent of the builder. These are allowed members, never inputs to the import graph.
+PYTHON_COMPONENTS = {
+    "lib": "__init__ validate_project_docs",
+    "lib/delivery": "__init__ archive_equivalence codex_rollout native_usage worktree_cli worktree_policy",
+    "lib/documents": """
+        __init__ closeout_projection context_read document_links document_projection knowledge markdown_headings
+        markdown_links plan_documents plan_projection project_reading prototype_file_entry prototype_handoff
+        prototype_live prototype_navigation prototype_publication prototype_review prototype_server prototype_service
+        prototype_targets prototype_templates query_relations safe_documents standard_paths validate_project_docs
+        validate_prototype_workspace""",
+    "lib/harness": "__init__",
+    "lib/harness/dispatch": """
+        __init__ admission document_projection harness_cli host_events native_evidence native_tools plan_objects
+        private_storage session_authorization session_auto_evidence session_confirmation session_feedback session_flow
+        session_inception session_integration session_native session_pm session_protected session_roles session_skills
+        session_storage session_workspace shared_workspace task_admission user_decisions write_guard""",
+    "lib/harness/qa": "__init__ acceptance_retention projection session_acceptance session_delivery session_repositories",
+    "lib/harness/task_graph": "__init__ fields model records standards",
+    "lib/hosts": """
+        __init__ capabilities dispatch_contract document_receipts factory handoff host_events native_generation
+        native_processes native_questions native_tools pm_inputs role_definitions""",
+    "lib/maintenance": "__init__ authorization filesystem project_cleanup workflow",
+    "lib/project": "__init__ ensure_project_id profile_context project_discovery project_profile_cli validate_project_config",
+    "lib/prototype": "__init__ delivery_contract feedback feedback_cli review_assembly",
+    "lib/runtime": "__init__ contracts platform_fs plugin_resources private_files record_io safe_text scope_fields task_sources",
+    "lib/skills": """
+        __init__ apple_guidance bound_skills business_confirmation_policy confirmation_questions exceptional_confirmation
+        modern_web_runtime playwright_runtime qa_review_policy reference_selection role_selection role_skills
+        selected_skills shared_skill_references skill_contracts ui_ux_pro_max""",
+    "plugins": "__init__ dispatch_preferences project_context runtime_store source_pack task_view",
+    "plugins/maintenance": "__init__ component_store launcher workflow_maintenance",
+    "product": "__init__ command_identity release_channels",
+    "third_party/selected-skills/ui-ux-pro-max/src/ui-ux-pro-max/scripts": "core",
+}
+
+
+def missing_imports(files):
+    """Include function-local imports and resolve package children from ZIP members only."""
+    modules = {path[:-3].replace("/", ".").removesuffix(".__init__") for path in files}
+    packages = {path.rsplit("/", 1)[0].replace("/", ".") for path in files if path.endswith("/__init__.py")}
+    # Only the source-tree preference reader has an out-of-package fallback.
+    preference_readers = {"lib/hosts/role_definitions.py", "lib/harness/dispatch/session_feedback.py",
+                          "lib/harness/dispatch/session_roles.py"}
+    scripts = {
+        ("plugins/maintenance/launcher.py", "component_store"),
+        ("lib/skills/selected_skills.py", "role_skills"),
+        ("lib/skills/selected_skills.py", "playwright_runtime"),
+    }
+    missing = []
+    for path, body in files.items():
+        parent = path.rpartition("/")[0].replace("/", ".")
+        for node in ast.walk(ast.parse(body, filename=path)):
+            if isinstance(node, ast.Import):
+                names = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = importlib.util.resolve_name("." * node.level + (node.module or ""), parent)
+                # Package initializers expose submodules. Leaf modules expose symbols.
+                names = ([base + "." + item.name for item in node.names]
+                         if base in packages or base == "native_config" else [base])
+            else:
+                continue
+            for name in names:
+                if (path, name) in scripts:
+                    name = parent + "." + name
+                if name == "native_config.preference_contract" and path in preference_readers:
+                    continue
+                if name.partition(".")[0] not in sys.stdlib_module_names and name not in modules:
+                    missing.append((path, node.lineno, name))
+    return missing
 
 
 class SourceFreezeTest(unittest.TestCase):
@@ -127,56 +180,115 @@ if loaded & retired:
 """
         subprocess.run([sys.executable, "-I", "-B", "-c", source, str(ROOT)], check=True)
 
-    def test_dual_host_python_import_closure(self):
-        # These factory branches are for the other host and cannot execute for a
-        # verified Codex/Claude package. Source-only native_config fallbacks are
-        # likewise intentionally outside the plugin product boundary.
-        host_branches = {"lib.hosts.antigravity_dispatch", "lib.hosts.antigravity_handoff"}
-        for host in ("codex", "claude"):
-            files = inventory(host)
-            modules = {name[:-3].replace("/", ".") for name in files if name.endswith(".py")}
-            modules.update({name.removesuffix(".__init__") for name in tuple(modules)
-                            if name.endswith(".__init__")})
-            missing = []
-            for target, source in files.items():
-                self.assertTrue((ROOT / source).is_file(), source)
-                if not target.endswith(".py"):
+    def _archive_python(self, path, host):
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual([checksum, path.name], path.with_suffix(".zip.sha256").read_text().split())
+        hooks = {"hooks/session_start.py"}
+        if host == "codex":
+            hooks.add("hooks/result_closeout.py")
+        approved = {f"{folder}/{name}.py" for folder, names in PYTHON_COMPONENTS.items() for name in names.split()}
+        projected = {name: f"platforms/{host}/{name}" for name in hooks}
+        projected["plugins/dispatch_preferences.py"] = "native_config/preference_contract.py"
+        executables = {"lib/python_runtime.sh", "plugins/source_pack.py", "plugins/xy-harness",
+                       "plugins/maintenance/launcher.sh"}
+        lock = "third_party/selected-skills.lock.json"
+        locked = {f"third_party/selected-skills/{dependency}/{name}": row
+                  for dependency, item in json.loads((ROOT / lock).read_bytes())["dependencies"].items()
+                  for name, row in item["files"].items()}
+        files = {}
+        with zipfile.ZipFile(path) as archive:
+            metadata = json.loads(archive.read("sources.json"))
+            originals = json.loads(archive.read("workflow-sources.json"))["files"]
+            self.assertEqual(host, metadata["host"])
+            names = archive.namelist()
+            self.assertNotIn("sources.json", metadata["payload_sha256"])
+            self.assertCountEqual(names, [*metadata["payload_sha256"], "sources.json"])
+            self.assertEqual(approved | hooks, {name for name in names if name.endswith(".py")})
+            self.assertEqual(set(locked) | {lock}, {name for name in names if name.startswith("third_party/")})
+            self.assertEqual(set(), executables.difference(names))
+            for info in archive.infolist():
+                name = info.filename
+                self.assertNotIn(name.partition("/")[0], {"native_config", "tests", "packaging"}, name)
+                self.assertFalse(name.endswith((".pyc", ".pyo", ".so", ".pth", ".zip", ".whl")), name)
+                mode = locked.get(name, {}).get("mode", 0o755 if name in executables else 0o644)
+                self.assertEqual(stat.S_IFREG | mode, info.external_attr >> 16, name)
+                if name == "sources.json":
                     continue
-                tree = ast.parse((ROOT / source).read_bytes(), filename=source)
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        imports = [item.name for item in node.names]
-                    elif isinstance(node, ast.ImportFrom):
-                        parent = target[:-3].replace("/", ".").split(".")[:-1]
-                        if target.endswith("/__init__.py"):
-                            parent = target[:-12].replace("/", ".").split(".")
-                        base = ".".join(parent[:len(parent) - node.level + 1]) if node.level else ""
-                        name = ".".join(filter(None, (base, node.module)))
-                        imports = [name]
-                        # `from package import module` must also close, while
-                        # constants/functions do not introduce module files.
-                        for item in node.names:
-                            child = name + "." + item.name
-                            path = ROOT / child.replace(".", "/")
-                            if path.with_suffix(".py").is_file() or (path / "__init__.py").is_file():
-                                imports.append(child)
+                body = archive.read(info)
+                digest = hashlib.sha256(body).hexdigest()
+                self.assertEqual(digest, metadata["payload_sha256"][name], name)
+                if name in locked:
+                    self.assertEqual(locked[name]["sha256"], digest, name)
+                if name.endswith(".py"):
+                    files[name] = body
+                if name.endswith(".py") or name in executables or name == lock:
+                    source = projected.get(name, name)
+                    if name in projected:
+                        projection = metadata["projections"][name]
+                        self.assertEqual((source, "identity"), (projection["source"], projection["transform"]))
                     else:
-                        continue
-                    for name in imports:
-                        if name.split(".")[0] not in {"lib", "plugins", "product"}:
-                            continue
-                        if source == "lib/hosts/factory.py" and name in host_branches:
-                            continue
-                        if name not in modules:
-                            missing.append(f"{source}:{node.lineno}: {name}")
-            self.assertEqual([], missing, host)
+                        self.assertNotIn(name, metadata["projections"])
+                        self.assertEqual(digest, originals[name], name)
+                    self.assertEqual(digest, metadata["source_files"][source], source)
+                    self.assertEqual((ROOT / source).read_bytes(), body, name)
+        return files
+
+    def test_dual_host_python_import_closure(self):
+        probe = """
+from importlib import import_module
+from unittest import TestCase
+
+case = TestCase()
+for path in sys.argv[3:]:
+    name = path[:-3].replace("/", ".").removesuffix(".__init__")
+    module = import_module(name)
+    # Some compatibility modules intentionally forward to another packaged module.
+    case.assertTrue(Path(module.__file__).resolve().is_relative_to(root), (name, module.__file__))
+from lib.harness.dispatch import session_feedback
+from plugins import dispatch_preferences
+case.assertIs(session_feedback.contract(), dispatch_preferences)
+case.assertTrue({"native_config", "tests", "packaging"}.isdisjoint(sys.modules))
+case.assertFalse(any(name.startswith("lib.hosts.antigravity_") for name in sys.modules))
+"""
+        for host in ("codex", "claude"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory).resolve()
+                path = builder.build(ROOT, base, host)
+                files = self._archive_python(path, host)
+                self.assertEqual([], missing_imports(files), host)
+                root = base / host
+                builder.unpack_archive(path, root)
+                probe_package(root, host, probe, *sorted(files))
+
+                # Remove a real dependency and add forbidden lazy imports to the in-memory graph.
+                component = "plugins/maintenance/component_store.py"
+                workflow = "lib/maintenance/workflow.py"
+                del files[component]
+                files["lib/hosts/factory.py"] += b"""
+def deferred():
+    from native_config import server
+    from lib.hosts.antigravity_dispatch import first_native_message
+"""
+                missing = {(source, name) for source, _, name in missing_imports(files)}
+                self.assertIn((workflow, "plugins.maintenance.component_store"), missing)
+                self.assertIn(("lib/hosts/factory.py", "native_config.server"), missing)
+                self.assertIn(("lib/hosts/factory.py", "lib.hosts.antigravity_dispatch"), missing)
+
+                # A fresh interpreter must not find a checkout or global copy of the removed module.
+                (root / component).unlink()
+                probe_package(root, host, """
+from unittest import TestCase
+with TestCase().assertRaisesRegex(ImportError, "component_store"):
+    from lib.maintenance import workflow
+""")
 
     def test_fixed_launcher_and_hook_route(self):
         launcher = (ROOT / "plugins/xy-harness").read_text()
         self.assertIn('"$root/plugins/source_pack.py" harness "$@"', launcher)
         self.assertIn('exec /bin/bash -p "$root/lib/python_runtime.sh" -ISB', launcher)
         for host in ("codex", "claude"):
-            files = inventory(host)
+            profile, _ = builder.load_host_profile(ROOT, host)
+            files = {item["target"]: item["source"] for item in profile["resources"]}
             self.assertEqual(f"platforms/{host}/hooks/session_start.py", files["hooks/session_start.py"])
             hook = ast.parse((ROOT / files["hooks/session_start.py"]).read_bytes())
             calls = [node for node in ast.walk(hook) if isinstance(node, ast.Call)

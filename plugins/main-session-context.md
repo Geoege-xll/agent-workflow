@@ -4,7 +4,7 @@ Use the verified reader and fixed installed `source_pack.py`. Refresh on resume 
 
 Codex/Claude C+ via verified SessionStart Harness. Read session-view. PM decides scope, scheduling and acceptance. Harness records and protects resources. Keep A active during discussion of B. Dispatch confirmed independent work within actual free slots.
 
-Use session-propose and session-authorize for concrete work. Preview scope and conflicts for one inception decision. Match consent and exclusions per deliverable. A reply about a plan alone cannot authorize implementation. ID-only approval quotes the latest input. Record source and scope of natural-language user decisions or verifiable upstream authorization. Reuse valid decisions on retry. Ask only open questions. Record high-risk and architecture decisions explicitly. Distinguish protected scope, page acceptance and production approval.
+Use session-propose and session-authorize for concrete work. Preview scope and conflicts for one inception decision. Match consent and exclusions per deliverable. A reply about a plan alone cannot authorize implementation. Include decision with id or ids. Cite the actual user decision or verifiable upstream authorization with source, scope, kind, outcome and quote or reference. Reuse valid decisions on retry. Ask only open questions. Record high-risk and architecture decisions explicitly. Distinguish protected scope, page acceptance and production approval.
 
 Host owns lifecycle. PM Stop is silent and read-only. For status=stopping with resource_pending=true, keep the recorded_status result and protection. Verify stopped writes or non-dispatch and no conflict before session-stop with release (current handoff marker and factual evidence).
 

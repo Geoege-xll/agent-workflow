@@ -1,13 +1,12 @@
 """Native PM identity, ordinary user text and verified maintenance selections."""
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 
 from lib.hosts import host_events
@@ -67,6 +66,51 @@ def verify_pm_session(host, owner, project):
         return paths == _pm_paths(host, owner, require_data=False)
     except (OSError, ValueError):
         return False
+
+
+def legacy_codex_start_locators(owner, project, entry, folder):
+    """Only original PM developer messages can identify an old SessionStart path.
+
+    These are lookup hints, never approvals. Do not search other PMs' session files.
+    """
+    if not verify_pm_session("codex", owner, project):
+        return set()
+    launcher = ["/bin/bash", "-p", str(entry / "plugins/xy-harness"), "read", "--session-data"]
+    identity = "Current Codex PM session identity: "
+
+    def hints(text):
+        # Only machine identifiers in a v1 developer message survive copy edits.
+        lines = text.splitlines()
+        if {line for line in lines if line.startswith(identity)} != {identity + "codex:" + owner}:
+            return
+        for line in lines:
+            if not line.endswith(" session-view"):
+                continue
+            try:
+                argv = shlex.split(line)
+            except ValueError:
+                continue
+            if argv[:5] != launcher or argv[6:] not in (["session-view"], ["--compact", "session-view"]):
+                continue
+            path = Path(argv[5])
+            if path.parent == folder and re.fullmatch(r"[0-9a-f]{64}\.json", path.name):
+                yield path
+
+    def select(number, row):
+        if number == 0:
+            _pm_metadata(row, owner, project)
+        message = row.get("payload")
+        if (row.get("type") != "response_item" or not isinstance(message, dict)
+                or message.get("type") != "message" or message.get("role") != "developer"
+                or not isinstance(message.get("content"), list)):
+            return
+        paths = {path for block in message["content"]
+                 if isinstance(block, dict) and block.get("type") == "input_text"
+                 and isinstance(block.get("text"), str) for path in hints(block["text"])}
+        return paths or None
+
+    return {item for path in _pm_paths("codex", owner, require_data=False)
+            for group in host_events._native_events(path, select, limit=1024) for item in group}
 
 
 def _claude_pm_record(stream, size, owner, project):
@@ -682,31 +726,10 @@ def _input_segment(root, host, owner, path, stamp, identities):
                          [[current, latest]] if latest is not None else [])
 
 
-_input_materials = ContextVar("native_input_verification", default=None)
-
-
-@contextmanager
-def input_read_scope():
-    # 同一受管操作中提案、授权重试只复用本次完整核验过的原生输入。
-    # 不跨操作、不跨 PM，也不把当前输入视为后续的执行回执。
-    token = _input_materials.set({})
-    try:
-        yield
-    finally:
-        _input_materials.reset(token)
-
-
 def latest_input(root, host, owner):
     """核验当前原生人类输入或弹窗选择，保留原生顺序指纹及选择原件。"""
     paths = _pm_paths(host, owner)
     stamps = {path: _stamp(path.lstat()) for path in paths}
-    materials = _input_materials.get()
-    cache_key = str(root), host, owner
-    if materials is not None and cache_key in materials:
-        cached_paths, cached_stamps, result = materials[cache_key]
-        if paths != cached_paths or stamps != cached_stamps:
-            raise TaskGraphError("native PM input changed during verification")
-        return deepcopy(result)
     identities = set()
     segments = [segment for path in paths
                 if (segment := _input_segment(root, host, owner, path, stamps[path], identities))]
@@ -728,7 +751,4 @@ def latest_input(root, host, owner):
             previous = _digest([current, previous]) if previous else current
         current = segment.current if current is None else _digest([current, segment.current])
     latest = segments[-1].latest if segments else None
-    result = latest, dict(current=current, previous=previous, timestamp=segments[-1].timestamp if segments else None)
-    if materials is not None:
-        materials[cache_key] = paths, stamps, deepcopy(result)
-    return result
+    return latest, dict(current=current, previous=previous, timestamp=segments[-1].timestamp if segments else None)

@@ -1,5 +1,7 @@
 """Register explicit PM decisions for private, frozen single or ordered proposals."""
 
+from itertools import chain
+
 from lib.harness.dispatch import (
     native_evidence, session_inception, session_integration, task_admission, user_decisions,
 )
@@ -31,7 +33,7 @@ def _batch(root, pm, tasks, specs):
         siblings[spec["id"]] = dict(spec, status="queued", approval=snapshot)
         members.append(snapshot)
     return dict(ids=ids, digest=task_admission._digest([m["digest"] for m in members]),
-                members=members, authorization="direct", decision_kind="ordinary")
+                members=members, decision_kind="ordinary")
 
 
 def _ended_sources(state, names):
@@ -40,9 +42,8 @@ def _ended_sources(state, names):
     for row in state.get("decision_controls", {}).values():
         if row.get("action") in ("refuse", "withdraw") and names.intersection(row.get("ids", ())):
             yield row["decision"]
-    for name in names:
-        old = state["tasks"].get(name)
-        if old and old["status"] == "cancelled":
+    for old in chain(state["tasks"].values(), state["history"]):
+        if old["id"] in names and old["status"] == "cancelled":
             event = old["approval"]["event"]
             legacy = {"source": old["approval"]["pm"] + "#" + event["current"]}
             yield event.get("decision_context", {}).get("decision", legacy)
@@ -65,10 +66,6 @@ def _propose(root, pm, state, data, validate_spec):
     # Replacing one member retires its entire old group, never another pending decision.
     pending = state["proposals"]
     leaders = {pending[n].get("group", n) for n in names if n in pending}
-    if any(_ended_sources(state, names)) or any(
-            pending[key]["digest"] != proposal["digest"] or session_inception.restricted(pending[key])
-            for key in leaders):
-        proposal["authorization"] = "needs_inception"
     for name, item in list(pending.items()):
         if item.get("group", name) in leaders:
             del pending[name]
@@ -94,7 +91,7 @@ def _pending(state, data):
     return names, proposal
 
 
-def intake(root, pm, state, action, data, save, validate_spec, consume):
+def intake(root, pm, state, action, data, validate_spec):
     """Caller holds the private plan lock and commits the entire change once."""
     native_evidence._check_actor(root, pm, factory.packaged_host())
     if action == "propose":
@@ -103,22 +100,17 @@ def intake(root, pm, state, action, data, save, validate_spec, consume):
     tasks = state["tasks"]
     names, proposal = _pending(state, data)
     specs = [s["scope"] for s in proposal.get("members", [proposal])]
-    ended = list(_ended_sources(state, names))
     decision = data.get("decision")
-    if "decision" in data:
-        key = task_admission.decision_key(decision, proposal["digest"], user_decisions.kind(specs))
-        if decision["outcome"] != "approve":
-            consume(state, key)
-            state.setdefault("decision_controls", {})[key] = dict(
-                ids=names, action=decision["outcome"], actor=pm, decision=decision)
-            for name in names:
-                del state["proposals"][name]
-            return dict(ids=names, status=decision["outcome"])
-        require(not any((row["source"], row.get("reference")) == (decision["source"], decision.get("reference"))
-                        for row in ended), "refused or withdrawn source requires a new decision", code=Fault.AUTHORIZATION)
-    else:
-        require(not ended and not session_inception.restricted(proposal),
-                "explicit decision required for this scope", code=Fault.AUTHORIZATION)
+    key = task_admission.decision_key(decision, proposal["digest"], user_decisions.kind(specs))
+    if decision["outcome"] != "approve":
+        task_admission.consume(state, decision, key)
+        state.setdefault("decision_controls", {})[key] = dict(
+            ids=names, action=decision["outcome"], actor=pm, decision=decision)
+        for name in names:
+            del state["proposals"][name]
+        return dict(ids=names, status=decision["outcome"])
+    require(all(row["source"] != decision["source"] for row in _ended_sources(state, names)),
+            "refused or withdrawn source requires a new decision", code=Fault.AUTHORIZATION)
 
     for spec in specs:
         session_integration.validate_membership(root, tasks, spec)
@@ -133,8 +125,6 @@ def intake(root, pm, state, action, data, save, validate_spec, consume):
         current = _batch(root, pm, tasks, specs)
         require(current["digest"] == proposal["digest"] and current["members"] == proposal["members"],
                 "batch scope changed")
-        if decision is None:
-            decision = native_evidence.ordinary_decision(root, pm, current["digest"])
         event = user_decisions.register(pm, current, decision)
         group = dict(ids=names, digest=proposal["digest"])
         approvals = [dict(member, batch=group, prior_decisions={}, event=event, key=event["current"],
@@ -142,7 +132,7 @@ def intake(root, pm, state, action, data, save, validate_spec, consume):
     else:
         approvals = [session_inception.authorize(root, pm, specs[0], proposal, tasks, decision=decision,
                                                  document_decision=data.get("architecture_decision"))]
-    consume(state, approvals[0]["key"])
+    task_admission.consume(state, decision, key)
     for name, spec, approval in zip(names, specs, approvals, strict=True):
         del state["proposals"][name]
         if name in tasks:

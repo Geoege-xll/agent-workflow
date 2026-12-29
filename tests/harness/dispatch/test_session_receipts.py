@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.harness.dispatch.session_fixtures import compare_capture
+from lib.hosts.native_tools import select_receipts
 from lib.harness.dispatch import session_native as sn
 from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts import native_tools, host_events, native_generation
@@ -307,7 +309,7 @@ class SessionReceiptTest(unittest.TestCase):
             completion = dict(type="event_msg", payload=dict(type="item_completed", item=dict(item, **changes)))
             return [call, completion, result]
 
-        self.assertEqual([("pwd", call, result)], native_tools.approved_pairs(events(), ["pwd"]))
+        self.assertEqual((call, result), select_receipts(events(), ["pwd"])[0].events)
         for change in (dict(exit_code=False), dict(exit_code=1, status="failed"),
                        dict(command_sha256="0" * 64), dict(process_output_sha="0" * 64)):
             with self.subTest(change=change), self.assertRaises(TaskGraphError):
@@ -321,13 +323,12 @@ class SessionReceiptTest(unittest.TestCase):
         for pending in (other[:1], other[1:], other + other, [dict(other[0], payload=dict(
                         other[0]["payload"], name="spawn_agent")), other[1]]):
             events = [*pending, *approved]
-            self.assertEqual([("check", *approved)], native_tools.approved_pairs(events, ["check"]))
+            self.assertEqual(tuple(approved), select_receipts(events, ["check"])[0].events)
             with self.assertRaises(TaskGraphError):
                 assert_native_facts("codex", events)
 
 
     def test_command_receipt_requires_one_call_and_one_result_per_id(self):
-        from lib.harness.qa.session_delivery import verify_origin
         cwd = self.binding["workspace"]
         codex = self.command("pwd", "good")
         claude = [dict(type="assistant", cwd=cwd, message=dict(content=[
@@ -343,15 +344,13 @@ class SessionReceiptTest(unittest.TestCase):
                 failed["payload"]["output"] = json.dumps(dict(exit_code=1, output="bad"))
             else:
                 failed["message"]["content"][0]["is_error"] = True
-            self.assertTrue(verify_origin(self.root, dict(runs=[run]), pair, cwd=cwd))
+            self.assertTrue(compare_capture(self.root, dict(runs=[run]), pair, cwd=cwd))
             for extra in (failed, pair[0], pair[1]):
                 for i in range(3):
                     with self.subTest(host=host, position=i), self.assertRaises(TaskGraphError):
-                        verify_origin(self.root, dict(runs=[run]), pair[:i] + [extra] + pair[i:], cwd=cwd)
+                        compare_capture(self.root, dict(runs=[run]), pair[:i] + [extra] + pair[i:], cwd=cwd)
 
     def test_manual_direct_receipt_requires_one_exact_execution_in_current_turn(self):
-        from lib.harness.dispatch.native_tools import approved_pairs
-        from lib.harness.qa.session_delivery import verify_origin
 
         cwd = self.binding["workspace"]
 
@@ -389,38 +388,36 @@ class SessionReceiptTest(unittest.TestCase):
             run = dict(command="check", path=path.name, sha256=sn.records.digest(path.read_bytes()))
 
             def verify(events):
-                return verify_origin(self.root, dict(runs=[run]), events, cwd=cwd)
+                return compare_capture(self.root, dict(runs=[run]), events, cwd=cwd)
 
             valid = [pair, [*unrelated, *pair], [*pair, *unrelated], [*duplicate, *pair], [*failed, *pair]]
             invalid = [[*pair, *failed], [*pair, duplicate[0]]]
-            self.assertEqual([("check", *duplicate)], approved_pairs(pair + duplicate, ["check"]))
-            with self.assertRaises(TaskGraphError):
-                verify(pair + duplicate)
+            self.assertEqual(tuple(duplicate), select_receipts(pair + duplicate, ["check"])[0].events)
+            self.assertFalse(verify(pair + duplicate))
             if host == "codex":
                 native_pair = [start, pair[0], began, done, pair[1]]
                 valid.append([*native_pair, end])
-                with self.assertRaises(TaskGraphError):
-                    verify([*native_pair, *duplicate, end])
+                self.assertFalse(verify([*native_pair, *duplicate, end]))
                 cancelled = self.command("check", "")
                 cancelled[1]["payload"]["output"] = "aborted before dispatch"
                 valid.append([*cancelled, *pair])
             for index, events in enumerate(valid):
                 with self.subTest(host=host, valid=index):
-                    self.assertEqual([("check", *pair)], approved_pairs(events, ["check"]))
+                    self.assertEqual(tuple(pair), select_receipts(events, ["check"])[0].events)
                     self.assertTrue(verify(events))
             for index, events in enumerate(invalid):
                 with self.subTest(host=host, duplicate=index):
                     with self.assertRaises(TaskGraphError):
-                        approved_pairs(events, ["check"])
+                        select_receipts(events, ["check"])
                     with self.assertRaises(TaskGraphError):
                         verify(events)
             # 同名命令的正确结果也不能替代回执所指定的原始调用。
-            for events in (duplicate, unrelated, pair[:1]):
+            self.assertFalse(verify(duplicate))
+            for events in (unrelated, pair[:1]):
                 with self.subTest(host=host, events=events), self.assertRaises(TaskGraphError):
                     verify(events)
 
     def test_approved_receipt_selection_requires_success_in_both_hosts(self):
-        from lib.harness.dispatch.native_tools import approved_pairs
 
         cwd = self.binding["workspace"]
         codex = self.command("check", "passed")
@@ -429,20 +426,19 @@ class SessionReceiptTest(unittest.TestCase):
                   dict(type="user", cwd=cwd, message=dict(content=[
                       dict(type="tool_result", tool_use_id="check", is_error=False, content="passed")]))]
         for pair in (codex, claude):
-            self.assertEqual([("check", *pair)], approved_pairs(pair, ["check"]))
+            self.assertEqual(tuple(pair), select_receipts(pair, ["check"])[0].events)
         for value in (dict(exit_code=1, output="failed"), dict(exit_code=0),
                       dict(exit_code=0, output="Warning: truncated output (incomplete)")):
             result = dict(codex[1], payload=dict(codex[1]["payload"], output=json.dumps(value)))
             with self.subTest(result=value), self.assertRaises(TaskGraphError):
-                approved_pairs([codex[0], result], ["check"])
+                select_receipts([codex[0], result], ["check"])
         for status in (dict(is_error=True), dict(is_error=False, exit_code=1)):
             response = dict(claude[1]["message"]["content"][0], **status)
             result = dict(claude[1], message=dict(content=[response]))
             with self.subTest(result=status), self.assertRaises(TaskGraphError):
-                approved_pairs([claude[0], result], ["check"])
+                select_receipts([claude[0], result], ["check"])
 
     def test_manual_receipt_matches_only_the_final_native_turn(self):
-        from lib.harness.qa.session_delivery import verify_origin
         self.codex()
         old, current = self.command("check", "earlier"), self.command("check", "current")
         self.turn("progress", *old)
@@ -453,30 +449,29 @@ class SessionReceiptTest(unittest.TestCase):
             self.append(path, *pair)
             data = dict(runs=[dict(command="check", path=path.name, sha256=sn.records.digest(path.read_bytes()))])
             if label == "old":
-                with self.assertRaises(TaskGraphError):
-                    verify_origin(self.root, data, events, cwd=self.binding["workspace"])
+                self.assertFalse(compare_capture(self.root, data, events, cwd=self.binding["workspace"]))
             else:
-                self.assertTrue(verify_origin(self.root, data, events, cwd=self.binding["workspace"]))
+                self.assertTrue(compare_capture(self.root, data, events, cwd=self.binding["workspace"]))
 
     def test_approved_command_before_dispatch_cancellation_is_not_execution(self):
-        from lib.harness.dispatch.native_tools import approved_pairs, validate_transcript_pair
+        from lib.hosts.native_tools import validate_transcript_pair
         cancelled = self.command("pwd", "")
         cancelled[1]["payload"]["output"] = "aborted before dispatch"
         success = self.command("pwd", "here")
         events = cancelled + success
         assert_native_facts("codex", events)
-        selected = approved_pairs(events, ["pwd"])
-        self.assertEqual([("pwd", *success)], selected)
+        selected = select_receipts(events, ["pwd"])
+        self.assertEqual(tuple(success), selected[0].events)
         validate_transcript_pair(dict(command="pwd"), *success, self.binding["workspace"])
         with self.assertRaises(TaskGraphError):
-            approved_pairs(cancelled, ["pwd"])
+            select_receipts(cancelled, ["pwd"])
         cancelled[1]["payload"]["output"] = json.dumps(dict(exit_code=1, output="failed"))
         with self.assertRaises(TaskGraphError):
-            approved_pairs(success + cancelled, ["pwd"])
+            select_receipts(success + cancelled, ["pwd"])
 
     def test_long_command_receipt_persists_and_rechecks_the_original_process_chain(self):
         from lib.harness.dispatch import session_auto_evidence, session_flow
-        from lib.harness.qa.session_delivery import verify_origin, validate_runs
+        from lib.harness.qa.session_delivery import validate_runs
 
         turn = "work"
         start = dict(type="event_msg", payload=dict(type="task_started", turn_id=turn))
@@ -514,7 +509,7 @@ class SessionReceiptTest(unittest.TestCase):
             runs, bodies, ids = prepare(events)
             self.assertEqual([expected], [[json.loads(line) for line in body.splitlines()] for body in bodies])
             session_auto_evidence.publish(self.root, runs, bodies)
-            self.assertEqual(ids, verify_origin(self.root, dict(runs=runs), events, cwd=self.binding["workspace"]))
+            self.assertEqual(ids, compare_capture(self.root, dict(runs=runs), events, cwd=self.binding["workspace"]))
             validate_runs(self.root, dict(commands=["pwd"], writer=self.binding["agent"],
                                            writer_workspace=self.binding["workspace"]), dict(runs=runs), "writer")
             self.assertEqual((runs, bodies, ids), prepare(events))
@@ -561,8 +556,7 @@ class SessionReceiptTest(unittest.TestCase):
             path = self.root / "shortened.jsonl"
             self.append(path, *shortened)
             modified = dict(runs[0], path=path.name, sha256=sn.records.digest(path.read_bytes()))
-            with self.assertRaises(TaskGraphError):
-                verify_origin(self.root, dict(runs=[modified]), events, cwd=self.binding["workspace"])
+            self.assertFalse(compare_capture(self.root, dict(runs=[modified]), events, cwd=self.binding["workspace"]))
 
             direct = self.command("check", "passed")
             duplicate = self.command("check", "passed again")
@@ -573,11 +567,10 @@ class SessionReceiptTest(unittest.TestCase):
             for submitted, current in (([direct_run, *runs], [*direct, *events[1:-1]]),
                                        ([*runs, direct_run], [*events[1:-1], *direct])):
                 with self.subTest(commands=[run["command"] for run in submitted]):
-                    self.assertTrue(verify_origin(self.root, dict(runs=submitted), [start, *current, end],
+                    self.assertTrue(compare_capture(self.root, dict(runs=submitted), [start, *current, end],
                                                   cwd=self.binding["workspace"]))
-                    with self.assertRaises(TaskGraphError):
-                        verify_origin(self.root, dict(runs=submitted), [start, *current, *duplicate, end],
-                                      cwd=self.binding["workspace"])
+                    self.assertFalse(compare_capture(self.root, dict(runs=submitted), [start, *current, *duplicate, end],
+                                                     cwd=self.binding["workspace"]))
 
     def test_reused_process_number_selects_only_its_own_native_execution(self):
         def lifecycle(name):
@@ -610,7 +603,6 @@ class SessionReceiptTest(unittest.TestCase):
                 native_tools.select_receipts([call, boundary, output], ["pwd"])
 
     def test_origin_matches_each_approved_command_regardless_of_completion_order(self):
-        from lib.harness.qa.session_delivery import verify_origin
         first, last = self.command("pwd", "here"), self.command("cat board", "board")
         runs = []
         for i, pair in enumerate((first, last)):
@@ -619,15 +611,15 @@ class SessionReceiptTest(unittest.TestCase):
             runs.append(dict(command=("pwd", "cat board")[i], path=path.name, sha256=sn.records.digest(path.read_bytes())))
 
         def verify(events):
-            return verify_origin(self.root, dict(runs=runs), events, cwd=self.binding["workspace"])
+            return compare_capture(self.root, dict(runs=runs), events, cwd=self.binding["workspace"])
 
         self.assertTrue(verify(first + last))
         self.assertTrue(verify(last + first))
-        for events in (first + last[:1], first + list(reversed(last)),
-                       first + last + self.command("pwd", "again"),
-                       first + last + self.command("cat board", "again")):
+        for events in (first + last[:1], first + list(reversed(last))):
             with self.assertRaises(TaskGraphError):
                 verify(events)
+        for command in ("pwd", "cat board"):
+            self.assertFalse(verify(first + last + self.command(command, "again")))
         for raw in ('{"exit_code":false,"output":"board"}', 'Process exited with code 0\nboard',
                     'Process exited with code 1\nProcess exited with code 0\nOutput:\nboard'):
             last[1]["payload"]["output"] = raw
@@ -644,7 +636,7 @@ class SessionReceiptTest(unittest.TestCase):
         reply = dict(type="tool_result", tool_use_id="one", is_error=False, content="here")
         result = event("user", reply, True)
         result["parentUuid"] = call["uuid"]
-        self.assertEqual([("pwd", call, result)], native_tools.approved_pairs([call, result], ["pwd"]))
+        self.assertEqual((call, result), select_receipts([call, result], ["pwd"])[0].events)
         for changes in (dict(agentId="other"), dict(sessionId="other"), dict(isSidechain=False),
                         dict(parentUuid="another"), dict(cwd=str(self.root)),
                         dict(toolUseResult={"backgroundTaskId": "live"}), dict(toolUseResult={"interrupted": True}),

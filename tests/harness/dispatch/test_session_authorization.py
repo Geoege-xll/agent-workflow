@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from lib.harness.dispatch import native_evidence, session_flow as flow, session_inception as inception
+from lib.harness.dispatch import session_flow as flow, session_inception as inception
 from lib.harness.dispatch import session_confirmation
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_session_inception as fixture
@@ -70,7 +70,7 @@ class AuthorizationTest(unittest.TestCase):
                     (self.root / "docs/PROJECT.md").write_text("# 项目\n## 主题目录\n- [订单](plans/orders.md)\n")
                 self.turn(text)
                 proposal = self.change("propose", **request)
-                self.assertEqual("direct", proposal["authorization"])
+                self.assertEqual("ordinary", proposal["decision_kind"])
                 self.assertEqual(role, proposal["scope"]["role"])
 
     def decision(self, proposal, **fields):
@@ -86,7 +86,7 @@ class AuthorizationTest(unittest.TestCase):
                 proposal = self.change("propose", task=spec)
                 self.assertNotIn("native_question", proposal)
                 self.assertNotIn("independent_confirmation", proposal)
-                self.change("authorize", id=spec["id"])
+                self.change("authorize", id=spec["id"], decision=self.decision(proposal, quote=text))
             state = self.state()
             decisions = []
             for task in state["tasks"].values():
@@ -100,17 +100,13 @@ class AuthorizationTest(unittest.TestCase):
             self.assertEqual(2, len(set(state["consumed"])))
 
     def test_no_text_needs_evidence_and_never_uses_another_pm_identity(self):
-        from lib.hosts.native_questions import Answer
+        from lib.hosts import pm_inputs
         self.turn("批准看板")
         source = self.pm
         self.session("codex")
         proposal = self.change("propose", task=self.task)
         with self.assertRaisesRegex(TaskGraphError, "explicit decision"):
             self.change("authorize", id="task-a")
-        with patch.object(native_evidence.pm_inputs, "latest_input",
-                          return_value=(Answer("other", "暂不执行", "call"), {"current": "other"})):
-            with self.assertRaises(TaskGraphError):
-                self.change("authorize", id="task-a")
         decision = dict(source=source, reference="user-message-1", kind="ordinary",
                         scope=proposal["digest"], outcome="approve")
         for bad in (dict(source=" "), dict(reference=""), dict(scope="other"), dict(kind="architecture"),
@@ -119,7 +115,7 @@ class AuthorizationTest(unittest.TestCase):
                 self.change("authorize", id="task-a", decision=dict(decision, **bad))
         with self.assertRaises(ValueError):
             flow.change(self.root, source, "propose", dict(task=self.task))
-        with patch.object(native_evidence.pm_inputs, "latest_input", side_effect=AssertionError):
+        with patch.object(pm_inputs, "latest_input", side_effect=AssertionError):
             self.change("authorize", id="task-a", decision=decision)
             approval = self.state()["tasks"]["task-a"]["approval"]
             inception.verify_current_decision(self.root, self.pm, self.state()["tasks"]["task-a"], {})
@@ -128,6 +124,146 @@ class AuthorizationTest(unittest.TestCase):
         approval["event"]["decision_context"]["decision"]["outcome"] = "withdraw"
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, approval["scope"], approval)
+
+    def test_ids_never_turn_discussion_or_partial_consent_into_approval(self):
+        from lib.hosts import pm_inputs
+        for host in ("codex", "claude"):
+            for batch, text in ((False, "先讨论，等我确认后再开发"), (False, "现在进度怎么样？"),
+                                (False, "就这么定了"), (True, "只做看板，订单列表暂缓"), (True, "都不要做了")):
+                with self.subTest(host=host, text=text):
+                    self.session(host)
+                    self.turn("讨论管理台需求")
+                    if batch:
+                        proposal = self.change("propose", tasks=[self.task, self.other])
+                        request = dict(ids=proposal["ids"])
+                    else:
+                        proposal = self.change("propose", task=self.task)
+                        self.change("propose", task=self.other)
+                        request = dict(id="task-a")
+                    self.turn(text)
+                    before = self.state()
+                    with patch.object(pm_inputs, "latest_input", side_effect=AssertionError):
+                        with self.assertRaisesRegex(TaskGraphError, "explicit decision"):
+                            self.change("authorize", **request)
+                    self.assertEqual(before, self.state())
+                    self.assertFalse(self.state()["tasks"] or self.state()["consumed"])
+                    self.assertFalse(flow.view(self.root, self.pm)["guards"])
+
+    def test_one_explicit_scope_does_not_consume_another_or_need_a_new_turn(self):
+        from lib.hosts import pm_inputs
+        for host in ("codex", "claude"):
+            self.session(host)
+            self.turn("只做看板，订单列表暂缓")
+            pending = self.change("propose", task=self.other)
+            self.turn("现在进度怎么样？")
+            with patch.object(pm_inputs, "latest_input", side_effect=AssertionError):
+                current = self.change("propose", task=self.task)
+                record = self.decision(current, source="earlier-turn", quote="只做看板，订单列表暂缓")
+                self.change("authorize", id="task-a", decision=record)
+            state = self.state()
+            self.assertEqual({"task-a"}, set(state["tasks"]))
+            self.assertEqual({"task-b": pending}, state["proposals"])
+            self.assertEqual(record, state["tasks"]["task-a"]["approval"]["event"]["decision_context"]["decision"])
+
+    def test_denied_source_cannot_be_relabelled_or_reformatted(self):
+        for host in ("codex", "claude"):
+            for outcome in ("refuse", "withdraw"):
+                for batch in (False, True):
+                    for quoted in (False, True):
+                        with self.subTest(host=host, outcome=outcome, batch=batch, quoted=quoted):
+                            self.session(host)
+                            specs = dict(tasks=[self.task, self.other]) if batch else dict(task=self.task)
+                            proposal = self.change("propose", **specs)
+                            target = dict(ids=proposal["ids"]) if batch else dict(id=self.task["id"])
+                            first = self.decision(proposal, outcome=outcome, quote="暂缓实施")
+                            second = self.decision(proposal)
+                            by_ref = second if quoted else first
+                            by_ref.pop("quote")
+                            by_ref["reference"] = "transcript#1"
+                            self.change("authorize", decision=first, **target)
+                            self.assertEqual(proposal, self.change("propose", **specs))
+                            with self.assertRaisesRegex(TaskGraphError, "new decision"):
+                                self.change("authorize", decision=second, **target)
+                            self.assertFalse(self.state()["tasks"])
+                            self.change("authorize", decision=dict(second, source="new-turn"), **target)
+                            self.assertEqual(2, len(self.state()["consumed"]))
+
+    def test_architecture_refusal_cannot_be_reused_as_an_explicit_reference(self):
+        from tests.harness.dispatch.test_document_projection import decision
+        arch = "docs/ARCHITECTURE.md"
+        (self.root / "project.yaml").write_text(ADAPTER)
+        (self.root / "docs").mkdir()
+        (self.root / arch).write_text("# 架构\n旧正文。\n")
+        spec = dict(self.task, drafts={arch: "# 架构\n完整目标正文。\n"},
+                    controlled_document_projection=decision(arch))
+        for host in ("codex", "claude"):
+            self.session(host)
+            proposal = self.change("propose", task=spec)
+            self.change("authorize", id="task-a", decision=self.decision(proposal, outcome="refuse", quote="不同意"))
+            self.assertEqual(proposal, self.change("propose", task=spec))
+            record = self.decision(proposal)
+            record.pop("quote")
+            record["reference"] = "transcript#1"
+            with self.assertRaisesRegex(TaskGraphError, "new decision"):
+                self.change("authorize", id="task-a", decision=record,
+                            architecture_decision=proposal["architecture_decision"])
+            self.assertFalse(self.state()["tasks"])
+
+    def test_original_reference_receipt_verifies_but_cannot_renew_a_cancelled_scope(self):
+        from lib.harness.dispatch import task_admission, user_decisions
+        self.turn("按提案实施")
+        p = self.change("propose", task=self.task)
+        record = dict(source="record-7", reference="receipt#7", scope=p["digest"], kind="ordinary", outcome="approve")
+        self.change("authorize", id="task-a", decision=record)
+        with flow._plan(self.root, self.pm, write=True) as (state, save):
+            approval = state["tasks"]["task-a"]["approval"]
+            old = task_admission._digest(["user_decision", p["digest"], record["source"], record["reference"]])
+            self.assertNotEqual(old, approval["key"])
+            approval["event"]["current"] = approval["key"] = old
+            snapshot = inception._snapshot(self.root, self.pm, approval["scope"])
+            approval["decision"] = user_decisions.seal(snapshot, approval["event"])
+            state["consumed"] = [old]
+            save()
+        inception.verify(self.root, self.pm, approval["scope"], self.state()["tasks"]["task-a"]["approval"])
+        self.change("cancel", id="task-a")
+        renewed = self.change("propose", task=dict(self.task, revision=2))
+        with self.assertRaisesRegex(TaskGraphError, "new decision"):
+            self.change("authorize", id="task-a", decision=self.decision(renewed, source="record-7"))
+
+        self.change("authorize", id="task-a", decision=self.decision(renewed, source="record-8"))
+        self.change("cancel", id="task-a")
+        latest = self.change("propose", task=dict(self.task, revision=3))
+        for source in ("record-7", "record-8"):
+            with self.assertRaisesRegex(TaskGraphError, "new decision"):
+                self.change("authorize", id="task-a", decision=self.decision(latest, source=source))
+
+    def test_visual_refusal_survives_new_preview_and_legacy_reference_key(self):
+        from lib.harness.dispatch import task_admission
+        for host in ("codex", "claude"):
+            self.session(host)
+            task = dict(id="prototype", status="awaiting_visual", ui="prototype_only", generation=1,
+                        approval=dict(digest="scope"), prototype_stage={"plan": "approved"},
+                        prototype_evidence={"demo.html": "page-1"}, delivery={"prototype_review": "review-1"})
+            state = dict(consumed=[])
+            def visual(phase, **fields):
+                return session_confirmation.visual(self.root, self.pm, state, task, dict(phase=phase, **fields))
+            with patch.object(session_confirmation, "_live", return_value={"review_id": "review-1"}), \
+                    patch("lib.harness.qa.session_delivery.delivery_current", return_value=True):
+                scope = visual("preview")["decision_scope"]
+                first = dict(source="page-review", scope=scope, reference="review#1", kind="visual", outcome="refuse")
+                visual("confirm", decision=first)
+                # The older reference-based key must neither grant approval nor disappear.
+                old = task_admission._digest(["user_decision", scope, "page-review", "review#1"])
+                state["decision_controls"][old] = state["decision_controls"].pop(state["consumed"][0])
+                state["consumed"] = [old]
+                self.assertEqual(scope, visual("preview")["decision_scope"])
+                second = dict(source="page-review", scope=scope, quote="接受这版", kind="visual", outcome="approve")
+                with self.assertRaises(TaskGraphError):
+                    visual("confirm", decision=second)
+                self.assertEqual("awaiting_visual", task["status"])
+                visual("confirm", decision=dict(second, source="new-review"))
+                session_confirmation.verify_visual(task)
+                self.assertEqual(old, state["consumed"][0])
 
     def test_maintenance_requires_actual_matching_native_selection_on_both_hosts(self):
         from lib.maintenance import authorization
@@ -317,13 +453,13 @@ class AuthorizationTest(unittest.TestCase):
                     self.assertEqual([], view[key])
                 self.change("propose", task=task)
                 proposal = self.change("propose", task=task)
-                self.assertEqual("direct", proposal["authorization"])
+                self.assertEqual("ordinary", proposal["decision_kind"])
                 self.assertEqual("xy-web", proposal["scope"]["role"])
                 self.assertEqual(proposal, self.change("propose", task=task))
-                self.change("authorize", id="ride")
+                self.change("authorize", id="ride", decision=self.decision(proposal))
                 self.assertEqual("queued", flow.view(self.root, self.pm)["tasks"][0]["status"])
                 with self.assertRaises(TaskGraphError):
-                    self.change("authorize", id="ride")
+                    self.change("authorize", id="ride", decision=self.decision(proposal))
                 self.assertEqual(["ride"], flow.view(self.root, self.pm)["ready"])
                 options = dict(isolated_workspace=True, capacity=dict(host_available_subagents=1),
                                native_fields=["agent_type", "fork_turns"] if host == "codex" else ["subagent_type"])
@@ -343,8 +479,8 @@ class AuthorizationTest(unittest.TestCase):
             self.session(host)
             task = dict(self.task, goal=name, paths=[name], role="xy-web", ui="direct")
             self.turn("请保存到项目根目录 " + name)
-            self.assertEqual("direct", self.change("propose", task=task)["authorization"])
-            self.change("authorize", id=task["id"])
+            proposal = self.change("propose", task=task)
+            self.change("authorize", id=task["id"], decision=self.decision(proposal))
             target = self.root / name
             target.write_text("preserve me")
             options = dict(id=task["id"], isolated_workspace=True, capacity=dict(host_available_subagents=1),
@@ -364,8 +500,8 @@ class AuthorizationTest(unittest.TestCase):
         name = "ride.html"
         self.turn("请保存到项目根目录 " + name)
         task = dict(self.task, paths=[name], goal=name, ui="direct", role="xy-web")
-        self.change("propose", task=task)
-        self.change("authorize", id=task["id"])
+        proposal = self.change("propose", task=task)
+        self.change("authorize", id=task["id"], decision=self.decision(proposal))
         reserve = shared_workspace.reserve
 
         def concurrent(*args):
@@ -383,8 +519,8 @@ class AuthorizationTest(unittest.TestCase):
             self.session(host)
             self.turn("对星河看板做一次只读复验")
             proposal = self.change("propose", task=self.review)
-            self.assertEqual("direct", proposal["authorization"])
-            self.change("authorize", id="audit")
+            self.assertEqual("ordinary", proposal["decision_kind"])
+            self.change("authorize", id="audit", decision=self.decision(proposal))
             record = self.state()["tasks"]["audit"]
             self.assertEqual("xy-qa", record["role"])
             self.assertEqual([], record["paths"])
@@ -396,8 +532,8 @@ class AuthorizationTest(unittest.TestCase):
             consult = dict(id="advice", revision=1, role="xy-uiux", goal="设置页视觉层次与分组优化建议",
                            solution="核实现状", acceptance="给出可验证的建议", paths=[], inputs=["board"],
                            solution_consultation=True)
-            self.assertEqual("direct", self.change("propose", task=consult)["authorization"])
-            self.change("authorize", id="advice")
+            proposal = self.change("propose", task=consult)
+            self.change("authorize", id="advice", decision=self.decision(proposal))
             advice = self.state()["tasks"]["advice"]
             self.assertEqual(("xy-uiux", "read_only", [], []),
                              (advice["role"], advice["task_type"], advice["paths"], advice["commands"]))
@@ -413,10 +549,10 @@ class AuthorizationTest(unittest.TestCase):
         for payload in (dict(id="task-a"), dict(ids=["task-a"]), dict(ids=["task-b", "task-a"]),
                         dict(ids=proposal["ids"], id="task-a")):
             with self.subTest(payload=payload), self.assertRaises(TaskGraphError):
-                self.change("authorize", **payload)
+                self.change("authorize", decision=self.decision(proposal), **payload)
         self.assertFalse(self.state()["tasks"])
         self.assertEqual(proposal, self.change("propose", tasks=specs))
-        self.change("authorize", ids=proposal["ids"])
+        self.change("authorize", ids=proposal["ids"], decision=self.decision(proposal))
         saved = self.state()
         self.assertEqual(1, len(saved["consumed"]))
         self.assertEqual(set(proposal["ids"]), set(saved["tasks"]))
@@ -424,7 +560,7 @@ class AuthorizationTest(unittest.TestCase):
             self.assertEqual(saved["consumed"][0], task["approval"]["key"])
             self.assertEqual(proposal["digest"], task["approval"]["batch"]["digest"])
         with self.assertRaises(TaskGraphError):
-            self.change("authorize", ids=proposal["ids"])
+            self.change("authorize", ids=proposal["ids"], decision=self.decision(proposal))
 
     def test_explicit_additions_require_complete_ordered_goals_and_no_special_gates(self):
         self.turn("请追加星河看板、订单列表")
@@ -434,6 +570,6 @@ class AuthorizationTest(unittest.TestCase):
             with self.assertRaises(TaskGraphError):
                 self.change("propose", tasks=[specs[0], dict(specs[1], **extra)])
         proposal = self.change("propose", tasks=specs)
-        self.assertEqual("direct", proposal["authorization"])
-        self.change("authorize", ids=proposal["ids"])
+        self.assertEqual("ordinary", proposal["decision_kind"])
+        self.change("authorize", ids=proposal["ids"], decision=self.decision(proposal))
         self.assertEqual(["task-a", "task-b"], flow.view(self.root, self.pm)["ready"])

@@ -27,7 +27,8 @@ class WorkspaceTest(unittest.TestCase):
     def test_shared_root_is_never_a_copy_landing_or_host_edit_target(self):
         snapshot = ws.shared(self.root, self.task)
         self.assertEqual(snapshot["root"], snapshot["workspace"])
-        self.assertFalse(ws.writable_target(self.root, snapshot, "src/user"))
+        with self.assertRaises(TaskGraphError):
+            ws.verify(self.root, self.task, snapshot)
         with patch.object(ws, "_install", side_effect=AssertionError("must not install")):
             with self.assertRaises(TaskGraphError):
                 ws.land(self.root, self.root, self.task, snapshot)
@@ -70,15 +71,16 @@ class WorkspaceTest(unittest.TestCase):
         journal = json.loads(ws._journal(self.work, self.base).read_text())
         self.assertNotIn("completed", journal)
 
-    def test_native_edit_and_landing_protect_the_same_absent_input_aliases(self):
+    def test_verify_and_landing_protect_absent_input_aliases(self):
         self.task["inputs"] += ["src/Caf\u00e9", "src/locked/child"]
         self.work = self.work.with_name("protected-copy")
         self.base = ws.create(self.root, self.work, self.task)
         for name in ("src/CAFE\u0301", "src/locked"):
             with self.subTest(name=name):
-                self.assertFalse(ws.writable_target(self.work, self.base, name))
                 target = self.work / name
                 target.write_text("created via a tool")
+                with self.assertRaisesRegex(TaskGraphError, "unauthorized isolated change"):
+                    ws.verify(self.work, self.task, self.base)
                 with self.assertRaisesRegex(TaskGraphError, "unauthorized isolated change"):
                     self.land()
                 self.assertFalse((self.root / name).exists())
@@ -212,30 +214,46 @@ class WorkspaceTest(unittest.TestCase):
             with self.assertRaisesRegex(TaskGraphError, "drift"):
                 ws.rebase(self.root, self.work, self.task, self.base)
 
-    def test_writable_target_scope_and_protected_aliases(self):
-        self.base['scope']['inputs'].append('src/Locked.txt')
-        for name in ('src/user', 'src/new.txt', 'new/file'):
+    def test_delivery_checks_scope_aliases_and_unrelated_siblings(self):
+        task = dict(self.task, inputs=["src/Locked.txt", "docs"])
+        for index, name in enumerate(("src/user", "src/new.txt", "new/file", "src/LOCKED.TXT",
+                                      "src/locked.txt/child", "src-extra/file", "new/file-extra")):
             with self.subTest(name=name):
-                self.assertTrue(ws.writable_target(self.work, self.base, name))
-        for name in ('src/Locked.txt', 'src/LOCKED.TXT', 'src/locked.txt/child',
-                     'src-extra/file', 'new/file-extra', '../root/src/user',
-                     str(self.root / 'src/user'), '', None):
-            with self.subTest(name=name):
-                self.assertFalse(ws.writable_target(self.work, self.base, name))
+                work = self.work.with_name("scope-" + str(index))
+                baseline = ws.create(self.root, work, task)
+                target = work / name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_text("update")
+                if name in {"src/user", "src/new.txt", "new/file"}:
+                    self.assertIn(name, ws.verify(work, task, baseline))
+                else:
+                    with self.assertRaises(TaskGraphError):
+                        ws.land(self.root, work, task, baseline)
+                    self.assertFalse((self.root / name).exists())
 
-    def test_writable_target_copy_identity_and_independence(self):
-        other = self.work.with_name('other-copy')
+    def test_copy_identity_and_independence_at_delivery(self):
+        other = self.work.with_name("other-copy")
         other_base = ws.create(self.root, other, self.task)
-        self.assertTrue(ws.writable_target(other, other_base, 'src/user'))
-        self.assertFalse(ws.writable_target(other, self.base, 'src/user'))
-        (other / 'src/user').write_text('independent')
-        self.assertEqual('uncommitted', (self.work / 'src/user').read_text())
-        self.work.rename(self.work.with_name('old-copy'))
+        (other / "src/user").write_text("independent")
+        self.assertEqual(["src/user"], ws.verify(other, self.task, other_base))
+        with self.assertRaises(TaskGraphError):
+            ws.verify(other, self.task, self.base)
+        self.assertEqual("uncommitted", (self.work / "src/user").read_text())
+        self.work.rename(self.work.with_name("old-copy"))
         self.work.mkdir()
-        self.assertFalse(ws.writable_target(self.work, self.base, 'src/user'))
+        with self.assertRaises(TaskGraphError):
+            self.land()
+        self.assertEqual("uncommitted", (self.root / "src/user").read_text())
 
-    def test_writable_target_rejects_links_and_directories(self):
-        (self.work / 'src/link').symlink_to(self.root / 'other')
-        for name in ('src/link', 'src', 'src/../docs'):
-            with self.subTest(name=name):
-                self.assertFalse(ws.writable_target(self.work, self.base, name))
+    def test_links_and_directory_substitution_never_land(self):
+        target = self.work / "src/user"
+        target.unlink()
+        target.symlink_to(self.root / "other")
+        with self.assertRaises(TaskGraphError):
+            self.land()
+        target.unlink()
+        target.mkdir()
+        with self.assertRaises(TaskGraphError):
+            self.land()
+        self.assertEqual("uncommitted", (self.root / "src/user").read_text())
+        self.assertEqual("unrelated", (self.root / "other").read_text())

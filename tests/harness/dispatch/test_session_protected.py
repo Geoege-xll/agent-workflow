@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from tests.harness.dispatch.session_fixtures import pm_decision
 from lib.harness.dispatch import session_protected as protected
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
@@ -278,11 +279,11 @@ class SessionProtectedTests(unittest.TestCase):
                          acceptance="返回标准问候语", paths=["src/greet.py"], commands=["check"],
                          controlled_document_projection=NO_DOCS)
         })
-        self.assertEqual("direct", proposal["authorization"])
+        self.assertEqual("ordinary", proposal["decision_kind"])
         self.assertIn("standards_contract", proposal["scope"])
         self.assertIn("controlled_document_access", proposal["scope"])
         self.assertIn("eng-mini-001", proposal["scope"]["standards_contract"]["required_engineering_rule_ids"])
         # Drift after proposal is still caught strictly on authorize.
         (fixture.root / MINI).write_text("- Domain: engineering\n[eng-mini-001] [hard] 已篡改\n")
         with self.assertRaisesRegex(TaskGraphError, "fingerprint changed"):
-            session_flow.change(fixture.root, fixture.pm, "authorize", {"id": "greet"})
+            session_flow.change(fixture.root, fixture.pm, "authorize", {"id": "greet", "decision": pm_decision(proposal)})

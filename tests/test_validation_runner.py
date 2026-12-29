@@ -1,6 +1,7 @@
 """唯一验证入口的进程级合同；受控运行时只记录边界，测试仍由真实 unittest 执行。"""
 
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -16,38 +17,29 @@ import zipfile
 
 
 PACK = Path(__file__).resolve().parents[1]
-# 这些模块由各产品与交付合同独立确定。plugin 的完整范围由仓库清单扣除其它组的
-# 专属模块得到；这样既能识别关键用例误分组，又不用维护两份随核心模块增长的清单。
-NATIVE_CONFIG_MODULES = {
-    "native_config", "native_preparation", "native_preferences", "native_inventory",
-    "native_config_codecs", "native_config_commands", "native_config_server", "browser_sessions",
-    "native_config_mcp", "native_config_packaging", "plugin_console", "plugin_config_launcher",
-    "config_distribution",
-}
-PROTOTYPE_MODULES = {
-    "document_safety", "prototype_adapters", "prototype_fingerprints", "prototype_workspace",
-    "prototype_workspace_runtime", "prototype_feedback", "prototype_review", "prototype_live",
-    "prototype_server", "prototype_file_entry",
-}
-PACKAGING_MODULES = {
-    "plugin_delivery", "native_config_packaging", "candidate_delivery", "plugin_config_launcher",
-    "config_distribution", "plugin_source_publication", "remote_install_smoke", "source_freeze", "inflight_upgrade",
-}
-PLAN_MODULES = {"plan_and_shallow_docs", "document_relations", "document_links"}
 
 
 def repository_targets(root=PACK):
-    """独立使用磁盘上的模块作对照，即使入口与夹具一起漏掉某个组也能发现。"""
+    """独立枚举任意深度的源码测试，不把夹具工程里的示例测试当作仓库用例。"""
     tests = root / "tests"
-    paths = [*tests.glob("test_*.py"), *tests.glob("*/test_*.py")]
-    for directory in ("dispatch", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime"):
-        paths.extend((tests / "harness" / directory).glob("test_*.py"))
-    return {".".join(path.relative_to(root).with_suffix("").parts) for path in paths}
+    return {
+        ".".join(path.relative_to(root).with_suffix("").parts)
+        for path in tests.rglob("test_*.py")
+        if not {"fixtures", "__pycache__"}.intersection(path.relative_to(tests).parts)
+        and not path.is_symlink() and path.is_file()
+    }
 
 
-def targets_for(modules):
-    targets = {target.rsplit(".", 1)[-1]: target for target in repository_targets()}
-    return {targets["test_" + module] for module in modules}
+def repository_case_ids(modules):
+    # 从定义类枚举，独立于入口的 loadTestsFromModule 和各模块的 load_tests。
+    # 保留跳过项及不同夹具共用的方法，排除从其他模块引入的 TestCase。
+    loader = unittest.TestLoader()
+    for name in modules:
+        module = importlib.import_module(name)
+        for cls in vars(module).values():
+            if isinstance(cls, type) and issubclass(cls, unittest.TestCase) and cls.__module__ == name:
+                for method in loader.getTestCaseNames(cls):
+                    yield f"{name}.{cls.__name__}.{method}"
 
 
 class ValidationRunnerTest(unittest.TestCase):
@@ -102,6 +94,7 @@ import unittest
         path.parent.mkdir(parents=True, exist_ok=True)
         (path.parent / "__init__.py").touch()
         path.write_text(body, encoding="utf-8")
+        return path
 
     def invoke(self, *arguments, entry=None):
         # 所有子进程均有总时限；失败输出由断言保留，父测试不重试或吞掉退出状态。
@@ -109,6 +102,11 @@ import unittest
             ["bash", str(entry or self.source / "scripts/test_workflow.sh"), *arguments],
             cwd=self.caller, env=self.environment, capture_output=True, text=True, timeout=40,
         )
+
+    def listed(self, *arguments, cases=False, entry=None):
+        result = self.invoke("--list-cases" if cases else "--list", *arguments, entry=entry)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        return result.stdout.splitlines()
 
     def recorded_cases(self):
         if not self.case_calls.exists():
@@ -155,10 +153,8 @@ import unittest
 
     def test_groups_deduplicate_shared_targets_in_list_and_execution(self):
         selectors = ("packaging", "native-config", "packaging")
-        expected = targets_for(PACKAGING_MODULES | NATIVE_CONFIG_MODULES)
-        result = self.invoke("--list", *selectors)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertCountEqual(expected, result.stdout.splitlines())
+        expected = set(self.listed("packaging")) | set(self.listed("native-config"))
+        self.assertCountEqual(expected, self.listed(*selectors))
         self.assertEqual([], self.recorded_cases())
         result = self.invoke(*selectors)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -179,35 +175,59 @@ import unittest
         self.assertEqual(2, len(self.recorded_cases()))
 
     def test_real_product_groups_collect_their_maintained_modules(self):
-        # plugin_delivery 同时受 plugin 与 packaging 使用，配置产品同样有安装器/交付
-        # 交集。按各组真实职责核对名单，再由组合测试证明这些交集只执行一次。
-        outside_plugin = ((NATIVE_CONFIG_MODULES | PROTOTYPE_MODULES | PLAN_MODULES | PACKAGING_MODULES)
-                          - {"plugin_delivery"}) | {"validation_runner"}
-        groups = {
-            "plugin": repository_targets() - targets_for(outside_plugin),
-            "native-config": targets_for(NATIVE_CONFIG_MODULES),
-            "prototype": targets_for(PROTOTYPE_MODULES),
-            "plans": targets_for(PLAN_MODULES),
-            "packaging": targets_for(PACKAGING_MODULES),
+        # 只独立指定关键业务入口和允许共享的交集，完整范围由磁盘发现。
+        required = {
+            "plugin": {
+                "tests.harness.dispatch.test_core_boundaries", "tests.harness.dispatch.test_pm_records",
+                "tests.harness.dispatch.test_state451", "tests.harness.test_452_cleanup_boundary",
+                "tests.harness.test_452_faults", "tests.harness.test_452_handoff_projection",
+                "tests.harness.test_452_receipts", "tests.harness.test_session_storage_continuity",
+            },
+            "native-config": {"tests.native_config.test_native_config", "tests.native_config.test_plugin_console"},
+            "prototype": {"tests.documents.test_document_safety", "tests.prototype.test_prototype_compatibility_452"},
+            "plans": {"tests.documents.test_plan_and_shallow_docs", "tests.documents.test_document_relations"},
+            "packaging": {"tests.packaging.test_candidate_delivery", "tests.packaging.test_source_freeze"},
         }
-        for group, expected in groups.items():
+        owners = {}
+        for group, expected in required.items():
             with self.subTest(group=group):
-                result = self.invoke("--list", group, entry=PACK / "scripts/test_workflow.sh")
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertCountEqual(expected, result.stdout.splitlines())
+                modules = self.listed(group, entry=PACK / "scripts/test_workflow.sh")
+                self.assertCountEqual(set(modules), modules)
+                self.assertFalse(expected.difference(modules))
+                for module in modules:
+                    owners.setdefault(module, set()).add(group)
+        self.assertEqual(repository_targets() - {"tests.test_validation_runner"}, set(owners))
+        self.assertEqual({
+            "tests.packaging.test_plugin_delivery": {"plugin", "packaging"},
+            "tests.packaging.test_native_config_packaging": {"native-config", "packaging"},
+            "tests.packaging.test_plugin_config_launcher": {"native-config", "packaging"},
+            "tests.packaging.test_config_distribution": {"native-config", "packaging"},
+        }, {module: groups for module, groups in owners.items() if len(groups) > 1})
 
     def test_ci_shards_cover_the_current_gate_exactly_once(self):
         entry = PACK / "scripts/test_workflow.sh"
         workflow = (PACK / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("shard: [1, 2, 3, 4]", workflow)
         self.assertIn("current --shard ${{ matrix.shard }} 4", workflow)
-        modules = []
+        expected = repository_targets()
+        expected_ids = set(repository_case_ids(expected))
+        self.assertCountEqual(expected, self.listed("full", entry=entry))
+        for selector in ("current", "full"):
+            self.assertCountEqual(expected_ids, self.listed(selector, cases=True, entry=entry))
+        modules, cases = set(), set()
         for index in range(1, 5):
-            result = self.invoke("--list", "current", "--shard", str(index), "4", entry=entry)
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertTrue(result.stdout.strip())
-            modules.extend(result.stdout.splitlines())
-        self.assertCountEqual(repository_targets(), modules)
+            args = ("current", "--shard", str(index), "4")
+            targets = self.listed(*args, entry=entry)
+            ids = self.listed(*args, cases=True, entry=entry)
+            self.assertTrue(targets)
+            self.assertCountEqual(set(targets), targets)
+            self.assertCountEqual(repository_case_ids(targets), ids)
+            self.assertFalse(modules.intersection(targets))
+            self.assertFalse(cases.intersection(ids))
+            modules.update(targets)
+            cases.update(ids)
+        self.assertEqual(expected, modules)
+        self.assertEqual(expected_ids, cases)
         self.assertNotEqual(0, self.invoke("--list", "current", "--shard", "0", "4", entry=entry).returncode)
 
     def test_current_gate_collects_every_repository_module_and_runs_each_case_once(self):
@@ -220,13 +240,74 @@ import unittest
                 self.assertEqual(0, listed.returncode, listed.stderr)
                 self.assertCountEqual(expected, listed.stdout.splitlines())
         # 在执行任何夹具前拒绝被有效父模块覆盖的错误子节点。
-        rejected = self.invoke("current", "tests.test_task_graph_records.ExampleTest.missing")
+        rejected = self.invoke("current", "tests.test_pm_records.ExampleTest.missing")
         self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("未知测试方法", rejected.stderr)
         self.assertEqual([], self.recorded_cases())
         executed = self.invoke(*selectors)
         self.assertEqual(0, executed.returncode, executed.stdout + executed.stderr)
         self.assertCountEqual({target + ".ExampleTest.test_ok" for target in expected},
                               [case["id"] for case in self.recorded_cases()])
+
+    def test_shards_keep_failures_skips_and_distinct_fixtures_in_their_defining_module(self):
+        module = "tests.harness.test_452_receipts"
+        path = self.write_case(module, ("test_ok",))
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("""
+from tests.harness.dispatch.test_pm_records import ExampleTest as Imported
+
+class OtherFixture(ExampleTest):
+    def test_pending(self):
+        self.skipTest("missing historical evidence")
+""")
+        failing = "tests.harness.dispatch.test_state451"
+        self.write_case(failing, ("test_failure",), failing=True)
+        failure = failing + ".ExampleTest.test_failure"
+        pending = module + ".OtherFixture.test_pending"
+        expected = {target + ".ExampleTest.test_ok" for target in repository_targets() - {failing}}
+        expected.update({module + ".OtherFixture.test_ok", failure, pending})
+        self.assertCountEqual(expected, self.listed("current", cases=True))
+        self.assertEqual([], self.recorded_cases())
+        collected = []
+        for index in range(1, 5):
+            args = ("current", "--shard", str(index), "4")
+            ids = self.listed(*args, cases=True)
+            collected.extend(ids)
+            result = self.invoke(*args)
+            self.assertEqual(1 if failure in ids else 0, result.returncode, result.stderr)
+            self.assertEqual(pending in ids, f"SKIP {pending}  missing historical evidence" in result.stderr)
+            self.assertCountEqual([name for name in ids if name != pending],
+                                  [case["id"] for case in self.recorded_cases()])
+            self.case_calls.unlink()
+        self.assertCountEqual(expected, collected)
+
+    def test_required_cases_cannot_disappear_or_skip_in_another_shard(self):
+        module = "tests.harness.dispatch.test_pm_records"
+        case = module + ".ExampleTest.test_ok"
+        owner = self.write_case("tests.harness.test_452_receipts", ("test_ok",))
+        with owner.open("a") as stream:
+            stream.write(f"\nREQUIRED_CASES = ({case!r},)\n")
+        path = self.write_case(module, ("test_ok",))
+        with path.open("a") as stream:
+            stream.write('\nExampleTest.test_ok = unittest.skip("blocked")(ExampleTest.test_ok)\n')
+        index = next(n for n in range(1, 5) if case in self.listed("current", "--shard", str(n), "4", cases=True))
+        result = self.invoke("current", "--shard", str(index), "4")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("必测用例未通过：" + case, result.stderr)
+        self.write_case(module, ("test_other",))
+        result = self.invoke("current", "--shard", "1", "4")
+        self.assertEqual(2, result.returncode)
+        self.assertIn("必测用例未收集：" + case, result.stderr)
+
+    def test_duplicate_id_in_module_rejected_before_sharding(self):
+        module = "tests.harness.dispatch.test_pm_records"
+        path = self.write_case(module, ("test_ok",))
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("\nDuplicate = ExampleTest\n")
+        result = self.invoke("current", "--shard", "1", "4")
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn("重复测试 ID：" + module + ".ExampleTest.test_ok", result.stderr)
+        self.assertEqual([], self.recorded_cases())
 
     def test_retired_groups_are_rejected_before_collecting_cases(self):
         for group in ("codex", "claude", "antigravity", "hosts", "central", "service", "tui",
@@ -498,29 +579,32 @@ import unittest
         self.assertEqual([], self.recorded_cases())
 
     def test_full_is_explicit_and_lists_each_existing_module_once(self):
-        # 新增但尚未登记的模块也必须出现在 full 的发现结果中。
-        self.write_case("tests.documents.test_new_module", ("test_ok",))
-        result = self.invoke("--list", "full", "plugin")
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        expected = sorted(repository_targets(self.source), key=lambda target: target.rsplit(".", 1)[-1])
-        self.assertEqual(expected, result.stdout.splitlines())
+        added = ("tests.documents.test_new_module", "tests.other.test_outside",
+                 "tests.harness.dispatch.extra.test_unlisted")
+        for target in added:
+            self.write_case(target, ("test_ok",))
+        expected = sorted(repository_targets(self.source), key=lambda target: (target.rsplit(".", 1)[-1], target))
+        self.assertEqual(expected, self.listed("full", "plugin"))
+        self.assertEqual(list(added), self.listed(*added))
+        result = self.invoke("current", "--shard", "1", "4")
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn("未归组", result.stderr)
+        for target in added:
+            self.assertIn(target, result.stderr)
         self.assertEqual([], self.recorded_cases())
 
-    def test_discovery_excludes_unlisted_subtrees_and_linked_test_files(self):
-        hidden = ("tests.other.test_outside", "tests.prototype.fixtures.test_data",
-                  "tests.workflow.dispatch.test_retired_tree",
-                  "tests.harness.fixtures.test_fixture", "tests.harness.dispatch.extra.test_unlisted")
+    def test_discovery_excludes_fixture_trees_and_linked_test_files(self):
+        hidden = ("tests.prototype.fixtures.test_data", "tests.harness.fixtures.test_fixture",
+                  "tests.harness.fixtures.project.tests.test_example")
         for target in hidden:
             self.write_case(target, ("test_ok",))
-        source = self.source / "tests/other/test_outside.py"
+        source = self.source / "tests/harness/fixtures/test_fixture.py"
         (self.source / "tests/prototype/test_link.py").symlink_to(source)
         excluded = (*hidden, "tests.prototype.test_link")
 
-        listed = self.invoke("--list", "full")
-        self.assertEqual(0, listed.returncode, listed.stderr)
-        self.assertTrue(set(excluded).isdisjoint(listed.stdout.splitlines()))
-        for target in (*excluded, "tests.test_outside", "tests.test_link", "tests.workflow.test_fixture",
-                       "tests.test_unlisted"):
+        for group in ("full", "current"):
+            self.assertCountEqual(repository_targets(), self.listed(group))
+        for target in (*excluded, "tests.test_example", "tests.test_link", "tests.harness.test_fixture"):
             with self.subTest(target=target):
                 result = self.invoke("prototype", target)
                 self.assertEqual(2, result.returncode, result.stdout + result.stderr)
@@ -555,6 +639,11 @@ import unittest
 
         modules += ("tests.harness.qa.test_same",)
         self.write_case(modules[-1], ("test_ok",))
+        self.assertCountEqual(repository_targets(self.source), self.listed("full"))
+        rejected = self.invoke("--list", "current")
+        self.assertEqual(2, rejected.returncode, rejected.stderr)
+        for module in modules:
+            self.assertIn(module, rejected.stderr)
         for ambiguous in ("tests.test_same", harness_alias):
             rejected = self.invoke(*modules, ambiguous)
             self.assertEqual(2, rejected.returncode, rejected.stdout + rejected.stderr)
@@ -570,11 +659,28 @@ import unittest
         self.assertEqual([module + ".ExampleTest.test_ok" for module in modules],
                          [row["id"] for row in self.recorded_cases()])
 
+    def test_same_basename_cannot_replace_a_missing_registered_module(self):
+        original = self.source / "tests/harness/test_452_receipts.py"
+        original.rename(original.parent / "dispatch" / original.name)
+        self.assertEqual(["tests.harness.dispatch.test_452_receipts"], self.listed("tests.test_452_receipts"))
+        rejected = self.invoke("plugin")
+        self.assertEqual(2, rejected.returncode, rejected.stderr)
+        self.assertIn("已登记测试模块缺失：tests.harness.test_452_receipts", rejected.stderr)
+        self.assertEqual([], self.recorded_cases())
+
     def test_prototype_entry_runs_the_prototype_group(self):
+        entry = PACK / "scripts/test_workflow.sh"
+        ids = self.listed("prototype", cases=True, entry=entry)
+        for case in (
+            "test_prototype_compatibility_452.PrototypeCompatibility.test_rc8_legacy_and_current_reopen_preserve_anonymous_node_draft",
+            "test_prototype_compatibility_452.PrototypeCompatibility.test_reopen_real_service_after_tool_migration_and_revision",
+            "test_prototype_file_entry.PrototypeFileEntryTest.test_historical_mount_is_diagnosed_without_reading_or_rewriting_its_root",
+        ):
+            self.assertEqual(1, ids.count("tests.prototype." + case), case)
         result = self.invoke(entry=self.source / "scripts/test_prototype.sh")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         targets = [row["id"].rsplit(".", 2)[0] for row in self.recorded_cases()]
-        self.assertCountEqual(targets_for(PROTOTYPE_MODULES), targets)
+        self.assertCountEqual(self.listed("prototype", entry=entry), targets)
 
     def test_real_existing_node_runs_through_repository_entry(self):
         # 受控夹具只能证明调度边界；另经真实入口执行既有生产消费者，证明当前

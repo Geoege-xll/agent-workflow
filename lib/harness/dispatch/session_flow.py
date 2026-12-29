@@ -111,11 +111,6 @@ def _plan(root, pm, *, write, require_existing=False):
         yield state, save
 
 
-def _consume(state, event):
-    require(event not in state["consumed"], "user instruction already applied")
-    state["consumed"].append(event)
-
-
 def _skill_scope(spec):
     spec = session_acceptance.admit(spec)
     engineering = spec.get("reverify") and "engineering" in session_protected.review_domains(spec)
@@ -180,7 +175,7 @@ def _writer_defaults(root, pm, spec, old):
         raise TaskGraphError(". ".join(errors))
 
 
-def _intake(root, pm, state, action, data, save):
+def _intake(root, pm, state, action, data):
     tasks = state["tasks"]
 
     def validate_spec(spec):
@@ -274,7 +269,7 @@ def _intake(root, pm, state, action, data, save):
         return spec
 
     from lib.harness.dispatch import session_authorization
-    return session_authorization.intake(root, pm, state, action, data, save, validate_spec, _consume)
+    return session_authorization.intake(root, pm, state, action, data, validate_spec)
 
 
 def _reverification(root, task, runs):
@@ -1198,7 +1193,7 @@ def _transition(root, pm, state, action, data, save):
     from lib.harness.dispatch import session_confirmation
     from lib.harness.qa import session_delivery
     if action in {"propose", "authorize"}:
-        return _intake(root, pm, state, action, data, save)
+        return _intake(root, pm, state, action, data)
     tasks = state["tasks"]
     require(isinstance(data.get("id"), str) and data["id"] in tasks,
             "session-" + action + " requires an existing task id in field 'id' from session-view"

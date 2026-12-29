@@ -45,20 +45,72 @@ def isolated_environment(root: Path) -> dict[str, str]:
     return environment
 
 
+def probe_package(root: Path, host: str, source: str, *arguments: str) -> None:
+    """只将解包根加入隔离解释器，避免工作树或本机插件补齐缺失的模块。"""
+    bootstrap = """
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from lib.hosts.factory import packaged_host
+host = packaged_host(root, expected=sys.argv[2])
+"""
+    result = subprocess.run([sys.executable, "-ISB", "-c", bootstrap + source, root, host, *arguments],
+                            cwd=root.parent, env=isolated_environment(root.parent / "home"),
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise AssertionError(f"{host} package probe exited {result.returncode}\n{result.stdout}{result.stderr}")
+
+
 class ArchiveModesTest(unittest.TestCase):
     def test_native_processes_in_runtime_whitelist(self):
-        from lib.harness.dispatch import native_tools, session_native
-        from lib.hosts import dispatch_contract, native_processes
+        # 只替换宿主日志读取。未结束的写入保留保护，结束后仍不能把写过文件的角色当独立审核人。
+        probe = """
+from unittest import TestCase, mock
+from lib.harness.dispatch import session_native
+from lib.hosts import dispatch_contract, native_generation, native_processes
+from lib.runtime.contracts import Fault, TaskGraphError
 
-        relative = "hosts/native_processes.py"
-        old = "harness/dispatch/native_processes.py"
-        self.assertEqual(1, builder.HOST_LIB_FILES.count("native_processes.py"))
-        self.assertNotIn(relative, builder.LIB_FILES)
-        self.assertNotIn(old, builder.LIB_FILES)
-        self.assertFalse((PACK / "lib" / old).exists())
-        self.assertEqual((PACK / "lib" / relative).read_bytes(), builder.read_source(PACK, "lib/" + relative))
-        self.assertIs(native_tools.native_event_settlement, dispatch_contract.native_event_settlement)
-        self.assertIs(session_native.native_event_settlement, dispatch_contract.native_event_settlement)
+case = TestCase()
+case.assertIs(session_native.native_event_settlement, dispatch_contract.native_event_settlement)
+case.assertEqual(root / "lib/hosts/native_processes.py", Path(native_processes.__file__))
+pm = host + ":fixture"
+binding = dict(workspace=str(root.parent), kind="reviewer", agent="reviewer", profile={})
+if host == "codex":
+    change = dict(type="FileChange", id="edit")
+    start = dict(type="event_msg", payload=dict(type="item_started", item=change))
+    end = dict(type="event_msg", payload=dict(type="item_completed", item=dict(change, status="completed")))
+else:
+    start = dict(type="assistant", message=dict(role="assistant", content=[
+        dict(type="tool_use", id="edit", name="Edit", input={})]))
+    end = dict(type="user", message=dict(role="user", content=[
+        dict(type="tool_result", tool_use_id="edit", is_error=False)]))
+
+turns = ['{"verdict":"PASS"}']
+with mock.patch.object(native_generation, "read") as read:
+    read.return_value = (turns, [start], [start])
+    with case.assertRaises(TaskGraphError) as pending:
+        session_native.verify_protection(root, pm, binding)
+    case.assertEqual(Fault.PENDING, pending.exception.code)
+    events = [start, end]
+    read.return_value = (turns, events, events)
+    session_native.verify_protection(root, pm, binding)
+    with case.assertRaisesRegex(TaskGraphError, "independent role changed files"):
+        session_native.observe(root, pm, binding, result="PASS")
+"""
+        relative = "lib/hosts/native_processes.py"
+        old = "lib/harness/dispatch/native_processes.py"
+        self.assertFalse((PACK / old).exists())
+        for host in ("codex", "claude"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory).resolve()
+                archive = builder.build(PACK, base, host)
+                with zipfile.ZipFile(archive) as package:
+                    self.assertEqual([relative], [name for name in package.namelist()
+                                                  if Path(name).name == "native_processes.py"])
+                    self.assertEqual((PACK / relative).read_bytes(), package.read(relative))
+                builder.unpack_archive(archive, base / host)
+                probe_package(base / host, host, probe)
 
     def test_malformed_doc_declaration_does_not_partially_sync_other_docs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -150,14 +150,6 @@ def _prior_decisions(root, pm, task, snapshot, tasks):
     return sources if sources.keys() == required.keys() else {}
 
 
-def restricted(proposal):
-    # Legacy pending records may predate decision_kind. Their native prompts never
-    # supply authority, but an explicit restriction must survive a technical retry.
-    return (proposal.get("decision_kind") and proposal.get("authorization") == "needs_inception"
-            or any(proposal.get(k) for k in (
-                "cancelled_revision", "exception_gates", "scope_changes", "requires_linked_decision")))
-
-
 def _freeze(root, pm, task, tasks):
     native_evidence._check_actor(root, pm, factory.packaged_host())
     validate_document_contract(root, task)
@@ -166,17 +158,13 @@ def _freeze(root, pm, task, tasks):
     plan = _plan(task, snapshot)
     output = plan["output_file"]
     kind = user_decisions.kind([task])
-    direct = (kind == "ordinary" and not snapshot.get("exception_gates")
-              and tasks.get(task["id"], {}).get("status") != "cancelled")
     proposal = dict(snapshot, prior_decisions=prior, decision_kind=kind)
     if output:
         proposal["new_file"] = output if not os.path.lexists(root / output) else None
-        direct = direct and bool(proposal["new_file"])
     if document := user_decisions.architecture_decision(snapshot):
         proposal["architecture_decision"] = document
     if summary := _reply(plan):
         proposal["decision_details"] = summary
-    proposal["authorization"] = "direct" if direct else "needs_inception"
     return snapshot, proposal
 
 
@@ -192,10 +180,6 @@ def authorize(root, pm, task, proposal, tasks=None, *, decision=None, document_d
             "project, proposal scope or decision sources changed")
     require(proposal.get("new_file") == current.get("new_file") or "new_file" not in proposal,
             "output changed since proposal")
-    if decision is None:
-        require(current["authorization"] == "direct" and not restricted(proposal),
-                "explicit decision required for this scope", code=Fault.AUTHORIZATION)
-        decision = native_evidence.ordinary_decision(root, pm, current["digest"])
     event = user_decisions.register(pm, current, decision, document_decision)
     if current.get("new_file"):
         event["new_file"] = current["new_file"]

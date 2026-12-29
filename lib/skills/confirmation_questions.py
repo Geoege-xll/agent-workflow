@@ -45,12 +45,3 @@ def independent_confirmation(proposal, *, reasons):
     if architecture:
         result["version"] = version
     return result
-
-
-# Kept for the historical session_authorization_question import surface.
-def question_for(plan, proposal):
-    return proposal.get("native_question")
-
-
-def batch_question_for(pm, anchor, digest, goals, append, *, version=1):
-    return None

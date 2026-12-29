@@ -12,7 +12,7 @@ from lib.harness.dispatch import host_events, session_flow as flow, write_guard
 from lib.harness.qa import session_delivery
 from lib.harness.task_graph.model import TaskGraphError
 from lib.runtime.contracts import Fault
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 
 
 NO_DOCS = dict(project_docs_update="not_required", project_index_update="not_required",
@@ -49,9 +49,9 @@ class SessionFlowTest(unittest.TestCase):
             flow._transition(self.root, self.pm, state, "start", {"task_id": "probe"}, self.fail)
         for payload in ({"id": "probe", "reverify": True}, {"task": None}, {"task": []}):
             with self.subTest(payload=payload), self.assertRaisesRegex(TaskGraphError, "session-propose expects"):
-                flow._intake(self.root, self.pm, state, "propose", payload, self.fail)
+                flow._intake(self.root, self.pm, state, "propose", payload)
         with self.assertRaisesRegex(TaskGraphError, "session-propose requires task.id"):
-            flow._intake(self.root, self.pm, state, "propose", {"task": {}}, self.fail)
+            flow._intake(self.root, self.pm, state, "propose", {"task": {}})
         self.assertEqual(state, {"tasks": {}, "proposals": {}})
 
     def test_reverify_reports_forbidden_implementation_fields(self):
@@ -64,16 +64,16 @@ class SessionFlowTest(unittest.TestCase):
             with self.subTest(fields=list(extra)), self.assertRaisesRegex(
                     TaskGraphError, "omit non-read-only reverification fields: " + next(iter(extra))):
                 flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
-                             {"task": {**spec, **extra}}, lambda: None)
+                             {"task": {**spec, **extra}})
         with self.assertRaisesRegex(TaskGraphError,
                 "omit non-read-only reverification fields: " + ", ".join(sorted(fields))):
             flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
-                         {"task": {**spec, **fields}}, lambda: None)
+                         {"task": {**spec, **fields}})
         for extra in (dict(paths=["src"]), dict(inputs=[]), dict(commands=[]),
                       dict(role="xy-backend"), dict(reverify=False)):
             with self.subTest(extra=extra), self.assertRaises(TaskGraphError):
                 flow._intake(self.root, self.pm, {"tasks": {}}, "propose",
-                             {"task": {**spec, **extra}}, lambda: None)
+                             {"task": {**spec, **extra}})
 
     def test_stop_turn_targets_bound_instance_and_checks_workspace_identity(self):
         from contextlib import nullcontext
@@ -235,8 +235,8 @@ class SessionFlowTest(unittest.TestCase):
 
     def ready(self, name, **options):
         self.turn("开发模块" + name)
-        self.propose(name, **options)
-        self.change("authorize", name)
+        proposal = self.propose(name, **options)
+        self.change("authorize", name, decision=pm_decision(proposal))
 
     def start(self, name, total=3):
         return self.change("start", name, isolated_workspace=True, native_fields=["agent_type", "fork_turns"], capacity=dict(configured_subagents=total, host_available_subagents=2))
@@ -404,7 +404,7 @@ class SessionFlowTest(unittest.TestCase):
         proposal = self.propose("A", required_skills=["xy-mobile-ui"], audit_surfaces=["ui"])
         self.assertEqual(["xy-code-standards"], proposal["scope"]["qa_required_skills"])
         self.assertEqual(["standards-conformance", "ui"], proposal["scope"]["audit_surfaces"])
-        self.change("authorize", "A")
+        self.change("authorize", "A", decision=pm_decision(proposal))
         with flow._plan(self.root, self.pm, write=True) as (state, save):
             state["tasks"]["A"]["required_skills"] = []
             save()
@@ -418,8 +418,8 @@ class SessionFlowTest(unittest.TestCase):
         for path in ("docs/standards", "docs/standards/prototype/a.html", "src/A"):
             with self.assertRaises(TaskGraphError):
                 self.propose("A", role="xy-uiux", paths=[path], design_mode="standards_only")
-        self.propose("A", role="xy-uiux", paths=["docs/standards/DESIGN_APP.md"], design_mode="standards_only")
-        self.change("authorize", "A")
+        proposal = self.propose("A", role="xy-uiux", paths=["docs/standards/DESIGN_APP.md"], design_mode="standards_only")
+        self.change("authorize", "A", decision=pm_decision(proposal))
         self.assertEqual(["xy-ui-design"], self.start("A")["profile"]["skills"])
 
     def test_adding_unapproved_skill_after_inception_is_rejected(self):
@@ -453,7 +453,7 @@ class SessionFlowTest(unittest.TestCase):
         proposal = flow.change(self.root, self.pm, "propose", {"task": task})
         self.assertEqual("xy-web", proposal["scope"]["role"])
         with patch.object(role_selection, "_engineering", side_effect=AssertionError("must not infer again")):
-            self.change("authorize", "A")
+            self.change("authorize", "A", decision=pm_decision(proposal))
             start = self.start("A")
         self.assertEqual("xy-web", start["profile"]["role"])
         with patch.object(flow.session_roles, "resolve", return_value=dict(start["profile"], role="xy-backend")):
@@ -465,11 +465,11 @@ class SessionFlowTest(unittest.TestCase):
         self.ready("A")
         self.launch("A", "a")
         self.turn("讨论模块B")
-        self.propose("B", append=True)
+        proposal = self.propose("B", append=True)
         self.assertEqual({"A": "writing"}, self.status())
         self.assertEqual(1, len(write_guard.view(self.root)))
         self.turn("按这个方案追加")
-        self.change("authorize", "B")
+        self.change("authorize", "B", decision=pm_decision(proposal))
         self.launch("B", "b")
         self.ready("C")
         with self.assertRaisesRegex(TaskGraphError, "slot"):
@@ -591,7 +591,7 @@ class SessionFlowTest(unittest.TestCase):
         self.turn("讨论模块A")
         a = self.propose("A", solution_decisions=choice)
         self.turn("批准模块A采用本地缓存")
-        self.change("authorize", "A")
+        self.change("authorize", "A", decision=pm_decision(a))
         self.turn("讨论模块B")
         with self.assertRaisesRegex(TaskGraphError, "conflicting solution"):
             self.propose("B", request_id="A", solution_decisions=[dict(id="cache", content="云缓存")])
@@ -600,7 +600,7 @@ class SessionFlowTest(unittest.TestCase):
         self.assertIn("cache", b["prior_decisions"])
         self.assertEqual(a["digest"], b["prior_decisions"]["cache"]["digest"])
         self.turn("模块B沿用本地缓存")
-        self.change("authorize", "B")
+        self.change("authorize", "B", decision=pm_decision(b))
 
     def test_qa_dependency_waits_only_after_independent_writer(self):
         self.ready("A")
@@ -772,7 +772,7 @@ class SessionFlowTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             self.propose("A")
         proposal = self.propose("A", revision=2, paths=["src/a2"])
-        self.assertEqual("needs_inception", proposal["authorization"])
+        self.assertEqual("ordinary", proposal["decision_kind"])
         with flow._plan(self.root, self.pm, write=False) as (state, _):
             previous = state["tasks"]["A"]["approval"]
             consumed = list(state["consumed"])
@@ -818,10 +818,10 @@ class SessionFlowTest(unittest.TestCase):
         self.assertFalse(write_guard.view(self.root))
         with self.assertRaisesRegex(TaskGraphError, "pending proposal"):
             self.change("authorize", "C")
-        self.change("authorize", "B")
+        self.change("authorize", "B", decision=pm_decision(b, "开发模块A和模块B"))
         self.assertEqual({"B": "queued"}, self.status())
         self.assertEqual(["A"], flow.view(self.root, self.pm)["proposals"])
-        self.change("authorize", "A")
+        self.change("authorize", "A", decision=pm_decision(a, "开发模块A和模块B"))
         with flow._plan(self.root, self.pm, write=False) as (state, _):
             self.assertFalse(state["proposals"])
             for name, proposal in (("A", a), ("B", b)):
@@ -899,7 +899,7 @@ class SessionFlowTest(unittest.TestCase):
                 self.propose("A", inputs=inputs)
         # A read-only input strictly inside a writable parent directory remains permitted.
         proposal = self.propose("A", paths=["src"], inputs=["src/existing.py"])
-        self.assertEqual("direct", proposal["authorization"])
+        self.assertEqual("ordinary", proposal["decision_kind"])
 
 
 class LargeSessionPlanTest(unittest.TestCase):
@@ -931,8 +931,8 @@ class LargeSessionPlanTest(unittest.TestCase):
         harness.cli("close", controlled_document_projection=NO_DOCS)
         harness.board.write_text("second revision")
         user_turn(harness.fixture.home, root, pm, "按原范围继续第二版看板")
-        harness.cli("propose", task=dict(harness.fixture.spec, revision=2))
-        harness.cli("authorize")
+        proposal = harness.cli("propose", task=dict(harness.fixture.spec, revision=2))
+        harness.cli("authorize", decision=pm_decision(proposal))
         launch = harness.reserve(contract=True)
         harness.spawn(launch, launch["task_name"])
         harness.bind()
@@ -1031,8 +1031,8 @@ class LargeSessionPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "closed document decision differs"):
             harness.cli("close", controlled_document_projection=dict(NO_DOCS, reason="new reason"))
         user_turn(harness.fixture.home, root, pm, "按原范围继续第三版看板")
-        harness.cli("propose", task=dict(harness.fixture.spec, revision=3))
-        harness.cli("authorize")
+        proposal = harness.cli("propose", task=dict(harness.fixture.spec, revision=3))
+        harness.cli("authorize", decision=pm_decision(proposal))
         with flow._plan(root, pm, write=False, require_existing=True) as (state, _):
             self.assertEqual("queued", state["tasks"]["A"]["status"])
             self.assertEqual(history, state["history"][:-1])

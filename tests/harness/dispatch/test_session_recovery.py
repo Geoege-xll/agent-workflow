@@ -8,7 +8,7 @@ from uuid import uuid4
 from lib.harness.dispatch import session_flow, write_guard
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_session_native as fixtures
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 
 
 class FailureRecoveryTest(unittest.TestCase):
@@ -21,8 +21,8 @@ class FailureRecoveryTest(unittest.TestCase):
     finish = fixtures.NativeSessionTest.finish
 
     def failed_delivery(self, finding=None):
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("writer")
         (self.workspace / "board").write_text("board")
         self.finish("DELIVERED")
@@ -123,8 +123,8 @@ class FailureRecoveryTest(unittest.TestCase):
         self.assertEqual("queued", self.cli("retry")["status"])
 
     def test_review_only_reuses_delivery_after_verified_reviewer_stop(self):
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("writer")
         (self.workspace / "board").write_text("board")
         self.finish("DELIVERED")
@@ -170,9 +170,7 @@ class FailureRecoveryTest(unittest.TestCase):
         spec = dict(self.spec, id="B", goal="第二模块", request_id="A", paths=["second"], inputs=["board"])
         user_turn(self.home, self.root, self.pm, "请实现第二模块")
         proposal = self.cli("propose", task=spec)
-        if proposal.get("authorization") == "needs_inception":
-            user_turn(self.home, self.root, self.pm, "请复核星河看板")
-        self.cli("authorize", id="B")
+        self.cli("authorize", id="B", decision=pm_decision(proposal))
         self.launch("sibling-writer", task_id="B")
         (self.workspace / "second").write_text("second")
         self.finish("DELIVERED")
@@ -201,8 +199,8 @@ class FailureRecoveryTest(unittest.TestCase):
             self.cli("close", controlled_document_projection=fixtures.NO_DOCS)
 
     def test_automatic_evidence_requires_omitted_runs_and_does_not_mutate_payload(self):
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("writer")
         (self.workspace / "board").write_text("board")
         self.finish("DELIVERED")
@@ -228,7 +226,7 @@ class FailureRecoveryTest(unittest.TestCase):
                          paths=[], inputs=["board"], commands=["cat board"], reverify=True)
         proposal = self.cli("propose", task=self.spec)
         user_turn(self.home, self.root, self.pm, "请复核星河看板")
-        self.cli("authorize")
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("first")
         original = dict(self.bound)
         self.finish("FAIL")
@@ -252,9 +250,7 @@ class FailureRecoveryTest(unittest.TestCase):
             spec = dict(self.spec, id=name, goal=goal, paths=[path], request_id="A")
             user_turn(self.home, self.root, self.pm, "请实现" + goal)
             proposal = self.cli("propose", task=spec)
-            if proposal.get("authorization") == "needs_inception":
-                user_turn(self.home, self.root, self.pm, "请复核星河看板")
-            self.cli("authorize", id=name)
+            self.cli("authorize", id=name, decision=pm_decision(proposal))
             self.launch("writer-" + name, task_id=name)
             (self.workspace / path).write_text("board")
             self.cli("deliver", id=name, runs=self.finish("DELIVERED"))

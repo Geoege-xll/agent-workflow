@@ -8,7 +8,11 @@ from lib.harness.dispatch import (
 from lib.documents import document_projection
 from lib.hosts import document_receipts
 from lib.harness.task_graph import records
-from lib.harness.task_graph.model import require
+from lib.harness.task_graph.fields import SHA256_RE
+from lib.harness.task_graph.model import TaskGraphError, require
+
+
+_FINAL = {"closed", "consulted", "reverified"}
 
 
 def _document_commands(root, pm, task, name, entry):
@@ -75,6 +79,38 @@ def _document(root, pm, tasks, task, name, *, entry=None):
     return dict(path=name, before=current, document_generation=generation)
 
 
+def _recheck(root, pm, tasks, task):
+    """Separate current member evidence from the joint receipt in this plan read."""
+    checked = {}
+    group = session_integration._members(tasks, task) if task["status"] == "closed" else []
+    stale = [member for member in group or [task]
+             if not session_flow._valid(root, pm, tasks, member, checked)]
+    joint = f"joint review [{', '.join(member['id'] for member in group)}]"
+    if stale:
+        details = []
+        if all(member is not task for member in stale):
+            details.append(f"{task['id']} individual evidence is current")
+        for member in stale:
+            if member["status"] not in _FINAL:
+                details.append(f"{member['id']} is {member['status']}. "
+                               f"Use session-pm-check recheck {task['id']} after member acceptance")
+                continue
+            review = member.get("review")
+            digest = review.get("sha256") if isinstance(review, dict) else None
+            reference = f" against review {digest}" if isinstance(digest, str) and SHA256_RE.fullmatch(digest) else ""
+            details.append(f"{member['id']} revision {member['revision']} final evidence is no longer current. "
+                           f"Check the originals and dependencies{reference}, then use session-pm-check recheck {member['id']}")
+        if len(group) > 1:
+            details.append(f"{joint} requires recheck")
+        raise TaskGraphError(". ".join(details))
+    if task["status"] == "closed":
+        try:
+            session_integration.require_current(root, pm, tasks, task, checked)
+        except TaskGraphError as exc:
+            raise TaskGraphError(f"Individual evidence is current. {joint} evidence failed verification. {exc}. "
+                                 f"Use session-pm-check recheck {task['id']}", code=exc.code) from exc
+
+
 def check(root, pm, args, *, recheck=False):
     """One read of the original PM plan. Unknown operations fail closed."""
     require(len(args) >= 2 and (args[0], len(args)) in {("document", 3), ("report", 2), ("recheck", 2)},
@@ -90,17 +126,15 @@ def check(root, pm, args, *, recheck=False):
                 session_inception.verify_current_decision(root, pm, task, tasks, controls=state.get("decision_controls"))
             result.update(_document(root, pm, tasks, task, args[2]))
         else:
-            require(task["status"] in {"closed", "consulted", "reverified"},
+            require(task["status"] in _FINAL,
                     f"task is {task['status']}. Use --compact session-view for progress. "
                     "Check report only after closed, consulted or reverified")
             if task.get("acceptance_record"):
                 result["acceptance_record"] = task["acceptance_record"]
             if action == "report" and not recheck:
                 return result
-            require(session_flow._valid(root, pm, tasks, task),
-                    "final evidence is no longer current. Use session-view to inspect required rechecks")
+            _recheck(root, pm, tasks, task)
             if task["status"] == "closed":
-                session_integration.require_current(root, pm, tasks, task)
                 from lib.harness.qa.acceptance_retention import observed_historical_copy
                 if observed_historical_copy(name):
                     # 一次等价报告即给出原审核摘要，不必为此再查整份会话视图。

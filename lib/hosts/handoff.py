@@ -93,6 +93,3 @@ class HandoffPolicy:
 
     def cleanup_base(self, root: Path, slot: str | None) -> Path:
         return self.current_base(root)
-
-
-SYSTEM_HANDOFF = HandoffPolicy()

@@ -31,8 +31,7 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
         self.parent = "10000000-0000-4000-8000-000000000001"
         self.child = "20000000-0000-4000-8000-000000000002"
         self.workspace.mkdir()
-        self.pm_id = "antigravity:" + self.parent
-        self.policy = antigravity_dispatch.AntigravityDispatch(self.pm_id)
+
         self.record = self.workspace / "graph.json"
         self.graph = graph()
         self.task = self.graph["tasks"][0]
@@ -84,8 +83,7 @@ class AntigravityDispatchReceiptTests(unittest.TestCase):
         self.verify()
 
     def test_unsupported_managed_operations(self):
-        for method in (self.policy.claim_fields, self.policy.check_binding,
-                       self.policy.delivery_input, self.policy.check_release, antigravity_dispatch.publish_reference):
+        for method in (antigravity_dispatch.delivery_input, antigravity_dispatch.publish_reference):
             with self.subTest(method=method), self.assertRaisesRegex(TaskGraphError, "unsupported"):
                 method()
 

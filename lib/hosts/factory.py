@@ -1,4 +1,4 @@
-"""从当前物理插件根装配派发和交接策略。"""
+"""从当前物理插件根核对宿主身份、元数据和载荷。"""
 
 from __future__ import annotations
 
@@ -6,8 +6,6 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from lib.hosts.dispatch_contract import DEFAULT_DISPATCH, NATIVE_CREATION_HOSTS, DispatchPolicy, ManagedCreationDispatch
-from lib.hosts.handoff import HandoffPolicy, SYSTEM_HANDOFF
 from lib.runtime.safe_text import read_material as read_file, read_material_json
 from lib.runtime.contracts import TaskGraphError
 
@@ -81,28 +79,3 @@ def packaged_payload(root: Path, host: str) -> dict:
     meta = packaged_metadata(root)
     packaged_host(root, provenance=meta, expected=host)
     return meta["payload_sha256"]
-
-
-def dispatch_policy(pm_id: str | None = None, *, reference_host: str | None = None) -> DispatchPolicy:
-    host = packaged_host()
-    # 源码的旧测试和本地入口一直用 PM/候选身份演练 AGY。实体包只接受自己的装配，
-    # 即使传入另一宿主的 --host 或 --pm-id，也不能加载别端的原生证据解释器。
-    source_agy = host is None and ((pm_id or "").startswith("antigravity:") or reference_host == "antigravity")
-    if host is not None and pm_id is not None and pm_id.partition(":")[0] != host:
-        if pm_id.startswith("antigravity:"):
-            raise TaskGraphError("AGY native dispatch requires the Antigravity plugin package")
-        raise TaskGraphError("dispatch requires the PM identity of the packaged native host")
-    if host == "antigravity" or source_agy:
-        from lib.hosts.antigravity_dispatch import AntigravityDispatch
-        return AntigravityDispatch(pm_id)
-    if host in NATIVE_CREATION_HOSTS:
-        return ManagedCreationDispatch(host)
-    return DEFAULT_DISPATCH
-
-
-def handoff_policy(host: str | None) -> HandoffPolicy:
-    """从已经核对的实体包身份选择交接位置。"""
-    if host == "antigravity":
-        from lib.hosts.antigravity_handoff import ANTIGRAVITY_HANDOFF
-        return ANTIGRAVITY_HANDOFF
-    return SYSTEM_HANDOFF

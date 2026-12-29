@@ -205,44 +205,12 @@ def check_stop_copy(workspace, baseline):
     _require(_id(workspace) == baseline["workspace"], "stop workspace identity changed")
 
 
-def external_copy(path):
-    return path.parent.name == "workflows" and path.parent.parent.name.startswith("xy-workflow-")
-
-
-def inside_external_copy(path):
-    return any(external_copy(p) for p in (path, *path.parents))
-
-
 def _journal(workspace, baseline):
     return workspace.with_name(f".{workspace.name}.{baseline['batch']}.landing.json")
 
 
-def writable_target(workspace, baseline, file_path):
-    """Check a host file edit against the same private copy and frozen scope as landing."""
-    try:
-        return _writable_target(workspace, baseline, file_path)
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
-        return False
-
-
-def _writable_target(workspace, baseline, file_path):
-    if baseline.get("shared") or not isinstance(file_path, str) or not file_path or _id(workspace) != baseline["workspace"]:
-        return False
-    target = workspace / file_path
-    if target == workspace or not target.is_relative_to(workspace):
-        return False
-    name = target.relative_to(workspace).as_posix()
-    if _scope_path(workspace, name) != target or target.resolve() != target:
-        return False
-    if target.exists():
-        info = target.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return False
-    return _may_change(baseline["scope"], name)
-
-
 def _may_change(scope, name, *, mkdir=False):
-    """Share the host edit boundary with landing, including writes via shell tools."""
+    """Check the observed changes before landing a private copy."""
     if not any(is_within(name, p) or (mkdir and is_within(p, name)) for p in scope["paths"]):
         return False
     # Creating a shared parent doesn't replace a protected input. Removing it or
@@ -318,21 +286,6 @@ def _changes(workspace, task, baseline, readonly=False):
         if old != new:
             changed.append(name)
     return after, nodes, changed
-
-
-@_checked
-def verification_fingerprint(root, task, workspace, *, writer):
-    """Freeze the version observed when native receipts are first saved."""
-    baseline = task["isolation"]
-    if baseline.get("shared"):
-        if writer:
-            current = writer_snapshot(root, task, baseline)
-        else:
-            unchanged(root, task, baseline, workspace=workspace)
-            current = baseline
-        return _fingerprint(current["files"], current["nodes"], current["git"])
-    after, nodes, _ = _changes(workspace, task, baseline, readonly=not writer)
-    return _fingerprint(after, nodes, baseline["git"])
 
 
 @_checked

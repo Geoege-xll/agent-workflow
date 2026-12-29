@@ -43,7 +43,7 @@ bash scripts/test_workflow.sh \
 python3 -B -m unittest -v tests.harness.test_452_cleanup_boundary
 ```
 
-定向测试经过双宿主 Harness CLI、旧冻结证据和新 `acceptance_paths` 合同、独立审核及关闭、维护只读预览和变化拒绝。三份归档的既有原预检或历史等价报告可通过 `--archive-equivalence-from-receipt TASK RECEIPT` 复用定位，一次报告读取原审核摘要和等价事实；错误宿主、项目、PM、修订、缺失映射及其他任务的冻结证据仍严格核对。仅在有此次历史原件读取授权时，显式以 `XY452_REAL_REPLAY=1` 并指定经批准的私有 `TMPDIR` 运行同模块；验证原件后，在临时副本删除、恢复、篡改并对比旧两次查询与新一次报告的实际归档读取次数，原计划不写入。普通回归无需任何历史私有材料。
+定向测试经过双宿主 Harness CLI、旧冻结证据和新 `acceptance_paths` 合同、独立审核及关闭、维护只读预览和变化拒绝。三份归档的既有原预检或历史等价报告可通过 `--archive-equivalence-from-receipt TASK RECEIPT` 复用定位，一次报告读取原审核摘要和等价事实；错误宿主、项目、PM、修订、缺失映射及其他任务的冻结证据仍严格核对。仅在有此次历史原件读取授权时，显式以 `XY452_REPLAY_PLAN` 指向获准读取的原始 `workflows/<标识>/plan.json` 绝对路径并指定私有 `TMPDIR` 运行同模块；验证原件后，在临时副本删除、恢复、篡改并对比旧两次查询与新一次报告的实际归档读取次数，原计划不写入。普通回归无需任何历史私有材料。
 
 | 排查阶段 | 对照原件与恢复动作 |
 |---|---|
@@ -352,10 +352,15 @@ bash lib/python_runtime.sh -B -X utf8 lib/validate_project_docs.py \
 
 ```bash
 bash scripts/test_workflow.sh --list current
+bash scripts/test_workflow.sh --list-cases current
 bash scripts/test_workflow.sh current
 ```
 
-`prototype` 及继承它的 `current` 包含 `prototype_workspace_runtime`、`prototype_feedback` 与 `prototype_review` 的真实模块，runner 隔离样本和独立 expected 同步维护。runtime 用例消费生产模板，不是业务原型自动化授权。三宿主独立包的 prepare／validate 集成由 `plugin_delivery` 覆盖；浏览器、CLI、静态证据与宿主模型运行分层报告。
+`prototype` 及继承它的 `current` 包含 `prototype_workspace_runtime`、`prototype_feedback` 与 `prototype_review` 的真实模块。产品归属只维护在[测试入口](../scripts/test_workflow.sh)。`full` 独立递归发现测试，排除夹具目录。`current` 对遗漏、重复和失效的登记报错。[入口回归](../tests/test_validation_runner.py)独立枚举完整用例 ID，核对四个分片互斥并且并集完整。`--list-cases current --shard 1 4` 可查看第一个分片。
+
+[五项验收条件](../tests/harness/qa/test_native_two_repo_acceptance.py)引用实际用例。分片前查全，分片内按执行结果核对，缺项、失败、跳过或预期失败都不能计为通过。单独检查可用 `bash lib/python_runtime.sh -B -m unittest tests.harness.qa.test_native_two_repo_acceptance.five_release_conditions`。CI 不再嵌套执行这些测试。平台专属、真实宿主、业务双仓和私人原件另报跳过原因，不能用隔离夹具代替现场结论。
+
+runtime 用例消费生产模板，不是业务原型自动化授权。三宿主独立包的 prepare／validate 集成由 `plugin_delivery` 覆盖；浏览器、CLI、静态证据与宿主模型运行分层报告。
 
 测试按职责放在 `tests/harness/`、`tests/documents/`、`tests/prototype/`、`tests/native_config/` 和 `tests/packaging/`。入口自测和共享辅助留在 `tests/`，夹具放在使用方目录。工作流测试可按下表定位。
 

@@ -134,7 +134,7 @@ def start_context(event: dict, project: Path, pm_id: str, name: str, version: st
         'Keep --session-data after read or write and --pm-id unchanged. Use session-propose with {"task":SPEC} and '
         "session-authorize only for the action the user commissioned. Match consent and exclusions per deliverable. Report native_fields and isolated_workspace honestly. "
         "For session writes replace read with write and session-view with the action followed by one "
-        "single-quoted JSON argument, include the decision source and scope when recording approval. "
+        "single-quoted JSON argument, include decision with id or ids when recording approval. "
         "Before proposing, read Inception and dispatch in xy-workflow/references/runtime-records.md. "
         "Claude owns ordinary tool permissions, including Shell, remote queries, Skills and native tools. "
         "Use the fixed foreground Harness entry only for the business session protocol. "

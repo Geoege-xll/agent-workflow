@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import unittest
 
+from tests.harness.dispatch.session_fixtures import compare_capture
 from lib.harness.dispatch import session_flow as flow, session_native
 from lib.harness.qa import session_acceptance as acceptance, session_delivery
 from lib.harness.task_graph.model import TaskGraphError
@@ -171,9 +172,9 @@ class SessionAcceptanceTest(unittest.TestCase):
         with self.assertRaisesRegex(TaskGraphError, "independent Reviewer runs"):
             flow._audit_review(task, runtime, [])
         session_delivery.validate_runs(fixture.root, task, data, "reviewer")
-        session_delivery.verify_origin(fixture.root, data, calls, cwd=task["reviewer_workspace"])
+        self.assertTrue(compare_capture(fixture.root, data, calls, cwd=task["reviewer_workspace"]))
         with self.assertRaises(TaskGraphError):
-            session_delivery.verify_origin(fixture.root, data, [], cwd=task["reviewer_workspace"])
+            compare_capture(fixture.root, data, [], cwd=task["reviewer_workspace"])
         path.write_bytes(path.read_bytes() + b"changed")
         with self.assertRaises(TaskGraphError):
             session_delivery.validate_runs(fixture.root, task, data, "reviewer")

@@ -210,7 +210,7 @@ independently. The host owns execution and termination.
    For several independent ordinary non-UI commissions on one turn, use a single
    `{"tasks":[SPEC_A,SPEC_B]}` proposal with distinct IDs and goals. Keep all items
    in the same mode (new or appended). Authorize only the explicitly covered list using
-   the corresponding `ids`. Propose tasks containing `drafts` separately, including a new
+   the corresponding `ids` and one `decision` for the whole batch. Propose tasks containing `drafts` separately, including a new
    topic. Link related members with the same `request_id`.
    Do not combine a consultation, special
    decision, protected exception, prototype or reverification with that list.
@@ -234,14 +234,15 @@ Discussion, tool success, an unsupported assertion and silence cannot grant auth
 Honor conditions, refusals and withdrawals. High-impact actions, resuming a cancelled
 scope, protected patches and concrete page acceptance each need explicit applicable approval.
 
-The ID-only form of `write session-authorize` (`{"id":"export"}` or batch `ids`) records the
-latest user input as approval. Use it only when that input itself clearly commissions the
-ordinary scope of every listed item. A status query after approval is not its source.
-Reuse a valid existing record. If registering earlier authority or a contextual reply,
-cite the original decision and its referent via the explicit form below. Check intervening
-limits first. Without authority, leave implementation pending. Never manufacture a decision.
-Use the explicit form for high-risk operations, architecture text, protected changes and
-any scope requiring a new decision. Never reuse a refused or withdrawn source.
+For every new `write session-authorize`, supply `decision` alongside `id` or the ordered
+`ids`. An ID alone leaves the proposal pending. Cite the actual instruction, including
+its conditions and exclusions. A source identifies a single decision. Retain it when
+changing from a quote to a reference. A refused, withdrawn or cancelled instruction
+requires a new user decision. A status query cannot renew one.
+
+Use an existing valid approval on retry. If the request covers only part of a batch,
+propose the approved scope separately and retain the other items as pending.
+Use the exact frozen scope for high-risk, protected, architecture and visual decisions.
 
 ```json
 {"id":"export","decision":{"source":"<unique source of the user's decision>","scope":"<proposal digest>","kind":"<proposal decision_kind>","outcome":"approve","quote":"<user's actual words>"}}

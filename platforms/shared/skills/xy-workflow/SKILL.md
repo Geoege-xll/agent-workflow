@@ -34,7 +34,7 @@ records their source and scope and asks only about unresolved choices.
 For each deliverable identify the action authorized now, what must wait and what is excluded.
 Apply later limits before dispatch or resume. An answer on design or scope alone does not lift an
 implementation hold. Use [decision registration](references/runtime-records.md#confirmation-and-reverification)
-only for the matching action. ID-only approval quotes the latest input.
+only for the matching action. Include the decision and its original source for each new authorization.
 
 - **Discussion.** Compare options in conversation. A provisional Small, Light or Full estimate is fine.
   Skip Skills, initialization, saved plans and dispatch. Respect denied reads. Deliver only any

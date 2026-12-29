@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
 
-from lib.runtime import record_io as records
 from lib.runtime.contracts import Fault, require
 from lib.hosts.native_processes import (
     _truncated_output, codex_dispatch_aborted, codex_shell_arguments, codex_success_text,
@@ -99,18 +98,6 @@ def _shell_calls(event):
         for block in event["message"]["content"]:
             if block.get("type") == "tool_use" and block.get("name") == "Bash":
                 yield block.get("input", {}).get("command"), block.get("id")
-
-
-def compare_receipt_events(chain, actual):
-    """Compare an immutable older projection to a freshly settled native receipt."""
-    # 只有完整旧投影没有新增字段时才允许投影当前原件。调用者必须先用
-    # select_receipts 结算真实原件，不能用提交的旧回执自行证明命令归属。
-    if not any("command_sha256" in event.get("payload", {}).get("item", {}) for event in chain):
-        actual = [dict(event, payload=dict(event["payload"], item={k: v for k, v in event["payload"]["item"].items()
-                    if k != "command_sha256"})) if "command_sha256" in event.get("payload", {}).get("item", {})
-                  else event for event in actual]
-    require(records.json_digest(chain) == records.json_digest(actual),
-            "incomplete or changed native command receipt", code=Fault.RECEIPT)
 
 
 def claude_reports(events):
@@ -356,10 +343,6 @@ def select_receipts(events, commands, *, cwd=None, terminal=None, settlement=Non
     if terminal is not None:
         require(turn.completed_turn(terminal), "wrong original terminal turn")
     return [_select(turn, command, cwd) for command in commands]
-
-
-def approved_pairs(events, commands, *, terminal=None):
-    return [(item.command, *item.events) for item in select_receipts(events, commands, terminal=terminal)]
 
 
 def validate_transcript(run, chain, cwd):

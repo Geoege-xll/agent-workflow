@@ -3,6 +3,7 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
+from tests.harness.dispatch.session_fixtures import pm_decision
 from lib.harness.dispatch import session_flow as flow, session_inception as inception, write_guard
 from lib.harness.qa import session_delivery as delivery
 from lib.harness.task_graph.model import TaskGraphError
@@ -63,8 +64,8 @@ class ConfirmationTest(unittest.TestCase):
         name = "docs/standards/prototype/settings.html"
         task = dict(self.task, role="xy-uiux", paths=[name], commands=["cat " + name], ui="prototype_only")
         self.turn("请制作星河看板，仅制作原型")
-        flow.change(self.root, self.pm, "propose", {"task": task})
-        flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+        proposal = flow.change(self.root, self.pm, "propose", {"task": task})
+        flow.change(self.root, self.pm, "authorize", {"id": task["id"], "decision": pm_decision(proposal)})
         with self.assertRaisesRegex(TaskGraphError, "expected approved xy-prototype-verify command"):
             flow.change(self.root, self.pm, "start", dict(id=task["id"], capacity={"host_available_subagents": 1}))
         self.assertFalse(write_guard.view(self.root))
@@ -103,7 +104,7 @@ class ConfirmationTest(unittest.TestCase):
             self.turn(text)
             task = dict(self.task, additional_business_confirmation=self.question)
             proposal = flow.change(self.root, self.pm, "propose", {"task": task})
-            self.assertEqual(("needs_inception", "high_impact"), (proposal["authorization"], proposal["decision_kind"]))
+            self.assertEqual("high_impact", proposal["decision_kind"])
             self.assertEqual(self.question, proposal["scope"]["additional_business_confirmation"])
             self.assertIn("cache", proposal["business_question"])
             with self.assertRaises(TaskGraphError):
@@ -151,7 +152,7 @@ class ConfirmationTest(unittest.TestCase):
         self.turn("请实施看板")
         proposal = inception.propose(self.root, self.pm, task)
         self.turn("已验收设置页面原型和样式，按这一版实施看板")
-        approval = inception.authorize(self.root, self.pm, task, proposal)
+        approval = inception.authorize(self.root, self.pm, task, proposal, decision=pm_decision(proposal))
         css = (self.root / path).with_name("prototype.css")
         from lib.harness.dispatch import session_workspace
         for spec in (task, dict(paths=[], members=[dict(scope=task)])):
@@ -184,8 +185,8 @@ class ConfirmationTest(unittest.TestCase):
         self.assertFalse(write_guard.view(self.root))
         task["paths"] = ["docs/standards/prototype/new.html"]
         proposal = flow.change(self.root, self.pm, "propose", {"task": task})
-        self.assertEqual(proposal["authorization"], "direct")
-        flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
+        self.assertEqual(proposal["decision_kind"], "ordinary")
+        flow.change(self.root, self.pm, "authorize", {"id": task["id"], "decision": pm_decision(proposal)})
         adapter = self.root / "project.yaml"
         adapter.write_text(adapter.read_text().replace("docs/standards/", "docs/alternate/"))
         with self.assertRaisesRegex(TaskGraphError, "prototype outside"):
@@ -263,8 +264,8 @@ class ConfirmationTest(unittest.TestCase):
             def change(action, **data):
                 return flow.change(self.root, self.pm, action, dict(id=host, **data))
             self.turn("请制作星河看板，仅制作原型")
-            change("propose", task=task)
-            change("authorize")
+            proposal = change("propose", task=task)
+            change("authorize", decision=pm_decision(proposal))
             launch = change("start", isolated_workspace=True, native_fields=["agent_type", "fork_turns", "subagent_type", "isolation", "cwd", "model", "reasoning_effort", "effort"],
                             capacity={"host_available_subagents": 1})
             from pathlib import Path
@@ -378,7 +379,7 @@ class ConfirmationTest(unittest.TestCase):
         self.turn("请制作星河看板，仅制作原型")
         task["commands"] = [delivery.prototype_command(self.root, task, "codex", shared=False)]
         proposal = inception.propose(self.root, self.pm, task)
-        approval = inception.authorize(self.root, self.pm, task, proposal)
+        approval = inception.authorize(self.root, self.pm, task, proposal, decision=pm_decision(proposal))
         workspace = self.home / "isolated"
         task.update(status="writing", generation=1, writer="author", writer_workspace=str(workspace), approval=approval, depends_on_versions={},
                     binding=dict(kind="writer", profile={"mode": "named"}, workspace=str(workspace)))

@@ -112,6 +112,28 @@ def _session_binding(entry, root, pm, data):
     return json.dumps([1, pm.partition(':')[0], pm, 'plugin', identities], separators=(',', ':')).encode()
 
 
+def _same_mac_volume(root, base):
+    # node_identity tags a Darwin volume UUID above the ordinary dev_t range.
+    volume = node_identity(root)[0]
+    return volume >= 1 << 128 and volume == node_identity(base)[0]
+
+
+def _remounted_v1(raw, expected):
+    """Match the exact old bytes except for one shared, transient Darwin device number."""
+    value = json.loads(raw)
+    if (not isinstance(value, list) or len(value) != 5 or not isinstance(value[4], list)
+            or len(value[4]) != 3 or not isinstance(value[4][1], list) or len(value[4][1]) != 3):
+        return False
+    device = value[4][1][1]
+    if type(device) is not int or not 0 < device < 1 << 32:
+        return False
+    prior = json.loads(expected)
+    if prior[4][1][1] != prior[4][2][1] or device == prior[4][1][1]:
+        return False
+    prior[4][1][1] = prior[4][2][1] = device
+    return raw == json.dumps(prior, separators=(',', ':')).encode()
+
+
 def _registered(base, root, pm, state):
     """A legacy plan needs a matching native SessionStart original.
 
@@ -152,6 +174,23 @@ def _registered(base, root, pm, state):
             if actual is not None:
                 require(actual == expected, 'legacy native SessionStart registration changed', code=Fault.CHANGED)
                 registrations.append([str(entry), str(path)])
+    # After a Mac remount the old filename cannot be derived from today's st_dev.
+    # The caller has already verified the plan's physical UUID, inode and PM.
+    # Require the recorded runtime origin and the original read-only locator.
+    if not registrations and pm.startswith('codex:') and _same_mac_volume(root, base):
+        from lib.hosts.pm_inputs import legacy_codex_start_locators
+        for entry in entries:
+            if str(entry) not in state.get('runtime_origins', {}):
+                continue
+            for path in legacy_codex_start_locators(pm.partition(':')[2], root, entry, folder):
+                raw = plan_objects.read_bytes(path, 65536)
+                if raw is None:
+                    continue
+                require(hashlib.sha256(raw).hexdigest() == path.stem,
+                        'legacy native SessionStart registration changed', code=Fault.CHANGED)
+                if _remounted_v1(raw, _session_binding(entry, root, pm, base)):
+                    registrations.append([str(entry), str(path)])
+        require(len(registrations) <= 1, 'ambiguous remounted native registration', code=Fault.CHANGED)
     require(registrations, 'legacy history lacks matching native SessionStart registration', code=Fault.MISSING)
     return sorted(registrations)
 
@@ -235,67 +274,6 @@ def locate(data, root, pm):
     return folder
 
 
-def claim_plans(data, root, pm):
-    """Yield authenticated (folder, plan or None) pairs for denial-only checks.
-
-    No location selection, generation authorization, lock acquisition or write
-    is performed. A verified durable locator can identify its private folder
-    before a plan exists, but only a verified plan can identify agents or jobs.
-    """
-    from lib.harness.dispatch import private_storage
-
-    parent = namespace(data, pm.partition(':')[0])
-    identity = [str(root), node_identity(root), pm]
-    key = _key(root, pm)
-    failures = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, IndexError)
-    record = None
-    if parent is not None:
-        require(UUID.fullmatch(pm.partition(':')[2]), 'invalid native PM history identity')
-        try:
-            record = _record(parent, key)
-        except failures:
-            # 损坏的定位器不能为计划提供身份，但独立旧 SessionStart 原件仍可证明旧实例归属。
-            pass
-    for base in _candidate_bases(data, parent):
-        folder = base / 'workflows' / key
-        try:
-            if not _exists(folder):
-                continue
-            require(not folder.is_relative_to(root) and not root.is_relative_to(folder.parent),
-                    'session state must be outside project')
-            stable = parent is not None and base == parent / STABLE
-            _directory(base, private=stable)
-            _directory(folder.parent)
-            _directory(folder)
-            nodes = [node_identity(base), node_identity(folder)]
-            located = record is not None and record['base'] == str(base)
-            # 持久定位器独立证明原目录归属；无可读计划时仍保护该目录，绝不推定代理或任务身份。
-            if located:
-                require(record['identity'] == identity and record['nodes'] == nodes,
-                        'native history physical identity changed', code=Fault.CHANGED)
-            try:
-                state = private_storage.read_plan(folder / 'plan.json', current_only=True)
-            except failures:
-                if not located:
-                    raise
-                state = None
-            if state is not None and state.get('identity') != identity:
-                state = None
-            if not located:
-                if state is None:
-                    continue
-                if parent is not None:
-                    # 无定位器的候选必须持有自身旧原生注册，空目录、伪造副本及链接不能证明归属。
-                    require(not stable, 'stable native history lacks verified registration', code=Fault.MISSING)
-                    _registered(base, root, pm, state)
-            require(nodes == [node_identity(base), node_identity(folder)],
-                    'native history changed during claim check', code=Fault.CHANGED)
-            yield folder, state
-        except failures:
-            # 一个候选无法核验时继续独立核实其他原件；未知实例仍由宿主处理。
-            continue
-
-
 @contextmanager
 def transaction(data, root, pm, *, write=False):
     parent = namespace(data, pm.partition(':')[0])
@@ -321,7 +299,7 @@ def transaction(data, root, pm, *, write=False):
             _bound.reset(token)
 
 
-def register(data, root, pm, entry=None, entry_sha256=None):
+def register(data, root, pm, entry=None, entry_sha256=None, *, history_only=False):
     """Trusted SessionStart prepares a locator, not a plan or an authorization.
 
     The durable locator remembers any legacy physical root. The old directory,
@@ -336,6 +314,16 @@ def register(data, root, pm, entry=None, entry_sha256=None):
         verify_account = directory_path_binding(parent, account_fd)
         folder = locate(data, root, pm)
         stable = parent / STABLE
+        if history_only:
+            # Finish only the index phase of an interrupted native startup. Never
+            # create an empty plan, rotate an existing binding or issue a locator.
+            require(folder.parent.parent not in (stable, data) and _exists(folder / 'plan.json'),
+                    'expected original cross-marketplace history', code=Fault.MISSING)
+            _directory(data / 'sessions')
+            original = _session_binding(entry, root, pm, data)
+            path = data / 'sessions' / (hashlib.sha256(original).hexdigest() + '.json')
+            require(plan_objects.read_bytes(path, 65536) == original,
+                    'missing original native startup locator', code=Fault.MISSING)
         for path in (stable, stable / 'workflows', stable / 'locations'):
             path.mkdir(mode=0o700, exist_ok=True)
             _directory(path)
@@ -361,6 +349,10 @@ def register(data, root, pm, entry=None, entry_sha256=None):
                      'entry': str(entry), 'entry_sha256': entry_sha256}
             key = _key(root, pm)
             prior = _record(parent, key)
+            if history_only and prior is not None:
+                require(all(prior[name] == item for name, item in value.items()),
+                        'existing registration belongs to another startup', code=Fault.CHANGED)
+                return None
             require(prior is None or all(prior[name] == value[name] for name in ('identity', 'base', 'nodes')),
                     'native history location changed', code=Fault.CHANGED)
             if prior is not None and all(prior[name] == item for name, item in value.items()):
@@ -399,7 +391,8 @@ def register(data, root, pm, entry=None, entry_sha256=None):
                                rollback_publication=True)
             finally:
                 os.close(fd)
-            return value['generation']
+            if not history_only:
+                return value['generation']
 
 
 
@@ -497,7 +490,15 @@ def document_locators(data, root, pm):
         require(raw is not None and path.stem == hashlib.sha256(raw).hexdigest(),
                 'native document receipt locator changed', code=Fault.CHANGED)
         value = json.loads(raw)
-        expected = json.loads(_session_binding(entry, root, pm, base))
+        binding = _session_binding(entry, root, pm, base)
+        expected = json.loads(binding)
+        # Only the original adopted path in the verified location record can
+        # identify a legacy receipt. It never identifies a writable generation.
+        if (host == 'codex' and candidate in record.get('receipt_locators', [])
+                and str(base) == record['base'] and _same_mac_volume(root, base)
+                and _remounted_v1(raw, binding)):
+            verified.append((entry, path))
+            continue
         require(isinstance(value, list) and len(value) in (5, 6)
                 and value[0] == (1 if len(value) == 5 else 2)
                 and value[1:3] == expected[1:3]

@@ -30,7 +30,7 @@ from lib.runtime.platform_fs import directory_lock
 from plugins import runtime_store
 from platforms.claude.hooks import session_start as claude_hook
 from tests.harness.dispatch import test_session_native, test_session_pm
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 from tests.packaging.test_plugin_delivery import builder, isolated_environment
 from tests.packaging.test_runtime_store import build_pair
 
@@ -85,6 +85,34 @@ class ProtocolContinuityTest(unittest.TestCase):
         self.assertEqual([], pending['receipts'])
         self.assertTrue(any(row['id'] == 'A' and row['action'] == 'review' for row in pending['pending_receipts']))
 
+    def test_targeted_maintenance_stop_requires_original_receipt(self):
+        fixture = self.fixture()
+        layout = NativeLayout(fixture.home, 'codex')
+        data, entry = layout.market('targeted')
+        root, pm = fixture.root, fixture.pm
+        generation = session_storage.register(data, root, pm, entry, 'a' * 64)
+        self.enterContext(patch.object(session_flow, 'user_storage_root', return_value=data))
+        with session_storage.invocation(generation):
+            fixture.start_review()
+        pointer = session_flow.location(root, pm) / 'plan.json'
+        original = pointer.read_bytes()
+
+        def recover(task):
+            return workflow.recover_plan(data, 'codex', root, pm, session_roles.PACKAGE, '0' * 64,
+                                         stopped_task=task)
+
+        for task in ('absent', 'A'):
+            with self.assertRaises(TaskGraphError):
+                recover(task)
+            self.assertEqual(original, pointer.read_bytes())
+        fixture.finish('STOPPED')
+        with patch.object(session_flow, '_recover_stopped', side_effect=AssertionError('unscoped recovery')):
+            self.assertEqual(recover('A')['receipts'], [dict(id='A', action='stop', status='failed')])
+        after = pointer.read_bytes()
+        with self.assertRaises(TaskGraphError):
+            recover('A')
+        self.assertEqual(after, pointer.read_bytes())
+
     def test_original_codex_auto_receipts_document_gate_and_reverse_switch(self):
         fixture = self.fixture()
         layout = NativeLayout(fixture.home, 'codex')
@@ -106,8 +134,8 @@ class ProtocolContinuityTest(unittest.TestCase):
         # Simulate the pre-fix writer: the original directory and receipt paths
         # were set by the marketplace, not by the new history locator.
         with patch.object(session_storage, 'namespace', return_value=None):
-            fixture.cli('propose', task=fixture.spec)
-            fixture.cli('authorize')
+            proposal = fixture.cli('propose', task=fixture.spec)
+            fixture.cli('authorize', decision=pm_decision(proposal))
             approval = fixture.launch('author')['approval']
             (fixture.workspace / 'board').write_text('board')
             fixture.finish('DELIVERED')
@@ -187,8 +215,8 @@ class ProtocolContinuityTest(unittest.TestCase):
         self.enterContext(patch.object(host_events, '_claude_projects', return_value=logs))
         user_turn(fixture.home, fixture.root, pm, '请实现星河看板')
         parent = next(logs.rglob('*.jsonl'))
-        fixture.cli('propose', task=fixture.spec)
-        fixture.cli('authorize')
+        proposal = fixture.cli('propose', task=fixture.spec)
+        fixture.cli('authorize', decision=pm_decision(proposal))
 
         def complete(kind, result):
             start = fixture.cli('start', mode='named', capacity={'host_available_subagents': 1})
@@ -324,6 +352,125 @@ class BoundaryTest(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.project = self.home / 'project'
         self.project.mkdir()
+
+    def test_codex_remount_preserves_legacy_plan_and_receipts(self):
+        layout = NativeLayout(self.home, 'codex')
+        base, entry = layout.market('before', '0.4.51')
+        data, replacement = layout.market('after')
+        owner = str(uuid4())
+        pm = 'codex:' + owner
+        project = self.project
+        folder = base / 'workflows' / session_storage._key(project, pm)
+        folder.mkdir(mode=0o700, parents=True)
+        folder.parent.chmod(0o700)
+        pointer = folder / 'plan.json'
+        state = dict(identity=[str(project), private_storage.node_identity(project), pm],
+                     tasks={}, history=[], proposals={}, anchors={}, agents=[], consumed=[],
+                     runtime_origins={str(entry): 'a' * 64})
+        private_storage.save_plan(pointer, state)
+        before = pointer.read_bytes()
+        sessions = base / 'sessions'
+        sessions.mkdir(mode=0o700)
+        binding = json.loads(session_storage._session_binding(entry, project, pm, base))
+        for node in binding[4][1:]:
+            node[1] += 1
+        body = json.dumps(binding, separators=(',', ':')).encode()
+        original = sessions / (record_io.digest(body) + '.json')
+        private_storage.store_bytes(original, body)
+        entry.rmdir()  # Host has already removed the old marketplace package.
+        logs = layout.config / 'sessions'
+        log = logs / '2026/02/01' / f'rollout-example-{owner}.jsonl'
+        log.parent.mkdir(parents=True)
+        self.enterContext(patch.object(host_events, '_codex_sessions', return_value=logs))
+        command = shlex.join(['/bin/bash', '-p', str(entry / 'plugins/xy-harness'), 'read',
+                              '--session-data', str(original), '--compact', 'session-view'])
+        text = (f'Physical plugin root: {entry}. Fixed P for all PM source_pack.py calls, including new work.\n\n'
+                f'Current Codex PM session identity: {pm}\n'
+                f'Native SessionStart source: startup. Physical working directory: {json.dumps(str(project))}.\n\n'
+                f'Original PM/root on resume or compact:\n{command}\n')
+
+        def publish(role='developer', cwd=project, context=text):
+            metadata = dict(type='session_meta', payload=dict(id=owner, cwd=str(cwd)))
+            message = dict(type='message', role=role, content=[dict(type='input_text', text=context)])
+            log.write_text(json.dumps(metadata) + '\n' +
+                           json.dumps(dict(type='response_item', payload=message)) + '\n')
+
+        publish()
+        with patch.object(session_storage, '_same_mac_volume', return_value=False):
+            with self.assertRaisesRegex(TaskGraphError, 'registration'):
+                session_storage.locate(data, project, pm)
+        # Exercise the Darwin branch on non-Mac test runners too.
+        if sys.platform != 'darwin':
+            self.enterContext(patch.object(session_storage, '_same_mac_volume', return_value=True))
+        for kwargs in (dict(role='user'), dict(role='assistant'), dict(cwd=self.home),
+                       dict(context=text.replace(owner, str(uuid4()))),
+                       dict(context=text.replace('session-view', 'session-recover'))):
+            publish(**kwargs)
+            with self.subTest(kwargs.keys()), self.assertRaises(TaskGraphError):
+                session_storage.register(data, project, pm, replacement, 'b' * 64)
+        header = f'Current Codex PM session identity: {pm}\n'
+        publish(context=text + header.replace(owner, str(uuid4())))
+        with self.assertRaisesRegex(TaskGraphError, 'registration'):
+            session_storage.locate(data, project, pm)
+        # A second valid locator with another old device number cannot win by order.
+        for node in binding[4][1:]:
+            node[1] += 1
+        other = json.dumps(binding, separators=(',', ':')).encode()
+        alternative = sessions / (record_io.digest(other) + '.json')
+        private_storage.store_bytes(alternative, other)
+        publish(context=text + command.replace(str(original), str(alternative)))
+        with self.assertRaisesRegex(TaskGraphError, 'ambiguous remounted'):
+            session_storage.locate(data, project, pm)
+        publish(context=header + '旧版会话查询\n\n' + command.replace('--compact ', ''))
+        original.write_bytes(body + b' ')
+        with self.assertRaisesRegex(TaskGraphError, 'registration changed'):
+            session_storage.locate(data, project, pm)
+        original.write_bytes(body)
+        self.assertEqual(folder, session_storage.locate(data, project, pm))
+        def index():
+            return workflow.register_history(data, 'codex', project, pm, replacement, 'b' * 64)
+
+        with patch.object(Path, 'cwd', return_value=project), \
+                patch('lib.hosts.factory.packaged_host', return_value='codex'), \
+                patch.dict(os.environ, CODEX_THREAD_ID=owner), \
+                patch.object(runtime_store, '_fixed_source') as check_entry:
+            (data / 'sessions').mkdir(mode=0o700)
+            with self.assertRaisesRegex(TaskGraphError, 'missing original native startup'):
+                index()
+            current = layout.locator(data, replacement, project, pm)
+            with patch.dict(os.environ, CODEX_THREAD_ID=str(uuid4())), self.assertRaises(ValueError):
+                index()
+            self.assertEqual(index(), dict(status='indexed', tasks={}, history=0, credentials_issued=False,
+                                           next_action='resume_original_native_session'))
+            check_entry.assert_called_with(replacement, 'codex', 'b' * 64)
+            self.assertFalse(index()['credentials_issued'])
+            self.assertEqual([current], list(current.parent.iterdir()))
+            with self.assertRaisesRegex(TaskGraphError, 'another startup'):
+                session_storage.register(data, project, pm, replacement, 'c' * 64, history_only=True)
+            with self.assertRaisesRegex(TaskGraphError, 'read-only'):
+                with session_storage.transaction(data, project, pm, write=True):
+                    self.fail('indexing must not authorize writes')
+        generation = session_storage.register(data, project, pm, replacement, 'b' * 64)
+        self.assertEqual(generation, session_storage.register(data, project, pm, replacement, 'b' * 64))
+        self.assertIn((entry, original), session_storage.document_locators(data, project, pm))
+        with self.assertRaisesRegex(TaskGraphError, 'read-only'):
+            with session_storage.transaction(data, project, pm, write=True):
+                self.fail('historical locator authorized a write')
+        self.assertEqual(body, original.read_bytes())
+        self.assertEqual(before, pointer.read_bytes())
+
+    def test_remount_only_allows_a_single_device_change(self):
+        expected = session_storage._session_binding(self.home, self.project, 'codex:test', self.home)
+        prior = json.loads(expected)
+        for node in prior[4][1:]:
+            node[1] += 1
+        for index, field, value in ((1, 0, '/elsewhere'), (2, 2, 0), (1, 1, True),
+                                    (2, 1, prior[4][1][1] + 1), (0, 0, '/another')):
+            with self.subTest(index=index, field=field):
+                changed = json.loads(json.dumps(prior))
+                changed[4][index][field] = value
+                raw = json.dumps(changed, separators=(',', ':')).encode()
+                self.assertFalse(session_storage._remounted_v1(raw, expected))
 
     def test_claude_ambiguous_history_blocks_harness_but_not_native_tools(self):
         layout = NativeLayout(self.home, 'claude')
@@ -815,8 +962,8 @@ with patch.object(host_events, '_codex_sessions', return_value=Path(logs)), \\
 
         self.enterContext(patch.object(fixture, 'cli', side_effect=cli))
         self.assertEqual([], command('read', 'session-view')['tasks'])
-        fixture.cli('propose', task=fixture.spec)
-        fixture.cli('authorize')
+        proposal = fixture.cli('propose', task=fixture.spec)
+        fixture.cli('authorize', decision=pm_decision(proposal))
         approval = fixture.launch('packaged-writer')['approval']
         (fixture.workspace / 'board').write_text('board')
         fixture.finish('DELIVERED')

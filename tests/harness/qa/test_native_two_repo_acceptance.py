@@ -3,10 +3,16 @@
 Both projects and native-shaped transcripts below are synthetic fixtures. No
 business sample or real host credential is copied into this repository. Git
 mutation is deliberately unnecessary: these are independent source roots.
+
+Select the complete five-condition suite with
+bash lib/python_runtime.sh -B -m unittest tests.harness.qa.test_native_two_repo_acceptance.five_release_conditions
 """
+from collections import Counter
+from contextlib import redirect_stdout
 from copy import deepcopy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -17,11 +23,92 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from lib.harness.dispatch import write_guard
+from lib.harness.dispatch import harness_cli, session_flow, write_guard
 from lib.harness.qa import session_delivery as delivery
 from lib.harness.qa import session_acceptance as acceptance
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.qa import test_session_delivery as fixtures
+
+
+_NATIVE = __name__ + ".NativeTwoRepoAcceptanceTest."
+_DOCS = fixtures.SessionDocumentTest.__module__ + ".SessionDocumentTest."
+RELEASE_CONDITIONS = {
+    "item-evidence": (_NATIVE + "test_joint_item_api_requires_each_members_own_command",),
+    "complete-history": (_DOCS + "test_history_requires_intact_delivery_and_acceptance_even_when_hash_survives",),
+    "exact-navigation": (_DOCS + "test_navigation_uses_actual_adapter_and_only_adds_the_verified_topic_once",),
+    "topics-architecture": (
+        _DOCS + "test_added_topic_requires_exact_draft_approval_and_current_review",
+        _DOCS + "test_approved_architecture_body_is_reviewed_against_its_exact_target",
+        _DOCS + "test_first_architecture_must_link_from_project_intro_only",
+        _DOCS + "test_unchanged_decision_requires_no_projection_and_keeps_review",
+    ),
+    "review-documents-closure": (
+        _DOCS + "test_missing_or_changed_draft_and_early_write",
+        _NATIVE + "test_joint_request_rejects_missing_stale_and_noncompliant_then_closes",
+        _NATIVE + "test_source_session_joint_lifecycle_with_synthetic_host_identity",
+    ),
+}
+
+REQUIRED_CASES = tuple(name for group in RELEASE_CONDITIONS.values() for name in group)
+
+
+def summarize_release_conditions(case_ids, result, *, started_at=0):
+    """Require one complete unittest run. A collected ID alone cannot establish success."""
+    counts = Counter(case_ids)
+    skipped = {getattr(case, "test_case", case).id() for case, _ in (*result.skipped, *result.expectedFailures)}
+    gates = {}
+    for gate, required in RELEASE_CONDITIONS.items():
+        for name in required:
+            if counts[name] != 1 or name in skipped:
+                raise ValueError(f"{gate} requires exactly one successful run of {name}")
+        gates[gate] = [name.rsplit(".", 1)[1] for name in required]
+    if result.testsRun - started_at != counts.total() or not result.wasSuccessful():
+        raise ValueError("incomplete or failed release run")
+    return gates
+
+
+def _write_gate_evidence(gates, output):
+    evidence = Path(output)
+    actual_digest = roots = None
+    if os.environ.get("AWF_TWO_REPO_ROOT") or os.environ.get("AWF_TWO_REPO_REAL_ACCEPTANCE") == "1":
+        cached = NativeTwoRepoAcceptanceTest._module_evidence
+        if not cached or cached[0] != (os.environ.get("AWF_TWO_REPO_ROOT"), output) or evidence.is_symlink():
+            raise ValueError("missing current module evidence")
+        body = evidence.read_bytes()
+        if body != cached[2]:
+            raise ValueError("module evidence changed before summary")
+        actual_digest = hashlib.sha256(body).hexdigest()
+        roots = json.loads(body)["independent_roots"]
+    with evidence.with_name("five-gates.json").open("x") as stream:
+        json.dump(dict(gates=gates, actual_evidence_sha256=actual_digest, module_roots=roots,
+                       boundary="Source fixture checks. Only the linked module evidence covers copied inputs."),
+                  stream, indent=2)
+
+
+class _ReleaseSuite(unittest.TestSuite):
+    """Standalone selection. The normal discovery path keeps each case in its own module."""
+    def run(self, result, debug=False):
+        selected = [case.id() for case in self]
+        started_at = result.testsRun
+        super().run(result, debug)
+        if debug or not result.wasSuccessful():
+            return result
+        try:
+            gates = summarize_release_conditions(selected, result, started_at=started_at)
+            if output := os.environ.get("AWF_TWO_REPO_RESULTS"):
+                _write_gate_evidence(gates, output)
+        except (ValueError, KeyError, OSError):
+            result.addError(unittest.FunctionTestCase(summarize_release_conditions), sys.exc_info())
+        return result
+
+
+def five_release_conditions():
+    """Load the ten source cases once, grouping fixtures by class for shared evidence."""
+    loader = unittest.TestLoader()
+    names = sorted(REQUIRED_CASES)
+    if os.environ.get("AWF_TWO_REPO_ROOT") or os.environ.get("AWF_TWO_REPO_REAL_ACCEPTANCE") == "1":
+        names.insert(0, _NATIVE + "test_actual_module_commands_and_cross_language_contract")
+    return _ReleaseSuite(case for name in names for case in loader.loadTestsFromName(name))
 
 
 REQUIRED_INPUTS = {
@@ -119,11 +206,17 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls._module_evidence = None
-        cls._joint_evidence = {}
+        cls._module_failure = None
 
-    def _require_module_evidence(self):
-        if os.environ.get("AWF_TWO_REPO_REAL_ACCEPTANCE") == "1":
-            self.test_actual_module_commands_and_cross_language_contract()
+    def _require_module_evidence(self, *, explicit=False):
+        if not explicit and os.environ.get("AWF_TWO_REPO_REAL_ACCEPTANCE") != "1":
+            return
+        cls = type(self)
+        if cls._module_failure:
+            self.skipTest(f"required module evidence unavailable in {cls._module_failure}")
+        cls._module_failure = self.id()
+        self._check_module_evidence()
+        cls._module_failure = None
 
     def test_module_snapshot_requires_independent_roots_and_all_drivers(self):
         digest = hashlib.sha256(b"fixture").hexdigest()
@@ -210,49 +303,34 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
             with self.subTest(relative=relative), self.assertRaises(ValueError):
                 declared_bytes(self.scratch, {"artifacts": {relative: "0" * 64}})
 
-    def test_five_release_conditions_dynamic_positive_and_rejection(self):
-        """Each delegated method executes its positive and negative source assertions."""
-        self._require_module_evidence()
-        gates = {
-            "item-evidence": ["test_joint_item_api_requires_each_members_own_command"],
-            "complete-history": ["test_history_requires_intact_delivery_and_acceptance_even_when_hash_survives"],
-            "exact-navigation": ["test_navigation_uses_actual_adapter_and_only_adds_the_verified_topic_once"],
-            "topics-architecture": ["test_added_topic_requires_exact_draft_approval_and_current_review",
-                                     "test_approved_architecture_body_is_reviewed_against_its_exact_target",
-                                     "test_first_architecture_must_link_from_project_intro_only",
-                                     "test_unchanged_decision_requires_no_projection_and_keeps_review"],
-            "review-documents-closure": ["test_missing_or_changed_draft_and_early_write",
-                                         "test_joint_request_rejects_missing_stale_and_noncompliant_then_closes",
-                                         "test_source_session_joint_lifecycle_with_synthetic_host_identity"],
-        }
-        for gate, methods in gates.items():
-            for method in methods:
-                with self.subTest(gate=gate, method=method):
-                    self.assertNotEqual(method, self._testMethodName, "recursive gate mapping")
-                    case_type = (type(self) if method in {
-                        "test_joint_item_api_requires_each_members_own_command",
-                        "test_joint_request_rejects_missing_stale_and_noncompliant_then_closes",
-                        "test_source_session_joint_lifecycle_with_synthetic_host_identity",
-                    } else fixtures.SessionDocumentTest)
-                    result = unittest.TestResult()
-                    case_type(method).run(result)
-                    self.assertEqual(1, result.testsRun)
-                    self.assertFalse(result.skipped, result.skipped)
-                    self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
-        output = os.environ.get("AWF_TWO_REPO_RESULTS")
-        if output:
-            evidence = Path(output)
-            current = json.loads(evidence.read_text()) if evidence.exists() else {}
-            with Path(output).with_name("five-gates.json").open("x") as stream:
-                stream.write(json.dumps(dict(
-                gates=gates, actual_evidence_sha256=hashlib.sha256(evidence.read_bytes()).hexdigest()
-                if evidence.exists() else None, module_roots=current.get("independent_roots"),
-                boundary="gate enforcement is source fixture; actual module evidence is linked, not host credentials"), indent=2))
+    def test_release_conditions_require_every_source_case_exactly_once(self):
+        # Discovery checks the contract only. The cases run at their own IDs, including on CI shards.
+        names = [name for group in RELEASE_CONDITIONS.values() for name in group]
+        self.assertEqual(5, len(RELEASE_CONDITIONS))
+        self.assertEqual(10, len(names))
+        self.assertEqual(10, len(set(names)))
+        loader = unittest.TestLoader()
+        discovered = {case.id() for cls in (type(self), fixtures.SessionDocumentTest)
+                      for case in loader.loadTestsFromTestCase(cls)}
+        self.assertFalse(set(names) - discovered)
+        self.assertEqual(sorted(names), sorted(case.id() for case in five_release_conditions()
+                                               if case.id() in names))
+        result = unittest.TestResult()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            summarize_release_conditions(names, result)
+        for name in names:
+            for invalid in ([other for other in names if other != name], [*names, name]):
+                with self.subTest(case=name, count=len(invalid)), self.assertRaisesRegex(ValueError, "exactly one"):
+                    summarize_release_conditions(invalid, result)
+        case, = loader.loadTestsFromName(names[0])
+        result.addSkip(case, "missing required input")
+        with self.assertRaisesRegex(ValueError, "item-evidence"):
+            summarize_release_conditions(names, result)
 
     def test_temporary_source_project_locators(self):
         self._require_module_evidence()
         from plugins import source_pack
-        from lib.harness.dispatch import harness_cli, private_storage
+        from lib.harness.dispatch import private_storage
         entry = self.scratch / "synthetic-entry"
         entry.mkdir()
         (entry / "sources.json").write_text('{"fixture":true}')
@@ -286,7 +364,7 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
         self._require_module_evidence()
         from tests.harness.dispatch.test_session_native import NativeSessionTest
         from tests.harness.dispatch.test_session_flow import NO_DOCS
-        from tests.harness.dispatch.session_fixtures import user_turn
+        from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
         fixture = NativeSessionTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -317,8 +395,8 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
                             acceptance="核对真实成员交付摘要 " + digest)
             if name == "B":
                 user_turn(fixture.home, fixture.root, fixture.pm, "请实现订单列表")
-            fixture.cli("propose", task=spec)
-            fixture.cli("authorize", id=name)
+            proposal = fixture.cli("propose", task=spec)
+            fixture.cli("authorize", id=name, decision=pm_decision(proposal))
             fixture.launch("writer" + name, task_id=name)
             (fixture.workspace / spec["paths"][0]).write_text(name)
             fixture.cli("deliver", id=name, runs=fixture.finish("DELIVERED"))
@@ -349,23 +427,69 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
         transcript.write_bytes(frozen)
         for name in ("A", "B"):
             fixture.cli("close", id=name, controlled_document_projection=NO_DOCS)
-        self.assertEqual(["closed", "closed"], [t["status"] for t in fixture.cli("view")["tasks"]])
-        (fixture.root / "client/orders").write_text("stale")
-        self.assertEqual(["recheck_required"] * 2, [t["status"] for t in fixture.cli("view")["tasks"]])
+        self.assert_joint_history(fixture, transcript, frozen)
 
         if evidence is not None:
             target = evidence_path.with_name("joint-binding.json")
-            cached = type(self)._joint_evidence.get(str(target))
-            if cached is not None:
-                self.assertFalse(target.is_symlink(), "joint evidence must not be a symlink")
-                self.assertEqual(cached, target.read_bytes())
-            else:
-                with target.open("x") as stream:
-                    stream.write(json.dumps(dict(
-                boundary="synthetic native-host identity; actual copied member evidence frozen as read-only inputs",
-                members=[json.loads(path.read_text()) for path in bound_snapshots],
-                joint_scope=joint_scope, joint_runs=runs), ensure_ascii=False, indent=2))
-                type(self)._joint_evidence[str(target)] = target.read_bytes()
+            with target.open("x") as stream:
+                json.dump(dict(boundary="Synthetic host identity with copied module evidence frozen as read-only inputs.",
+                               members=[json.loads(path.read_text()) for path in bound_snapshots],
+                               joint_scope=joint_scope, joint_runs=runs), stream, ensure_ascii=False, indent=2)
+
+    def assert_joint_history(self, fixture, transcript, frozen):
+        def check(action, name):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, harness_cli.main(fixture.root, {"host": fixture.host}, "read",
+                                                     ["session-pm-check", action, name]))
+            return json.loads(out.getvalue())
+
+        def history():
+            return {name: check("report", name) for name in ("A", "B")}
+
+        def current():
+            rows = session_flow.view(fixture.root, fixture.pm, recheck=True)["tasks"]
+            return {row["id"]: (row["status"], row["integration"]["status"]) for row in rows}
+
+        original = history()
+        view = fixture.cli("view")["tasks"]
+        self.assertEqual({"A", "B"}, {row["id"] for row in view})
+        for row in view:
+            name = row["id"]
+            self.assertEqual(("closed", "accepted"), (row["status"], row["integration"]["status"]))
+            self.assertEqual("closed", original[name]["status"])
+            self.assertEqual(row["review"], original[name]["acceptance_record"]["review"])
+            self.assertEqual(original[name], check("recheck", name))
+
+        orders = fixture.root / "client/orders"
+        delivered = orders.read_bytes()
+        orders.write_text("stale")
+        self.assertEqual(view, fixture.cli("view")["tasks"])
+        self.assertEqual(original, history())
+        self.assertEqual({"A": ("closed", "recheck_required"),
+                          "B": ("recheck_required", "recheck_required")}, current())
+        for name in original:
+            with self.subTest(member=name):
+                with self.assertRaises(TaskGraphError) as failure:
+                    check("recheck", name)
+                message = str(failure.exception)
+                self.assertIn("joint review [A, B]", message)
+                self.assertEqual(name == "A", "A individual evidence is current" in message)
+                self.assertIn("B revision 1 final evidence", message)
+                self.assertIn(original["B"]["acceptance_record"]["review"], message)
+                self.assertNotIn(original["A"]["acceptance_record"]["review"], message)
+                self.assertIn("session-pm-check recheck B", message)
+                self.assertNotIn("session-view", message)
+
+        orders.write_bytes(delivered)
+        transcript.unlink()
+        self.assertEqual({name: ("closed", "recheck_required") for name in original}, current())
+        with self.assertRaisesRegex(TaskGraphError, r"joint review \[A, B\].*session-pm-check recheck A"):
+            check("recheck", "A")
+        self.assertEqual(original, history())
+        transcript.write_bytes(frozen)
+        for name in original:
+            self.assertEqual(original[name], check("recheck", name))
+        self.assertEqual(view, fixture.cli("view")["tasks"])
 
     def setUp(self):
         self.scratch = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -466,6 +590,9 @@ class NativeTwoRepoAcceptanceTest(unittest.TestCase):
 
     def test_actual_module_commands_and_cross_language_contract(self):
         """Actual copied product modules; no host registration or runtime PASS implied."""
+        self._require_module_evidence(explicit=True)
+
+    def _check_module_evidence(self):
         output = os.environ.get("AWF_TWO_REPO_RESULTS")
         key = (os.environ.get("AWF_TWO_REPO_ROOT"), output)
         cached = type(self)._module_evidence

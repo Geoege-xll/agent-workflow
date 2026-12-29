@@ -11,7 +11,7 @@ cd -- "${PACK_DIR}"
 # exec 使测试失败/中断直接成为入口的退出状态；不加重试，也不吞掉 unittest 输出。
 exec bash "${PACK_DIR}/lib/python_runtime.sh" -B -X utf8 - "$@" <<'PY'
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import importlib
 import os
 from pathlib import Path
@@ -28,62 +28,70 @@ import unittest
 # 使测试进入临时项目后延迟导入的 lib、product 仍来自本仓，也兼容已禁用空串的解释器。
 sys.path[:] = [str(Path.cwd()), *(entry for entry in sys.path if entry)]
 
-TEST_DIRECTORIES = ("harness", "documents", "prototype", "native_config", "packaging")
-HARNESS_DIRECTORIES = ("dispatch", "qa", "project", "integration", "contracts", "delivery", "hosts", "runtime")
-TEST_PACKAGES = (*TEST_DIRECTORIES, *("harness." + name for name in HARNESS_DIRECTORIES))
-TEST_MODULE = r"test_[A-Za-z0-9_]+"
-TEST_TARGET = re.compile(
-    rf"(tests\.(?:(?:{'|'.join(map(re.escape, TEST_PACKAGES))})\.)?{TEST_MODULE})"
-    r"(?:\.([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?)?"
-)
+
+def modules(package, *names):
+    return tuple(f"tests.{package}.test_{name}" for name in names)
 
 
-def modules(*names):
-    return tuple("tests.test_" + name for name in names)
-
-
-# 只登记现行模块。一个模块可同时服务于产品和交付验证；组合选择器时，
-# 下方统一按模块和真实用例去重，避免重复执行写入临时项目的集成测试。
-GROUPS = {
-    "plugin": modules(
-        "antigravity_dispatch_receipt", "antigravity_native_hook", "antigravity_progress",
-        "astra_instruction_adaptation", "bootstrap_routing",
-        "capacity_defaults", "claude_authorization", "claude_candidate_source", "claude_first_install",
-        "claude_progress", "claude_stream", "codex_mcp_location", "compact_handoff", "context_read",
-        "continuous_intake_capabilities", "document_projection",
-        "evidence_workflow", "harness_entry", "lifecycle_integration",
-        "maintenance_452", "native_evidence_human", "native_two_repo_acceptance", "native_usage", "platform_fs", "plugin_delivery",
-        "plugin_maintenance_contract", "plugin_resources",
-        "pm_dispatch_contract", "profile_context",
-        "project_discovery", "project_id_initialization", "project_reading",
-        "qa_rule_routing", "reuse_metrics", "rule_boundary_contracts",
-        "runtime_and_discovery", "runtime_hooks", "runtime_store",
-        "selected_skills", "session_acceptance", "session_authorization", "session_auto_evidence",
-        "session_confirmation", "session_delivery", "session_flow", "session_recovery", "session_shared_authority",
-        "session_inception", "session_native", "session_pm", "session_protected", "session_receipts", "session_roles",
-        "session_shared_git", "session_workspace", "shared_memory_contract", "shared_workspace", "task_assessment",
-        "task_view", "version_view", "workflow_authorities", "workflow_integration", "write_guard",
+# 每个模块只登记一次，共享模块同时列出适用产品。限定名使同名新文件不能顶替已登记模块。
+OWNERSHIP = {
+    ("plugin",): (
+        *modules("documents", "context_read", "project_reading"),
+        *modules("harness", "452_cleanup_boundary", "452_faults", "452_handoff_projection",
+                 "452_receipts", "maintenance_452", "session_storage_continuity"),
+        *modules("harness.contracts", "astra_instruction_adaptation", "plugin_maintenance_contract",
+                 "pm_dispatch_contract", "rule_boundary_contracts", "shared_memory_contract",
+                 "task_assessment", "workflow_authorities"),
+        *modules("harness.delivery", "native_usage"),
+        *modules("harness.dispatch", "compact_handoff", "core_boundaries", "document_projection",
+                 "native_evidence_human", "pm_records", "session_authorization", "session_auto_evidence",
+                 "session_confirmation", "session_flow", "session_inception", "session_native",
+                 "session_pm", "session_protected", "session_receipts", "session_recovery", "session_roles",
+                 "session_shared_authority", "session_shared_git", "session_workspace", "shared_workspace",
+                 "state451", "write_guard"),
+        *modules("harness.hosts", "antigravity_dispatch_receipt", "antigravity_native_hook",
+                 "antigravity_progress", "bootstrap_routing", "claude_authorization", "claude_candidate_source",
+                 "claude_first_install", "claude_progress", "claude_stream", "continuous_intake_capabilities",
+                 "runtime_hooks"),
+        *modules("harness.integration", "reuse_metrics"),
+        *modules("harness.project", "capacity_defaults", "profile_context", "project_discovery",
+                 "project_id_initialization"),
+        *modules("harness.qa", "native_two_repo_acceptance", "qa_rule_routing", "session_acceptance",
+                 "session_delivery"),
+        *modules("harness.runtime", "platform_fs", "plugin_resources", "runtime_and_discovery", "selected_skills"),
+        *modules("native_config", "task_view", "version_view"),
+        *modules("packaging", "codex_mcp_location", "evidence_workflow", "harness_entry",
+                 "lifecycle_integration", "runtime_store", "workflow_integration"),
     ),
-    "native-config": modules(
-        "native_config", "native_preparation", "native_preferences", "native_inventory",
+    ("native-config",): modules(
+        "native_config", "native_config", "native_preparation", "native_preferences", "native_inventory",
         "native_config_codecs", "native_config_commands", "native_config_server", "browser_sessions",
-        "native_config_mcp", "native_config_packaging", "plugin_console", "plugin_config_launcher",
-        "config_distribution",
+        "native_config_mcp", "plugin_console",
     ),
-    "prototype": modules(
-        "document_safety", "prototype_adapters", "prototype_fingerprints", "prototype_workspace",
-        "prototype_workspace_runtime", "prototype_feedback", "prototype_review", "prototype_live",
-        "prototype_server", "prototype_file_entry", "prototype_compatibility_452",
+    ("prototype",): (
+        *modules("documents", "document_safety"),
+        *modules("prototype", "prototype_adapters", "prototype_fingerprints", "prototype_workspace",
+                 "prototype_workspace_runtime", "prototype_feedback", "prototype_review", "prototype_live",
+                 "prototype_server", "prototype_file_entry", "prototype_compatibility_452"),
     ),
-    "plans": modules("plan_and_shallow_docs", "document_relations", "document_links"),
-    "packaging": modules(
-        "plugin_delivery", "native_config_packaging", "candidate_delivery", "plugin_config_launcher",
-        "config_distribution", "plugin_source_publication", "remote_install_smoke", "source_freeze", "inflight_upgrade",
-    ),
+    ("plans",): modules("documents", "plan_and_shallow_docs", "document_relations", "document_links"),
+    ("packaging",): modules("packaging", "candidate_delivery", "plugin_source_publication",
+                            "remote_install_smoke", "source_freeze", "inflight_upgrade"),
+    ("plugin", "packaging"): modules("packaging", "plugin_delivery"),
+    ("native-config", "packaging"): modules("packaging", "native_config_packaging",
+                                           "plugin_config_launcher", "config_distribution"),
 }
-# current 是 CI 的显式维护清单。full 独立发现仓库测试，可以发现已建立但漏登记的模块。
-# 入口自测对照两者，使新增测试必须归到对应产品组才能通过 CI。
-GROUPS["current"] = modules("validation_runner") + tuple(target for group in GROUPS.values() for target in group)
+
+
+def product_groups(parser):
+    groups = defaultdict(list, current=["tests.test_validation_runner"])
+    for owners, targets in OWNERSHIP.items():
+        for owner in (*owners, "current"):
+            groups[owner].extend(targets)
+    for target, count in Counter(groups["current"]).items():
+        if count > 1:
+            parser.error("测试模块重复登记：" + target)
+    return groups
 
 
 def make_parser():
@@ -91,15 +99,17 @@ def make_parser():
         description="运行 xy-workflow 和 Native Agent Config 的 unittest 验证，无参数时只显示帮助。",
         epilog=("产品分组：plugin、native-config、prototype、plans、packaging。\n"
                 "current：运行上述各组与验证入口自测，用于 PR/push 门禁。\n"
-                "full：发现并运行 tests 根部、五个测试目录及 harness 已登记子目录中的 test_*.py 模块。\n"
+                "full：递归发现 tests 下的 test_*.py 模块，排除 fixtures 夹具树和符号链接。\n"
                 "节点：tests.[目录.]test_模块[.测试类[.test_方法]]，允许与组组合。\n"
                 "示例：bash scripts/test_workflow.sh --list plugin native-config\n"
-                "      bash scripts/test_workflow.sh tests.harness.task_graph.test_task_graph_init\n"
+                "      bash scripts/test_workflow.sh --list-cases current --shard 1 4\n"
                 "历史证据夹具默认随单次运行回收。需保留隔离状态时，设置 AWF_TASK_POOL_STATE_HOME 为已创建的私有物理绝对目录。\n"
                 "依赖：Python >= 3.11，原生配置网页 JS 验证需要 Node。"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--list", action="store_true", help="校验后逐行显示实际测试目标，不运行测试")
+    listing = parser.add_mutually_exclusive_group()
+    listing.add_argument("--list", action="store_true", help="校验后逐行显示实际测试目标，不运行测试")
+    listing.add_argument("--list-cases", action="store_true", help="逐行显示分片内完整用例 ID，不运行测试")
     parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                         help="按已验证的目标分片，序号从 1 开始")
     parser.add_argument("selectors", nargs="*", metavar="组或节点")
@@ -114,22 +124,24 @@ def flatten(suite):
             yield item
 
 
-def discover_modules():
-    # 只枚举已登记目录的直接子文件。先检查父目录，避免沿 harness 软链进入其子目录。
+def discover_modules(parser):
+    # 发现范围独立于产品归属。夹具工程本身包含示例测试，不导入其中任何模块。
     root = Path("tests")
     if root.is_symlink():
         return {}
-    directories = [root, *(root / name for name in TEST_DIRECTORIES)]
-    harness = root / "harness"
-    if not harness.is_symlink():
-        directories.extend(harness / name for name in HARNESS_DIRECTORIES)
-    paths = [
-        path
-        for directory in directories
-        if not directory.is_symlink()
-        for path in directory.glob("test_*.py")
-        if re.fullmatch(TEST_MODULE, path.stem) and path.is_file() and not path.is_symlink()
-    ]
+    paths = []
+    for directory, children, files in os.walk(root):
+        children[:] = [name for name in children if name not in {"fixtures", "__pycache__"}]
+        for name in files:
+            if not name.startswith("test_") or not name.endswith(".py"):
+                continue
+            path = Path(directory, name)
+            if path.is_symlink() or not path.is_file():
+                continue
+            if not re.fullmatch(r"test_[A-Za-z0-9_]+", path.stem) or not all(
+                    part.isidentifier() for part in path.parent.parts):
+                parser.error("测试模块路径无效：" + str(path))
+            paths.append(path)
     # 按文件名保持迁移前 full 的运行顺序。同名文件可用限定名选择。
     return {
         ".".join(path.with_suffix("").parts): path.stem
@@ -138,18 +150,19 @@ def discover_modules():
 
 
 def canonical_target(target, available, aliases, parser):
-    match = TEST_TARGET.fullmatch(target)
-    if not match:
+    if not target.startswith("tests.") or not all(part.isidentifier() for part in target.split(".")):
         parser.error("未知测试组或节点：" + target)
-    module_name, case_name, method_name = match.groups()
-    if module_name not in available:
-        candidates = aliases[module_name]
+    # 只解析已发现的模块或其历史简称，后缀最多为类名和方法名。
+    for depth in range(3):
+        module_name, *node = target.rsplit(".", depth)
+        if module_name in available:
+            return (module_name, *node)
+        candidates = aliases.get(module_name, ())
         if len(candidates) > 1:
             parser.error("测试模块名称有歧义，请使用限定名：" + module_name)
-        if not candidates:
-            parser.error("未知测试模块：" + module_name)
-        module_name = candidates[0]
-    return tuple(part for part in (module_name, case_name, method_name) if part is not None)
+        if candidates:
+            return (candidates[0], *node)
+    parser.error("未知测试模块：" + target)
 
 
 def load_target(target, parser):
@@ -228,7 +241,12 @@ def validate_fixture_override(value):
 
 
 def run_selected(args, parser):
-    available = discover_modules()
+    available = discover_modules(parser)
+    groups = product_groups(parser)
+    if "current" in args.selectors:
+        unassigned = available.keys() - set(groups["current"])
+        if unassigned:
+            parser.error("测试模块未归组：" + "、".join(sorted(unassigned)))
     aliases = defaultdict(list)
     for module_name, basename in available.items():
         aliases["tests." + basename].append(module_name)
@@ -239,8 +257,13 @@ def run_selected(args, parser):
     for selector in args.selectors:
         if selector == "full":
             selectors.extend(available)
+        elif selector in groups:
+            missing = set(groups[selector]) - available.keys()
+            if missing:
+                parser.error("已登记测试模块缺失：" + "、".join(sorted(missing)))
+            selectors.extend(groups[selector])
         else:
-            selectors.extend(GROUPS.get(selector, (selector,)))
+            selectors.append(selector)
     # 同一节点的限定名与简称先归一为真实模块，再按首次出现的顺序去重。
     targets = dict.fromkeys(canonical_target(target, available, aliases, parser) for target in selectors)
     # 即使某个子节点会被父模块覆盖，也必须先验证用户显式写入的节点。否则
@@ -250,27 +273,46 @@ def run_selected(args, parser):
         target for target in targets
         if not any(target[:length] in targets for length in range(1, len(target)))
     ]
+    # 选择器已归一。此时同一个 ID 出现两次是收集错误，分片前就要报告。
+    seen = set()
+    for target in plan:
+        for case in resolved[target]:
+            case_id = case.id()
+            if case_id in seen:
+                parser.error("重复测试 ID：" + case_id)
+            seen.add(case_id)
+    # 业务模块声明跨模块必测集。分片前查漏，分片内用真实执行结果确认，绝不再次执行。
+    required = set()
+    if {"current", "full"}.intersection(args.selectors):
+        required.update(name for module in available
+                        for name in getattr(sys.modules[module], "REQUIRED_CASES", ()))
+        if required - seen:
+            parser.error("必测用例未收集：" + "、".join(sorted(required - seen)))
     if args.shard:
         index, total = args.shard
         if not 1 <= index <= total <= len(plan):
             parser.error("测试分片须满足 1 <= INDEX <= TOTAL <= 目标数")
         plan = plan[index - 1::total]
-    collected = [(target, resolved[target]) for target in plan]
     if args.list:
         print("\n".join(".".join(target) for target in plan))
         return 0
-    # 同一真实 case 即使经多个模块别名到达也只执行一次；这不是失败重试入口。
-    cases = {}
-    for _, tests in collected:
-        for case in tests:
-            cases.setdefault(case.id(), case)
+    cases = [case for target in plan for case in resolved[target]]
+    if args.list_cases:
+        print("\n".join(case.id() for case in cases))
+        return 0
     # 网页 JS 是当前产品的真实消费者。显式选择它却没有 Node 时必须失败，
     # 避免 unittest 的历史 skip 装饰器让 current 门禁在缺依赖时显示绿色。
-    if (any(name.startswith("tests.native_config.test_plugin_console.ConsoleJavascriptTest.") for name in cases)
+    if (any(case.id().startswith("tests.native_config.test_plugin_console.ConsoleJavascriptTest.") for case in cases)
             and shutil.which("node") is None):
         parser.error("原生配置网页 JS 验证需要已有 Node；未执行测试")
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases.values()))
-    return 0 if result.wasSuccessful() else 1
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases))
+    for case, reason in result.skipped:
+        print(f"SKIP {case.id()}  {reason}", file=sys.stderr)
+    incomplete = required.intersection(
+        getattr(case, "test_case", case).id() for case, _ in (*result.skipped, *result.expectedFailures))
+    if incomplete:
+        print("必测用例未通过：" + "、".join(sorted(incomplete)), file=sys.stderr)
+    return 0 if result.wasSuccessful() and not incomplete and result.testsRun == len(cases) else 1
 
 
 raise SystemExit(main())

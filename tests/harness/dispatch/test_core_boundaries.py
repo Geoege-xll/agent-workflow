@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from tests.harness.dispatch.session_fixtures import compare_capture
 from lib.harness.dispatch import session_auto_evidence
-from lib.harness.qa.session_delivery import verify_origin
 from lib.hosts.native_tools import select_receipts
 from lib.runtime.contracts import TaskGraphError
 from lib.runtime.record_io import digest
@@ -117,7 +117,7 @@ class CurrentGroupTest(unittest.TestCase):
             path = self.root / f"capture-{index}.jsonl"
             path.write_bytes(body)
             submitted.append(dict(run, path=path.name, sha256=digest(body)))
-        return verify_origin(self.root, dict(runs=submitted), events, cwd=str(self.root),
+        return compare_capture(self.root, dict(runs=submitted), events, cwd=str(self.root),
                              approved_commands=commands, terminal=(host, "DELIVERED", self.marker))
 
     def test_latest_receipt_per_command_is_shared_by_manual_and_auto(self):
@@ -129,8 +129,7 @@ class CurrentGroupTest(unittest.TestCase):
         self.assertEqual(frozenset({"c", "d"}), ids)
         self.assertEqual(ids, self.manual(events, commands, runs, bodies))
         old_runs, old_bodies, _ = self.prepare([self.start, *first, self.end], commands)
-        with self.assertRaises(TaskGraphError):
-            self.manual(events, commands, old_runs, old_bodies)
+        self.assertFalse(self.manual(events, commands, old_runs, old_bodies))
         self.assertEqual(ids, self.manual(events, commands[::-1], runs[::-1], bodies[::-1]))
         for good, expected in (
                 ([*first, *final[:-2]], {"c", "b"}),
@@ -219,8 +218,7 @@ class CurrentGroupTest(unittest.TestCase):
                     self.assertEqual(frozenset({"two"}), ids)
                     self.assertEqual(ids, self.manual(events, ["check"], runs, bodies))
                     earlier_runs, earlier_bodies, _ = self.prepare([self.start, *first, self.end], ["check"])
-                    with self.assertRaises(TaskGraphError):
-                        self.manual(events, ["check"], earlier_runs, earlier_bodies)
+                    self.assertFalse(self.manual(events, ["check"], earlier_runs, earlier_bodies))
 
     def test_single_repeated_completion_only_command_rejects_unverified_groups(self):
         first_call, first_result = codex_pair("check", "one")

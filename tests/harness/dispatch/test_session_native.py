@@ -12,12 +12,13 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.harness.dispatch.session_fixtures import compare_capture
 from lib.harness.dispatch import harness_cli, host_events, session_flow, session_native, write_guard
 from lib.harness.task_graph import records
 from lib.hosts import dispatch_contract, native_tools
 from lib.harness.task_graph.model import TaskGraphError, require
 from lib.runtime.contracts import Fault
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 from tests.harness.dispatch.test_session_flow import NO_DOCS
 
 
@@ -230,8 +231,8 @@ class NativeSessionTest(unittest.TestCase):
         document["projects"][str(self.root)] = dict(defaults={"model": "example-1"},
             agents={"xy-apple": dict(effort="high")})
         path.write_text(json.dumps(document))
-        self.cli("propose", task=dict(self.spec, role="xy-apple"))
-        self.cli("authorize")
+        proposal = self.cli("propose", task=dict(self.spec, role="xy-apple"))
+        self.cli("authorize", decision=pm_decision(proposal))
 
     def feedback(self):
         return preferences.read_feedback("codex", "xy-apple", self.root)
@@ -270,9 +271,9 @@ class NativeSessionTest(unittest.TestCase):
 
     def prepare_ui_delivery(self):
         (self.root / "mock.html").write_text("<main>approved</main>")
-        self.cli("propose", task=dict(self.spec, role="xy-web", ui="accepted_prototype", prototype="mock.html"))
+        proposal = self.cli("propose", task=dict(self.spec, role="xy-web", ui="accepted_prototype", prototype="mock.html"))
         user_turn(self.home, self.root, self.pm, "验收原型并按方案开发")
-        self.cli("authorize")
+        self.cli("authorize", decision=pm_decision(proposal))
         bound = self.launch("web")
         self.assertIn("xy-ui-design", [Path(p).parent.name for p in bound["instructions"]["skill_files"]])
         (self.workspace / "board").write_text("board")
@@ -651,8 +652,8 @@ class NativeSessionTest(unittest.TestCase):
         self.spec.update(skill_sources={"project-review": dict(path=str(path),
                          sha256=records.digest(path.read_bytes()))})
         proposal = self.cli("propose", task=self.spec)
-        self.assertEqual("direct", proposal["authorization"])
-        self.cli("authorize")
+        self.assertEqual("ordinary", proposal["decision_kind"])
+        self.cli("authorize", decision=pm_decision(proposal))
         reply = self.launch("worker", native_fields=["fork_turns"])
         self.assertNotIn(str(path), reply["instructions"]["skill_files"])
         (self.workspace / "board").write_text("board")
@@ -664,8 +665,8 @@ class NativeSessionTest(unittest.TestCase):
 
     def test_missing_required_and_optional_skills_have_different_effects(self):
         self.spec.update(required_skills=["absent"], supplemental_skills=["optional"])
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         with self.assertRaises(TaskGraphError):
             self.launch("worker")
         report = preferences.read_feedback("codex", "xy-backend", self.root)
@@ -674,8 +675,8 @@ class NativeSessionTest(unittest.TestCase):
         self.assertEqual(["A"], self.cli("view")["ready"])
 
     def start_worker(self):
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("worker")
 
     def test_optional_absence_does_not_prevent_binding(self):
@@ -688,8 +689,8 @@ class NativeSessionTest(unittest.TestCase):
     def test_separate_skill_handoffs_and_independent_acceptance_report(self):
         self.spec.update(required_skills=["xy-mobile-ui"], qa_required_skills=["xy-code-standards"],
                          audit_surfaces=["concurrency"], skill_commands={"xy-mobile-ui": "cat board"})
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         worker = self.launch("worker", native_fields=["fork_turns"])
         self.assertIn("xy-mobile-ui", worker["activation"])
         (self.workspace / "board").write_text("board")
@@ -740,8 +741,8 @@ class NativeSessionTest(unittest.TestCase):
     def test_consultation_needs_implementation_and_read_only_scope(self):
         spec = self.consultation()
         user_turn(self.home, self.root, self.pm, "现在 UI 风格还不够精致，帮我分析一下星河看板怎么优化")
-        self.assertEqual("direct", self.cli("propose", task=spec)["authorization"])
-        self.cli("authorize")
+        proposal = self.cli("propose", task=spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         bound = self.launch("consultant")
         self.assertIn("xy-ui-design", bound["activation"])
         self.assertFalse(write_guard.view(self.root))
@@ -766,9 +767,9 @@ class NativeSessionTest(unittest.TestCase):
         spec["skill_sources"] = {"project-review": dict(path=str(path), sha256=records.digest(path.read_bytes()))}
         user_turn(self.home, self.root, self.pm, "按外部规范只读分析星河看板")
         proposal = self.cli("propose", task=spec)
-        self.assertEqual("direct", proposal["authorization"])
+        self.assertEqual("ordinary", proposal["decision_kind"])
         self.assertEqual(spec["skill_sources"], proposal["scope"]["skill_sources"])
-        self.cli("authorize")
+        self.cli("authorize", decision=pm_decision(proposal))
         self.assertEqual([], self.launch("consultant")["scope"]["paths"])
         with self.assertRaises(TaskGraphError):
             self.cli("deliver", runs=[])
@@ -842,8 +843,8 @@ class NativeSessionTest(unittest.TestCase):
 
     def codex_round_trip(self):
         self.assertEqual([], self.cli("view")["tasks"])
-        self.assertEqual("direct", self.cli("propose", task=self.spec)["authorization"])
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("worker")
         (self.workspace / self.filename).write_text(self.content)
         fresh = self.finish("DELIVERED")
@@ -898,11 +899,9 @@ class NativeSessionTest(unittest.TestCase):
         current = self.finish("PASS")
         (self.root / "replayed.jsonl").write_bytes((self.home / "archived.jsonl").read_bytes())
         replay = dict(runs[0], path="replayed.jsonl", agent_id=self.agent)
-        from lib.harness.qa.session_delivery import verify_origin
         binding = self.cli("view")["tasks"][0]["binding"]
         _, events, _ = session_native.native_generation.read(self.root, self.pm, binding)
-        with self.assertRaises(TaskGraphError):
-            verify_origin(self.root, dict(runs=[replay]), events, cwd=str(self.workspace))
+        self.assertFalse(compare_capture(self.root, dict(runs=[replay]), events, cwd=str(self.workspace)))
         with self.assertRaises(TaskGraphError):
             self.cli("review", verdict="PASS", runs=[dict(replay, agent_id=runs[0]["agent_id"])])
         with self.assertRaisesRegex(TaskGraphError, "previous execution"):
@@ -920,8 +919,8 @@ class NativeSessionTest(unittest.TestCase):
         with self.assertRaises(TaskGraphError):
             self.cli("propose", task=dict(spec, paths=["board"]))
         proposal = self.cli("propose", task=spec)
-        self.assertEqual("direct", proposal["authorization"])
-        self.cli("authorize")
+        self.assertEqual("ordinary", proposal["decision_kind"])
+        self.cli("authorize", decision=pm_decision(proposal))
         self.launch("independent")
         self.assertEqual("reviewing", self.bound["status"])
         runs = self.finish("PASS")
@@ -944,8 +943,8 @@ class NativeSessionTest(unittest.TestCase):
         self.assertEqual(guards, write_guard.view(self.root))
 
     def test_joint_projection_conflict_precedes_dispatch(self):
-        self.cli("propose", task=dict(self.spec, document_paths=["docs/PROJECT.md"]))
-        self.cli("authorize")
+        proposal = self.cli("propose", task=dict(self.spec, document_paths=["docs/PROJECT.md"]))
+        self.cli("authorize", decision=pm_decision(proposal))
         user_turn(self.home, self.root, self.pm, "请实现订单列表")
         with self.assertRaisesRegex(TaskGraphError, "single batch"):
             self.cli("propose", task=dict(self.spec, id="B", request_id="A", goal="订单列表",
@@ -961,8 +960,8 @@ class NativeSessionTest(unittest.TestCase):
                             goal="订单列表", paths=["client/orders"], inputs=["board"]))]:
             if name == "B":
                 user_turn(self.home, self.root, self.pm, "请实现订单列表")
-            self.cli("propose", task=spec)
-            self.cli("authorize", id=name)
+            proposal = self.cli("propose", task=spec)
+            self.cli("authorize", id=name, decision=pm_decision(proposal))
             self.launch("worker" + name, task_id=name)
             target = spec["paths"][0]
             (self.workspace / target).write_text(target)
@@ -1072,8 +1071,8 @@ class NativeSessionTest(unittest.TestCase):
         user_turn(self.home, self.root, self.pm, request)
         parent = next((config / "projects").rglob("*.jsonl"))
         command, = self.spec["commands"]
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         for kind in ("writer", "reviewer"):
             if kind == "reviewer" and large_review:
                 with session_flow._plan(self.root, self.pm, write=True) as (state, save):
@@ -1207,8 +1206,8 @@ class NativeSessionTest(unittest.TestCase):
         topic, index, draft, projection = self.prepare_topic()
         projection = dict(controlled_document_projection=projection)
         self.spec.update(drafts={topic.relative_to(self.root).as_posix(): draft}, **projection)
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         approval = self.launch("author")["approval"]
         (self.workspace / "board").write_text("board")
         self.cli("deliver", runs=self.finish("DELIVERED"))
@@ -1243,8 +1242,8 @@ class NativeSessionTest(unittest.TestCase):
             name = spec["id"]
             if name == "B":
                 user_turn(self.home, self.root, self.pm, "请实现订单列表")
-            self.cli("propose", task=spec)
-            self.cli("authorize", id=name)
+            proposal = self.cli("propose", task=spec)
+            self.cli("authorize", id=name, decision=pm_decision(proposal))
             bound = self.launch("writer" + name, task_id=name)
             (self.workspace / spec["paths"][0]).write_text("board")
             self.finish("DELIVERED")
@@ -1279,8 +1278,8 @@ class NativeSessionTest(unittest.TestCase):
         self.assertFalse((self.home / "private" / "task-pools").exists())
 
     def test_abandon_only_current_unbound_isolated_reservation(self):
-        self.cli("propose", task=self.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.assertEqual(["A"], self.cli("view")["ready"])
         self.cli("start", capacity={"host_available_subagents": 1})
         with self.assertRaises(TaskGraphError):

@@ -90,9 +90,15 @@ def main(argv=None):
     project_cleanup.add_argument("--paths", nargs="+", required=True)
     project_cleanup.add_argument("--archive-equivalence", action="append", nargs=2, default=[])
     project_cleanup.add_argument("--expect-revision")
+    history_index = commands.add_parser("register-history", allow_abbrev=False)
+    history_index.add_argument("--project", type=Path, required=True)
+    history_index.add_argument("--pm", required=True)
+    history_index.add_argument("--entry", type=Path, required=True)
+    history_index.add_argument("--entry-sha256", required=True)
     recover = commands.add_parser("recover", allow_abbrev=False)
     recover.add_argument("--project", type=Path, required=True)
     recover.add_argument("--pm", required=True)
+    recover.add_argument("--stopped-task", help="only verify and settle this task's original STOPPED receipt")
     interrupted = commands.add_parser("recover-cleanup", allow_abbrev=False)
     interrupted.add_argument("--transaction", required=True)
     interrupted.add_argument("--history", action="store_true", help="recover a transaction in the current account stable history scope")
@@ -157,11 +163,17 @@ def main(argv=None):
                     "original project differs from maintenance data root")
             result = project_cleanup.preview(data, args.host, project, args.paths, args.archive_equivalence,
                                              expected=args.expect_revision)
+        elif args.command == "register-history":
+            project = physical_name(args.project, directory=True)
+            require(project == args.project and not data.is_relative_to(project) and not project.is_relative_to(data),
+                    "original project differs from maintenance data root")
+            result = workflow.register_history(data, args.host, project, args.pm, args.entry, args.entry_sha256)
         elif args.command == "recover":
             project = physical_name(args.project, directory=True)
             require(project == args.project and not data.is_relative_to(project) and not project.is_relative_to(data),
                     "original project differs from maintenance data root")
-            result = workflow.recover_plan(data, args.host, project, args.pm, PACKAGE, args.manifest_sha256)
+            result = workflow.recover_plan(data, args.host, project, args.pm, PACKAGE, args.manifest_sha256,
+                                           stopped_task=args.stopped_task)
         elif args.command == "recover-cleanup":
             result = workflow.recover_cleanup(scope, args.host, args.transaction)
         elif args.command == "guard-permissions":

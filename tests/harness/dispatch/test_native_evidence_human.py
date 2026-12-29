@@ -7,7 +7,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import native_evidence, session_flow
 from lib.hosts import pm_inputs as evidence
 
 
@@ -79,24 +78,20 @@ class ClaudeHumanEvidenceTest(unittest.TestCase):
         with patch.object(evidence, "_COMPACT_LIMIT", 6):
             self.assertIsNone(self.latest(rows))
 
-    def test_native_compact_cannot_confirm_summary_or_consume_same_user_twice(self):
+    def test_native_compact_preserves_the_original_user_event_identity(self):
         rows = self.auto_compact()
-        state = dict(consumed=[])
         root = Path("/project")
         with TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "synthetic.jsonl"
-            self.enterContext(patch.object(native_evidence, "_check_actor", return_value="pm"))
             self.enterContext(patch.object(evidence, "_pm_paths", return_value=[path]))
             path.write_text(json.dumps(rows[0]) + "\n")
-            original = native_evidence._actor(root, "claude:pm", "claude")
-            session_flow._consume(state, original["current"])
+            original = evidence.latest_input(root, "claude", "pm")
+            self.assertTrue(original[1]["current"])
             with path.open("a") as stream:
                 for row in rows[1:]:
                     print(json.dumps(row), file=stream)
-            restored = native_evidence._actor(root, "claude:pm", "claude")
+            restored = evidence.latest_input(root, "claude", "pm")
             self.assertEqual(restored, original)
-            with self.assertRaisesRegex(evidence.TaskGraphError, "already applied"):
-                session_flow._consume(state, restored["current"])
 
     def test_auto_compact_requires_one_unbroken_native_turn(self):
         rows = self.auto_compact()

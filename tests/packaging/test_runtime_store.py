@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -479,20 +480,47 @@ class RuntimeStoreTest(unittest.TestCase):
         self.assertFalse((current.parent / "claude").exists())
         self.assertEqual(b"broken", legacy.read_bytes())
         runtime_store.verify_retained(old, "codex", sha)
-        # 中途失败保留本端当前版本，损坏的上一代不可回滚。
-        with patch.object(runtime_store.os, "replace", side_effect=OSError("interrupted")):
-            with self.assertRaises(OSError):
-                runtime_store._change(type("Args", (), {"command": "rollback"})(), ("codex", None, None))
-        self.assertEqual(second, self.command("status")["active"])
+        # 在已写完新指针、尚未交换旧指针时中断，不能误拦其他文件操作。
+        pointer = self.store / "active.json"
+        before = pointer.read_bytes()
+        revision = self.command("preview-rollback", script=script)["revision"]
+
+        def interrupt(staged, name, source_fd, target_fd):
+            self.assertEqual(pointer.name, name)
+            for fd in (source_fd, target_fd):
+                self.assertTrue(os.path.samestat(self.store.stat(), os.fstat(fd)))
+            self.assertEqual(dict(json.loads(before), active=pin, previous=second),
+                             json.loads((self.store / staged).read_bytes()))
+            raise OSError("interrupted pointer exchange")
+
+        rollback = SimpleNamespace(command="rollback", expect_revision=revision)
+        with patch("lib.runtime.private_files.rename_exchange", side_effect=interrupt) as exchange, \
+             patch.object(sys, "path", sys.path.copy()), self.assertRaisesRegex(OSError, "interrupted pointer exchange"):
+            runtime_store._change(rollback, ("codex", installed, sha))
+        exchange.assert_called_once()
+        self.assertFalse((self.store / exchange.call_args.args[0]).exists())
+        self.assertEqual(before, pointer.read_bytes())
+        self.assertEqual(current, runtime_store.resolve_runtime(installed))
+        for package in (old, current):
+            runtime_store.verify_retained(package, "codex", sha)
+
+        # 上一代损坏时拒绝切换。修复后重试原预览，重复提交不能再切回去。
         item = old / "plugins/source_pack.py"
         body = item.read_bytes()
         item.write_bytes(body + b"\n")
-        self.command("rollback", ok=False)
+        self.assertIn("文件校验失败", self.command("rollback", ok=False))
+        self.assertEqual(before, pointer.read_bytes())
+        self.assertEqual(second, self.command("status")["active"])
         with self.assertRaises(RuntimeError):
             runtime_store.verify_retained(old, "codex", sha)
         item.write_bytes(body)
-        self.assertEqual(pin, self.command("rollback")["active"])
-        self.assertTrue(current.is_dir())
+        retry = ("rollback", "--expect-revision", revision)
+        self.assertEqual({"active": pin, "previous": second}, self.command(*retry, script=script))
+        restored = pointer.read_bytes()
+        self.assertIn("预览已失效", self.command(*retry, script=script, ok=False))
+        self.assertEqual(restored, pointer.read_bytes())
+        self.assertEqual(old, runtime_store.resolve_runtime(installed))
+        runtime_store.verify_retained(current, "codex", sha)
         item.unlink()
         item.symlink_to(current / "plugins/source_pack.py")
         with self.assertRaises(RuntimeError):

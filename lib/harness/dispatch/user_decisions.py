@@ -56,9 +56,9 @@ def kind(specs):
     return "ordinary"
 
 
-def register(pm, proposal, decision, document=None):
+def register(pm, proposal, decision, document=None, *, recorded=None):
     scope = proposal["digest"]
-    key = decision_key(decision, scope, proposal["decision_kind"])
+    key = decision_key(decision, scope, proposal["decision_kind"], recorded=recorded)
     require(decision["outcome"] == "approve", "explicit user approval required", code=Fault.AUTHORIZATION)
     require(document == proposal.get("architecture_decision"),
             "architecture decision differs from frozen document target", code=Fault.AUTHORIZATION)
@@ -94,29 +94,6 @@ def seal(snapshot, event, *, batch=None):
     return dict(record, sha256=json_digest(record))
 
 
-def authorize(event, proposal, specs, *, document_decision):
-    """Reconstruct a historical dedicated architecture receipt for projection checks only."""
-    from lib.skills.confirmation_questions import independent_confirmation
-    confirmation = proposal.get("independent_confirmation", {})
-    reasons = confirmation.get("reasons", [])
-    require(specs == [proposal["scope"]] and document_decision
-            and document_decision == architecture_decision(proposal)
-            and "架构正文" in reasons and confirmation == independent_confirmation(proposal, reasons=reasons),
-            "architecture decision differs from historical question")
-    context = dict(kind="independent", action="authorize", scope=proposal["digest"], anchor=proposal["anchor"],
-                   confirmation=confirmation, architecture_decision=document_decision)
-    if event.get("direct"):
-        display = json_digest(confirmation["prompt"])
-        require(display in event.get("displayed_questions", ()) and event.get("previous")
-                and event["current"] != proposal["anchor"] and event.get("input"),
-                "missing historical architecture display")
-        context.update(display=display, display_anchor=event["previous"])
-        if event["input"] != confirmation["reply"]:
-            context["kind"] = "pm_interpretation"
-    verify_context(proposal, dict(event=dict(event, decision_context=context)), dict(snapshot=proposal["digest"]))
-    return context
-
-
 def verify_context(snapshot, approval, record):
     """Check the recorded authority mode against the actual frozen event and scope."""
     event = approval["event"]
@@ -128,7 +105,8 @@ def verify_context(snapshot, approval, record):
         scope = group["digest"] if group else record["snapshot"]
         proposal = dict(digest=scope, decision_kind=kind([snapshot["scope"]]),
                         architecture_decision=architecture_decision(snapshot))
-        expected = register(snapshot["pm"], proposal, context.get("decision"), context.get("architecture_decision"))
+        expected = register(snapshot["pm"], proposal, context.get("decision"),
+                            context.get("architecture_decision"), recorded=event.get("current"))
         require(all(event.get(k) == v for k, v in expected.items()), "user decision differs from frozen scope")
         return
     # Only previously sealed receipts use the legacy native question format.

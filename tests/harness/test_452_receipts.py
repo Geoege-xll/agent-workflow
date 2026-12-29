@@ -1,5 +1,6 @@
 """Native validation attempts and receipt registration remain separate."""
 import copy
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -7,8 +8,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from tests.harness.dispatch.session_fixtures import compare_capture
 from lib.harness.dispatch import harness_cli, session_auto_evidence as capture, session_flow, session_native
-from lib.harness.qa.session_delivery import verify_origin, validate_runs
+from lib.harness.qa.session_delivery import validate_runs
 from lib.hosts.dispatch_contract import join_codex_waits, native_event_settlement
 from lib.hosts.native_tools import select_receipts, validate_transcript
 from lib.runtime.contracts import TaskGraphError
@@ -88,7 +90,7 @@ class ReceiptContinuity(unittest.TestCase):
         runs = [dict(run, path=f"manual-{i}.jsonl") for i, run in enumerate(runs)]
         for run, body in zip(runs, bodies, strict=True):
             (self.root / run["path"]).write_bytes(body)
-        return verify_origin(self.root, dict(runs=runs), events,
+        return compare_capture(self.root, dict(runs=runs), events,
                              approved_commands=commands or self.commands,
                              terminal=(host, verdict, self.binding["marker"]))
 
@@ -129,6 +131,8 @@ class ReceiptContinuity(unittest.TestCase):
         second = self.background("check", "b", pid=81)
         with self.assertRaises(TaskGraphError):
             select_receipts([*first[:2], *second], ["test", "check"])
+        self.assertTrue(native_event_settlement("codex", [*first[:2], *second]).resource_risk)
+        self.assertFalse(native_event_settlement("codex", [*first, *second]).resource_risk)
         valid = select_receipts([*first, *second], ["check", "test"])
         self.assertEqual(["b", "a"], [s.call_id for s in valid])
 
@@ -144,8 +148,7 @@ class ReceiptContinuity(unittest.TestCase):
                 self.assertNotIn(b"unrelated", b"".join(bodies))
                 self.assertNotIn(b"later", b"".join(bodies))
                 self.assertEqual("retry", select_receipts(rows, ["check"])[0].call_id)
-                with self.assertRaises(TaskGraphError):
-                    self.manual(host, self.turn(host, [*rows, *pair("check", "new")]), runs, bodies)
+                self.assertFalse(self.manual(host, self.turn(host, [*rows, *pair("check", "new")]), runs, bodies))
 
     def test_unformatted_report_concurrent_commands_and_manual_originals(self):
         a, b = self.codex("test", "a"), self.codex("check", "b")
@@ -260,6 +263,120 @@ class ReceiptContinuity(unittest.TestCase):
             self.assertFalse(facts.write_risk)
         facts = native_event_settlement("codex", self.turn("codex", self.background("inspect", "run", 1)))
         self.assertFalse(facts.resource_risk)
+
+    def command_group(self, separator=";\n", command="inspect"):
+        a, first, one = self.codex(command, "a", code=1)
+        b, second, two = self.codex("read", "b")
+        a["payload"]["input"] += separator + b["payload"]["input"]
+        one["payload"]["output"].append(two["payload"]["output"][1])
+        for event, cmd in ((first, command), (second, "read")):
+            event["payload"]["item"]["command_sha256"] = sha256(cmd.encode()).hexdigest()
+        return a, first, second, one
+
+    def started(self, end, **changes):
+        item = dict(end["payload"]["item"], status="in_progress", exit_code=None)
+        return self.event("item_started", item={**item, **changes})
+
+    def test_batch_exit_requires_each_host_event_and_never_approves_a_run(self):
+        for separator in (";", "; ", ";\n", "\n", " \t;\r\n  "):
+            call, first, second, result = self.command_group(separator)
+            a, b = self.started(first), self.started(second)
+            for processes in ([first, second], [a, first, b, second], [a, b, second, first], [first, b, second]):
+                with self.subTest(separator=separator, events=[p["payload"]["type"] for p in processes]):
+                    events = self.turn("codex", [call, *processes, result])
+                    self.assertFalse(native_event_settlement("codex", events).resource_risk)
+                    for cmd in ("inspect", "read"):
+                        with self.assertRaises(TaskGraphError):
+                            self.prepare("codex", events, [cmd])
+
+    def test_command_identity_survives_spacing_interleaving_and_late_exit(self):
+        call, first, second, result = self.command_group(";", 'echo "));text(await tools.exec_command({"')
+        source = call["payload"]["input"]
+        call["payload"]["input"] = source.replace("text(await tools.exec_command({", "text ( await tools . exec_command ( {", 1)
+        change = self.event("item_started", item=dict(type="FileChange", id="edit"))
+        done = self.event("item_completed", item=dict(type="FileChange", id="edit", status="completed"))
+        independent = self.codex("test", "approved")
+        rows = [call, self.started(first), change, first, *independent, self.started(second), result]
+        facts = native_event_settlement("codex", rows)
+        self.assertTrue(facts.write_risk and facts.resource_risk)
+        self.assertIn("exec-b", facts.unresolved)
+        events = self.turn("codex", [*rows, done, second])
+        facts = native_event_settlement("codex", events)
+        self.assertTrue(facts.changed_files)
+        self.assertFalse(facts.write_risk or facts.resource_risk)
+        self.verified("codex", events, {"approved"}, ["test"])
+
+    def test_host_identities_distinguish_reordered_exits_from_borrowed_evidence(self):
+        call, first, second, result = self.command_group(";")
+        for event, output in ((first, b"result a"), (second, b"result b")):
+            event["payload"]["item"]["process_output_sha"] = sha256(output).hexdigest()
+        self.assertFalse(native_event_settlement("codex", [call, second, first, result]).resource_risk)
+        start = self.event("item_started", item=dict(type="CommandExecution", id="exec-a"))
+        self.assertFalse(native_event_settlement("codex", [call, start, first, second, result]).resource_risk)
+        other, _, reply = self.codex("inspect", "other", 1)
+        for rows in ([call, other, first, reply, second, result],
+                     [call, other, start, reply, first, second, result],
+                     [call, other, start, second, result, first, reply],
+                     [call, dict(first, payload=dict(first["payload"], turn_id="old")), second, result]):
+            self.assertTrue(native_event_settlement("codex", self.turn("codex", rows)).resource_risk)
+
+    def test_missing_or_inconsistent_process_evidence_keeps_protection(self):
+        call, first, second, result = self.command_group()
+        def changed(event, **fields):
+            other = copy.deepcopy(event)
+            other["payload"]["item"].update(fields)
+            return other
+
+        for bad in ([first], [second, first], [first, first], [first, second, second],
+                    [self.started(first), second], [self.started(first), self.started(first), first, second],
+                    [self.started(first, process_id="other"), first, second],
+                    [self.started(first, command_sha256="0"*64), first, second],
+                    [self.started(first, type="FileChange"), first, second],
+                    [changed(first, exit_code=0, status="completed"), second],
+                    [changed(first, status="completed"), second], [changed(first, exit_code=True), second],
+                    [changed(first, exit_code=None), second], [changed(first, id=""), second],
+                    [changed(first, process_id=second["payload"]["item"]["process_id"]), second],
+                    [changed(first, command_sha256="0"*64), second],
+                    [changed(first, process_output_sha="0"*64), second]):
+            with self.subTest(processes=bad):
+                events = self.turn("codex", [call, *bad, result], "STOPPED")
+                self.assertTrue(native_event_settlement("codex", events).resource_risk)
+                with patch.object(session_native.native_generation, "read",
+                                  return_value=(["STOPPED xy-current"], events, events)), self.assertRaises(TaskGraphError):
+                    session_native.verify_protection(self.root, "codex:owner", self.binding, result="STOPPED")
+
+    def test_missing_or_opaque_command_results_do_not_prove_exit(self):
+        call, first, second, result = self.command_group()
+        blocks = result["payload"]["output"]
+        def output(*parts):
+            return self.tool("custom_tool_call_output", "a", output=list(parts))
+
+        for bad in (output(*blocks[:-1]), output(*blocks, blocks[2]), output(blocks[0], blocks[2], blocks[1]),
+                    output(dict(blocks[0], text="Script failed"), *blocks[1:]),
+                    output(*blocks[:2], dict(blocks[2], text='{"session_id":98}')),
+                    output(*blocks[:2], dict(blocks[2], text='{"exit_code":false}')),
+                    output(*blocks[:2], dict(blocks[2], text='{"output":"Process exited with code 0"}')),
+                    dict(result, payload=dict(result["payload"], call_id="foreign"))):
+            with self.subTest(result=bad):
+                self.assertTrue(native_event_settlement("codex", [call, first, second, bad]).resource_risk)
+        for source in ("await dynamic()", call["payload"]["input"] + ";await dynamic()",
+                       call["payload"]["input"].replace('"read"', 'load("read")')):
+            opaque = dict(call, payload=dict(call["payload"], input=source))
+            self.assertTrue(native_event_settlement("codex", [opaque, first, second, result]).resource_risk)
+
+    def test_context_metadata_cannot_settle_or_impersonate_a_tool_result(self):
+        call, first, second, result = self.command_group()
+        context = dict(type="function_call_output", id="fco_context", name="create_thread", namespace="codex_app")
+        for metadata in (context, dict(context, id="notice", name="other_notice", namespace="other_host")):
+            notice = dict(type="response_item", payload=metadata)
+            for rows in ([notice, call, first, second, result], [call, first, notice, second, result],
+                         [call, first, second, result, notice]):
+                self.assertFalse(native_event_settlement("codex", rows).resource_risk)
+            self.assertTrue(native_event_settlement("codex", [call, first, second, notice]).resource_risk)
+        for orphan in (dict(context, name="exec_command"), dict(context, call_id="missing"),
+                       dict(context, output='{"exit_code":0}'), dict(context, namespace="functions")):
+            rows = [call, first, second, result, dict(type="response_item", payload=orphan)]
+            self.assertTrue(native_event_settlement("codex", rows).resource_risk)
 
     def test_missing_exit_and_mismatched_native_identity_are_unknown(self):
         started = self.event("item_started", item=dict(type="CommandExecution", id="exec", process_id="31"))

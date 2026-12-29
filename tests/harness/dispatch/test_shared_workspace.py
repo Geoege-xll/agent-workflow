@@ -12,7 +12,7 @@ from lib.harness.dispatch import session_flow, session_workspace, write_guard
 from lib.harness.task_graph import records
 from lib.harness.task_graph.model import TaskGraphError
 from tests.harness.dispatch import test_session_native as native
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 
 
 class SharedWorkspaceTest(unittest.TestCase):
@@ -31,8 +31,8 @@ class SharedWorkspaceTest(unittest.TestCase):
 
     def approve(self, **changes):
         self.fixture.spec.update({"locks": ["ddl:board"], **changes})
-        self.cli("propose", task=self.fixture.spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=self.fixture.spec)
+        self.cli("authorize", decision=pm_decision(proposal))
 
     def reserve(self, name="A", *, joint=False, contract=False):
         options = dict(native_fields=["agent_type", "task_name", "fork_turns", "message", "model", "reasoning_effort"]) if contract else {}
@@ -134,8 +134,8 @@ class SharedWorkspaceTest(unittest.TestCase):
         user_turn(f.home, self.root, f.pm, "请追加订单明细")
         spec = dict(f.spec, id="B", goal="订单明细", locks=["ddl:details"], paths=["details"],
                     commands=["cat details"], append=True)
-        self.cli("propose", id="B", task=spec)
-        self.cli("authorize", id="B")
+        proposal = self.cli("propose", id="B", task=spec)
+        self.cli("authorize", id="B", decision=pm_decision(proposal))
         fields = ["agent_type", "task_name", "fork_turns", "message", "model", "reasoning_effort"]
         launch = self.cli("start", id="B", default_workspace=True, native_fields=fields,
                           capacity={"host_available_subagents": 1})
@@ -602,8 +602,8 @@ class SharedWorkspaceTest(unittest.TestCase):
         user_turn(self.fixture.home, self.root, pm, "请实现星河看板")
         self.assertEqual([], self.recover(pm)["retained"])
         with patch.dict(os.environ, CODEX_THREAD_ID=pm[6:]):
-            session_flow.change(self.root, pm, "propose", dict(task=self.fixture.spec))
-            session_flow.change(self.root, pm, "authorize", dict(id="A"))
+            proposal = session_flow.change(self.root, pm, "propose", dict(task=self.fixture.spec))
+            session_flow.change(self.root, pm, "authorize", dict(id="A", decision=pm_decision(proposal)))
         self.assertEqual([], session_flow.view(self.root, pm)["ready"])
         return pm
 
@@ -1335,8 +1335,8 @@ class SharedWorkspaceTest(unittest.TestCase):
             user_turn(f.home, self.root, pm, "请追加" + goal)
             spec = dict(f.spec, id=name, goal=goal, locks=["ddl:" + name.lower()], paths=[target], inputs=inputs,
                         commands=["cat " + target], append=True)
-            self.cli("propose", id=name, task=spec)
-            self.cli("authorize", id=name)
+            proposal = self.cli("propose", id=name, task=spec)
+            self.cli("authorize", id=name, decision=pm_decision(proposal))
             return self.cli("start", id=name, default_workspace=True, capacity={"host_available_subagents": 4})
 
         append(f.pm, "B", "details", ["unrelated"])
@@ -1394,8 +1394,8 @@ class SharedWorkspaceTest(unittest.TestCase):
             if name == "B":
                 user_turn(f.home, self.root, f.pm, "请实现订单列表")
                 spec = dict(spec, id=name, request_id="A", goal="订单列表", paths=[path], inputs=["board"])
-            self.cli("propose", task=spec)
-            self.cli("authorize", id=name)
+            proposal = self.cli("propose", task=spec)
+            self.cli("authorize", id=name, decision=pm_decision(proposal))
             launch = self.reserve(name, contract=automatic)
             self.spawn(launch, launch["task_name"] if automatic else "writer" + name)
             self.bind(name)
@@ -1538,8 +1538,8 @@ class SharedWorkspaceTest(unittest.TestCase):
         if surfaces:
             spec["audit_surfaces"] = list(surfaces)
         user_turn(f.home, self.root, f.pm, "只读复核现有星河看板")
-        self.cli("propose", task=spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         launch = self.reserve(contract=contract)
         self.spawn(launch, launch["task_name"] if contract else "independent")
         self.assertEqual(self.guard()[0]["locks"], ["exclusive-runner"])
@@ -1673,8 +1673,8 @@ class SharedWorkspaceTest(unittest.TestCase):
         write_guard.acquire(self.root, "other", spec["locks"])
         guards = self.guard()
         user_turn(f.home, self.root, f.pm, "请实现星河看板，先只读咨询")
-        self.cli("propose", task=spec)
-        self.cli("authorize")
+        proposal = self.cli("propose", task=spec)
+        self.cli("authorize", decision=pm_decision(proposal))
         self.spawn(self.reserve(), "consultant")
         self.assertEqual(self.guard(), guards)
         self.assertEqual(self.bind()["status"], "consulting")

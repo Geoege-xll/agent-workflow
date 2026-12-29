@@ -17,7 +17,7 @@ import zipfile
 from lib.harness.dispatch import plan_objects, private_storage, session_flow, write_guard
 from lib.hosts import dispatch_contract
 from lib.hosts.native_questions import Answer
-from lib.hosts.native_tools import approved_pairs
+from lib.hosts.native_tools import select_receipts
 from lib.maintenance import authorization, filesystem, workflow
 from lib.runtime import private_files, record_io as records
 from lib.runtime.contracts import Fault, TaskGraphError, fault_details
@@ -478,10 +478,10 @@ class FaultAndNativeTest(unittest.TestCase):
                              {"type": "input_text", "text": '{"exit_code":0,"output":"ok"}'}]}}
         duplicate = {**call, "payload": {**call["payload"], "call_id": "call2"}}
         duplicate_result = {**result, "payload": {**result["payload"], "call_id": "call2"}}
-        chosen, = approved_pairs([call, result, duplicate, duplicate_result], ["check"])
-        self.assertEqual(("check", duplicate, duplicate_result), chosen)
+        chosen, = select_receipts([call, result, duplicate, duplicate_result], ["check"])
+        self.assertEqual((duplicate, duplicate_result), chosen.events)
         with self.assertRaises(TaskGraphError):
-            approved_pairs([call, result, call, result], ["check"])
+            select_receipts([call, result, call, result], ["check"])
 
     def test_runtime_cleanup_digest_only_cannot_authorize_and_preview_is_concrete(self):
         from argparse import Namespace

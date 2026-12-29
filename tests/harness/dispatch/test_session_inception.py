@@ -8,9 +8,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from lib.harness.dispatch import host_events, native_evidence, session_inception as inception
+from lib.harness.dispatch import host_events, session_inception as inception
 from lib.harness.task_graph.model import TaskGraphError
-from tests.harness.dispatch.session_fixtures import user_turn
+from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
 
 
 class SessionInceptionTest(unittest.TestCase):
@@ -43,7 +43,8 @@ class SessionInceptionTest(unittest.TestCase):
         path = self.home / ".claude/projects/test" / (owner + ".jsonl")
 
         def actor():
-            return native_evidence._actor(self.root, self.pm, "claude")
+            from lib.hosts.pm_inputs import latest_input
+            return latest_input(self.root, "claude", owner)
 
         initial = actor()
 
@@ -68,8 +69,7 @@ class SessionInceptionTest(unittest.TestCase):
                       (call, result, dict(companion, parentUuid="other")),
                       (call, result, dict(companion, turnCompanion=False))]:
             append(*chain)
-            with self.assertRaises(TaskGraphError):
-                actor()
+            self.assertIsNone(actor()[0])
 
     def assert_ordinary_record(self, proposal, approval, text):
         event = approval["event"]
@@ -78,8 +78,7 @@ class SessionInceptionTest(unittest.TestCase):
         decision = event["decision_context"]["decision"]
         self.assertEqual(proposal["digest"], decision["scope"])
         self.assertEqual(("ordinary", "approve", text), (decision["kind"], decision["outcome"], decision["quote"]))
-        self.assertEqual(self.pm + "#" + native_evidence._actor(self.root, self.pm, self.pm.split(":")[0])["current"],
-                         decision["source"])
+        self.assertEqual("fixture-user", decision["source"])
         inception.verify(self.root, self.pm, proposal["scope"], approval)
 
     def test_natural_language_instructions_and_constraints_authorize_without_rigid_keywords(self):
@@ -94,8 +93,8 @@ class SessionInceptionTest(unittest.TestCase):
                     self.turn(text)
                     spec = dict(self.task, ui=ui, paths=paths)
                     proposal = inception.propose(self.root, self.pm, spec)
-                    self.assertEqual("direct", proposal["authorization"])
-                    approval = inception.authorize(self.root, self.pm, spec, proposal)
+                    self.assertEqual("ordinary", proposal["decision_kind"])
+                    approval = inception.authorize(self.root, self.pm, spec, proposal, decision=pm_decision(proposal, text))
                     self.assert_ordinary_record(proposal, approval, text)
 
     def test_natural_direct_and_addition(self):
@@ -105,8 +104,8 @@ class SessionInceptionTest(unittest.TestCase):
                 task = dict(self.task, append=append)
                 self.turn(text)
                 plan = inception.propose(self.root, self.pm, task)
-                self.assertEqual("direct", plan["authorization"])
-                approval = inception.authorize(self.root, self.pm, task, plan)
+                self.assertEqual("ordinary", plan["decision_kind"])
+                approval = inception.authorize(self.root, self.pm, task, plan, decision=pm_decision(plan, text))
                 self.assert_ordinary_record(plan, approval, text)
                 self.turn("再讨论其他事项")
                 inception.verify(self.root, self.pm, task, approval)
@@ -120,24 +119,25 @@ class SessionInceptionTest(unittest.TestCase):
             self.session(host)
             self.turn("讨论星河看板")
             plan = inception.propose(self.root, self.pm, self.task)
-            self.turn("行，开始做吧")
+            text = "行，开始做吧"
+            self.turn(text)
             with self.assertRaises(TaskGraphError):
-                inception.authorize(self.root, self.pm, dict(self.task, paths=["src/b"]), plan)
+                inception.authorize(self.root, self.pm, dict(self.task, paths=["src/b"]), plan, decision=pm_decision(plan))
             wrong = dict(kind="ordinary", outcome="approve", source="prior-session", reference="user-42",
                          scope="another-proposal")
             with self.assertRaises(TaskGraphError):
                 inception.authorize(self.root, self.pm, self.task, plan, decision=wrong)
-            approval = inception.authorize(self.root, self.pm, self.task, plan)
+            approval = inception.authorize(self.root, self.pm, self.task, plan, decision=pm_decision(plan, text))
             self.assert_ordinary_record(plan, approval, "行，开始做吧")
 
     def test_external_skill_sources_cannot_be_swapped_after_proposal(self):
         task = dict(self.task, skill_sources={"custom": {"path": "/custom/SKILL.md", "sha256": "a" * 64}})
         self.turn("请按自定义规范实现星河看板")
         plan = inception.propose(self.root, self.pm, task)
-        self.assertEqual("direct", plan["authorization"])
+        self.assertEqual("ordinary", plan["decision_kind"])
         with self.assertRaises(TaskGraphError):
-            inception.authorize(self.root, self.pm, dict(task, skill_sources={}), plan)
-        approval = inception.authorize(self.root, self.pm, task, plan)
+            inception.authorize(self.root, self.pm, dict(task, skill_sources={}), plan, decision=pm_decision(plan))
+        approval = inception.authorize(self.root, self.pm, task, plan, decision=pm_decision(plan))
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, dict(task, skill_sources={}), approval)
 
@@ -147,7 +147,7 @@ class SessionInceptionTest(unittest.TestCase):
         spec = dict(self.task, solution_decisions=[choice])
         plan = inception.propose(self.root, self.pm, spec)
         self.assertTrue(plan["solution_gates"]["offline"].startswith("solution_approved:offline@"))
-        approval = inception.authorize(self.root, self.pm, spec, plan)
+        approval = inception.authorize(self.root, self.pm, spec, plan, decision=pm_decision(plan))
         choice["content"] = "网络异常时清空列表"
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, spec, approval)
@@ -167,7 +167,7 @@ class SessionInceptionTest(unittest.TestCase):
             text = "请实现星河看板，并批准上游受保护目录例外，网络异常时显示上次同步结果"
             self.turn(text)
             plan = flow.change(self.root, self.pm, "propose", {"task": task})
-            self.assertEqual(("needs_inception", "protected"), (plan["authorization"], plan["decision_kind"]))
+            self.assertEqual("protected", plan["decision_kind"])
             self.assertEqual(["exceptional:upstream-fix"], plan["exception_gates"])
             with self.assertRaises(TaskGraphError):
                 flow.change(self.root, self.pm, "authorize", {"id": task["id"]})
@@ -206,16 +206,17 @@ class SessionInceptionTest(unittest.TestCase):
                 inception.propose(self.root, self.pm, dict(self.task, ui=ui))
         task = dict(self.task, ui="direct")
         plan = inception.propose(self.root, self.pm, task)
-        inception.authorize(self.root, self.pm, task, plan)
+        inception.authorize(self.root, self.pm, task, plan, decision=pm_decision(plan))
         self.turn("先做星河看板原型，验收后再开发")
         proto = dict(self.task, ui="prototype_first", paths=["mock.html"])
-        inception.authorize(self.root, self.pm, proto, inception.propose(self.root, self.pm, proto))
+        plan = inception.propose(self.root, self.pm, proto)
+        inception.authorize(self.root, self.pm, proto, plan, decision=pm_decision(plan))
         page = self.root / "mock.html"
         page.write_text("<main>approved</main>")
         task = dict(self.task, ui="accepted_prototype", prototype="mock.html")
         plan = inception.propose(self.root, self.pm, task)
         self.turn("这版原型可以了，开始开发吧")
-        approval = inception.authorize(self.root, self.pm, task, plan)
+        approval = inception.authorize(self.root, self.pm, task, plan, decision=pm_decision(plan))
         page.write_text("<main>changed</main>")
         with self.assertRaises(TaskGraphError):
             inception.verify(self.root, self.pm, task, approval)

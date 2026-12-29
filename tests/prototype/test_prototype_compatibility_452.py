@@ -19,7 +19,7 @@ from lib.documents import prototype_file_entry as entry, prototype_review as rev
 from lib.documents.prototype_live import LiveSource, capture_live, register_live, resolve_live, require_current, inherit_unchanged_draft
 from lib.documents.prototype_service import open_service, stop_service, service_status, verified_delivery, service_directory, _selected_revision
 from lib.hosts import dispatch_contract, native_processes
-from lib.hosts.native_tools import approved_pairs
+from lib.hosts.native_tools import select_receipts
 from lib.prototype import feedback
 from lib.runtime.contracts import TaskGraphError
 from tests.prototype.test_prototype_workspace import (PACK, PROTOTYPE_RELATIVE, bind_requirement_documents,
@@ -548,12 +548,12 @@ class NativeRejectionCompatibility(unittest.TestCase):
         facts = dispatch_contract.native_event_settlement("codex", settled)
         self.assertFalse(facts.changed_files)
         self.assertTrue(facts.unknown)  # opaque helper, not a failed approved check
-        self.assertEqual(approved_pairs([start, launch, native, exited, end], [command]), approved_pairs(settled, [command]))
-        # Actual Harness verify_origin consumer accepts only the older complete projection.
+        self.assertEqual(select_receipts([start, launch, native, exited, end], [command]), select_receipts(settled, [command]))
+        # Exercise the real manual transcript reader with a complete old projection.
         from lib.harness.qa import session_delivery
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder).resolve()
-            _, *events = deepcopy(approved_pairs(settled, [command])[0])
+            events = list(deepcopy(select_receipts(settled, [command])[0].events))
             for original_event in events:
                 if original_event.get("payload", {}).get("item", {}).get("command_sha256"):
                     original_event["payload"]["item"].pop("command_sha256")
@@ -561,11 +561,11 @@ class NativeRejectionCompatibility(unittest.TestCase):
             body = b"\n".join(json.dumps(event).encode() for event in events)
             transcript.write_bytes(body)
             runs = {"runs": [dict(path=transcript.name, sha256=sha256(body).hexdigest(), command=command)]}
-            self.assertEqual({"command"}, session_delivery.verify_origin(project, runs, settled, approved_commands=[command]))
+            self.assertEqual("command", session_delivery._transcript(project, runs["runs"][0])[0])
             body = b"\n".join(json.dumps(event).encode() for event in events[:-1])
             transcript.write_bytes(body); runs["runs"][0]["sha256"] = sha256(body).hexdigest()
             with self.assertRaises(TaskGraphError):
-                session_delivery.verify_origin(project, runs, settled, approved_commands=[command])
+                session_delivery._transcript(project, runs["runs"][0])
         cell = "isolated:patch"
         running = row("custom_tool_call_output", "patch", output=blocks(f"Script running with cell ID {cell}\nWall time 0.1 seconds\nOutput:\n"))
         wait = row("function_call", "wait", name="wait", namespace="functions", arguments=json.dumps({"cell_id": cell}))
@@ -573,7 +573,7 @@ class NativeRejectionCompatibility(unittest.TestCase):
         joined = dispatch_contract.join_codex_waits([start, call, running, wait, done, launch, native, exited, end])
         facts = dispatch_contract.native_event_settlement("codex", joined)
         self.assertFalse(facts.changed_files)
-        self.assertEqual(approved_pairs(settled, [command]), approved_pairs(joined, [command]))
+        self.assertEqual(select_receipts(settled, [command]), select_receipts(joined, [command]))
         for invalid in (
                 [start, call, running, wait, end],
                 [start, call, running, wait, done, done, end],
@@ -586,7 +586,7 @@ class NativeRejectionCompatibility(unittest.TestCase):
                 facts = dispatch_contract.native_event_settlement("codex", observed)
                 self.assertTrue(facts.changed_files or facts.resource_risk)
                 with self.assertRaises(TaskGraphError):
-                    approved_pairs(observed, [command])
+                    select_receipts(observed, [command])
 
 
     def test_yielded_script_and_process_poll_require_independent_complete_exit(self):
@@ -609,10 +609,10 @@ class NativeRejectionCompatibility(unittest.TestCase):
         complete = dispatch_contract.join_codex_waits([*prefix, stopped, final, end])
         facts = dispatch_contract.native_event_settlement("codex", complete)
         self.assertFalse(facts.changed_files)
-        self.assertEqual(command, approved_pairs(complete, [command])[0][0])
+        self.assertEqual(command, select_receipts(complete, [command])[0].command)
         for suffix in ([final, end], [stopped, end], [stopped, stopped, final, end], [stopped, final, final, end]):
             with self.subTest(suffix=len(suffix)), self.assertRaises(TaskGraphError):
-                approved_pairs(dispatch_contract.join_codex_waits([*prefix, *suffix]), [command])
+                select_receipts(dispatch_contract.join_codex_waits([*prefix, *suffix]), [command])
 
 
 def load_tests(loader, standard_tests, pattern):

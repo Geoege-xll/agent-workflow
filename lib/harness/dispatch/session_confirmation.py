@@ -125,9 +125,7 @@ def visual(root, pm, state, task, data):
         raise TaskGraphError("current visual preview required")
     decision = data.get("decision")
     key = task_admission.decision_key(decision, scope, "visual")
-    if key in state["consumed"]:
-        raise TaskGraphError("user instruction already applied")
-    state["consumed"].append(key)
+    task_admission.consume(state, decision, key)
     if decision["outcome"] != "approve":
         state.setdefault("decision_controls", {})[key] = dict(
             task=task["id"], action=decision["outcome"], actor=pm, decision=decision)
@@ -150,7 +148,7 @@ def verify_visual(task):
     if "decision" in receipt:
         decision = receipt["decision"]
         scope = task_admission._digest([_basis(task), preview["instance"]])
-        key = task_admission.decision_key(decision, scope, "visual")
+        key = task_admission.decision_key(decision, scope, "visual", recorded=receipt["event"])
         if key != receipt["event"] or decision["outcome"] != "approve":
             raise TaskGraphError("invalid visual decision")
         expected["decision"] = decision

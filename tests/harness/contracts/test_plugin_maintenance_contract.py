@@ -9,15 +9,18 @@ import os
 import runpy
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
+import zipfile
 
 from lib.skills.role_skills import CORE_SKILLS, ROLE_SKILLS, SELECTED_SKILLS
 from tests.packaging.test_plugin_delivery import PACK, builder, isolated_environment
+from tests.packaging.test_runtime_store import build_pair
 
 
 class PluginMaintenanceContractTest(unittest.TestCase):
@@ -25,9 +28,12 @@ class PluginMaintenanceContractTest(unittest.TestCase):
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix="plugin-maintenance-")
         cls.root = Path(cls.temporary.name).resolve()
+        cls.manifest, cls.pin = build_pair(cls.root)
+        cls.archives = {row["host"]: cls.root / row["path"]
+                        for row in json.loads(cls.manifest.read_bytes())["artifacts"]}
+        cls.archives["antigravity"] = builder.build(PACK, cls.root / "workflow", "antigravity")
         cls.installed = {}
-        for host in builder.HOSTS:
-            archive = builder.build(PACK, cls.root / "archives", host)
+        for host, archive in cls.archives.items():
             target = cls.root / host
             target.mkdir()
             builder.unpack_archive(archive, target)
@@ -48,16 +54,21 @@ class PluginMaintenanceContractTest(unittest.TestCase):
         selected_skills = {"xy-impeccable", "xy-playwright"}
         self.assertEqual(base_skills | conditional_guidance, set(CORE_SKILLS))
         self.assertEqual(selected_skills, set(SELECTED_SKILLS))
-        self.assertNotIn("xy-config", CORE_SKILLS)
+        on_demand = conditional_guidance | {"xy-config", "xy-maintenance"}
+        self.assertEqual({"xy-web", "xy-backend", "xy-desktop", "xy-apple", "xy-android", "xy-uiux", "xy-qa"},
+                         set(ROLE_SKILLS))
         for role, skills in ROLE_SKILLS.items():
-            self.assertNotIn("xy-config", skills, role)
-            self.assertTrue(conditional_guidance.isdisjoint(skills), role)
-        # 官方桌面 Skill 由上游原名直接发现，独立于维护入口与四个 xy 别名。
-        expected_discovery = base_skills | conditional_guidance | selected_skills | {"xy-config", "agent-desktop"}
+            self.assertTrue(on_demand.isdisjoint(skills), role)
+        common = base_skills | conditional_guidance | selected_skills | {"xy-config", "agent-desktop"}
+        self.assertEqual({"codex", "claude", "antigravity"}, set(self.installed))
         for host, root in self.installed.items():
             with self.subTest(host=host):
                 actual = {path.parent.name for path in (root / "skills").glob("*/SKILL.md")}
-                self.assertEqual(expected_discovery, actual)
+                self.assertEqual(common if host == "antigravity" else common | {"xy-maintenance"}, actual)
+                if host == "antigravity":
+                    self.assertFalse((root / "skills/xy-maintenance").exists())
+                else:
+                    self._check_workflow_maintenance(root, host)
                 for role in ROLE_SKILLS:
                     self.assertEqual((PACK / "roles" / (role + ".md")).read_bytes(),
                                      (root / "roles" / (role + ".md")).read_bytes())
@@ -68,13 +79,55 @@ class PluginMaintenanceContractTest(unittest.TestCase):
                             cwd=self.root, env=isolated_environment(self.root / "preload-scope"),
                             capture_output=True, text=True, timeout=10)
                         self.assertEqual(0, projected.returncode, projected.stdout + projected.stderr)
-                        self.assertTrue((conditional_guidance | {"xy-config"}).isdisjoint(projected.stdout.splitlines()), role)
+                        self.assertEqual(list(ROLE_SKILLS[role]), projected.stdout.splitlines(), role)
                     else:
                         # Claude/AGY核对三包fixture里的原生header，不读取正文来误判
                         # 按需选用说明；维护与条件指导入口均不得被自动预载。
                         header, _ = builder.split_frontmatter((root / "agents" / (role + ".md")).read_bytes())
-                        for skill in conditional_guidance | {"xy-config"}:
+                        for skill in on_demand:
                             self.assertNotIn(skill.encode(), header, role)
+                        prefix = "xy-workflow:" if host == "claude" else "skills/"
+                        for skill in ROLE_SKILLS[role]:
+                            self.assertIn(("  - " + prefix + skill + "\n").encode(), header, role)
+
+    def _check_workflow_maintenance(self, root, host):
+        relative = "skills/xy-maintenance/SKILL.md"
+        source = "plugins/maintenance/" + relative
+        metadata = json.loads((root / "sources.json").read_bytes())
+        self.assertEqual({"source": source, "transform": host + "-maintenance-explicit-v1"},
+                         metadata["projections"][relative])
+        skill = (root / relative).read_bytes()
+        header, body = builder.split_frontmatter(skill)
+        self.assertIn(b"name: xy-maintenance\n", header)
+        self.assertEqual(host == "claude", b"disable-model-invocation: true\n" in header)
+        self.assertNotRegex(header, rb"(?m)^(allowed-tools|context|agent|model):")
+        self.assertIn(b'plugins/maintenance/workflow_maintenance.py" --host ' + host.encode() + b" --manifest ", body)
+        self.assertEqual(builder.split_frontmatter((PACK / source).read_bytes())[1].replace(b"@HOST@", host.encode()),
+                         body)
+        self.assertEqual(hashlib.sha256(skill).hexdigest(), metadata["payload_sha256"][relative])
+
+        # 只使用独立解包目录和本次构建的清单。未登记模块即使藏在子目录中也必须被拒绝。
+        home = self.root / ("doctor-" + host)
+        env = isolated_environment(home)
+        data = Path(env["PLUGIN_DATA" if host == "codex" else "CLAUDE_PLUGIN_DATA"])
+        data.mkdir(mode=0o700)
+        command = [sys.executable, "-ISB", root / "plugins/maintenance/workflow_maintenance.py",
+                   "--host", host, "--manifest", self.manifest, "--manifest-sha256", self.pin,
+                   "--data-root", data, "doctor"]
+
+        def doctor(expected):
+            result = subprocess.run(command, cwd=home, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        checked = doctor(0)
+        self.assertEqual(("checked", str(root), self.pin),
+                         (checked["status"], checked["package"], checked["manifest_sha256"]))
+        with tempfile.NamedTemporaryFile(dir=(root / source).parent, suffix=".py") as extra:
+            rejected = doctor(1)
+            self.assertEqual("original_invalid", rejected["code"])
+            self.assertIn(Path(extra.name).name, rejected["detail"])
+        self.assertEqual([], list(data.iterdir()))
 
     def test_host_metadata_is_explicit_only_and_maintenance_has_no_business_envelope(self):
         original = (PACK / "plugins/maintenance/skills/xy-config/SKILL.md").read_bytes()
@@ -144,18 +197,34 @@ class PluginMaintenanceContractTest(unittest.TestCase):
                                  (root / "product/WORKFLOW.md").read_bytes())
 
     def test_component_payload_is_a_closed_thin_whitelist_with_provenance(self):
-        expected = {"plugins/maintenance/" + name for name in
-                    ("launcher.sh", "launcher.py", "component_store.py", "component.json")}
+        prefix = "plugins/maintenance/"
+        common = {prefix + name for name in ("__init__.py", "launcher.sh", "launcher.py", "component_store.py",
+                                             "component.json", "workflow_maintenance.py", "skills/xy-config/SKILL.md")}
         for host, root in self.installed.items():
-            with self.subTest(host=host):
+            with self.subTest(host=host), zipfile.ZipFile(self.archives[host]) as archive:
+                expected = common if host == "antigravity" else common | {prefix + "skills/xy-maintenance/SKILL.md"}
                 metadata = json.loads((root / "sources.json").read_bytes())
-                actual = {path.relative_to(root).as_posix() for path in (root / "plugins/maintenance").iterdir()
-                          if path.is_file()}
+                originals = json.loads((root / "workflow-sources.json").read_bytes())["files"]
+                actual = {path.relative_to(root).as_posix() for path in (root / prefix).rglob("*")
+                          if path.is_symlink() or not path.is_dir()}
                 self.assertEqual(expected, actual)
+                self.assertCountEqual(expected, [name for name in archive.namelist() if name.startswith(prefix)])
+                # Codex 的显式调用策略只投影到发现目录，不重复放入组件目录。
+                policy = prefix + "skills/xy-config/agents/openai.yaml"
+                self.assertEqual(expected | ({policy} if host == "codex" else set()),
+                                 {name for name in metadata["source_files"] if name.startswith(prefix)})
+                for hashes in (metadata["payload_sha256"], originals):
+                    self.assertEqual(expected, {name for name in hashes if name.startswith(prefix)})
                 for relative in expected:
                     content = (root / relative).read_bytes()
                     self.assertEqual((PACK / relative).read_bytes(), content)
-                    self.assertEqual(hashlib.sha256(content).hexdigest(), metadata["source_files"][relative])
+                    self.assertEqual(content, archive.read(relative))
+                    mode = stat.S_IFREG | (0o755 if relative == prefix + "launcher.sh" else 0o644)
+                    self.assertEqual(mode, archive.getinfo(relative).external_attr >> 16, relative)
+                    self.assertEqual(mode, (root / relative).lstat().st_mode, relative)
+                    digest = hashlib.sha256(content).hexdigest()
+                    for hashes in (metadata["source_files"], metadata["payload_sha256"], originals):
+                        self.assertEqual(digest, hashes[relative], relative)
                 self.assertFalse((root / "native_config").exists())
                 self.assertEqual([], list(root.rglob("*.zip")))
                 settings = "mcp_config.json" if host == "antigravity" else ".mcp.json"

@@ -11,8 +11,7 @@ import re
 from lib.runtime import plugin_resources
 from lib.hosts.dispatch_contract import (
     AGY_CONVERSATION_UUID, AGY_NATIVE_HANDOFF_PROMPT, AGY_PARENT_ERROR,
-    AGY_TASK_PACK_REFERENCE, DispatchPolicy,
-    validate_child_id,
+    AGY_TASK_PACK_REFERENCE, validate_child_id,
 )
 from lib.runtime.safe_text import open_file, read_file
 from lib.runtime.contracts import TaskGraphError
@@ -437,15 +436,3 @@ def writer_creation_anchor(stream, size: int, root: Path, original: Path, brain:
         role=role, expected_prompt=lambda: expected, verify_overwrite=True, size=size,
     ) if observed == selector]
     return positions[0] if len(positions) == 1 else None
-
-
-class AntigravityDispatch(DispatchPolicy):
-    """Retain read-only transcript inspection. Never create a managed assignment."""
-
-    native_required = True
-
-    def __init__(self, pm_id: str | None):
-        self.pm_id = pm_id
-
-    delivery_input = check_claim_target = claim_fields = unsupported
-    check_release = check_binding = guard_public_update = unsupported

@@ -1,14 +1,16 @@
-"""保护文本规则的分支边界；实际 Agent 判断另外由独立情境审查验证。
-
-这些检查不声称能执行自然语言规则，只防止已经清理的无条件指令和旧路径回流。
-调度、运行时和原型的可执行语义由各自的行为测试负责。
-"""
+"""验证规则入口的适用范围，以及实际交接、调度和资源释放的边界。"""
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
+
+from lib.documents.markdown_headings import atx_section_bounds, heading_ranges, visible_markdown_lines
+from lib.documents.markdown_links import document_links, prose_lines
+from lib.harness.task_graph.model import TaskGraphError
+from tests.harness.dispatch import test_shared_workspace as shared
 from tests.skill_contract_helpers import read_contract
 
 
@@ -17,37 +19,50 @@ PACK = Path(__file__).resolve().parents[3]
 
 class RuleBoundaryContractTest(unittest.TestCase):
     def test_standalone_audit_exits_before_implementation_acceptance(self) -> None:
-        # 只保护新增分支的早退与防绕过边界，不把文本合同冒充模型行为测试。
-        for relative, start_anchor, following in (
-            ("platforms/shared/skills/xy-workflow/SKILL.md", "## Standalone read-only audit", "## Small, Light and Full"),
-            ("platforms/shared/skills/xy-qa-review/SKILL.md", "- For an audit-only request", "## Implementation acceptance"),
-        ):
-            with self.subTest(source=relative):
-                body = (PACK / relative).read_text()
-                start = body.index(start_anchor)
-                end = body.index(following)
-                self.assertLess(start, end)
-                branch = " ".join(body[start:end].split())
-                self.assertIn("stop", branch)
-                self.assertIn("BUILD_VERIFIED", branch)
-                self.assertIn("implementation QA PASS", branch)
-                self.assertIn("Full", branch)
-                # QA 已把独立审查并入任务分支；全局范围合同仍适用，不能只靠旧标题定位。
-                self.assertIn("scope", " ".join(body[:end].split()))
-                self.assertIn("standards", branch)
-                if "xy-qa-review" in relative:
-                    self.assertIn("write session-review", body[end:])
+        skills = PACK / "platforms/shared/skills"
+        closeout = skills / "xy-workflow/references/closeout.md"
+        qa = skills / "xy-qa-review/SKILL.md"
+        for source in (PACK / "product/WORKFLOW.md", skills / "xy-workflow/SKILL.md", qa):
+            with self.subTest(source=source.relative_to(PACK)):
+                body = source.read_text()
+                heading = "Select the review branch" if source == qa else "Standalone read-only audit"
+                start, end = atx_section_bounds(body, heading)
+                branch = body[start:end]
+                if source == qa:
+                    audit = re.search(r"(?m)^- [^\n]*audit-only[^\n]*(?:\n  [^\n]+)*", branch)
+                    self.assertIsNotNone(audit)
+                    branch = audit.group()
+                branch = " ".join(branch.split())
+                self.assertRegex(branch, r"(?i)(?:conclusion|findings).*?\bstop\b")
+                self.assertRegex(branch, r"(?i)(?:no |do not )[^.]*BUILD_VERIFIED[^.]*implementation QA PASS")
+                self.assertRegex(branch, r"(?i)(?:authorized fixes|fixes are authorized|separate .*repair)")
+                self.assertNotRegex(branch, r"\bsession-(?:deliver|review|retry|documents|close)\b")
+                for term in ("independent", "re-review", "mandatory", "standards", "Full", "Light"):
+                    self.assertIn(term, branch)
+                if source == qa:
+                    self.assertRegex(branch, r"(?i)do not [^.]*projection[^.]*commit[^.]*memory")
                 else:
+                    self.assertIn("scope", branch)
                     self.assertIn("handoff", branch)
+                if source.name == "WORKFLOW.md":
+                    self.assertRegex(branch, r"(?i)do not audit [^.]*report")
+                    self.assertIn("independent QA barrier", branch)
+                links = document_links(prose_lines(visible_markdown_lines(body)))
+                self.assertIn(closeout, {(source.parent / link.raw.partition("#")[0]).resolve()
+                                         for _, link in links if "://" not in link.raw})
 
-        workflow = (PACK / "product/WORKFLOW.md").read_text()
-        branch = workflow.split("### Standalone read-only audit", 1)[1].split("### ", 1)[0]
-        branch = " ".join(branch.split())
-        self.assertIn("Do not audit the audit report again", branch)
-        self.assertIn("Honor explicitly requested independent review, full re-review", branch)
-        self.assertIn("mandatory project checks", branch)
-        self.assertIn("Full implementation", branch)
-        self.assertIn("independent QA barrier", branch)
+        # 共享收口里的登记命令适用于实施验收，不能把独立审计报告再送去审核。
+        body = closeout.read_text()
+
+        def section(title):
+            ranges = heading_ranges(body, (title,), outline=False, subtree=True)
+            return " ".join("".join(body[start:end] for start, end in ranges).split())
+
+        acceptance = section("Session closeout")
+        for command in ("session-deliver", "session-review", "session-documents", "session-close"):
+            self.assertIn("write " + command, acceptance)
+        boundary = section("Verification evidence and delivery boundaries")
+        self.assertRegex(boundary, r"(?i)read-only audits [^.]*not enter [^.]*implementation closeout")
 
     def test_workflow_python_examples_use_the_shared_runtime_selector(self) -> None:
         # 搜索真正被加载的角色/规则/Skill，避免安装脚本修好后某个低频模式仍
@@ -74,23 +89,48 @@ class RuleBoundaryContractTest(unittest.TestCase):
                 self.assertIn("Full", after)
                 self.assertIn("`request_unified_qa`", after)
 
-    def test_native_first_delivery_requires_a_fresh_grant_for_the_matching_call(self) -> None:
-        # C+ 首次交接依赖当轮 READY、实际原生身份和绑定后的激活正文。
-        workflow = read_contract(PACK / "platforms/shared/skills/xy-workflow/SKILL.md")
-        self.assertIn("references/dispatch.md#session-handoff", workflow)
-        dispatch = (PACK / "platforms/shared/skills/xy-workflow/references/dispatch.md").read_text()
-        handoff = " ".join(dispatch.split("### Read-only design consultation")[0].split())
-        for token in ("A reservation grants no work authority", "session-abandon",
-                      "A late READY cannot bind it", "READY MARKER", "write session-bind",
-                      "native parent, workspace and instance", "After successful binding",
-                      "`activation` string, exactly once", "fresh evidence on every generation"):
-            self.assertIn(token, handoff)
-        for host, identity in (("codex", "child thread UUID"), ("claude", "agentId")):
-            with self.subTest(host=host):
-                pm = (PACK / "platforms" / host / "references/pm-integration.md").read_text()
-                for token in ("#session-handoff", identity, "READY MARKER", "session-bind", "`activation`"):
-                    self.assertIn(token, pm)
-                self.assertNotIn("--native-call-id", pm)
+    def test_only_bound_work_can_dispatch_and_only_current_handoff_can_release(self) -> None:
+        flow = shared.SharedWorkspaceTest()
+        self.addCleanup(flow.doCleanups)
+        flow.setUp()
+        flow.approve()
+        first = flow.reserve(contract=True)
+        original = flow.guard()
+        with self.assertRaises(TaskGraphError):
+            flow.dispatch()
+        with self.assertRaises(TaskGraphError):
+            flow.cli("deliver")
+        cancelled = dict(marker=first["marker"], evidence="Host declined creation before any work was sent")
+        with self.assertRaises(TaskGraphError):
+            flow.cli("abandon", release=dict(cancelled, marker="xy-" + "0" * 32))
+        self.assertEqual(original, flow.guard())
+        self.assertEqual("queued", flow.cli("abandon", release=cancelled)["status"])
+        self.assertFalse(flow.guard())
+
+        current = flow.reserve(contract=True)
+        protected = flow.guard()
+        self.assertNotEqual(first["marker"], current["marker"])
+        self.assertNotEqual(original[0]["generation"], protected[0]["generation"])
+        with self.assertRaises(TaskGraphError):
+            flow.cli("abandon", release=cancelled)
+        flow.spawn(current, current["task_name"], ready=False)
+        with self.assertRaises(TaskGraphError):
+            flow.cli("bind", agent=flow.agent, thread=flow.fixture.owner)
+        self.assertEqual(protected, flow.guard())
+        bound = flow.bind()
+        text = flow.dispatch()["app_server_turn"]["input"][0]["text"]
+        follow, = json.loads(text[text.index("["):])
+        self.assertEqual(flow.agent, follow["target"])
+        self.assertEqual(current["marker"], bound["marker"])
+        self.assertIn(current["marker"], follow["message"])
+        self.assertNotIn(first["marker"], follow["message"])
+        for invalid in (cancelled, dict(marker=current["marker"], evidence="")):
+            with self.subTest(release=invalid):
+                with self.assertRaises(TaskGraphError):
+                    flow.cli("stop", release=invalid)
+                self.assertEqual(protected, flow.guard())
+                self.assertEqual("writing", flow.cli("view")["tasks"][0]["status"])
+        flow.delivered()
 
     def test_role_standards_paths_are_shallow_and_design_is_surface_scoped(self) -> None:
         backend = (PACK / "roles/xy-backend.md").read_text()

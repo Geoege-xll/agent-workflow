@@ -1,9 +1,8 @@
-"""宿主身份和普通登记时的原文来源。显式引用无需读取会话内容。"""
+"""核对当前宿主 PM 身份。业务授权由 PM 显式登记。"""
 import os
 
-from lib.hosts import pm_inputs
 from lib.hosts.pm_inputs import verify_pm_session
-from lib.runtime.contracts import Fault, TaskGraphError
+from lib.runtime.contracts import TaskGraphError
 
 
 def _check_actor(root, pm, host):
@@ -15,22 +14,3 @@ def _check_actor(root, pm, host):
             or _identity(host, pm) != pm):
         raise TaskGraphError("session requires the current native PM")
     return pm.partition(":")[2]
-
-
-def _actor(root, pm, host):
-    owner = _check_actor(root, pm, host)
-    latest, event = pm_inputs.latest_input(root, host, owner)
-    if not isinstance(latest, str) or not latest.strip() or not event.get("current"):
-        raise TaskGraphError("missing trusted native PM user input")
-    return dict(event, actor=pm, direct=True, input=latest)
-
-
-def ordinary_decision(root, pm, scope):
-    """Only an explicit PM authorize operation can use this shorthand."""
-    try:
-        event = _actor(root, pm, pm.partition(":")[0])
-    except (OSError, ValueError) as exc:
-        raise TaskGraphError("no verified user text available; supply an explicit decision with source and quote or reference",
-                             code=Fault.AUTHORIZATION) from exc
-    return dict(source=pm + "#" + event["current"], quote=event["input"],
-                scope=scope, outcome="approve", kind="ordinary")

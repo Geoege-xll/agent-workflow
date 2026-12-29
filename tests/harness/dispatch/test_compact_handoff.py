@@ -2,11 +2,13 @@
 import io
 import json
 from contextlib import redirect_stdout
+from hashlib import sha256
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from lib.harness.dispatch import harness_cli, session_flow, session_native
+from lib.harness.task_graph.model import TaskGraphError
 from lib.hosts import dispatch_contract
 from tests.harness.dispatch import test_session_native as native
 from tests.harness.dispatch import test_shared_workspace as shared
@@ -101,55 +103,120 @@ class CompactHandoffTest(unittest.TestCase):
     def test_json_native_events_project_only_the_resident_launch(self):
         flow = self.flow
         flow.approve()
-        launch = flow.cli("start", compact=True, default_workspace=True, native_events=True,
-                          native_fields=["agent_type", "task_name", "fork_turns", "message"],
-                          capacity={"host_available_subagents": 1})
+        fields = ["agent_type", "task_name", "fork_turns", "message"]
+        options = dict(compact=True, default_workspace=True, native_events=True,
+                       native_fields=fields, capacity={"host_available_subagents": 1})
+        with self.assertRaises(TaskGraphError):
+            flow.cli("start", reuse_agent="/root/unassigned", **options)
+        self.assertFalse(flow.guard())
+        self.assertEqual("queued", flow.cli("view")["tasks"][0]["status"])
+        launch = flow.cli("start", **options)
         self.assertTrue(flow.guard())
-        self.assertNotIn("cli_arguments", launch)
-        self.assertNotIn("cli_prompt", launch)
+        self.assertFalse(launch["reuse"])
+        self.assertFalse({"cli_arguments", "cli_prompt", "prompt"} & launch.keys())
         turn = launch["app_server_turn"]
         self.assertEqual(set(turn), {"threadId", "cwd", "input"})
-        self.assertIn("Do not wait or poll", turn["input"][0]["text"])
-        self.assertIn("READY " + launch["marker"], turn["input"][0]["text"])
-        self.assertIn("native_arguments", flow.cli("view")["tasks"][0]["binding"]["profile"])
+        self.assertEqual(flow.fixture.owner, turn["threadId"])
+        self.assertEqual(str(flow.root), turn["cwd"])
+        message, = turn["input"]
+        self.assertEqual("text", message["type"])
+        instruction, arguments = self._native_call(message["text"], "spawn_agent")
+        self.assertIn(dispatch_contract.EVENT_RETURN, instruction)
+        binding = flow.cli("view")["tasks"][0]["binding"]
+        self.assertEqual(launch["marker"], binding["marker"])
+        self.assertEqual(launch["id"], binding["task_id"])
+        self.assertEqual(session_native.codex_task_name(binding), launch["task_name"])
+        self.assertLessEqual(arguments.keys(), set(fields))
+        self.assertEqual(dict(binding["profile"]["native_arguments"], task_name=launch["task_name"],
+                              message=session_native.prompt(binding["marker"], binding["kind"])), arguments)
+        self.assertIn(binding["marker"], arguments["message"])
+
+    def _native_call(self, text, operation):
+        instruction, start, fields = text.partition("{")
+        self.assertIn("collaboration." + operation, instruction)
+        return instruction, json.loads(start + fields)
+
+    def _assert_followup(self, full, reply):
+        _, follow = self._native_call(full["app_server_turn"]["input"][0]["text"], "followup_task")
+        self.assertEqual(self.flow.agent, follow["target"])
+        payload = json.loads(follow["message"][follow["message"].index("{"):])
+        instructions = {k: v for k, v in full["instructions"].items() if k != "role_text"}
+        self.assertEqual(instructions, reply["instructions"])
+        expected = dict(scope=full["scope"], instructions=instructions)
+        if "repositories" in full:
+            expected["repositories"] = full["repositories"]
+        self.assertEqual(expected, payload)
+        self.assertEqual(dict(host="codex", agent=self.flow.agent, thread=self.flow.thread, marker=full["marker"]),
+                         payload["instructions"]["recipient"])
+        self.assertNotIn("activation", reply)
+        self.assertEqual(full["activation"], Path(reply["instructions"]["activation_file"]).read_text())
+        for key in ("scope", "runtime", "approval", "repositories"):
+            if key in full:
+                self.assertEqual(full[key], reply[key])
 
     def test_shared_cli_writer_qa_and_joint_review_keep_literal_transport_and_evidence(self):
         flow = self.flow
         original_cli = flow.cli
-        original_project = harness_cli._compact_handoff
-        observed = []
-
-        def project(action, result, **options):
-            reply = original_project(action, result, **options)
-            if action in {"session-start", "session-bind"}:
-                observed.append((action, len(json.dumps(result)), len(json.dumps(reply))))
-                self.assertIn("app_server_turn", result)
-                self.assertNotIn("app_server_turn", reply)
-                self.assertEqual(result["cli_prompt"], reply["cli_prompt"])
-                self.assertIn("timeout_ms=120000", reply["cli_prompt"])
-                self.assertEqual(result["cli_arguments"], reply["cli_arguments"])
-                self.assertEqual(result["cli_prompt"], result["app_server_turn"]["input"][0]["text"])
-                if action == "session-bind":
-                    self.assertNotIn("activation", reply)
-                    self.assertNotIn("role_text", reply["instructions"])
-                    self.assertEqual(result["activation"], Path(reply["instructions"]["activation_file"]).read_text())
-                    for key in ("scope", "runtime", "approval", "repositories"):
-                        if key in result:
-                            self.assertEqual(result[key], reply[key])
-                self.assertLess(len(json.dumps(reply)), len(json.dumps(result)))
-            return reply
+        launches, recipients = {}, {}
 
         def cli(action, **options):
-            if action in {"start", "bind"} or (action == "integrate" and options.get("phase") in {"start", "bind"}):
-                options.update(compact=True, launch_transport="cli")
-            return original_cli(action, **options)
+            phase = options.get("phase") if action == "integrate" else action
+            if phase not in {"start", "bind"}:
+                return original_cli(action, **options)
+            options.update(compact=True, launch_transport="cli")
+            # Compare the CLI's serialized reply with the actual input to the projection.
+            with patch.object(harness_cli, "_compact_handoff", wraps=harness_cli._compact_handoff) as project:
+                reply = original_cli(action, **options)
+            operation, full = project.call_args.args
+            self.assertEqual("session-" + phase, operation)
+            self.assertNotIn("app_server_turn", reply)
+            self.assertEqual(full["cli_prompt"], reply["cli_prompt"])
+            self.assertEqual(full["cli_arguments"], reply["cli_arguments"])
+            self.assertEqual(full["app_server_turn"]["input"][0]["text"], reply["cli_prompt"])
+            self.assertEqual(["--cd", str(flow.root), "resume", flow.fixture.owner], reply["cli_arguments"])
+            self.assertLess(len(json.dumps(reply)), len(json.dumps(full)))
+            marker = reply["marker"]
+            if phase == "start":
+                _, args = self._native_call(reply["cli_prompt"], "spawn_agent")
+                self.assertEqual(dict(full["profile"]["native_arguments"], task_name=full["task_name"],
+                                      message=full["prompt"]), args)
+                self.assertIn(marker, args["message"])
+                self.assertNotIn(marker, launches)
+                launches[marker] = (full["kind"], "/root/" + args["task_name"])
+            else:
+                self._assert_followup(full, reply)
+                self.assertNotIn(marker, recipients)
+                kind = {"writing": "writer", "reviewing": "reviewer"}[reply["status"]]
+                recipients[marker] = (kind, flow.agent)
+            return reply
 
-        flow.cli = cli
-        with patch.object(harness_cli, "_compact_handoff", side_effect=project):
+        with patch.object(flow, "cli", cli):
             flow.joint_review(automatic=True)
-            self.assertEqual("accepted", flow.cli("integrate", phase="review", verdict="PASS", auto_evidence=True)["status"])
-        self.assertEqual(5, sum(action == "session-start" for action, _, _ in observed))
-        self.assertEqual(5, sum(action == "session-bind" for action, _, _ in observed))
+            result = flow.cli("integrate", phase="review", verdict="PASS", auto_evidence=True)
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual(launches, recipients)
+        with session_flow._plan(flow.root, flow.fixture.pm, write=False) as (state, _):
+            tasks = state["tasks"]
+            joint = tasks["A"]["integration"]
+            self.assertEqual(joint["sha256"], result["review"])
+            self.assertEqual(joint["receipt"]["runtime"], result["runtime"])
+            calls, actors = set(), {}
+            for task, key, kind in ((tasks["A"], "delivery", "writer"), (tasks["B"], "delivery", "writer"),
+                                    (tasks["A"], "review", "reviewer"), (tasks["B"], "review", "reviewer"),
+                                    (joint, "receipt", "reviewer")):
+                receipt = task[key]
+                run, = receipt["runs"]
+                self.assertEqual(task[kind], run["agent_id"])
+                self.assertEqual(task[kind], receipt["runtime"]["agent"])
+                self.assertEqual(("cat board", 0), (run["command"], run["exit_code"]))
+                self.assertEqual(run["sha256"], sha256(Path(run["path"]).read_bytes()).hexdigest())
+                self.assertNotIn(run["call_id"], calls)
+                calls.add(run["call_id"])
+                self.assertNotIn(run["agent_id"], actors)
+                actors[run["agent_id"]] = kind
+            self.assertCountEqual(recipients.values(), [(kind, agent) for agent, kind in actors.items()])
+            items = result["runtime"]["report"]["acceptance_results"]
+            self.assertEqual([("A", "PASS"), ("B", "PASS")], [(r["task_id"], r["verdict"]) for r in items])
         self.assertFalse(flow.guard())
 
     def test_invalid_compact_integration_phases_fail_before_transition(self):
@@ -187,15 +254,33 @@ class CompactHandoffTest(unittest.TestCase):
                 self.invoke_rejected(["--compact", "--launch-transport", "cli", "session-" + action], payload)
 
     def test_resident_projection_omits_only_the_duplicate_parent_prompt(self):
-        binding = dict(workspace=str(self.flow.root), profile=dict(native_arguments={"fork_turns": "none"}))
-        launch = dispatch_contract.shared_turn(self.flow.fixture.pm, binding, "READY", task_name="worker", events=True)
-        launch.update(binding, prompt="READY")
+        flow = self.flow
+        flow.approve()
+        launch = flow.cli("start", default_workspace=True, native_events=True,
+                          native_fields=["agent_type", "task_name", "fork_turns", "message"],
+                          capacity={"host_available_subagents": 1})
+        original = json.dumps(launch)
         reply = harness_cli._compact_handoff("session-start", launch, native_events=True)
-        self.assertNotIn("cli_prompt", reply)
-        self.assertNotIn("cli_arguments", reply)
-        self.assertEqual(reply["app_server_turn"], launch["app_server_turn"])
+        self.assertEqual(original, json.dumps(launch))
+        self.assertFalse({"cli_arguments", "cli_prompt", "prompt"} & reply.keys())
+        self.assertNotIn("native_arguments", reply["profile"])
+        for key in launch.keys() - {"profile", "cli_arguments", "cli_prompt", "prompt"}:
+            self.assertEqual(launch[key], reply[key])
+        for key in launch["profile"].keys() - {"resources", "native_arguments"}:
+            if key in {"external_skills", "skill_commands", "optional_unavailable"} and not launch["profile"][key]:
+                continue
+            self.assertEqual(launch["profile"][key], reply["profile"][key])
         self.assertEqual(reply["app_server_turn"]["input"][0]["text"], launch["cli_prompt"])
-        self.assertIn("Do not wait or poll", launch["cli_prompt"])
+        _, args = self._native_call(launch["cli_prompt"], "spawn_agent")
+        self.assertEqual(dict(launch["profile"]["native_arguments"], task_name=launch["task_name"],
+                              message=launch["prompt"]), args)
+        flow.marker = launch["marker"]
+        flow.spawn(launch, args["task_name"], ready=False)
+        bound = flow.bind()
+        resident = harness_cli._compact_handoff("session-bind", bound, launch_transport="app-server")
+        self.assertEqual(bound["app_server_turn"], resident["app_server_turn"])
+        self.assertFalse({"cli_prompt", "cli_arguments"} & resident.keys())
+        self._assert_followup(bound, resident)
         launch["cli_prompt"] = "different text"
         self.assertEqual(harness_cli._compact_handoff("session-start", launch, native_events=True)["cli_prompt"],
                          launch["cli_prompt"])

@@ -15,7 +15,7 @@ from uuid import uuid4
 import zipfile
 
 from lib.delivery.archive_equivalence import archive_evidence
-from lib.harness.dispatch import harness_cli, private_storage, session_flow, session_inception, session_pm, write_guard
+from lib.harness.dispatch import harness_cli, native_evidence, private_storage, session_flow, session_inception, session_pm, write_guard
 from lib.harness.qa import acceptance_retention, session_delivery
 from lib.maintenance import project_cleanup
 from lib.runtime import record_io
@@ -106,10 +106,20 @@ class CleanupBoundary(unittest.TestCase):
         output = io.StringIO()
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(receipt).encode() if receipt is not None else b""))
         with stdin, patch("sys.stdin", stdin), patch.dict(os.environ, env), \
-                patch.object(session_flow.native_evidence, "_check_actor"), redirect_stdout(output):
+                patch.object(native_evidence, "_check_actor"), redirect_stdout(output):
             result = harness_cli.main(self.root, {"host": host}, mode, list(args))
         self.assertEqual(result, 0)
         return json.loads(output.getvalue())
+
+    def assert_missing_copy_requires_recheck(self, host):
+        with self.assertRaises(TaskGraphError) as failure:
+            self.cli("session-pm-check", "recheck", "A", host=host)
+        message = str(failure.exception)
+        self.assertIn("A revision 1", message)
+        self.assertIn("final evidence", message)
+        self.assertIn("session-pm-check recheck A", message)
+        self.assertNotIn("session-view", message)
+        self.assertNotIn(str(self.temp), message)
 
     def test_legacy_exact_copy_and_default_strict_for_both_hosts(self):
         for host in ("codex", "claude"):
@@ -121,10 +131,12 @@ class CleanupBoundary(unittest.TestCase):
                 mapping_args = ["--archive-equivalence", *self.mapping]
                 preflight = self.cli(*mapping_args, "session-pm-check", "report", "A", host=host)
                 self.assertNotIn("historical_archive_equivalence", preflight)
+                self.assertEqual(preflight, self.cli("session-pm-check", "recheck", "A", host=host))
                 shutil.rmtree(self.root / self.mapping[0])
-                self.assertEqual(self.cli("session-view", host=host)["tasks"][0]["status"], "recheck_required")
-                with self.assertRaises(TaskGraphError):
-                    self.cli("session-pm-check", "report", "A", host=host)
+                self.assertEqual(self.cli("session-view", host=host)["tasks"][0]["status"], "closed")
+                self.assertEqual(preflight, self.cli("session-pm-check", "report", "A", host=host))
+                self.assertEqual(session_flow.view(self.root, self.pm, recheck=True)["tasks"][0]["status"], "recheck_required")
+                self.assert_missing_copy_requires_recheck(host)
                 report = self.cli(*mapping_args, "session-pm-check", "report", "A", host=host)
                 self.assertEqual(report["status"], "closed")
                 self.assertEqual(report["historical_archive_equivalence"][0]["files"], 2)
@@ -134,6 +146,7 @@ class CleanupBoundary(unittest.TestCase):
                 self.assertEqual(snapshot, record_io.json_digest(task))
                 self.assertEqual(snapshot, record_io.json_digest(private_storage.read_plan(session_flow.location(self.root, self.pm) / "plan.json")["tasks"]["A"]))
                 archive(self.root)
+                self.assertEqual(preflight, self.cli("session-pm-check", "recheck", "A", host=host))
                 self.assertTrue(session_delivery.current(self.root, task))
                 self.assertTrue(proof.files)
 
@@ -159,8 +172,8 @@ class CleanupBoundary(unittest.TestCase):
                 # 完整目录仍正常验收，定位数据不被当作新的业务批准或 QA。
                 self.assertNotIn("historical_archive_equivalence", self.cli(*compact, *action, host=host, receipt=preview))
                 shutil.rmtree(self.root / "candidate/trees")
-                with self.assertRaises(TaskGraphError):
-                    self.cli(*action, host=host)
+                self.assertEqual(self.cli(*action, host=host)["status"], "closed")
+                self.assert_missing_copy_requires_recheck(host)
                 ordinary = self.cli(*explicit, *action, host=host)
                 with patch("lib.delivery.archive_equivalence.archive_evidence", wraps=archive_evidence) as verify:
                     short = self.cli(*from_file, *action, host=host)
@@ -169,6 +182,7 @@ class CleanupBoundary(unittest.TestCase):
                 self.assertEqual(short, self.cli(*compact, *action, host=host, receipt=short))
                 self.assertEqual(task["review"]["sha256"], short["review"])
                 self.assertEqual(6, sum(row["files"] for row in short["historical_archive_equivalence"]))
+                self.assert_missing_copy_requires_recheck(host)
                 self.assertEqual(old, path.read_bytes())
                 self.assertEqual(task, private_storage.read_plan(path)["tasks"]["A"])
                 alias = preview_path.with_suffix(".alias")
@@ -655,14 +669,17 @@ class CleanupBoundary(unittest.TestCase):
             archive_evidence(self.root, *self.mapping)
 
 
-@unittest.skipUnless(os.environ.get("XY452_REAL_REPLAY") == "1", "explicit opt-in to local historical originals")
+@unittest.skipUnless(os.environ.get("XY452_REPLAY_PLAN"), "provide XY452_REPLAY_PLAN for authorized original replay")
 class HistoricalReplay(unittest.TestCase):
     def test_real_original_material_replay(self):
-        # Only this opt-in test locates the explicitly named incident materials. No original plan,
-        # archive, candidate, runtime, or project contents are written.
+        # No implicit discovery of local marketplace data. Only the caller's exact plan is read.
         original = Path(__file__).resolve().parents[2]
-        data = Path.home() / ".codex/plugins/data/xy-workflow-xy-workflow-452"
-        plan_path = data / "workflows/624433b72c706856ce29388216accc1e586daeedeac8a65b68487a7d278d5934/plan.json"
+        plan_path = Path(os.environ["XY452_REPLAY_PLAN"])
+        self.assertTrue(plan_path.is_absolute())
+        self.assertEqual(plan_path.resolve(strict=True), plan_path)
+        self.assertEqual(plan_path.name, "plan.json")
+        self.assertEqual(plan_path.parents[1].name, "workflows")
+        data = plan_path.parents[2]
         plan = private_storage.read_plan(plan_path)
         name = "local-452-fix-ops"
         task = plan["tasks"][name]
@@ -713,12 +730,12 @@ class HistoricalReplay(unittest.TestCase):
                     patch.object(session_flow, "_plan", side_effect=lambda *a, **k: nullcontext((plan, None))), \
                     patch.object(write_guard, "view", return_value=[]):
                 def report():
-                    return session_pm.check(root, pm, ["report", name])["status"]
+                    return session_pm.check(root, pm, ["report", name], recheck=True)["status"]
                 self.assertEqual(report(), "closed")
                 plan_row = dict(pm=pm, state=plan, project=root)
                 self.assertEqual(project_cleanup.classify(root, target, [plan_row], proofs)["classification"], "proven_regenerable")
                 shutil.rmtree(root / target)
-                self.assertEqual(session_flow.view(root, pm)["tasks"][0]["status"], "recheck_required")
+                self.assertEqual(session_flow.view(root, pm, recheck=True)["tasks"][0]["status"], "recheck_required")
                 with self.assertRaises(TaskGraphError):
                     report()
                 def cli(arguments, receipt=None):
@@ -726,7 +743,7 @@ class HistoricalReplay(unittest.TestCase):
                     stdin = io.TextIOWrapper(io.BytesIO(json.dumps(receipt).encode() if receipt is not None else b""))
                     with stdin, patch("sys.stdin", stdin), redirect_stdout(output), \
                             patch.dict(os.environ, CODEX_THREAD_ID=pm.partition(":")[2]), \
-                            patch.object(session_flow.native_evidence, "_check_actor"):
+                            patch.object(native_evidence, "_check_actor"):
                         self.assertEqual(0, harness_cli.main(root, {"host": "codex"}, "read", arguments))
                     return json.loads(output.getvalue())
 

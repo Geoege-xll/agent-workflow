@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hashlib import sha256
+import json
 import re
 import shutil
 import subprocess
@@ -8,12 +10,49 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.skill_contract_helpers import read_contract
-from lib.skills.business_confirmation_policy import validate_business_confirmation_texts
+from lib.documents.markdown_headings import heading_ranges, markdown_anchors, visible_markdown_lines
+from lib.documents.markdown_links import document_links, prose_lines
+from lib.harness.task_graph.model import TaskGraphError
+from lib.skills.business_confirmation_policy import (
+    HOST_INTEGRATIONS, validate_business_confirmation_pack, validate_business_confirmation_texts,
+)
 from lib.skills.qa_review_policy import validate_pack_qa_review_policy
+from tests.harness.dispatch import test_shared_workspace as shared
+from tests.harness.dispatch.fixtures import ADAPTER, BUILTIN_ENGINEERING
+from tests.skill_contract_helpers import read_contract
 
 
 PACK = Path(__file__).resolve().parents[3]
+SKILLS = PACK / "platforms/shared/skills"
+CLOSEOUT = SKILLS / "xy-workflow/references/closeout.md"
+
+
+def _section_text(body: str, *headings: str) -> str:
+    ranges = heading_ranges(body, headings, outline=False, subtree=True)
+    return "".join(body[start:end] for start, end in ranges)
+
+
+def _check_link(case, source, target, anchor="", *, section=()):
+    """Resolve the actual route, ignoring examples, comments and link wording."""
+    body = source.read_text(encoding="utf-8")
+    if section:
+        body = _section_text(body, *section)
+    links = document_links(prose_lines(visible_markdown_lines(body)))
+    destinations = set()
+    for _, link in links:
+        path, _, fragment = link.raw.partition("#")
+        if path and "://" not in path:
+            destinations.add(((source.parent / path).resolve(), fragment))
+    case.assertIn((target, anchor), destinations, str(source))
+    if anchor:
+        case.assertIn(anchor, markdown_anchors(target.read_text(encoding="utf-8")))
+
+
+def _review_project(case):
+    flow = shared.SharedWorkspaceTest()
+    case.addCleanup(flow.doCleanups)
+    flow.setUp()
+    return flow
 
 
 RETIRED_LANGUAGE_ROLE_IDS = frozenset({"xy-python", "xy-rust", "xy-java"})
@@ -397,17 +436,78 @@ class CanonicalRoleConvergenceContractTest(unittest.TestCase):
         ):
             self.assertIn(phrase.casefold(), qa.casefold())
 
-    def test_qa_machine_handoff_uses_only_the_exact_pass_fail_label(self) -> None:
-        qa = self._role_text("xy-qa")
-        communication = self._section(qa, "## 9. Communication Style")
-        self.assertIn("[Audit result] PASS | FAIL", communication)
-        skill = (PACK / "platforms/shared/skills/xy-qa-review/SKILL.md").read_text(encoding="utf-8")
-        handoff = self._section(skill, "## Return to PM")
-        bound, standalone = handoff.split("only for a standalone audit.")
-        self.assertIn("SKILL_EVIDENCE ", bound)
-        self.assertIn("PASS MARKER", bound)
-        self.assertNotIn("[Audit result]", bound)
-        self.assertIn("[Audit result] PASS | FAIL", standalone)
+    def test_standalone_findings_and_read_only_checks_do_not_accept_implementation(self) -> None:
+        communication = self._section(self._role_text("xy-qa"), "## 9. Communication Style")
+        self.assertRegex(" ".join(communication.split()), r"standalone audit [^.]*findings")
+        flow = _review_project(self)
+        flow.start_reverification(contract=True)
+        self.assertEqual([], flow.bound["scope"]["paths"])
+        report = dict(agent=flow.agent, verdict="PASS", finding="仅核对看板原件，内容为 board")
+        flow.turn(json.dumps(report), calls=flow.command("cat board", flow.board.read_text()))
+        result = flow.cli("review", verdict="PASS", auto_evidence=True)
+        self.assertEqual(report, result["runtime"]["report"])
+        self.assertEqual("reverified", result["status"])
+        before = flow.cli("view")
+        self.assertEqual([], before["ready"])
+        self.assertNotIn("delivery", before["tasks"][0])
+        for action in ("documents", "close"):
+            with self.subTest(action=action), self.assertRaises(TaskGraphError):
+                flow.cli(action, controlled_document_projection=flow.fixture.spec["controlled_document_projection"])
+        self.assertEqual(before, flow.cli("view"))
+
+    def test_implementation_verdict_must_match_the_independent_original_and_runs(self) -> None:
+        flow = _review_project(self)
+        flow.writer()
+        writer = flow.agent
+        flow.start_patch_review()
+        row = dict(task_id="A", item="检查结果", verdict="PASS", finding="读取到 board",
+                   run_index=0, uncovered_reason="")
+        report = dict(agent=flow.agent, verdict="PASS", acceptance_results=[row],
+                      covered_audit_surfaces=["standards-conformance"], uncovered_audit_surfaces=[])
+        flow.turn(json.dumps(report), calls=flow.command("cat board", flow.board.read_text()))
+        for mismatch in (dict(verdict="FAIL"), dict(verdict="PASS", report=dict(report, agent=writer)),
+                         dict(verdict="PASS", report=dict(report, acceptance_results=[]))):
+            with self.subTest(mismatch=mismatch), self.assertRaises(TaskGraphError):
+                flow.cli("review", auto_evidence=True, **mismatch)
+        self.assertEqual("reviewing", flow.cli("view")["tasks"][0]["status"])
+        result = flow.cli("review", verdict="PASS", auto_evidence=True)
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual(report, result["runtime"]["report"])
+        self.assertNotEqual(writer, result["runtime"]["agent"])
+
+    def test_evidence_gap_cannot_pass_and_is_preserved_in_the_review(self) -> None:
+        flow = _review_project(self)
+        flow.writer()
+        flow.start_patch_review()
+        row = dict(task_id="A", item="检查结果", verdict="UNCOVERED", finding="",
+                   run_index=None, uncovered_reason="输出只有标题，未见明细")
+        report = dict(agent=flow.agent, acceptance_results=[row])
+        flow.turn(json.dumps(report), calls=flow.command("cat board", flow.board.read_text()))
+        with self.assertRaises(TaskGraphError):
+            flow.cli("review", verdict="PASS", auto_evidence=True)
+        result = flow.cli("review", verdict="FAIL", auto_evidence=True)
+        self.assertEqual(("failed", "evidence_gap"), (result["status"], result["review_issue"]))
+        self.assertEqual("failed", flow.cli("view")["tasks"][0]["status"])
+
+    def test_historical_qa_lines_import_only_for_the_matching_result_and_handoff(self) -> None:
+        flow = _review_project(self)
+        flow.writer()
+        old_marker = flow.marker
+        flow.start_patch_review()
+        row = dict(task_id="A", item="检查结果", verdict="PASS", run_index=0,
+                   finding="看板内容为 board", uncovered_reason="")
+        report = dict(skills_used=["xy-qa-review", "xy-code-standards"],
+                      covered_audit_surfaces=["standards-conformance"], acceptance_results=[row])
+        historical = "SKILL_EVIDENCE " + json.dumps(report) + "\nPASS "
+        flow.turn(historical + old_marker, calls=flow.command("cat board", flow.board.read_text()))
+        with self.assertRaises(TaskGraphError):
+            flow.cli("review", verdict="PASS", auto_evidence=True)
+        flow.turn(historical + flow.marker, calls=flow.command("cat board", flow.board.read_text()))
+        with self.assertRaises(TaskGraphError):
+            flow.cli("review", verdict="FAIL", auto_evidence=True)
+        result = flow.cli("review", verdict="PASS", auto_evidence=True)
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual(report, result["runtime"]["report"])
 
     def test_catalog_and_schema_name_the_exact_roster_with_pm_separate(self) -> None:
         catalog = (PACK / "product/ROLES.yaml").read_text(encoding="utf-8")
@@ -876,16 +976,81 @@ class ControlledDocumentAccessContractTest(unittest.TestCase):
             self.assertIn(anchor, normalized)
 
     def test_qa_requires_fixed_scope_and_rule_level_standards_coverage(self) -> None:
-        qa_skill = read_contract(PACK / "platforms/shared/skills/xy-qa-review/SKILL.md")
-        qa_role = (PACK / "roles/xy-qa.md").read_text(encoding="utf-8")
-        workflow = (PACK / "product/WORKFLOW.md").read_text(encoding="utf-8")
-        for body in (qa_skill, qa_role):
-            with self.subTest(source=body[:40]):
-                self.assertIn("standards_policy_coverage", body)
-                self.assertIn("base/head", body)
-                self.assertIn("hard", body)
-        self.assertIn("write session-review", qa_skill)
-        self.assertIn("write session-review", workflow)
+        qa = SKILLS / "xy-qa-review/SKILL.md"
+        inputs = qa.parent / "references/inputs.md"
+        rules = qa.parent / "references/implementation-acceptance.md"
+        role = PACK / "roles/xy-qa.md"
+        workflow = PACK / "product/WORKFLOW.md"
+        _check_link(self, qa, inputs, "native-structured-handoff", section=("xy-qa-review", "Return to PM"))
+        _check_link(self, qa, rules, section=("xy-qa-review", "Implementation acceptance",
+                                              "Gather evidence by acceptance criterion"))
+        _check_link(self, inputs, CLOSEOUT, "session-closeout", section=("Fixed receipt construction",))
+        _check_link(self, workflow, CLOSEOUT, "session-closeout")
+        for source in (role, qa, inputs):
+            _check_link(self, source, CLOSEOUT, "individual-acceptance-items")
+        handoff = _section_text(inputs.read_text(), "Native structured handoff")
+        for command in ("write session-review", "write session-integrate"):
+            self.assertIn(command, handoff)
+            self.assertIn(command, CLOSEOUT.read_text())
+        for field in ("verdict", "report", "acceptance_results", "auto_evidence", "runs"):
+            self.assertIn(field, handoff)
+
+        scope = _section_text(rules.read_text(), "Implementation acceptance checks", "Scope, source and verification")
+        for field in ("base/head", "changed paths", "SHA-256"):
+            self.assertIn(field, scope)
+        coverage = _section_text(rules.read_text(), "Implementation acceptance checks", "Independent standards coverage")
+        for body in (coverage, role.read_text(), workflow.read_text()):
+            self.assertIn("standards_policy_coverage", body)
+            self.assertRegex(" ".join(body.split()), r"(?i)hard.rule[^.]*block\w* PASS")
+        for field in ("fingerprint", "severity", "affected paths", "evidence", "not_applicable"):
+            self.assertIn(field, coverage)
+        self.assertRegex(coverage, r"(?i)omitted [^.]*FAIL")
+
+    def test_review_preserves_approved_rules_and_rejects_omissions_even_with_a_successful_run(self) -> None:
+        flow = _review_project(self)
+        (flow.root / "project.yaml").write_text(ADAPTER)
+        rule = flow.root / "docs/standards/BOARD.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("- Domain: engineering\n[eng-board-001] [hard] 看板不得显示其他用户数据\n")
+        (flow.root / "docs/STANDARDS.md").write_text("[Board](standards/BOARD.md)\n")
+        items = ["返回看板", "不含其他用户数据"]
+        flow.writer(acceptance_items=items)
+        writer = flow.bound
+        flow.start_patch_review()
+        review = flow.bound
+        self.assertEqual(writer["approval"], review["approval"])
+        self.assertEqual(writer["scope"], review["scope"])
+        self.assertEqual(items, review["scope"]["acceptance_items"])
+        self.assertIn("standards-conformance", review["scope"]["audit_surfaces"])
+        standards = review["scope"]["standards_contract"]
+        self.assertIn("eng-board-001", standards["required_engineering_rule_ids"])
+        leaves = {entry["path"]: entry for entry in standards["leaves"]}
+        self.assertIn(BUILTIN_ENGINEERING, leaves)
+        leaf = leaves["docs/standards/BOARD.md"]
+        self.assertEqual(["eng-board-001"], leaf["rule_ids"])
+        self.assertEqual(sha256(rule.read_bytes()).hexdigest(), leaf["content_fingerprint"])
+        change, = flow.cli("view")["tasks"][0]["binding"]["review_changes"]
+        self.assertEqual(review["approval"], change["approval"])
+        self.assertEqual(sha256(flow.board.read_bytes()).hexdigest(), change["files"]["board"]["after"][0])
+
+        rows = [dict(task_id="A", item=item, verdict="PASS", run_index=0, finding=finding, uncovered_reason="")
+                for item, finding in zip(items, ("读取到 board", "输出只含 board，没有其他用户数据"))]
+        report = dict(agent=flow.agent, verdict="PASS", acceptance_results=rows,
+                      covered_audit_surfaces=["standards-conformance"], uncovered_audit_surfaces=[])
+        evidence = dict(verdict="PASS", runs=flow.runs(reviewer=True, report=report), release=flow.release())
+        for invalid in (dict(report, acceptance_results=rows[:1]),
+                        dict(report, acceptance_results=rows[::-1]),
+                        dict(report, acceptance_results=[rows[0], dict(rows[1], run_index=1)]),
+                        dict(report, covered_audit_surfaces=[], uncovered_audit_surfaces=["standards-conformance"])):
+            with self.subTest(report=invalid):
+                with self.assertRaises(TaskGraphError):
+                    flow.cli("review", report=invalid, **evidence)
+                self.assertEqual("reviewing", flow.cli("view")["tasks"][0]["status"])
+                self.assertTrue(flow.guard())
+        self.assertEqual("accepted", flow.cli("review", report=report, **evidence)["status"])
+        rule.write_text(rule.read_text() + "[eng-board-002] [hard] 隐去内部编号\n")
+        with self.assertRaises(TaskGraphError):
+            flow.cli("close", controlled_document_projection=review["scope"]["controlled_document_projection"])
 
     def test_implementation_roles_reject_missing_standards_authority(self) -> None:
         for role in ("xy-web", "xy-desktop", "xy-backend", "xy-apple", "xy-android"):
@@ -1228,49 +1393,86 @@ class LightweightSkillAndReviewPolicyContractTest(unittest.TestCase):
         )
 
     def test_pm_assesses_a_scoped_commit_after_qa_without_an_extra_business_gate(self) -> None:
-        """提交是 QA 后的 PM 收口动作；它不能抢跑、扩大暂存范围或引入固定签字。"""
-
-        lifecycle = (
-            "QA PASS -> controlled-document projection -> PM commit assessment -> "
-            "memory closeout -> final report"
-        )
-        # 手册给出中文操作归属，完整机器化生命周期仍由以下权威源保持。
+        """三端的 Full 收口由 PM 验收，提交评估不授予 Git 权限。"""
         usage = self._text("docs/usage.md")
-        self.assertIn("QA 通过后由 PM 接收结果", usage)
-        self.assertIn("按当前事实评估并原位更新受控文档", usage)
+        self.assertRegex(usage, r"独立 QA 通过后[^。]*验收")
+        self.assertRegex(usage, r"PM[^。]*session-documents[^。]*session-close")
         self.assertIn("docs/development.md", self._text("README.md"))
-        for relative in (
-            "product/WORKFLOW.md",
-            "product/AGENT_SCHEMA.md",
-            "platforms/shared/skills/xy-workflow/SKILL.md",
-            "platforms/shared/skills/xy-project-memory/SKILL.md",
-        ):
-            body = re.sub(r"\s+", " ", self._text(relative))
-            with self.subTest(source=relative, contract="lifecycle"):
-                self.assertIn(lifecycle, body)
 
-        for relative in (
-            "product/WORKFLOW.md",
-            "product/AGENT_SCHEMA.md",
-            "platforms/shared/skills/xy-workflow/SKILL.md",
-        ):
-            body = self._text(relative)
-            for anchor in (
-                "commit_decision:",
-                "must not stage unrelated or unverified changes",
-                "must not use `git add -A` or `git add .`",
-                "does not create a business-confirmation stage",
-            ):
-                with self.subTest(source=relative, anchor=anchor):
-                    self.assertIn(anchor, body)
+        self.assertEqual({"codex", "claude", "antigravity"}, set(HOST_INTEGRATIONS))
+        for host, relative in HOST_INTEGRATIONS.items():
+            with self.subTest(host=host):
+                self.assertEqual([], validate_business_confirmation_pack(PACK, host))
+                page = PACK / relative
+                text = page.read_text()
+                section = (text.splitlines()[0].lstrip("# "), "Scope and closeout")
+                _check_link(self, page, CLOSEOUT, "session-closeout", section=section)
+                contract = " ".join(_section_text(text, *section).split())
+                self.assertRegex(contract, r"independent read-only [`]*xy-qa")
+                self.assertRegex(contract, r"QA PASS.*[Aa]fter acceptance [^.]*PM [^.]*topic[^.]*index")
+                self.assertRegex(contract, r"PM commit assessment [^.]*Git authorization")
+                self.assertRegex(contract, r"(?i)untouched [^.]*authorization [^.]*absent")
+                self.assertRegex(contract, r"(?i)push and release [^.]*separate")
 
-        for relative in (
-            "platforms/shared/skills/xy-workflow/SKILL.md",
-            "platforms/claude/references/pm-integration.md",
-            "platforms/antigravity/references/pm-integration.md",
-        ):
-            with self.subTest(host=relative):
-                self.assertIn("PM commit assessment", self._text(relative))
+        _check_link(self, SKILLS / "xy-workflow/SKILL.md", CLOSEOUT)
+        workflow = self._text("product/WORKFLOW.md")
+        decisions = _section_text(CLOSEOUT.read_text(), "Scoped closeout decisions")
+        schema = self._text("product/AGENT_SCHEMA.md")
+        memory = self._text("platforms/shared/skills/xy-project-memory/SKILL.md")
+        milestones = ("QA PASS", "PM acceptance", "controlled-document projection",
+                      "PM commit assessment", "memory closeout", "final report")
+        for source, body in (("workflow", workflow), ("closeout", decisions), ("schema", schema), ("memory", memory)):
+            with self.subTest(source=source):
+                normalized = " ".join(body.split())
+                sequences = re.findall(r"QA PASS\s*(?:->|→)[^.]*?final report", normalized)
+                self.assertTrue(sequences)
+                for sequence in sequences:
+                    stages = re.split(r"\s*(?:->|→)\s*", sequence)
+                    # 产品与三端共用的收口入口必须明确 PM 验收。字段及记忆摘要仅描述所消费的阶段。
+                    required = [stage for stage in milestones if stage != "PM acceptance"
+                                or source in {"workflow", "closeout"} or stage in stages]
+                    self.assertEqual(required, stages)
+                if source == "memory":
+                    self.assertRegex(normalized, r"(?i)do not stage, commit, push")
+                    continue
+                for field in ("commit_decision:", "scoped_paths:", "staged_diff_fingerprint:", "commit_revision:"):
+                    self.assertIn(field, body)
+                self.assertRegex(normalized, r"must not stage [^.]*unrelated or unverified")
+                self.assertRegex(normalized, r"must not use [^.]*git add -A[^.]*git add \.")
+                self.assertIn("Git authorization", body)
+                if source == "workflow":
+                    self.assertIn("additional_gates: exceptional", body)
+                    self.assertRegex(normalized, r"Routine [^.]*closeout [^.]*do not justify")
+                    self.assertRegex(normalized, r"(?i)commit only within explicit Git authorization")
+                else:
+                    self.assertRegex(normalized, r"not create [^.]*business-confirmation stage")
+
+    def test_pm_document_decision_uses_the_accepted_delivery_without_a_second_approval(self) -> None:
+        for required in (False, True):
+            with self.subTest(required=required):
+                flow = _review_project(self)
+                spec = {}
+                if required:
+                    topic, _, draft, projection = flow.fixture.prepare_topic()
+                    spec = dict(drafts={topic.relative_to(flow.root).as_posix(): draft},
+                                controlled_document_projection=projection)
+                flow.writer(**spec)
+                projection = flow.bound["scope"]["controlled_document_projection"]
+                flow.start_patch_review()
+                for action in ("documents", "close"):
+                    with self.assertRaises(TaskGraphError):
+                        flow.cli(action, controlled_document_projection=projection)
+                result = flow.cli("review", verdict="PASS", runs=flow.runs(reviewer=True), release=flow.release())
+                self.assertEqual("accepted", result["status"])
+                if required:
+                    with self.assertRaises(TaskGraphError):
+                        flow.cli("close", controlled_document_projection=projection)
+                    self.assertFalse(topic.exists())
+                    flow.cli("documents", controlled_document_projection=projection)
+                    self.assertEqual("documenting", flow.cli("view")["tasks"][0]["status"])
+                else:
+                    flow.cli("close", controlled_document_projection=projection)
+                    self.assertEqual("closed", flow.cli("view")["tasks"][0]["status"])
 
     def test_qa_uses_one_reviewer_and_falls_back_only_on_technical_unavailability(self) -> None:
         for relative in (

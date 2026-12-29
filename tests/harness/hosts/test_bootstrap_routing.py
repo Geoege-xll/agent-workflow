@@ -1,13 +1,18 @@
 """验证实际插件的主会话、业务资源与宿主调度入口之间的合同。"""
 
+from hashlib import sha256
+import json
 import posixpath
 import re
 import unittest
 from pathlib import Path
 
+from lib.documents.markdown_headings import markdown_anchors, visible_markdown_lines
+from lib.documents.markdown_links import document_links, prose_lines
 from lib.skills.business_confirmation_policy import (
     HOST_INTEGRATIONS, read_instruction_contract, validate_execution_texts,
 )
+from tests.harness.dispatch import test_session_native as native
 from tests.packaging.test_plugin_delivery import builder
 
 
@@ -98,17 +103,40 @@ class PluginRoutingTest(unittest.TestCase):
         path = HOST_INTEGRATIONS["codex"]
         adapter = package[path].decode()
         self.assertIn("session-view", package["hooks/session_start.py"].decode())
-        links = dict(re.findall(r"\[([^\]]+)\]\(([^)]+)\)", adapter))
-        for label, target in (
-            ("native handoff", "dispatch.md#session-handoff"),
-            ("session protocol", "runtime-records.md#current-session-protocol"),
-        ):
-            resource = posixpath.normpath(posixpath.join(posixpath.dirname(path), links[label]))
-            self.assertEqual(f"platforms/shared/skills/xy-workflow/references/{target}", resource)
-            self.assertIn(resource.partition("#")[0], package)
-        self.assertIn("profile.native_arguments", adapter)
+        links = {posixpath.normpath(posixpath.join(posixpath.dirname(path), link.raw))
+                 for _, link in document_links(prose_lines(visible_markdown_lines(adapter)))}
+        references = "platforms/shared/skills/xy-workflow/references/"
+        for name, anchor in (("dispatch.md", "session-handoff"), ("runtime-records.md", "current-session-protocol")):
+            resource = references + name
+            self.assertIn(f"{resource}#{anchor}", links)
+            self.assertIn(anchor, markdown_anchors(package[resource].decode()))
+        self.assertIn("profile.native_arguments", package[references + "dispatch.md"].decode())
         self.assertIn("roles/xy-backend.md", package)
         self.assertIn("platforms/codex/WORKER_CONSTRAINTS.md", package)
+
+        # 用项目默认模型和角色专属推理强度核对实际创建参数及其包内来源。
+        fixture = native.NativeSessionTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.configured()
+        fields = ["agent_type", "task_name", "fork_turns", "message", "model", "reasoning_effort"]
+        launch = fixture.cli("start", compact=True, default_workspace=True, native_events=True,
+                             native_fields=fields, capacity={"host_available_subagents": 1})
+        binding = fixture.cli("view")["tasks"][0]["binding"]
+        profile = binding["profile"]
+        self.assertIn("roles/xy-apple.md", profile["resources"])
+        for source, digest in profile["resources"].items():
+            self.assertEqual(digest, sha256(package[source]).hexdigest(), source)
+        self.assertEqual(dict(agent_type="xy-apple", fork_turns="none", model="example-1", reasoning_effort="high"),
+                         profile["native_arguments"])
+        parent, = launch["app_server_turn"]["input"]
+        args = json.loads(parent["text"][parent["text"].index("{"):])
+        self.assertEqual(set(fields), set(args))
+        self.assertEqual(profile["native_arguments"], {k: args[k] for k in profile["native_arguments"]})
+        self.assertEqual(launch["task_name"], args["task_name"])
+        self.assertIn(binding["marker"], args["message"])
+        self.assertFalse({"cli_prompt", "prompt", "cli_arguments"} & launch.keys())
+        self.assertNotIn("native_arguments", launch["profile"])
 
 
 if __name__ == "__main__":

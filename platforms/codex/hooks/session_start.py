@@ -98,7 +98,7 @@ def main() -> int:
     context += (
         "New thread: inspect plans and changes. Never adopt another PM's launch. "
         'JSON on stdin only. For session-propose send {"task":SPEC}. Before write session-authorize, '
-        'match each action to user consent and exclusions. See xy-workflow/references/runtime-records.md for decision forms. No --compact on writes. '
+        'match each action to user consent and exclusions. Include decision with id or ids. See xy-workflow/references/runtime-records.md. No --compact on writes. '
         "Progress: read --compact session-view. Before claiming closed, consulted or reverified: read session-pm-check report TASK.\n"
         "Independent reads (source, --compact session-view, known reports): prefer one functions.exec with serial tools.exec_command. "
         "Use yield_time_ms:30000. Stop on denial, error, pending or truncated output. "

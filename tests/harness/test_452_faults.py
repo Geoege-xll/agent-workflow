@@ -319,7 +319,7 @@ class HandoffFaultTest(unittest.TestCase):
         print("isolated small packet: noncompact mixed manual/automatic receipts; missing packet and each missing or tampered original rejected; recovered PASS")
 
     def isolated_joint_review(self, automatic, *, inline_contract=None):
-        from tests.harness.dispatch.session_fixtures import user_turn
+        from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
         fixture = test_session_native.NativeSessionTest()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
@@ -328,8 +328,8 @@ class HandoffFaultTest(unittest.TestCase):
                             goal="订单列表", paths=["orders"], inputs=["board"]))]:
             if name == "B":
                 user_turn(fixture.home, fixture.root, fixture.pm, "请实现订单列表")
-            fixture.cli("propose", task=spec)
-            fixture.cli("authorize", id=name)
+            proposal = fixture.cli("propose", task=spec)
+            fixture.cli("authorize", id=name, decision=pm_decision(proposal))
             fixture.launch("writer" + name, task_id=name)
             (fixture.workspace / spec["paths"][0]).write_text("board")
             runs = fixture.finish("DELIVERED")
@@ -555,7 +555,7 @@ class HandoffFaultTest(unittest.TestCase):
         self.assertFalse(flow.guard())
 
     def shared_joint_review_mixed_member_originals(self, *, historical=False):
-        from tests.harness.dispatch.session_fixtures import user_turn
+        from tests.harness.dispatch.session_fixtures import pm_decision, user_turn
         flow = test_shared_workspace.SharedWorkspaceTest()
         self.addCleanup(flow.doCleanups)
         flow.setUp()
@@ -565,8 +565,8 @@ class HandoffFaultTest(unittest.TestCase):
             if name == "B":
                 user_turn(fixture.home, fixture.root, fixture.pm, "请实现订单列表")
                 spec = dict(spec, id=name, request_id="A", goal="订单列表", paths=[path], inputs=["board"])
-            flow.cli("propose", task=spec)
-            flow.cli("authorize", id=name)
+            proposal = flow.cli("propose", task=spec)
+            flow.cli("authorize", id=name, decision=pm_decision(proposal))
             launch = flow.reserve(name, contract=True)
             flow.spawn(launch, launch["task_name"])
             flow.bind(name)

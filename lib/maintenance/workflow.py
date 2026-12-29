@@ -459,7 +459,30 @@ def recover_cleanup(root, host, nonce):
                 return result
 
 
-def recover_plan(root, host, project, pm, package, pin):
+def register_history(data, host, project, pm, entry, entry_sha256):
+    """Index the original ledger after an interrupted Codex SessionStart, without publishing credentials."""
+    from lib.harness.dispatch import native_evidence
+    from lib.hosts import pm_inputs
+    require(host == 'codex' and Path.cwd() == project and SHA.fullmatch(entry_sha256),
+            'history registration requires the original Codex project and source digest')
+    owner = native_evidence._check_actor(project, pm, host)
+    require(pm_inputs.verify_pm_session(host, owner, project), 'missing original PM evidence')
+    require(session_storage.namespace(data, host) and session_storage.origin_base(data, host, entry) == data
+            and entry.parent.name == 'xy-workflow' and not (data / 'runtime').exists(),
+            'expected the fixed host marketplace entry')
+    runtime_store._fixed_source(entry, host, entry_sha256)
+    session_storage.register(data, project, pm, entry, entry_sha256, history_only=True)
+    with session_storage.transaction(data, project, pm) as folder:
+        with directory_lock(folder, shared=True, deadline=time.monotonic()+5):
+            state = private_storage.read_plan(folder / 'plan.json')
+            require(state and _plan_identity(folder, state, host) == (project, pm),
+                    'invalid original history', code=Fault.CHANGED)
+            return dict(status='indexed', tasks={key: job['status'] for key, job in state['tasks'].items()},
+                        history=len(state.get('history', [])), credentials_issued=False,
+                        next_action='resume_original_native_session')
+
+
+def recover_plan(root, host, project, pm, package, pin, *, stopped_task=None):
     require(pm.startswith(host + ":") and SESSION_UUID.fullmatch(pm.partition(":")[2]), "invalid original PM")
     with _base(root, host):
         folder = session_storage.locate(root, project, pm)
@@ -474,6 +497,16 @@ def recover_plan(root, host, project, pm, package, pin):
     receipts, pending = [], []
     with private_storage.offline_recovery(host, root, package, pin, state.get("runtime_origins", {}),
                                           identity=(project, pm, folder, original_node)):
+        if stopped_task is not None:
+            task = state["tasks"].get(stopped_task)
+            require(task and task.get("binding") and task["status"] in session_flow.RECOVERABLE
+                    and not state.get("recover_guard"), "no single bound stop to reconcile")
+            # No caller-supplied release, result or process evidence. The normal
+            # stop transition verifies the exact original binding under lock.
+            settled = session_flow.change(project, pm, "stop", dict(id=stopped_task), require_existing=True,
+                                          expected_binding=task["binding"], report_feedback=False)
+            return {"status": "reconciled", "receipts": [
+                {"id": stopped_task, "action": "stop", "status": settled["status"]}]}
         for task in state["tasks"].values():
             for job in (task, task.get("integration")):
                 if not job or job["status"] not in {"writing", "reviewing", "consulting"}:

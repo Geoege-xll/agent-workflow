@@ -9,12 +9,14 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 from product.command_identity import load_identity
@@ -52,6 +54,116 @@ class ConfigDistributionTest(unittest.TestCase):
         self.assertEqual(report["artifact"]["url"], "")
         self.assertEqual(report["artifact"]["sha256"], hashlib.sha256(self.artifact.read_bytes()).hexdigest())
         self.assertEqual((report["cli_protocol"], report["service_protocol"]), (1, 2))
+
+    def test_actual_standalone_zip(self):
+        descriptor = distribution.store.descriptor(ROOT / "plugins/maintenance/component.json")
+        self.assertEqual(descriptor, distribution.assemble(self.artifact))
+        self.assertEqual("BUILD_VERIFIED", self.report["status"])
+        self.assertEqual(descriptor["artifact"]["sha256"], self.report["sha256"])
+        checkout = self.base / "unpacked"
+        with zipfile.ZipFile(self.artifact) as archive:
+            self.assertIsNone(archive.testzip())
+            # 按消费端的独立清单核对成员，再逐项对照物理源码和包内 BUILD。
+            self.assertCountEqual(distribution.store.RELEASE_PAYLOAD, archive.namelist())
+            self.assertEqual(self.report["files"], len(archive.namelist()))
+            digests = {}
+            for entry in archive.infolist():
+                name = entry.filename
+                mode = 0o100755 if name in {"scripts/agent_config.sh", "scripts/python_runtime.sh"} else 0o100644
+                self.assertEqual(mode, entry.external_attr >> 16, name)
+                if name == "BUILD.json":
+                    continue
+                expected = builder.README.encode("utf-8") if name == "README.md" else (ROOT / name).read_bytes()
+                self.assertEqual(expected, archive.read(entry), name)
+                digests[name] = hashlib.sha256(expected).hexdigest()
+            self.assertEqual({"name": "native-agent-config", "version": descriptor["version"],
+                              "third_party_dependencies": [], "files": digests},
+                             json.loads(archive.read("BUILD.json")))
+            archive.extractall(checkout)
+
+        home = self.base / "empty-home"
+        home.mkdir()
+        query = subprocess.run(
+            [sys.executable, "-I", "-B", str(checkout / "native_config/preference_contract.py"),
+             "--host", "codex", "--agent", "*", "--home", str(home)],
+            cwd=checkout, env={"HOME": str(home)}, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(0, query.returncode, query.stderr)
+        preferences = json.loads(query.stdout)
+        self.assertEqual("unconfigured", preferences["status"])
+        self.assertIs(preferences["runtime_verified"], False)
+        # 禁用环境导入路径和 site 包，核实实际加载文件位于刚展开的独立包。
+        imported = subprocess.run(
+            [sys.executable, "-E", "-S", "-B", "-c", "import native_config.preparation as p\nprint(p.__file__)"],
+            cwd=checkout, env={"HOME": str(home)}, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(0, imported.returncode, imported.stderr)
+        self.assertEqual(checkout / "native_config/preparation.py", Path(imported.stdout.strip()).resolve())
+        self.assertEqual([], list(home.iterdir()))
+
+    def test_standalone_candidate_manifest_and_checksums_match_the_independent_build(self):
+        # 独立构建器只生成 ZIP。通过实际候选入口核对它生成的清单和旁路摘要。
+        output = self.base / "candidate"
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "packaging/build_candidates.py"),
+             "--source", str(ROOT), "--output-dir", str(output)],
+            cwd=self.base, capture_output=True, text=True, timeout=300,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        manifest = json.loads((output / "candidate-manifest.json").read_bytes())
+        self.assertEqual("BUILD_VERIFIED", manifest["status"])
+        self.assertIs(manifest["runtime_verified"], False)
+        row, = [item for item in manifest["artifacts"] if item["kind"] == "standalone"]
+        digest = hashlib.sha256(self.artifact.read_bytes()).hexdigest()
+        relative = "native/" + self.artifact.name
+        self.assertEqual({"path": relative, "kind": "standalone", "product": "native-config",
+                          "version": self.report["version"], "sha256": digest}, row)
+        candidate = output / relative
+        self.assertEqual(self.artifact.read_bytes(), candidate.read_bytes())
+        self.assertEqual(f"{digest}  {candidate.name}\n", candidate.with_suffix(".zip.sha256").read_text())
+        self.assertEqual([f"{digest}  {relative}"], [
+            line for line in (output / "SHA256SUMS").read_text().splitlines() if line.endswith("  " + relative)
+        ])
+        binding = manifest["maintenance_component"]
+        self.assertEqual("unpublished", binding["release_status"])
+        self.assertIs(binding["artifact_matches_candidate"], True)
+        self.assertEqual(digest, binding["artifact_sha256"])
+        self.assertEqual(hashlib.sha256((ROOT / "plugins/maintenance/component.json").read_bytes()).hexdigest(),
+                         binding["descriptor_sha256"])
+        self.assertEqual(hashlib.sha256((ROOT / "packaging/build_agent_config.py").read_bytes()).hexdigest(),
+                         manifest["builders_sha256"]["build_agent_config.py"])
+
+    def test_standalone_rejects_missing_replaced_and_wrong_source_payloads(self):
+        member = "native_config/preparation.py"
+        other = self.base / "other"
+        other.mkdir()
+        invalid = other / self.artifact.name
+        descriptor = distribution.store.descriptor(ROOT / "plugins/maintenance/component.json")
+        version, digest = descriptor["version"], descriptor["artifact"]["sha256"]
+        _, bodies = distribution.store.archive_payload(self.artifact, version, digest)
+        for change, code in (("missing", "invalid_build_manifest"), ("replaced", "build_digest_mismatch")):
+            with self.subTest(change=change):
+                with zipfile.ZipFile(invalid, "w") as archive:
+                    for name, body in bodies.items():
+                        if name == member:
+                            if change == "missing":
+                                continue
+                            body = b"# replaced\n"
+                        archive.writestr(name, body)
+                with self.assertRaises(distribution.store.ComponentError) as error:
+                    distribution.assemble(invalid)
+                self.assertEqual(code, error.exception.code)
+
+        # 同版本的其它源码可有自洽的 BUILD，但不能替代当前组件描述所绑定的 ZIP。
+        source = self.base / "different-source"
+        with zipfile.ZipFile(self.artifact) as archive:
+            archive.extractall(source)
+        (source / member).write_bytes(bodies[member] + b"\n# other source\n")
+        rebuilt = Path(builder.build(source, self.base / "rebuilt")["artifact"])
+        self.assertEqual(version, distribution.assemble(rebuilt)["version"])
+        with self.assertRaises(distribution.store.ComponentError) as error:
+            distribution.store.archive_payload(rebuilt, version, digest)
+        self.assertEqual("artifact_digest_mismatch", error.exception.code)
 
     def test_published_descriptor_requires_verified_download_from_reviewed_repo(self):
         url = "https://github.com/Geoege-xll/agent-workflow/releases/download/native-v" + self.report["version"] + "/" + self.artifact.name

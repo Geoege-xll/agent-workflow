@@ -5,6 +5,9 @@ import os
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -15,6 +18,19 @@ from lib.documents import validate_prototype_workspace as workspace
 from lib.documents.prototype_targets import inject_source_targets, capture_targets
 from tests.prototype.test_prototype_live import live_fixture
 from tests.prototype.test_prototype_workspace import bind_requirement_documents, tree_snapshot, write_valid_project
+
+
+def _prepare_until_catalog(project, page, data, interrupt):
+    """保留真实暂存和前序交换，在私有目录的 catalog 发布前注入故障。"""
+    apply = entry.publication._apply
+
+    def publish(row, target, staging):
+        if (row["side"], row["kind"], row["name"]) == ("delivery", "file", "catalog.js"):
+            interrupt()
+        return apply(row, target, staging)
+
+    with mock.patch.object(entry.publication, "_apply", publish):
+        entry.prepare_delivery(project, "project.yaml", [page], data_dir=data)
 
 
 class PrototypeFileEntryTest(unittest.TestCase):
@@ -29,7 +45,6 @@ class PrototypeFileEntryTest(unittest.TestCase):
         return entry.prepare_delivery(self.project, "project.yaml", pages or [self.page], data_dir=self.data)
 
     def test_restore_portable_catalog_without_importing_dead_bindings(self):
-        import shutil
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()
             project = write_valid_project(home / "fixture").resolve()
@@ -385,20 +400,34 @@ class PrototypeFileEntryTest(unittest.TestCase):
             self.assertFalse(viewer.exists())
             original = page.read_bytes()
             self.assertIn(entry.LEGACY_ENTRY.encode(), original)
-            write_catalog = entry._write_catalog
+            catalog = page.parent / entry.MOUNT / "catalog.js"
+            previous = catalog.read_bytes()
+            apply = entry.publication._apply
+            competing = []
 
-            def swap(fd, value):
-                viewer.rename(base / "moved")
-                viewer.mkdir()
-                write_catalog(fd, value)
+            def swap(row, target, staging):
+                apply(row, target, staging)
+                if (row["side"], row["kind"], row["name"]) == ("project", "viewer", entry.VIEWER):
+                    self.assertTrue((viewer / "catalog.js").is_file())
+                    viewer.rename(base / "moved")
+                    shutil.copytree(base / "moved", viewer)
+                    (viewer / "entry.js").write_bytes(b"concurrent edit")
+                    competing.append(tree_snapshot(viewer))
 
-            with mock.patch.object(entry, "_write_catalog", side_effect=swap):
+            with mock.patch.object(entry.publication, "_apply", swap):
                 with self.assertRaises(ValueError):
                     entry.prepare_delivery(project, "project.yaml", paths[:1], data_dir=data)
+            self.assertEqual(1, len(competing))
+            self.assertEqual(competing[0], tree_snapshot(viewer))
             self.assertEqual(original, page.read_bytes())
-            self.assertTrue(viewer.is_dir())
-            viewer.rmdir()
+            self.assertEqual(original, other.read_bytes())
+            self.assertEqual(previous, catalog.read_bytes())
+            # 由竞争者移走自己的目录，再从旧页续接。重试也不能改动竞争者的文件。
+            viewer.rename(base / "competing")
             entry.prepare_delivery(project, "project.yaml", paths[:1], data_dir=data)
+            self.assertEqual(competing[0], tree_snapshot(base / "competing"))
+            self.assertFalse((page.parent / entry.publication.JOURNAL).exists())
+            self.assertEqual(entry.prepared_page(original), page.read_bytes())
             self.assertEqual(original, other.read_bytes())
             self.assertEqual(2, len(entry.require_prepared(project, "project.yaml", paths, data_dir=data)["pages"]))
             def shared():
@@ -435,15 +464,55 @@ class PrototypeFileEntryTest(unittest.TestCase):
                 with self.subTest(options=options), self.assertRaises(entry.PreparationError):
                     entry.prepare_delivery(project, "project.yaml", [self.page], **options)
                 self.assertEqual(before, tree_snapshot(project))
-            with mock.patch.object(entry, "_write_catalog", side_effect=ValueError("interrupted")):
-                with self.assertRaisesRegex(ValueError, "interrupted"):
-                    entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=data)
-            self.assertEqual(entry.prepared_page(original, legacy=True), page.read_bytes())
-            self.assertFalse((page.parent / entry.VIEWER).exists())
+            self.assertFalse((base / "foreign").exists())
+            viewer = page.parent / entry.VIEWER
+            journal = page.parent / entry.publication.JOURNAL
+            originals = tree_snapshot(page), tree_snapshot(mount)
+            interrupt = mock.Mock(side_effect=ValueError("interrupted"))
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                _prepare_until_catalog(project, self.page, data, interrupt)
+            interrupt.assert_called_once_with()
+            self.assertEqual(originals, (tree_snapshot(page), tree_snapshot(mount)))
+            self.assertFalse(viewer.exists())
+            self.assertFalse(journal.exists())
+            self.assertEqual([], list(target.iterdir()))
+
+            # 进程直接退出时没有异常收尾，下一次准备只能靠落盘日志恢复。
+            crash = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tests.prototype.test_prototype_file_entry import _prepare_until_catalog
+_prepare_until_catalog(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), lambda: os._exit(73))
+"""
+            stopped = subprocess.run([sys.executable, "-IB", "-c", crash, Path(__file__).resolve().parents[2],
+                                      project, self.page, data], cwd=base, capture_output=True, timeout=30)
+            self.assertEqual(73, stopped.returncode, stopped.stderr)
+            self.assertTrue(journal.is_dir())
+            self.assertTrue((viewer / "catalog.js").is_file())
+            self.assertFalse((target / "catalog.js").exists())
+            self.assertEqual(originals, (tree_snapshot(page), tree_snapshot(mount)))
+            with self.assertRaises(entry.PreparationError):
+                entry.require_prepared(project, "project.yaml", [self.page], data_dir=data)
+
             entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=data)
+            self.assertFalse(journal.exists())
             self.assertEqual(target, mount.readlink())
             self.assertEqual(entry.prepared_page(original), page.read_bytes())
             entry.require_prepared(project, "project.yaml", [self.page], data_dir=data)
+            recovered = tree_snapshot(project), tree_snapshot(target)
+            entry.prepare_delivery(project, "project.yaml", [self.page], data_dir=data)
+            self.assertEqual(recovered, (tree_snapshot(project), tree_snapshot(target)))
+
+            foreign = write_valid_project(base / "foreign-project")
+            bind_requirement_documents(foreign)
+            ((foreign / self.page).parent / entry.MOUNT).symlink_to(target)
+            unrelated = tree_snapshot(foreign)
+            with self.assertRaises(entry.PreparationError):
+                entry.prepare_delivery(foreign, "project.yaml", [self.page], data_dir=data)
+            self.assertEqual(unrelated, tree_snapshot(foreign))
+            self.assertFalse((data / review.project_id(foreign)).exists())
+            self.assertEqual(recovered, (tree_snapshot(project), tree_snapshot(target)))
 
     def test_legacy_entry_upgrade_preserves_exact_business_bytes(self):
         self.prepare()

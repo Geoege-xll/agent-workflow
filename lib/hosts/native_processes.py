@@ -25,7 +25,7 @@ def _exec_source(call):
     return source.strip()
 
 
-def _arguments(call, name, key):
+def _arguments(call, name, key, *, observed=False):
     if (call.get("type") == "function_call" and call.get("name") == name
             and call.get("namespace") in (None, "functions")):
         raw = call.get("arguments")
@@ -35,10 +35,10 @@ def _arguments(call, name, key):
             return None
         return args if isinstance(args, dict) and isinstance(args.get(key), str) else None
     source = _exec_source(call)
-    match = re.fullmatch(r"text\(await tools\." + name + r"\((\{.*\})\)\);?", source, re.S)
-    if match:
+    match = re.fullmatch(r"text\s*\(\s*await\s+tools\s*\.\s*" + name + r"\s*\(\s*(\{.*\})\s*\)\s*\);?", source, re.S)
+    if match and (observed or source.removesuffix(";") == f"text(await tools.{name}({match[1]}))"):
         return _literal_arguments(match[1], key=key)
-    if name != "exec_command":
+    if observed or name != "exec_command":
         return None
     # A single immutable result, optionally cached unchanged before display.
     # Never resolve load(), evaluate JavaScript, or accept projected output.
@@ -57,6 +57,9 @@ def poll_arguments(call):
     return _arguments(call, "write_stdin", "chars")
 
 
+_QUOTED = r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
+
+
 def _literal_arguments(source, *, key="cmd"):
     """Normalize only string delimiters and bare keys, then require strict data."""
     def normalize(match):
@@ -69,7 +72,7 @@ def _literal_arguments(source, *, key="cmd"):
             token = re.sub(r'\\.|"', lambda m: {r"\'": "'", '"': r'\"'}.get(m[0], m[0]), token[1:-1])
         return '"' + token + '"'
 
-    tokens = r'''"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b[A-Za-z_][A-Za-z_0-9]*(?=\s*:)'''
+    tokens = _QUOTED + r"|\b[A-Za-z_][A-Za-z_0-9]*(?=\s*:)"
     try:
         args = records.decode(re.sub(tokens, normalize, source))
         return args if isinstance(args, dict) and isinstance(args.get(key), str) else None
@@ -169,25 +172,52 @@ class NativeSettlement:
         return next(iter((self.unresolved or self.unknown).values()), "no outstanding execution observed")
 
 
+def _reported_commands(call, result):
+    """Bind unlabelled outputs to literal commands, never to validation receipts."""
+    source = _exec_source(call)
+    # Only statement boundaries outside quoted data are relevant. The literal
+    # argument parser still owns quoting, duplicate keys and dynamic values.
+    parts = re.split(f"({_QUOTED})", source)
+    parts[::2] = [part.replace(";", "\n") for part in parts[::2]]
+    statements = [part for part in "".join(parts).split("\n") if part.strip()]
+    blocks = result.get("output")
+    if not isinstance(blocks, list) or len(blocks) != len(statements) + 1:
+        return ()
+    reports = []
+    for statement, block in zip(statements, blocks[1:]):
+        args = _arguments(dict(call, input=statement), "exec_command", "cmd", observed=True)
+        report = process_report(dict(result, output=[blocks[0], block]))
+        if not args or report.code is None or not isinstance(report.output, str) or _truncated_output(report.output):
+            return ()
+        reports.append((sha256(args["cmd"].encode()).hexdigest(), report.code, process_output_digest(report.output)))
+    return reports
+
+
+def _identity(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def settle_stream(stream, *, workspace=None):
-    """Record direct host facts only. A turn boundary is not a process exit."""
+    """Observe native facts once. A tool or turn ending is not a process exit."""
     facts = NativeSettlement()
     calls, started, running, exits = {}, {}, {}, {}
-    seen = set()
+    seen, completed = set(), set()
+    commands, reports, direct = {}, {}, {}
     for index, (kind, item) in enumerate(stream):
+        cid = _identity(item.get("call_id"))
         if kind == "call":
-            cid = item.get("call_id")
             if not cid or cid in seen:
                 facts.unknown[cid] = "ambiguous native call"
+                continue
             seen.add(cid)
             calls[cid] = index, item
         elif kind == "output":
-            cid = item.get("call_id")
             if cid not in calls:
                 facts.unknown[cid] = "unmatched native result"
                 continue
             position, call = calls.pop(cid)
-            if item.get("type") != call.get("type", "") + "_output":
+            if (item.get("type") != call.get("type", "") + "_output"
+                    or item.get("turn_id") != call.get("turn_id")):
                 facts.unknown[cid] = "mismatched native result"
                 continue
             if codex_dispatch_aborted(item):
@@ -198,39 +228,87 @@ def settle_stream(stream, *, workspace=None):
             if call.get("name") not in {"exec", "exec_command", "write_stdin"}:
                 continue
             poll = poll_arguments(call)
-            if poll is None and codex_shell_arguments(call) is None:
-                facts.unknown[cid] = "opaque native execution"
+            shell = codex_shell_arguments(call)
+            if poll is None and shell is None:
+                if group := _reported_commands(call, item):
+                    reports[cid] = position, index, call.get("turn_id"), group
+                else:
+                    facts.unknown[cid] = "opaque native execution"
                 continue
+            if shell and (calls or reports):
+                direct.setdefault(sha256(shell["cmd"].encode()).hexdigest(), []).append((position, index))
             report = process_report(item)
-            if report.session is not None:
-                running[cid] = position, str(report.session)
+            if poll and (type(poll.get("session_id")) is not int
+                         or report.session not in (None, poll["session_id"])):
+                facts.unknown[cid] = "mismatched native poll"
+            elif report.session is not None:
+                pid = str(report.session)
+                if shell and pid in running and exits.get(pid, -1) <= running[pid][0]:
+                    facts.unknown[cid] = "ambiguous native session launch"
+                running[pid] = position, cid
             elif report.code is None:
                 facts.unknown[cid] = "unknown native process status"
-            elif poll and type(poll.get("session_id")) is int:
+            elif poll:
                 exits[str(poll["session_id"])] = position
-        elif kind == "item_started":
-            started[item.get("id")] = item
-        elif kind == "item_completed":
-            key = item.get("id")
-            start = started.pop(key, None)
-            if start and (start.get("type") != item.get("type") or
-                          start.get("process_id") not in (None, item.get("process_id"))):
+        else:
+            key = _identity(item.get("id"))
+            change = item["type"] == "FileChange"
+            if change and kind == "item_completed" and item.get("status") == "completed":
+                facts.changed_files = True
+            if not key or key in completed or kind == "item_started" and key in started:
+                facts.unknown[key] = "ambiguous native execution"
+                facts.write_risk |= change
+                continue
+            if kind == "item_started":
+                started[key] = index, item
+                continue
+            completed.add(key)
+            position, start = started.pop(key, (index, {}))
+            if any(start.get(k) is not None and start[k] != item.get(k) for k in
+                   ("type", "process_id", "command_sha256", "turn_id", "call_id")):
                 facts.unknown[key] = "mismatched native execution"
-            if item.get("type") == "FileChange":
-                if item.get("status") == "completed":
-                    facts.changed_files = True
-                elif item.get("status") != "failed":
+                facts.write_risk |= change or start.get("type") == "FileChange"
+                continue
+            if change:
+                if item.get("status") not in ("completed", "failed"):
                     facts.unknown[key] = "unknown native file change status"
-            elif item.get("type") == "CommandExecution":
-                code = item.get("exit_code")
-                if type(code) is int and item.get("status") == ("completed" if code == 0 else "failed"):
-                    exits[item.get("process_id")] = index
-                else:
-                    facts.unknown[key] = "unknown native process exit"
-    facts.write_risk = any(item.get("type") == "FileChange" for item in started.values())
+                    facts.write_risk = True
+                continue
+            code, pid = item.get("exit_code"), _identity(item.get("process_id"))
+            if not pid or type(code) is not int or item.get("status") != ("completed" if code == 0 else "failed"):
+                facts.unknown[key] = "unknown native process exit"
+                continue
+            exits[pid] = index
+            if digest := _identity(item.get("command_sha256")):
+                commands.setdefault(digest, []).append((position, item))
+
+    used = set()
+    for cid, (first, last, turn, group) in reports.items():
+        pids, previous = set(), first
+        for digest, code, output_sha in group:
+            matches = [(pos, end) for pos, end in commands.get(digest, ())
+                       if first < pos < last and end.get("call_id", cid) == cid
+                       and (turn is None or end.get("turn_id") == turn)]
+            if len(matches) != 1:
+                facts.unknown[cid] = "missing or ambiguous native execution"
+                break
+            pos, end = matches[0]
+            # Without a host output fingerprint, reordered anonymous blocks
+            # cannot be attributed reliably. Completion delivery may be late.
+            if (end["id"] in used or end["process_id"] in pids or end["exit_code"] != code
+                    or "call_id" not in end and any(a < pos < b for a, b in direct.get(digest, ()))
+                    or end.get("process_output_sha", output_sha) != output_sha
+                    or "process_output_sha" not in end and pos < previous):
+                facts.unknown[cid] = "inconsistent native execution"
+                break
+            used.add(end["id"])
+            pids.add(end["process_id"])
+            previous = pos
+
+    facts.write_risk |= any(item["type"] == "FileChange" for _, item in started.values())
     facts.unresolved.update(dict.fromkeys(calls, "unfinished native tool"))
     facts.unresolved.update(dict.fromkeys(started, "unfinished native execution"))
-    for cid, (position, pid) in running.items():
+    for pid, (position, cid) in running.items():
         if exits.get(pid, -1) <= position:
             facts.unresolved[cid] = "native session still outstanding: " + pid
     return facts

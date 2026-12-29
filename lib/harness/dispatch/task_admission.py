@@ -4,12 +4,12 @@ from lib.harness.task_graph.records import json_digest as _digest
 from lib.runtime.contracts import Fault, require
 
 
-def decision_key(decision, scope, kind):
+def decision_key(decision, scope, kind, *, recorded=None):
     """One instruction may cover multiple scopes. Relabelling its outcome cannot renew it."""
     require(isinstance(decision, dict) and set(decision) in (
         {"source", "scope", "outcome", "kind", "quote"},
         {"source", "scope", "outcome", "kind", "reference"}),
-        "record decision.source, scope, outcome, kind and either quote or reference",
+        "explicit decision required. Supply decision.source, scope, outcome, kind and either quote or reference",
         code=Fault.AUTHORIZATION)
     source = decision["source"]
     evidence = decision.get("quote", decision.get("reference"))
@@ -19,4 +19,22 @@ def decision_key(decision, scope, kind):
             and decision["scope"] == scope and decision["kind"] == kind
             and decision["outcome"] in ("approve", "refuse", "withdraw"),
             "missing user evidence, wrong decision kind or scope", code=Fault.AUTHORIZATION)
-    return _digest(["user_decision", scope, source, decision.get("reference")])
+    # The old quote form already encoded this identity. Retain its digest so
+    # in-flight plans need no migration. A historical reference key is valid
+    # only when verifying that exact sealed receipt, never for new decisions.
+    if recorded is not None and "reference" in decision:
+        legacy = _digest(["user_decision", scope, source, decision["reference"]])
+        if recorded == legacy:
+            return legacy
+    return _digest(["user_decision", scope, source, None])
+
+
+def consume(state, decision, key):
+    """Compare the recorded source as well as old representation-dependent keys."""
+    require(key not in state["consumed"] and not any(
+        row.get("action") in {"refuse", "withdraw"}
+        and row["decision"]["scope"] == decision["scope"]
+        and row["decision"]["source"] == decision["source"]
+        for row in state.get("decision_controls", {}).values()
+    ), "user instruction already applied", code=Fault.AUTHORIZATION)
+    state["consumed"].append(key)

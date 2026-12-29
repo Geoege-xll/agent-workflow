@@ -6,7 +6,7 @@ from pathlib import Path
 from lib.runtime.safe_text import read_file
 from lib.prototype import delivery_contract as prototype
 from lib.harness.dispatch import session_auto_evidence, user_decisions
-from lib.hosts.native_tools import compare_receipt_events, select_receipts, tool_ids, validate_transcript
+from lib.hosts.native_tools import tool_ids, validate_transcript
 from lib.documents.closeout_projection import _architecture_target, _docs, capture_closeout, verify_closeout
 from lib.runtime.record_io import _scoped_content
 from lib.harness.qa import acceptance_retention, session_repositories as repositories
@@ -60,15 +60,6 @@ def _transcript_bytes(root, run, *, pm=None):
     return body
 
 
-def review_original_bytes(root, path, sha256, *, pm=None):
-    """Read a bound absolute review reference through its original receipt boundary."""
-    target = Path(path)
-    _require(target.is_absolute(), "review original requires an absolute path")
-    # 手动回执保存在原项目，隔离工作区的同名文件不是原件；自动回执仍限定原 PM。
-    source = str(target.relative_to(root)) if target.is_relative_to(root) else str(target)
-    return _transcript_bytes(root, {"path": source, "sha256": sha256}, pm=pm)
-
-
 def _architecture_receipt(task):
     target = _architecture_target(task)
     if target:
@@ -89,21 +80,6 @@ def ordered_runs(commands, runs):
 def _transcript(root, run, cwd=None, *, pm=None):
     chain = [records.decode(line) for line in _transcript_bytes(root, run, pm=pm).splitlines()]
     return validate_transcript(run, chain, cwd or str(root))
-
-
-@_validated
-def verify_origin(root, data, events, *, cwd=None, terminal=None, approved_commands=None, settlement=None):
-    """手动回执与自动捕获使用同一份已核验的原生最终组，不重复解释其进程链。"""
-    runs = data["runs"]
-    _require(isinstance(runs, list) and runs, "missing native executions")
-    commands = [run["command"] for run in runs]
-    runs = ordered_runs(approved_commands if approved_commands is not None else commands, runs)
-    commands = [run["command"] for run in runs]
-    selected = select_receipts(events, commands, cwd=cwd or str(root), terminal=terminal, settlement=settlement)
-    for run, receipt in zip(runs, selected, strict=True):
-        chain = [records.decode(line) for line in _transcript_bytes(root, run).splitlines()]
-        compare_receipt_events(chain, receipt.events)
-    return frozenset(receipt.call_id for receipt in selected)
 
 
 def _runs(root, task, data, role, *, pm=None):
